@@ -20,7 +20,7 @@ int main(int argc, char** argv) {
         client.outgoing(presence.dump());
         assert(sent.back()["body"]["maiim_sync"]==1);
         client.incoming(Json{{"type","response"},{"id","p"},{"status",200},
-            {"body",{{"maiim_sync",1},{"login_session_id",login}}}}.dump());
+            {"body",{{"maiim_sync",1},{"maiim_local",1},{"login_session_id",login}}}}.dump());
         client.incoming(Json{{"type","catalog"},{"revision","1"},{"devices",Json::array()},
             {"sessions",Json::array({row("A",1),row("B",1)})}}.dump());
     };
@@ -28,69 +28,52 @@ int main(int argc, char** argv) {
         client.outgoing(Json{{"op","history"},{"id",std::to_string(id)},{"body",
             {{"owner_slot","mac"},{"session_id",room},{"limit",8},{"before",""}}}}.dump());
     };
-    auto reply=[&](MaiSessionReplica& client,std::string room,int seq,bool delta) {
-        const auto id=sent.back().at("id");
-        Json page={{"mode",delta?"delta":"page"},{"session_epoch",room+"-epoch"},{"ok",true},
-                   {"messages",Json::array({{{"id","msg"},{"text",room+std::to_string(seq)}}})},
-                   {"change_seq",std::to_string(seq)},{"deleted",Json::array()},{"after","1"}};
-        client.incoming(Json{{"type","response"},{"id",id},{"status",200},{"body",page}}.dump());
+    auto event=[&](MaiSessionReplica& client,std::string id,std::string text,std::string login="host") {
+        client.incoming(Json{{"type","room.live"},{"owner_slot","mac"},{"owner_login",login},
+            {"session_id","A"},{"session_epoch","A-epoch"},{"body",{{"messages",Json::array({
+                {{"id",id},{"role","assistant"},{"text",text}}})}}}}.dump());
     };
     {
         MaiSessionReplica client("fixture",argv[1],send,deliver);
         start(client,"viewer");
-        for(int i=0;i<40;++i) {
-            const std::string room=i%2?"B":"A";
-            select(client,room,i);
-            if (i<2) reply(client,room,1,false);
-            assert(received.back()["id"]==std::to_string(i));
-            assert(received.back()["body"]["messages"][0]["text"]==room+"1");
-        }
-        assert(sent.size()==3);
+        select(client,"A",1);
+        assert(sent.back()["op"]=="room.follow" && received.back()["body"]["messages"].empty());
+        auto count=sent.size();
+        for (int n=10;n<28;++n) event(client,std::to_string(n),"original");
+        event(client,"27","final");
+        event(client,"27","wrong login","another");
+        select(client,"A",2);
+        assert(received.back()["body"]["messages"].size()==8);
+        assert(received.back()["body"]["messages"][0]["text"]=="final");
+        assert(received.back()["body"]["next_before"]=="20");
+        client.outgoing(Json{{"op","history"},{"id","old"},{"body",{{"owner_slot","mac"},
+            {"session_id","A"},{"before","20"},{"limit",8}}}}.dump());
+        assert(received.back()["body"]["messages"].front()["id"]=="19");
+        assert(received.back()["body"]["next_before"]=="12");
+        for(int n=0;n<40;++n) select(client,"A",3+n);
+        assert(sent.size()==count);
+        select(client,"B",44);
+        auto before=received.size();
+        event(client,"28","background");
+        assert(received.size()==before);
+        client.incoming(Json{{"type","room.live"},{"owner_slot","mac"},{"owner_login","host"},
+            {"session_id","A"},{"session_epoch","A-epoch"},{"body",{{"deleted",Json::array({"27"})}}}}.dump());
         client.outgoing(presence.dump());
         assert(sent.back()["op"]=="heartbeat");
-        const auto count=sent.size();
-        client.incoming(Json{{"type","catalog.delta"},{"base","1"},{"revision","2"},
-            {"devices",Json::array()},{"removed",Json::array()},{"sessions",Json::array({row("A",2)})}}.dump());
-        assert(sent.size()==count); // A is not watched.
-        select(client,"A",42);
-        assert(sent.back()["op"]=="room.sync" && sent.back()["body"]["after"]=="1");
-        reply(client,"A",2,true);
-        assert(received.back()["type"]=="room.update");
-        select(client,"A",43);
-        assert(received.back()["body"]["messages"][0]["text"]=="A2");
-        // A late page from an older snapshot cannot resurrect a removed row.
-        client.outgoing(Json{{"op","history"},{"id","old"},{"body",{{"owner_slot","mac"},
-            {"session_id","A"},{"limit",8},{"before","msg"}}}}.dump());
-        reply(client,"A",1,false);
-        assert(received.back()["id"]=="old" && received.back()["status"]==409);
-        // After a primary restore the authoritative reset can be behind disk.
-        client.incoming(Json{{"type","catalog.delta"},{"base","2"},{"revision","3"},
-            {"devices",Json::array()},{"removed",Json::array()},{"sessions",Json::array({row("A",1)})}}.dump());
-        client.incoming(Json{{"type","response"},{"id",sent.back().at("id")},{"status",200},{"body",
-            {{"mode","reset"},{"change_seq","1"},{"session_epoch","A-epoch"},{"messages",Json::array()}}}}.dump());
-        select(client,"A",46);
-        assert(received.back()["body"]["messages"].empty());
-        const auto beforeHide=sent.size();
-        auto hidden=row("A",1);
-        hidden["visible"]=false;
-        client.outgoing(Json{{"op","local.watch"},{"id","hide"},{"body",hidden}}.dump());
-        client.incoming(Json{{"type","catalog.delta"},{"base","3"},{"revision","4"},
-            {"devices",Json::array()},{"removed",Json::array()},{"sessions",Json::array({row("A",3)})}}.dump());
-        assert(sent.size()==beforeHide);
+        for (const auto& frame:sent) assert(frame["op"]!="room.sync" && frame["op"]!="history");
     }
     {
         MaiSessionReplica cold("fixture",argv[1],send,deliver);
         start(cold,"viewer");
-        const auto count=sent.size();
-        select(cold,"B",44);
-        assert(sent.size()==count);
-        assert(received.back()["body"]["messages"][0]["text"]=="B1");
+        select(cold,"A",45);
+        auto rows=received.back()["body"]["messages"];
+        assert(rows[0]["text"]=="background" && rows[1]["id"]=="26");
     }
     {
         MaiSessionReplica replacement("fixture",argv[1],send,deliver);
         start(replacement,"different");
-        select(replacement,"B",45);
-        assert(sent.back()["id"]=="45" && !sent.back()["body"].contains("after"));
+        select(replacement,"A",46);
+        assert(received.back()["body"]["messages"].empty());
     }
     {
         // Reconnect while a command is outstanding. Only its route and
@@ -141,5 +124,5 @@ int main(int argc, char** argv) {
         ready(replacement,"newLogin");
         assert(sent.size()==1 && sent.back()["op"]=="presence");
     }
-    std::puts("PASS: 40 selections, 2 reads, heartbeat, inactive isolation, delta, reopen and login change");
+    std::puts("PASS: 40 local selections, no remote reads, paging, live updates, reopen and login isolation");
 }

@@ -198,9 +198,9 @@ void DesktopSessionSyncChannel::openConnection(const QString& proxy) {
                 },
                 Qt::QueuedConnection);
         });
-    const auto directory = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    const auto directory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     const auto path = !directory.isEmpty() && QDir().mkpath(directory)
-        ? QDir(directory).filePath("session-recent.sqlite") : QString();
+        ? QDir(directory).filePath("session-local.sqlite") : QString();
     const MaiSessionSyncSocket::Configuration settings{url_.toString(QUrl::FullyEncoded).toStdString(),
                                                        token.toStdString(), ca.toStdString(), proxy.toStdString(), path.toStdString()};
     if (!socket_->start(settings)) {

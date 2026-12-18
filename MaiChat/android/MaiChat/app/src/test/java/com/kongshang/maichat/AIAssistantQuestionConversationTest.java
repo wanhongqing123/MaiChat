@@ -300,6 +300,16 @@ public final class AIAssistantQuestionConversationTest {
         assertTrue(AIAssistantQuestionConversation.copyText(rows.getJSONObject(1)).contains("Use folder A"));
     }
 
+    @Test public void registrationNeverForwardsAnUnchangedLocalPage() throws Exception {
+        JSONObject page = new JSONObject().put("messages", new JSONArray().put(
+            new JSONObject().put("id","old").put("text","private history")));
+        assertEquals(0, AndroidSessionSyncCoordinator.publicationMessages(page).length());
+        page.put("messageUpdates", new JSONArray().put(new JSONObject().put("id","live")));
+        JSONArray sent = AndroidSessionSyncCoordinator.publicationMessages(page);
+        assertEquals(1, sent.length());
+        assertEquals("live", sent.getJSONObject(0).getString("id"));
+    }
+
     @Test public void producerPublishesDirtyOldOwnerUpdatesWithoutUsingThemAsPagingRows() throws Exception {
         JSONObject page = new JSONObject().put("messages", new JSONArray().put(new JSONObject().put("id", "msg_new").put("text", "page")))
             .put("messageUpdates", new JSONArray().put(new JSONObject().put("id", "msg_old").put("text", "dirty"))

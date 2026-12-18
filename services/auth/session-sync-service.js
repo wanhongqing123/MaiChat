@@ -135,9 +135,9 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
   // Live, negotiated destinations consume revisions instead of duplicate
   // publication fragments. Legacy observers keep their original mailbox.
   const observers = new Map();
-  function observe(principal) {
+  function observe(principal, forward) {
     const id = key(principal.accountId,principal.slot,principal.loginSessionId);
-    const token = {};
+    const token = {principal,forward,following:new Set()};
     observers.set(id,token);
     return () => { if (observers.get(id)===token) observers.delete(id); };
   }
@@ -324,7 +324,56 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
     return previous?.login_session_id;
   });
 
-  const publishMessages = db.transaction((principal, sessionId, messages, permissions, questions, runtime) => {
+  // Only current control state is needed when a viewer opens a room. Keep
+  // pending prompts in memory, never a transcript or a replay buffer.
+  const pendingControls = new Map();
+  const imageGrant = db.prepare(`SELECT payload FROM maiim_image_grants
+    WHERE account_id=? AND owner_slot=? AND session_id=? AND message_id=?`);
+  const saveGrant = db.prepare('INSERT OR REPLACE INTO maiim_image_grants VALUES(?,?,?,?,?)');
+  const deleteGrant = db.prepare(`DELETE FROM maiim_image_grants
+    WHERE account_id=? AND owner_slot=? AND session_id=? AND message_id=?`);
+  const liveRoom = db.prepare(`SELECT login_session_id,receipt_epoch,invoke_epoch,busy,turn_id FROM sync_sessions
+    WHERE account_id=? AND slot=? AND session_id=?`);
+  function liveKey(account,slot,session,row) {
+    return JSON.stringify([account,slot,row.login_session_id,session,row.receipt_epoch||row.invoke_epoch]);
+  }
+  function follow(principal,body) {
+    const {accountId,slot,loginSessionId}=principal;
+    const observer=observers.get(key(accountId,slot,loginSessionId));
+    if (!observer?.forward || !isCurrent(principal) || !validId(body.session_id) ||
+        !DEVICE_SLOTS.has(body.owner_slot) || body.owner_slot===slot) return reply(403,{error:'Invalid subscription'});
+    const row=liveRoom.get(accountId,body.owner_slot,body.session_id);
+    if (!row || !body.session_epoch || (row.receipt_epoch||row.invoke_epoch)!==body.session_epoch ||
+        row.login_session_id!==body.owner_login) return reply(409,{error:'Session replaced'});
+    const id=liveKey(accountId,body.owner_slot,body.session_id,row);
+    // Continue receiving the remainder of a turn after switching tabs.
+    observer.following.delete(id);
+    observer.following.add(id);
+    if (observer.following.size>MAX_SESSIONS) observer.following.delete(observer.following.values().next().value);
+    return reply(200,{ok:true,busy:!!row.busy,turnId:row.turn_id,
+      ...(pendingControls.get(id)||{permissions:[],questions:[],questionMessages:[]})});
+  }
+  function forwardLive(principal,body,changed) {
+    const {accountId,slot,loginSessionId}=principal;
+    const row=liveRoom.get(accountId,slot,body.session_id);
+    const id=liveKey(accountId,slot,body.session_id,row);
+    const controls={permissions:body.permissions||[],questions:body.questions||[],
+      questionMessages:body.questions?.length?body.questionMessages||[]:[]};
+    pendingControls.delete(id);
+    if (controls.permissions.length || controls.questions.length) {
+      pendingControls.set(id,controls);
+      if (pendingControls.size>1024) pendingControls.delete(pendingControls.keys().next().value);
+    }
+    const event={type:'room.live',owner_slot:slot,owner_login:loginSessionId,session_id:body.session_id,
+      session_epoch:row.receipt_epoch||row.invoke_epoch,body:{ok:true,busy:!!row.busy,turnId:row.turn_id,
+        ...controls,questionMessages:body.questionMessages||[],messages:changed,deleted:body.removed_ids||[]}};
+    for (const viewer of observers.values()) {
+      if (viewer.principal.accountId===accountId && viewer.following.has(id) && isCurrent(viewer.principal))
+        viewer.forward(event);
+    }
+  }
+
+  const publishMessages = db.transaction((principal, sessionId, messages, permissions, questions, runtime, live) => {
     const previousRuntime = db.prepare(`SELECT busy,turn_id,receipt_epoch FROM sync_sessions
       WHERE account_id=? AND slot=? AND session_id=?`).get(principal.accountId, principal.slot, sessionId);
     const nextRuntime = {
@@ -342,7 +391,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
       payload=excluded.payload,payload_hash=excluded.payload_hash,updated_at=excluded.updated_at`);
     const existing = db.prepare(`SELECT payload,payload_hash FROM sync_room_messages WHERE account_id=?
       AND owner_slot=? AND session_id=? AND message_id=?`);
-    const members = db.prepare(`SELECT slot,login_session_id FROM sync_devices WHERE account_id=?
+    const members = live ? [] : db.prepare(`SELECT slot,login_session_id FROM sync_devices WHERE account_id=?
       AND last_seen>?`).all(principal.accountId, now() - ONLINE_TIMEOUT_MS)
       .filter(member => member.slot !== principal.slot && !(previousRuntime.receipt_epoch &&
         observers.has(key(principal.accountId,member.slot,member.login_session_id))));
@@ -351,9 +400,11 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
     const deliver = db.prepare(`INSERT INTO sync_envelopes(account_id,to_slot,to_login_session_id,
       from_slot,from_login_session_id,client_message_id,session_id,kind,payload,created_at,
       expires_at,publication) VALUES(?,?,?,?,?,?,?,?,?,?,?,1)`);
-    const encodedPermissions = JSON.stringify(permissions);
-    const encodedQuestions = JSON.stringify(questions);
-    const questionMessages = runtime.questionMessages || [];
+    // Persist only the exact IDs required to fence approval/answer requests.
+    const encodedPermissions = JSON.stringify(live ? permissions.map(p=>({id:p?.id,
+      allowForSession:p?.allowForSession===true,rememberOnApproval:p?.rememberOnApproval===true})) : permissions);
+    const encodedQuestions = JSON.stringify(live ? questions.map(q=>({id:q?.id})) : questions);
+    const questionMessages = live ? [] : runtime.questionMessages || [];
     const encodedQuestionMessages = JSON.stringify(questionMessages);
     const previousState = db.prepare(`SELECT permissions,questions,question_messages FROM sync_room_state
       WHERE account_id=? AND owner_slot=? AND session_id=?`).get(
@@ -369,7 +420,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
       sessionId, encodedPermissions, encodedQuestions, encodedQuestionMessages, now());
     const changed = [];
     for (const message of messages) {
-      const previous = existing.get(principal.accountId, principal.slot,
+      const previous = (live?imageGrant:existing).get(principal.accountId, principal.slot,
         sessionId, message.id);
       const byId = new Map(previous ? JSON.parse(previous.payload).parts.map(part => [part.id,part]) : []);
       let merged = { ...message,parts:message.parts.map(part =>
@@ -388,6 +439,16 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
           merged = { ...message,parts };
         }
       }
+      if (live) {
+        changed.push(merged);
+        // Attachment authorization only needs the image lease. Never write
+        // surrounding text, tool results or a serialized conversation.
+        const leases=merged.parts.filter(part=>part?.remoteImage).map(part=>({
+          id:part.id,kind:'image',remotePartId:part.id,remoteImage:part.remoteImage}));
+        if (leases.length) saveGrant.run(principal.accountId,principal.slot,sessionId,message.id,
+          JSON.stringify({parts:leases}));
+        continue;
+      }
       const serialized = JSON.stringify(merged);
       if (Buffer.byteLength(serialized) > MAX_ROOM_MESSAGE_BYTES) {
         const error = new Error('Room message is too large');
@@ -403,6 +464,8 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
     // Only an explicitly bound owner can remove a projection. Do not infer
     // deletion from omissions in a partial publication or backfill.
     const removed = runtime.removed_ids || [];
+    for (const id of removed) deleteGrant.run(principal.accountId,principal.slot,sessionId,id);
+    if (live) return {changed,members,stateChanged};
     for (const id of removed)
       db.prepare(`DELETE FROM sync_room_messages WHERE account_id=? AND owner_slot=? AND session_id=? AND message_id=?`)
         .run(principal.accountId,principal.slot,sessionId,id);
@@ -482,7 +545,8 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
       if (body.operation === 'create' && !currentSession.get(principal.accountId,
           body.owner_slot,body.owner_login_session_id,body.session_id))
         return reply(404,{ error:'Session image not found' });
-      const row = db.prepare(`SELECT payload FROM sync_room_messages WHERE account_id=?
+      const row = imageGrant.get(principal.accountId,body.owner_slot,body.session_id,body.message_id) ||
+        db.prepare(`SELECT payload FROM sync_room_messages WHERE account_id=?
         AND owner_slot=? AND session_id=? AND message_id=?`).get(principal.accountId,
           body.owner_slot,body.session_id,body.message_id);
       const part = row ? JSON.parse(row.payload).parts.find(item => item.id === body.part_id) : null;
@@ -597,7 +661,9 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
         questions: state ? JSON.parse(state.questions) : [],
         questionMessages: state ? JSON.parse(state.question_messages) : [] });
     }
-    if (method === 'POST' && url.pathname === '/v1/session-sync/publish') {
+    if (method==='POST' && url.pathname==='/v1/session-sync/room.follow') return follow(principal,body);
+    const live=url.pathname==='/v1/session-sync/room.live';
+    if (method === 'POST' && (live || url.pathname === '/v1/session-sync/publish')) {
       if (!isCurrent(principal)) return reply(409, { error: 'Device login was replaced' });
       if (!validId(body.session_id) || !Array.isArray(body.messages) ||
           body.messages.length > 20 ||
@@ -631,7 +697,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
       let changed, members, stateChanged, revision;
       try {
         ({ changed, members, stateChanged, revision } = publishMessages(principal,
-          body.session_id, body.messages, body.permissions || [], body.questions || [], body));
+          body.session_id, body.messages, body.permissions || [], body.questions || [], body,live));
       } catch (error) {
         if (error.code === 'IMAGE_PUBLICATION_CONFLICT')
           return reply(409,{ error:'Image publication identity changed' });
@@ -639,6 +705,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
           return reply(413, { error:'Room message is too large' });
         throw error;
       }
+      if (live) forwardLive(principal,body,changed);
       for (const member of members)
         if (changed.length || stateChanged)
           wake(principal.accountId, member.slot, member.login_session_id);
@@ -653,6 +720,8 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
         maiim.revoke(principal.accountId,principal.slot,body.session_id);
         db.prepare(`UPDATE sync_sessions SET receipt_epoch=NULL,invoke_epoch=NULL WHERE account_id=? AND slot=?
           AND session_id=?`).run(principal.accountId,principal.slot,body.session_id);
+        db.prepare(`DELETE FROM maiim_image_grants WHERE account_id=? AND owner_slot=? AND session_id=?`)
+          .run(principal.accountId,principal.slot,body.session_id);
         const messages = db.prepare(`DELETE FROM sync_room_messages WHERE account_id=?
           AND owner_slot=? AND session_id=?`).run(principal.accountId, principal.slot,
           body.session_id).changes;

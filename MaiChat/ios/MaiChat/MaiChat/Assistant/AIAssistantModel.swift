@@ -957,14 +957,20 @@ private actor AIRemoteSessionTransport {
             }
             // 账号域名在系统代理无法使用时允许直连；共享 WSS 核心继续校验原域名证书。
             let proxy = proxyFound ? String(cString: proxyBytes) : ""
+            // The viewer owns its history. Keep it outside purgeable caches
+            // and exclude it from device backups.
+            let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            var folder = support.appendingPathComponent("SessionLocal", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try folder.setResourceValues(values)
             let sink = AIRemoteSocketSink(self)
             guard let created = maiSessionSyncCreate(aiRemoteSocketEvent,
                 Unmanaged.passUnretained(sink).toOpaque()) else {
                 throw AIBackendError(message: "设备同步连接初始化失败")
             }
-            if let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
-                cache.appendingPathComponent("session-recent.sqlite").path.withCString { maiSessionSyncSetCache(created, $0) }
-            }
+            folder.appendingPathComponent("messages.sqlite").path.withCString { maiSessionSyncSetCache(created, $0) }
             let started = url.withCString { address in
                 token.withCString { bearer in
                     certificate.withCString { pem in
@@ -2806,8 +2812,6 @@ final class AIAssistantModel: ObservableObject {
     private var pendingRemotePushSessions: Set<String> = []
     private var remotePublishRoots: [String: String] = [:]
     private var remotePushTask: Task<Void, Never>?
-    private var remoteBackfillTask: Task<Void, Never>?
-    private var pendingBackfillSessions: [String] = []
     private var remoteCommandsInProgress: Set<String> = []
     @Published private(set) var pendingRemoteSelection: AIRemoteSession?
     private var pendingRemoteSelectionStarted = Date.distantPast
@@ -3132,7 +3136,7 @@ final class AIAssistantModel: ObservableObject {
     func publishSessionModelUITestState(_ data: Data) async throws {
         guard ProcessInfo.processInfo.arguments.contains("--ai-remote-session-model-ui-test") else { return }
         let state = try JSONDecoder().decode(AIResponse.self, from: data)
-        try await publishLocalPage(state, sessionID: state.session ?? "", backfill: false)
+        try await publishLocalPage(state, sessionID: state.session ?? "")
     }
 
     func reconnectSessionModelUITestPeer() async {
@@ -3394,9 +3398,6 @@ final class AIAssistantModel: ObservableObject {
         remotePoll = nil
         remotePushTask?.cancel()
         remotePushTask = nil
-        remoteBackfillTask?.cancel()
-        remoteBackfillTask = nil
-        pendingBackfillSessions.removeAll()
         pendingRemotePushSessions.removeAll()
         remotePublishRoots.removeAll()
         initiallyPublishedSessions.removeAll()
@@ -3467,8 +3468,8 @@ final class AIAssistantModel: ObservableObject {
                     }
                 }
                 // 仅真正的根房间 publisher 注册并消费独立的 remote 更新队列。
-                let state = try await backend.remoteSnapshot(session: root, limit: 20, includeMessageUpdates: true)
-                try await publishLocalPage(state, sessionID: root, backfill: false)
+                let state = try await backend.remoteSnapshot(session: root, limit: 1, includeMessageUpdates: true)
+                try await publishLocalPage(state, sessionID: root)
             } catch {
                 initiallyPublishedSessions.remove(publishSessionID)
                 logAIHistoryEvent("remote-push snapshot failed: \(error.localizedDescription)")
@@ -3484,11 +3485,13 @@ final class AIAssistantModel: ObservableObject {
         try await remoteTransport.publish(sessionID: sessionID, data: data)
     }
 
-    private func publishLocalPage(_ state: AIResponse, sessionID: String,
-                                  backfill: Bool) async throws {
+    private func publishLocalPage(_ state: AIResponse, sessionID: String) async throws {
         let value = try remoteHistoryPayload(state)
+        // The snapshot also contains a local page. Only IDs from events
+        // belong on the live link, even on the very first registration.
+        let changed = Set((state.messageUpdates ?? []).map { $0.id })
         let messages = value["messages"] as? [[String: Any]] ?? []
-        for message in messages {
+        for message in messages where changed.contains(message["id"] as? String ?? "") {
             guard let messageID = message["id"] as? String else { continue }
             let messageBytes = try JSONSerialization.data(
                 withJSONObject: message, options: .sortedKeys)
@@ -3504,7 +3507,6 @@ final class AIAssistantModel: ObservableObject {
             try await publishSessionConfigurationFrame(sessionID: sessionID, data: encoded)
             publishedRemoteMessageDigests[key] = messageDigest
             publishedRemoteStateDigests[sessionID] = try remotePublishedStateDigest(published)
-            if backfill { try await Task.sleep(for: .milliseconds(250)) }
         }
         // 大根消息可能暂时裁掉投影；紧接着用无正文的小状态帧恢复，历史和当前问题不被截断。
         var frame = value
@@ -3543,38 +3545,6 @@ final class AIAssistantModel: ObservableObject {
         return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
     }
 
-    private func scheduleBackfill(_ sessionID: String) {
-        guard !pendingBackfillSessions.contains(sessionID) else { return }
-        pendingBackfillSessions.append(sessionID)
-        guard remoteBackfillTask == nil else { return }
-        remoteBackfillTask = Task { [weak self] in
-            guard let self else { return }
-            try? await Task.sleep(for: .seconds(2))
-            while !Task.isCancelled && !self.pendingBackfillSessions.isEmpty {
-                let sessionID = self.pendingBackfillSessions.removeFirst()
-                do {
-                    let latest = try await self.backend.remoteSnapshot(
-                        session: sessionID, limit: 20)
-                    guard let current = latest.messages, current.count == 20,
-                          let initialCursor = current.last?.id else { continue }
-                    var before = initialCursor
-                    repeat {
-                        let page = try await self.backend.remoteSnapshot(
-                            session: sessionID, beforeId: before, limit: 20)
-                        guard let messages = page.messages, !messages.isEmpty else { break }
-                        try await self.publishLocalPage(page, sessionID: sessionID,
-                                                        backfill: true)
-                        before = messages.last?.id ?? ""
-                        if messages.count < 20 { break }
-                    } while !Task.isCancelled && !before.isEmpty
-                } catch {
-                    self.initiallyPublishedSessions.remove(sessionID)
-                    logAIHistoryEvent("room backfill failed: \(error.localizedDescription)")
-                }
-            }
-            self.remoteBackfillTask = nil
-        }
-    }
     // Pure presentation lifecycle: standalone fixtures and the normal page use
     // the same activation state without forcing an isolated fixture to poll I/O.
     func setMessagePresentationPageActive(_ active: Bool) {
@@ -3765,7 +3735,6 @@ final class AIAssistantModel: ObservableObject {
                                 continue
                             }
                             self.initiallyPublishedSessions.remove(removed)
-                            self.pendingBackfillSessions.removeAll { $0 == removed }
                             self.publishedRemoteStateDigests.removeValue(forKey: removed)
                             self.publishedRemoteMessageDigests =
                                 self.publishedRemoteMessageDigests.filter {
@@ -3776,7 +3745,6 @@ final class AIAssistantModel: ObservableObject {
                             !self.initiallyPublishedSessions.contains(session.id) {
                             self.initiallyPublishedSessions.insert(session.id)
                             self.localSessionChanged(session.id)
-                            self.scheduleBackfill(session.id)
                         }
                     }
                     let envelopes = try await self.remoteTransport.poll()
@@ -5274,7 +5242,7 @@ final class AIAssistantModel: ObservableObject {
                             try await remoteTransport.publish(sessionID: envelope.sessionID,
                                 data: encoded)
                         } catch {
-                            result["warning"] = "附件已送达，历史记录正在重试同步"
+                            result["warning"] = "附件已送达，正在重试发送附件信息"
                             Task {
                                 for _ in 0..<5 {
                                     try? await Task.sleep(for: .seconds(2))

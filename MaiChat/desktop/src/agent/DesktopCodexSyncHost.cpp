@@ -117,8 +117,7 @@ QJsonObject messageJson(const QString& thread, const MaiConversationMessage& mes
 
 DesktopCodexSyncHost::DesktopCodexSyncHost(DesktopSessionSyncCoordinator& sync) : sync_(sync) {
     connect(&directoryTimer_, &QTimer::timeout, this, &DesktopCodexSyncHost::publishPresence);
-    for (auto* timer : {&historyTimer_, &flushTimer_, &directoryTimer_}) timer->setSingleShot(true);
-    connect(&historyTimer_, &QTimer::timeout, this, &DesktopCodexSyncHost::readNext);
+    for (auto* timer : {&flushTimer_, &directoryTimer_}) timer->setSingleShot(true);
     connect(&flushTimer_, &QTimer::timeout, this, &DesktopCodexSyncHost::flush);
 }
 void DesktopCodexSyncHost::attach(DesktopCodexBackend& backend) {
@@ -208,11 +207,6 @@ void DesktopCodexSyncHost::unshare(const QString& id) {
     listed_.remove(id);
     dirtyRooms_.remove(id);
     rooms_.remove(id);
-    if (readingRoom_ == id) {
-        reading_.clear();
-        readingRoom_.clear();
-        historyTimer_.start(0);
-    }
     for (const auto& key : pending_.keys())
         if (pending_.value(key).room == id) finish(key, failure(tr("此会话已停止共享")));
     sync_.finishDeletedRoom(id);
@@ -234,12 +228,6 @@ void DesktopCodexSyncHost::clearHistory(const QString& id, DesktopSessionSyncCoo
     rooms_[id] = {};
     rooms_[id].opened = true;
     dirtyRooms_.remove(id);
-    history_.removeIf([&](const auto& pair) { return pair.first == id; });
-    if (readingRoom_ == id) {
-        reading_.clear();
-        readingRoom_.clear();
-        historyTimer_.start(0);
-    }
     sync_.finishDeletedRoom(id);
     const QPointer<DesktopCodexSyncHost> owner(this);
     sync_.requester_("session-sync/room-delete", "POST", {{"session_id", id}},
@@ -372,14 +360,8 @@ void DesktopCodexSyncHost::relayEvent(const QString& room, MaiConversationEvent 
                            {"nextOffset", page->hasMore ? text(page->nextCursor).toLongLong() : 0},
                            {"hasMore", page->hasMore}});
     }
-    if (const auto* page = std::get_if<MaiConversationHistoryResult>(&body)) {
-        const auto request = text(page->requestId);
-        if (readingRoom_ == room && reading_ == request) observe(room, "history_page", request, {event}, {});
-        return;
-    }
     if (const auto* failed = std::get_if<MaiConversationFailure>(&body)) {
         const auto request = text(failed->requestId);
-        if (readingRoom_ == room && reading_ == request) return observe(room, "error", request, {}, "history_failed");
         const auto ticket = channel->inputs.value(request, request);
         if (pending_.contains(ticket) && pending_.value(ticket).room == room)
             finish(ticket, failure(tr("宿主机未确认此操作，请先核对会话")));
@@ -425,13 +407,9 @@ void DesktopCodexSyncHost::disconnected() {
     // A fresh login needs a complete first page, even for rows that were
     // already delivered live to the preceding connection.
     for (auto& room : rooms_) {
-        room.liveIds.clear();
         room.dirty.clear();
     }
     listed_.clear();
-    reading_.clear();
-    history_.clear();
-    historyTimer_.stop();
     flushTimer_.stop();
     for (auto& command : pending_) command.login.clear();
 }
@@ -498,14 +476,12 @@ void DesktopCodexSyncHost::publishPresence() {
                     if (!self.sync_.initiallyPublishedSessions_.contains(id)) {
                         self.sync_.initiallyPublishedSessions_.insert(id);
                         self.dirtyRooms_.insert(id);
-                        self.history_.enqueue({id, {}});
                     }
                 }
                 // Omission from a bounded catalog is never a deletion.
                 for (const auto& old : self.sync_.initiallyPublishedSessions_ - ids)
                     self.sync_.initiallyPublishedSessions_.remove(old);
                 if (!self.flushTimer_.isActive()) self.flushTimer_.start(0);
-                if (!self.historyTimer_.isActive()) self.historyTimer_.start(0);
                 // Other devices can immediately read the new thread only
                 // after the service has committed its presence. finish() may
                 // synchronously publish another catalog or retire this owner.
@@ -520,34 +496,6 @@ void DesktopCodexSyncHost::publishPresence() {
             if (std::exchange(self.refresh_, false)) self.publishPresence();
         });
 }
-void DesktopCodexSyncHost::readNext() {
-    if (!valid() || !reading_.isEmpty()) return;
-    while (!history_.isEmpty()) {
-        const auto [thread, cursor] = history_.dequeue();
-        if (!listed_.contains(thread)) continue;
-        // Let live commands and pending publishes drain before requesting
-        // another page. Never keep a backlog of decoded pages in the GUI.
-        if (sync_.pendingMessagePublishes_.value(thread) > 0 || !rooms_[thread].dirty.isEmpty()) {
-            history_.enqueue({thread, cursor});
-            historyTimer_.start(300);
-            return;
-        }
-        if (cursor.isEmpty()) rooms_[thread].liveIds.clear();
-        readingRoom_ = thread;
-        reading_ = nextRequest();
-        if (auto share = shared_.value(thread); share && canShare()) {
-            share->port->dispatch({share->scope,reading_.toStdString(),MaiConversationHistoryRead{cursor.toStdString(),20}});
-            return;
-        }
-        if (thread.startsWith("hcx_") || !ownerActive()) { reading_.clear(); continue; }
-        if (backend_->runtime_->dispatch({{"command", "sync_history"}, {"request_id", reading_},
-                {"thread_id", thread}, {"cursor", cursor.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(cursor)}, {"limit", 20}}))
-            return;
-        reading_.clear();
-        sync_.initiallyPublishedSessions_.remove(thread);
-    }
-}
-
 void DesktopCodexSyncHost::flush() {
     if (!valid()) return;
     const auto dirty = std::exchange(dirtyRooms_, {});
@@ -903,15 +851,6 @@ void DesktopCodexSyncHost::finish(const QString& id, const QJsonObject& result) 
 void DesktopCodexSyncHost::observe(const QString& thread, const QString& kind, const QString& request,
                                    const std::vector<MaiConversationEvent>& events, const QString& detail) {
     if (shared_.contains(thread) ? !canShare() : !ownerActive()) return;
-    if (!reading_.isEmpty() && reading_ == request && thread == readingRoom_) {
-        reading_.clear();
-        if (!valid() || !listed_.contains(thread)) {
-            historyTimer_.start(100);
-            return;
-        }
-        if (kind == "error") sync_.initiallyPublishedSessions_.remove(thread);
-        historyTimer_.start(300);
-    }
     if (pending_.contains(request)) {
         const auto command = pending_.value(request);
         const auto action = command.operation.value("action").toString();
@@ -1013,13 +952,12 @@ void DesktopCodexSyncHost::observe(const QString& thread, const QString& kind, c
     if (!rooms_.contains(thread)) return;
     auto& room = rooms_[thread];
     bool changed = false;
-    const auto update = [&](const MaiConversationMessage& message, bool history) {
+    const auto update = [&](const MaiConversationMessage& message) {
         auto row = messageJson(thread, message);
         if (row.isEmpty()) return;
         const auto key = row.value("id").toString();
         if (const auto* original = inputParts_.object(thread + ":" + key))
             row.insert("parts", *original);
-        if (history && room.liveIds.contains(key)) return;
         // Emit only metadata. An explicit same-account disclosure resolves
         // the field from the original store, including after a cold restart.
         if (!shared_.contains(thread) && backend_ && backend_->runtime_->supportsToolFields() &&
@@ -1049,17 +987,13 @@ void DesktopCodexSyncHost::observe(const QString& thread, const QString& kind, c
             auto* preview = new QString(text(part.text).left(2000));
             previews_.insert(thread + ":" + key, preview, 128 + int(preview->size()) * 2);
         }
-        if (!sync_.connected_) return;  // Reconnect reads the canonical store.
-        if (!history) {
-            if (room.liveIds.size() >= 256) room.liveIds.clear();
-            room.liveIds.insert(key);
-        }
+        if (!sync_.connected_) return;  // Offline messages stay on their owner.
         if (QJsonDocument(row).toJson(QJsonDocument::Compact).size() > 72 * 1024) {
             row.insert("parts", QJsonArray{QJsonObject{{"id", key}, {"kind", "text"},
                 {"text", tr("消息过长，请在所属电脑查看完整内容")}}});
         }
         if (!room.dirty.contains(key) && room.dirty.size() >= 64) {
-            // A burst larger than the live budget is recovered from Core.
+            // Bound the in-flight event set without scheduling any history upload.
             room.dirty.erase(room.dirty.begin());
             sync_.initiallyPublishedSessions_.remove(thread);
         }
@@ -1068,18 +1002,15 @@ void DesktopCodexSyncHost::observe(const QString& thread, const QString& kind, c
     };
     for (const auto& event : events) {
         const auto& body = event.body;
-        if (const auto* page = std::get_if<MaiConversationHistoryResult>(&body)) {
-            if (!request.startsWith("sync-") || !listed_.contains(thread) || !valid()) continue;
-            for (const auto& message : page->messages) update(message, true);
-            if (page->hasMore) history_.enqueue({thread, text(page->nextCursor)});
-        } else if (const auto* message = std::get_if<MaiConversationMessage>(&body)) {
+        // A local history read (including a quote lookup) is never a live event.
+        if (const auto* message = std::get_if<MaiConversationMessage>(&body)) {
             const auto key = text(message->id);
             if (message->role == MaiConversationRole::Assistant && message->completedMillis == 0 &&
                 !message->parts.empty() && message->parts.front().kind == MaiConversationPartKind::Text &&
                 message->parts.front().text.size() <= 72 * 1024 && room.streaming.size() < 16)
                 room.streaming.insert(key, *message);
             else room.streaming.remove(key);
-            update(*message, false);
+            update(*message);
         } else if (const auto* delta = std::get_if<MaiConversationTextDelta>(&body)) {
             auto it = room.streaming.find(text(delta->messageId));
             if (it != room.streaming.end() && it->parts.front().text.size() < 72 * 1024) {

@@ -3840,6 +3840,8 @@ final class AIAssistantUITests: XCTestCase {
         app.launchEnvironment["MAICHAT_LOCAL_UI_CA_BASE64"] = certificate.base64EncodedString()
         app.launch()
         guard app.buttons["创作中心"].waitForExistence(timeout: 30) else { XCTFail("测试账号未进入主界面"); return }
+        // An empty simulator shows the optional notification primer on first launch.
+        if app.buttons["稍后"].waitForExistence(timeout: 3) { app.buttons["稍后"].tap() }
         let loaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             !app.staticTexts["正在加载"].exists && app.buttons["创作中心"].isHittable
         }, object: nil)
@@ -3881,9 +3883,9 @@ final class AIAssistantUITests: XCTestCase {
             let status = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
             let envelopes = try XCTUnwrap(status["envelopes"] as? [[String: Any]])
             let receipts = envelopes.filter { $0["kind"] as? String == "session.receipt" }
-            // Initial recent page followed by one or more coalesced changes.
-            // A receipt alone would not prove that the observer caught up.
-            XCTAssertEqual(status["pages"] as? Int, 1)
+            // Viewing and reopening use the device's own timeline.
+            XCTAssertEqual(status["pages"] as? Int, 0)
+            XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "这条历史来自本机假 Mac")).firstMatch.exists)
             XCTAssertGreaterThanOrEqual(status["deltas"] as? Int ?? 0, 1)
             XCTAssertEqual(receipts.count, 3)
             XCTAssertTrue(receipts.allSatisfy { $0["acked_at"] as? Int64 != nil })
@@ -3891,6 +3893,25 @@ final class AIAssistantUITests: XCTestCase {
         let after = XCTAttachment(screenshot: app.screenshot()); after.name = "remote-three-inputs-owner-confirmed"
         after.lifetime = .keepAlways; add(after)
         XCTAssertFalse(app.staticTexts["所属设备需更新后才能接收补充"].exists)
+        if maiim {
+            // Relaunch the actual app. The fixture has no history endpoint
+            // for this room and never rebroadcasts previously delivered rows.
+            app.terminate()
+            app.launch()
+            guard app.buttons["创作中心"].waitForExistence(timeout: 20) else { XCTFail("重启后未登录"); return }
+            if app.buttons["稍后"].waitForExistence(timeout: 2) { app.buttons["稍后"].tap() }
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.93)).tap()
+            guard app.buttons["对话列表"].waitForExistence(timeout: 20) else { XCTFail("重启后未进入创作中心"); return }
+            app.buttons["对话列表"].tap()
+            guard remote.waitForExistence(timeout: 20) else { XCTFail("重启后目录未就绪"); return }
+            remote.tap()
+            let saved = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "queue-pipeline-B")).firstMatch
+            XCTAssertTrue(saved.waitForExistence(timeout: 10))
+            let (last, _) = try await URLSession.shared.data(from: URL(string: base + "/test/status")!)
+            let report = try XCTUnwrap(JSONSerialization.jsonObject(with: last) as? [String: Any])
+            XCTAssertEqual(report["pages"] as? Int, 0)
+            XCTAssertEqual(report["deltas"] as? Int, 3)
+        }
     }
 
     @MainActor func testNormalAppReadsAndControlsLocalFakeMacSession() async throws {

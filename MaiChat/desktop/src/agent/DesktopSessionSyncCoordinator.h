@@ -151,7 +151,6 @@ private:
     void checkImageWork();
     void cancelImageWork();
     void restorePublishedRoomState(const QString& sessionId);
-    void processBackfillPage();
 
     friend class DesktopCodexSyncHost;
     std::unique_ptr<DesktopCodexSyncHost> codex_;
@@ -170,7 +169,6 @@ private:
     QTimer snapshotTimer_;
     // parentId 创建后不变；每个安装实例内缓存变更来源的根房间，逐字 delta 不重复查库。
     QHash<QString, QString> snapshotRootOwners_;
-    QTimer backfillTimer_;
     QString deviceId_;
     QString deviceName_;
     QString localLoginSession_;
@@ -189,8 +187,6 @@ private:
     QHash<QString, QSet<QString>> pendingMessageUpdates_;
     QSet<QString> initiallyPublishedSessions_;
     QSet<QString> pendingAttachmentCleanupRooms_;
-    QQueue<QString> backfillSessions_;
-    QHash<QString, QString> backfillBefore_;
     QHash<QString, QByteArray> publishedMessageDigests_;
     QHash<QString, QByteArray> publishedStateDigests_;
     // 裁过显示投影的消息帧全部确认后，再补最新完整小状态；旧回执不覆盖新代次。

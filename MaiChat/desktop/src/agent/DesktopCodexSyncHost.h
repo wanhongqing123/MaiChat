@@ -67,7 +67,6 @@ private:
         QHash<QString, MaiConversationQuestion> questions;
         QMap<QString, QJsonObject> dirty;
         QHash<QString, MaiConversationMessage> streaming;
-        QSet<QString> liveIds;
         bool opened = false;
     };
     struct Command {
@@ -112,7 +111,6 @@ private:
     QCache<QString, ToolTarget> nativeTools_{8192};
     QCache<QString, QString> toolCursors_{512};
     QCache<QString, QString> previews_{4 * 1024 * 1024};
-    void readNext();
     void flush();
     void finish(const QString& id, const QJsonObject& result);
     void observe(const QString& thread, const QString& kind, const QString& request,
@@ -121,11 +119,9 @@ private:
     QPointer<DesktopCodexBackend> backend_;
     QHash<QString, Room> rooms_;
     QSet<QString> listed_, dirtyRooms_;
-    QQueue<QPair<QString, QString>> history_;
-    QString reading_, readingRoom_;
     QHash<QString, Command> pending_;
     QHash<QString, Result> results_;
     QQueue<QString> resultOrder_;
-    QTimer flushTimer_, historyTimer_, directoryTimer_;
+    QTimer flushTimer_, directoryTimer_;
     bool publishing_ = false, refresh_ = false;
 };

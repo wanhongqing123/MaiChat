@@ -10,7 +10,7 @@
 void MaiThread::setCurrentName(const std::string&) {}
 
 int main(int argc,char** argv) {
-    if (argc!=4) return 2;
+    if (argc!=5) return 2;
     std::ifstream pem(argv[2]);
     std::string ca((std::istreambuf_iterator<char>(pem)),{});
     std::mutex output;
@@ -23,7 +23,7 @@ int main(int argc,char** argv) {
         if (event==E::Error) std::cout<<"{\"type\":\"error\"}"<<std::endl;
     });
     if (!socket.start({"wss://localhost:"+std::to_string(std::stoi(argv[1]))+
-            "/api/v1/session-sync/ws",argv[3],ca,{},{}})) return 3;
+            "/api/v1/session-sync/ws",argv[3],ca,{},argv[4]})) return 3;
     std::string line;
     while (std::getline(std::cin,line)) if (!socket.send(line)) return 4;
     socket.stop();

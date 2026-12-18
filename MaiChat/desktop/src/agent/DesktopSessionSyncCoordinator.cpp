@@ -89,9 +89,6 @@ DesktopSessionSyncCoordinator::DesktopSessionSyncCoordinator(Requester requester
         pendingSnapshotSessions_.clear();
         for (const QString& session : sessions) publishSnapshot(session);
     });
-    backfillTimer_.setSingleShot(true);
-    backfillTimer_.setInterval(5000);
-    connect(&backfillTimer_, &QTimer::timeout, this, [this] { processBackfillPage(); });
     imageWorkTimer_.setInterval(100);
     connect(&imageWorkTimer_, &QTimer::timeout, this, [this] { checkImageWork(); });
 }
@@ -136,9 +133,6 @@ void DesktopSessionSyncCoordinator::connectionLost() {
     messagePublishRevisions_.clear();
     roomStateRestoresPending_.clear();
     roomStateRestoresInFlight_.clear();
-    backfillTimer_.stop();
-    backfillSessions_.clear();
-    backfillBefore_.clear();
     const auto friends = std::exchange(friendCommands_, {});
     for (const auto& command : friends)
         command.done({}, tr("设备连接中断，操作状态未知，请先查看会话记录"));
@@ -664,13 +658,10 @@ DesktopSessionSyncHost* DesktopSessionSyncCoordinator::host() {
     pendingTaskEnvelopeIds_.clear();
     if (agent_) disconnect(agent_, nullptr, this, nullptr);
     snapshotTimer_.stop();
-    backfillTimer_.stop();
     pendingSnapshotSessions_.clear();
     pendingMessageUpdates_.clear();
     snapshotRootOwners_.clear();
     initiallyPublishedSessions_.clear();
-    backfillSessions_.clear();
-    backfillBefore_.clear();
     publishedMessageDigests_.clear();
     publishedStateDigests_.clear();
     ++publishEpoch_;
@@ -840,7 +831,6 @@ void DesktopSessionSyncCoordinator::publishPresence() {
                        if (initiallyPublishedSessions_.contains(id)) continue;
                        initiallyPublishedSessions_.insert(id);
                        scheduleSnapshot(id);
-                       backfillSessions_.enqueue(id);
                    }
                    for (const QString& oldId : initiallyPublishedSessions_ - currentIds) {
                        if (pendingAttachmentCleanupRooms_.contains(oldId)) continue;
@@ -882,7 +872,6 @@ void DesktopSessionSyncCoordinator::publishPresence() {
                                       }));
                                   });
                    }
-                   if (!backfillTimer_.isActive() && !backfillSessions_.isEmpty()) backfillTimer_.start(2000);
                    for (const auto& session : inputCommands_.keys()) dispatchQueuedInput(session);
                });
 }
@@ -890,8 +879,6 @@ void DesktopSessionSyncCoordinator::publishPresence() {
 void DesktopSessionSyncCoordinator::finishDeletedRoom(const QString& oldId) {
     cancelQueuedInputs(oldId, QStringLiteral("所属会话已删除，准备中的内容未受理"));
     initiallyPublishedSessions_.remove(oldId);
-    backfillSessions_.removeAll(oldId);
-    backfillBefore_.remove(oldId);
     publishedStateDigests_.remove(oldId);
     pendingMessageUpdates_.remove(oldId);
     desiredPublishedStates_.remove(oldId);
@@ -1575,30 +1562,24 @@ void DesktopSessionSyncCoordinator::publishSnapshot(const QString& sessionId) {
     DesktopSessionSyncHost* current = host();
     if (!current || sessionId.isEmpty()) return;
     configureImagePublicationScope();
-    QJsonObject page = current->historyPage(sessionId, {}, 20);
+    QJsonObject page = current->historyPage(sessionId, {}, 1);
     if (!page.value(QStringLiteral("ok")).toBool()) return;
-    QJsonArray messages = page.value(QStringLiteral("messages")).toArray();
+    // Registration publishes runtime state only. Read just the message IDs
+    // observed on the event bus since the last flush.
+    QJsonArray messages;
     auto updates = pendingMessageUpdates_.value(sessionId).values();
     std::sort(updates.begin(), updates.end());
     // 根 messages 保持原游标语义；这里仅为 publish 合入已知事件 owner，接收端按 ID 更新。
     for (int index = 0; index < qMin(20, updates.size()); ++index) {
         const auto id = updates[index];
         pendingMessageUpdates_[sessionId].remove(id);
-        // These IDs came from observed live events, never catalog or backfill.
         // The ordinary point read is already bounded to twenty messages. It
         // catches images appended after the completed tool part was announced,
         // while the next model response can still be running.
         current->enrollLiveImages(sessionId, id);
         const auto updated = current->messageUpdate(sessionId, id);
         if (updated.isEmpty()) continue;
-        bool replaced = false;
-        for (int item = 0; item < messages.size(); ++item)
-            if (messages[item].toObject().value(QStringLiteral("id")).toString() == id) {
-                messages[item] = updated;
-                replaced = true;
-                break;
-            }
-        if (!replaced) messages.append(updated);
+        messages.append(updated);
     }
     if (pendingMessageUpdates_.value(sessionId).isEmpty())
         pendingMessageUpdates_.remove(sessionId);
@@ -1606,38 +1587,6 @@ void DesktopSessionSyncCoordinator::publishSnapshot(const QString& sessionId) {
         scheduleSnapshot(sessionId);
     page.insert(QStringLiteral("messages"), messages);
     publishPage(sessionId, page);
-}
-
-void DesktopSessionSyncCoordinator::processBackfillPage() {
-    if (backfillSessions_.isEmpty()) return;
-    const QString sessionId = backfillSessions_.head();
-    DesktopSessionSyncHost* current = host();
-    if (!backfillBefore_.contains(sessionId)) {
-        const QJsonObject latest = current ? current->historyPage(sessionId, {}, 20) : QJsonObject{};
-        const QJsonArray recent = latest.value(QStringLiteral("messages")).toArray();
-        if (!latest.value(QStringLiteral("ok")).toBool() || recent.size() < 20) {
-            backfillSessions_.dequeue();
-        } else {
-            backfillBefore_.insert(sessionId, recent.last().toObject().value(QStringLiteral("id")).toString());
-        }
-        if (!backfillSessions_.isEmpty()) backfillTimer_.start(5000);
-        return;
-    }
-    const QJsonObject page =
-        current ? current->historyPage(sessionId, backfillBefore_.value(sessionId), 20) : QJsonObject{};
-    const QJsonArray messages = page.value(QStringLiteral("messages")).toArray();
-    if (!page.value(QStringLiteral("ok")).toBool() || messages.isEmpty()) {
-        backfillSessions_.dequeue();
-        backfillBefore_.remove(sessionId);
-    } else {
-        publishPage(sessionId, page);
-        backfillBefore_.insert(sessionId, messages.last().toObject().value(QStringLiteral("id")).toString());
-        if (messages.size() < 20) {
-            backfillSessions_.dequeue();
-            backfillBefore_.remove(sessionId);
-        }
-    }
-    if (!backfillSessions_.isEmpty()) backfillTimer_.start(5000);
 }
 
 void DesktopSessionSyncCoordinator::publishPage(const QString& sessionId, const QJsonObject& page) {

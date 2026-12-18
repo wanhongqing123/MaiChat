@@ -86,7 +86,11 @@ function sessionReceipts({db, device, now, wake, validId, validWorkspacePath, on
   const enqueue = db.prepare(`INSERT INTO sync_envelopes(account_id,to_slot,to_login_session_id,
     from_slot,from_login_session_id,client_message_id,session_id,kind,payload,created_at,expires_at,publication)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`);
-  const ack = db.prepare('UPDATE sync_envelopes SET acked_at=? WHERE id=? AND acked_at IS NULL');
+  // After the owner commits, retry identity lives in the receipt ledger.
+  // Discard prompt text and answers from the transient delivery queue.
+  const ack = db.prepare(`UPDATE sync_envelopes SET acked_at=?,
+    payload=json_object('request_id',json_extract(payload,'$.request_id'))
+    WHERE id=? AND acked_at IS NULL`);
   const calls = require('./maiim-actions').actions({db,device,now,wake,validId,validWorkspacePath,
     onlineMs,lifetimeMs,attachmentMs,maxPending,capacity,inFlight,reserve,lookup,enqueue,ack,record,
     delivered,maxOpen:MAX_OPEN_RECEIPTS});

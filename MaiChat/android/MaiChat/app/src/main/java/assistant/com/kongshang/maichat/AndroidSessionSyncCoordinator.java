@@ -85,8 +85,6 @@ final class AndroidSessionSyncCoordinator {
     private final Map<String, String> publishedMessageDigests = new ConcurrentHashMap<>();
     private final Map<String, String> publishedStateDigests = new ConcurrentHashMap<>();
     private final AIAssistantPublishPages pendingPublishPages = new AIAssistantPublishPages();
-    private final BlockingQueue<String> backfillSessions = new LinkedBlockingQueue<>(200);
-    private final Map<String, String> backfillBefore = new ConcurrentHashMap<>();
     private final Object socketLock = new Object();
     private volatile boolean closed;
     private volatile boolean connected;
@@ -95,7 +93,6 @@ final class AndroidSessionSyncCoordinator {
     private Thread listener;
     private volatile long lastPresence;
     private volatile String localLoginSessionId = "";
-    private long lastBackfill;
 
     private native long nativeCreate();
     private native void nativeSetCache(long handle, String path);
@@ -191,8 +188,6 @@ final class AndroidSessionSyncCoordinator {
             initiallyPublishedSessions.clear();
             publishedMessageDigests.clear();
             publishedStateDigests.clear();
-            backfillSessions.clear();
-            backfillBefore.clear();
             failResponses("设备同步连接中断");
             // Negotiated lifecycle requests survive until lookup or timeout.
             for (Map.Entry<String,PendingLifecycle> item : pendingLifecycle.entrySet())
@@ -309,7 +304,7 @@ final class AndroidSessionSyncCoordinator {
                         if (closed) return;
                         long handle = nativeCreate();
                         if (handle == 0) throw new IOException("设备同步连接初始化失败");
-                        nativeSetCache(handle, new java.io.File(context.getCacheDir(), "session-recent.sqlite").getPath());
+                        nativeSetCache(handle, new java.io.File(context.getNoBackupFilesDir(), "session-local.sqlite").getPath());
                         if (!nativeStart(handle, auth.sessionSyncWebSocketUrl(),
                             token, certificate, proxy)) {
                             nativeDestroy(handle);
@@ -365,7 +360,6 @@ final class AndroidSessionSyncCoordinator {
                         currentIds.add(id);
                         if (initiallyPublishedSessions.add(id)) {
                             dirtySessions.add(id);
-                            backfillSessions.offer(id);
                         }
                     }
                     for (String removed : new java.util.HashSet<>(initiallyPublishedSessions)) {
@@ -380,8 +374,6 @@ final class AndroidSessionSyncCoordinator {
                         }
                         initiallyPublishedSessions.remove(removed);
                         dirtySessions.remove(removed);
-                        backfillSessions.remove(removed);
-                        backfillBefore.remove(removed);
                         publishedStateDigests.remove(removed);
                         pendingPublishPages.discard(removed);
                         publishedMessageDigests.keySet().removeIf(
@@ -394,27 +386,8 @@ final class AndroidSessionSyncCoordinator {
                 for (String session : new java.util.HashSet<>(dirtySessions)) {
                     // 先移除再发布，发布中产生的 callback/hasMore 才能留下下一批，不能被末尾 remove 吞掉。
                     dirtySessions.remove(session);
-                    try { publishSession(session, ""); }
+                    try { publishSession(session); }
                     catch (Exception failure) { dirtySessions.add(session); throw failure; }
-                }
-                if (System.currentTimeMillis() - lastBackfill >= 5000 &&
-                    !backfillSessions.isEmpty()) {
-                    String session = backfillSessions.peek();
-                    String next;
-                    if (!backfillBefore.containsKey(session)) {
-                        CompletableFuture<JSONObject> first = new CompletableFuture<>();
-                        controller.historyForSync(session, "", 20, first::complete);
-                        JSONArray recent = first.get(15, TimeUnit.SECONDS).optJSONArray("messages");
-                        JSONObject oldest = recent == null ? null :
-                            recent.optJSONObject(recent.length() - 1);
-                        next = recent != null && recent.length() == 20 && oldest != null
-                            ? oldest.optString("id") : null;
-                    } else next = publishSession(session, backfillBefore.get(session));
-                    if (next == null || next.isEmpty()) {
-                        backfillSessions.poll();
-                        backfillBefore.remove(session);
-                    } else backfillBefore.put(session, next);
-                    lastBackfill = System.currentTimeMillis();
                 }
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
@@ -668,16 +641,22 @@ final class AndroidSessionSyncCoordinator {
     }
 
     static JSONArray publicationMessages(JSONObject page) {
-        java.util.LinkedHashMap<String, JSONObject> unique = new java.util.LinkedHashMap<>();
-        for (String field : new String[] {"messages", "messageUpdates"}) {
-            JSONArray source = page.optJSONArray(field);
-            if (source == null) continue;
-            for (int i = 0; i < source.length(); i++) {
-                JSONObject message = source.optJSONObject(i);
-                if (message != null && !message.optString("id").isEmpty()) unique.put(message.optString("id"), message);
-            }
+        // Only the native event queue is eligible. The snapshot page is
+        // local context and must not become a backfill after reconnect.
+        java.util.Map<String, JSONObject> unique = new java.util.LinkedHashMap<>();
+        JSONArray source = page.optJSONArray("messageUpdates");
+        if (source != null) for (int i = 0; i < source.length(); i++) {
+            JSONObject message = source.optJSONObject(i);
+            if (message != null && !message.optString("id").isEmpty()) unique.put(message.optString("id"), message);
         }
         JSONArray result = new JSONArray();
+        // Preserve the order of any active rows shared with the visible page.
+        JSONArray window = page.optJSONArray("messages");
+        if (window != null) for (int i = 0; i < window.length(); i++) {
+            JSONObject row = window.optJSONObject(i);
+            JSONObject event = row == null ? null : unique.remove(row.optString("id"));
+            if (event != null) result.put(event);
+        }
         for (JSONObject message : unique.values()) result.put(message);
         return result;
     }
@@ -703,19 +682,18 @@ final class AndroidSessionSyncCoordinator {
             publishPayload(payload.optString("session_id"), new JSONArray(), payload).toString().getBytes(StandardCharsets.UTF_8)));
     }
 
-    private String publishSession(String sessionId, String before) throws Exception {
+    private void publishSession(String sessionId) throws Exception {
+        final String before = "";
         JSONObject page = pendingPublishPages.page(sessionId, before);
         boolean retrying = page != null;
         if (page == null) {
             CompletableFuture<JSONObject> state = new CompletableFuture<>();
-            controller.historyForSync(sessionId, before, 20, before.isEmpty(), state::complete);
+            controller.historyForSync(sessionId, before, 1, true, state::complete);
             page = state.get(15, TimeUnit.SECONDS);
-            if (!page.optBoolean("ok")) return null;
+            if (!page.optBoolean("ok")) return;
             // Native 远端队列已被消费；全部原 ID 发布成功前，重试必须使用同一份捕获页。
             pendingPublishPages.remember(sessionId, before, page);
         }
-        JSONArray pagingMessages = page.optJSONArray("messages");
-        if (pagingMessages == null) pagingMessages = new JSONArray();
         JSONArray messages = publicationMessages(page);
         String stateDigest = publishedStateDigest(publishPayload(sessionId, new JSONArray(), page));
         for (int i = 0; i < messages.length(); i++) {
@@ -737,8 +715,6 @@ final class AndroidSessionSyncCoordinator {
         }
         pendingPublishPages.complete(sessionId, before);
         if (retrying || page.optBoolean("hasMessageUpdates")) schedulePublish(sessionId);
-        JSONObject oldest = pagingMessages.optJSONObject(pagingMessages.length() - 1);
-        return pagingMessages.length() == 20 && oldest != null ? oldest.optString("id") : null;
     }
 
     String localSlot() { return slot; }

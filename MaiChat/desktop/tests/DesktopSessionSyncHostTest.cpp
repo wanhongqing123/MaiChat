@@ -383,7 +383,7 @@ private slots:
     void coordinatorKeepsInputOrderDuringAttachmentPreparation();
     void coordinatorDropsPreparedInputWhenOwnerIsDestroyed();
     void coordinatorPublishesLocalMessagesToSharedRoom();
-    void coordinatorBackfillsOlderMessagesIntoSharedRoom();
+    void coordinatorSendsOnlyLiveChangesAfterRegistration();
     void coordinatorDeletesRoomWhenLocalSessionIsRemoved();
     void coordinatorReadsRemoteHistoryWithVerifiedChunks();
     void remotePanelShowsHistoryAndRoutesTextToOwner();
@@ -1681,6 +1681,8 @@ void DesktopSessionSyncHostTest::coordinatorBoundsMessageFramesAndRestoresFullQu
         [&] { return &controller; }, nullptr, QStringLiteral("synthetic-large-state"), QStringLiteral("Windows"));
     coordinator.start();
     coordinator.connectionReady();
+    // Only explicitly changed rows are eligible for live publication.
+    controller.storedMessageUpdated(root, QString::fromStdString(rootMessageId));
     QTRY_VERIFY_WITH_TIMEOUT(!published.isEmpty(), 5000);
     for (const auto& body : published)
         QVERIFY2(QJsonDocument(body).toJson(QJsonDocument::Compact).size() <= 95 * 1024,
@@ -1722,6 +1724,7 @@ void DesktopSessionSyncHostTest::coordinatorBoundsMessageFramesAndRestoresFullQu
         std::get<MaiToolPart>(message.parts.front().body).output.assign(24400, answerFill);
         store.value()->putMessage(childId, message);
         controller.agent().eventBus().publish(idle);
+        controller.storedMessageUpdated(root, QString::fromStdString(rootMessageId));
         return true;
     };
     QVERIFY(updateStoredState('S', 'A'));
@@ -3733,7 +3736,7 @@ void DesktopSessionSyncHostTest::coordinatorPublishesLocalMessagesToSharedRoom()
     QVERIFY(sawUser && sawAssistant);
 }
 
-void DesktopSessionSyncHostTest::coordinatorBackfillsOlderMessagesIntoSharedRoom() {
+void DesktopSessionSyncHostTest::coordinatorSendsOnlyLiveChangesAfterRegistration() {
     AgentController::ModelConfig model;
     AgentController controller(model, {});
     const QString sessionId = controller.createSession({}, QStringLiteral("长会话"));
@@ -3747,7 +3750,8 @@ void DesktopSessionSyncHostTest::coordinatorBackfillsOlderMessagesIntoSharedRoom
     QTRY_VERIFY_WITH_TIMEOUT(!controller.agent().isBusy(sessionId.toStdString()), 3000);
     const auto history = controller.agent().listMessagesPage(sessionId.toStdString(), "", 100);
     QVERIFY(history.size() > 20);
-    const QString oldest = QString::fromStdString(history.back().id);
+    // Drain any UI events queued before the coordinator was attached.
+    QCoreApplication::processEvents();
     QSet<QString> published;
     DesktopSessionSyncCoordinator coordinator(
         [&](const QString& path, const QByteArray&, const QJsonObject& body,
@@ -3760,7 +3764,12 @@ void DesktopSessionSyncHostTest::coordinatorBackfillsOlderMessagesIntoSharedRoom
         [&] { return &controller; }, nullptr, QStringLiteral("test-install"), QStringLiteral("Mac"));
     coordinator.start();
     coordinator.connectionReady();
-    QTRY_VERIFY_WITH_TIMEOUT(published.contains(oldest), 15'000);
+    QTest::qWait(2300); // Past the former initial backfill timer.
+    QVERIFY(published.isEmpty());
+    const QString changed = QString::fromStdString(history.front().id);
+    controller.storedMessageUpdated(sessionId, changed);
+    QTRY_COMPARE_WITH_TIMEOUT(published.size(), 1, 5000);
+    QVERIFY(published.contains(changed));
 }
 
 void DesktopSessionSyncHostTest::coordinatorDeletesRoomWhenLocalSessionIsRemoved() {

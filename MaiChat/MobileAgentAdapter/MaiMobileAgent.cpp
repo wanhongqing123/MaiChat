@@ -1108,8 +1108,15 @@ struct MaiMobileAgent {
                     errors.erase(event.sessionId);
                 if (trackMessageUpdates && !event.messageId.empty())
                     pendingMessageUpdates[event.sessionId].insert(event.messageId);
-                if (!event.messageId.empty() && remoteTrackedRoots.count(event.sessionId) != 0)
-                    remotePendingMessageUpdates[event.sessionId].insert(event.messageId);
+                // The first user event can precede directory registration.
+                // Buffer IDs only, with a bound for unregistered child rooms.
+                if (!event.messageId.empty() && (remoteTrackedRoots.count(event.sessionId) ||
+                    (changeHandler && (remotePendingMessageUpdates.count(event.sessionId) ||
+                                       remotePendingMessageUpdates.size() < 256)))) {
+                    auto& pendingIds = remotePendingMessageUpdates[event.sessionId];
+                    if (remoteTrackedRoots.count(event.sessionId) || pendingIds.size() < 64)
+                        pendingIds.insert(event.messageId);
+                }
                 if (event.type == MaiEventType::SessionDeleted) {
                     remoteTrackedRoots.erase(event.sessionId);
                     remotePendingMessageUpdates.erase(event.sessionId);

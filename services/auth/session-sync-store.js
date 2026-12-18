@@ -83,6 +83,12 @@ function openSessionSyncStore(filename) {
     );
     CREATE INDEX IF NOT EXISTS sync_room_messages_page
       ON sync_room_messages(account_id, owner_slot, session_id, message_id DESC);
+    -- Authorization metadata only. No message or tool bodies.
+    CREATE TABLE IF NOT EXISTS maiim_image_grants (
+      account_id TEXT NOT NULL, owner_slot TEXT NOT NULL, session_id TEXT NOT NULL,
+      message_id TEXT NOT NULL, payload TEXT NOT NULL,
+      PRIMARY KEY(account_id,owner_slot,session_id,message_id)
+    );
     CREATE TABLE IF NOT EXISTS sync_room_state (
       account_id TEXT NOT NULL,
       owner_slot TEXT NOT NULL,

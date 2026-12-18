@@ -28,7 +28,7 @@ async function run() {
   };
   let wss=0,seq=0,dropped=0,packets=0,blocked=false,loss=false;
   function client(name,port,ca) {
-    const proc=spawn(resolve(process.argv[2]),[String(port),ca,name],{stdio:['pipe','pipe','inherit']});
+    const proc=spawn(resolve(process.argv[2]),[String(port),ca,name,join(dir,name+'.sqlite')],{stdio:['pipe','pipe','inherit']});
     children.push(proc);
     const frames=[],waiters=[];
     createInterface({input:proc.stdout}).on('line',text=>{
@@ -71,6 +71,14 @@ async function run() {
       return {accountId:'fixture',slot:name==='owner'?'windows':name==='cold'?'android_phone':'ios_phone',loginSessionId:name};
     };
     const service=createSessionSyncService({db,authorize});
+    // Fail the run if the product client issues a remote transcript read,
+    // even if the service would have returned an empty page.
+    let remoteReads=0;
+    const handle=service.handle;
+    service.handle=request=>{
+      if (/\/(history|room\.sync)(\?|$)/.test(request.path)) ++remoteReads;
+      return handle(request);
+    };
     const temp=await udp(0);
     const port=temp.address().port;
     temp.close(); sockets.pop();
@@ -120,12 +128,30 @@ async function run() {
     assert.ok(epoch);
     assert.equal(wss,0);
     if (!profile) console.log('Two authenticated QUIC peers, no WSS upgrades');
-    const text='history'.repeat(10000);
+    const localPage={owner_slot:'windows',session_id:'room',limit:8,before:''};
+    const text='live'.repeat(128);
+    const sendRow=async (id,text)=>owner.request('publish',{session_id:'room',messages:[{
+      id,role:'assistant',created:1,completed:2,active:false,parts:[{id:'part_1',kind:'text',text}]}],
+      busy:true,turnId:'turn'});
+    await sendRow('msg_old','prior to opening');
+    assert.deepEqual((await phone.request('history',localPage)).messages,[]);
+    await phone.next('live subscription',x=>x.type==='room.update' && x.body.messages.length===0);
+
     await owner.request('publish',{session_id:'room',messages:[{id:'msg_1',role:'assistant',created:1,completed:2,
       active:false,parts:[{id:'part_1',kind:'text',text}]}],busy:true,turnId:'turn'});
+    await phone.next('live row',x=>x.type==='room.update' && x.body.messages[0]?.id==='msg_1');
+    assert.equal((await phone.request('history',localPage)).messages.length,1);
+    assert.equal(remoteReads,0);
+    for (const table of ['sync_room_messages','maiim_room_changes'])
+      assert.equal(db.prepare('SELECT count(*) n FROM '+table).get().n,0);
+    assert.equal(db.prepare('SELECT count(*) n FROM sync_envelopes WHERE publication=1').get().n,0);
     const route={to_slot:'windows',to_login_session_id:'owner',session_id:'room',session_epoch:epoch};
     loss=true;
-    if (profile) return await profile.measure({phone,owner,route,text,db,upgrades:()=>wss});
+    if (profile) {
+      await profile.measure({phone,owner,route,text,db,upgrades:()=>wss});
+      assert.equal(remoteReads,0);
+      return;
+    }
     const history=phone.request('history',{owner_slot:'windows',session_id:'room',limit:8,before:''});
     const stopStart=performance.now();
     const stop=await phone.request('session.control',{...route,action:'stop',target_id:'turn',request_id:'stop1'});
@@ -159,8 +185,9 @@ async function run() {
     assert.equal(db.prepare("SELECT count(*) n FROM sync_envelopes WHERE kind='session.input'").get().n,20);
     console.log('20 inputs, one duplicate retried, 20 deliveries. Receipt p50/p95 ms',Math.round(times[9]),Math.round(times[18]));
     assert.equal(wss,0);
+    assert.equal(db.prepare("SELECT count(*) n FROM sync_envelopes WHERE kind='session.input' AND json_extract(payload,'$.text') IS NOT NULL").get().n,0);
     assert.ok(dropped>0);
-    console.log('History and stop receipt intact under loss', {packets,dropped});
+    console.log('Local timeline and stop receipt intact under loss', {packets,dropped});
     loss=false;
     blocked=true;
     const query={...route,request_ids:['stop1']};
@@ -172,6 +199,9 @@ async function run() {
     await phone.presence();
     assert.equal((await phone.request('session.query',query)).receipts[0].state,'applied');
     assert.equal(db.prepare("SELECT count(*) n FROM sync_envelopes WHERE kind='session.control'").get().n,1);
+    await phone.next('restored catalog',x=>x.type==='catalog' && x.sessions.some(s=>s.id==='room'));
+    assert.equal((await phone.request('history',localPage)).messages[0].parts[0].text,text);
+    assert.equal(remoteReads,0);
     console.log('UDP blackhole -> WSS, original receipt recovered, no control replay',Math.round(performance.now()-started),'ms');
     const start=performance.now();
     const cold=client('cold',publicPort,certificate);

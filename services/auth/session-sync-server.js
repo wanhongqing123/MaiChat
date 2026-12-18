@@ -1,6 +1,7 @@
 'use strict';
 
 const http = require('node:http');
+const {createHash}=require('node:crypto');
 const { wireFor } = require('./maiim-wire');
 const { WebSocket, WebSocketServer } = require('ws');
 const { openSessionSyncStore } = require('./session-sync-store');
@@ -94,7 +95,7 @@ function attachWebSocket(server, service, authorize = async () => null, options 
     let alive = true;
     let announced = false;
     let directory, wire, resolving;
-    let incremental = false, releaseObserver, catalogTimer, snapshot;
+    let incremental = false, localTimeline = false, releaseObserver, catalogTimer, snapshot;
     let catalogRevision = 0, catalogReading = false, catalogDirty = false;
     const identity = row => row.device_slot + '/' + row.id;
     // One synchronous write per directory. Split large directories on row
@@ -236,7 +237,7 @@ function attachWebSocket(server, service, authorize = async () => null, options 
       const op = frame?.op;
       if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id) ||
           !['presence', 'catalog', 'send', 'ack', 'publish', 'history',
-            'room-delete', 'friend-session', 'reauth', 'room.sync', 'heartbeat', 'session.submit', 'session.control', 'session.commit', 'session.query',
+            'room.live','room.follow','room-delete', 'friend-session', 'reauth', 'room.sync', 'heartbeat', 'session.submit', 'session.control', 'session.commit', 'session.query',
             'session.invoke','session.resolve','session.lookup'].includes(op) ||
           !frame.body || typeof frame.body !== 'object' || Array.isArray(frame.body)) {
         socket.close(1008, 'Invalid device request');
@@ -308,6 +309,10 @@ function attachWebSocket(server, service, authorize = async () => null, options 
             body: { error: 'Device presence is required' } });
           return;
         }
+        if (localTimeline && ['room.sync','publish','history'].includes(op)) {
+          send(socket,{type:'response',id,status:409,body:{error:'Session history is local'}});
+          return;
+        }
         if ((op==='room.sync' || op==='heartbeat') && !incremental) {
           send(socket,{type:'response',id,status:409,body:{error:'Negotiate sync first'}});
           return;
@@ -319,7 +324,18 @@ function attachWebSocket(server, service, authorize = async () => null, options 
         const result = await call(method, path, frame.body);
         if (result.statusCode===200 && op==='presence' && frame.body.maiim_sync===1 && service.observe && options.incremental!==false) {
           incremental = true;
-          releaseObserver ??= service.observe(principal);
+          // The authenticated socket owns its subscriptions. A replaced
+          // login or closed socket must never receive delayed live events.
+          releaseObserver ??= service.observe(principal, event=>{
+            if (sockets.get(route)===socket && announced) send(socket,event);
+          });
+          localTimeline=frame.body.maiim_local===1;
+          result.body.maiim_local=1;
+          // A new viewer login must not hide that installation's own rows.
+          // Derive this partition from the authenticated account, never a
+          // caller-provided account identifier. It is not a routing grant.
+          result.body.timeline_scope=createHash('sha256').update(JSON.stringify([
+            principal.accountId,principal.slot,frame.body.device_id])).digest('hex');
           result.body.maiim_sync = 1;
           result.body.maiim_parts = 1;
           if (frame.body.maiim_wire===1 && options.binary!==false) {
@@ -365,7 +381,7 @@ function attachWebSocket(server, service, authorize = async () => null, options 
         live = live.then(execute).catch(failed);
       } else if (op === 'ack') {
         acknowledgements = acknowledgements.then(execute).catch(failed);
-      } else if (op === 'history' || op === 'room.sync' || op === 'catalog' || op === 'publish') {
+      } else if (op === 'history' || op === 'room.sync' || op === 'catalog' || op === 'publish' || op==='room.live') {
         background = background.then(execute).catch(failed);
       } else {
         const barrier = Promise.all([live, acknowledgements, background]).then(execute).catch(failed);

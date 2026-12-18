@@ -64,6 +64,9 @@ let commitAttempts = 0;
 let genericInputAcks = 0;
 let inputGeneration = 0;
 let pages = 0, deltas = 0;
+// Observe the phone's live events in this disposable fixture. The product
+// no longer exposes a transcript endpoint to the simulated Mac.
+const phoneApprovals=new Map(), promptIds=new Set();
 
 const phoneService = {...sync, async handle(request) {
   if (request.path === '/v1/session-sync/ack' && request.body.ids.some(id =>
@@ -79,6 +82,14 @@ const phoneService = {...sync, async handle(request) {
     }
   }
   const answer = await sync.handle(request);
+  if (request.path === '/v1/session-sync/room.live' && answer.statusCode===200) {
+    phoneApprovals.set(request.body.session_id,request.body.permissions||[]);
+    for (const message of request.body.messages) {
+      if (phoneInput && message.role==='user' && message.parts.some(part=>part.text===phoneInput.text))
+        promptIds.add(message.id);
+    }
+  }
+  if (request.path.startsWith('/v1/session-sync/history?')) ++pages;
   if (request.path === '/v1/session-sync/room.sync' && request.body.session_id === sessionID) {
     if (answer.body.mode === 'page') ++pages;
     if (answer.body.mode === 'delta') ++deltas;
@@ -121,6 +132,10 @@ const messages = [{ id: 'msg_0001', role: 'assistant', created: 1,
   parts: [{ id: 'part_0001', kind: 'text', text: '这条历史来自本机假 Mac Session。' }] }];
 
 async function call(token, method, path, body = {}) {
+  if (maiimVersion && method==='POST' && path==='/v1/session-sync/publish') {
+    path='/v1/session-sync/room.live';
+    if (body.messages?.length) ++deltas;
+  }
   return sync.handle({ method, path, body,
     headers: { authorization: `Bearer ${token}` } });
 }
@@ -531,9 +546,7 @@ async function start() {
           if (row.device_slot!==phoneSlot || !row.online || !row.maiim_controls || !row.busy || !row.turnId) continue;
           // Wait for the new turn to reach the viewer before issuing a control.
           if (params.has('turn') && params.get('turn') !== row.turnId) continue;
-          const history = await call(macToken,'GET',
-            `/v1/session-sync/history?owner_slot=${phoneSlot}&session_id=${row.id}&limit=1`);
-          const approval = history.body.permissions?.find(p=>p.tool==='apply_patch');
+          const approval = phoneApprovals.get(row.id)?.find(p=>p.tool==='apply_patch');
           if (!approval) continue;
           const route = {to_slot:row.device_slot,to_login_session_id:row.login_session_id,
             session_id:row.id,session_epoch:row.session_epoch};
@@ -565,9 +578,7 @@ async function start() {
         const retry = await call(macToken,'POST','/v1/session-sync/session.submit',phoneInput);
         duplicate = retry.body.duplicate === true && retry.body.result?.user_message_id === receipt.result.user_message_id;
       }
-      const prompts = syncDb.prepare(`SELECT message_id FROM sync_room_messages WHERE owner_slot='${phoneSlot}'
-        AND session_id=? AND json_extract(payload,'$.role')='user' AND instr(payload,?)>0`)
-        .all(target.session_id,text);
+      const prompts = [...promptIds].map(message_id=>({message_id}));
       const deliveries = syncDb.prepare(`SELECT COUNT(*) n FROM sync_envelopes WHERE kind='session.input'
         AND to_slot='${phoneSlot}' AND json_extract(payload,'$.request_id')=?`).get(request_id).n;
       response.writeHead(200, {'Content-Type':'application/json'});

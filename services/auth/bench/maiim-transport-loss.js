@@ -36,10 +36,10 @@ function lossProfile(percent,seed,mode) {
     let ended=false, current;
     const elapsed=()=>Math.round(performance.now()-started);
     const closed=phone.next('disconnected',undefined,300000).then(()=>{ended=true;return 'fallback';});
-    const history=async channel=>{
+    const history=async ()=>{
       const page=await phone.request('history',historyBody);
       assert.equal(page.messages[0].parts[0].text,text);
-      if (!ended || channel==='wss') stats.history=channel;
+      stats.history='local';
     };
     async function exercise() {
       for (let i=0;i<(control?1:20) && !ended;++i) {
@@ -67,7 +67,7 @@ function lossProfile(percent,seed,mode) {
       }
     }
     try {
-      const outcome=await Promise.race([closed,Promise.all([control?history('quic'):null,exercise()])]);
+      const outcome=await Promise.race([closed,Promise.all([control?history():null,exercise()])]);
       if (outcome==='fallback') {
         stats.disconnectMs=elapsed();
         await phone.next('connected');
@@ -79,7 +79,7 @@ function lossProfile(percent,seed,mode) {
           const lookup=await phone.request('session.query',{...route,request_ids:[current]});
           stats.lookup=lookup.receipts[0]?.state || 'absent';
         }
-        if (control && !stats.history) await history('wss');
+        if (control && !stats.history) await history();
       } else assert.equal(upgrades(),0);
     } catch (err) {
       if (!err.message.includes(' timeout ')) throw err;
@@ -117,7 +117,7 @@ if (require.main===module) {
         committed:sum(row=>row.committed),quicReceipts:sum(row=>row.times.length),
         recovered:sum(row=>['received','applied'].includes(row.lookup)),
         within3s:times.filter(t=>t<=3000).length,p50:quantile(0.5),p95:quantile(0.95),
-        historyQuic:sum(row=>row.history==='quic'),historyWss:sum(row=>row.history==='wss')}));
+        localReads:sum(row=>row.history==='local')}));
     }
   }
 }
