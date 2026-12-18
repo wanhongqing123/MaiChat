@@ -15,6 +15,11 @@
 #include <websocketpp/client.hpp>
 #include <websocketpp/config/asio_client.hpp>
 
+#if OPENSSL_VERSION_NUMBER >= 0x30300000L && !defined(OPENSSL_NO_QUIC)
+#include "MaiSessionQuic.h"
+#define MAI_SESSION_QUIC 1
+#endif
+
 namespace {
 
 // 仅替换 TCP 目的地址；WebSocket URI、Host、TLS SNI 与证书校验仍使用原域名。
@@ -45,6 +50,26 @@ struct RoutedConfig : websocketpp::config::asio_tls_client {
     using transport_type = RoutedTransport<transport_config>;
 };
 using Client = websocketpp::client<RoutedConfig>;
+
+#ifdef MAI_SESSION_QUIC
+// Desktop may recreate the socket on disconnect. Remember only the last
+// unavailable origin (never a login or token) across those instances.
+struct UdpCooldown {
+    std::mutex mutex;
+    std::string origin;
+    maiquic::Clock::time_point until{};
+    bool ready(const std::string& url) {
+        std::lock_guard<std::mutex> lock(mutex);
+        return origin!=url || maiquic::Clock::now()>=until;
+    }
+    void delay(const std::string& url) {
+        std::lock_guard<std::mutex> lock(mutex);
+        origin=url;
+        until=maiquic::Clock::now()+std::chrono::minutes(2);
+    }
+};
+UdpCooldown udpCooldown;
+#endif
 
 struct ProxyAuthentication {
     std::string url;
@@ -181,6 +206,7 @@ struct MaiSessionSyncSocket::Runtime {
     Configuration configuration;
     Handler handler;
     std::shared_ptr<Client> client;
+    std::shared_ptr<asio::io_context> datagram;
     std::shared_ptr<MaiSessionReplica> replica;
     websocketpp::connection_hdl connection;
     bool stopped = true;
@@ -192,6 +218,54 @@ struct MaiSessionSyncSocket::Runtime {
         } catch (...) { /* A platform callback cannot terminate the socket thread. */
         }
     }
+
+#ifdef MAI_SESSION_QUIC
+    // Retain the same replica state across a transport change. Never copy
+    // unconfirmed wire writes to a new connection or race two active logins.
+    void tryQuic(const Configuration& settings,std::pair<std::string,std::string>& selection,
+                 const std::shared_ptr<MaiSessionActions>& actions) {
+        auto io=std::make_shared<asio::io_context>();
+        {
+            std::lock_guard<std::mutex> guard(mutex);
+            if (stopped) return;
+            datagram=io;
+        }
+        bool opened=false;
+        try {
+            const websocketpp::uri uri(settings.url);
+            maiquic::ClientChannel channel(*io,[&]{
+                {
+                    std::lock_guard<std::mutex> guard(mutex);
+                    if (stopped) return;
+                    auto framing=std::make_shared<MaiSessionWire>(
+                        [&channel](const std::string& bytes,bool binary){ channel.send(bytes,binary); });
+                    replica=std::make_shared<MaiSessionReplica>(settings.url,settings.cachePath,
+                        [framing](const std::string& bytes){ framing->write(bytes); },
+                        [this](const std::string& bytes){ notify(Event::Message,bytes); },framing,actions);
+                    replica->restoreSelection(selection);
+                    connected=opened=true;
+                }
+                notify(Event::Connected);
+            },[this](const std::string& bytes,bool binary) {
+                if (!replica) return false;
+                if (binary) return replica->receiveBinary(bytes);
+                replica->incoming(bytes);
+                return true;
+            });
+            channel.run(uri.get_host(),uri.get_port_str(),settings.caPem,settings.bearer);
+        } catch (...) { /* Fall back without logging credentials or payloads. */ }
+        {
+            std::lock_guard<std::mutex> guard(mutex);
+            connected=false;
+            if (replica) selection=replica->selection();
+            replica.reset();
+            datagram.reset();
+            if (stopped) return;
+        }
+        udpCooldown.delay(settings.url);
+        if (opened) notify(Event::Disconnected);
+    }
+#endif
 
     void loop() {
         MaiThread::setCurrentName("mai-sync-ws");
@@ -206,6 +280,18 @@ struct MaiSessionSyncSocket::Runtime {
                 if (stopped) return;
                 settings = configuration;
             }
+#ifdef MAI_SESSION_QUIC
+            // QUIC and WSS use the same hostname and public port. Preserve
+            // explicit proxy settings and the existing alternate TCP routes.
+            auto path=websocketpp::uri(settings.url).get_resource();
+            if (settings.proxyUrl.empty() && dialAddress.empty() && udpCooldown.ready(settings.url) &&
+                (path=="/api/v1/session-sync/ws" || path=="/v1/session-sync/ws")) {
+                tryQuic(settings,selection,actions);
+                std::lock_guard<std::mutex> guard(mutex);
+                if (stopped) return;
+                settings=configuration;
+            }
+#endif
             auto endpoint = std::make_shared<Client>();
             endpoint->setDialAddress(dialAddress);
             endpoint->clear_access_channels(websocketpp::log::alevel::all);
@@ -385,7 +471,14 @@ bool MaiSessionSyncSocket::send(std::string message) {
     std::shared_ptr<MaiSessionReplica> replica;
     {
         std::lock_guard<std::mutex> guard(runtime->mutex);
-        if (runtime->stopped || !runtime->connected || !runtime->client || !runtime->replica) return false;
+        if (runtime->stopped || !runtime->connected || !runtime->replica) return false;
+        if (runtime->datagram) {
+            runtime->datagram->post([current=runtime->replica,text=std::move(message)]{
+                current->outgoing(text);
+            });
+            return true;
+        }
+        if (!runtime->client) return false;
         endpoint = runtime->client;
         replica = runtime->replica;
     }
@@ -403,6 +496,7 @@ void MaiSessionSyncSocket::stop() {
         std::lock_guard<std::mutex> guard(runtime->mutex);
         if (runtime->stopped && !runtime->worker.joinable()) return;
         runtime->stopped = true;
+        if (runtime->datagram) runtime->datagram->stop();
         runtime->connected = false;
         endpoint = runtime->client;
         worker = std::move(runtime->worker);

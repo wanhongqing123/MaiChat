@@ -1,4 +1,4 @@
-// Shared WebSocket transport for Desktop, iOS, and Android Session sync.
+// Shared QUIC and WebSocket transport for Desktop, iOS, and Android Session sync.
 #pragma once
 
 #include <functional>
@@ -27,7 +27,8 @@ public:
     MaiSessionSyncSocket(const MaiSessionSyncSocket&) = delete;
     MaiSessionSyncSocket& operator=(const MaiSessionSyncSocket&) = delete;
 
-    // Only wss:// is accepted. proxyUrl may be empty or an HTTP CONNECT URL.
+    // The wss:// URL supplies the trusted service origin for both transports.
+    // A configured HTTP CONNECT proxy always selects WSS.
     // Returns false if the configuration is invalid or already running.
     bool start(Configuration configuration);
     // Supplies a refreshed account access token for the next connection.

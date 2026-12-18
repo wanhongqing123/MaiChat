@@ -373,6 +373,13 @@ function attachWebSocket(server, service, authorize = async () => null, options 
       }
     });
   }
+  // Both transports share the same authenticated route and disconnect guard.
+  if (options.quic) {
+    const ingress = require('./maiim-quic').listenQuic(options.quic,authorize,connect);
+    server.quicReady = ingress.listening;
+    server.once('close',ingress.close);
+    server.quicReady.catch(()=>console.error('MaiIM UDP unavailable. WSS remains available.'));
+  }
   server.on('upgrade', async (request, socket, head) => {
     const path = new URL(request.url, 'http://localhost').pathname;
     if (path !== '/v1/session-sync/ws') { rejectUpgrade(socket, '404 Not Found'); return; }
@@ -440,6 +447,10 @@ function start(env = process.env) {
   const service = createSessionSyncService({ db, authorize, friendAccess });
   // Roll back framing independently of the durable input/receipt ledger.
   const server = createServer(service, authorize, {
+    quic:env.MAIIM_QUIC_PORT ? {
+      executable:env.MAIIM_QUIC_EXECUTABLE, certificate:env.MAIIM_QUIC_CERT, key:env.MAIIM_QUIC_KEY,
+      host:env.MAIIM_QUIC_HOST, port:Number(env.MAIIM_QUIC_PORT)
+    } : undefined,
     incremental:env.MAIIM_INCREMENTAL !== '0', binary:env.MAIIM_BINARY !== '0'
   });
   const maintenance = setInterval(() => service.cleanup(), 60_000);

@@ -1,6 +1,6 @@
 'use strict';
 
-// MaiIM binary v1 over an authenticated WSS. Network byte order. Control
+// MaiIM binary v1 over authenticated QUIC or WSS. Network byte order. Control
 // responses may pass between history fragments. One ordered history stream
 // per socket, one outstanding fragment, and a hard buffer cap.
 const opcodes = [null,'session.submit','session.commit','session.query','room.sync','heartbeat','session.control','session.invoke','session.resolve','session.lookup'];

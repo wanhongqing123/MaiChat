@@ -1,0 +1,179 @@
+'use strict';
+
+// Product client + product ingress. The proxy only forwards local packets.
+// Every run owns its test identities, credentials and in-memory Session DB.
+const fs=require('node:fs'), https=require('node:https'), dgram=require('node:dgram');
+const {join,resolve}=require('node:path');
+const {once}=require('node:events');
+const {execFileSync,spawn}=require('node:child_process');
+const {createInterface}=require('node:readline');
+const assert=require('node:assert/strict');
+const {openSessionSyncStore}=require('../session-sync-store');
+const {createSessionSyncService}=require('../session-sync-service');
+const {attachWebSocket}=require('../session-sync-server');
+
+async function run() {
+  const dir=fs.mkdtempSync(join(require('node:os').tmpdir(),'maiim-tls-'));
+  const db=openSessionSyncStore(':memory:');
+  const children=[],sockets=[];
+  const server=https.createServer();
+  const udp=async port=>{
+    const s=dgram.createSocket('udp4');
+    sockets.push(s);
+    s.bind(port,'127.0.0.1');
+    await once(s,'listening');
+    return s;
+  };
+  let wss=0,seq=0,dropped=0,packets=0,blocked=false,loss=false;
+  function client(name,port,ca) {
+    const proc=spawn(resolve(process.argv[2]),[String(port),ca,name],{stdio:['pipe','pipe','inherit']});
+    children.push(proc);
+    const frames=[],waiters=[];
+    createInterface({input:proc.stdout}).on('line',text=>{
+      const item=JSON.parse(text);
+      const i=waiters.findIndex(w=>w.match(item));
+      if (i<0) frames.push(item);
+      else waiters.splice(i,1)[0].done(item);
+    });
+    function next(label,match=x=>x.type===label) {
+      const i=frames.findIndex(match);
+      if (i>=0) return Promise.resolve(frames.splice(i,1)[0]);
+      return new Promise((done,fail)=>{
+        const timer=setTimeout(()=>fail(Error(name+' timeout '+label+' wss='+wss+' frames='+frames.map(x=>x.type))),12000);
+        waiters.push({match,done:x=>{clearTimeout(timer);done(x);}});
+      });
+    }
+    async function request(op,body) {
+      const id='q'+(++seq);
+      proc.stdin.write(JSON.stringify({op,id,body})+'\n');
+      const response=await next(op,x=>x.type==='response' && x.id===id);
+      assert.equal(response.status,200,op+' '+response.status);
+      return response.body;
+    }
+    const presence=()=>request('presence',{device_id:'install-'+name,name,maiim_version:1,maiim_controls:1,
+      maiim_parts:1,maiim_actions:1,sessions:name==='owner'?[{id:'room',title:'Test',updated_at:1}]:[]});
+    return {next,request,presence,close:()=>proc.stdin.end(),
+      send:(op,body)=>proc.stdin.write(JSON.stringify({op,id:'q'+(++seq),body})+'\n')};
+  }
+  try {
+    const certificate=join(dir,'public.pem'),key=join(dir,'key.pem');
+    execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost',
+      '-addext','subjectAltName=DNS:localhost','-keyout',key,'-out',certificate],{stdio:'ignore'});
+    server.setSecureContext({key:fs.readFileSync(key),cert:fs.readFileSync(certificate)});
+    let authorizations=0;
+    const authorize=async ({authorization})=>{
+      ++authorizations;
+      const name=authorization?.slice(7);
+      if (!['owner','phone','cold'].includes(name)) return null;
+      return {accountId:'fixture',slot:name==='owner'?'windows':name==='cold'?'android_phone':'ios_phone',loginSessionId:name};
+    };
+    const service=createSessionSyncService({db,authorize});
+    const temp=await udp(0);
+    const port=temp.address().port;
+    temp.close(); sockets.pop();
+    server.on('upgrade',req=>{ ++wss; req.url=req.url.replace(/^\/api\//,'/'); });
+    attachWebSocket(server,service,authorize,{quic:{port,executable:resolve(process.argv[3]),certificate,key}});
+    server.listen(0,'127.0.0.1');
+    await Promise.all([once(server,'listening'),server.quicReady]);
+    const publicPort=server.address().port;
+    const proxy=await udp(publicPort);
+    let source;
+    proxy.on('message',(data,peer)=>{
+      if (peer.address!=='127.0.0.1' || blocked) return;
+      if (peer.port!==port) source=peer.port;
+      if (loss && ++packets%10===1) {++dropped;return;}
+      proxy.send(data,peer.port===port?source:port,'127.0.0.1');
+    });
+    // The direct listener has no WSS on its port. An untrusted certificate
+    // must never receive a bearer, and a rejected login must not open a route.
+    const other=join(dir,'other.pem');
+    execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost',
+      '-keyout',join(dir,'other.key'),'-out',other],{stdio:'ignore'});
+    const untrusted=client('owner',port,other);
+    await untrusted.next('error');
+    untrusted.close();
+    assert.equal(authorizations,0);
+    const denied=client('invalid',port,certificate);
+    await denied.next('error');
+    denied.close();
+    assert.equal(authorizations,1);
+    console.log('Untrusted certificate and unauthorized login refused');
+    const owner=client('owner',port,certificate);
+    await owner.next('connected');
+    await owner.presence();
+    const phone=client('phone',publicPort,certificate);
+    await phone.next('connected');
+    assert.equal((await phone.presence()).maiim_wire,1);
+    const catalog=await phone.next('room',x=>x.type==='catalog' && x.sessions.some(s=>s.id==='room'));
+    const epoch=catalog.sessions.find(s=>s.id==='room').session_epoch;
+    assert.ok(epoch);
+    assert.equal(wss,0);
+    console.log('Two authenticated QUIC peers, no WSS upgrades');
+    const text='history'.repeat(10000);
+    await owner.request('publish',{session_id:'room',messages:[{id:'msg_1',role:'assistant',created:1,completed:2,
+      active:false,parts:[{id:'part_1',kind:'text',text}]}],busy:true,turnId:'turn'});
+    const route={to_slot:'windows',to_login_session_id:'owner',session_id:'room',session_epoch:epoch};
+    loss=true;
+    const history=phone.request('history',{owner_slot:'windows',session_id:'room',limit:8,before:''});
+    const stopStart=performance.now();
+    const stop=await phone.request('session.control',{...route,action:'stop',target_id:'turn',request_id:'stop1'});
+    assert.equal(stop.state,'accepted');
+    const input=(await owner.next('control',x=>x.type==='inbox' && x.messages.some(m=>m.kind==='session.control')))
+      .messages.find(m=>m.kind==='session.control');
+    assert.equal(input.payload.turnId,'turn');
+    await owner.request('session.commit',{session_epoch:epoch,input_id:input.id,from_slot:'ios_phone',
+      from_login_session_id:'phone',session_id:'room',request_id:'stop1',result:{ok:true,action:'stop',target_id:'turn'}});
+    await phone.next('receipt',x=>x.type==='inbox' && x.messages.some(m=>m.payload.state==='applied'));
+    console.log('Stop to applied receipt',Math.round(performance.now()-stopStart),'ms');
+    assert.equal((await history).messages[0].parts[0].text,text);
+    const times=[];
+    for (let i=0;i<20;++i) {
+      const start=performance.now(), request_id='prompt'+i;
+      const prompt={...route,request_id,text:'test '+i};
+      assert.equal((await phone.request('session.submit',prompt)).state,'accepted');
+      const row=(await owner.next('input',x=>x.type==='inbox' &&
+        x.messages.some(m=>m.payload.request_id===request_id))).messages.find(m=>m.payload.request_id===request_id);
+      assert.equal(row.kind,'session.input');
+      assert.equal(row.payload.text,prompt.text);
+      await owner.request('session.commit',{request_id,session_epoch:epoch,input_id:row.id,
+        from_slot:'ios_phone',from_login_session_id:'phone',session_id:'room',
+        result:{ok:true,user_message_id:'user_'+i}});
+      await phone.next('commit',x=>x.type==='inbox' && x.messages.some(m=>
+        m.payload.request_id===request_id && m.payload.result.user_message_id==='user_'+i));
+      times.push(performance.now()-start);
+      if (!i) assert.equal((await phone.request('session.submit',prompt)).duplicate,true);
+    }
+    times.sort((a,b)=>a-b);
+    assert.equal(db.prepare("SELECT count(*) n FROM sync_envelopes WHERE kind='session.input'").get().n,20);
+    console.log('20 inputs, one duplicate retried, 20 deliveries. Receipt p50/p95 ms',Math.round(times[9]),Math.round(times[18]));
+    assert.equal(wss,0);
+    assert.ok(dropped>0);
+    console.log('History and stop receipt intact under loss', {packets,dropped});
+    loss=false;
+    blocked=true;
+    const query={...route,request_ids:['stop1']};
+    const started=performance.now();
+    phone.send('session.query',query);
+    await phone.next('disconnected');
+    await phone.next('connected');
+    assert.equal(wss,1);
+    await phone.presence();
+    assert.equal((await phone.request('session.query',query)).receipts[0].state,'applied');
+    assert.equal(db.prepare("SELECT count(*) n FROM sync_envelopes WHERE kind='session.control'").get().n,1);
+    console.log('UDP blackhole -> WSS, original receipt recovered, no control replay',Math.round(performance.now()-started),'ms');
+    const start=performance.now();
+    const cold=client('cold',publicPort,certificate);
+    await cold.next('connected');
+    await cold.presence();
+    assert.equal(wss,2);
+    console.log('Silent UDP port -> WSS cold login',Math.round(performance.now()-start),'ms');
+  } finally {
+    for (const proc of children) if (!proc.stdin.writableEnded) proc.stdin.end();
+    sockets.forEach(s=>s.close());
+    if (server.listening) server.close();
+    await server.drainSessions?.();
+    db.close();
+    fs.rmSync(dir,{recursive:true,force:true});
+  }
+}
+run().catch(error=>{console.error(error);process.exitCode=1;});

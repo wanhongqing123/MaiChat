@@ -1,4 +1,4 @@
-// C boundary for the shared Session WebSocket transport on iOS and Android.
+// C boundary for the shared Session QUIC/WSS transport on iOS and Android.
 #pragma once
 
 #include <stddef.h>

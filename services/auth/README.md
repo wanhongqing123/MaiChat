@@ -297,13 +297,27 @@ OSS 分片签名、上传、Complete、HEAD、限时 GET 摘要核对及删除�
 增加稳定的 `login_session_id`；访问令牌刷新时该 ID 不变，同名额重新登录时改变。
 同步服务持久化同账号设备和 Session 目录，临时保存待确认设备消息和不含正文的
 去重收据。完整可执行历史仍在创建 Session 的设备，模型请求由该设备直连供应商。
-四端使用同一套 C++ WebSocket++/独立 Asio 客户端，以 WSS 连接本服务。iOS
+四端共用 C++ Session 连接层，支持 QUIC 和 WSS。部署环境未启用 UDP 入口时，客户端回退 WSS。iOS
 正常模拟器 App 已用本机假 Mac 验证目录、历史、文字与拒绝后的草稿保留；
 Android 模拟器完成 JNI/WSS 握手及远端会话界面测试；Mac 和 Windows
 完成桌面构建和路由测试。生产 WSS 的账号握手与空 Session 上报已验证，
 真实所属设备的四端互控与跨设备媒体仍待验收。
 
-正式协议入口为 `wss://ichat.life/api/v1/session-sync/ws`，握手需要 MaiChat Bearer。
+### MaiIM 可靠 UDP 入口
+
+直连客户端用 WSS 地址的主机名和端口尝试 QUIC，ALPN 为 `maiim/1`。配置 HTTP 代理或使用备用 TCP 路由时直接走 WSS。QUIC 使用同一 CA、主机名校验和 MaiChat 账号鉴权。仅在握手和证书校验完成后发送凭据，收到服务端登录确认后才通知平台已连接。
+
+- 客户端发起的双向流 0 承载登录、实时操作、回执、目录及历史请求。服务端单向流 3 承载历史和大结果分片。保留 MaiIM 二进制协商、分片额度及身份核对。每条记录为 1 字节类型、4 字节大端正文长度、正文。类型 1 到 6 依次为登录、登录确认、文本、二进制、探活和探活响应。
+- UDP 首包等待预算 400 毫秒，收到数据后握手另有 2 秒预算。活动连接发出请求后如持续无响应，约 1 秒后探活，再等约 3 秒切到 WSS。空闲时约 15 秒探活。失败地址在进程内退避 2 分钟，下次建连时再尝试。健康的 WSS 连接继续使用。连接切换丢弃旧连接写队列，按已有请求编号查询回执。
+- 服务默认只开原 WSS 入口。启用 UDP 时在同一 Session 主节点部署 `maiim-quic.js` 和 `maiim-quic-gateway`。子进程处理 TLS 和 QUIC，通过私有 Unix 套接字将每个连接交给现有 Node 服务。两条线路共用一份在线表、鉴权、订阅和收据库。当前网关监听 IPv4，单进程最多保留 512 个已取出的连接，含正在握手的连接。未做容量或公网验收。
+
+从仓库根目录运行 `bash services/auth/scripts/build-maiim-quic.sh "$OPENSSL_BUILD" "$OUT"`。使用目标主机平台编译的仓库 OpenSSL 3.5.9 静态构建目录，须有生成的 include、libssl.a 和 libcrypto.a。开发机传入 `--with-test-client` 可同时构建验证程序，再运行 `node services/auth/bench/maiim-transport.js "$OUT/maiim-quic-client-test" "$OUT/maiim-quic-gateway"`。集成测试只使用回环、临时证书和内存数据库。
+
+部署参数见 `deploy/session-sync.env.example`。网关使用与公网主机名匹配的证书链及私钥。确保运行用户能读取证书文件，外部 UDP 端口与 WSS 端口号一致，将 UDP 流量转发到网关监听地址。现有 Nginx HTTP location 只处理 WSS。证书轮换需要重启网关。撤销 `MAIIM_QUIC_PORT` 并重启服务即可回退到 WSS，保留 Session 数据。尚未部署线上 UDP 入口。
+
+### WSS 入口
+
+正式 WSS 入口为 `wss://ichat.life/api/v1/session-sync/ws`，握手需要 MaiChat Bearer。
 客户端发送 `{id,op,body}`，服务用 `{type:"response",id,status,body}` 应答，
 并主动推送 `catalog` 和 `inbox`：
 
