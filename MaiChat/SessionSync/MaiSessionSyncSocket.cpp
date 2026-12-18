@@ -15,7 +15,7 @@
 #include <websocketpp/client.hpp>
 #include <websocketpp/config/asio_client.hpp>
 
-#include "MaiSessionRoutes.h"
+#include "MaiSessionProbe.h"
 #include "MaiSessionTls.h"
 #if OPENSSL_VERSION_NUMBER >= 0x30300000L && !defined(OPENSSL_NO_QUIC)
 #include "MaiSessionQuic.h"
@@ -207,6 +207,8 @@ struct MaiSessionSyncSocket::Runtime {
     std::thread worker;
     Configuration configuration;
     std::vector<MaiSessionRoute> nodes;
+    // A login refresh may replace the candidates during a dial round.
+    std::size_t nodeRevision=0;
     Handler handler;
     std::shared_ptr<Client> client;
     std::shared_ptr<asio::io_context> directWorker;
@@ -225,15 +227,16 @@ struct MaiSessionSyncSocket::Runtime {
     // Retain the same replica state across a transport change. Never copy
     // unconfirmed wire writes to a new connection or race two active logins.
     template<class Channel>
-    void tryDirect(const Configuration& settings,const std::string& ip,const std::string& port,std::pair<std::string,std::string>& selection,
-                 const std::shared_ptr<MaiSessionActions>& actions) {
+    bool tryDirect(const Configuration& settings,const std::string& ip,const std::string& port,std::pair<std::string,std::string>& selection,
+                   const std::shared_ptr<MaiSessionActions>& actions,maisession::RecentPaths& recent) {
         auto io=std::make_shared<asio::io_context>();
         {
             std::lock_guard<std::mutex> guard(mutex);
-            if (stopped) return;
+            if (stopped) return false;
             directWorker=io;
         }
         bool opened=false;
+        maisession::Clock::time_point openedAt;
         try {
             const websocketpp::uri uri(settings.url);
             Channel channel(*io,[&]{
@@ -247,6 +250,7 @@ struct MaiSessionSyncSocket::Runtime {
                         [this](const std::string& bytes){ notify(Event::Message,bytes); },framing,actions);
                     replica->restoreSelection(selection);
                     connected=opened=true;
+                    openedAt=maisession::Clock::now();
                 }
                 notify(Event::Connected);
             },[this](const std::string& bytes,bool binary) {
@@ -263,9 +267,11 @@ struct MaiSessionSyncSocket::Runtime {
             if (replica) selection=replica->selection();
             replica.reset();
             directWorker.reset();
-            if (stopped) return;
+            if (stopped) return false;
         }
+        recent.record(ip,opened);
         if (opened) notify(Event::Disconnected);
+        return opened && maisession::Clock::now()-openedAt>std::chrono::seconds(5);
     }
 
     void loop() {
@@ -276,6 +282,9 @@ struct MaiSessionSyncSocket::Runtime {
         // A failed WSS endpoint (including a proxy CONNECT failure) must
         // not pin the retry loop to the first node of a signed-in device.
         std::size_t wssAttempt = 0;
+        std::vector<MaiSessionRoute> orderedRound;
+        std::size_t roundRevision=0;
+        maisession::RecentPaths recent;
         std::string dialAddress;
         while (true) {
             Configuration settings;
@@ -284,6 +293,11 @@ struct MaiSessionSyncSocket::Runtime {
                 std::lock_guard<std::mutex> guard(mutex);
                 if (stopped) return;
                 settings = configuration;
+                if (roundRevision!=nodeRevision) {
+                    roundRevision=nodeRevision;
+                    wssAttempt=0;
+                    dialAddress.clear();
+                }
                 routes = nodes;
             }
             const websocketpp::uri origin(settings.url);
@@ -298,25 +312,67 @@ struct MaiSessionSyncSocket::Runtime {
                 routes={{"",origin.get_port(),port,origin.get_port()}};
             }
             if (!addressed) wssAttempt = 0;
+            // Preserve the measured order through WSS retries. Never open
+            // direct probes behind a proxy or interrupt a healthy connection.
+            if (addressed && wssAttempt) {
+                routes=orderedRound;
+            } else if (addressed) {
+                if (settings.proxyUrl.empty() && routes.size()>1) {
+                    auto probe=std::make_shared<asio::io_context>();
+                    {
+                        std::lock_guard<std::mutex> guard(mutex);
+                        if (stopped) return;
+                        directWorker=probe;
+                    }
+                    try {
+#ifdef MAI_SESSION_QUIC
+                        const bool useUdp=std::any_of(routes.begin(),routes.end(),[&](const auto& route){
+                            return route.quic && udpCooldown.ready(settings.url+"#"+route.ip);
+                        });
+#else
+                        const bool useUdp=false;
+#endif
+                        maisession::rankRoutes(*probe,routes,useUdp,recent);
+                    } catch (...) { /* Sampling failures must not prevent login. */ }
+                    std::lock_guard<std::mutex> guard(mutex);
+                    directWorker.reset();
+                    if (stopped) return;
+                    if (roundRevision!=nodeRevision) continue;
+                    settings=configuration;
+                }
+                orderedRound=routes;
+            }
             if (session && settings.proxyUrl.empty() && dialAddress.empty() && !wssAttempt) {
+                // A long-lived channel can outlast the network it was chosen
+                // on. Re-sample after disconnect, but exhaust alternatives
+                // normally if a peer repeatedly closes just after admission.
+                bool resample=false;
 #ifdef MAI_SESSION_QUIC
                 for (const auto& route:routes) {
                     auto key=settings.url+"#"+route.ip;
                     if (!route.quic || !udpCooldown.ready(key)) continue;
-                    tryDirect<maiquic::ClientChannel>(settings,route.ip,std::to_string(route.quic),selection,actions);
+                    resample=tryDirect<maiquic::ClientChannel>(settings,route.ip,std::to_string(route.quic),
+                        selection,actions,recent) && routes.size()>1;
                     std::lock_guard<std::mutex> guard(mutex);
                     if (stopped) return;
                     udpCooldown.delay(key);
+                    if (roundRevision!=nodeRevision) resample=true;
+                    if (resample) break;
                     settings=configuration;
                 }
+                if (resample) continue;
 #endif
                 for (const auto& route:routes) {
                     if (!route.tls) continue;
-                    tryDirect<maiquic::TlsChannel>(settings,route.ip,std::to_string(route.tls),selection,actions);
+                    resample=tryDirect<maiquic::TlsChannel>(settings,route.ip,std::to_string(route.tls),
+                        selection,actions,recent) && routes.size()>1;
                     std::lock_guard<std::mutex> guard(mutex);
                     if (stopped) return;
+                    if (roundRevision!=nodeRevision) resample=true;
+                    if (resample) break;
                     settings=configuration;
                 }
+                if (resample) continue;
             }
             std::string wssAddress=dialAddress;
             std::vector<std::string> wssCandidates;
@@ -443,6 +499,7 @@ struct MaiSessionSyncSocket::Runtime {
                     failure = "WebSocket transport failed";
                 }
             }
+            if (addressed && settings.proxyUrl.empty()) recent.record(wssAddress,opened);
             if (addressed && !opened && (!httpRejected || retryableStatus) &&
                 wssAttempt+1 < wssCandidates.size()) {
                 // No Session request was admitted on this connection. Try
@@ -512,7 +569,9 @@ bool MaiSessionSyncSocket::start(Configuration configuration) {
 void MaiSessionSyncSocket::setNodes(const std::string& json) {
     auto routes=MaiSessionRoute::parse(json);
     std::lock_guard<std::mutex> guard(mRuntime->mutex);
+    if (mRuntime->nodes==routes) return;
     mRuntime->nodes=std::move(routes);
+    ++mRuntime->nodeRevision;
 }
 
 bool MaiSessionSyncSocket::updateBearer(std::string bearer) {

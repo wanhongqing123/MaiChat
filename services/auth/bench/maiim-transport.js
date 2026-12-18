@@ -89,9 +89,15 @@ async function run() {
     const publicPort=server.address().port;
     const tcpPort=await server.tcpReady;
     const proxy=await udp(publicPort);
-    let source;
+    let source,requests=0,replies=0;
     proxy.on('message',(data,peer)=>{
       if (peer.address!=='127.0.0.1' || blocked) return;
+      // Assert that the actual gateway speaks the same probe protocol as
+      // the product client before the first authenticated phone session.
+      if (data.length===17 && data[0]===0x19) {
+        if (peer.port===port && data.toString('ascii',1,4)==='MR1') ++replies;
+        if (peer.port!==port && data.toString('ascii',1,4)==='MP1') ++requests;
+      }
       if (peer.port!==port) source=peer.port;
       if (loss && (profile?profile.drop(peer.port===port?'down':'up'):++packets%10===1)) {++dropped;return;}
       proxy.send(data,peer.port===port?source:port,'127.0.0.1');
@@ -123,6 +129,10 @@ async function run() {
     if (loss) {
       console.log(JSON.stringify({...profile.stats,upgrades:wss,elapsed:Math.round(performance.now()-coldStart)}));
       return;
+    }
+    if (process.env.MAIIM_TEST_IP_ROUTES) {
+      assert.equal(requests,3);
+      assert.equal(replies,3);
     }
     const catalog=await phone.next('room',x=>x.type==='catalog' && x.sessions.some(s=>s.id==='room'));
     const epoch=catalog.sessions.find(s=>s.id==='room').session_epoch;

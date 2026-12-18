@@ -44,3 +44,18 @@ test('a larger ingress pool rotates first choice but bounds the dial list and re
   }
   assert.equal(seen.size,pool.length);
 });
+
+test('a large local pool cannot crowd out another region or both WSS alternatives',()=>{
+  const nodes=Array.from({length:30},(_,i)=>({...primary,ip:'192.0.2.'+(i+1),
+    region:i<28?'west':i===28?'east':'south',wss:i===29?0:443}));
+  const routes=sessionRoutes(JSON.stringify(nodes));
+  for (const slot of ['ios_phone','mac','windows','android_phone']) {
+    const sample=routes('same-user',slot);
+    assert.equal(sample.length,8);
+    assert.ok(sample.some(n=>n.ip==='192.0.2.29' && n.wss));
+    assert.ok(sample.some(n=>n.ip==='192.0.2.30'));
+    assert.ok(sample.every(n=>!('region' in n)));
+  }
+  for (const region of ['',null,123,'a b','a'.repeat(33)])
+    assert.throws(()=>sessionRoutes(JSON.stringify([{...primary,region}])));
+});

@@ -21,7 +21,7 @@ def serve(public, target, stopping=lambda: False):
     poll = selectors.DefaultSelector()
     public.setblocking(False)
     poll.register(public, selectors.EVENT_READ)
-    window, created = 0, 0
+    window, created, probes = 0, 0, 0
 
     def retire(address):
         upstream, _ = peers.pop(address)
@@ -40,12 +40,20 @@ def serve(public, target, stopping=lambda: False):
                     break
                 retire(first)
             if now >= window:
-                window, created = now + 1, 0
+                window, created, probes = now + 1, 0, 0
             for key, _ in poll.select(1):
                 try:
                     if key.fileobj is public:
                         data, client = public.recvfrom(MAX_PACKET + 1)
                         if not data or len(data) > MAX_PACKET:
+                            continue
+                        # Same size and wire format as MaiSessionProbePacket.h.
+                        # Sample this ingress without opening a path upstream.
+                        if len(data) == 17 and data[:4] == b'\x19MP1' and data[-1] == 0:
+                            if probes < 512 and client != target:
+                                probes += 1
+                                load = len(peers) * 100 // MAX_PEERS
+                                public.sendto(b'\x19MR1' + data[4:16] + bytes([load]), client)
                             continue
                         if client not in peers:
                             # Only an Initial can allocate state. Ignore stray

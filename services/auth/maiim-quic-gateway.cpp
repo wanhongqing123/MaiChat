@@ -128,6 +128,7 @@ int main(int argc,char** argv) {
     if (!listener || !datagrams.bind(listener.get(),fd,true) || !SSL_listen(listener.get())) return 5;
     std::puts("READY");
     std::fflush(stdout);
+    constexpr unsigned capacity=512;
     std::vector<std::unique_ptr<Peer>> peers;
     for (;;) {
         // The control pipe closes with the parent service. It carries no traffic.
@@ -137,7 +138,7 @@ int main(int argc,char** argv) {
         int rc=poll(pollers.data(),pollers.size(),timeout(listener.get(),1000));
         if (rc<0 && errno==EINTR) continue;
         if (rc<0 || pollers[1].revents) break;
-        datagrams.pump(true);
+        datagrams.pump(true,unsigned(peers.size()*100/capacity));
         if (!SSL_handle_events(listener.get())) return 6;
         for (size_t i=peers.size();i>0;--i) {
             if (!peers[i-1]->pump(address,pollers[i+1].revents)) peers.erase(peers.begin()+i-1);
@@ -146,7 +147,7 @@ int main(int argc,char** argv) {
             SSL* conn=SSL_accept_connection(listener.get(),SSL_ACCEPT_CONNECTION_NO_BLOCK);
             if (!conn) break;
             auto peer=std::make_unique<Peer>(conn);
-            if (peers.size()<512 && configure(conn) && peer->pump(address,0)) peers.push_back(std::move(peer));
+            if (peers.size()<capacity && configure(conn) && peer->pump(address,0)) peers.push_back(std::move(peer));
         }
         datagrams.pump(false);
     }

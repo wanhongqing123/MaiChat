@@ -19,6 +19,11 @@ class RelayTest(unittest.TestCase):
         worker.start()
         try:
             dest = b.getsockname()
+            # A path probe must not allocate or forward upstream. The next
+            # upstream packet must still be the Initial checked below.
+            probe = b'\x19MP1' + bytes(range(12)) + b'\0'
+            viewer1.sendto(probe, dest)
+            self.assertEqual(viewer1.recvfrom(4096), (b'\x19MR1' + probe[4:], dest))
             viewer1.sendto(b'not a QUIC initial', dest)
             hello = b'\xc0\0\0\0\1' + bytes(1195)
             paths = []

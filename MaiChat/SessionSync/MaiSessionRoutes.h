@@ -11,6 +11,11 @@ struct MaiSessionRoute {
     std::string ip;
     unsigned short quic=0, tls=0, wss=0;
 
+    // A token refresh with an identical ordered list keeps the retry cursor.
+    bool operator==(const MaiSessionRoute& other) const {
+        return ip==other.ip && quic==other.quic && tls==other.tls && wss==other.wss;
+    }
+
     static std::vector<MaiSessionRoute> parse(const std::string& text) {
         if (text.empty() || text.size()>4096) return {};
         const auto list=nlohmann::json::parse(text,nullptr,false);

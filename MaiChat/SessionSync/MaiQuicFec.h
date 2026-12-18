@@ -3,6 +3,7 @@
 // recover a lost packet, which must still pass QUIC's authentication.
 #pragma once
 #include "MaiQuicStream.h"
+#include "MaiSessionProbePacket.h"
 #include <openssl/sha.h>
 #include <array>
 #include <map>
@@ -129,7 +130,7 @@ class FecPort {
     std::map<std::string,Path> paths;
     bool server=false;
     Clock::time_point interval{};
-    size_t extra=0;
+    size_t extra=0, probes=0;
     static std::string address(const BIO_ADDR* addr) {
         char bytes[16];
         size_t size=sizeof(bytes);
@@ -154,14 +155,14 @@ public:
             && BIO_dgram_set_caps(b,BIO_DGRAM_CAP_HANDLES_DST_ADDR|BIO_DGRAM_CAP_PROVIDES_SRC_ADDR)
             && BIO_dgram_set_local_addr_enable(b,1) && SSL_set_blocking_mode(ssl,0);
     }
-    void pump(bool incoming) {
+    void pump(bool incoming,unsigned occupancy=0) {
         std::unique_ptr<BIO_ADDR,decltype(&BIO_ADDR_free)> addr(BIO_ADDR_new(),BIO_ADDR_free);
         if (!addr) return;
         std::array<char,65536> data;
         const auto now=Clock::now();
         if (now>=interval) {
             interval=now+std::chrono::seconds(1);
-            extra=0;
+            extra=probes=0;
             for (auto it=paths.begin();it!=paths.end();) {
                 if (it->second.enabled<=now) it=paths.erase(it);
                 else ++it;
@@ -175,6 +176,16 @@ public:
             const auto key=address(addr.get());
             if (key.empty()) continue;
             if (incoming) {
+                // Reply before allocating any peer or FEC state. Never
+                // echo a reply, a malformed packet, or arbitrary payloads.
+                if (server && maisession::probeRequest(packet)) {
+                    if (probes<512) {
+                        ++probes;
+                        maisession::answerProbe(packet,occupancy);
+                        write(wire.get(),addr.get(),nullptr,packet);
+                    }
+                    continue;
+                }
                 bool supported=false;
                 bool received=repair.receive(key,packet,supported);
                 if (supported && (paths.size()<2048 || paths.count(key))) {
