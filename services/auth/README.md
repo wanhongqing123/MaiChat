@@ -307,7 +307,7 @@ Android 模拟器完成 JNI/WSS 握手及远端会话界面测试；Mac 和 Wind
 
 直连公网 `ichat.life` 时使用 UDP 443、TCP 8443、WSS 443 的顺序。独立 TCP 端口使用 TLS 1.3、ALPN `maiim/1` 以及相同的证书主机名校验和登录帧，无 HTTP 升级。非标准环境通过 `Configuration.tcpPort` 指定目标端口。代理环境沿用 WSS。独立 TCP 连接预算 800 毫秒，TCP 建连后 TLS 握手预算 3 秒。三条通道复用鉴权、去重和回执，线路切换时不复制未决写入。
 
-在 `session-sync.env` 设置 `MAIIM_TCP_HOST` 与 `MAIIM_TCP_PORT` 开启独立 TCP。证书和私钥可沿用 QUIC 路径，或设置 `MAIIM_TCP_CERT` 与 `MAIIM_TCP_KEY`。公网入口需要单独放通 UDP 443 和 TCP 8443。反向代理的 HTTPS 不会自动转发这两个入口。使用 systemd LoadCredential 时证书轮换后重启服务。
+在 `session-sync.env` 设置 `MAIIM_TCP_HOST` 与 `MAIIM_TCP_PORT` 开启独立 TCP。证书和私钥可沿用 QUIC 路径，或设置 `MAIIM_TCP_CERT` 与 `MAIIM_TCP_KEY`。公网入口需要单独放通 UDP 443 和 TCP 8443。反向代理的 HTTPS 不会自动转发这两个入口。使用 systemd LoadCredential 时证书轮换后重启服务。`deploy/renew-maiim-tls.sh` 适用于该部署的 Certbot deploy hook，核对域名、有效期、公私钥及当前证书后按需重启。
 
 QUIC 的纠错仅用于 64 至 1450 字节的短头加密数据报，握手沿用标准 QUIC。正常数据报保持原样，两个不同的修复片可重建丢失的数据报。接收方先核对包摘要，再交给 QUIC 校验和去重。默认发 3 个修复片，成功恢复丢包后同方向的返回路径在 10 秒内最多发 8 个。每个对端每秒额外负载上限 24 KiB，单进程网关每秒 512 KiB，超额仅发原包。纠错会增加流量，连续丢包仍可能超时。
 
@@ -323,7 +323,7 @@ QUIC 的纠错仅用于 64 至 1450 字节的短头加密数据报，握手沿�
 
 从仓库根目录运行 `bash services/auth/scripts/build-maiim-quic.sh "$OPENSSL_BUILD" "$OUT"`。使用目标主机平台编译的仓库 OpenSSL 3.5.9 静态构建目录，须有生成的 include、libssl.a 和 libcrypto.a。开发机传入 `--with-test-client` 可同时构建验证程序，再运行 `node services/auth/bench/maiim-transport.js "$OUT/maiim-quic-client-test" "$OUT/maiim-quic-gateway"`。集成测试只使用回环、临时证书和内存数据库。
 
-部署参数见 `deploy/session-sync.env.example`。网关使用与公网主机名匹配的证书链及私钥。确保运行用户能读取证书文件，外部 UDP 端口与 WSS 端口号一致，将 UDP 流量转发到网关监听地址。现有 Nginx HTTP location 只处理 WSS。证书轮换需要重启网关。撤销 `MAIIM_QUIC_PORT` 并重启服务即可回退到 WSS，保留 Session 数据。尚未部署线上 UDP 入口。
+部署参数见 `deploy/session-sync.env.example`。网关使用与公网主机名匹配的证书链及私钥。确保运行用户能读取证书文件，外部 UDP 端口与 WSS 端口号一致，将 UDP 流量转发到网关监听地址。现有 Nginx HTTP location 只处理 WSS。证书轮换需要重启网关。撤销 `MAIIM_QUIC_PORT` 并重启服务即可回退到 WSS，保留 Session 数据。线上服务已监听 UDP 443，公网连通性仍待确认。
 
 ### WSS 入口
 
