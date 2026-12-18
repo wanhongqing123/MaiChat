@@ -1,7 +1,7 @@
 // One MaiIM connection on the Session worker. QUIC provides reliable UDP,
 // TLS 1.3 and separate stream recovery for history and interactive traffic.
 #pragma once
-#include "MaiQuicStream.h"
+#include "MaiQuicFec.h"
 #include <openssl/pem.h>
 #include <asio.hpp>
 #include <functional>
@@ -13,6 +13,7 @@ class ClientChannel {
     Udp::resolver resolver;
     Udp::socket udp;
     asio::steady_timer timer;
+    FecPort port;
     Context ctx{nullptr,SSL_CTX_free};
     Connection tls{nullptr,SSL_free}, main{nullptr,SSL_free}, history{nullptr,SSL_free};
     Parser liveParser, historyParser;
@@ -28,7 +29,7 @@ class ClientChannel {
         udp.bind(Udp::endpoint(target.protocol(),0));
         udp.non_blocking(true);
         tls.reset(SSL_new(ctx.get()));
-        if (!tls || !attach(tls.get(),int(udp.native_handle())) || !configure(tls.get())) return false;
+        if (!tls || !port.bind(tls.get(),int(udp.native_handle()),false) || !configure(tls.get())) return false;
         std::unique_ptr<BIO_ADDR,decltype(&BIO_ADDR_free)> peer(BIO_ADDR_new(),BIO_ADDR_free);
         if (!peer) return false;
         if (target.address().is_v4()) {
@@ -92,7 +93,11 @@ class ClientChannel {
         return writes.flush(main.get());
     }
     void pump() {
-        if (Clock::now()>=deadline || !process()) return io.stop();
+        if (Clock::now()>=deadline) return io.stop();
+        port.pump(true);
+        bool ok=process();
+        port.pump(false);
+        if (!ok) return io.stop();
         auto until=open && !ping ? nextPing : deadline;
         int remaining=int(std::chrono::duration_cast<std::chrono::milliseconds>(until-Clock::now()).count());
         timer.expires_after(std::chrono::milliseconds(std::max(1,timeout(tls.get(),remaining))));

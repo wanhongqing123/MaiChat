@@ -27,8 +27,8 @@ async function run() {
     return s;
   };
   let wss=0,seq=0,dropped=0,packets=0,blocked=false,loss=false;
-  function client(name,port,ca) {
-    const proc=spawn(resolve(process.argv[2]),[String(port),ca,name,join(dir,name+'.sqlite')],{stdio:['pipe','pipe','inherit']});
+  function client(name,port,ca,tcpPort=0) {
+    const proc=spawn(resolve(process.argv[2]),[String(port),ca,name,join(dir,name+'.sqlite'),String(tcpPort)],{stdio:['pipe','pipe','inherit']});
     children.push(proc);
     const frames=[],waiters=[];
     createInterface({input:proc.stdout}).on('line',text=>{
@@ -83,10 +83,11 @@ async function run() {
     const port=temp.address().port;
     temp.close(); sockets.pop();
     server.on('upgrade',req=>{ ++wss; req.url=req.url.replace(/^\/api\//,'/'); });
-    attachWebSocket(server,service,authorize,{quic:{port,executable:resolve(process.argv[3]),certificate,key}});
+    attachWebSocket(server,service,authorize,{tcp:{port:0,certificate,key},quic:{port,executable:resolve(process.argv[3]),certificate,key}});
     server.listen(0,'127.0.0.1');
     await Promise.all([once(server,'listening'),server.quicReady]);
     const publicPort=server.address().port;
+    const tcpPort=await server.tcpReady;
     const proxy=await udp(publicPort);
     let source;
     proxy.on('message',(data,peer)=>{
@@ -203,6 +204,13 @@ async function run() {
     assert.equal((await phone.request('history',localPage)).messages[0].parts[0].text,text);
     assert.equal(remoteReads,0);
     console.log('UDP blackhole -> WSS, original receipt recovered, no control replay',Math.round(performance.now()-started),'ms');
+    const direct=client('cold',publicPort,certificate,tcpPort);
+    await direct.next('connected');
+    assert.equal((await direct.presence()).maiim_local,1);
+    assert.equal((await direct.request('catalog',{})).sessions[0].id,'room');
+    assert.equal(wss,1);
+    direct.close();
+    console.log('Silent UDP port -> direct TCP/TLS with presence and catalog, no HTTP upgrade');
     const start=performance.now();
     const cold=client('cold',publicPort,certificate);
     await cold.next('connected');

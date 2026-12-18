@@ -1,7 +1,7 @@
 // POSIX UDP ingress for the Session service. OpenSSL owns TLS, packet recovery,
 // flow and congestion control. Each authenticated TLS connection gets a private
 // local stream to Node. Only Node can authorize a login or handle a Session.
-#include "../../MaiChat/SessionSync/MaiQuicStream.h"
+#include "../../MaiChat/SessionSync/MaiQuicFec.h"
 #include <arpa/inet.h>
 #include <cerrno>
 #include <csignal>
@@ -121,8 +121,9 @@ int main(int argc,char** argv) {
         !SSL_CTX_use_PrivateKey_file(ctx.get(),argv[4],SSL_FILETYPE_PEM) ||
         !SSL_CTX_check_private_key(ctx.get())) return 4;
     SSL_CTX_set_alpn_select_cb(ctx.get(),negotiate,nullptr);
+    FecPort datagrams;
     Connection listener(SSL_new_listener(ctx.get(),0),SSL_free);
-    if (!listener || !attach(listener.get(),fd) || !SSL_listen(listener.get())) return 5;
+    if (!listener || !datagrams.bind(listener.get(),fd,true) || !SSL_listen(listener.get())) return 5;
     std::puts("READY");
     std::fflush(stdout);
     std::vector<std::unique_ptr<Peer>> peers;
@@ -134,6 +135,7 @@ int main(int argc,char** argv) {
         int rc=poll(pollers.data(),pollers.size(),timeout(listener.get(),1000));
         if (rc<0 && errno==EINTR) continue;
         if (rc<0 || pollers[1].revents) break;
+        datagrams.pump(true);
         if (!SSL_handle_events(listener.get())) return 6;
         for (size_t i=peers.size();i>0;--i) {
             if (!peers[i-1]->pump(address,pollers[i+1].revents)) peers.erase(peers.begin()+i-1);
@@ -144,6 +146,7 @@ int main(int argc,char** argv) {
             auto peer=std::make_unique<Peer>(conn);
             if (peers.size()<512 && configure(conn) && peer->pump(address,0)) peers.push_back(std::move(peer));
         }
+        datagrams.pump(false);
     }
     return 0;
 }

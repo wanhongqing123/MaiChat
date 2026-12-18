@@ -2,7 +2,9 @@
 // replies. Length is big endian and excludes the five byte record header.
 #pragma once
 #include <openssl/ssl.h>
+#if OPENSSL_VERSION_NUMBER >= 0x30300000L && !defined(OPENSSL_NO_QUIC)
 #include <openssl/quic.h>
+#endif
 #include <openssl/err.h>
 #include <algorithm>
 #include <chrono>
@@ -25,13 +27,7 @@ inline bool pending(SSL* ssl, int rc) {
     return code == SSL_ERROR_WANT_READ || code == SSL_ERROR_WANT_WRITE;
 }
 
-inline bool attach(SSL* ssl, int fd) {
-    auto* bio = BIO_new_dgram(fd, BIO_NOCLOSE);
-    if (!bio) return false;
-    SSL_set_bio(ssl, bio, bio);
-    return SSL_set_blocking_mode(ssl, 0) == 1;
-}
-
+#if OPENSSL_VERSION_NUMBER >= 0x30300000L && !defined(OPENSSL_NO_QUIC)
 inline bool configure(SSL* ssl) {
     return SSL_set_default_stream_mode(ssl, SSL_DEFAULT_STREAM_MODE_NONE) &&
         SSL_set_incoming_stream_policy(ssl, SSL_INCOMING_STREAM_POLICY_ACCEPT, 0);
@@ -43,6 +39,8 @@ inline int timeout(SSL* ssl, int ceiling) {
     if (!SSL_get_event_timeout(ssl, &tv, &infinite) || infinite || tv.tv_sec > 1) return ceiling;
     return std::min(ceiling, int(tv.tv_sec * 1000 + (tv.tv_usec + 999) / 1000));
 }
+
+#endif
 
 inline std::string record(Kind kind, const std::string& payload) {
     std::string out(1, char(kind));

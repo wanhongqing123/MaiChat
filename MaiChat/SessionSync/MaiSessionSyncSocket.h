@@ -1,4 +1,4 @@
-// Shared QUIC and WebSocket transport for Desktop, iOS, and Android Session sync.
+// Shared QUIC, TCP/TLS and WebSocket transport for Desktop, iOS, and Android Session sync.
 #pragma once
 
 #include <functional>
@@ -13,6 +13,8 @@ public:
         std::string caPem;
         std::string proxyUrl;
         std::string cachePath;  // Empty selects an in-memory history window.
+        // Zero selects the service default (8443 on the public origin).
+        unsigned short tcpPort = 0;
     };
 
     enum class Event { Connected, Disconnected, Message, Error };
@@ -27,7 +29,7 @@ public:
     MaiSessionSyncSocket(const MaiSessionSyncSocket&) = delete;
     MaiSessionSyncSocket& operator=(const MaiSessionSyncSocket&) = delete;
 
-    // The wss:// URL supplies the trusted service origin for both transports.
+    // The wss:// URL supplies the trusted service origin for all transports.
     // A configured HTTP CONNECT proxy always selects WSS.
     // Returns false if the configuration is invalid or already running.
     bool start(Configuration configuration);

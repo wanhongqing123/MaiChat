@@ -297,18 +297,28 @@ OSS 分片签名、上传、Complete、HEAD、限时 GET 摘要核对及删除�
 增加稳定的 `login_session_id`；访问令牌刷新时该 ID 不变，同名额重新登录时改变。
 同步服务持久化同账号设备和 Session 目录，临时保存待确认设备消息和不含正文的
 去重收据。完整可执行历史仍在创建 Session 的设备，模型请求由该设备直连供应商。
-四端共用 C++ Session 连接层，支持 QUIC 和 WSS。部署环境未启用 UDP 入口时，客户端回退 WSS。iOS
+四端共用 C++ Session 连接层，优先使用 QUIC，失败后依次尝试独立 TCP + TLS 和 WSS。iOS
 正常模拟器 App 已用本机假 Mac 验证目录、历史、文字与拒绝后的草稿保留；
 Android 模拟器完成 JNI/WSS 握手及远端会话界面测试；Mac 和 Windows
 完成桌面构建和路由测试。生产 WSS 的账号握手与空 Session 上报已验证，
 真实所属设备的四端互控与跨设备媒体仍待验收。
+
+### MaiIM 传输和弱网处理
+
+直连公网 `ichat.life` 时使用 UDP 443、TCP 8443、WSS 443 的顺序。独立 TCP 端口使用 TLS 1.3、ALPN `maiim/1` 以及相同的证书主机名校验和登录帧，无 HTTP 升级。非标准环境通过 `Configuration.tcpPort` 指定目标端口。代理环境沿用 WSS。独立 TCP 连接预算 800 毫秒，TCP 建连后 TLS 握手预算 3 秒。三条通道复用鉴权、去重和回执，线路切换时不复制未决写入。
+
+在 `session-sync.env` 设置 `MAIIM_TCP_HOST` 与 `MAIIM_TCP_PORT` 开启独立 TCP。证书和私钥可沿用 QUIC 路径，或设置 `MAIIM_TCP_CERT` 与 `MAIIM_TCP_KEY`。公网入口需要单独放通 UDP 443 和 TCP 8443。反向代理的 HTTPS 不会自动转发这两个入口。使用 systemd LoadCredential 时证书轮换后重启服务。
+
+QUIC 的纠错仅用于 64 至 1450 字节的短头加密数据报，握手沿用标准 QUIC。正常数据报保持原样，两个不同的修复片可重建丢失的数据报。接收方先核对包摘要，再交给 QUIC 校验和去重。默认发 3 个修复片，成功恢复丢包后同方向的返回路径在 10 秒内最多发 8 个。每个对端每秒额外负载上限 24 KiB，单进程网关每秒 512 KiB，超额仅发原包。纠错会增加流量，连续丢包仍可能超时。
+
+可在隔离环境用 `node services/auth/bench/maiim-load.js "$OUT/maiim-quic-client-test" "$OUT/maiim-quic-gateway" 16 100` 验证三条线路，每条线路 16 对客户端各发送 100 条输入。使用本机临时数据库和测试账号，计时到宿主回执通过校验。不要对线上用户会话运行该用例。
 
 ### MaiIM 可靠 UDP 入口
 
 直连客户端用 WSS 地址的主机名和端口尝试 QUIC，ALPN 为 `maiim/1`。配置 HTTP 代理或使用备用 TCP 路由时直接走 WSS。QUIC 使用同一 CA、主机名校验和 MaiChat 账号鉴权。仅在握手和证书校验完成后发送凭据，收到服务端登录确认后才通知平台已连接。
 
 - 客户端发起的双向流 0 承载登录、实时操作、回执、目录及实时会话更新。服务端单向流 3 承载大结果分片。保留 MaiIM 二进制协商、分片额度及身份核对。每条记录为 1 字节类型、4 字节大端正文长度、正文。类型 1 到 6 依次为登录、登录确认、文本、二进制、探活和探活响应。
-- UDP 首包等待预算 400 毫秒，收到数据后握手另有 2 秒预算。活动连接发出请求后如持续无响应，约 1 秒后探活，再等约 3 秒切到 WSS。空闲时约 15 秒探活。失败地址在进程内退避 2 分钟，下次建连时再尝试。健康的 WSS 连接继续使用。连接切换丢弃旧连接写队列，按已有请求编号查询回执。
+- UDP 首包等待预算 400 毫秒，收到数据后握手另有 2 秒预算。活动连接发出请求后如持续无响应，约 1 秒后探活，再等约 3 秒尝试下一条线路。空闲时约 15 秒探活。失败地址在进程内退避 2 分钟，下次建连时再尝试。健康的 WSS 连接继续使用。连接切换丢弃旧连接写队列，按已有请求编号查询回执。
 - 服务默认只开原 WSS 入口。启用 UDP 时在同一 Session 主节点部署 `maiim-quic.js` 和 `maiim-quic-gateway`。子进程处理 TLS 和 QUIC，通过私有 Unix 套接字将每个连接交给现有 Node 服务。两条线路共用一份在线表、鉴权、订阅和收据库。当前网关监听 IPv4，单进程最多保留 512 个已取出的连接，含正在握手的连接。未做容量或公网验收。
 
 从仓库根目录运行 `bash services/auth/scripts/build-maiim-quic.sh "$OPENSSL_BUILD" "$OUT"`。使用目标主机平台编译的仓库 OpenSSL 3.5.9 静态构建目录，须有生成的 include、libssl.a 和 libcrypto.a。开发机传入 `--with-test-client` 可同时构建验证程序，再运行 `node services/auth/bench/maiim-transport.js "$OUT/maiim-quic-client-test" "$OUT/maiim-quic-gateway"`。集成测试只使用回环、临时证书和内存数据库。

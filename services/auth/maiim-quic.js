@@ -123,4 +123,31 @@ function listenQuic(options,authorize,connect) {
   return {close,listening};
 }
 
-module.exports={listenQuic};
+// Direct TLS uses the same login and record parser as QUIC. No HTTP
+// upgrade, public plaintext socket, or proxy-provided identity is involved.
+function listenTls({port,host='127.0.0.1',certificate,key},authorize,connect) {
+  if (!Number.isInteger(port) || port<0 || port>65535 || !net.isIP(host))
+    throw new Error('Invalid MaiIM TCP configuration');
+  const streams=new Set();
+  const server=require('node:tls').createServer({
+    cert:fs.readFileSync(certificate),key:fs.readFileSync(key),minVersion:'TLSv1.3',
+    handshakeTimeout:5000,ALPNProtocols:['maiim/1']
+  },stream=>{
+    if (stream.alpnProtocol!=='maiim/1') return stream.destroy();
+    stream.setNoDelay(true);
+    streams.add(stream);
+    stream.once('close',()=>streams.delete(stream));
+    new SessionStream(stream,authorize,connect);
+  });
+  server.maxConnections=512;
+  const listening=new Promise((resolve,reject)=>{
+    server.on('error',reject);
+    server.listen(port,host,()=>resolve(server.address().port));
+  });
+  return {listening,close(){
+    for (const stream of streams) stream.destroy();
+    server.close();
+  }};
+}
+
+module.exports={listenQuic,listenTls};

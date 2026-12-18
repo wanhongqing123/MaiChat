@@ -15,6 +15,7 @@
 #include <websocketpp/client.hpp>
 #include <websocketpp/config/asio_client.hpp>
 
+#include "MaiSessionTls.h"
 #if OPENSSL_VERSION_NUMBER >= 0x30300000L && !defined(OPENSSL_NO_QUIC)
 #include "MaiSessionQuic.h"
 #define MAI_SESSION_QUIC 1
@@ -206,7 +207,7 @@ struct MaiSessionSyncSocket::Runtime {
     Configuration configuration;
     Handler handler;
     std::shared_ptr<Client> client;
-    std::shared_ptr<asio::io_context> datagram;
+    std::shared_ptr<asio::io_context> directWorker;
     std::shared_ptr<MaiSessionReplica> replica;
     websocketpp::connection_hdl connection;
     bool stopped = true;
@@ -219,21 +220,21 @@ struct MaiSessionSyncSocket::Runtime {
         }
     }
 
-#ifdef MAI_SESSION_QUIC
     // Retain the same replica state across a transport change. Never copy
     // unconfirmed wire writes to a new connection or race two active logins.
-    void tryQuic(const Configuration& settings,std::pair<std::string,std::string>& selection,
+    template<class Channel>
+    void tryDirect(const Configuration& settings,const std::string& port,std::pair<std::string,std::string>& selection,
                  const std::shared_ptr<MaiSessionActions>& actions) {
         auto io=std::make_shared<asio::io_context>();
         {
             std::lock_guard<std::mutex> guard(mutex);
             if (stopped) return;
-            datagram=io;
+            directWorker=io;
         }
         bool opened=false;
         try {
             const websocketpp::uri uri(settings.url);
-            maiquic::ClientChannel channel(*io,[&]{
+            Channel channel(*io,[&]{
                 {
                     std::lock_guard<std::mutex> guard(mutex);
                     if (stopped) return;
@@ -252,20 +253,18 @@ struct MaiSessionSyncSocket::Runtime {
                 replica->incoming(bytes);
                 return true;
             });
-            channel.run(uri.get_host(),uri.get_port_str(),settings.caPem,settings.bearer);
+            channel.run(uri.get_host(),port,settings.caPem,settings.bearer);
         } catch (...) { /* Fall back without logging credentials or payloads. */ }
         {
             std::lock_guard<std::mutex> guard(mutex);
             connected=false;
             if (replica) selection=replica->selection();
             replica.reset();
-            datagram.reset();
+            directWorker.reset();
             if (stopped) return;
         }
-        udpCooldown.delay(settings.url);
         if (opened) notify(Event::Disconnected);
     }
-#endif
 
     void loop() {
         MaiThread::setCurrentName("mai-sync-ws");
@@ -280,18 +279,28 @@ struct MaiSessionSyncSocket::Runtime {
                 if (stopped) return;
                 settings = configuration;
             }
-#ifdef MAI_SESSION_QUIC
-            // QUIC and WSS use the same hostname and public port. Preserve
-            // explicit proxy settings and the existing alternate TCP routes.
-            auto path=websocketpp::uri(settings.url).get_resource();
-            if (settings.proxyUrl.empty() && dialAddress.empty() && udpCooldown.ready(settings.url) &&
+            const websocketpp::uri origin(settings.url);
+            auto path=origin.get_resource();
+            if (settings.proxyUrl.empty() && dialAddress.empty() &&
                 (path=="/api/v1/session-sync/ws" || path=="/v1/session-sync/ws")) {
-                tryQuic(settings,selection,actions);
-                std::lock_guard<std::mutex> guard(mutex);
-                if (stopped) return;
-                settings=configuration;
-            }
+#ifdef MAI_SESSION_QUIC
+                if (udpCooldown.ready(settings.url)) {
+                    tryDirect<maiquic::ClientChannel>(settings,origin.get_port_str(),selection,actions);
+                    std::lock_guard<std::mutex> guard(mutex);
+                    if (stopped) return;
+                    udpCooldown.delay(settings.url);
+                    settings=configuration;
+                }
 #endif
+                auto port=settings.tcpPort;
+                if (!port && origin.get_host()=="ichat.life" && origin.get_port()==443) port=8443;
+                if (port) {
+                    tryDirect<maiquic::TlsChannel>(settings,std::to_string(port),selection,actions);
+                    std::lock_guard<std::mutex> guard(mutex);
+                    if (stopped) return;
+                    settings=configuration;
+                }
+            }
             auto endpoint = std::make_shared<Client>();
             endpoint->setDialAddress(dialAddress);
             endpoint->clear_access_channels(websocketpp::log::alevel::all);
@@ -472,8 +481,8 @@ bool MaiSessionSyncSocket::send(std::string message) {
     {
         std::lock_guard<std::mutex> guard(runtime->mutex);
         if (runtime->stopped || !runtime->connected || !runtime->replica) return false;
-        if (runtime->datagram) {
-            runtime->datagram->post([current=runtime->replica,text=std::move(message)]{
+        if (runtime->directWorker) {
+            runtime->directWorker->post([current=runtime->replica,text=std::move(message)]{
                 current->outgoing(text);
             });
             return true;
@@ -496,7 +505,7 @@ void MaiSessionSyncSocket::stop() {
         std::lock_guard<std::mutex> guard(runtime->mutex);
         if (runtime->stopped && !runtime->worker.joinable()) return;
         runtime->stopped = true;
-        if (runtime->datagram) runtime->datagram->stop();
+        if (runtime->directWorker) runtime->directWorker->stop();
         runtime->connected = false;
         endpoint = runtime->client;
         worker = std::move(runtime->worker);

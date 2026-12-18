@@ -390,6 +390,12 @@ function attachWebSocket(server, service, authorize = async () => null, options 
     });
   }
   // Both transports share the same authenticated route and disconnect guard.
+  if (options.tcp) {
+    const ingress=require('./maiim-quic').listenTls(options.tcp,authorize,connect);
+    server.tcpReady=ingress.listening;
+    server.once('close',ingress.close);
+    server.tcpReady.catch(()=>console.error('MaiIM TCP listener unavailable. WSS remains available.'));
+  }
   if (options.quic) {
     const ingress = require('./maiim-quic').listenQuic(options.quic,authorize,connect);
     server.quicReady = ingress.listening;
@@ -463,6 +469,10 @@ function start(env = process.env) {
   const service = createSessionSyncService({ db, authorize, friendAccess });
   // Roll back framing independently of the durable input/receipt ledger.
   const server = createServer(service, authorize, {
+    tcp:env.MAIIM_TCP_PORT ? {
+      host:env.MAIIM_TCP_HOST,port:Number(env.MAIIM_TCP_PORT),
+      certificate:env.MAIIM_TCP_CERT || env.MAIIM_QUIC_CERT,key:env.MAIIM_TCP_KEY || env.MAIIM_QUIC_KEY
+    } : undefined,
     quic:env.MAIIM_QUIC_PORT ? {
       executable:env.MAIIM_QUIC_EXECUTABLE, certificate:env.MAIIM_QUIC_CERT, key:env.MAIIM_QUIC_KEY,
       host:env.MAIIM_QUIC_HOST, port:Number(env.MAIIM_QUIC_PORT)
