@@ -13,6 +13,8 @@ const {createSessionSyncService}=require('../session-sync-service');
 const {attachWebSocket}=require('../session-sync-server');
 
 async function run() {
+  const profile=process.argv[4]===undefined?null:require('./maiim-transport-loss').lossProfile(
+    Number(process.argv[4]),Number(process.argv[5]),process.argv[6]);
   const dir=fs.mkdtempSync(join(require('node:os').tmpdir(),'maiim-tls-'));
   const db=openSessionSyncStore(':memory:');
   const children=[],sockets=[];
@@ -35,11 +37,12 @@ async function run() {
       if (i<0) frames.push(item);
       else waiters.splice(i,1)[0].done(item);
     });
-    function next(label,match=x=>x.type===label) {
+    function next(label,match=x=>x.type===label,timeoutMs=12000) {
       const i=frames.findIndex(match);
       if (i>=0) return Promise.resolve(frames.splice(i,1)[0]);
       return new Promise((done,fail)=>{
-        const timer=setTimeout(()=>fail(Error(name+' timeout '+label+' wss='+wss+' frames='+frames.map(x=>x.type))),12000);
+        const timer=setTimeout(()=>fail(Error(name+' timeout '+label+' wss='+wss+' frames='+frames.map(x=>x.type))),timeoutMs);
+        if (profile) timer.unref();
         waiters.push({match,done:x=>{clearTimeout(timer);done(x);}});
       });
     }
@@ -81,39 +84,48 @@ async function run() {
     proxy.on('message',(data,peer)=>{
       if (peer.address!=='127.0.0.1' || blocked) return;
       if (peer.port!==port) source=peer.port;
-      if (loss && ++packets%10===1) {++dropped;return;}
+      if (loss && (profile?profile.drop(peer.port===port?'down':'up'):++packets%10===1)) {++dropped;return;}
       proxy.send(data,peer.port===port?source:port,'127.0.0.1');
     });
-    // The direct listener has no WSS on its port. An untrusted certificate
-    // must never receive a bearer, and a rejected login must not open a route.
-    const other=join(dir,'other.pem');
-    execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost',
-      '-keyout',join(dir,'other.key'),'-out',other],{stdio:'ignore'});
-    const untrusted=client('owner',port,other);
-    await untrusted.next('error');
-    untrusted.close();
-    assert.equal(authorizations,0);
-    const denied=client('invalid',port,certificate);
-    await denied.next('error');
-    denied.close();
-    assert.equal(authorizations,1);
-    console.log('Untrusted certificate and unauthorized login refused');
+    if (!profile) {
+      // The direct listener has no WSS on its port. An untrusted certificate
+      // must never receive a bearer, and a rejected login must not open a route.
+      const other=join(dir,'other.pem');
+      execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost',
+        '-keyout',join(dir,'other.key'),'-out',other],{stdio:'ignore'});
+      const untrusted=client('owner',port,other);
+      await untrusted.next('error');
+      untrusted.close();
+      assert.equal(authorizations,0);
+      const denied=client('invalid',port,certificate);
+      await denied.next('error');
+      denied.close();
+      assert.equal(authorizations,1);
+      console.log('Untrusted certificate and unauthorized login refused');
+    }
     const owner=client('owner',port,certificate);
     await owner.next('connected');
     await owner.presence();
+    const coldStart=performance.now();
+    loss=profile?.stats.mode==='cold';
     const phone=client('phone',publicPort,certificate);
     await phone.next('connected');
     assert.equal((await phone.presence()).maiim_wire,1);
+    if (loss) {
+      console.log(JSON.stringify({...profile.stats,upgrades:wss,elapsed:Math.round(performance.now()-coldStart)}));
+      return;
+    }
     const catalog=await phone.next('room',x=>x.type==='catalog' && x.sessions.some(s=>s.id==='room'));
     const epoch=catalog.sessions.find(s=>s.id==='room').session_epoch;
     assert.ok(epoch);
     assert.equal(wss,0);
-    console.log('Two authenticated QUIC peers, no WSS upgrades');
+    if (!profile) console.log('Two authenticated QUIC peers, no WSS upgrades');
     const text='history'.repeat(10000);
     await owner.request('publish',{session_id:'room',messages:[{id:'msg_1',role:'assistant',created:1,completed:2,
       active:false,parts:[{id:'part_1',kind:'text',text}]}],busy:true,turnId:'turn'});
     const route={to_slot:'windows',to_login_session_id:'owner',session_id:'room',session_epoch:epoch};
     loss=true;
+    if (profile) return await profile.measure({phone,owner,route,text,db,upgrades:()=>wss});
     const history=phone.request('history',{owner_slot:'windows',session_id:'room',limit:8,before:''});
     const stopStart=performance.now();
     const stop=await phone.request('session.control',{...route,action:'stop',target_id:'turn',request_id:'stop1'});
