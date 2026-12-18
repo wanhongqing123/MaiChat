@@ -131,6 +131,7 @@ public:
     using FriendQrCompletion = std::function<void(const QString&, const QByteArray&, const QString&)>;
     void fetchFriendQr(FriendQrCompletion completion);
     QUrl sessionSyncSocketUrl() const;
+    QByteArray sessionSyncNodes() const;
     std::function<QString()> sessionSyncAccessTokenProvider() const;
     using FriendResolveCompletion = std::function<void(const QString&, const QString&)>;
     void resolveFriendPhone(const QString& phone, FriendResolveCompletion completion);
@@ -224,6 +225,7 @@ private:
     };
     std::shared_ptr<ModelCredentialCache> modelCredentials_ =
         std::make_shared<ModelCredentialCache>();
+    QByteArray sessionSyncNodes_;
     struct AccountAccessCache {
         QMutex mutex;
         QString token;

@@ -1,0 +1,18 @@
+[Unit]
+Description=MaiIM udp pass-through to the Session writer
+Requires=maiim-udp.socket
+After=network-online.target maiim-udp.socket
+
+[Service]
+DynamicUser=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+LimitNOFILE=2048
+MemoryMax=128M
+Restart=on-failure
+RestartSec=2
+EnvironmentFile=/etc/maichat/maiim-ingress.env
+ExecStart=/usr/bin/python3 -I -B /opt/maichat/maiim-ingress/udp.py ${MAIIM_PRIMARY_IP}

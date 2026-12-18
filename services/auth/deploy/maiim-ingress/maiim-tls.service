@@ -1,0 +1,18 @@
+[Unit]
+Description=MaiIM tls pass-through to the Session writer
+Requires=maiim-tls.socket
+After=network-online.target maiim-tls.socket
+
+[Service]
+DynamicUser=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+LimitNOFILE=2048
+MemoryMax=128M
+Restart=on-failure
+RestartSec=2
+EnvironmentFile=/etc/maichat/maiim-ingress.env
+ExecStart=/lib/systemd/systemd-socket-proxyd --connections-max=512 ${MAIIM_PRIMARY_IP}:8443

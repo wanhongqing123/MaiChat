@@ -26,6 +26,13 @@ class ClientChannel {
 
     bool start(const Udp::endpoint& target) {
         udp.open(target.protocol());
+#ifdef SO_NOSIGPIPE
+        // Some Apple network filters return EPIPE on an unreachable path.
+        // Keep that failure local to this candidate and try the next IP.
+        int suppress = 1;
+        if (::setsockopt(udp.native_handle(), SOL_SOCKET, SO_NOSIGPIPE, &suppress, sizeof(suppress)) != 0)
+            return false;
+#endif
         udp.bind(Udp::endpoint(target.protocol(),0));
         udp.non_blocking(true);
         tls.reset(SSL_new(ctx.get()));
@@ -135,7 +142,7 @@ public:
         // Defer pumping until the current parser invocation has returned.
         io.post([this]{ pump(); });
     }
-    void run(const std::string& domain,const std::string& port,const std::string& ca,const std::string& bearer) {
+    void run(const std::string& domain,const std::string& ip,const std::string& port,const std::string& ca,const std::string& bearer) {
         host=domain;
         token=bearer;
         ctx.reset(SSL_CTX_new(OSSL_QUIC_client_method()));
@@ -153,7 +160,12 @@ public:
         deadline=Clock::now()+std::chrono::milliseconds(400);
         timer.expires_at(deadline);
         timer.async_wait([this](asio::error_code error){ if (!error) io.stop(); });
-        resolver.async_resolve(host,port,[this](asio::error_code error,Udp::resolver::results_type rows){
+        if (!ip.empty()) {
+            const Udp::endpoint target(asio::ip::make_address_v4(ip),static_cast<unsigned short>(std::stoul(port)));
+            if (!start(target)) return;
+            pump();
+            if (!io.stopped()) wait();
+        } else resolver.async_resolve(host,port,[this](asio::error_code error,Udp::resolver::results_type rows){
             if (error || rows.empty()) return io.stop();
             auto target=rows.begin()->endpoint();
             for (const auto& row:rows) if (row.endpoint().address().is_v4()) { target=row.endpoint(); break; }

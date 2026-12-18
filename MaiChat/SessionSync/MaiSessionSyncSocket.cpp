@@ -15,6 +15,7 @@
 #include <websocketpp/client.hpp>
 #include <websocketpp/config/asio_client.hpp>
 
+#include "MaiSessionRoutes.h"
 #include "MaiSessionTls.h"
 #if OPENSSL_VERSION_NUMBER >= 0x30300000L && !defined(OPENSSL_NO_QUIC)
 #include "MaiSessionQuic.h"
@@ -53,20 +54,20 @@ struct RoutedConfig : websocketpp::config::asio_tls_client {
 using Client = websocketpp::client<RoutedConfig>;
 
 #ifdef MAI_SESSION_QUIC
-// Desktop may recreate the socket on disconnect. Remember only the last
-// unavailable origin (never a login or token) across those instances.
+// Desktop can reconstruct the socket on disconnect. Back off each failed
+// address separately. Never retain account credentials here.
 struct UdpCooldown {
     std::mutex mutex;
-    std::string origin;
-    maiquic::Clock::time_point until{};
+    std::map<std::string,maiquic::Clock::time_point> failures;
     bool ready(const std::string& url) {
         std::lock_guard<std::mutex> lock(mutex);
-        return origin!=url || maiquic::Clock::now()>=until;
+        const auto item=failures.find(url);
+        return item==failures.end() || maiquic::Clock::now()>=item->second;
     }
     void delay(const std::string& url) {
         std::lock_guard<std::mutex> lock(mutex);
-        origin=url;
-        until=maiquic::Clock::now()+std::chrono::minutes(2);
+        if (failures.size()>=32) failures.erase(failures.begin());
+        failures[url]=maiquic::Clock::now()+std::chrono::minutes(2);
     }
 };
 UdpCooldown udpCooldown;
@@ -205,6 +206,7 @@ struct MaiSessionSyncSocket::Runtime {
     std::condition_variable wake;
     std::thread worker;
     Configuration configuration;
+    std::vector<MaiSessionRoute> nodes;
     Handler handler;
     std::shared_ptr<Client> client;
     std::shared_ptr<asio::io_context> directWorker;
@@ -223,7 +225,7 @@ struct MaiSessionSyncSocket::Runtime {
     // Retain the same replica state across a transport change. Never copy
     // unconfirmed wire writes to a new connection or race two active logins.
     template<class Channel>
-    void tryDirect(const Configuration& settings,const std::string& port,std::pair<std::string,std::string>& selection,
+    void tryDirect(const Configuration& settings,const std::string& ip,const std::string& port,std::pair<std::string,std::string>& selection,
                  const std::shared_ptr<MaiSessionActions>& actions) {
         auto io=std::make_shared<asio::io_context>();
         {
@@ -253,7 +255,7 @@ struct MaiSessionSyncSocket::Runtime {
                 replica->incoming(bytes);
                 return true;
             });
-            channel.run(uri.get_host(),port,settings.caPem,settings.bearer);
+            channel.run(uri.get_host(),ip,port,settings.caPem,settings.bearer);
         } catch (...) { /* Fall back without logging credentials or payloads. */ }
         {
             std::lock_guard<std::mutex> guard(mutex);
@@ -274,35 +276,50 @@ struct MaiSessionSyncSocket::Runtime {
         std::string dialAddress;
         while (true) {
             Configuration settings;
+            std::vector<MaiSessionRoute> routes;
             {
                 std::lock_guard<std::mutex> guard(mutex);
                 if (stopped) return;
                 settings = configuration;
+                routes = nodes;
             }
             const websocketpp::uri origin(settings.url);
             auto path=origin.get_resource();
-            if (settings.proxyUrl.empty() && dialAddress.empty() &&
-                (path=="/api/v1/session-sync/ws" || path=="/v1/session-sync/ws")) {
+            const bool session=path=="/api/v1/session-sync/ws" || path=="/v1/session-sync/ws";
+            // Keep the public origin stable for certificate checks, HTTP Host
+            // and local transcript partitions. Only the transport peer changes.
+            const bool addressed=session && !routes.empty();
+            if (!addressed) {
+                auto port=settings.tcpPort;
+                if (!port && origin.get_host()=="ichat.life" && origin.get_port()==443) port=8443;
+                routes={{"",origin.get_port(),port,origin.get_port()}};
+            }
+            if (session && settings.proxyUrl.empty() && dialAddress.empty()) {
 #ifdef MAI_SESSION_QUIC
-                if (udpCooldown.ready(settings.url)) {
-                    tryDirect<maiquic::ClientChannel>(settings,origin.get_port_str(),selection,actions);
+                for (const auto& route:routes) {
+                    auto key=settings.url+"#"+route.ip;
+                    if (!route.quic || !udpCooldown.ready(key)) continue;
+                    tryDirect<maiquic::ClientChannel>(settings,route.ip,std::to_string(route.quic),selection,actions);
                     std::lock_guard<std::mutex> guard(mutex);
                     if (stopped) return;
-                    udpCooldown.delay(settings.url);
+                    udpCooldown.delay(key);
                     settings=configuration;
                 }
 #endif
-                auto port=settings.tcpPort;
-                if (!port && origin.get_host()=="ichat.life" && origin.get_port()==443) port=8443;
-                if (port) {
-                    tryDirect<maiquic::TlsChannel>(settings,std::to_string(port),selection,actions);
+                for (const auto& route:routes) {
+                    if (!route.tls) continue;
+                    tryDirect<maiquic::TlsChannel>(settings,route.ip,std::to_string(route.tls),selection,actions);
                     std::lock_guard<std::mutex> guard(mutex);
                     if (stopped) return;
                     settings=configuration;
                 }
             }
+            std::string wssAddress=dialAddress;
+            if (addressed) {
+                for (const auto& row:routes) if (row.wss) { wssAddress=row.ip; break; }
+            }
             auto endpoint = std::make_shared<Client>();
-            endpoint->setDialAddress(dialAddress);
+            endpoint->setDialAddress(wssAddress);
             endpoint->clear_access_channels(websocketpp::log::alevel::all);
             endpoint->clear_error_channels(websocketpp::log::elevel::all);
             endpoint->init_asio();
@@ -406,7 +423,7 @@ struct MaiSessionSyncSocket::Runtime {
             if (opened) {
                 fallback = 0;
                 dialAddress.clear();
-            } else if (!httpRejected && websocketpp::uri(settings.url).get_host() == "ichat.life" &&
+            } else if (!addressed && !httpRejected && websocketpp::uri(settings.url).get_host() == "ichat.life" &&
                        (websocketpp::uri(settings.url).get_port() == 443
 #ifdef MAICHAT_SESSION_SYNC_TEST
                         || std::getenv("MAICHAT_TEST_WSS_ADDRESS") != nullptr
@@ -459,6 +476,12 @@ bool MaiSessionSyncSocket::start(Configuration configuration) {
     runtime->stopped = false;
     runtime->worker = std::thread([runtime] { runtime->loop(); });
     return true;
+}
+
+void MaiSessionSyncSocket::setNodes(const std::string& json) {
+    auto routes=MaiSessionRoute::parse(json);
+    std::lock_guard<std::mutex> guard(mRuntime->mutex);
+    mRuntime->nodes=std::move(routes);
 }
 
 bool MaiSessionSyncSocket::updateBearer(std::string bearer) {

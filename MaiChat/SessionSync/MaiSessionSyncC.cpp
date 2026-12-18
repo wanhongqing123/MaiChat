@@ -22,6 +22,11 @@ MaiSessionSyncHandle* maiSessionSyncCreate(MaiSessionSyncEventCallback callback,
     return new (std::nothrow) MaiSessionSyncHandle(callback, context);
 }
 
+void maiSessionSyncSetNodes(MaiSessionSyncHandle* handle, const char* json) {
+    if (!handle || !json) return;
+    try { handle->socket.setNodes(json); } catch (...) { /* Keep the previous list. */ }
+}
+
 void maiSessionSyncSetCache(MaiSessionSyncHandle* handle, const char* path) {
     if (!handle || !path) return;
     try { handle->cachePath = path; } catch (...) { handle->cachePath.clear(); }

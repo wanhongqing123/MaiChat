@@ -95,6 +95,7 @@ final class AndroidSessionSyncCoordinator {
     private volatile String localLoginSessionId = "";
 
     private native long nativeCreate();
+    private native void nativeSetNodes(long handle, String nodes);
     private native void nativeSetCache(long handle, String path);
     private native boolean nativeStart(long handle, String url, String bearer,
                                        String caPem, String proxyUrl);
@@ -304,6 +305,7 @@ final class AndroidSessionSyncCoordinator {
                         if (closed) return;
                         long handle = nativeCreate();
                         if (handle == 0) throw new IOException("设备同步连接初始化失败");
+                        nativeSetNodes(handle, auth.sessionSyncRoutes(token));
                         nativeSetCache(handle, new java.io.File(context.getNoBackupFilesDir(), "session-local.sqlite").getPath());
                         if (!nativeStart(handle, auth.sessionSyncWebSocketUrl(),
                             token, certificate, proxy)) {
@@ -316,8 +318,10 @@ final class AndroidSessionSyncCoordinator {
                 if (!connected) {
                     String refreshed = auth.sessionSyncAccessToken();
                     synchronized (socketLock) {
-                        if (socketHandle != 0)
+                        if (socketHandle != 0) {
+                            nativeSetNodes(socketHandle, auth.sessionSyncRoutes(refreshed));
                             nativeUpdateBearer(socketHandle, refreshed);
+                        }
                     }
                     Thread.sleep(1500);
                     continue;
@@ -345,8 +349,10 @@ final class AndroidSessionSyncCoordinator {
                     }
                     String refreshed = auth.sessionSyncAccessToken();
                     synchronized (socketLock) {
-                        if (socketHandle != 0)
+                        if (socketHandle != 0) {
+                            nativeSetNodes(socketHandle, auth.sessionSyncRoutes(refreshed));
                             nativeUpdateBearer(socketHandle, refreshed);
+                        }
                     }
                     CompletableFuture<Void> current = presenceReady;
                     JSONObject presence = request("presence", AndroidMaiIM.advertise(new JSONObject().put("device_id", deviceId)

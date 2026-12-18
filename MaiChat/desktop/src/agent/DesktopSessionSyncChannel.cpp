@@ -105,6 +105,7 @@ void DesktopSessionSyncChannel::refreshBearerNow() {
         resetConnection(QStringLiteral("账号登录已失效"));
         return;
     }
+    if (nodesProvider_) socket_->setNodes(nodesProvider_().toStdString());
     if (!socket_->updateBearer(token.toStdString())) {
         resetConnection(QStringLiteral("账号登录已失效"));
         return;
@@ -203,6 +204,7 @@ void DesktopSessionSyncChannel::openConnection(const QString& proxy) {
         ? QDir(directory).filePath("session-local.sqlite") : QString();
     const MaiSessionSyncSocket::Configuration settings{url_.toString(QUrl::FullyEncoded).toStdString(),
                                                        token.toStdString(), ca.toStdString(), proxy.toStdString(), path.toStdString()};
+    if (nodesProvider_) socket_->setNodes(nodesProvider_().toStdString());
     if (!socket_->start(settings)) {
         socket_.reset();
         connectingBearer_.clear();

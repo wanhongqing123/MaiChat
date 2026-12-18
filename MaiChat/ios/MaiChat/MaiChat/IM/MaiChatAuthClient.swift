@@ -66,7 +66,13 @@ struct MaiChatAuthUser: Decodable, Sendable {
     let phoneMasked: String?
 }
 
+struct MaiIMEndpoint: Codable, Sendable {
+    let ip: String
+    let quic, tls, wss: UInt16
+}
+
 struct MaiChatAuthSession: Decodable, Sendable {
+    let maiimNodes: [MaiIMEndpoint]?
     let accessToken: String
     let refreshToken: String
     let expiresIn: Int
@@ -301,6 +307,7 @@ actor MaiChatAuthClient {
             ProcessInfo.processInfo.environment["MAICHAT_PROD_SYNC_TEST_ACCOUNT"] != nil
     }
     #endif
+    private var syncNodes = ""
     private var accessToken: String?
     private var accessExpiresAt = Date.distantPast
     private var refreshTask: Task<MaiChatAuthSession, Error>?
@@ -954,6 +961,10 @@ actor MaiChatAuthClient {
 
     private func adopt(_ session: MaiChatAuthSession) throws {
         try saveRefreshToken(session.refreshToken)
+        // Keep route data in memory only, scoped to this login.
+        syncNodes = (try? JSONEncoder().encode(session.maiimNodes ?? [])).map {
+            String(decoding: $0, as: UTF8.self)
+        } ?? ""
         accessToken = session.accessToken
         accessExpiresAt = Date().addingTimeInterval(TimeInterval(session.expiresIn - 30))
     }
@@ -990,6 +1001,10 @@ actor MaiChatAuthClient {
             // 临时网络失败保留刷新令牌，下次连接可继续重试。
             throw error
         }
+    }
+
+    func sessionSyncRoutes(_ token: String) -> String {
+        token == accessToken ? syncNodes : ""
     }
 
     func sessionSyncAccessToken() async throws -> String {

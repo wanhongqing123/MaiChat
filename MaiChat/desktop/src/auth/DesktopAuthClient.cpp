@@ -185,6 +185,8 @@ bool DesktopAuthClient::adoptSession(const QJsonObject& body, QString* error) {
         if (error) *error = QStringLiteral("登录服务返回的账号凭据无效");
         return false;
     }
+    // Login and renewal may change the next dial without moving active traffic.
+    sessionSyncNodes_ = QJsonDocument(body["maiim_nodes"].toArray()).toJson(QJsonDocument::Compact);
     accessToken_ = access;
     refreshToken_ = refresh;
     const bool sameAccount = userId_ == userId && accountId_ == accountId;
@@ -243,6 +245,7 @@ void DesktopAuthClient::clearLocalSession() {
     monitoringModelCredentials_ = false;
     if (useSecureStore_) secureStore_.remove();
     accessToken_.clear();
+    sessionSyncNodes_.clear();
     {
         QMutexLocker lock(&accountAccess_->mutex);
         accountAccess_->token.clear();
@@ -855,6 +858,8 @@ void DesktopAuthClient::authorizedRequest(const QString& path, const QByteArray&
         completion(result);
     });
 }
+
+QByteArray DesktopAuthClient::sessionSyncNodes() const { return sessionSyncNodes_; }
 
 QUrl DesktopAuthClient::sessionSyncSocketUrl() const {
     QUrl url = baseUrl_.resolved(QUrl(QStringLiteral("session-sync/ws")));

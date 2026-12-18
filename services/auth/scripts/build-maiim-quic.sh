@@ -18,7 +18,7 @@ if [[ $(uname -s) == Linux ]]; then libs+=(-ldl); fi
 "$cxx" "${flags[@]}" "$root/services/auth/maiim-quic-gateway.cpp" "${libs[@]}" -o "$out/maiim-quic-gateway"
 if [[ ${3:-} == --with-test-client ]]; then
   sync="$root/MaiChat/SessionSync"
-  "$cxx" "${flags[@]}" -DASIO_STANDALONE -D_WEBSOCKETPP_CPP11_STRICT_ \
+  "$cxx" "${flags[@]}" -DMAICHAT_SESSION_SYNC_TEST -DASIO_STANDALONE -D_WEBSOCKETPP_CPP11_STRICT_ \
     "-I$sync" "-I$root/MaiAgent/include" "-I$vendor/websocketpp" "-I$vendor/asio/asio/include" \
     "$sync/MaiSessionSyncSocket.cpp" "$sync/tests/QuicSessionClient.cpp" \
     "${libs[@]}" -lcurl -lsqlite3 -o "$out/maiim-quic-client-test"

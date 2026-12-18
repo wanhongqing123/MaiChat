@@ -169,7 +169,7 @@ function cloudDriveAllowedAccountsFromEnv(value) {
   return new Set(ids);
 }
 
-function createServer(service) {
+function createServer(service, routes = () => undefined) {
   return http.createServer(async (request, response) => {
     response.setHeader('Content-Type', 'application/json; charset=utf-8');
     response.setHeader('Cache-Control', 'no-store');
@@ -206,6 +206,13 @@ function createServer(service) {
       const result = await service.handle({ method: request.method, path, body,
                                             headers: request.headers, ip,
                                             query: url.searchParams });
+      // Only successful account login and token renewal carry node routes.
+      // Unrelated credential and media endpoints keep their original schemas.
+      if (result.statusCode === 200 && path.startsWith('/v1/auth/') &&
+          result.body?.access_token && result.body.refresh_token && result.body.user?.id) {
+        const nodes = routes(result.body.user.id, result.body.device_slot);
+        if (nodes) result.body = {...result.body, maiim_nodes:nodes};
+      }
       response.writeHead(result.statusCode, result.headers || {});
       response.end(result.statusCode === 302 ? '' : JSON.stringify(result.body));
     } catch {
@@ -298,7 +305,7 @@ function start(env = process.env) {
     finally { profileSyncRunning = false; }
   }, 5_000);
   profileSync.unref();
-  const server = createServer(service);
+  const server = createServer(service, require('./maiim-routes').sessionRoutes(env.MAIIM_NODES));
   server.on('close', () => {
     clearInterval(maintenance); clearInterval(cloudMaintenance);
     clearInterval(friendSync); clearInterval(profileSync);

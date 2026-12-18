@@ -369,6 +369,7 @@ int main(int argc, char* argv[]) {
     window.show();
     DesktopSessionSyncChannel sessionChannel(auth.sessionSyncSocketUrl(),
                                              auth.sessionSyncAccessTokenProvider());
+    sessionChannel.setNodesProvider([&auth] { return auth.sessionSyncNodes(); });
     DesktopSessionSyncCoordinator sessionSync(
         [&sessionChannel](const QString& path, const QByteArray& method, const QJsonObject& body,
                 DesktopSessionSyncCoordinator::Completion completion) {

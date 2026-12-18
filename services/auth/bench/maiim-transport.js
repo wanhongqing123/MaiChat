@@ -61,7 +61,7 @@ async function run() {
   try {
     const certificate=join(dir,'public.pem'),key=join(dir,'key.pem');
     execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost',
-      '-addext','subjectAltName=DNS:localhost','-keyout',key,'-out',certificate],{stdio:'ignore'});
+      '-addext','subjectAltName=DNS:localhost,DNS:session-test.invalid','-keyout',key,'-out',certificate],{stdio:'ignore'});
     server.setSecureContext({key:fs.readFileSync(key),cert:fs.readFileSync(certificate)});
     let authorizations=0;
     const authorize=async ({authorization})=>{

@@ -273,6 +273,7 @@ public final class MaiChatAuthClient {
     private static final String STORED_PHONE_MASKED = "phone_masked";
     private static final String STORED_IM_USER_ID = "im_user_id";
     private final SharedPreferences preferences;
+    private String syncNodes = "";
     private String accessToken = "";
     private long accessExpiresAt;
     // 刷新 access token 保持代际；退出或重新登录（包括同账号）立即使旧头像任务失效。
@@ -872,6 +873,10 @@ public final class MaiChatAuthClient {
 
     // The explicit local-auth debug build must keep its session-sync transport
     // with the same local fixture, rather than sending its fake account to production.
+    synchronized String sessionSyncRoutes(String token) {
+        return !token.isEmpty() && token.equals(accessToken) ? syncNodes : "";
+    }
+
     String sessionSyncWebSocketUrl() {
         if (BuildConfig.DEBUG && BuildConfig.USE_LOCAL_UI_AUTH &&
             (Build.FINGERPRINT.contains("sdk_gphone") || Build.FINGERPRINT.contains("generic")))
@@ -961,6 +966,9 @@ public final class MaiChatAuthClient {
             modelKeyCache.clear();
         }
         writeRefreshToken(refresh);
+        // A renewed profile affects only future connections.
+        JSONArray endpoints = session.optJSONArray("maiim_nodes");
+        syncNodes = endpoints == null ? "" : endpoints.toString();
         accessToken = access;
         accessExpiresAt = System.currentTimeMillis()
             + Math.max(0, session.getLong("expires_in") - 30) * 1000;

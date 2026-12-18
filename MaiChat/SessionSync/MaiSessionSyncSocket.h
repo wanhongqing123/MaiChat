@@ -35,6 +35,9 @@ public:
     bool start(Configuration configuration);
     // Supplies a refreshed account access token for the next connection.
     bool updateBearer(std::string bearer);
+    // Only a trusted login or renewal response may update the next dial.
+    // This does not disrupt an established, authenticated connection.
+    void setNodes(const std::string& json);
     // Queues one text frame only while connected. Delivery requires a server
     // response; true does not mean the device executed the request.
     bool send(std::string message);

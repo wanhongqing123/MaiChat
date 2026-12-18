@@ -83,6 +83,14 @@ Java_com_kongshang_maichat_AndroidSessionSyncCoordinator_nativeCreate(JNIEnv* en
     return reinterpret_cast<jlong>(socket);
 }
 
+// The common transport validates all numeric endpoints before dialing.
+extern "C" JNIEXPORT void JNICALL Java_com_kongshang_maichat_AndroidSessionSyncCoordinator_nativeSetNodes(
+    JNIEnv* environment, jobject, jlong handle, jstring nodes) {
+    auto* socket = socketFrom(handle);
+    if (socket && !socket->closing.load(std::memory_order_acquire))
+        maiSessionSyncSetNodes(socket->transport, copyString(environment,nodes).c_str());
+}
+
 // Keep the shared replica in Android's private cache directory.
 extern "C" JNIEXPORT void JNICALL Java_com_kongshang_maichat_AndroidSessionSyncCoordinator_nativeSetCache(
     JNIEnv* environment, jobject, jlong handle, jstring path) {

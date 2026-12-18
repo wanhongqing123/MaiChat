@@ -26,6 +26,7 @@ public:
                               QByteArray trustedCaPem = {});
     ~DesktopSessionSyncChannel() override;
 
+    void setNodesProvider(std::function<QByteArray()> provider) { nodesProvider_ = std::move(provider); }
     void setCatalogHandler(CatalogHandler handler);
     void setDeviceHandler(DeviceHandler handler);
     void setInboxHandler(InboxHandler handler);
@@ -45,6 +46,7 @@ private:
 
     QUrl url_;
     std::function<QString()> bearerProvider_;
+    std::function<QByteArray()> nodesProvider_;
     QByteArray trustedCaPem_;
     std::unique_ptr<MaiSessionSyncSocket> socket_;
     QTimer retryTimer_;

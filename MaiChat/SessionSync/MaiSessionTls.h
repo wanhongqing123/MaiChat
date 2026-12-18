@@ -61,7 +61,7 @@ public:
                std::function<bool(const std::string&,bool)> message)
         :io(worker),resolver(io),socket(io,context),timer(io),connected(std::move(ready)),deliver(std::move(message)) {}
     void send(const std::string& data,bool binary) { enqueue(binary?Binary:Text,data); }
-    void run(const std::string& host,const std::string& port,const std::string& ca,const std::string& token) {
+    void run(const std::string& host,const std::string& ip,const std::string& port,const std::string& ca,const std::string& token) {
         context.add_certificate_authority(asio::buffer(ca));
         socket.set_verify_mode(asio::ssl::verify_peer);
         socket.set_verify_callback(asio::ssl::host_name_verification(host));
@@ -70,7 +70,8 @@ public:
             !SSL_set_tlsext_host_name(ssl,host.c_str()) ||
             SSL_set_alpn_protos(ssl,protocol,sizeof(protocol))) return;
         expire(800);
-        resolver.async_resolve(host,port,[this,&token](asio::error_code ec,Tcp::resolver::results_type targets){
+        resolver.async_resolve(ip.empty()?host:ip,port,ip.empty()?Tcp::resolver::flags():
+            Tcp::resolver::numeric_host | Tcp::resolver::numeric_service,[this,&token](asio::error_code ec,Tcp::resolver::results_type targets){
             if (ec) return io.stop();
             asio::async_connect(socket.next_layer(),targets,[this,&token](asio::error_code ec,Tcp::endpoint){
                 if (ec) return io.stop();

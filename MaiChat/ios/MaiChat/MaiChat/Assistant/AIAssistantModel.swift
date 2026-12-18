@@ -905,7 +905,9 @@ private actor AIRemoteSessionTransport {
 
     private func connect() async throws {
         let token = try await MaiChatAuthClient.shared.sessionSyncAccessToken()
+        let nodes = await MaiChatAuthClient.shared.sessionSyncRoutes(token)
         if let socket {
+            nodes.withCString { maiSessionSyncSetNodes(socket, $0) }
             guard token.withCString({ maiSessionSyncUpdateBearer(socket, $0) }) == 1 else {
                 throw AIBackendError(message: "设备同步凭据更新失败")
             }
@@ -970,6 +972,7 @@ private actor AIRemoteSessionTransport {
                 Unmanaged.passUnretained(sink).toOpaque()) else {
                 throw AIBackendError(message: "设备同步连接初始化失败")
             }
+            nodes.withCString { maiSessionSyncSetNodes(created, $0) }
             folder.appendingPathComponent("messages.sqlite").path.withCString { maiSessionSyncSetCache(created, $0) }
             let started = url.withCString { address in
                 token.withCString { bearer in
