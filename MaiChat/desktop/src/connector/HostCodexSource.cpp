@@ -123,42 +123,92 @@ HostCodexConnection::HostCodexConnection(QString account, QObject* parent)
                 static const QRegularExpression version(
                     QStringLiteral(R"(^maichat_connector/([0-9]+\.[0-9]+\.[0-9]+[a-zA-Z0-9.+-]{0,64})(?: |$))"));
                 cliVersion_ = version.match(hello["userAgent"].toString()).captured(1);
-                ready_ = true;
-                emit connectedChanged(true, tr("已连接"));
-                refresh();
-                rpc("model/list", {{"limit", 100}}, [this](const QJsonObject& r, bool success) {
-                    if (!success) return;
-                    for (auto entry : r["data"].toArray()) {
-                        auto o = entry.toObject();
-                        if (o["hidden"].toBool()) continue;
-                        MaiConversationModelOption choice;
-                        choice.id = bytes(o["model"].toString(value(o, "id")));
-                        choice.title = bytes(value(o, "displayName"));
-                        for (auto level : o["supportedReasoningEfforts"].toArray())
-                            choice.efforts.push_back(bytes(value(level.toObject(), "reasoningEffort")));
-                        if (!choice.id.empty()) models_.push_back(std::move(choice));
-                    }
-                    const auto open = sources_.values();
-                    for (const auto& src : open) {
-                        src->publish(src->capabilities());
-                        src->publishModels();
-                    }
-                });
+                checkAccount(true);
             });
     });
 }
 
+// An initialized transport may still have no usable account. Ask the
+// external CLI itself, including for providers that do not require OpenAI.
+void HostCodexConnection::checkAccount(bool canStartLogin) {
+    rpc("account/read", {{"refreshToken", false}}, [this, canStartLogin](const QJsonObject& result, bool ok) {
+        if (!ok) return reset(tr("无法读取本机 Codex 登录状态，请重试"));
+        const auto account = result.value("account");
+        if ((account.isObject() && !value(account.toObject(), "type").isEmpty()) || result["requiresOpenaiAuth"] == false)
+            return finishConnection();
+        if (!account.isNull() || result["requiresOpenaiAuth"] != true || !canStartLogin)
+            return reset(tr("未能确认 Codex 登录，请重新连接"));
+        rpc("account/login/start", {{"type", "chatgpt"}}, [this](const QJsonObject& login, bool started) {
+            if (!started || login["type"] != "chatgpt" || login["loginId"].toString().isEmpty())
+                return reset(tr("无法启动 Codex 登录，请检查本机 Codex 版本"));
+            loginId_ = login["loginId"].toString();
+            const QUrl url(login["authUrl"].toString(), QUrl::StrictMode);
+            // Never forward auth URLs to peers or open an arbitrary scheme.
+            if (!url.isValid() || url.scheme() != "https" || !url.userInfo().isEmpty() ||
+                url.port(443) != 443 || (url.host() != "auth.openai.com" && url.host() != "chatgpt.com") ||
+                !openLoginUrl || !openLoginUrl(url)) {
+                cancelLogin();
+                return reset(tr("无法打开 Codex 登录页，请检查默认浏览器后重试"));
+            }
+            QTimer::singleShot(5 * 60 * 1000, this, [this, generation = generation_] {
+                if (generation != generation_ || !awaitingLogin()) return;
+                cancelLogin();
+                reset(tr("Codex 登录超时，请重新连接"));
+            });
+            emit loginPending();
+        });
+    });
+}
+
+void HostCodexConnection::cancelLogin() {
+    if (loginId_.isEmpty()) return;
+    transport_.send({{"id", QString::number(++serial_)}, {"method","account/login/cancel"},
+                     {"params",QJsonObject{{"loginId",loginId_}}}});
+    loginId_.clear();
+}
+
+void HostCodexConnection::finishConnection() {
+    connecting_ = false;
+    ready_ = true;
+    emit connectedChanged(true, tr("已连接"));
+    refresh();
+    rpc("model/list", {{"limit", 100}}, [this](const QJsonObject& r, bool success) {
+        if (!success) return;
+        for (auto entry : r["data"].toArray()) {
+            auto o = entry.toObject();
+            if (o["hidden"].toBool()) continue;
+            MaiConversationModelOption choice;
+            choice.id = bytes(o["model"].toString(value(o, "id")));
+            choice.title = bytes(value(o, "displayName"));
+            for (auto level : o["supportedReasoningEfforts"].toArray())
+                choice.efforts.push_back(bytes(value(level.toObject(), "reasoningEffort")));
+            if (!choice.id.empty()) models_.push_back(std::move(choice));
+        }
+        const auto open = sources_.values();
+        for (const auto& src : open) {
+            src->publish(src->capabilities());
+            src->publishModels();
+        }
+    });
+}
+
 void HostCodexConnection::connectHost(const QString& program, bool attach, const QString& socket) {
-    if (ready_ || account_.isEmpty()) return;
+    if (ready_ || connecting_ || account_.isEmpty()) return;
+    connecting_ = true;
     const auto token = ++generation_;
     transport_.start(program, attach, socket);
     QTimer::singleShot(15000, this, [this, token] {
-        if (!ready_ && generation_ == token) reset(tr("连接超时，请检查 Codex 后台或改用本机模式"));
+        if (connecting_ && !awaitingLogin() && generation_ == token) reset(tr("连接超时，请检查 Codex 后台或改用本机模式"));
     });
 }
-void HostCodexConnection::disconnectHost() { reset(tr("未连接")); }
+void HostCodexConnection::disconnectHost() {
+    cancelLogin();
+    reset(tr("未连接"));
+}
 void HostCodexConnection::reset(const QString& reason) {
     transport_.stop();
+    connecting_ = false;
+    loginId_.clear();
     ++generation_;
     for (const auto& session : std::as_const(sessions_)) session->shutdown();
     sessions_.clear();
@@ -298,6 +348,13 @@ void HostCodexConnection::receive(const QJsonObject& msg) {
     const auto params = msg["params"].toObject();
     const auto id = value(params, "threadId");
     const auto method = value(msg, "method");
+    if (!msg.contains("id") && method == "account/login/completed") {
+        // Attached servers can have a second client logging in concurrently.
+        if (loginId_.isEmpty() || value(params,"loginId") != loginId_) return;
+        loginId_.clear();
+        if (!params["success"].toBool()) return reset(tr("Codex 登录未完成，请重新连接"));
+        return checkAccount(false);
+    }
     // A shared background CLI can change its catalog while this page is open.
     // Coalesce notifications and reapply the same originator filter as on login.
     if (!msg.contains("id") && !refreshScheduled_ &&

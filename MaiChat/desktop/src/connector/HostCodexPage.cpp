@@ -13,6 +13,7 @@
 #include "ui/UiZoom.h"
 #include <QCheckBox>
 #include <QDir>
+#include <QDesktopServices>
 #include <QFileDialog>
 #include <QLabel>
 #include <QPainter>
@@ -446,7 +447,16 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
         dialog->open();
     });
 
+    connection->openLoginUrl = [](const QUrl& url) { return QDesktopServices::openUrl(url); };
+    connect(connection, &HostCodexConnection::loginPending, this, [=] {
+        card->setEnabled(true);
+        advanced->setEnabled(false);
+        attach->setEnabled(false);
+        showStatus(tr("请在浏览器中完成 Codex 登录，成功后会自动连接。"));
+        start->setText(tr("取消登录"));
+    });
     connect(start, &QPushButton::clicked, this, [=] {
+        if (connection->awaitingLogin()) return connection->disconnectHost();
         if (account.isEmpty()) return showStatus(tr("请先登录 MaiChat"));
         const auto path = HostCodexTransport::locate();
         if (path.isEmpty()) {
@@ -470,6 +480,8 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     connect(connection, &HostCodexConnection::connectedChanged, this, [=](bool ready, const QString& reason) {
         revokeShares();
         card->setEnabled(true);
+        advanced->setEnabled(true);
+        attach->setEnabled(true);
         resetAction();
         if (!ready) showStatus(reason);
         notice->hide();

@@ -289,9 +289,12 @@ MaiImageDecodeResult decodeTileGrid(AVFormatContext* format, const AVStreamGroup
         grid->coded_width < 1 || grid->coded_height < 1 || grid->width < 1 || grid->height < 1 ||
         grid->horizontal_offset < 0 || grid->vertical_offset < 0 ||
         grid->horizontal_offset + grid->width > grid->coded_width ||
-        grid->vertical_offset + grid->height > grid->coded_height ||
-        static_cast<long long>(grid->coded_width) * grid->coded_height > kMaximumGridPixels)
+        grid->vertical_offset + grid->height > grid->coded_height)
         return failed(AVERROR(EINVAL));
+    // Distinguish the preview budget from a malformed grid. Cloud upload can
+    // keep its compressed snapshot without allocating an oversized canvas.
+    if (static_cast<long long>(grid->coded_width) * grid->coded_height > kMaximumGridPixels)
+        return failed(AVERROR(EFBIG));
     const int dimensionsError = checkDimensions(grid->width, grid->height, options);
     if (dimensionsError < 0) return failed(dimensionsError);
     DecodeBudget budget{&options};

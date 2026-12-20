@@ -2,6 +2,7 @@
 #include "ui/UiZoom.h"
 #include "ui/DesktopRasterImage.h"
 #include "ui/CloudDriveDialog.h"
+#include <cerrno>
 #include "ui/DesktopCloudDriveThumbnail.h"
 
 #include "MaiCloudDriveClient.h"
@@ -1183,7 +1184,14 @@ void CloudDriveDialog::startImagePreview(const QString& mediaId) {
             image.reply.error = downloaded.status == MAI_DOWNLOAD_CANCELED ?
                 QStringLiteral("已取消图片下载。") : QStringLiteral("图片下载失败，请重试。");
         } else {
-            image.image = decodeCloudImage(target, 4096, 4096);
+            // Preserve the original raster for zoom. Fit the window only at
+            // paint time; the shared reader still enforces its memory budget.
+            const auto original = desktopReadRasterFile(target, {});
+            image.image = original.image;
+            if (image.image.isNull() && original.errorCode == -EFBIG) {
+                image.reply.status = MAI_CLOUD_DRIVE_FILE_ERROR;
+                image.reply.error = QStringLiteral("图片分辨率超出预览范围，请下载原图查看。");
+            }
         }
         QFile::remove(target);
         return image;

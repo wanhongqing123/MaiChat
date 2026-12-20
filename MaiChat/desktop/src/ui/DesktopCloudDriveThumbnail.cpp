@@ -2,6 +2,7 @@
 
 #include "ui/DesktopRasterImage.h"
 
+#include <cerrno>
 #include <QBuffer>
 #include <QColorSpace>
 #include <QCryptographicHash>
@@ -308,11 +309,27 @@ DesktopCloudDrivePreparedImage prepareDesktopCloudDriveImage(const QString& sour
     MaiImageReadOptions options{};
     options.max_output_width = options.max_output_height = kMaximumThumbnailAxis;
     const DesktopRasterImageResult decoded = desktopReadRasterBytes(prepared.encodedOriginal, options);
-    if (decoded.image.isNull() || decoded.info.error_code != 0) {
-        prepared.error = QStringLiteral("无法生成图片缩略图，请确认图片内容和尺寸。");
+    QImage pixels = decoded.image;
+    if (decoded.errorCode == -EFBIG || decoded.info.error_code == -EFBIG) {
+        // The original already passed the byte limit. Keep large sources
+        // compressed. The drive protocol needs a JPEG even above 20 MB.
+        pixels = QImage(160, 120, QImage::Format_RGB32);
+        if (!pixels.isNull()) {
+            pixels.fill(QColor(236, 240, 246));
+            QPainter painter(&pixels);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(QPen(QColor(109, 125, 149), 4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter.drawRoundedRect(QRectF(44, 33, 72, 54), 6, 6);
+            painter.drawEllipse(QPointF(66, 50), 5, 5);
+            painter.drawPolyline(QPolygonF{{46, 78}, {63, 63}, {75, 73}, {94, 54}, {114, 73}});
+        }
+    } else if (decoded.info.error_code != 0) {
+        pixels = {};
+    }
+    if (pixels.isNull()) {
+        prepared.error = QStringLiteral("无法解析图片，请确认文件完整且格式受支持。");
         return prepared;
     }
-    QImage pixels = decoded.image;
     if (pixels.colorSpace().isValid()) pixels = pixels.convertedToColorSpace(QColorSpace::SRgb);
     QImage opaque(pixels.size(), QImage::Format_RGB32);
     if (opaque.isNull()) {

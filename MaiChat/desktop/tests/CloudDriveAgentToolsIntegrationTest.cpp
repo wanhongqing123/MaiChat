@@ -114,7 +114,7 @@ int main(int argc, char** argv) {
         "folder rename/move did not reach the ordinary cloud API");
 
     MaiTool* upload = registry.findForModel("maichat_cloud_drive_upload_media");
-    require(upload && upload->requiresPerCallApproval("{}"), "upload lost per-call approval");
+    require(upload && !upload->requiresApproval("{}") && !upload->requiresPerCallApproval("{}"), "upload prompted per file");
     const QByteArray uploadArgs =
         QJsonDocument(QJsonObject{{QStringLiteral("file_path"), source}}).toJson(QJsonDocument::Compact);
     DesktopVideoCircleAccess disabled = access;

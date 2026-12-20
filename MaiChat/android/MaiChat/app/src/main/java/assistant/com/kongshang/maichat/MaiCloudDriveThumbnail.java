@@ -5,6 +5,8 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -80,9 +82,39 @@ final class MaiCloudDriveThumbnail {
             public long bytes() { return bytes; }
             public InputStream open() throws IOException { return new FileInputStream(source); }
             public Bitmap decode(int edge) throws IOException {
+                // The full-size snapshot stays untouched. Read only header
+                // bounds before attempting to allocate a source bitmap.
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(source.getAbsolutePath(), bounds);
+                boolean tiled = "image/heic".equals(bounds.outMimeType) || "image/heif".equals(bounds.outMimeType);
+                long previewBudget = tiled ? 32_000_000L : 64_000_000L;
+                if (bounds.outWidth > 0 && bounds.outHeight > 0 &&
+                    (long) bounds.outWidth * bounds.outHeight > previewBudget) return largeImageIcon();
                 return decoder.decode(source.getAbsolutePath(), edge, edge);
             }
         });
+    }
+
+    // The cloud multipart contract expects a small JPEG for large originals.
+    private static Bitmap largeImageIcon() {
+        Bitmap image = Bitmap.createBitmap(160, 120, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(image);
+        canvas.drawColor(Color.rgb(236, 240, 246));
+        Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        stroke.setStyle(Paint.Style.STROKE);
+        stroke.setStrokeWidth(4);
+        stroke.setColor(Color.rgb(109, 125, 149));
+        canvas.drawRoundRect(44, 33, 116, 87, 6, 6, stroke);
+        canvas.drawCircle(66, 50, 5, stroke);
+        Path ridge = new Path();
+        ridge.moveTo(46, 78);
+        ridge.lineTo(63, 63);
+        ridge.lineTo(75, 73);
+        ridge.lineTo(94, 54);
+        ridge.lineTo(114, 73);
+        canvas.drawPath(ridge, stroke);
+        return image;
     }
 
     private static File jpeg(File checkpoint) { return new File(checkpoint + ".thumbnail.jpg"); }

@@ -6,9 +6,10 @@
 #include <QFile>
 #include <QProcess>
 #include <QStandardPaths>
+#include <QScopeGuard>
+#include <QUrl>
 #ifdef Q_OS_WIN
 #include <QDir>
-#include <QScopeGuard>
 #endif
 #include <QTemporaryDir>
 #include <QJsonDocument>
@@ -31,6 +32,8 @@ int fixture() {
     const QJsonObject similar{{"id","similar"},{"originator","maichat_connector_other"}};
     const QJsonObject turn{{"id", "real-turn"}, {"status", "inProgress"}, {"startedAt", 1700000000}};
     const bool localReport = qEnvironmentVariableIsSet("MAICHAT_TEST_STATUS_ACCOUNT");
+    const QString authMode = qEnvironmentVariable("MAICHAT_CONNECTOR_LOGIN_TEST");
+    bool signedIn = authMode.isEmpty();
     int catalogs = 0;
     QJsonObject snapshot;
     QSet<QString> loaded;
@@ -51,7 +54,19 @@ int fixture() {
         if (method == "initialize")
             reply({{"userAgent", "maichat_connector/0.177.4 (test; owned fixture)"}});
         else if (method == "account/read" && p["refreshToken"] == false) {
-            reply({{"account", QJsonObject{{"type","chatgpt"},{"email","fixture@example.invalid"},{"planType","pro"}}}});
+            if (signedIn)
+                reply({{"account", QJsonObject{{"type","chatgpt"},{"email","fixture@example.invalid"},{"planType","pro"}}}});
+            else
+                reply({{"account", QJsonValue::Null}, {"requiresOpenaiAuth",authMode != "custom"}});
+        } else if (method == "account/login/start" && p["type"] == "chatgpt") {
+            reply({{"type","chatgpt"}, {"loginId","attempt"},
+                   {"authUrl", authMode == "unsafe" ? "https://auth.openai.com.invalid/login"
+                                                   : "https://auth.openai.com/example"}});
+            notify("account/login/completed",{{"loginId","stale"},{"success",true}});
+            if (authMode == "pending") continue;
+            signedIn = authMode == "login";
+            notify("account/login/completed",{{"loginId","attempt"},{"success",authMode != "failed"}});
+
         } else if (method == "account/rateLimits/read" && !loaded.contains(p["threadId"].toString())) {
             // The real CLI resolves the provider against a loaded thread, not its catalog row.
             send({{"id",j["id"]},{"error",QJsonObject{{"code",-32602},{"message","thread not found"}}}});
@@ -247,6 +262,37 @@ class HostCodexConnectorTest final : public QObject {
         s.connectHost("relative", false);
         QCOMPARE(changed.size(), 1);
         QVERIFY(!changed.front().first().toBool());
+    }
+    void accountHandshake_data() {
+        QTest::addColumn<QString>("mode");
+        for (auto name : {"login", "custom", "pending", "unsafe", "failed", "still-signed-out"})
+            QTest::newRow(name) << QString::fromLatin1(name);
+    }
+    void accountHandshake() {
+        QFETCH(QString, mode);
+        qputenv("MAICHAT_CONNECTOR_LOGIN_TEST", mode.toUtf8());
+        const auto restore = qScopeGuard([] { qunsetenv("MAICHAT_CONNECTOR_LOGIN_TEST"); });
+        HostCodexConnection host("owner");
+        int launches = 0;
+        host.openLoginUrl = [&](const QUrl& url) {
+            ++launches;
+            return url.host() == "auth.openai.com";
+        };
+        QSignalSpy catalog(&host, &HostCodexConnection::catalogPage);
+        QSignalSpy change(&host, &HostCodexConnection::connectedChanged);
+        host.connectHost(QCoreApplication::applicationFilePath(), false);
+        if (mode == "pending") {
+            QTRY_COMPARE_WITH_TIMEOUT(launches, 1, 5000);
+            QVERIFY(!host.ready());
+            host.disconnectHost();
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!change.empty(), 5000);
+        QCOMPARE(launches, mode == "custom" || mode == "unsafe" ? 0 : 1);
+        const bool expected = mode == "login" || mode == "custom";
+        QCOMPARE(host.ready(), expected);
+        if (expected) QTRY_COMPARE_WITH_TIMEOUT(catalog.size(), 1, 5000);
+        else QVERIFY(catalog.empty());
+        host.disconnectHost();
     }
     void onlyMaiChatThreadsReachCatalog() {
         HostCodexConnection host("owner");

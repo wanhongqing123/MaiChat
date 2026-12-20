@@ -77,7 +77,11 @@ const char* toolDescription(Action action) {
                    "local MP4 or MOV video (maximum 20 GB) or JPEG, PNG, WebP or HEIC image "
                    "(maximum 100 MB) to this account's private drive. Available capacity comes "
                    "from the account's returned quota, not a fixed local allowance. "
-                   "Approval follows the Agent policy. A queued result with a task_id is not completion. "
+                   "Use only the user's confirmed upload scope. Before any upload, confirm the source files or "
+                   "folder, filters, whether to include subfolders and destination account with the user. "
+                   "An explicit user request defining the scope counts as confirmation. If ambiguous, ask in "
+                   "the conversation and wait. Upload only that batch without per-file prompts. Never extend "
+                   "the scope without asking again. A queued result with a task_id is not completion. "
                    "Use maichat_cloud_drive_list_media to check whether the media is ready.";
         case Action::Pause:
             return "Pause an active upload by task ID from maichat_cloud_drive_list_pending_uploads. "
@@ -240,7 +244,9 @@ public:
         return toolSchema(mAction);
     }
     bool requiresApproval(const std::string&) const override {
-        return mAction == Action::Upload || mAction == Action::Resume ||
+        // The user defines the batch in conversation. The shared host still
+        // validates every workspace path, media type, account and size.
+        return mAction == Action::Resume ||
                mAction == Action::Abort || mAction == Action::Delete ||
                mAction == Action::CreateFolder || mAction == Action::UpdateFolder ||
                mAction == Action::DeleteFolder || mAction == Action::MoveMedia ||
@@ -360,7 +366,7 @@ public:
                     !arguments["file_path"].is_string())
                     return invalid("file_path is required");
                 const std::string candidate = arguments["file_path"].get<std::string>();
-                if (candidate.empty() || candidate.size() > 4096)
+                if (candidate.empty() || candidate.size() > 4096 || candidate.find('\0') != std::string::npos)
                     return invalid("file_path must be a local image or video path");
                 const std::string resolved = context.resolvePath(candidate);
                 if (resolved.empty()) return invalid("file_path is outside the authorized workspace");

@@ -295,6 +295,21 @@ void verifyPreparedCloudImage(const QString& directory) {
                 !QFileInfo::exists(jpeg) && !QFileInfo::exists(metadata),
             "invalid image became a prepared cloud upload");
 
+    // A compact 65 MP PNG exceeds the preview budget. Its original bytes
+    // must remain intact, and the auxiliary JPEG stays bounded.
+    {
+        QImage huge(10000, 6500, QImage::Format_Mono);
+        huge.fill(0);
+        const QString photo = owned.filePath("large.png");
+        const QString transfer = owned.filePath("large.maicloud.json");
+        require(huge.save(photo, "PNG"), "large image fixture failed");
+        const auto large = prepareDesktopCloudDriveImage(photo, transfer, "large.png");
+        require(large.error.isEmpty() && large.image && large.encodedOriginal == readOwnedBytes(photo),
+                "source dimensions blocked upload or changed original bytes");
+        const QImage preview(large.thumbnailPath);
+        require(!preview.isNull() && preview.width() <= 320 && preview.height() <= 320,
+                "oversize original did not keep a bounded preview");
+    }
     const QString firstCheckpoint = owned.path() + QStringLiteral("/first.maicloud.json");
     const QString secondCheckpoint = owned.path() + QStringLiteral("/second.maicloud.json");
     const QString thirdCheckpoint = owned.path() + QStringLiteral("/third.maicloud.json");
@@ -336,7 +351,8 @@ int main(int argc, char** argv) {
     const QString screenshots = QString::fromUtf8(argv[4]);
     require(QFileInfo(source).isFile(), "missing fixture video");
     const QString imageSource = screenshots + QStringLiteral("/cloud-test-image.jpg");
-    QImage imageFixture(320, 180, QImage::Format_RGB32);
+    // A long side above 4096 must still be available at native resolution on zoom.
+    QImage imageFixture(5280, 1980, QImage::Format_RGB32);
     imageFixture.fill(QColor(28, 138, 211));
     require(imageFixture.save(imageSource, "JPEG"), "could not create image fixture");
     if (!qEnvironmentVariableIsSet("MAICHAT_CLOUD_413_ONLY")) verifyPreparedCloudImage(screenshots);
@@ -613,6 +629,7 @@ int main(int argc, char** argv) {
     openMedia(dialog, QStringLiteral("image"));
     ImagePreviewDialog* preview = waitForImagePreview(dialog);
     require(preview && !preview->sourceImage().isNull(), "double click did not decode original image");
+    require(preview->sourceImage().size() == imageFixture.size(), "double click discarded original image pixels");
     require(preview->grab().save(screenshots + QStringLiteral("/cloud-image-preview.png")),
             "could not capture image preview");
     preview->close();

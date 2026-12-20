@@ -39,8 +39,7 @@ int main() {
                 "cloud tool schema is invalid JSON");
         MaiTool* tool = tools.findForModel(spec.name);
         require(tool != nullptr, "cloud tool is not model-visible");
-        const bool write = spec.name == "maichat_cloud_drive_upload_media" ||
-                           spec.name == "maichat_cloud_drive_resume_upload" ||
+        const bool write = spec.name == "maichat_cloud_drive_resume_upload" ||
                            spec.name == "maichat_cloud_drive_abort_upload" ||
                            spec.name == "maichat_cloud_drive_delete_media" ||
                            spec.name == "maichat_cloud_drive_create_folder" ||
@@ -94,6 +93,10 @@ int main() {
     require(calls == beforeInvalidDownload, "invalid download reached the platform");
 
     MaiTool* upload = tools.findForModel("maichat_cloud_drive_upload_media");
+    require(!upload->requiresApproval("{}") && !upload->requiresPerCallApproval("{}") &&
+                !upload->requiresPaidApproval("{}"), "private uploads must not trigger per-file approval");
+    require(upload->description().find("confirmed upload scope") != std::string::npos,
+            "the tool must ask for the upload scope before acting");
     require(upload->execute(R"({"file_path":"sample.MP4"})", context).hasError() == false, "valid upload was rejected");
     require(lastName == upload->name() &&
                 nlohmann::json::parse(lastArguments)["file_path"] == MaiFileSystem::resolve(video).toUtf8(),

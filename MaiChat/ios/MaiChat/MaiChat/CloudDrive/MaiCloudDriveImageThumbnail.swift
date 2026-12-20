@@ -163,9 +163,29 @@ enum MaiCloudDriveImageThumbnail {
                 imageSource, 0, nil) as? [String: Any],
               let width = properties[kCGImagePropertyPixelWidth as String] as? Int,
               let height = properties[kCGImagePropertyPixelHeight as String] as? Int,
-              width > 0, height > 0, width <= 20_000, height <= 20_000,
-              Int64(width) * Int64(height) <= maximumSourcePixels,
-              let decoded = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, [
+              width > 0, height > 0 else {
+            throw failure("图片数据不完整或格式无法识别")
+        }
+        // 大图原件按原字节上传。超出本机预览预算时仅创建小图标，
+        // 不解码整幅大图，仍遵守大文件的独立 JPEG 断点协议。
+        if width > 20_000 || height > 20_000 || Int64(width) * Int64(height) > maximumSourcePixels {
+            guard let icon = CGContext(data: nil, width: 160, height: 120, bitsPerComponent: 8,
+                                       bytesPerRow: 640, space: CGColorSpaceCreateDeviceRGB(),
+                                       bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+                throw failure("图片缩略图内存不足")
+            }
+            icon.setFillColor(red: 0.93, green: 0.94, blue: 0.96, alpha: 1)
+            icon.fill(CGRect(x: 0, y: 0, width: 160, height: 120))
+            icon.setStrokeColor(red: 0.43, green: 0.49, blue: 0.58, alpha: 1)
+            icon.setLineWidth(4)
+            icon.stroke(CGRect(x: 44, y: 33, width: 72, height: 54))
+            icon.strokeEllipse(in: CGRect(x: 61, y: 65, width: 10, height: 10))
+            icon.addLines(between: [CGPoint(x: 45, y: 42), CGPoint(x: 63, y: 57),
+                                    CGPoint(x: 75, y: 47), CGPoint(x: 94, y: 66), CGPoint(x: 115, y: 47)])
+            icon.strokePath()
+            return try jpegData(icon)
+        }
+        guard let decoded = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: 320,
@@ -183,6 +203,10 @@ enum MaiCloudDriveImageThumbnail {
         bitmap.setFillColor(CGColor(gray: 1, alpha: 1))
         bitmap.fill(CGRect(x: 0, y: 0, width: decoded.width, height: decoded.height))
         bitmap.draw(decoded, in: CGRect(x: 0, y: 0, width: decoded.width, height: decoded.height))
+        return try jpegData(bitmap)
+    }
+
+    private static func jpegData(_ bitmap: CGContext) throws -> Data {
         let bytes = NSMutableData()
         guard let image = bitmap.makeImage(),
               let destination = CGImageDestinationCreateWithData(

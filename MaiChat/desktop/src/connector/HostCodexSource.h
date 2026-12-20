@@ -6,6 +6,7 @@
 #include <QJsonArray>
 #include <QPointer>
 #include <QSet>
+#include <QUrl>
 #include <memory>
 
 class HostCodexSource;
@@ -22,6 +23,9 @@ class HostCodexConnection final : public QObject {
     std::function<void(MaiConversationUsage&)> formatUsage;
     void connectHost(const QString& program, bool attach, const QString& socket = {});
     void disconnectHost();
+    // Only the local UI opens the official CLI's short-lived authorization URL.
+    std::function<bool(const QUrl&)> openLoginUrl;
+    bool awaitingLogin() const { return !loginId_.isEmpty(); }
     void refresh(const QString& cursor = {});
     void selectThread(const QString& id);
     using Created = std::function<void(const QString&)>;
@@ -34,6 +38,7 @@ class HostCodexConnection final : public QObject {
     bool releaseIdleThread(const QString& id);
   signals:
     void connectedChanged(bool connected, const QString& status);
+    void loginPending();
     void catalogFailed();
     void remoteThreadCreated(const QJsonObject& row);
     void catalogPage(const QJsonArray& data, const QString& nextCursor, bool append);
@@ -47,7 +52,11 @@ class HostCodexConnection final : public QObject {
     friend class HostCodexSource;
     using Reply = std::function<void(const QJsonObject&, bool)>;
     HostCodexTransport transport_;
-    QString account_, cliVersion_;
+    QString account_, cliVersion_, loginId_;
+    bool connecting_ = false;
+    void checkAccount(bool canStartLogin);
+    void finishConnection();
+    void cancelLogin();
     bool ready_ = false, selecting_ = false;
     quint64 serial_ = 0, generation_ = 0, catalog_ = 0;
     // Scope catalog admission to this connection. Never infer the creator

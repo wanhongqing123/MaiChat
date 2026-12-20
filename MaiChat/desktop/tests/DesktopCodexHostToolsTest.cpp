@@ -1586,8 +1586,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         return;
     }
     // Session calls never borrow an approval from the current permission mode.
-    const bool needsApproval = tool == "maichat_send_text" || tool == "maichat_send_media" || tool == "maichat_reply_message" ||
-        tool == "maichat_cloud_drive_upload_media";
+    const bool needsApproval = tool == "maichat_send_text" || tool == "maichat_send_media" || tool == "maichat_reply_message";
     if (needsApproval) {
         QTRY_VERIFY_WITH_TIMEOUT(!approval.permissionId.empty(), 15000);
         QVERIFY(fixture.fake->lastText().isEmpty() && fixture.fake->lastFilePath().isEmpty());

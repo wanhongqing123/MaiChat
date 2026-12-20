@@ -69,6 +69,40 @@ public final class MaiCloudDriveThumbnailTest {
         Files.write(checkpoint.toPath(), record.toString().getBytes(StandardCharsets.UTF_8));
     }
 
+    // Write a valid 65 MP monochrome PNG without allocating the full raster.
+    private static void chunk(java.io.DataOutputStream stream, String type, byte[] data) throws IOException {
+        byte[] tag = type.getBytes(StandardCharsets.US_ASCII);
+        java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+        crc.update(tag);
+        crc.update(data);
+        stream.writeInt(data.length);
+        stream.write(tag);
+        stream.write(data);
+        stream.writeInt((int) crc.getValue());
+    }
+
+    @Test public void largeOriginalSkipsFullDecodeButRetainsItsBytes() throws Exception {
+        File photo = directory.newFile("large.png");
+        try (java.io.DataOutputStream output = new java.io.DataOutputStream(new FileOutputStream(photo))) {
+            output.writeLong(0x89504e470d0a1a0aL);
+            chunk(output, "IHDR", java.nio.ByteBuffer.allocate(13).putInt(10000).putInt(6500).put((byte) 1).array());
+            java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+            try (java.util.zip.DeflaterOutputStream zip = new java.util.zip.DeflaterOutputStream(bytes)) {
+                byte[] row = new byte[1251];
+                for (int i = 0; i < 6500; ++i) zip.write(row);
+            }
+            chunk(output, "IDAT", bytes.toByteArray());
+            chunk(output, "IEND", new byte[0]);
+        }
+        String original = sha(photo);
+        File checkpoint = new File(directory.getRoot(), "large.maicloud.json");
+        File jpeg = MaiCloudDriveThumbnail.prepareFileWithDecoder(checkpoint, photo, photo.getName(),
+            () -> false, (path, width, height) -> { throw new AssertionError("full decode"); });
+        assertEquals(original, sha(photo));
+        assertNotNull(jpeg);
+        assertTrue(jpeg.length() > 0 && jpeg.length() <= 2_000_000L);
+    }
+
     @Test public void ordinaryImageMakesBoundedJpegWithoutChangingOriginal() throws Exception {
         File source = source(), checkpoint = new File(directory.getRoot(), "owned.maicloud.json");
         String original = sha(source);

@@ -14,7 +14,8 @@ using MaiCloudDriveToolHandler = std::function<MaiToolResult(const std::string& 
                                                              const MaiToolContext& context)>;
 
 // Registers the same Agent-facing contract on iOS, Android, and Desktop.
-// Upload, resume, abort, and delete require approval on every call. Pause
+// Confirm upload scope in conversation, without a per-file tool prompt.
+// Resume, abort and delete still require explicit per-call approval. Pause
 // preserves confirmed parts and needs no approval. Registration performs no
 // network call. Session attachment open is read-only and binds the current
 // Agent Session ID before calling the platform's ordinary download core.
