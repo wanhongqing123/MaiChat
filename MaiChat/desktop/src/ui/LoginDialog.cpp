@@ -269,8 +269,15 @@ void LoginDialog::start() {
     auth_->restore([this, generation](bool ok, const QString& error) {
         if (generation != generation_) return;
         if (ok) accept();
-        else if (auth_->hasRestorableSession()) setState(State::RestoreError, error);
-        else requestQr();
+        else if (auth_->hasRestorableSession()) {
+            setState(State::RestoreError, error);
+            // Offline startup keeps the stored session. An explicit retry,
+            // password login or closing the dialog supersedes this timer.
+            QTimer::singleShot(10000, this, [this, generation] {
+                if (!closing_ && generation == generation_ && state_ == State::RestoreError)
+                    start();
+            });
+        } else requestQr();
     });
 }
 

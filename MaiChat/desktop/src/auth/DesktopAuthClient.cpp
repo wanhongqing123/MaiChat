@@ -16,6 +16,7 @@
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QThread>
+#include <QUuid>
 #include <QtGlobal>
 #include <QtConcurrent>
 #include <algorithm>
@@ -28,6 +29,7 @@
 namespace {
 
 constexpr int kMaxAuthResponseBytes = 1024 * 1024;
+constexpr int kAccessRenewBeforeExpirySeconds = 10 * 60;
 constexpr int kSessionCheckIntervalMs = 30 * 1000;
 constexpr int kCredentialRenewBeforeExpirySeconds = 6 * 60 * 60;
 constexpr int kModelCredentialCheckIntervalMs = 30 * 1000;
@@ -84,7 +86,7 @@ DesktopAuthClient::DesktopAuthClient(QObject* parent, QUrl baseUrl,
         // The 15-minute cap is a clock/sleep checkpoint. Rotating a day-long
         // credential at every checkpoint invalidates outstanding HTTP requests.
         if (loggingOut_ || refreshInFlight_ || refreshToken_.isEmpty()) return;
-        if (accessExpiresAt_ > QDateTime::currentDateTimeUtc().addSecs(60))
+        if (accessRefreshAt_ > QDateTime::currentDateTimeUtc())
             scheduleRefresh();
         else
             refresh({});
@@ -197,6 +199,7 @@ bool DesktopAuthClient::adoptSession(const QJsonObject& body, QString* error) {
     sessionSyncNodes_ = QJsonDocument(body["maiim_nodes"].toArray()).toJson(QJsonDocument::Compact);
     accessToken_ = access;
     refreshToken_ = refresh;
+    refreshAttempt_.clear();
     const bool sameAccount = userId_ == userId && accountId_ == accountId;
     if (!userId_.isEmpty() && userId_ != userId) clearModelCredentials();
     userId_ = userId;
@@ -210,12 +213,15 @@ bool DesktopAuthClient::adoptSession(const QJsonObject& body, QString* error) {
         const QString phone = user.value(QStringLiteral("phone_masked")).toString();
         phoneMasked_ = phone.contains(QLatin1Char('*')) ? phone : QString();
     }
-    accessExpiresAt_ = QDateTime::currentDateTimeUtc().addSecs(expiresIn);
+    const auto expiresAt = QDateTime::currentDateTimeUtc().addSecs(expiresIn);
+    // All callers use one early-renewal deadline. Never mark a freshly
+    // issued short-lived credential stale immediately or retry recursively.
+    accessRefreshAt_ = expiresAt.addSecs(-qMin(kAccessRenewBeforeExpirySeconds, expiresIn / 2));
     {
         QMutexLocker lock(&accountAccess_->mutex);
         accountAccess_->token = access;
         accountAccess_->accountId = accountId;
-        accountAccess_->expiresAt = accessExpiresAt_.toSecsSinceEpoch();
+        accountAccess_->expiresAt = expiresAt.toSecsSinceEpoch();
     }
     if (!loggingOut_ && useSecureStore_ && !secureStore_.write(refreshToken_)) {
         secureStore_.remove();
@@ -226,7 +232,7 @@ bool DesktopAuthClient::adoptSession(const QJsonObject& body, QString* error) {
 }
 
 void DesktopAuthClient::scheduleRefresh() {
-    const qint64 delay = QDateTime::currentDateTimeUtc().msecsTo(accessExpiresAt_.addSecs(-60));
+    const qint64 delay = QDateTime::currentDateTimeUtc().msecsTo(accessRefreshAt_);
     refreshTimer_.start(int(qBound(qint64(1000), delay, qint64(15 * 60 * 1000))));
 }
 
@@ -261,6 +267,7 @@ void DesktopAuthClient::clearLocalSession() {
         accountAccess_->expiresAt = 0;
     }
     refreshToken_.clear();
+    refreshAttempt_.clear();
     userId_.clear();
     accountId_.clear();
     nickname_.clear();
@@ -367,7 +374,7 @@ void DesktopAuthClient::fetchModelCredential(bool bailian,
     if (inFlight || userId_.isEmpty()) return;
     inFlight = true;
     if (refreshInFlight_ || accessToken_.isEmpty() ||
-        accessExpiresAt_ <= QDateTime::currentDateTimeUtc().addSecs(60)) {
+        accessRefreshAt_ <= QDateTime::currentDateTimeUtc()) {
         refresh([this, bailian, retryAfterUnauthorized](bool ok, const QString&) {
             (bailian ? bailianRequestInFlight_ : arkRequestInFlight_) = false;
             if (ok && monitoringModelCredentials_)
@@ -465,7 +472,7 @@ void DesktopAuthClient::logout(Completion completion) {
         });
     };
     if (refreshInFlight_ || accessToken_.isEmpty() ||
-        accessExpiresAt_ <= QDateTime::currentDateTimeUtc().addSecs(60)) {
+        accessRefreshAt_ <= QDateTime::currentDateTimeUtc()) {
         refresh([sendLogout, finish](bool ok, const QString& error) {
             if (ok) sendLogout();
             else finish(false, error);
@@ -492,8 +499,12 @@ void DesktopAuthClient::refresh(Completion completion) {
     }
     refreshInFlight_ = true;
     const quint64 generation = accountGeneration_;
+    // Retain the same attempt through transport failures. A reply may have
+    // been lost after the server committed the rotation.
+    if (refreshAttempt_.isEmpty())
+        refreshAttempt_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
     request(QStringLiteral("auth/refresh"), "POST",
-            {{QStringLiteral("refresh_token"), token}}, {},
+            {{QStringLiteral("refresh_token"), token}, {QStringLiteral("request_id"), refreshAttempt_}}, {},
             [this, generation](const HttpResult& result) {
         refreshInFlight_ = false;
         bool ok = false;
@@ -515,6 +526,7 @@ void DesktopAuthClient::refresh(Completion completion) {
         } else {
             error = responseError(result);
             if (result.status == 401) invalidateSession(error);
+            else accessRefreshAt_ = QDateTime::currentDateTimeUtc();
         }
         auto callbacks = std::move(refreshCallbacks_);
         refreshCallbacks_.clear();
@@ -547,7 +559,7 @@ void DesktopAuthClient::checkSessionNow() {
     const quint64 generation = accountGeneration_;
     livenessAccountGeneration_ = generation;
     if (accessToken_.isEmpty() ||
-        accessExpiresAt_ <= QDateTime::currentDateTimeUtc().addSecs(60)) {
+        accessRefreshAt_ <= QDateTime::currentDateTimeUtc()) {
         refresh([this, generation](bool ok, const QString &) {
             if (livenessAccountGeneration_ == generation) livenessInFlight_ = false;
             if (accountGeneration_ == generation && ok) checkSessionNow();
@@ -565,7 +577,7 @@ void DesktopAuthClient::checkSessionNow() {
                     // The server drops the old access hash before the refresh
                     // response arrives. A generic 401 during that window says
                     // nothing about the new session. Explicit revocations win.
-                    if (refreshInFlight_ && result.body.value(QStringLiteral("code")).toString().isEmpty())
+                    if (!refreshAttempt_.isEmpty() && result.body.value(QStringLiteral("code")).toString().isEmpty())
                         return;
                     invalidateSession(responseError(result));
                     return;
@@ -844,7 +856,7 @@ void DesktopAuthClient::authorizedRequest(const QString& path, const QByteArray&
         return;
     }
     if (refreshInFlight_ || accessToken_.isEmpty() ||
-        accessExpiresAt_ <= QDateTime::currentDateTimeUtc().addSecs(60)) {
+        accessRefreshAt_ <= QDateTime::currentDateTimeUtc()) {
         refresh([this, path, method, body, completion, retryAfterUnauthorized, expectedAccountGeneration](
                     bool ok, const QString& error) {
             if (ok) authorizedRequest(path, method, body, completion, retryAfterUnauthorized,
@@ -1097,7 +1109,7 @@ void DesktopAuthClient::resolveFriendPhoneImpl(const QString& phone,
         return;
     }
     if (refreshInFlight_ || accessToken_.isEmpty() ||
-        accessExpiresAt_ <= QDateTime::currentDateTimeUtc().addSecs(60)) {
+        accessRefreshAt_ <= QDateTime::currentDateTimeUtc()) {
         refresh([this, phone, completion, retryAfterUnauthorized](bool ok, const QString& error) {
             if (ok) resolveFriendPhoneImpl(phone, completion, retryAfterUnauthorized);
             else if (completion) completion({}, error);
@@ -1145,7 +1157,7 @@ void DesktopAuthClient::fetchFriendQrImpl(FriendQrCompletion completion,
         return;
     }
     if (refreshInFlight_ || accessToken_.isEmpty() ||
-        accessExpiresAt_ <= QDateTime::currentDateTimeUtc().addSecs(60)) {
+        accessRefreshAt_ <= QDateTime::currentDateTimeUtc()) {
         refresh([this, completion, retryAfterUnauthorized](bool ok, const QString& error) {
             if (ok) fetchFriendQrImpl(completion, retryAfterUnauthorized);
             else if (completion) completion({}, {}, error);
@@ -1192,7 +1204,7 @@ void DesktopAuthClient::fetchAccountModelKeysImpl(quint64 flight, quint64 genera
         return;
     }
     if (refreshInFlight_ || accessToken_.isEmpty() ||
-        accessExpiresAt_ <= QDateTime::currentDateTimeUtc().addSecs(60)) {
+        accessRefreshAt_ <= QDateTime::currentDateTimeUtc()) {
         refresh([this, flight, generation, retryAfterUnauthorized](bool ok, const QString& error) {
             if (ok) fetchAccountModelKeysImpl(flight, generation, retryAfterUnauthorized);
             else finishAccountModelKeys(flight, generation == accountGeneration_ && !userId_.isEmpty()
@@ -1276,7 +1288,7 @@ void DesktopAuthClient::fetchImCredentialImpl(Completion completion,
         return;
     }
     if (refreshInFlight_ || accessToken_.isEmpty() ||
-        accessExpiresAt_ <= QDateTime::currentDateTimeUtc().addSecs(60)) {
+        accessRefreshAt_ <= QDateTime::currentDateTimeUtc()) {
         refresh([this, completion = std::move(completion), retryAfterUnauthorized]
                 (bool ok, const QString& error) {
             if (!ok) {

@@ -209,6 +209,7 @@ public:
                                                      {QStringLiteral("nickname"), profileNickname},
                                                      {QStringLiteral("im_user_id"), QStringLiteral("im-auth-test")}}}};
                         } else if (headers.startsWith("post /v1/auth/refresh ")) {
+                            refreshAttempts.append(body.value(QStringLiteral("request_id")).toString());
                             ++refreshCount;
                             validRefreshToken =
                                 body.value(QStringLiteral("refresh_token")).toString() == QString(43, QLatin1Char('R'));
@@ -425,6 +426,7 @@ public:
     bool genericMeUnauthorized = false;
     bool deferRefresh = false;
     std::function<void()> releaseRefresh;
+    QStringList refreshAttempts;
     int refreshCount = 0;
     int passwordLoginCount = 0;
     int passwordSetCount = 0;
@@ -509,6 +511,7 @@ private slots:
     void retriesCredentialAfterAccessIsRejected();
     void showsDeniedAndExpiredStates();
     void distinguishesRevokedApprovalFromExplicitDenial();
+    void restoresAfterTemporaryOutageWithoutScanning();
     void checksDeadlineBeforeScheduledRotation();
     void foregroundCheckDuringRotation_data();
     void foregroundCheckDuringRotation();
@@ -1149,6 +1152,27 @@ void LoginDialogTest::cachesMaskedPhoneAcrossMeRefreshAndAccountChanges() {
     QCOMPARE(replacement.maiChatAccountId(), QStringLiteral("m-another-test"));
 }
 
+void LoginDialogTest::restoresAfterTemporaryOutageWithoutScanning() {
+    FakeQrServer server;
+    server.refreshStatus = 503;
+    DesktopAuthClient auth(nullptr, server.url(), false);
+    auth.refreshToken_ = QString(43, QLatin1Char('R'));
+    LoginDialog dialog(&auth);
+    QSignalSpy accepted(&dialog, &QDialog::accepted);
+    dialog.show();
+    dialog.start();
+    QTRY_VERIFY_WITH_TIMEOUT(server.refreshCount == 1 && !auth.refreshInFlight_, 5000);
+    QVERIFY(auth.hasRestorableSession());
+    server.refreshStatus = 200;
+    QTRY_COMPARE_WITH_TIMEOUT(accepted.size(), 1, 15000);
+    QCOMPARE(server.refreshCount, 2);
+    QVERIFY(!server.refreshAttempts.first().isEmpty());
+    QCOMPARE(server.refreshAttempts.first(), server.refreshAttempts.last());
+    QVERIFY(auth.refreshAttempt_.isEmpty());
+    QVERIFY(server.validRefreshToken);
+    QVERIFY(auth.imCredential().isValid());
+}
+
 void LoginDialogTest::checksDeadlineBeforeScheduledRotation() {
     FakeQrServer server;
     server.initialAccessExpiresIn = 86400;
@@ -1159,7 +1183,10 @@ void LoginDialogTest::checksDeadlineBeforeScheduledRotation() {
     QVERIFY(QMetaObject::invokeMethod(&auth.refreshTimer_, "timeout"));
     QVERIFY(!auth.refreshInFlight_);
     QVERIFY(auth.refreshTimer_.isActive());
-    auth.accessExpiresAt_ = QDateTime::currentDateTimeUtc().addSecs(45);
+    // The 24-hour access token must enter its renewal window ten minutes early.
+    const auto remaining = QDateTime::currentDateTimeUtc().secsTo(auth.accessRefreshAt_);
+    QVERIFY(remaining >= 85795 && remaining <= 85800);
+    auth.accessRefreshAt_ = QDateTime::currentDateTimeUtc().addSecs(-1);
     QVERIFY(QMetaObject::invokeMethod(&auth.refreshTimer_, "timeout"));
     QTRY_COMPARE_WITH_TIMEOUT(server.refreshCount, 1, 5000);
     QTRY_VERIFY_WITH_TIMEOUT(!auth.refreshInFlight_, 5000);
@@ -1208,11 +1235,18 @@ void LoginDialogTest::foregroundCheckDuringRotation() {
         QVERIFY(!auth.hasRestorableSession());
         return;
     }
-    if (refreshStatus == 503) QVERIFY(auth.refreshTimer_.isActive());
+    if (refreshStatus == 503) {
+        // The old access token may already be invalid. Recover the original
+        // rotation before sending another /me on a restored network.
+        QVERIFY(auth.refreshTimer_.isActive());
+        server.deferRefresh = false;
+        server.refreshStatus = 200;
+    }
     auth.checkSessionNow();
     QTRY_VERIFY_WITH_TIMEOUT(server.meRequestCount >= 2 && !auth.livenessInFlight_, 5000);
     QCOMPARE(invalidations, 0);
-    QCOMPARE(server.refreshCount, 1);
+    QCOMPARE(server.refreshCount, refreshStatus == 503 ? 2 : 1);
+    QCOMPARE(server.refreshAttempts.first(), server.refreshAttempts.last());
     QVERIFY(auth.hasRestorableSession());
 }
 
@@ -1753,7 +1787,7 @@ void LoginDialogTest::oldCredentialAcquirerRejectsSameAccountReloginWithCachedKe
 
 void LoginDialogTest::staleAccessRefreshFailureIsTransientForModelKeys() {
     FakeQrServer server;
-    server.initialAccessExpiresIn = 65;
+    server.initialAccessExpiresIn = 10;  // Short TTL renews at its midpoint.
     DesktopAuthClient auth(nullptr, server.url(), false);
     bool adopted = false;
     auth.adoptApprovedSession(server.approvedSession(), [&](bool ok, const QString&) { adopted = ok; });

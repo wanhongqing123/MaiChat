@@ -310,7 +310,8 @@ actor MaiChatAuthClient {
     private var syncNodes = ""
     private var accessToken: String?
     private var accessExpiresAt = Date.distantPast
-    private var refreshTask: Task<MaiChatAuthSession, Error>?
+    private var refreshTask: Task<String, Error>?
+    private var refreshAttempt: String?
     private var sessionVersion: UInt64 = 0
     // STS 凭据与当前账号共用认证代际；不写入 Keychain、配置、诊断或聊天记录。
     private var asrCredentialCache = MaiChatASRCredentialCache()
@@ -491,7 +492,7 @@ actor MaiChatAuthClient {
         } catch MaiChatAuthError.requestFailed("Authentication required") {
             // 访问令牌提前失效时刷新一次；同槽替换的专用错误会直接向上抛出。
             guard sessionVersion == version else { throw MaiChatAuthError.identityMismatch }
-            accessToken = nil
+            if accessToken == token { accessToken = nil }
             let renewedToken = try await currentAccessToken()
             account = try await request("auth/me", method: "GET", bearer: renewedToken)
         }
@@ -561,7 +562,7 @@ actor MaiChatAuthClient {
             credential = try await request("im/credential", method: "GET", bearer: token)
         } catch MaiChatAuthError.requestFailed("Authentication required") {
             // 访问令牌与服务端时钟不同步时，只刷新一次，不改用本地 IM 签名。
-            accessToken = nil
+            if accessToken == token { accessToken = nil }
             let renewedToken = try await currentAccessToken()
             credential = try await request(
                 "im/credential", method: "GET", bearer: renewedToken
@@ -580,7 +581,7 @@ actor MaiChatAuthClient {
                 body: ["device_id": deviceID], bearer: token)
         } catch MaiChatAuthError.requestFailed("Authentication required") {
             guard sessionVersion == generation else { throw MaiChatAuthError.identityMismatch }
-            accessToken = nil
+            if accessToken == token { accessToken = nil }
             let fresh = try await currentAccessToken()
             credential = try await request("remote-desktop/credential", method: "POST",
                 body: ["device_id": deviceID], bearer: fresh)
@@ -707,7 +708,7 @@ actor MaiChatAuthClient {
         do {
             return try await request("model/seedance-credential", method: "GET", bearer: token)
         } catch MaiChatAuthError.requestFailed("Authentication required") {
-            accessToken = nil
+            if accessToken == token { accessToken = nil }
             let renewed = try await currentAccessToken()
             return try await request("model/seedance-credential", method: "GET",
                                      bearer: renewed)
@@ -759,7 +760,7 @@ actor MaiChatAuthClient {
                 throw MaiChatAuthError.identityMismatch
             }
             // 与其他账号凭据接口一致，访问令牌提前失效时只刷新一次。
-            accessToken = nil
+            if accessToken == token { accessToken = nil }
             let renewed = try await currentAccessToken()
             guard sessionVersion == expectedSessionVersion else {
                 throw MaiChatAuthError.identityMismatch
@@ -814,7 +815,7 @@ actor MaiChatAuthClient {
             guard sessionVersion == expectedSessionVersion else {
                 throw MaiChatAuthError.identityMismatch
             }
-            accessToken = nil
+            if accessToken == token { accessToken = nil }
             let renewed = try await currentAccessToken()
             guard sessionVersion == expectedSessionVersion else {
                 throw MaiChatAuthError.identityMismatch
@@ -831,7 +832,7 @@ actor MaiChatAuthClient {
         do {
             return try await request("model/bailian-credential", method: "GET", bearer: token)
         } catch MaiChatAuthError.requestFailed("Authentication required") {
-            accessToken = nil
+            if accessToken == token { accessToken = nil }
             let renewed = try await currentAccessToken()
             return try await request("model/bailian-credential", method: "GET",
                                      bearer: renewed)
@@ -846,7 +847,7 @@ actor MaiChatAuthClient {
         do {
             issued = try await request("model/api-keys", method: "GET", bearer: token)
         } catch MaiChatAuthError.requestFailed("Authentication required") {
-            accessToken = nil
+            if accessToken == token { accessToken = nil }
             let renewed = try await currentAccessToken()
             issued = try await request("model/api-keys", method: "GET", bearer: renewed)
         }
@@ -916,8 +917,6 @@ actor MaiChatAuthClient {
     func discardLocalSession() -> String? {
         let token = accessToken
         advanceSessionVersion()
-        refreshTask?.cancel()
-        refreshTask = nil
         accessToken = nil
         accessExpiresAt = .distantPast
         try? saveRefreshToken("")
@@ -926,6 +925,10 @@ actor MaiChatAuthClient {
 
     /// 认证更替时立即丢弃 STS；普通访问令牌刷新不推进账号代际。
     private func advanceSessionVersion() {
+        // A new login must never join a rotation from a previous account.
+        refreshAttempt = nil
+        refreshTask?.cancel()
+        refreshTask = nil
         sessionVersion &+= 1
         asrCredentialCache.clear()
         asrCredentialTask?.task.cancel()
@@ -961,46 +964,54 @@ actor MaiChatAuthClient {
 
     private func adopt(_ session: MaiChatAuthSession) throws {
         try saveRefreshToken(session.refreshToken)
+        refreshAttempt = nil
         // Keep route data in memory only, scoped to this login.
         syncNodes = (try? JSONEncoder().encode(session.maiimNodes ?? [])).map {
             String(decoding: $0, as: UTF8.self)
         } ?? ""
         accessToken = session.accessToken
-        accessExpiresAt = Date().addingTimeInterval(TimeInterval(session.expiresIn - 30))
+        // Active foreground checks and Session requests renew ten minutes
+        // early. Keep half the lifetime usable for short-lived credentials.
+        let lead = min(10 * 60, session.expiresIn / 2)
+        accessExpiresAt = Date().addingTimeInterval(TimeInterval(session.expiresIn - lead))
     }
 
     private func currentAccessToken() async throws -> String {
         if let accessToken, Date() < accessExpiresAt { return accessToken }
+        let version = sessionVersion
         if let refreshTask {
-            let version = sessionVersion
-            let session = try await refreshTask.value
+            let token = try await refreshTask.value
             guard sessionVersion == version else { throw MaiChatAuthError.sessionExpired }
-            return session.accessToken
+            return token
         }
         let refreshToken = storedRefreshToken()
         guard !refreshToken.isEmpty else { throw MaiChatAuthError.sessionExpired }
-        let version = sessionVersion
-        // 多个 IM 操作同时需要凭据时只能刷新一次；旧令牌被重复使用会撤销会话。
-        let task = Task<MaiChatAuthSession, Error> {
-            try await self.request("auth/refresh", method: "POST",
-                                   body: ["refresh_token": refreshToken])
+        // A retry after a lost response must identify the same rotation.
+        let attempt = refreshAttempt ?? UUID().uuidString.lowercased()
+        refreshAttempt = attempt
+        // Waiters share both the request and the secure-store write. A delayed
+        // response must not clear the next login's refresh task.
+        let task = Task<String, Error> {
+            guard sessionVersion == version else { throw MaiChatAuthError.sessionExpired }
+            defer { if sessionVersion == version { refreshTask = nil } }
+            do {
+                let session: MaiChatAuthSession = try await request(
+                    "auth/refresh", method: "POST", body: ["refresh_token": refreshToken, "request_id": attempt])
+                guard sessionVersion == version else { throw MaiChatAuthError.sessionExpired }
+                try adopt(session)
+                return session.accessToken
+            } catch MaiChatAuthError.requestFailed("Invalid session") {
+                guard sessionVersion == version else { throw MaiChatAuthError.sessionExpired }
+                accessToken = nil
+                try? saveRefreshToken("")
+                throw MaiChatAuthError.sessionExpired
+            }
+            // Network failures preserve the stored refresh token for retry.
         }
         refreshTask = task
-        defer { refreshTask = nil }
-        do {
-            let session = try await task.value
-            guard sessionVersion == version else { throw MaiChatAuthError.sessionExpired }
-            try adopt(session)
-            return session.accessToken
-        } catch MaiChatAuthError.requestFailed("Invalid session") {
-            guard sessionVersion == version else { throw MaiChatAuthError.sessionExpired }
-            accessToken = nil
-            try? saveRefreshToken("")
-            throw MaiChatAuthError.sessionExpired
-        } catch {
-            // 临时网络失败保留刷新令牌，下次连接可继续重试。
-            throw error
-        }
+        let token = try await task.value
+        guard sessionVersion == version else { throw MaiChatAuthError.sessionExpired }
+        return token
     }
 
     func sessionSyncRoutes(_ token: String) -> String {
@@ -1069,10 +1080,25 @@ actor MaiChatAuthClient {
             // 只有 Debug 模拟器的显式本机 UI 测试会使用 HTTP；C++ 桥接也限制为 127.0.0.1。
             caBundlePath = ""
         }
-        let (data, statusCode) = try await Self.performCurlRequest(
-            url: url.absoluteString, method: method, bearer: bearer,
-            body: requestBody ?? Data(), caBundlePath: caBundlePath
-        )
+        // Retry only the numbered refresh, never a login, approval or write.
+        // A successful first attempt may have lost its response in transit.
+        let retryRotation = path == "auth/refresh" && body?["request_id"] != nil
+        var reply: (Data, Int)?
+        do {
+            reply = try await Self.performCurlRequest(
+                url: url.absoluteString, method: method, bearer: bearer,
+                body: requestBody ?? Data(), caBundlePath: caBundlePath)
+        } catch {
+            guard retryRotation else { throw error }
+        }
+        if retryRotation && (reply == nil || [502, 503, 504].contains(reply?.1 ?? 0)) {
+            try await Task.sleep(for: .seconds(1))
+            guard sessionVersion == requestedSessionVersion else { throw MaiChatAuthError.sessionExpired }
+            reply = try await Self.performCurlRequest(
+                url: url.absoluteString, method: method, bearer: bearer,
+                body: requestBody ?? Data(), caBundlePath: caBundlePath)
+        }
+        guard let (data, statusCode) = reply else { throw MaiChatAuthError.invalidServerResponse }
         guard (200..<300).contains(statusCode) else {
             let serverError = try? JSONDecoder().decode(MaiChatAuthServerError.self, from: data)
             if statusCode == 401,

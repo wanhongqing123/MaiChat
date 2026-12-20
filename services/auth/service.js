@@ -18,7 +18,8 @@ const { validAliyunAsrCredential } = require('./aliyun-asr-credential');
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 const ACCESS_LIFETIME = DAY;
-const REFRESH_LIFETIME = 30 * DAY;
+const REFRESH_LIFETIME = 90 * DAY; // Idle window since login or the last successful rotation.
+const ROTATION_RETRY_WINDOW = 2 * MINUTE;
 const DESKTOP_REQUEST_LIFETIME = 2 * MINUTE;
 const SOCIAL_BIND_LIFETIME = 10 * MINUTE;
 const MOBILE_SLOTS = new Set(['ios_phone', 'android_phone', 'tablet']);
@@ -910,23 +911,20 @@ function createAuthService(options) {
     if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token))
       return json(401, { error: 'Invalid session' });
     const hash = digest(token);
+    const attempt = body?.request_id;
+    const retryable = typeof attempt === 'string' &&
+      /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(attempt);
+    // Reconstruct an identical response on a transport retry without storing
+    // recoverable credentials. Bind each output to its purpose and input pair.
+    const issue = (row, purpose) => retryable
+      ? createHmac('sha256', secret).update(JSON.stringify(
+          ['maichat/session-rotation/v1', purpose, row.id, token, attempt])).digest('base64url')
+      : randomToken();
     return db.transaction(() => {
-      const previous = db.prepare('SELECT * FROM sessions WHERE previous_refresh_hash=?').get(hash);
-      if (rejectLegacySession(previous)) return deviceSlotRequiredError(401);
-      if (previous?.revoked_reason === 'replaced')
-        return json(401, { error: 'Session replaced by another device',
-          code: 'SESSION_REPLACED' });
-      if (previous?.revoked_reason === 'account_deletion')
-        return json(401, { error: 'Account deletion was requested',
-          code: 'ACCOUNT_DELETION' });
-      if (previous && !previous.revoked_at) {
-        db.prepare(`UPDATE sessions SET revoked_at=?,revoked_reason='refresh_replay'
-          WHERE id=?`).run(now(), previous.id);
-        return json(401, { error: 'Invalid session' });
-      }
       const row = db.prepare(`SELECT sessions.*,users.account_id,users.nickname,
         users.im_user_id,users.disabled_at
-        FROM sessions JOIN users ON users.id=sessions.user_id WHERE refresh_hash=?`).get(hash);
+        FROM sessions JOIN users ON users.id=sessions.user_id
+        WHERE refresh_hash=? OR previous_refresh_hash=?`).get(hash, hash);
       if (rejectLegacySession(row)) return deviceSlotRequiredError(401);
       if (row?.revoked_reason === 'replaced')
         return json(401, { error: 'Session replaced by another device',
@@ -934,15 +932,33 @@ function createAuthService(options) {
       if (row?.revoked_reason === 'account_deletion')
         return json(401, { error: 'Account deletion was requested',
           code: 'ACCOUNT_DELETION' });
-      if (!row || row.revoked_at || row.disabled_at || row.refresh_expires_at <= now())
+      // Keep the original auth_time and require a still-valid stored deadline.
+      const at = now();
+      if (!row || row.revoked_at || row.disabled_at || row.refresh_expires_at <= at)
         return json(401, { error: 'Invalid session' });
-      const accessToken = randomToken();
-      const refreshToken = randomToken();
-      db.prepare(`UPDATE sessions SET access_hash=?,access_expires_at=?,
-        previous_refresh_hash=refresh_hash,refresh_hash=? WHERE id=?`).run(
-        digest(accessToken), now() + ACCESS_LIFETIME, digest(refreshToken), row.id);
+      const accessToken = issue(row, 'access');
+      const refreshToken = issue(row, 'refresh');
+      const accessHash = digest(accessToken), refreshHash = digest(refreshToken);
+      let remaining = ACCESS_LIFETIME;
+      if (row.previous_refresh_hash === hash) {
+        remaining = row.access_expires_at - at;
+        // Only the immediately preceding, identical attempt can recover a lost
+        // response. No new rotation or lifetime extension is allowed on retry.
+        if (!retryable || remaining > ACCESS_LIFETIME ||
+            remaining <= ACCESS_LIFETIME - ROTATION_RETRY_WINDOW ||
+            !timingSafeEqual(Buffer.from(row.refresh_hash), Buffer.from(refreshHash)) ||
+            !timingSafeEqual(Buffer.from(row.access_hash), Buffer.from(accessHash))) {
+          db.prepare(`UPDATE sessions SET revoked_at=?,revoked_reason='refresh_replay'
+            WHERE id=?`).run(at, row.id);
+          return json(401, { error: 'Invalid session' });
+        }
+      } else {
+        db.prepare(`UPDATE sessions SET access_hash=?,access_expires_at=?,
+          previous_refresh_hash=refresh_hash,refresh_hash=?,refresh_expires_at=? WHERE id=?`).run(
+          accessHash, at + ACCESS_LIFETIME, refreshHash, at + REFRESH_LIFETIME, row.id);
+      }
       return json(200, { access_token: accessToken, refresh_token: refreshToken,
-        expires_in: ACCESS_LIFETIME / 1000, device_slot: row.device_slot,
+        expires_in: Math.floor(remaining / 1000), device_slot: row.device_slot,
         device_platform: row.device_platform,
         user: publicUser(row) });
     })();

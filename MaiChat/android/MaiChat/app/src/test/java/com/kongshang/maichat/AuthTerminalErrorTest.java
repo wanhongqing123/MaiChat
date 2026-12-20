@@ -8,6 +8,37 @@ import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 
 public class AuthTerminalErrorTest {
+    @Test public void socketOnlyAcceptsNewBearerAfterReauthAck() throws Exception {
+        AndroidSessionSyncCoordinator.SessionAuthorization live =
+            new AndroidSessionSyncCoordinator.SessionAuthorization();
+        live.started("first");
+        java.util.List<String> sent = new java.util.ArrayList<>();
+        live.ensure(() -> "first", sent::add);
+        try {
+            live.ensure(() -> "next", token -> {
+                sent.add(token);
+                throw new java.io.IOException("unavailable");
+            });
+            org.junit.Assert.fail("An unsuccessful rotation must block the business request");
+        } catch (java.io.IOException expected) {
+            assertEquals("unavailable", expected.getMessage());
+        }
+        live.ensure(() -> "next", sent::add);
+        live.ensure(() -> "next", sent::add);
+        assertEquals(java.util.Arrays.asList("next", "next"), sent);
+    }
+
+    @Test public void renewsTenMinutesEarlyWithoutLoopingOnShortLifetimes() throws Exception {
+        assertEquals(85800000L, MaiChatAuthClient.accessRenewalDelayMillis(86400));
+        assertEquals(300000L, MaiChatAuthClient.accessRenewalDelayMillis(600));
+        assertEquals(1000L, MaiChatAuthClient.accessRenewalDelayMillis(1));
+    }
+
+    @Test(expected = java.io.IOException.class)
+    public void rejectsInvalidLifetime() throws Exception {
+        MaiChatAuthClient.accessRenewalDelayMillis(0);
+    }
+
     @Test public void passwordChangeRequiresActualBooleanConfirmation() throws Exception {
         org.junit.Assert.assertFalse(MaiChatAuthClient.passwordSetConfirmed(new org.json.JSONObject()));
         org.junit.Assert.assertFalse(MaiChatAuthClient.passwordSetConfirmed(

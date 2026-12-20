@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { createHash, createHmac, randomBytes } = require('node:crypto');
+const { createHash, createHmac, randomBytes, randomUUID } = require('node:crypto');
 const { mkdtempSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
@@ -304,6 +304,60 @@ test('auth/me identifies the active device login across token refresh', async ()
   assert.equal((await setup.call('GET', '/v1/auth/me', {},
     refreshed.body.access_token)).statusCode, 401);
   setup.db.close();
+});
+
+test('successful rotation slides the 90-day deadline without changing the original login time', async t => {
+  const setup = fixture();
+  t.after(() => setup.db.close());
+  const day = 86400000;
+  const session = () => setup.db.prepare(
+    'SELECT id,auth_time,created_at,refresh_expires_at FROM sessions').get();
+  let login = await signInWithSms(setup);
+  const first = session();
+  assert.equal(first.refresh_expires_at, first.created_at + 90 * day);
+  // Each renewal is valid, even after many original absolute deadlines.
+  let elapsed = 0;
+  for (const interval of [29 * day, 2 * day, 89 * day, 90 * day - 1, 80 * day, 80 * day]) {
+    elapsed += interval;
+    setup.advance(interval);
+    login = await setup.call('POST', '/v1/auth/refresh', { refresh_token: login.body.refresh_token });
+    assert.equal(login.statusCode, 200);
+    assert.equal(login.body.expires_in, 86400);
+    assert.deepEqual(session(), { ...first, refresh_expires_at: first.refresh_expires_at + elapsed });
+  }
+  const last = session();
+  setup.advance(90 * day);
+  assert.equal((await setup.call('POST', '/v1/auth/refresh', {
+    refresh_token: login.body.refresh_token
+  })).statusCode, 401);
+  assert.deepEqual(session(), last);
+});
+
+test('only a successful renewal upgrades a still-valid legacy refresh deadline', async t => {
+  const setup = fixture();
+  t.after(() => setup.db.close());
+  const day = 86400000;
+  const login = await signInWithSms(setup);
+  setup.db.prepare('UPDATE sessions SET refresh_expires_at=created_at+?').run(30 * day);
+  const deadline = () => setup.db.prepare('SELECT refresh_expires_at FROM sessions').pluck().get();
+  const original = deadline();
+  setup.advance(29 * day);
+  assert.equal((await setup.call('POST', '/v1/auth/refresh', {refresh_token: 'x'.repeat(43)})).statusCode, 401);
+  assert.equal(deadline(), original);
+  const refreshed = await setup.call('POST', '/v1/auth/refresh', {refresh_token:login.body.refresh_token});
+  assert.equal(refreshed.statusCode, 200);
+  assert.equal(deadline(), original + 89 * day);
+});
+
+test('an expired legacy login cannot be revived by the longer idle window', async t => {
+  const setup = fixture();
+  t.after(() => setup.db.close());
+  const login = await signInWithSms(setup);
+  setup.db.prepare('UPDATE sessions SET refresh_expires_at=created_at+?').run(30 * 86400000);
+  setup.advance(30 * 86400000);
+  assert.equal((await setup.call('POST', '/v1/auth/refresh', {
+    refresh_token:login.body.refresh_token
+  })).statusCode, 401);
 });
 
 test('access token lasts 24 hours while logout still revokes it immediately', async () => {
@@ -800,6 +854,42 @@ test('five incorrect codes exhaust a challenge without creating an account', asy
   setup.db.close();
 });
 
+test('lost refresh response can be retrieved once more without prolonging either deadline', async t => {
+  const setup = fixture();
+  t.after(() => setup.db.close());
+  const login = await signInWithSms(setup);
+  const rotate = body => setup.call('POST', '/v1/auth/refresh', body);
+  const body = { refresh_token: login.body.refresh_token, request_id: randomUUID() };
+  const original = await rotate(body);
+  assert.equal(original.statusCode, 200);
+  const deadlines = () => setup.db.prepare('SELECT access_expires_at,refresh_expires_at FROM sessions').get();
+  const initial = deadlines();
+  setup.advance(30001);
+  const retry = await rotate(body);
+  assert.equal(retry.statusCode, 200);
+  assert.ok(retry.body.refresh_token === original.body.refresh_token);
+  assert.ok(retry.body.access_token === original.body.access_token);
+  assert.equal(retry.body.expires_in, 86369);
+  assert.deepEqual(deadlines(), initial);
+  assert.equal((await setup.call('POST', '/v1/auth/logout', {}, retry.body.access_token)).statusCode, 200);
+  assert.equal((await rotate(body)).statusCode, 401);
+});
+
+test('a different attempt or an expired retry window still triggers refresh replay protection', async t => {
+  for (const late of [false, true]) {
+    const setup = fixture();
+    t.after(() => setup.db.close());
+    const login = await signInWithSms(setup);
+    const body = { refresh_token: login.body.refresh_token, request_id: randomUUID() };
+    const rotated = await setup.call('POST', '/v1/auth/refresh', body);
+    assert.equal(rotated.statusCode, 200);
+    if (late) setup.advance(120000);
+    else body.request_id = randomUUID();
+    assert.equal((await setup.call('POST', '/v1/auth/refresh', body)).statusCode, 401);
+    assert.equal((await setup.call('GET', '/v1/auth/me', {}, rotated.body.access_token)).statusCode, 401);
+  }
+});
+
 test('replaying an old refresh token revokes the rotated session', async () => {
   const setup = fixture();
   const sent = await setup.call('POST', '/v1/auth/sms/challenge', { phone: '13900000001' });
@@ -843,7 +933,11 @@ test('expired verification records and sessions are purged after the safety wind
   await setup.call('GET', '/v1/auth/me');
   assert.equal(setup.db.prepare('SELECT COUNT(*) AS count FROM sms_challenges').get().count, 0);
   assert.equal(setup.db.prepare('SELECT COUNT(*) AS count FROM sessions').get().count, 1);
-  setup.advance(30 * 24 * 60 * 60 * 1000);
+  // Expiration at day 90 plus the original 29-day cleanup grace.
+  setup.advance(87 * 24 * 60 * 60 * 1000);
+  await setup.call('GET', '/v1/auth/me');
+  assert.equal(setup.db.prepare('SELECT COUNT(*) AS count FROM sessions').get().count, 1);
+  setup.advance(2 * 24 * 60 * 60 * 1000);
   await setup.call('GET', '/v1/auth/me');
   assert.equal(setup.db.prepare('SELECT COUNT(*) AS count FROM sessions').get().count, 0);
   setup.db.close();

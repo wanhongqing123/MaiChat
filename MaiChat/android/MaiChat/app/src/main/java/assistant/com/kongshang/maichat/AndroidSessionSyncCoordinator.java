@@ -86,6 +86,22 @@ final class AndroidSessionSyncCoordinator {
     private final Map<String, String> publishedStateDigests = new ConcurrentHashMap<>();
     private final AIAssistantPublishPages pendingPublishPages = new AIAssistantPublishPages();
     private final Object socketLock = new Object();
+    private final SessionAuthorization authorization = new SessionAuthorization();
+
+    // Updating the native dial configuration only affects subsequent dials.
+    // Serialize the live reauth ACK across presence, feedback and user sends.
+    static final class SessionAuthorization {
+        interface Renew { void send(String token) throws Exception; }
+        private String accepted = "";
+        synchronized void started(String token) { accepted = token; }
+        synchronized void ensure(java.util.function.Supplier<String> current, Renew renew) throws Exception {
+            String token = current.get();
+            if (token.isEmpty()) throw new IOException("账号凭据暂不可用");
+            if (token.equals(accepted)) return;
+            renew.send(token);
+            accepted = token;
+        }
+    }
     private volatile boolean closed;
     private volatile boolean connected;
     private volatile CompletableFuture<Void> presenceReady = new CompletableFuture<>();
@@ -252,6 +268,26 @@ final class AndroidSessionSyncCoordinator {
                 throw new IOException("所属设备同步正在重新登记，请稍后重试", failure);
             }
         }
+        CompletableFuture<Void> connection = presenceReady;
+        authorization.ensure(auth::sessionSyncBearerSnapshot, token -> {
+            String routes = auth.sessionSyncRoutes(token);
+            synchronized (socketLock) {
+                if (!connected || connection != presenceReady || socketHandle == 0 ||
+                    !nativeUpdateBearer(socketHandle, token))
+                    throw new IOException("设备同步连接已变更");
+                nativeSetNodes(socketHandle, routes);
+            }
+            // The native receive callback completes this future independently.
+            // Do not hold socketLock while waiting for the server.
+            exchange("reauth", new JSONObject().put("access_token", token), timeoutMs);
+            if (!connected || connection != presenceReady)
+                throw new IOException("设备同步连接已变更");
+        });
+        if (!connected || connection != presenceReady) throw new IOException("设备同步连接已变更");
+        return exchange(operation, body, timeoutMs);
+    }
+
+    private JSONObject exchange(String operation, JSONObject body, int timeoutMs) throws Exception {
         String id = newId();
         CompletableFuture<JSONObject> future = new CompletableFuture<>();
         responses.put(id, future);
@@ -302,6 +338,7 @@ final class AndroidSessionSyncCoordinator {
                 }
                 if (socketHandle == 0) {
                     String token = auth.sessionSyncAccessToken();
+                    authorization.started(token);
                     String certificate = controller.sessionSyncCertificatePem();
                     String proxy = systemProxy();
                     synchronized (socketLock) {
@@ -350,13 +387,8 @@ final class AndroidSessionSyncCoordinator {
                             .put("turnId", session.optString("turnId"))
                             .put("updated_at", presenceStamp - i));
                     }
-                    String refreshed = auth.sessionSyncAccessToken();
-                    synchronized (socketLock) {
-                        if (socketHandle != 0) {
-                            nativeSetNodes(socketHandle, auth.sessionSyncRoutes(refreshed));
-                            nativeUpdateBearer(socketHandle, refreshed);
-                        }
-                    }
+                    // Enter the early renewal window even on an idle connection.
+                    auth.sessionSyncAccessToken();
                     CompletableFuture<Void> current = presenceReady;
                     JSONObject presence = request("presence", AndroidMaiIM.advertise(new JSONObject().put("device_id", deviceId)
                         .put("name", deviceName.isEmpty() ? "Android" : deviceName)

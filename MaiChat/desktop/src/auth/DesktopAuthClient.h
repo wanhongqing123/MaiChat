@@ -192,13 +192,14 @@ private:
     QUrl baseUrl_;
     QString accessToken_;
     QString refreshToken_;
+    QString refreshAttempt_;
     QString userId_;
     QString accountId_;
     QString nickname_;
     QString phoneMasked_;
     // 登录/退出推进代次；刷新同一登录不推进，密码请求不能随重试切到另一登录。
     quint64 accountGeneration_ = 1;
-    QDateTime accessExpiresAt_;
+    QDateTime accessRefreshAt_;
     DesktopImCredential imCredential_;
     QTimer refreshTimer_;
     QTimer credentialTimer_;

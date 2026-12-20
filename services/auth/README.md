@@ -618,7 +618,7 @@ Workspace。切换 Workspace 时必须指定已存在 Session 的 ID 和绝对�
 | `POST /v1/auth/social/wechat/login` | `{code,device_slot,device_platform?,age_confirmed_14_plus:true}`；服务端向微信兑换 code；已绑定返回会话，未绑定返回 202 手机绑定票据 |
 | `POST /v1/auth/social/qq/login` | `{access_token,device_slot,device_platform?,age_confirmed_14_plus:true}`；服务端向 QQ 验证 SDK token 和 AppID；已绑定返回会话，未绑定返回 202 手机绑定票据 |
 | `POST /v1/auth/social/bind` | `{binding_token,phone,challenge_id,code,age_confirmed_14_plus:true}`；消费 `social_bind` 短信码，将已验证的社交身份绑定到该手机号账号并返回会话 |
-| `POST /v1/auth/refresh` | `{refresh_token}`；轮换访问令牌与刷新令牌 |
+| `POST /v1/auth/refresh` | `{refresh_token, request_id?}`，轮换访问令牌与刷新令牌，成功后重置 90 天有效期 |
 | `POST /v1/auth/logout` | Bearer 会话；撤销当前会话 |
 | `GET /v1/auth/me` | Bearer 会话；查询当前账号与脱敏手机号 |
 | `POST /v1/auth/profile` | 有效 Bearer 会话，传 `{nickname}`；设置自己的 MaiChat 昵称，空字符串清空。最多 40 个 Unicode 字符且不超过 120 字节；结果排队同步到腾讯 IM。 |
@@ -835,9 +835,15 @@ AppKey 必须只保存在服务端。
 - 普通用户通过验证手机号创建账号，密码是可选登录方式；管理员可创建无手机号
   的测试账号并填写密码。密码至少 15 个字符，
   服务端用独立盐与 scrypt 慢哈希保存，App 不保存明文密码。
-- 访问令牌 24 小时、轮换刷新令牌 30 天；只存令牌哈希。退出、密码重置和
+- 访问令牌有效期为 24 小时，客户端在到期前 10 分钟进入续期窗口。刷新令牌自登录或上次成功轮换起有效 90 天。
+  每次有效刷新在同一事务内更换两枚令牌并延长截止时间，保留原登录身份和认证时间。旧登录在原有效期内首次成功续期后自动适用新期限。
+  普通请求、失败的刷新和过期令牌不能延长有效期。仅存储令牌哈希。退出、密码重置和
   重放旧刷新令牌会撤销对应会话。客户端应在 Keychain/Keystore/系统凭据库
   保存刷新令牌，访问令牌只在内存使用。
+- 先升级所有账号服务，再发布自动重试的客户端。旧服务会把第二次提交旧令牌当作重放。新服务无需迁移数据库或批量修改到期日。
+  新客户端为每次轮换生成随机小写 UUID v4 作为 `request_id`，一次轮换的所有重试使用同一编号。服务端只在首次提交后不足 120 秒、
+  登录仍有效、旧令牌为紧邻的上一枚且编号一致时返回同一对凭据和剩余有效秒数。重试不延长期限。未传编号的旧客户端仍可正常轮换，
+  但不能重复提交。各鉴权入口须共用同一账号库和同一服务密钥。不要记录刷新请求体或响应。详见[断网续期演练](../../docs/diagnostics/2026-12-20-sliding-account-session.md)。
 - 账号服务不代理大模型或媒体字节。Seedance 与百炼临时 Key 都由账号服务经本机回环
   请求模型凭据服务签发，火山 AK/SK、百炼永久 API Key 不下发。百炼临时 Key 继承
   主 Key 的模型权限，5 分钟内如泄漏仍可使用；业务配额仍须在百炼控制台限制。

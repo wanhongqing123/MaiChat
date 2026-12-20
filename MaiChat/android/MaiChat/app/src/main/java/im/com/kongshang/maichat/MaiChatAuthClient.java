@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.Executors;
 
 import javax.crypto.Cipher;
@@ -274,7 +275,7 @@ public final class MaiChatAuthClient {
     private static final String STORED_IM_USER_ID = "im_user_id";
     private final SharedPreferences preferences;
     private String syncNodes = "";
-    private String accessToken = "";
+    private volatile String accessToken = "";
     private long accessExpiresAt;
     // 刷新 access token 保持代际；退出或重新登录（包括同账号）立即使旧头像任务失效。
     private volatile long accountSessionGeneration;
@@ -503,7 +504,10 @@ public final class MaiChatAuthClient {
         return Boolean.TRUE.equals(result.opt("password_set"));
     }
 
-    private final Object accountSettingsRefreshLock = new Object();
+    // One rotation per login, including settings requests that release the
+    // monitor during HTTP. Replaying the same refresh token revokes the login.
+    private FutureTask<JSONObject> rotation;
+    private String refreshAttempt;
 
     String accountSettingsIdentitySnapshot() {
         AsrSession snapshot = asrSession;
@@ -562,42 +566,10 @@ public final class MaiChatAuthClient {
 
     private String settingsAccessToken(String account, java.util.function.BooleanSupplier current,
                                       String rejectedBearer) throws Exception {
-        // 新设置请求只在独立刷新锁串行等待；主线程的 provider/会话操作不被 HTTP 持锁阻塞。
-        synchronized (accountSettingsRefreshLock) {
-            String refresh, storedRefresh;
-            synchronized (this) {
-                requireSettingsIdentity(account, current);
-                if (rejectedBearer != null && rejectedBearer.equals(accessToken)) accessToken = "";
-                if (!accessToken.isEmpty() && System.currentTimeMillis() < accessExpiresAt) return accessToken;
-                storedRefresh = preferences.getString(STORED_REFRESH, "");
-                refresh = readRefreshToken();
-            }
-            if (refresh.isEmpty()) throw new IOException("登录已过期，请重新登录");
-            JSONObject renewed;
-            try { renewed = request("auth/refresh", "POST", new JSONObject().put("refresh_token", refresh), ""); }
-            catch (IOException failure) {
-                synchronized (this) {
-                    requireSettingsIdentity(account, current);
-                    // 其他既有账号调用可能已刷新成功，旧刷新失败不能撤销新 token。
-                    if (!storedRefresh.equals(preferences.getString(STORED_REFRESH, ""))
-                        && !accessToken.isEmpty() && System.currentTimeMillis() < accessExpiresAt) return accessToken;
-                    if (failure instanceof SessionTerminatedException) handleSessionTerminated((SessionTerminatedException) failure);
-                    else if (String.valueOf(failure.getMessage()).startsWith("登录已过期")) clearLocalSession();
-                }
-                throw failure;
-            }
-            synchronized (this) {
-                requireSettingsIdentity(account, current);
-                if (!storedRefresh.equals(preferences.getString(STORED_REFRESH, ""))) {
-                    if (!accessToken.isEmpty() && System.currentTimeMillis() < accessExpiresAt) return accessToken;
-                    throw new IOException("登录状态已变化，请重试");
-                }
-                if (!account.equals(renewed.getJSONObject("user").getString("id")))
-                    throw new IOException("登录账号已变化，请重新打开设置页");
-                adopt(renewed, false);
-                return accessToken;
-            }
-        }
+        requireSettingsIdentity(account, current);
+        String token = accessForRequest(account, rejectedBearer);
+        requireSettingsIdentity(account, current);
+        return token;
     }
 
     public synchronized DesktopRequestInfo desktopRequestInfo(String requestId) throws Exception {
@@ -937,6 +909,8 @@ public final class MaiChatAuthClient {
     }
 
     private void clearLocalSession() {
+        rotation = null;
+        refreshAttempt = null;
         accountSessionGeneration++;
         modelKeyCache.clear();
         asrSession = null;
@@ -962,16 +936,18 @@ public final class MaiChatAuthClient {
         if (refresh.isEmpty() || access.isEmpty() || userId.isEmpty() || accountId.isEmpty())
             throw new IOException("登录服务返回的账号数据无效");
         if (newLogin || !accountId.equals(accountId())) {
+            rotation = null;
             accountSessionGeneration++;
             modelKeyCache.clear();
         }
+        long refreshIn = accessRenewalDelayMillis(session.getLong("expires_in"));
         writeRefreshToken(refresh);
+        refreshAttempt = null;
         // A renewed profile affects only future connections.
         JSONArray endpoints = session.optJSONArray("maiim_nodes");
         syncNodes = endpoints == null ? "" : endpoints.toString();
         accessToken = access;
-        accessExpiresAt = System.currentTimeMillis()
-            + Math.max(0, session.getLong("expires_in") - 30) * 1000;
+        accessExpiresAt = System.currentTimeMillis() + refreshIn;
         cacheAccountProfile(new AccountProfile(user), newLogin);
         AsrSession previous = asrSession;
         boolean changed = newLogin || previous == null ||
@@ -987,23 +963,69 @@ public final class MaiChatAuthClient {
         return userId;
     }
 
+    static long accessRenewalDelayMillis(long lifetime) throws IOException {
+        if (lifetime <= 0 || lifetime > Integer.MAX_VALUE)
+            throw new IOException("登录服务返回的有效期无效");
+        return (lifetime - Math.min(600L, lifetime / 2)) * 1000L;
+    }
+
     private String currentAccessToken() throws Exception {
-        if (!accessToken.isEmpty() && System.currentTimeMillis() < accessExpiresAt)
-            return accessToken;
-        String refresh = readRefreshToken();
-        if (refresh.isEmpty()) throw new IOException("登录已过期，请重新登录");
+        return accessForRequest(null, null);
+    }
+
+    private String accessForRequest(String expectedAccount, String rejectedBearer) throws Exception {
+        final FutureTask<JSONObject> flight;
+        final long generation;
+        final String owner;
+        synchronized (this) {
+            requireExpectedAccount(expectedAccount);
+            if (accessToken.equals(rejectedBearer)) accessToken = "";
+            if (!accessToken.isEmpty() && System.currentTimeMillis() < accessExpiresAt)
+                return accessToken;
+            generation = accountSessionGeneration;
+            owner = accountId();
+            if (rotation == null) {
+                String refresh = readRefreshToken();
+                if (refresh.isEmpty()) throw new IOException("登录已过期，请重新登录");
+                // Preserve the attempt across IO failures, but never reuse it
+                // after adopting new credentials or changing accounts.
+                if (refreshAttempt == null) refreshAttempt = java.util.UUID.randomUUID().toString();
+                String attempt = refreshAttempt;
+                rotation = new FutureTask<>(() -> rotate(refresh, attempt, generation));
+            }
+            flight = rotation;
+        }
+        // run() is idempotent. The task only performs HTTP, so a synchronized
+        // caller may wait for a settings worker without blocking its completion.
+        flight.run();
         JSONObject response;
         try {
-            response = request("auth/refresh", "POST",
-                new JSONObject().put("refresh_token", refresh), "");
-        } catch (IOException failure) {
-            if (failure instanceof SessionTerminatedException)
-                handleSessionTerminated((SessionTerminatedException) failure);
-            else if (String.valueOf(failure.getMessage()).startsWith("登录已过期")) clearLocalSession();
-            throw failure;
+            response = flight.get();
+        } catch (ExecutionException error) {
+            Throwable failure = error.getCause();
+            synchronized (this) {
+                if (rotation == flight) {
+                    rotation = null;
+                    if (failure instanceof SessionTerminatedException)
+                        handleSessionTerminated((SessionTerminatedException) failure);
+                    else if (failure instanceof IOException &&
+                        String.valueOf(failure.getMessage()).startsWith("登录已过期")) clearLocalSession();
+                }
+            }
+            if (failure instanceof Exception) throw (Exception) failure;
+            throw error;
         }
-        adopt(response, false);
-        return accessToken;
+        synchronized (this) {
+            if (generation != accountSessionGeneration) throw new IOException("登录账号已变化，请重试");
+            if (rotation == flight) {
+                rotation = null;
+                if (!owner.isEmpty() && !owner.equals(response.getJSONObject("user").getString("id")))
+                    throw new IOException("登录账号已变化，请重新登录");
+                adopt(response, false);
+            }
+            if (accessToken.isEmpty()) throw new IOException("登录状态已变化，请重试");
+            return accessToken;
+        }
     }
 
     private JSONObject authenticatedRequest(String path, String method, JSONObject body)
@@ -1037,6 +1059,10 @@ public final class MaiChatAuthClient {
         if (expectedAccountId != null && !expectedAccountId.equals(accountId()))
             throw new IOException("登录账号已变化，请重新打开密码页");
     }
+
+    // Never start network activity or wait for the auth monitor while the
+    // Session transport compares its live authorization before a send.
+    String sessionSyncBearerSnapshot() { return accessToken; }
 
     synchronized String sessionSyncAccessToken() throws Exception {
         return currentAccessToken();
@@ -1121,6 +1147,30 @@ public final class MaiChatAuthClient {
         throws Exception {
         MaiChatAuthTransport.Result response =
             MaiChatAuthTransport.perform(requestUrl, method, requestBody, bearer);
+        return parseResponse(response);
+    }
+
+    // A numbered rotation can retry once after transport loss. Keep this out
+    // of the generic POST path so that no account commands can be duplicated.
+    private JSONObject rotate(String refresh, String attempt, long generation) throws Exception {
+        URL url = new URL(BASE_URL + "auth/refresh");
+        byte[] body = new JSONObject().put("refresh_token", refresh).put("request_id", attempt)
+            .toString().getBytes(StandardCharsets.UTF_8);
+        MaiChatAuthTransport.Result response = null;
+        try {
+            response = MaiChatAuthTransport.perform(url, "POST", body, "");
+        } catch (IOException error) {
+            if (Thread.currentThread().isInterrupted()) throw error;
+        }
+        if (response == null || response.status == 502 || response.status == 503 || response.status == 504) {
+            Thread.sleep(1000);
+            if (generation != accountSessionGeneration) throw new IOException("登录账号已变化，请重试");
+            response = MaiChatAuthTransport.perform(url, "POST", body, "");
+        }
+        return parseResponse(response).body;
+    }
+
+    private static HttpResponse parseResponse(MaiChatAuthTransport.Result response) throws Exception {
         JSONObject result = new JSONObject(new String(response.body, StandardCharsets.UTF_8));
         SessionTerminatedException terminated = terminalSessionError(
             response.status, result.optString("code"));
