@@ -426,6 +426,7 @@ private:
     // 系统只保留最近一个通知气泡，点击回调也不带任何负载，所以只能记住
     // 「最后弹的是谁」。多个联系人先后来消息时，点通知只能定位到最后那个。
     QString lastNotifiedPeerId_;
+    QJsonObject lastNotifiedSession_;
     // 启动补投不弹、同一联系人未查看前最多弹一次。计数与闸门放在可单测的模型里，
     // 避免这里只改显示文字却仍对每条消息调用一次 showMessage。
     MessageNotification::DeliveryTracker notificationTracker_;

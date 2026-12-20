@@ -317,7 +317,7 @@ void DesktopSessionSyncChannel::consume(MaiSessionSyncSocket::Event event, const
     if (type == QStringLiteral("catalog")) {
         if (catalogHandler_) catalogHandler_(frame.value(QStringLiteral("sessions")).toArray());
         if (deviceHandler_) deviceHandler_(frame.value(QStringLiteral("devices")).toArray());
-    } else if (type == "room.update") {
+    } else if (type == "room.update" || type == "room.unread") {
         if (inboxHandler_) inboxHandler_(QJsonArray{frame});
     } else if (type == QStringLiteral("inbox")) {
         if (inboxHandler_) inboxHandler_(frame.value(QStringLiteral("messages")).toArray());

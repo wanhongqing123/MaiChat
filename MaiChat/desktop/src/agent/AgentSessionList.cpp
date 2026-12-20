@@ -153,8 +153,27 @@ public:
                                  (!index.data(Qt::UserRole + 10).toString().isEmpty() ||
                                  !index.data(Qt::UserRole).toString().isEmpty() ||
                                  index.data(Qt::UserRole + 1).toBool());
-            const QRect title = row.adjusted(UiZoom::s(11), 0,
-                                             -UiZoom::s(hasMenu ? 39 : 9), 0);
+            QRect title = row.adjusted(UiZoom::s(11), 0, -UiZoom::s(hasMenu ? 39 : 9), 0);
+            // Keep the actual title unchanged for rename and selection.
+            const int unread = index.data(Qt::UserRole + 2).toJsonObject()["unread_count"].toInt();
+            if (unread > 0) {
+                painter->save();
+                const auto label = unread > 99 ? QStringLiteral("99+") : QString::number(unread);
+                auto badgeFont = font;
+                badgeFont.setPixelSize(UiZoom::s(11));
+                badgeFont.setBold(true);
+                painter->setFont(badgeFont);
+                const int height = UiZoom::s(18);
+                const int width = qMax(height, painter->fontMetrics().horizontalAdvance(label) + UiZoom::s(10));
+                const QRect badge(title.right() - width, title.center().y() - height/2, width, height);
+                painter->setPen(Qt::NoPen);
+                painter->setBrush(QColor(QStringLiteral("#d83238")));
+                painter->drawRoundedRect(badge, height/2, height/2);
+                painter->setPen(Qt::white);
+                painter->drawText(badge, Qt::AlignCenter, label);
+                painter->restore();
+                title.setRight(badge.left() - UiZoom::s(6));
+            }
             painter->drawText(title, Qt::AlignVCenter | Qt::AlignLeft,
                               painter->fontMetrics().elidedText(index.data().toString(),
                                                                  Qt::ElideRight, title.width()));

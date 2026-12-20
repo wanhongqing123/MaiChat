@@ -416,6 +416,7 @@ void DesktopSessionSyncCoordinator::receiveFriendCommand(const QJsonObject& noti
 }
 
 void DesktopSessionSyncCoordinator::setWatchVisible(QJsonObject room, bool visible) {
+    if (room["session_epoch"].toString().isEmpty()) room["session_epoch"] = room["invoke_epoch"];
     if (!connected_ || room["session_epoch"].toString().isEmpty()) return;
     room.insert("visible",visible);
     requester_("session-sync/local.watch","POST",room,[](const QJsonObject&,const QString&) {});
@@ -957,6 +958,26 @@ void DesktopSessionSyncCoordinator::commitSessionInput(int id) {
 }
 
 void DesktopSessionSyncCoordinator::handleEnvelope(const QJsonObject& received) {
+    if (received["type"] == "room.unread") {
+        // The worker has committed the row and counter in one transaction.
+        // Reject a late callback from a previous login or a replaced room.
+        const auto owner = received["owner"].toObject();
+        for (int i = 0; i < remoteSessions_.size(); ++i) {
+            auto room = remoteSessions_[i].toObject();
+            if (room["id"] != owner["id"] || room["device_slot"] != owner["device_slot"] ||
+                room["login_session_id"] != owner["login_session_id"] ||
+                room["session_epoch"] != owner["session_epoch"] || room["invoke_epoch"] != owner["invoke_epoch"]) continue;
+            const int count = received["count"].toInt();
+            if (count > 0) room["unread_count"] = count;
+            else room.remove("unread_count");
+            remoteSessions_[i] = room;
+            if (catalogHandler_) catalogHandler_(remoteSessions_);
+            if (payloadHandler_ && count > 0 && received["notify"].toBool())
+                payloadHandler_(room,"unread",{});
+            break;
+        }
+        return;
+    }
     if (received["type"] == "room.update") {
         const auto source = received["owner"].toObject();
         const auto current = matchingRemote(source["device_slot"].toString(),source["login_session_id"].toString(),

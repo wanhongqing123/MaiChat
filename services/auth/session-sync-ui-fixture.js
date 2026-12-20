@@ -419,6 +419,15 @@ async function start() {
       response.end('paired');
       return;
     }
+    if (request.url==='/test/mac-reply-retry') {
+      // Identical committed turn twice, never a model request.
+      const row={id:'msg_retry_'+randomUUID(),role:'assistant',created:Date.now(),
+        completed:Date.now(),active:false,parts:[{id:'p',kind:'text',text:'完成一轮回环测试'}]};
+      for (let i=0;i<2;i++) await call(macToken,'POST','/v1/session-sync/room.live',
+        {session_id:sessionID,messages:[row],permissions:[],questions:[]});
+      response.writeHead(200);
+      return response.end('ok');
+    }
     if (request.url.startsWith('/test/mac-input-control')) {
       const query = new URL(request.url, 'http://localhost').searchParams;
       // Each held batch is a separate scenario, even when two simulator

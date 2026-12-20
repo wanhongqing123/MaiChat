@@ -2520,6 +2520,10 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             && session.optString("login_session_id").equals(state.remoteSession.optString("login_session_id"))
             : state.remoteSession == null && id.equals(selected);
         String detail = session.optBoolean("busy") && (!remote || session.optBoolean("online")) ? "正在处理" : "";
+        // Keep the unread count outside the editable conversation title.
+        int unread = remote ? session.optInt("unread_count") : 0;
+        if (unread > 0) detail = (unread > 99 ? "99+" : String.valueOf(unread)) + " 条未读" +
+            (detail.isEmpty() ? "" : " · " + detail);
         View row = sessionDrawerRow(title, detail, chosen, v -> {
             if (sessionActionsBlocked()) return;
             settleSessionDrawer(false);

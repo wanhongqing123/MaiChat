@@ -547,6 +547,7 @@ struct AIRemoteSession: Decodable, Identifiable, Sendable, Equatable {
     var supportedReasoningEfforts: [String]? = nil
     var defaultReasoningEffort: String? = nil
     var wire: String? = nil
+    var unreadCount: Int? = nil
 
     var id: String { "\(deviceSlot):\(deviceID):\(sessionID)" }
     var displayTitle: String { title == "New session" ? "新对话" : title }
@@ -565,6 +566,7 @@ struct AIRemoteSession: Decodable, Identifiable, Sendable, Equatable {
         case sessionID = "id"
         case invokeEpoch = "invoke_epoch"
         case sessionEpoch = "session_epoch"
+        case unreadCount = "unread_count"
         case inputParts = "maiim_parts"
         case controlsVersion = "maiim_controls"
         case title, busy, online, turnId
@@ -796,6 +798,11 @@ private actor AIRemoteSessionTransport {
     private var waitingInbox: CheckedContinuation<[Envelope], any Error>?
     private var inbox: [Envelope] = []
     private var cachedCatalog: [AIRemoteSession] = []
+    private var unreadHandler: (@Sendable (AIRemoteSession, Bool) -> Void)?
+
+    func setUnreadHandler(_ handler: @escaping @Sendable (AIRemoteSession, Bool) -> Void) {
+        unreadHandler = handler
+    }
     // Only the result can cross a reconnect. Never retain the input text,
     // credentials or a copy of the command in this transport retry queue.
     private struct OwnerCommit {
@@ -875,6 +882,15 @@ private actor AIRemoteSessionTransport {
                 do { continuation.resume(returning: try JSONSerialization.data(withJSONObject: body)) }
                 catch { continuation.resume(throwing: error) }
             }
+        } else if type == "room.unread", let identity = frame["owner"] as? [String: Any],
+                  let bytes = try? JSONSerialization.data(withJSONObject: identity),
+                  let owner = try? JSONDecoder().decode(AIRemoteSession.self, from: bytes),
+                  let count = frame["count"] as? Int,
+                  let index = cachedCatalog.firstIndex(where: { $0.id == owner.id &&
+                      $0.loginSessionID == owner.loginSessionID && $0.sessionEpoch == owner.sessionEpoch &&
+                      $0.invokeEpoch == owner.invokeEpoch }) {
+            cachedCatalog[index].unreadCount = count
+            unreadHandler?(cachedCatalog[index], frame["notify"] as? Bool == true)
         } else if type == "room.update", let identity = frame["owner"] as? [String: Any],
                   let bytes = try? JSONSerialization.data(withJSONObject: identity),
                   let owner = try? JSONDecoder().decode(AIRemoteSession.self, from: bytes),
@@ -1195,7 +1211,7 @@ private actor AIRemoteSessionTransport {
 
     // Local-only worker control. It must never initiate a connection.
     func watch(_ room: AIRemoteSession, visible: Bool) async {
-        guard let epoch = room.sessionEpoch, connected, announcedGeneration == connectionGeneration else { return }
+        guard let epoch = room.sessionEpoch ?? room.invokeEpoch, connected, announcedGeneration == connectionGeneration else { return }
         _ = try? await requestConnected("local.watch",body:["id":room.sessionID,"device_slot":room.deviceSlot,
             "session_epoch":epoch,"visible":visible])
     }
@@ -3423,6 +3439,7 @@ final class AIAssistantModel: ObservableObject {
         lifecycleRetryIDs.removeAll()
         remoteSessionMutationInProgress = false
         remoteDevices = []
+        RemoteIMSystemNotificationCenter.shared.setSessionUnread(0)
         Task { await remoteTransport.stop() }
     }
 
@@ -3610,6 +3627,9 @@ final class AIAssistantModel: ObservableObject {
             return current
         }
         remoteDevices = devices.filter { $0.deviceSlot != syncDeviceSlot }
+        if self === Self.shared {
+            RemoteIMSystemNotificationCenter.shared.setSessionUnread(remoteSessions.reduce(0) { $0 + ($1.unreadCount ?? 0) })
+        }
         if let selected = selectedRemote,
            let updated = remoteSessions.first(where: {
                $0.id == selected.id && $0.loginSessionID == selected.loginSessionID
@@ -3697,6 +3717,17 @@ final class AIAssistantModel: ObservableObject {
                     guard let self, let current = self.selectedRemote, current.id == owner.id,
                           current.loginSessionID == owner.loginSessionID, current.sessionEpoch == owner.sessionEpoch else { return }
                     self.applyRemoteHistory(page, source: current, older: false)
+                }
+            }
+            await self.remoteTransport.setUnreadHandler { [weak self] room, notify in
+                Task { @MainActor [weak self] in
+                    guard let self, self === Self.shared,
+                          let index = self.remoteSessions.firstIndex(where: { $0.id == room.id &&
+                              $0.loginSessionID == room.loginSessionID && $0.sessionEpoch == room.sessionEpoch &&
+                              $0.invokeEpoch == room.invokeEpoch }) else { return }
+                    self.remoteSessions[index].unreadCount = room.unreadCount
+                    let total = self.remoteSessions.reduce(0) { $0 + ($1.unreadCount ?? 0) }
+                    RemoteIMSystemNotificationCenter.shared.setSessionUnread(total, notify: notify)
                 }
             }
             await self.remoteTransport.setCatalogHandler { [weak self] catalog, devices in

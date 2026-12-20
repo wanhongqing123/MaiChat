@@ -488,6 +488,7 @@ struct RootView: View {
                 self.pendingCreatedGroup = nil
             }
         }
+        .onChange(of: systemNotificationCenter.sessionRouteRevision) { _ in openAssistant() }
         .onChange(of: systemNotificationCenter.pendingRouteRevision) { _ in
             schedulePendingNotificationRoute(sceneIsActive: scenePhase == .active)
         }
@@ -845,6 +846,7 @@ private struct InitialLoginView: View {
 }
 
 private struct CompactTabBar: View {
+    @ObservedObject private var notificationCenter = RemoteIMSystemNotificationCenter.shared
     @Binding var selectedTab: AppTab
     let openAssistant: () -> Void
     @EnvironmentObject private var appState: RemoteIMAppState
@@ -874,7 +876,9 @@ private struct CompactTabBar: View {
                 title: "创作中心",
                 imageName: "NavAssistant",
                 accent: AppNavigationIconStyle.gradient,
-                selected: selectedTab == .assistant
+                selected: selectedTab == .assistant,
+                badgeCount: notificationCenter.sessionUnread,
+                showsCount: true
             ) {
                 openAssistant()
             }
@@ -913,6 +917,7 @@ private struct TabButton: View {
     let accent: LinearGradient
     let selected: Bool
     var badgeCount = 0
+    var showsCount = false
     var systemImageName: String? = nil
     let action: () -> Void
 
@@ -930,7 +935,13 @@ private struct TabButton: View {
                         .scaledToFit()
                         .frame(width: 23, height: 23)
                 }
-                if badgeCount > 0 {
+                if badgeCount > 0 && showsCount {
+                    Text(badgeCount > 99 ? "99+" : String(badgeCount))
+                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(.white)
+                        .padding(.horizontal, 4).frame(minWidth: 16, minHeight: 16)
+                        .background(AppAppearance.danger, in: Capsule())
+                        .offset(x: 11, y: -5)
+                } else if badgeCount > 0 {
                     Circle()
                         .fill(AppAppearance.danger)
                         .frame(width: 8, height: 8)

@@ -526,7 +526,9 @@ struct AIAssistantView: View {
             }
         }
         .onChange(of: isActive) { active in
-            model.setMessagePresentationPageActive(active)
+            // setPageActive must see the previous visibility to update the
+            // Session worker. UI-only fixtures have no connected worker.
+            if usesStandaloneUITestFixture { model.setMessagePresentationPageActive(active) }
             browser.setPageVisible(active)
             if !active { browser.dismissPage() }
             if !active { AIMobileLocalMediaRequests.shared.invalidateManualPhoto() }
@@ -551,6 +553,8 @@ struct AIAssistantView: View {
         .onChange(of: scenePhase) { phase in
             browser.setPageVisible(phase == .active && isActive)
             guard !usesStandaloneUITestFixture else { return }
+            // A selected room in the background has not been read.
+            model.setPageActive(phase == .active && isActive)
             if phase == .active { model.appear() }
             else { model.disappear() }
         }
@@ -935,6 +939,13 @@ struct AIAssistantView: View {
                         .font(selected ? AppTypography.emphasizedBody : AppTypography.conversationTitle)
                         .lineLimit(1)
                     Spacer(minLength: 8)
+                    if let count = session.unreadCount, count > 0 {
+                        Text(count > 99 ? "99+" : String(count))
+                            .font(AppTypography.metadata).bold().foregroundStyle(.white)
+                            .padding(.horizontal, 6).frame(minWidth: 20, minHeight: 20)
+                            .background(AppAppearance.danger, in: Capsule())
+                            .accessibilityLabel("\(count) 条未读")
+                    }
                     if let updatedAt = session.updatedAt, updatedAt > 0 {
                         AppText(remoteUpdatedLabel(updatedAt))
                             .font(AppTypography.metadata)

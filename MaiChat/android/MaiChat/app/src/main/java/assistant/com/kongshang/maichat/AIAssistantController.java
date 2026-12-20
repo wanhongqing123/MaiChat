@@ -1533,6 +1533,38 @@ public final class AIAssistantController {
         });
     }
 
+    // One counter source per installation. Only the current owner epoch
+    // can change the drawer badge or queue a background notification.
+    private volatile java.util.function.BiConsumer<Integer,Boolean> sessionBadge;
+    void setSessionBadgeHandler(java.util.function.BiConsumer<Integer,Boolean> handler) {
+        sessionBadge = handler;
+        if (handler != null) worker.post(() -> reportSessionBadge(false));
+    }
+    private void reportSessionBadge(boolean notify) {
+        int total = 0;
+        for (int i=0; i<remoteSessions.length(); ++i) {
+            JSONObject room = remoteSessions.optJSONObject(i);
+            if (room != null) total += Math.max(0,room.optInt("unread_count"));
+        }
+        final int count = total;
+        final java.util.function.BiConsumer<Integer,Boolean> target = sessionBadge;
+        if (target != null) main.post(() -> {
+            if (!closed && target == sessionBadge) target.accept(count, notify);
+        });
+    }
+    void acceptRemoteUnread(JSONObject owner, int count, boolean notify) {
+        worker.post(() -> {
+            for (int i=0; i<remoteSessions.length(); ++i) {
+                JSONObject room = remoteSessions.optJSONObject(i);
+                if (!sameRemote(room,owner)) continue;
+                try { room.put("unread_count",count); } catch (org.json.JSONException invalid) { return; }
+                reportSessionBadge(notify);
+                publishState();
+                break;
+            }
+        });
+    }
+
     void acceptRemoteCatalog(JSONArray entries, JSONArray devices, String ownSlot) {
         worker.post(() -> {
             final String beforeRuntime = remoteRuntimeStamp(selectedRemote);
@@ -1599,6 +1631,7 @@ public final class AIAssistantController {
                 }
             }
             remoteSessions = next;
+            reportSessionBadge(false);
             JSONArray nextDevices = new JSONArray();
             if (devices != null) for (int i = 0; i < devices.length(); i++) {
                 JSONObject device = devices.optJSONObject(i);

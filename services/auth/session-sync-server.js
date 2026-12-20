@@ -331,6 +331,12 @@ function attachWebSocket(server, service, authorize = async () => null, options 
           });
           localTimeline=frame.body.maiim_local===1;
           result.body.maiim_local=1;
+          // Only an upgraded client should originate resume packets. Older
+          // servers would interpret a replay as a fresh room publication.
+          if (localTimeline && frame.body.maiim_resume===1) {
+            result.body.maiim_resume=1;
+            result.body.owner_slot=principal.slot;
+          }
           // A new viewer login must not hide that installation's own rows.
           // Derive this partition from the authenticated account, never a
           // caller-provided account identifier. It is not a routing grant.

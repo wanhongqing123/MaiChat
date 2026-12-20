@@ -137,7 +137,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now,
   const observers = new Map();
   function observe(principal, forward) {
     const id = key(principal.accountId,principal.slot,principal.loginSessionId);
-    const token = {principal,forward,following:new Set()};
+    const token = {principal,forward,following:new Set(),resumes:new Map()};
     observers.set(id,token);
     return () => { if (observers.get(id)===token) observers.delete(id); };
   }
@@ -350,8 +350,53 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now,
     observer.following.delete(id);
     observer.following.add(id);
     if (observer.following.size>MAX_SESSIONS) observer.following.delete(observer.following.values().next().value);
+    // A resume capability lives only on this connection and is bound to
+    // this account, owner login and room incarnation. No transcript is kept.
+    if (body.after!==undefined) {
+      if (!Number.isSafeInteger(body.after) || body.after < -1)
+        return reply(400,{error:'Invalid resume position'});
+      const host=observers.get(key(accountId,body.owner_slot,row.login_session_id));
+      if (!host?.forward || !isCurrent(host.principal)) return reply(409,{error:'Owner unavailable'});
+      // The authenticated directory determines the installation; never
+      // accept a client-selected receiver or a first-open cursor as proof.
+      const recipient=principal.peerSource?principal.peerSenders.get(slot):device.get(accountId,slot);
+      if (!recipient?.device_id) return reply(409,{error:'Viewer unavailable'});
+      const viewer=createHash('sha256').update(JSON.stringify([accountId,slot,recipient.device_id])).digest('hex');
+      const ticket=randomUUID();
+      observer.resumes.delete(id);
+      observer.resumes.set(id,{ticket,after:body.after,expires:now()+30000});
+      if (observer.resumes.size>MAX_SESSIONS) observer.resumes.delete(observer.resumes.keys().next().value);
+      host.forward({type:'room.resume',session_id:body.session_id,session_epoch:body.session_epoch,
+        owner_login:row.login_session_id,ticket,viewer,after:body.after});
+      return reply(200,{ok:true});
+    }
     return reply(200,{ok:true,busy:!!row.busy,turnId:row.turn_id,
       ...(pendingControls.get(id)||{permissions:[],questions:[],questionMessages:[]})});
+  }
+  // A replay cannot publish controls, change busy state, allocate command
+  // receipts or broadcast to a different viewer. Consume exactly one page.
+  function deliverPage(principal,body) {
+    const {accountId,slot,loginSessionId}=principal;
+    const row=liveRoom.get(accountId,slot,body.session_id);
+    const {ticket,after,through,more}=body.resume||{};
+    if (!row || row.login_session_id!==loginSessionId ||
+        (row.receipt_epoch||row.invoke_epoch)!==body.session_epoch ||
+        typeof ticket!=='string' || !Number.isSafeInteger(through) || through<0 ||
+        typeof more!=='boolean' || (more && through<=after) ||
+        !Array.isArray(body.deleted) || body.deleted.length>20 || body.deleted.some(id=>!validId(id)))
+      return reply(400,{error:'Invalid resume page'});
+    const id=liveKey(accountId,slot,body.session_id,row);
+    for (const viewer of observers.values()) {
+      const pending=viewer.resumes.get(id);
+      if (!pending || pending.ticket!==ticket || pending.after!==after ||
+          pending.expires<=now() || !viewer.following.has(id) || !isCurrent(viewer.principal)) continue;
+      viewer.resumes.delete(id);
+      viewer.forward({type:'room.live',owner_slot:slot,owner_login:loginSessionId,session_id:body.session_id,
+        session_epoch:body.session_epoch,body:{ok:true,messages:body.messages,deleted:body.deleted,
+          delivery:{after,through,more,replay:true}}});
+      return reply(200,{ok:true});
+    }
+    return reply(409,{error:'Expired resume'});
   }
   function forwardLive(principal,body,changed) {
     const {accountId,slot,loginSessionId}=principal;
@@ -367,6 +412,10 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now,
     const event={type:'room.live',owner_slot:slot,owner_login:loginSessionId,session_id:body.session_id,
       session_epoch:row.receipt_epoch||row.invoke_epoch,body:{ok:true,busy:!!row.busy,turnId:row.turn_id,
         ...controls,questionMessages:body.questionMessages||[],messages:changed,deleted:body.removed_ids||[]}};
+    const version=body.delivery;
+    if (Number.isSafeInteger(version?.after) && version.after>=0 &&
+        Number.isSafeInteger(version.through) && version.through>version.after)
+      event.body.delivery={after:version.after,through:version.through};
     for (const viewer of observers.values()) {
       if (viewer.principal.accountId===accountId && viewer.following.has(id) && isCurrent(viewer.principal))
         viewer.forward(event);
@@ -685,6 +734,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now,
       if (!currentSession.get(principal.accountId, principal.slot,
         principal.loginSessionId, body.session_id))
         return reply(404, { error: 'Session is unavailable' });
+      if (live && body.resume!==undefined) return deliverPage(principal,body);
       if (body.removed_ids !== undefined) {
         const ids = body.removed_ids;
         if (!Array.isArray(ids) || !ids.length || ids.length>20 || new Set(ids).size!==ids.length ||

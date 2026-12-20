@@ -206,6 +206,9 @@ final class AndroidSessionSyncCoordinator {
             } else if (kind.equals("catalog")) {
                 if (controller != null) controller.acceptRemoteCatalog(frame.optJSONArray("sessions"),
                     frame.optJSONArray("devices"), slot);
+            } else if (kind.equals("room.unread")) {
+                if (controller != null) controller.acceptRemoteUnread(frame.getJSONObject("owner"),
+                    frame.optInt("count"),frame.optBoolean("notify"));
             } else if (kind.equals("room.update")) {
                 JSONObject owner = frame.getJSONObject("owner");
                 if (controller != null) controller.acceptRemotePayload(new JSONObject()
@@ -481,9 +484,11 @@ final class AndroidSessionSyncCoordinator {
     }
 
     void watch(JSONObject room, boolean visible) {
-        if (room == null || room.optString("session_epoch").isEmpty() || closed || !connected) return;
+        if (room == null || closed || !connected) return;
+        String epoch = room.optString("session_epoch",room.optString("invoke_epoch"));
+        if (epoch.isEmpty()) return;
         outbound.execute(() -> {
-            try { request("local.watch", new JSONObject(room.toString()).put("visible", visible), 3000); }
+            try { request("local.watch", new JSONObject(room.toString()).put("session_epoch",epoch).put("visible", visible), 3000); }
             catch (Exception disconnected) { /* The next history selection binds the active room. */ }
         });
     }

@@ -1561,6 +1561,13 @@ MainWindow::MainWindow(
   refreshRemoteDesktopSettings();
   connect(qApp, &QGuiApplication::applicationStateChanged, this,
           [this](Qt::ApplicationState state) {
+            // A selected remote room does not count as read behind other apps.
+            if (sessionSync_) {
+              auto *connector = connectorPage_ ? connectorPage_->remotePanel() : nullptr;
+              auto *panel = connector && connector->isVisible() ? connector : agentRemotePanel_;
+              if (panel && panel->isVisible())
+                sessionSync_->setWatchVisible(panel->session(), state == Qt::ApplicationActive && !isMinimized());
+            }
             // macOS 从“辅助功能”设置切回来后立即刷新授权状态。
             if (state == Qt::ApplicationActive) {
               refreshRemoteDesktopSettings();
@@ -4930,6 +4937,14 @@ void MainWindow::setSessionSyncCoordinator(DesktopSessionSyncCoordinator* coordi
   });
   sessionSync_->setPayloadHandler([guard](const QJsonObject& session, const QString& kind,
                                           const QJsonObject& payload) {
+    if (guard && kind == "unread") {
+      if (!guard->trayIcon_ || guard->appIsForegroundVisible() || MessageNotification::doNotDisturbEnabled()) return;
+      guard->lastNotifiedPeerId_.clear();
+      guard->lastNotifiedSession_ = session;
+      guard->trayIcon_->showMessage(tr("MaiChat 远端会话"), tr("收到新回复，当前会话有 %1 条未读消息")
+          .arg(session["unread_count"].toInt()), QSystemTrayIcon::Information, 5000);
+      return;
+    }
     if (guard && guard->agentRemotePanel_) guard->agentRemotePanel_->receivePayload(session, kind, payload);
     if (guard && guard->connectorPage_ && guard->connectorPage_->remotePanel() &&
         session["id"].toString().startsWith("hcx_"))
@@ -5668,7 +5683,29 @@ void MainWindow::setUpMessageNotifications() {
   trayIcon_->show();
 
   connect(trayIcon_, &QSystemTrayIcon::messageClicked, this,
-          [this] { openConversationFromNotification(lastNotifiedPeerId_); });
+          [this] {
+            if (lastNotifiedSession_.isEmpty()) return openConversationFromNotification(lastNotifiedPeerId_);
+            const auto target = std::exchange(lastNotifiedSession_, {});
+            if (!sessionSync_ || accountDisconnectPending_) return;
+            for (const auto& value : sessionSync_->remoteSessions()) {
+              const auto room = value.toObject();
+              if (room["id"] != target["id"] || room["device_slot"] != target["device_slot"] ||
+                  room["login_session_id"] != target["login_session_id"] ||
+                  room["session_epoch"] != target["session_epoch"] || room["invoke_epoch"] != target["invoke_epoch"]) continue;
+              if (isMinimized()) setWindowState(windowState() & ~Qt::WindowMinimized);
+              show();
+              raise();
+              activateWindow();
+              if (room["id"].toString().startsWith("hcx_")) {
+                connectorNavButton_->click();
+                if (connectorPage_) connectorPage_->openRemoteSession(room);
+              } else {
+                showAgentPage();
+                openRemoteConversation(room);
+              }
+              return;
+            }
+          });
   connect(&app_, &RemoteIMApplication::incomingMessageArrived, this,
           [this](const QString &peerId, const RemoteIMMessage &message) {
             handleIncomingMessageForNotification(peerId, message);
@@ -5721,6 +5758,7 @@ void MainWindow::handleIncomingMessageForNotification(
     return;
   }
 
+  lastNotifiedSession_ = {};
   lastNotifiedPeerId_ = peerId;
 
   const QString title = MessageNotification::title(contactName(peerId), peerId);
@@ -5744,6 +5782,7 @@ void MainWindow::updateDoNotDisturbPreference(bool enabled) {
   if (!enabled) return;
   notificationTracker_.clearAll();
   lastNotifiedPeerId_.clear();
+  lastNotifiedSession_ = {};
 #ifdef Q_OS_WIN
   // Installed Qt's Windows backend maps BOTH empty strings to NIM_MODIFY/NIF_INFO
   // with empty szInfo: withdraw the current balloon without hiding the tray.

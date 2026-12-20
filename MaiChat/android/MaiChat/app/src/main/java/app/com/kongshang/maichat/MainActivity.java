@@ -370,6 +370,8 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     private long renderedConversationFingerprint;
     private String pendingNotificationPeerUserId = "";
     private volatile boolean activityInForeground;
+    private int sessionUnread;
+    private static final String SESSION_ALERT = "maichat-session-summary";
     private MaiAndroidNetworkRouter networkRouter;
     private final Set<String> collapsedContactGroups = new HashSet<>();
 
@@ -402,6 +404,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         AIAssistantController.configureAccount(session.requiresLogin() ? "" : session.settings().loginUserId());
         maiChatHostTools = new MaiChatHostTools(this, session);
         AIAssistantController.shared(this).setHostToolHandler(maiChatHostTools::execute);
+        AIAssistantController.shared(this).setSessionBadgeHandler(this::updateSessionBadge);
         createMessageNotificationChannel();
         if (MaiChatPreferences.doNotDisturb(this)) cancelNewMessageNotifications();
         showInitialLogin = session.requiresLogin();
@@ -531,6 +534,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         if (aiAssistant != null) aiAssistant.closeLocalMusic();
         if (maiChatHostTools != null) maiChatHostTools.onDestroy();
         MaiAndroidAccountTools.unbind(session);
+        AIAssistantController.shared(this).setSessionBadgeHandler(null);
         AIAssistantController.shared(this).setHostToolHandler(null);
         if (swipeBack != null) swipeBack.dispose();
         if (diagnostics != null) diagnostics.close();
@@ -907,8 +911,35 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             + " unread=" + session.unreadCount(peerUserId));
     }
 
+    // One replaceable summary per app. Never expose reply text or a device ID.
+    private void updateSessionBadge(int total, boolean notify) {
+        if (destroyed) return;
+        int previous = sessionUnread;
+        sessionUnread = total;
+        if (previous != total && activityInForeground) refreshRootTabBar();
+        NotificationManagerCompat manager = NotificationManagerCompat.from(this);
+        if (total == 0 || total < previous) manager.cancel(SESSION_ALERT, 1);
+        if (!notify || total <= previous || activityInForeground || session.requiresLogin()
+            || MaiChatPreferences.doNotDisturb(this)) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return;
+        Intent open = new Intent(this,MainActivity.class).setAction(SESSION_ALERT)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent action = PendingIntent.getActivity(this,0,open,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        manager.notify(SESSION_ALERT,1,new NotificationCompat.Builder(this,MESSAGE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification).setContentTitle("创作中心")
+            .setContentText("远端会话有 " + total + " 条未读消息").setContentIntent(action)
+            .setAutoCancel(true).setOnlyAlertOnce(true).setNumber(total).build());
+    }
+
     private void handleNotificationIntent(Intent intent) {
         if (intent == null) return;
+        if (SESSION_ALERT.equals(intent.getAction())) {
+            intent.setAction(null);
+            if (!session.requiresLogin()) { activeTab = RemoteIMTab.ASSISTANT; render(); }
+            return;
+        }
         String peerUserId = intent.getStringExtra(EXTRA_NOTIFICATION_PEER);
         intent.removeExtra(EXTRA_NOTIFICATION_PEER);
         if (peerUserId == null || peerUserId.trim().isEmpty()) return;
@@ -1053,6 +1084,8 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                 aiAssistant = null;
             }
             AIAssistantController.configureAccount(owner);
+            updateSessionBadge(0, false);
+            AIAssistantController.shared(this).setSessionBadgeHandler(this::updateSessionBadge);
             if (maiChatHostTools != null)
                 AIAssistantController.shared(this).setHostToolHandler(maiChatHostTools::execute);
             rememberDraft();
@@ -1978,7 +2011,8 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             dp(23), dp(23), Gravity.CENTER);
         button.addView(icon, iconParams);
 
-        if (tab == RemoteIMTab.MESSAGES && session.totalUnreadCount() > 0) {
+        if ((tab == RemoteIMTab.MESSAGES && session.totalUnreadCount() > 0)
+            || (tab == RemoteIMTab.ASSISTANT && sessionUnread > 0)) {
             View badge = new View(this);
             badge.setBackground(MaiChatTheme.rounded(MaiChatTheme.DANGER, 4, this));
             FrameLayout.LayoutParams badgeParams =

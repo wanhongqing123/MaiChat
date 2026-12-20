@@ -21,6 +21,12 @@ class MaiSessionReplica {
     std::map<std::string,std::pair<std::string,std::string>> follows;
     std::map<std::string,std::string> following;
     Rows runtime;
+    std::set<std::string> internal;
+    std::map<std::string,int> counts;
+    std::set<std::string> hiddenChanges;
+    std::string ownerSlot;
+    std::set<std::string> openedRooms;
+    std::map<std::string,std::set<std::string>> hiddenDeletes;
     std::map<std::string,std::set<std::string>> activeQuestions;
     std::map<std::string, Json> presences;
     std::set<std::string> beats;
@@ -50,17 +56,64 @@ class MaiSessionReplica {
     void respond(const std::string& id,const Json& body,int status=200) {
         deliver(Json{{"type","response"},{"id",id},{"status",status},{"body",body}}.dump());
     }
-    void follow() {
-        if (watch.empty() || !directory.count(watch) || watchedEpoch.empty() ||
-            grant.value("maiim_local",0)!=1) return;
-        const auto& owner=directory.at(watch);
-        if (epochOf(owner)!=watchedEpoch || following[watch]==watchedEpoch) return;
-        following[watch]=watchedEpoch;
+    bool recovery() const { return grant.is_object() && grant.value("maiim_resume",0)==1; }
+    void countChanged(const std::string& room,int count,bool notify) {
+        if (counts[room]==count) return;
+        const auto previous=counts[room];
+        counts[room]=count;
+        deliver(Json{{"type","room.unread"},{"owner",directory.at(room)},
+            {"count",count},{"notify",notify && previous<count}}.dump());
+    }
+    void followRoom(const std::string& room,bool resume=false) {
+        if (!directory.count(room) || !grant.is_object() || grant.value("maiim_local",0)!=1) return;
+        const auto& owner=directory.at(room);
+        const auto epoch=epochOf(owner);
+        if (epoch.empty() || (!resume && following[room]==epoch)) return;
+        Json body={{"owner_slot",owner.at("device_slot")},{"owner_login",owner.at("login_session_id")},
+                   {"session_id",owner.at("id")},{"session_epoch",epoch}};
         const auto id="follow_"+std::to_string(++serial);
-        follows[id]={watch,watchedEpoch};
-        send(Json{{"op","room.follow"},{"id",id},{"body",{{"owner_slot",owner.at("device_slot")},
-            {"owner_login",owner.at("login_session_id")},{"session_id",owner.at("id")},
-            {"session_epoch",watchedEpoch}}}}.dump());
+        if (resume) {
+            const auto cursor=timeline.cursor(partition(owner));
+            if (cursor< -1 || !recovery()) return;
+            body["after"]=cursor;
+            internal.insert(id);
+        } else {
+            following[room]=epoch;
+            follows[id]={room,epoch};
+        }
+        send(Json{{"op","room.follow"},{"id",id},{"body",body}}.dump());
+    }
+    void follow() {
+        if (!watch.empty() && directory.count(watch) && watchedEpoch==epochOf(directory.at(watch))) followRoom(watch);
+    }
+    // Drain previously opened rooms in bounded batches. A large directory
+    // must not exhaust the socket's per-minute frame allowance on reconnect.
+    void restoreSubscriptions() {
+        if (!recovery()) return;
+        int budget=16;
+        for (const auto& room:openedRooms) {
+            if (following.count(room) || !directory.count(room) || !directory.at(room).value("online",true)) continue;
+            followRoom(room);
+            if (!--budget) break;
+        }
+    }
+    // Never retrieve an Agent transcript. The local journal contains only
+    // previously published changes for this authenticated room generation.
+    void resumeOwner(const Json& frame) {
+        if (!recovery() || field(frame,"owner_login")!=login || field(frame,"ticket").empty()) return;
+        const auto room=ownerSlot+"/"+field(frame,"session_id");
+        if (!directory.count(room) || field(directory.at(room),"login_session_id")!=login ||
+            epochOf(directory.at(room))!=field(frame,"session_epoch")) return;
+        const auto viewer=field(frame,"viewer");
+        if (viewer.size()!=64) return;
+        auto page=timeline.resumePage(partition(directory.at(room)),viewer,frame.value("after",int64_t(-1)));
+        if (!page.is_object()) return;
+        page["session_id"]=frame.at("session_id");
+        page["session_epoch"]=frame.at("session_epoch");
+        page["resume"]["ticket"]=frame.at("ticket");
+        const auto id="resume_"+std::to_string(++serial);
+        internal.insert(id);
+        send(Json{{"op","room.live"},{"id",id},{"body",page}}.dump());
     }
     // A host snapshot may also contain completed questions from previous
     // sessions. Forward only pending questions and their final transitions.
@@ -87,8 +140,22 @@ class MaiSessionReplica {
         const auto& owner=directory.at(room);
         if (!update.contains("messages")) update["messages"]=Json::array();
         const auto scope=partition(owner);
-        if (!timeline.apply(scope,update) || !timeline.mergeQuestions(scope,update))
+        const bool visible=room==watch && epoch==watchedEpoch;
+        const auto version=update.value("delivery",Json::object());
+        if (!timeline.apply(scope,update,visible,true) || !timeline.mergeQuestions(scope,update)) {
             deliver(Json{{"type","room.storage_error"},{"session_id",owner.at("id")}}.dump());
+            return;
+        }
+        countChanged(room,timeline.unread(scope),!version.value("replay",false));
+        if (!visible && (!update["messages"].empty() || !update.value("deleted",Json::array()).empty()))
+        {
+            hiddenChanges.insert(room);
+            auto& tombstones=hiddenDeletes[room];
+            for (const auto& row:update["messages"]) tombstones.erase(field(row,"id"));
+            if (update.contains("deleted")) for (const auto& id:update["deleted"]) tombstones.insert(id);
+        }
+        if (version.value("more",false)) followRoom(room,true);
+        if (version.value("replay",false) && update["messages"].empty() && update["deleted"].empty()) return;
         update["mode"]="delta";
         update["session_epoch"]=epoch;
         auto& state=runtime.try_emplace(room,Json::object()).first->second;
@@ -112,6 +179,12 @@ class MaiSessionReplica {
         if (runtime.count(room)) page.update(runtime.at(room));
         else if (!timeline.mergeQuestions(partition(owner),page))
             return respond(id,{{"error","Local questions unavailable"}},500);
+        if (before.empty() && timeline.read(partition(owner))) {
+            countChanged(room,0,false);
+            hiddenChanges.erase(room);
+            hiddenDeletes.erase(room);
+            openedRooms.insert(room);
+        }
         respond(id,page);
         if (before.empty()) {
             watch=room;
@@ -131,17 +204,38 @@ class MaiSessionReplica {
                 field(next.at(old.first),"login_session_id")!=field(old.second,"login_session_id")) {
                 following.erase(old.first);
                 runtime.erase(old.first);
+                counts.erase(old.first);
+                hiddenChanges.erase(old.first);
+                hiddenDeletes.erase(old.first);
+                openedRooms.erase(old.first);
+            } else if (!old.second.value("online",true) && next.at(old.first).value("online",true)) {
+                // A replaced host socket needs another resume request even
+                // when the authenticated login and room epoch did not change.
+                following.erase(old.first);
+                runtime.erase(old.first);
             }
         }
         directory = std::move(next);
         revision = field(frame,"revision");
         Json sessions=Json::array();
-        for (const auto& row : directory) sessions.push_back(row.second);
+        for (const auto& row : directory) {
+            auto item=row.second;
+            if (field(item,"device_slot")!=ownerSlot && !epochOf(item).empty()) {
+                if (!counts.count(row.first)) {
+                    const auto scope=partition(item);
+                    counts[row.first]=timeline.unread(scope);
+                    if (timeline.cursor(scope)>=-1) openedRooms.insert(row.first);
+                }
+                if (counts.at(row.first)) item["unread_count"]=counts.at(row.first);
+            }
+            sessions.push_back(std::move(item));
+        }
         std::stable_sort(sessions.begin(),sessions.end(),[](const Json& a,const Json& b) {
             return a.value("updated_at",0LL)>b.value("updated_at",0LL);
         });
         deliver(Json{{"type","catalog"},{"sessions",sessions},{"devices",frame.at("devices")}}.dump());
         follow();
+        restoreSubscriptions();
     }
 public:
     MaiSessionReplica(std::string url,std::string path,Sink network,Sink platform,
@@ -171,7 +265,26 @@ public:
                 if (!epoch.empty() && directory.count(key) && field(directory.at(key),"session_epoch")==epoch) {
                     watch=key;
                     watchedEpoch=epoch;
+                    const auto& owner=directory.at(key);
+                    const auto scope=partition(owner);
+                    if (timeline.read(scope)) {
+                        openedRooms.insert(key);
+                        countChanged(key,0,false);
+                    }
                     follow();
+                    if (hiddenChanges.erase(key)) {
+                        auto changes=timeline.page(scope,"",64);
+                        if (changes.is_object()) {
+                            auto& rows=changes["messages"];
+                            std::reverse(rows.begin(),rows.end());
+                            changes["mode"]="delta";
+                            changes["deleted"]=hiddenDeletes[key];
+                            hiddenDeletes.erase(key);
+                            changes["session_epoch"]=epoch;
+                            if (runtime.count(key)) changes.update(runtime.at(key));
+                            deliver(Json{{"type","room.update"},{"owner",owner},{"body",changes}}.dump());
+                        }
+                    }
                 }
             } else if (key==watch && epoch==watchedEpoch) {
                 watch.clear();
@@ -192,6 +305,7 @@ public:
             if (!body.contains("page") || body.value("final",false)) presences[id]=body;
             body["maiim_sync"]=1;
             body["maiim_local"]=1;
+            body["maiim_resume"]=1;
             if (wire) body["maiim_wire"]=1;
             if (frame.dump().size()<=96*1024) return send(frame.dump());
         }
@@ -200,6 +314,10 @@ public:
             if (!grant.is_object() || grant.value("maiim_local",0)!=1)
                 return respond(id,{{"error","Update the Session relay"}},409);
             filterQuestions(body);
+            const auto room=ownerSlot+"/"+field(body,"session_id");
+            if (recovery() && directory.count(room) && field(directory.at(room),"login_session_id")==login &&
+                !timeline.remember(partition(directory.at(room)),body))
+                deliver(Json{{"type","room.storage_error"},{"session_id",field(body,"session_id")}}.dump());
             frame["op"]="room.live";
             return send(frame.dump());
         }
@@ -212,6 +330,7 @@ public:
         auto frame=Json::parse(bytes,nullptr,false);
         if (!frame.is_object()) return deliver(bytes);
         const auto type=field(frame,"type"), id=field(frame,"id");
+        if (type=="room.resume") return resumeOwner(frame);
         if (type=="room.live") {
             auto room=field(frame,"owner_slot")+"/"+field(frame,"session_id");
             if (directory.count(room) && field(frame,"owner_login")==field(directory.at(room),"login_session_id"))
@@ -220,6 +339,7 @@ public:
         }
         if (type=="inbox" && actions->inbox(frame,send)) return deliver(frame.dump());
         if (type=="response") {
+            if (internal.erase(id)) return;
             if (actions->response(frame,deliver)) return;
             if (presences.count(id)) {
                 if (frame.value("status",0)==200) {
@@ -227,6 +347,7 @@ public:
                     active=grant.value("maiim_sync",0)==1;
                     if (wire) wire->negotiate(active && grant.value("maiim_wire",0)==1);
                     login=field(grant,"login_session_id");
+                    ownerSlot=field(grant,"owner_slot");
                     lastPresence=std::move(presences.at(id));
                     actions->registered(login,grant.value("maiim_actions",0)==1,send);
                 }
@@ -234,6 +355,7 @@ public:
             } else if (beats.erase(id)) {
                 if (frame.value("status",0)==200) {
                     follow();
+                    restoreSubscriptions();
                     return respond(id,grant);
                 }
                 lastPresence=nullptr;
@@ -241,6 +363,9 @@ public:
                 auto target=follows.at(id);
                 follows.erase(id);
                 if (frame.value("status",0)==200) {
+                    // Wait until the peer gateway has installed its live route.
+                    if (recovery() && directory.count(target.first) && epochOf(directory.at(target.first))==target.second)
+                        followRoom(target.first,true);
                     // An event can precede the initial control state response.
                     if (!runtime.count(target.first)) receiveLive(target.first,target.second,frame.at("body"));
                 } else if (following[target.first]==target.second) following.erase(target.first);

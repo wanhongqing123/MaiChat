@@ -3827,6 +3827,56 @@ final class AIAssistantUITests: XCTestCase {
         try await verifyRemoteInputPipeline(maiim: true)
     }
 
+    @MainActor func testSessionUnreadAfterTabSwitch() async throws {
+        let base = "http://127.0.0.1:18190"
+        guard let probe = try? await URLSession.shared.data(from: URL(string: base + "/test/status")!),
+              (probe.1 as? HTTPURLResponse)?.statusCode == 200 else { throw XCTSkip("需要本地同步测试服务") }
+        _ = try await URLSession.shared.data(from: URL(string: base + "/test/mac-input-control?maiim=1&hold=0&busy=0")!)
+        let (certificate, _) = try await URLSession.shared.data(from: URL(string: base + "/test/cert")!)
+        let app = XCUIApplication()
+        app.launchEnvironment["MAICHAT_LOCAL_UI_PHONE"] = "sync-ui-test"
+        app.launchEnvironment["MAICHAT_LOCAL_UI_PASSWORD"] = "local sync UI test passphrase"
+        app.launchEnvironment["MAICHAT_LOCAL_UI_AUTH_PORT"] = "18190"
+        app.launchEnvironment["MAICHAT_LOCAL_UI_CA_BASE64"] = certificate.base64EncodedString()
+        app.launch()
+        guard app.buttons["创作中心"].waitForExistence(timeout: 30) else { XCTFail("测试账号未进入主界面"); return }
+        // An empty simulator shows the optional notification primer on first launch.
+        if app.buttons["稍后"].waitForExistence(timeout: 3) { app.buttons["稍后"].tap() }
+        let loaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !app.staticTexts["正在加载"].exists && app.buttons["创作中心"].isHittable
+        }, object: nil)
+        guard await XCTWaiter.fulfillment(of: [loaded], timeout: 20) == .completed else {
+            XCTFail("主界面仍被加载遮罩覆盖"); return
+        }
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.93)).tap()
+        guard app.buttons["对话列表"].waitForExistence(timeout: 20) else {
+            XCTFail("未进入创作中心"); return
+        }
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.5)))
+        let remote = app.buttons["ai-remote-conversation-mac:localmacfixture:ses_mock_mac"]
+        guard remote.waitForExistence(timeout: 30) else { XCTFail("测试 Mac 会话未同步"); return }
+        remote.tap()
+        let composer = app.textViews["ai-composer"]
+        guard composer.waitForExistence(timeout: 20) else { XCTFail("未找到远端输入框"); return }
+        app.buttons["消息"].tap()
+        let tab = app.buttons["创作中心"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 10))
+        try await Task.sleep(for: .milliseconds(500))
+        _ = try await URLSession.shared.data(from: URL(string: base + "/test/mac-reply-retry")!)
+        let unread = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS '1 条未读'"), object: tab)
+        let result = await XCTWaiter.fulfillment(of: [unread], timeout: 10)
+        XCTAssertEqual(result, .completed)
+        let badge = XCTAttachment(screenshot: app.screenshot())
+        badge.name = "session-unread"
+        badge.lifetime = .keepAlways
+        add(badge)
+        tab.tap()
+        let reply = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "完成一轮回环测试")).firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 10))
+        XCTAssertFalse((tab.value as? String ?? "").contains("未读"))
+    }
+
     @MainActor private func verifyRemoteInputPipeline(maiim: Bool) async throws {
         let base = "http://127.0.0.1:18190"
         guard let probe = try? await URLSession.shared.data(from: URL(string: base + "/test/status")!),

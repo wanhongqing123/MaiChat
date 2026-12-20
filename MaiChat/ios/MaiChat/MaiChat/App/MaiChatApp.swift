@@ -125,6 +125,11 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
     private var postSequence: UInt64 = 0
     private var knownIdentifiers: Set<String> = []
     private var latestBadgeCount: Int?
+    private var friendUnread = 0
+    @Published private(set) var sessionUnread = 0
+    @Published private(set) var sessionRouteRevision = 0
+    private let sessionIdentifier = "remote-im-message-session-summary"
+    private var sessionPost: Task<Void, Never>?
     @Published private(set) var isDoNotDisturbEnabled: Bool
     @Published private(set) var pendingRouteRevision: UInt64 = 0
     @Published private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
@@ -262,8 +267,43 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
         updateBadgeCount(badgeCount)
     }
 
+    // Combine only the system badge. Never overwrite the Tencent conversation count.
+    func setSessionUnread(_ total: Int, notify: Bool = false) {
+        guard total != sessionUnread else { return }
+        let increased = total > sessionUnread
+        sessionUnread = max(0, total)
+        updateBadgeCount(friendUnread)
+        sessionPost?.cancel()
+        delivery.removePending([sessionIdentifier])
+        delivery.removeDelivered([sessionIdentifier])
+        guard increased, notify, UIApplication.shared.applicationState != .active,
+              let permit = prepareNotification() else { return }
+        sessionPost = Task { @MainActor [weak self] in
+            // Coalesce bursts and never put conversation contents on the lock screen.
+            try? await Task.sleep(for: .milliseconds(250))
+            guard let self, !Task.isCancelled, self.preferences.allowsNotification(permit) else { return }
+            let status = await self.delivery.authorizationStatus()
+            guard status == .authorized || status == .provisional || status == .ephemeral,
+                  !Task.isCancelled, self.preferences.allowsNotification(permit),
+                  UIApplication.shared.applicationState != .active else { return }
+            let content = UNMutableNotificationContent()
+            content.title = "创作中心"
+            content.body = "远端会话有 \(total) 条未读消息"
+            content.sound = .default
+            content.badge = NSNumber(value: self.latestBadgeCount ?? total)
+            self.knownIdentifiers.insert(self.sessionIdentifier)
+            try? await self.delivery.add(UNNotificationRequest(identifier: self.sessionIdentifier,
+                                                                content: content, trigger: nil))
+            if !self.preferences.allowsNotification(permit) || self.sessionUnread == 0 {
+                self.delivery.removeDelivered([self.sessionIdentifier])
+            }
+            if let badge = self.latestBadgeCount { self.delivery.setBadgeCount(badge) }
+        }
+    }
+
     func updateBadgeCount(_ badgeCount: Int) {
-        let count = RemoteIMNewMessageNotificationPolicy.systemBadgeCount(totalUnreadCount: badgeCount)
+        friendUnread = badgeCount
+        let count = RemoteIMNewMessageNotificationPolicy.systemBadgeCount(totalUnreadCount: badgeCount + sessionUnread)
         latestBadgeCount = count
         delivery.setBadgeCount(count)
     }
@@ -287,6 +327,11 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
+        if response.notification.request.identifier == "remote-im-message-session-summary" {
+            completionHandler()
+            Task { @MainActor [weak self] in self?.sessionRouteRevision &+= 1 }
+            return
+        }
         guard let peerUserID = response.notification.request.content.userInfo["peerUserID"] as? String,
               !peerUserID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else {

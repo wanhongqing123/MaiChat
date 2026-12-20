@@ -55,7 +55,7 @@ async function run() {
     }
     const presence=()=>request('presence',{device_id:'install-'+name,name,maiim_version:1,maiim_controls:1,
       maiim_parts:1,maiim_actions:1,sessions:name==='owner'?[{id:'room',title:'Test',updated_at:1}]:[]});
-    return {next,request,presence,close:()=>proc.stdin.end(),
+    return {next,request,presence,exit:()=>{const done=once(proc,"exit");proc.stdin.end();return done;},close:()=>proc.stdin.end(),
       send:(op,body)=>proc.stdin.write(JSON.stringify({op,id:'q'+(++seq),body})+'\n')};
   }
   try {
@@ -156,6 +156,48 @@ async function run() {
     for (const table of ['sync_room_messages','maiim_room_changes'])
       assert.equal(db.prepare('SELECT count(*) n FROM '+table).get().n,0);
     assert.equal(db.prepare('SELECT count(*) n FROM sync_envelopes WHERE publication=1').get().n,0);
+    if (process.env.MAIIM_TEST_REJOIN) {
+      // Use the same installation database across real process exits.
+      // Each successful turn is one complete row. A retry is not another turn.
+      const reopen=async()=>{
+        const viewer=client('phone',publicPort,certificate);
+        await viewer.next('connected');
+        assert.equal((await viewer.presence()).maiim_resume,1);
+        await viewer.next('catalog',x=>x.type==='catalog' && x.sessions.some(s=>s.id==='room'));
+        return viewer;
+      };
+      const unread=(viewer,n)=>viewer.next('unread '+n,x=>x.type==='room.unread' && x.count===n);
+      await phone.request('local.watch',{id:'room',device_slot:'windows',session_epoch:epoch,visible:false});
+      await sendRow('msg_2','second turn');
+      assert.equal((await unread(phone,1)).notify,true);
+      await sendRow('msg_2','second turn');
+      await phone.request('local.watch',{id:'room',device_slot:'windows',session_epoch:epoch,visible:true});
+      await unread(phone,0);
+      await phone.next('restored',x=>x.type==='room.update' && x.body.messages.some(m=>m.id==='msg_2'));
+      await phone.exit();
+      for (let i=10;i<34;++i) await sendRow('msg_'+i,'completed '+i);
+      await sendRow('msg_33','revised');
+      await owner.request('publish',{session_id:'room',session_epoch:epoch,messages:[],
+        removed_ids:['msg_2'],busy:false,turnId:''});
+      const back=await reopen();
+      assert.equal((await unread(back,24)).notify,false);
+      const page=await back.request('history',{...localPage,limit:64});
+      assert.equal(page.messages.length,25);
+      assert.ok(!page.messages.some(m=>m.id==='msg_2'));
+      assert.equal(page.messages.find(m=>m.id==='msg_33').parts[0].text,'revised');
+      assert.equal(new Set(page.messages.map(m=>m.id)).size,25);
+      await unread(back,0);
+      await back.exit();
+      const again=await reopen();
+      await sendRow('msg_34','another turn');
+      await unread(again,1);
+      assert.equal((await again.request('history',{...localPage,limit:64})).messages.length,26);
+      assert.equal(remoteReads,0);
+      for (const table of ['sync_room_messages','maiim_room_changes'])
+        assert.equal(db.prepare('SELECT count(*) n FROM '+table).get().n,0);
+      console.log('Rejoin and unread PASS: 24 offline turns, 2 pages, 1 revision, 1 deletion, 2 restarts, no cloud history');
+      return;
+    }
     const route={to_slot:'windows',to_login_session_id:'owner',session_id:'room',session_epoch:epoch};
     loss=true;
     if (profile) {
