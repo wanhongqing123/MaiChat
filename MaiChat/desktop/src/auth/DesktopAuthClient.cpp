@@ -763,7 +763,14 @@ void DesktopAuthClient::loginWithPassword(const QString& accountId,
         completion(false, QStringLiteral("请输入 MaiChat 账号和密码"));
         return;
     }
-    QJsonObject body{{QStringLiteral("account_id"), cleanAccount},
+    // Match the mobile login contract. Keep ordinary account IDs (including
+    // their hyphens) intact and only normalize recognized mainland numbers.
+    static const QRegularExpression phonePattern(QStringLiteral("^(?:[+]86)?1[3-9][0-9]{9}$"));
+    QString phone = cleanAccount;
+    phone.remove(QLatin1Char(' ')).remove(QLatin1Char('-'));
+    const bool byPhone = phonePattern.match(phone).hasMatch();
+    QJsonObject body{{byPhone ? QStringLiteral("phone") : QStringLiteral("account_id"),
+                      byPhone ? phone : cleanAccount},
                      {QStringLiteral("password"), password},
                      {QStringLiteral("age_confirmed_14_plus"), true},
                      {QStringLiteral("device_slot"), platformName()},
@@ -771,8 +778,13 @@ void DesktopAuthClient::loginWithPassword(const QString& accountId,
     request(QStringLiteral("auth/password/login"), "POST", body, {},
             [this, completion = std::move(completion)](const HttpResult& result) {
         if (result.status != 200) {
-            completion(false, result.status == 401 ?
-                QStringLiteral("账号或密码错误") : responseError(result));
+            QString message = responseError(result);
+            if (result.status == 401)
+                message = QStringLiteral("账号或密码错误");
+            else if (result.status == 400 && result.body.value(QStringLiteral("error")).toString()
+                     == QStringLiteral("Invalid login request"))
+                message = QStringLiteral("请检查手机号或 MaiChat 账号 ID 的格式");
+            completion(false, message);
             return;
         }
         adoptApprovedSession(result.body, completion);

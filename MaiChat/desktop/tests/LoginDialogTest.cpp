@@ -176,6 +176,7 @@ public:
                             }
                         } else if (headers.startsWith("post /v1/auth/password/login ")) {
                             ++passwordLoginCount;
+                            passwordLoginPhone = body.value(QStringLiteral("phone")).toString();
                             passwordLoginAccount = body.value(QStringLiteral("account_id")).toString();
                             passwordLoginAgeConfirmed = body.value(QStringLiteral("age_confirmed_14_plus")).toBool();
                             status = body.value(QStringLiteral("password")).toString() ==
@@ -186,6 +187,10 @@ public:
                                            ? approvedSession()
                                            : QJsonObject{{QStringLiteral("error"),
                                                           QStringLiteral("Account or password is incorrect")}};
+                            if (passwordLoginAccount == QStringLiteral("invalid format")) {
+                                status = 400;
+                                response = {{QStringLiteral("error"), QStringLiteral("Invalid login request")}};
+                            }
                         } else if (headers.startsWith("post /v1/auth/password/set ")) {
                             ++passwordSetCount;
                             passwordSetPayloadValid =
@@ -438,6 +443,7 @@ public:
     int profileUpdateCount = 0;
     QString profileNickname;
     QString passwordLoginAccount;
+    QString passwordLoginPhone;
     bool passwordLoginAgeConfirmed = false;
     int refreshStatus = 200;
     QString refreshAccount = QStringLiteral("m-auth-test");
@@ -497,6 +503,8 @@ private slots:
     void qrTimeoutShowsRetryAndDoesNotRepeatRequest();
     void showsQrAndMaiChatPasswordLoginHierarchy();
     void switchingToPasswordCancelsQrAndKeepsAccountDraft();
+    void passwordLoginReportsInputErrors();
+    void accountPasswordLoginUsesServerSignedCredential_data();
     void accountPasswordLoginUsesServerSignedCredential();
     void updatesMaiChatNicknameAndAllowsClearingIt();
     void passwordChangeRequiresServerConfirmationAndRecentLogin();
@@ -716,7 +724,37 @@ void LoginDialogTest::showsQrAndMaiChatPasswordLoginHierarchy() {
     QVERIFY(!passwordPane->isVisible());
 }
 
+// A rejected format is actionable. A valid identity with the wrong password
+// must not reveal registration status.
+void LoginDialogTest::passwordLoginReportsInputErrors() {
+    FakeQrServer server;
+    DesktopAuthClient auth(nullptr, server.url(), false);
+    QString message;
+    auto capture = [&](bool ok, const QString& error) {
+        QVERIFY(!ok);
+        message = error;
+    };
+    auth.loginWithPassword(QStringLiteral("invalid format"), QStringLiteral("wrong"), capture);
+    QTRY_COMPARE_WITH_TIMEOUT(message, QStringLiteral("请检查手机号或 MaiChat 账号 ID 的格式"), 5000);
+    message.clear();
+    auth.loginWithPassword(QStringLiteral("13900000001"), QStringLiteral("wrong"), capture);
+    QTRY_COMPARE_WITH_TIMEOUT(message, QStringLiteral("账号或密码错误"), 5000);
+}
+
+void LoginDialogTest::accountPasswordLoginUsesServerSignedCredential_data() {
+    QTest::addColumn<QString>("input");
+    QTest::addColumn<QString>("accountId");
+    QTest::addColumn<QString>("phone");
+    QTest::newRow("account") << QStringLiteral("test_account") << QStringLiteral("test_account") << QString();
+    QTest::newRow("hyphenated") << QStringLiteral("test-account") << QStringLiteral("test-account") << QString();
+    QTest::newRow("phone") << QStringLiteral("13900000001") << QString() << QStringLiteral("13900000001");
+    QTest::newRow("formatted phone") << QStringLiteral(" +86 139-0000-0001 ") << QString() << QStringLiteral("+8613900000001");
+}
+
 void LoginDialogTest::accountPasswordLoginUsesServerSignedCredential() {
+    QFETCH(QString, input);
+    QFETCH(QString, accountId);
+    QFETCH(QString, phone);
     FakeQrServer server;
     DesktopAuthClient auth(nullptr, server.url(), false);
     LoginDialog dialog(&auth);
@@ -729,7 +767,7 @@ void LoginDialogTest::accountPasswordLoginUsesServerSignedCredential() {
     QVERIFY(account && password && agreement && submit);
     QVERIFY(mode);
     mode->click();
-    account->setText(QStringLiteral("test_account"));
+    account->setText(input);
     password->setText(QStringLiteral("test-account-password-123456"));
     QSignalSpy accepted(&dialog, &QDialog::accepted);
     submit->click();
@@ -738,7 +776,8 @@ void LoginDialogTest::accountPasswordLoginUsesServerSignedCredential() {
     submit->click();
     QTRY_COMPARE_WITH_TIMEOUT(accepted.size(), 1, 5000);
     QCOMPARE(server.passwordLoginCount, 1);
-    QCOMPARE(server.passwordLoginAccount, QStringLiteral("test_account"));
+    QCOMPARE(server.passwordLoginAccount, accountId);
+    QCOMPARE(server.passwordLoginPhone, phone);
     QVERIFY(server.passwordLoginAgeConfirmed);
     QCOMPARE(auth.maiChatAccountId(), QStringLiteral("m-auth-test"));
     QCOMPARE(auth.authenticatedUserId(), QStringLiteral("im-auth-test"));

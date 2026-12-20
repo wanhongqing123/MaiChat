@@ -754,6 +754,29 @@ test('one SMS login creates a stable account and a server-signed IM identity', a
   setup.db.close();
 });
 
+test('desktop phone in account_id uses the existing phone identity and throttling', async t => {
+  const setup = fixture();
+  t.after(() => setup.db.close());
+  const login = body => setup.call('POST', '/v1/auth/password/login', {
+    device_slot: 'mac', device_platform: 'mac', password: 'synthetic test passphrase', ...body
+  });
+  const unknown = await login({ account_id: '13900000001' });
+  assert.equal(unknown.statusCode, 401);
+  assert.equal(setup.db.prepare('SELECT count(*) FROM users').pluck().get(), 0);
+  const initial = await signInWithSms(setup);
+  const unset = await login({ phone: '13900000001' });
+  assert.deepEqual(unset, unknown);
+  assert.equal((await setup.call('POST', '/v1/auth/password/set',
+    { new_password: 'synthetic test passphrase' }, initial.body.access_token)).statusCode, 200);
+  const desktop = await login({ account_id: '+86 139-0000-0001' });
+  assert.equal(desktop.statusCode, 200);
+  assert.equal(desktop.body.user.id, initial.body.user.id);
+  assert.equal(setup.db.prepare('SELECT count(*) FROM password_failures').pluck().get(), 0);
+  assert.deepEqual(await login({account_id: '13900000001', password:'invalid'}), unknown);
+  assert.equal((await login({account_id:'1390000000'})).statusCode, 400);
+  assert.equal((await login({phone:'invalid',account_id:'13900000001'})).statusCode, 400);
+});
+
 test('password login, refresh rotation, and logout preserve account identity', async () => {
   const setup = fixture();
   const sent = await setup.call('POST', '/v1/auth/sms/challenge', { phone: '13900000001' });

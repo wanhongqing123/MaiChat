@@ -111,7 +111,7 @@ void LoginDialog::buildUi() {
     passwordLayout->setSpacing(0);
     accountInput_ = new QLineEdit(passwordPane_);
     accountInput_->setObjectName(QStringLiteral("accountLoginId"));
-    accountInput_->setPlaceholderText(QStringLiteral("MaiChat 账号 ID"));
+    accountInput_->setPlaceholderText(QStringLiteral("手机号或 MaiChat 账号 ID"));
     accountInput_->setMaxLength(36);
     passwordLayout->addWidget(accountInput_);
     passwordLayout->addSpacing(7);

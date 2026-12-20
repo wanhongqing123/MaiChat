@@ -590,8 +590,11 @@ function createAuthService(options) {
   }
 
   async function loginWithPassword(body, ip) {
-    const phone = normalizePhone(body?.phone);
     const accountId = body?.account_id;
+    // Older desktop forms send even a phone number as account_id. Normalize
+    // before lookup and rate limiting, without overriding an explicit phone.
+    const legacyDesktop = body?.phone === undefined && ['mac', 'windows'].includes(body?.device_slot);
+    const phone = normalizePhone(legacyDesktop ? accountId : body?.phone);
     const legacyId = typeof accountId === 'string' && /^[0-9a-f-]{36}$/.test(accountId);
     if ((!phone && !validAccountId(accountId) && !legacyId) ||
         typeof body?.password !== 'string')

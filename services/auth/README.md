@@ -612,7 +612,7 @@ Workspace。切换 Workspace 时必须指定已存在 Session 的 ID 和绝对�
 |---|---|
 | `POST /v1/auth/sms/challenge` | `{phone,purpose?,age_confirmed_14_plus:true}`；发送验证码，返回挑战 ID；`purpose` 为 `login`、`reset` 或 `social_bind` |
 | `POST /v1/auth/sms/verify` | `{phone,challenge_id,code,age_confirmed_14_plus:true,device_slot,device_platform?}`；首次验证手机号自动创建账号，返回会话 |
-| `POST /v1/auth/password/login` | `{account_id,password,age_confirmed_14_plus:true,device_slot,device_platform?}`；用 MaiChat ID 在手机、平板或桌面登录。旧手机号密码请求仍接受 `{phone,password,...}` |
+| `POST /v1/auth/password/login` | `{account_id,password,age_confirmed_14_plus:true,device_slot,device_platform?}`；用 MaiChat ID 在手机、平板或桌面登录。手机号登录使用 `{phone,password,...}`。兼容旧桌面端将手机号填入 `account_id` 的请求，两种写法共用限流计数 |
 | `POST /v1/auth/password/set` | Bearer 会话 + `{new_password}`；近期登录后设置/修改密码 |
 | `POST /v1/auth/password/reset` | `{phone,challenge_id,code,new_password,age_confirmed_14_plus:true,device_slot,device_platform?}`；短信验证后重置密码并撤销旧会话 |
 | `POST /v1/auth/social/wechat/login` | `{code,device_slot,device_platform?,age_confirmed_14_plus:true}`；服务端向微信兑换 code；已绑定返回会话，未绑定返回 202 手机绑定票据 |
