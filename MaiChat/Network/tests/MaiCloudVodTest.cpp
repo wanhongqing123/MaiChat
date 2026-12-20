@@ -206,7 +206,7 @@ void testRefresh(const std::string& base, const char* caPath, uint64_t size) {
 }
 
 void testLargeSeek(const std::string& base, const char* caPath) {
-    constexpr uint64_t size = 19'000'000'001;
+    constexpr uint64_t size = 29'000'000'001;
     const std::string url = base + "/oss/large-virtual?sig=valid";
     MaiCloudVodOptions options = optionsFor(url, caPath, size);
     MaiCloudVodResult result{};
@@ -217,11 +217,11 @@ void testLargeSeek(const std::string& base, const char* caPath) {
     verifyBytes(source, size - 97, 97);
     mai_cloud_vod_close(source);
     const Metrics beforeReject = metrics(base, caPath);
-    options.expected_size_bytes = 20'000'000'001;
+    options.expected_size_bytes = UINT64_MAX;
     require(mai_cloud_vod_open(&options, &result) == nullptr &&
             result.status == MAI_CLOUD_VOD_INVALID_ARGUMENT &&
             metrics(base, caPath).ranges == beforeReject.ranges,
-            "VOD above20GB was fetched before policy rejection");
+            "VOD above OSS geometry was fetched before policy rejection");
 }
 
 void testSmallStrictRange(const std::string& base, const char* caPath) {
@@ -286,7 +286,7 @@ void testSessionPolicy(const std::string& base, const char* caPath) {
     require(rejected && (result.status == MAI_CLOUD_VOD_TOO_LARGE ||
                          result.status == MAI_CLOUD_VOD_INVALID_RESPONSE) &&
             metrics(base, caPath).ranges == before.ranges,
-            "Session 3GB play-link inherited cloud20GB policy or reached OSS before rejection");
+            "Session 3GB play-link inherited cloud quota policy or reached OSS before rejection");
 }
 
 void testCancellation(const std::string& base, const char* caPath,

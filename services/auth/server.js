@@ -91,11 +91,10 @@ function cloudDriveFromEnv(env, fetcher = fetch) {
     throw new Error('MAICHAT_CLOUD_DRIVE_ENABLED must be 0 or 1');
   const secret = env.MAICHAT_CLOUD_DRIVE_INTERNAL_KEY || '';
   const port = Number(env.MAICHAT_MEDIA_PORT || 9000);
-  const maxVideoBytes = Number(env.MAICHAT_CLOUD_DRIVE_MAX_VIDEO_BYTES || 20_000_000_000);
+  // Private media shares the account quota. Session overrides remain separate.
   const quotaBytes = Number(env.MAICHAT_CLOUD_DRIVE_QUOTA_BYTES || 10_000_000_000);
   if (secret.length < 32 || !Number.isInteger(port) || port < 1 || port > 65535 ||
-      !Number.isSafeInteger(maxVideoBytes) || maxVideoBytes < 8*1024*1024 ||
-      maxVideoBytes > 20_000_000_000 || !Number.isSafeInteger(quotaBytes) ||
+      !Number.isSafeInteger(quotaBytes) ||
       quotaBytes < 1)
     throw new Error('Cloud drive signer or quota is not configured');
   const allowedAccountIds = cloudDriveAllowedAccountsFromEnv(
@@ -111,7 +110,7 @@ function cloudDriveFromEnv(env, fetcher = fetch) {
     return response.json();
   };
   return {
-    maxVideoBytes,maxImageBytes:100_000_000,quotaBytes,allowedAccountIds,
+    quotaBytes,allowedAccountIds,
     authorizeAttachment:sessionAttachmentAuthorizerFromEnv(env,fetcher),
     startUpload:async (accountId,key,contentType) =>
       (await request('init',{ account_id:accountId,object_key:key,

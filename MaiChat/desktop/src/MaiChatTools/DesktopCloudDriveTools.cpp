@@ -52,6 +52,7 @@ QString privatePathKey(const QString& path) {
 }
 
 QString suffixForContentType(const QString& contentType) {
+    if (contentType == QStringLiteral("video/x-m4v")) return QStringLiteral("m4v");
     if (contentType == QStringLiteral("video/mp4")) return QStringLiteral("mp4");
     if (contentType == QStringLiteral("video/quicktime")) return QStringLiteral("mov");
     if (contentType == QStringLiteral("image/jpeg")) return QStringLiteral("jpg");
@@ -450,9 +451,8 @@ MaiToolResult queueUpload(const DesktopVideoCircleAccess& access, const QString&
             access.accountId, checkpoint, name, QFileInfo(source).size(), cancel, true}))
         return failure(MaiErrorCode::Busy, "the upload task is already active");
     try {
-        // The model receives a real pre-upload error for an undecodable image.
-        // Keep the bounded snapshot alive in the queued worker instead of
-        // re-reading a possibly changed original after returning accepted.
+        // Validate before queueing. Borrow a bounded snapshot when one was
+        // prepared or stream the original without requiring a local preview.
         const DesktopCloudDrivePreparedImage prepared = prepareDesktopCloudDriveImage(source, checkpoint, name);
         if (!prepared.error.isEmpty()) {
             transfers->end(checkpoint);

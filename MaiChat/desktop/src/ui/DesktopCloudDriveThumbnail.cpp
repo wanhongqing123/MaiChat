@@ -200,12 +200,30 @@ DesktopCloudDrivePreparedImage prepareDesktopCloudDriveImage(const QString& sour
         return prepared;
     }
     if (!prepared.image) return prepared;
-    // Bound the whole snapshot/decode/upload lifetime, not just the decoder
-    // call. UI and Agent copies share one permit and never queue source bytes.
-    prepared.reservation = reserveImageSnapshot();
+    // The snapshot cap only controls preview work. The same resumable file
+    // reader used by videos streams larger originals with bounded memory.
+    const bool large = sourceInfo.size() > 100'000'000;
+    if (!large) prepared.reservation = reserveImageSnapshot();
     if (!prepared.reservation) {
-        prepared.resourceBusy = true;
-        prepared.error = QStringLiteral("已有图片正在处理或上传，请稍后重试。");
+        if (!large && QFileInfo::exists(checkpoint)) {
+            // Existing preview receipts must be checked as a pair on resume.
+            prepared.resourceBusy = true;
+            prepared.error = QStringLiteral("正在核对其他图片的续传记录，请稍后重试。");
+            return prepared;
+        }
+        // Validate a bounded signature even when both preview slots are in use.
+        QFile file(source);
+        if (!file.open(QIODevice::ReadOnly)) {
+            prepared.error = QStringLiteral("无法读取图片原件。");
+            return prepared;
+        }
+        const QByteArray prefix = file.read(32);
+        if (!prefix.startsWith("\xff\xd8\xff") && !prefix.startsWith("\x89PNG\r\n\x1a\n") &&
+            !(prefix.startsWith("RIFF") && prefix.mid(8, 4) == "WEBP") && prefix.mid(4, 4) != "ftyp") {
+            prepared.error = QStringLiteral("无法识别图片文件，请检查原件是否完整。");
+            return prepared;
+        }
+        prepared.streamOriginal = true;
         return prepared;
     }
     // A source link was explicitly selected by the user. Auxiliary records,
@@ -310,9 +328,15 @@ DesktopCloudDrivePreparedImage prepareDesktopCloudDriveImage(const QString& sour
     options.max_output_width = options.max_output_height = kMaximumThumbnailAxis;
     const DesktopRasterImageResult decoded = desktopReadRasterBytes(prepared.encodedOriginal, options);
     QImage pixels = decoded.image;
-    if (decoded.errorCode == -EFBIG || decoded.info.error_code == -EFBIG) {
-        // The original already passed the byte limit. Keep large sources
-        // compressed. The drive protocol needs a JPEG even above 20 MB.
+    // Recognition and decoding are different. Some camera JPEGs contain
+    // auxiliary frames or metadata after the primary image. A thumbnail
+    // failure must not trigger conversion of the original or lose these bytes.
+    const auto& bytes = prepared.encodedOriginal;
+    const bool cameraJpeg = bytes.startsWith("\xff\xd8\xff") &&
+        bytes.contains("\xff\xda") && bytes.lastIndexOf("\xff\xd9") > bytes.indexOf("\xff\xda");
+    const bool previewFailed = pixels.isNull() || decoded.info.error_code != 0;
+    if (decoded.errorCode == -EFBIG || decoded.info.error_code == -EFBIG ||
+        (previewFailed && (cameraJpeg || desktopInspectRasterBytes(bytes).error_code == 0))) {
         pixels = QImage(160, 120, QImage::Format_RGB32);
         if (!pixels.isNull()) {
             pixels.fill(QColor(236, 240, 246));
@@ -323,17 +347,15 @@ DesktopCloudDrivePreparedImage prepareDesktopCloudDriveImage(const QString& sour
             painter.drawEllipse(QPointF(66, 50), 5, 5);
             painter.drawPolyline(QPolygonF{{46, 78}, {63, 63}, {75, 73}, {94, 54}, {114, 73}});
         }
-    } else if (decoded.info.error_code != 0) {
-        pixels = {};
-    }
-    if (pixels.isNull()) {
-        prepared.error = QStringLiteral("无法解析图片，请确认文件完整且格式受支持。");
+    } else if (previewFailed) {
+        prepared.error = QStringLiteral("无法识别图片文件，请检查原件是否完整。无需缩小原图。");
         return prepared;
     }
+    if (pixels.isNull()) return prepared;
     if (pixels.colorSpace().isValid()) pixels = pixels.convertedToColorSpace(QColorSpace::SRgb);
     QImage opaque(pixels.size(), QImage::Format_RGB32);
     if (opaque.isNull()) {
-        prepared.error = QStringLiteral("无法为图片缩略图分配内存。");
+        // An optional preview cannot block an original upload.
         return prepared;
     }
     opaque.setColorSpace(QColorSpace::SRgb);
@@ -348,7 +370,7 @@ DesktopCloudDrivePreparedImage prepareDesktopCloudDriveImage(const QString& sour
     writer.setQuality(85);
     if (!buffer.open(QIODevice::WriteOnly) || !writer.write(opaque) || contents.isEmpty() ||
         contents.size() > kMaximumThumbnailBytes || !isBoundedJpeg(contents, opaque.width(), opaque.height())) {
-        prepared.error = QStringLiteral("无法编码图片缩略图。");
+        // A new original can be sent without an optional derivative.
         return prepared;
     }
     const QByteArray thumbnailSha = QCryptographicHash::hash(contents, QCryptographicHash::Sha256).toHex();
@@ -360,7 +382,7 @@ DesktopCloudDrivePreparedImage prepareDesktopCloudDriveImage(const QString& sour
                                  opaque.height()};
     const QByteArray record = identityRecord(identity);
     if (!atomicWriteNew(jpeg, contents)) {
-        prepared.error = QStringLiteral("无法保存图片缩略图。");
+        // No checkpoint has claimed these bytes yet.
         return prepared;
     }
     if (!atomicWriteNew(metadata, record)) {
@@ -368,7 +390,7 @@ DesktopCloudDrivePreparedImage prepareDesktopCloudDriveImage(const QString& sour
         own.thumbnailSize = quint64(contents.size());
         own.thumbnailSha = thumbnailSha;
         if (sameThumbnail(checkpoint, own)) QFile::remove(jpeg);
-        prepared.error = QStringLiteral("无法保存图片缩略图的续传记录。");
+        // Upload the original alone if a new preview cannot be persisted.
         return prepared;
     }
     prepared.thumbnailPath = jpeg;
@@ -429,7 +451,7 @@ void uploadDesktopCloudDriveMedia(const MaiCloudDriveOptions& supplied, const QS
                                                  readSnapshot, &prepared.encodedOriginal};
                     mai_cloud_drive_upload_resumable_source(&options, &snapshot, task.constData(), display.constData(),
                                                             media.content_type_utf8, cancel, nullptr, nullptr, result);
-                } else if (!prepared.image) {
+                } else if (!prepared.image || prepared.streamOriginal) {
                     mai_cloud_drive_upload_resumable(&options, original.constData(), task.constData(),
                                                      display.constData(), media.content_type_utf8, cancel, nullptr,
                                                      nullptr, result);
@@ -453,7 +475,7 @@ quint64 desktopCloudDriveMaximumBytes(bool image) {
 }
 
 int desktopCloudDriveDownloadTimeoutMs(bool image) {
-    // Images may now reach 100 MB; full-video saves can reach 20 GB. These
-    // bounded whole-file budgets do not alter the Range source's chunk timeout.
-    return image ? 10 * 60 * 1000 : 6 * 60 * 60 * 1000;
+    // Originals share one transfer budget regardless of their media class.
+    Q_UNUSED(image);
+    return 6 * 60 * 60 * 1000;
 }

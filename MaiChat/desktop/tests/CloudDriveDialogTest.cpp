@@ -295,6 +295,27 @@ void verifyPreparedCloudImage(const QString& directory) {
                 !QFileInfo::exists(jpeg) && !QFileInfo::exists(metadata),
             "invalid image became a prepared cloud upload");
 
+    // A camera may append a second image. The strict single-frame decoder
+    // rejects that input, but the private drive must retain the complete file.
+    {
+        const auto file = owned.filePath("multi-frame.JPG");
+        const auto originalPair = originalBytes + originalBytes;
+        writeOwnedBytes(file, originalPair);
+        auto pair = prepareDesktopCloudDriveImage(file, owned.filePath("pair.maicloud.json"), "multi-frame.JPG");
+        require(pair.error.isEmpty() && pair.encodedOriginal == originalPair,
+                "thumbnail failure prevented a byte-preserving camera upload");
+    }
+    {
+        const auto file = owned.filePath("stream.JPG");
+        QFile photo(file);
+        require(photo.open(QIODevice::WriteOnly) && photo.write(originalBytes) == originalBytes.size()
+                && photo.resize(100'000'001), "cannot stage a sparse original");
+        photo.close();
+        auto large = prepareDesktopCloudDriveImage(file, owned.filePath("stream.maicloud.json"), "stream.JPG");
+        require(large.error.isEmpty() && large.streamOriginal && large.encodedOriginal.isEmpty(),
+                "large photo was buffered or rejected before streaming");
+    }
+
     // A compact 65 MP PNG exceeds the preview budget. Its original bytes
     // must remain intact, and the auxiliary JPEG stays bounded.
     {
@@ -318,13 +339,13 @@ void verifyPreparedCloudImage(const QString& directory) {
     first = {};
     auto second = prepareDesktopCloudDriveImage(source, secondCheckpoint, QFileInfo(source).fileName());
     require(borrowed.error.isEmpty() && second.error.isEmpty(), "two bounded image snapshots were not admitted");
-    auto blocked = prepareDesktopCloudDriveImage(source, thirdCheckpoint, QFileInfo(source).fileName());
-    require(blocked.resourceBusy && !blocked.error.isEmpty() && blocked.encodedOriginal.isEmpty() &&
+    auto streamed = prepareDesktopCloudDriveImage(source, thirdCheckpoint, QFileInfo(source).fileName());
+    require(streamed.streamOriginal && streamed.error.isEmpty() && streamed.encodedOriginal.isEmpty() &&
                 !QFileInfo::exists(thirdCheckpoint + QStringLiteral(".thumbnail.jpg")),
-            "third cloud image bypassed the shared snapshot memory bound");
+            "third cloud image did not fall back to bounded streaming");
     borrowed = {};
     auto afterRelease = prepareDesktopCloudDriveImage(source, thirdCheckpoint, QFileInfo(source).fileName());
-    require(afterRelease.error.isEmpty() && !afterRelease.resourceBusy,
+    require(afterRelease.error.isEmpty() && !afterRelease.resourceBusy && !afterRelease.streamOriginal,
             "dropping the final borrowed snapshot did not release its memory slot");
     afterRelease = {};
     second = {};

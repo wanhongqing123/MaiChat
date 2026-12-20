@@ -85,7 +85,8 @@ struct MaiCloudVod {
 
 namespace {
 
-constexpr uint64_t kMaximumBytes = 20'000'000'000;
+// Match the OSS multipart geometry of private-drive uploads.
+constexpr uint64_t kMaximumBytes = 10000ull * (5ull << 30);
 constexpr uint64_t kChunkBytes = 1024 * 1024;
 constexpr size_t kCacheChunks = 8;
 constexpr size_t kMaximumUrlBytes = 16384;
@@ -606,6 +607,7 @@ bool CloudDriveRenewal::fetch(std::string* url, uint64_t* size,
         !body.contains("media_type") || body["media_type"] != "video" ||
         !body.contains("content_type") ||
         (body["content_type"] != "video/mp4" &&
+         body["content_type"] != "video/x-m4v" &&
          body["content_type"] != "video/quicktime")) {
         result->status = MAI_CLOUD_VOD_INVALID_RESPONSE;
         return false;

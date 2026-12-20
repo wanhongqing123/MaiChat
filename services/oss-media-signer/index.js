@@ -149,7 +149,7 @@ function createHandler(options = {}) {
     // Temporary image objects are isolated from persistent prompt attachments;
     // their strict image suffix list must not permit general files or video.
     return typeof key === 'string' &&
-      (/^cloud-drive\/[a-z][a-z0-9_-]{2,31}\/\d{4}-\d{2}-\d{2}\/[a-f0-9-]{36}\.(mp4|mov|jpg|jpeg|png|webp|heic)$/.test(key) ||
+      (/^cloud-drive\/[a-z][a-z0-9_-]{2,31}\/\d{4}-\d{2}-\d{2}\/[a-f0-9-]{36}\.(mp4|mov|m4v|jpg|jpeg|png|webp|heic)$/.test(key) ||
        /^session-attachments\/[a-z][a-z0-9_-]{2,31}\/\d{4}-\d{2}-\d{2}\/[a-f0-9-]{36}\.[a-z0-9]{1,12}$/.test(key) ||
        /^session-temp-images\/[a-z][a-z0-9_-]{2,31}\/\d{4}-\d{2}-\d{2}\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.(jpg|jpeg|png|webp|heic|gif)$/.test(key)) &&
       (!accountId || key.startsWith(`cloud-drive/${accountId}/`) ||
@@ -159,6 +159,8 @@ function createHandler(options = {}) {
 
   function cloudContentType(key) {
     if (typeof key !== 'string') return null;
+    // Session files continue to use their own existing content-type rules.
+    if (key.startsWith('cloud-drive/') && key.endsWith('.m4v')) return 'video/x-m4v';
     if (key.endsWith('.mov')) return 'video/quicktime';
     if (key.endsWith('.mp4')) return 'video/mp4';
     if (key.endsWith('.jpg') || key.endsWith('.jpeg')) return 'image/jpeg';
@@ -258,7 +260,7 @@ function createHandler(options = {}) {
         return jsonResponse(404, { error: 'Not found' });
       if (!internalCloudRequest(event.headers))
         return jsonResponse(403, { error: 'Internal authorization required' });
-      // Completion carries up to 2385 authoritative part records for 20 GB.
+      // Completion carries up to 10,000 authoritative part records.
       // Keep all other control requests small and retain the 10000-part guard.
       const body = requestBody(event,cloudAction === '/cloud-drive/complete' ? 1024*1024 : 32768);
       const key = body?.object_key;
@@ -271,7 +273,7 @@ function createHandler(options = {}) {
           (cloudAction === '/cloud-drive/verify' &&
             (!Number.isSafeInteger(body.expected_bytes) || body.expected_bytes < 1 ||
               body.expected_bytes > (key?.startsWith('cloud-drive/')
-                ? type?.startsWith('image/') ? 100_000_000 : 20_000_000_000
+                ? 10_000 * 5 * 1024 ** 3 // OSS multipart capacity, account quota enforced by auth
                 : type?.startsWith('image/') ? 20_000_000 : 2_000_000_000))) ||
           (cloudAction === '/cloud-drive/thumbnail' &&
             !type?.startsWith('image/') && !type?.startsWith('video/')) ||
@@ -318,7 +320,7 @@ function createHandler(options = {}) {
           const bytes = body.expected_bytes;
           const md5 = body.content_md5_base64;
           if (!cloudPartNumber(number) || !Number.isSafeInteger(bytes) ||
-              bytes < 1 || bytes > 8*1024*1024 ||
+              bytes < 1 || bytes > (key.startsWith('cloud-drive/') ? 5 * 1024 ** 3 : 8*1024*1024) ||
               typeof md5 !== 'string' || !/^[A-Za-z0-9+/]{22}==$/.test(md5) ||
               Buffer.from(md5,'base64').length !== 16)
             return jsonResponse(400,{ error:'Invalid upload part' });

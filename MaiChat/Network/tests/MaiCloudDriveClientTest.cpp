@@ -420,8 +420,8 @@ int main(int argc, char** argv) {
     require(mai_cloud_drive_media_info("Holiday.MOV", &media) == 1 &&
             std::strcmp(media.content_type_utf8, "video/quicktime") == 0 &&
             std::strcmp(media.media_type_utf8, "video") == 0 &&
-            media.max_size_bytes == 20'000'000'000,
-            "cloud video policy must allow decimal 20GB");
+            media.max_size_bytes > 20'000'000'000,
+            "cloud video policy should use account quota");
     for (const auto& fixture : {
              std::pair<const char*, const char*>{"a.jpg", "image/jpeg"},
              {"a.JPEG", "image/jpeg"}, {"a.png", "image/png"},
@@ -429,8 +429,8 @@ int main(int argc, char** argv) {
         require(mai_cloud_drive_media_info(fixture.first, &media) == 1 &&
                 std::strcmp(media.content_type_utf8, fixture.second) == 0 &&
                 std::strcmp(media.media_type_utf8, "image") == 0 &&
-                media.max_size_bytes == 100'000'000,
-                "cloud image policy must allow decimal 100MB");
+                media.max_size_bytes > 20'000'000'000,
+                "private image policy should use cloud quota");
     }
     for (const char* invalid : {".png", "../a.png", "dir/a.jpg", "a.gif", " a.png"})
         require(mai_cloud_drive_media_info(invalid, &media) == 0,
@@ -773,11 +773,11 @@ int main(int argc, char** argv) {
 
     const auto beforeOversize = nlohmann::json::parse(getState(endpoint, argv[2]));
     unsigned oversizedReads = 0;
-    MaiCloudDriveSource oversizedVideo{"content://owned/too-large.mov",20'000'000'001,
+    MaiCloudDriveSource oversizedVideo{"content://owned/too-large.mov",UINT64_MAX,
         nonSeekableRead,&oversizedReads};
     require(uploadSource(author, oversizedVideo, checkpoint).status == MAI_CLOUD_DRIVE_INVALID_ARGUMENT &&
             oversizedReads == 0 && !exists(checkpoint),
-            "video above20GB was read or initialized before policy rejection");
+            "video beyond OSS capacity was read or initialized before policy rejection");
     require(nlohmann::json::parse(getState(endpoint, argv[2]))["sessions"] == beforeOversize["sessions"],
             "oversized virtual video reached the upload service");
 
@@ -922,13 +922,13 @@ int main(int argc, char** argv) {
 
     const auto beforeOversizedImage = nlohmann::json::parse(getState(endpoint, argv[2]));
     unsigned oversizedImageReads = 0;
-    MaiCloudDriveSource oversizedImage{"content://owned/too-large.png",100'000'001,
+    MaiCloudDriveSource oversizedImage{"content://owned/too-large.png",UINT64_MAX,
         nonSeekableRead,&oversizedImageReads};
     mai_cloud_drive_upload_resumable_source(&author, &oversizedImage,
         imageCheckpoint.c_str(), "too-large.png", "image/png", nullptr,
         nullptr, nullptr, &imageResult);
     require(imageResult.status == MAI_CLOUD_DRIVE_INVALID_ARGUMENT && oversizedImageReads == 0 &&
-            !exists(imageCheckpoint), "image above100MB was read before policy rejection");
+            !exists(imageCheckpoint), "image beyond OSS capacity was read before policy rejection");
     require(nlohmann::json::parse(getState(endpoint, argv[2]))["sessions"] == beforeOversizedImage["sessions"],
             "oversized virtual image reached the upload service");
     mai_cloud_drive_result_free(&imageResult);

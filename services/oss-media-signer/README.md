@@ -32,13 +32,13 @@ OSS 官方说明见 [PutObject 防覆盖请求头](https://help.aliyun.com/zh/os
 账号服务通过 loopback 并使用 `MAICHAT_CLOUD_DRIVE_INTERNAL_KEY` 调用本进程的
 `/cloud-drive/{init,sign-part,list-parts,list-uploads,complete,abort,verify,read,thumbnail,delete}`。
 `MAICHAT_CLOUD_DRIVE_ENABLED=1` 才会启用，且请求对象名必须严格在
-`cloud-drive/<账号>/YYYY-MM-DD/<UUID>.<后缀>` 下；后缀仅允许 mp4、mov、jpg、
+`cloud-drive/<账号>/YYYY-MM-DD/<UUID>.<后缀>` 下；后缀仅允许 mp4、mov、m4v、jpg、
 jpeg、png、webp、heic，后缀与 MIME 必须一致。`sign-part` 为指定
 OSS upload ID 与 partNumber 签发 5 分钟 PUT URL，并把该片的准确
 `Content-Length`（V4 additional header）及 `Content-MD5` 绑定进签名。
 账号服务的完成操作先校验 OSS ListParts；本服务调用 CompleteMultipartUpload 时
 要求禁止覆盖，并提供 HEAD 核验、私有 60 秒 GET、按需缩略图签名和删除。
-云盘原文件的 HEAD 校验上限是视频 20,000,000,000 字节、图片 100,000,000 字节；
+云盘原件按账号剩余空间和 OSS 分片规格校验，M4V 保留后缀与 `video/x-m4v`。
 `session-attachments/` 和 `session-temp-images/` 仍保持原来的 2 GB/20 MB，
 普通素材、头像、视频圈的限制也不随云盘改变。
 新云盘图片可关联一个客户端生成、最多 2 MB 的隐藏 JPEG；其对象键仍在同账号原有

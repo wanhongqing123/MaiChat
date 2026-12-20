@@ -118,8 +118,8 @@ typedef struct MaiCloudDriveOptions {
     // synchronous call returns; keep the file/content unchanged while an upload
     // or resume is incomplete. Cancel pauses and retains it. Remove only after
     // durable completion or confirmed explicit abort. Never pass this option
-    // for Session/temporary images. Cloud originals over 20,000,000 bytes need
-    // it before initialization; smaller legacy uploads may leave it null.
+    // for Session/temporary images. Private originals of any size can be
+    // initialized without a thumbnail. Keep existing checkpoint bindings.
     // The shared core owns signing, multipart transport and checkpoint binding.
     const char* cloud_drive_thumbnail_path_utf8;
 } MaiCloudDriveOptions;
@@ -213,10 +213,9 @@ void mai_cloud_drive_request(const MaiCloudDriveOptions* options,
                              const MaiCloudDriveCancel* cancel,
                              MaiCloudDriveResult* result);
 
-// Cloud uploads accept MP4/MOV up to 20,000,000,000 bytes or JPEG/PNG/WebP/HEIC
-// up to 100,000,000 bytes through the same OSS multipart transport. Session
-// limits remain 2,000,000,000 / 20,000,000 bytes. Large cloud images require the
-// owned thumbnail option above; original bytes are never recompressed.
+// Private originals (MP4/M4V/MOV and JPEG/PNG/WebP/HEIC) share the remaining
+// quota and OSS multipart transport. Preview JPEGs are optional. Session
+// limits remain 2,000,000,000 / 20,000,000 bytes.
 // The client hashes the whole file, stores an atomic checkpoint at the
 // caller-provided private path, asks the account server for authoritative
 // ListParts, and PUTs only missing parts with a fresh signed URL and MD5.

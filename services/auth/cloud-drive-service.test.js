@@ -66,7 +66,7 @@ function fixture(options = {}) {
       }
       const object = storage.get(key) || { parts };
       object.bytes = parts.reduce((sum,part) => sum+part.size_bytes,0);
-      object.type = key.endsWith('.mov') ? 'video/quicktime' :
+      object.type = key.endsWith('.m4v') ? 'video/x-m4v' : key.endsWith('.mov') ? 'video/quicktime' :
         key.endsWith('.mp4') ? 'video/mp4' :
         key.endsWith('.png') ? 'image/png' :
         key.endsWith('.webp') ? 'image/webp' :
@@ -132,6 +132,76 @@ function fixture(options = {}) {
       return { entered,release };
     } };
 }
+
+test('adding M4V preserves existing cloud folders, pending thumbnail metadata and indexes', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'cloud-m4v-'));
+  t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+  const name = path.join(dir,'account.sqlite');
+  const prior = openStore(name);
+  const oldTable = prior.prepare("SELECT sql FROM sqlite_master WHERE name='cloud_drive_videos'").get().sql
+    .replace(",'video/x-m4v'",'');
+  prior.exec('DROP TABLE cloud_drive_videos');
+  prior.exec(oldTable);
+  prior.exec(`INSERT INTO users(id,account_id,im_user_id,created_at,updated_at)
+    VALUES('owner','account_a','account_a',1,1);
+    INSERT INTO cloud_drive_folders (id,owner_user_id,name,created_at,updated_at)
+    VALUES('folder','owner','album',1,1);
+    INSERT INTO cloud_drive_videos(id,owner_user_id,folder_id,name,object_key,upload_id,
+      size_bytes,content_type,status,created_at,upload_expires_at,thumbnail_object_key,thumbnail_size_bytes)
+    VALUES ('asset','owner','folder','a.jpg','original','upload',105,'image/jpeg','uploading',1,2,'thumb',9)`);
+  const snapshot = prior.prepare('SELECT * FROM cloud_drive_videos').get();
+  prior.close();
+  for (let pass=0;pass<2;pass++) {
+    const db = openStore(name);
+    assert.deepEqual(db.prepare('SELECT * FROM cloud_drive_videos').get(), snapshot);
+    assert.deepEqual(db.pragma('foreign_key_check'),[]);
+    const indexes = db.pragma('index_list(cloud_drive_videos)').map(item=>item.name);
+    for (const key of ['cloud_drive_videos_folder','cloud_drive_videos_owner','cloud_drive_thumbnail_key','cloud_drive_videos_cleanup'])
+      assert.ok(indexes.includes(key));
+    db.prepare("UPDATE cloud_drive_videos SET content_type='video/x-m4v'").run();
+    db.prepare("UPDATE cloud_drive_videos SET content_type='image/jpeg'").run();
+    db.close();
+  }
+});
+
+test('private drive preserves the M4V name, object suffix and media type', async t => {
+  const f = fixture();
+  t.after(() => f.db.close());
+  const begin = content_type => f.call(f.owner,'POST','/v1/cloud-drive/videos/uploads',
+    { name:'camera.M4V',size_bytes:2048,content_type });
+  assert.equal((await begin('video/quicktime')).statusCode,400);
+  assert.equal((await begin('video/mp4')).statusCode,400);
+  const video = await begin('video/x-m4v');
+  assert.equal(video.statusCode,201);
+  const row = f.db.prepare('SELECT name, object_key FROM cloud_drive_videos WHERE id=?').get(video.body.video_id);
+  assert.equal(row.name,'camera.M4V');
+  assert.match(row.object_key,/\.m4v$/);
+  f.storage.get(row.object_key).parts.push({part_number:1,size_bytes:2048,etag:'"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'});
+  const completed = await f.call(f.owner,'POST',
+    `/v1/cloud-drive/videos/uploads/${video.body.video_id}/complete`,{});
+  assert.equal(completed.statusCode,200);
+  assert.equal(completed.body.name,'camera.M4V');
+  assert.equal(completed.body.content_type,'video/x-m4v');
+});
+
+test('private originals use remaining quota even without a preview and scale parts beyond 10000', async t => {
+  const f = fixture({quotaBytes:120_000_000_001});
+  t.after(() => f.db.close());
+  const start = (name, size_bytes, content_type) => f.call(f.owner,'POST',
+    '/v1/cloud-drive/videos/uploads',{name,size_bytes,content_type});
+  const photo = await start('full.jpg',20_000_000_001,'image/jpeg');
+  assert.equal(photo.statusCode,201);
+  const large = await start('clip.m4v',100_000_000_000,'video/x-m4v');
+  assert.equal(large.statusCode,201);
+  assert.equal(large.body.part_size,10*1024*1024);
+  assert.equal(large.body.parts_total,9537);
+  const base = `/v1/cloud-drive/videos/uploads/${large.body.video_id}/parts`;
+  const listing = await f.call(f.owner,'GET',base);
+  assert.equal(listing.body.part_size,large.body.part_size);
+  const last = await f.call(f.owner,'POST',base+'/9537/sign',{content_md5_base64:MD5});
+  assert.equal(last.body.part_size_bytes,100_000_000_000 - 9536 * large.body.part_size);
+  assert.equal((await start('extra.png',1,'image/png')).statusCode,413);
+});
 
 test('cloud policy accepts decimal 20 GB video and 100 MB image with an associated thumbnail', async t => {
   const f = fixture({ quotaBytes:50_000_000_000 });
@@ -217,13 +287,10 @@ test('associated JPEG is hidden, uploaded first, accounted physically and read w
   assert.equal(f.db.prepare('SELECT 1 FROM cloud_drive_videos WHERE id=?').get(id),undefined);
 });
 
-test('cloud image bounds require a valid thumbnail while legacy and Session policy stay separate', async t => {
+test('optional thumbnails are validated and Session policy stays separate', async t => {
   const f = fixture({ quotaBytes:50_000_000_000 });
   t.after(() => f.db.close());
   for (const upload of [
-    {name:'over.mp4',size_bytes:20_000_000_001,content_type:'video/mp4'},
-    {name:'over.png',size_bytes:100_000_001,content_type:'image/png',thumbnail_size_bytes:1},
-    {name:'missing.png',size_bytes:20_000_001,content_type:'image/png'},
     ...[0,-1,2_000_001,'123'].map(value => ({name:'bad.png',size_bytes:1,
       content_type:'image/png',thumbnail_size_bytes:value})),
     {name:'video.mp4',size_bytes:1,content_type:'video/mp4',thumbnail_size_bytes:1}
@@ -603,13 +670,13 @@ test('private images share multipart quota and expose account-bound thumbnails',
     .body.quota.used_bytes,(formats.length-1)*1234);
 });
 
-test('image MIME, required thumbnail and cloud ceilings reject malformed files without reserving quota', async t => {
+test('image MIME and OSS protocol bounds reject malformed files without reserving quota', async t => {
   const f = fixture();
   t.after(() => f.db.close());
   for (const upload of [
     { name:'wrong.jpg',size_bytes:1,content_type:'image/png' },
-    { name:'oversize.png',size_bytes:20_000_001,content_type:'image/png' },
-    { name:'movie.mp4',size_bytes:20_000_000_001,content_type:'video/mp4' },
+    { name:'oversize.png',size_bytes:Number.MAX_SAFE_INTEGER,content_type:'image/png' },
+    { name:'movie.mp4',size_bytes:Number.MAX_SAFE_INTEGER,content_type:'video/mp4' },
     { name:'unsafe.svg',size_bytes:100,content_type:'image/svg+xml' }
   ]) assert.equal((await f.call(f.owner,'POST',
     '/v1/cloud-drive/videos/uploads',upload)).statusCode,400);
@@ -684,12 +751,12 @@ test('old video schema migrates active uploads and tombstones without changing I
   reopened.close();
 });
 
-test('20 GB file limit and unchanged 10 GB account reservation are atomic across concurrent init', async t => {
+test('large files and unchanged 10 GB account reservation are atomic across concurrent init', async t => {
   const f = fixture();
   t.after(() => f.db.close());
   const invalid = await f.call(f.owner,'POST','/v1/cloud-drive/videos/uploads',
     { name:'oversized.mp4',size_bytes:20_000_000_001,content_type:'video/mp4' });
-  assert.equal(invalid.statusCode,400);
+  assert.equal(invalid.statusCode,413);
   const starts = await Promise.all(Array.from({length:6},(_,i) =>
     f.call(f.owner,'POST','/v1/cloud-drive/videos/uploads',
       { name:`video-${i}.mp4`,size_bytes:2_000_000_000,

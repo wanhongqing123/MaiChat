@@ -10,7 +10,7 @@
 
 class DesktopCloudDriveImageReservation;
 
-// The image snapshot is bounded by the shared cloud-image policy and remains
+// Only bounded preview candidates use an in-memory snapshot. It remains
 // immutable while the shared upload borrows it. It makes the thumbnail and
 // original refer to the same bytes, without buffering a video in memory.
 struct DesktopCloudDrivePreparedImage {
@@ -21,6 +21,7 @@ struct DesktopCloudDrivePreparedImage {
     // value leaves its synchronous upload/queued worker lifetime.
     std::shared_ptr<const DesktopCloudDriveImageReservation> reservation;
     bool image = false;
+    bool streamOriginal = false; // No decoder or image-sized allocation for large sources.
     bool resourceBusy = false;
 };
 

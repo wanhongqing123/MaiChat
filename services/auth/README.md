@@ -96,25 +96,20 @@ MaiChat 账号 ID，例如 `cloud_owner,cloud_viewer`。名单外的已登录账
 `/v1/cloud-drive/` 接口均返回 404，客户端会隐藏入口；账号注销和后台 OSS 清理仍
 处理这些账号原有的云盘文件。未设置该变量或设置为 `*` 时，开启后的所有账号均可访问。
 空值、无效或重复账号 ID 会使账号服务拒绝启动，避免误开放。
-支持 MP4 (`video/mp4`) 与 iPhone 常见 MOV (`video/quicktime`)，以及 JPG/JPEG
+支持 MP4 (`video/mp4`)、M4V (`video/x-m4v`) 与 iPhone 常见 MOV (`video/quicktime`)，以及 JPG/JPEG
 (`image/jpeg`)、PNG (`image/png`)、WebP (`image/webp`) 和 HEIC (`image/heic`)。
-单图片最多 100,000,000 字节，单视频最多 20,000,000,000 字节（十进制 100 MB/20 GB）。
-每账号容量默认仍为 10,000,000,000 字节；`MAICHAT_CLOUD_DRIVE_QUOTA_BYTES` 可调整
-账号容量，`MAICHAT_CLOUD_DRIVE_MAX_VIDEO_BYTES` 只能向下调整 20 GB 单文件上限。
-账号容量小于单文件上限也是有效配置；每次上传仍以原子计算的剩余容量为准，不会因提高
-单文件上限自动扩容。Session 附件继续使用独立的 2 GB/20 MB 策略及原有会话配额。
-若现有部署显式配置了较低的 `MAICHAT_CLOUD_DRIVE_MAX_VIDEO_BYTES`，该限制仍生效；
-部署时应单独核对上传策略，不因这个版本修改账号既有容量。
-图片超过 20,000,000 字节时，初始化必须同时声明 `thumbnail_size_bytes`；客户端用现有
-图像处理能力生成最长边 320 像素、最多 2,000,000 字节的 JPEG，再按相同分片协议直传。
-较小新图片也可使用该协议，旧小图片可保留 OSS 在线缩图。
+私有云盘按账号剩余空间接收原件。默认总容量仍为 10,000,000,000 字节，可通过
+`MAICHAT_CLOUD_DRIVE_QUOTA_BYTES` 配置。旧单文件参数 `MAICHAT_CLOUD_DRIVE_MAX_VIDEO_BYTES`
+不再生效。Session 附件保留独立的 2 GB/20 MB 策略及原有配额。
+图片可附带最长边 320 像素、最多 2,000,000 字节的 JPEG。生成失败时允许只传原件。
 数据库事务原子计算已完成文件、未完成上传和清理失败对象的配额。
 
-上传使用 OSS Multipart Upload，每片 8 MiB；上传会话保留 7 天，每片签名仅保留
+上传使用 OSS Multipart Upload，单片从 8 MiB 起，若超过 10,000 片则按 MiB 向上调整片长。
+同一文件的分片大小在恢复时保持不变。上传会话保留 7 天，每片签名仅保留
 5 分钟。签名包含该片固定 `Content-Length` 与 `Content-MD5`，客户端只上传已签名
 片号；完成时账号服务从 OSS 重新列出所有分片，核对片号、大小与 ETag，再要求素材服务
 完成组装并 HEAD 核对最终对象。客户端不传可作为事实来源的 ETag 清单。
-20 GB 文件最多 2385 片；仅内部完成请求的 JSON 预算提高到 1 MiB，两层均有限额，
+内部完成请求的 JSON 预算为 1 MiB，
 公开元数据请求的 4 KiB 上限不变。关联 JPEG 是同一媒体行的隐藏资源，服务端为它生成
 同账号 `cloud-drive/` 前缀下的另一随机 `.jpg` 对象键，原图与 JPEG 字节一起预留容量。
 客户端先完成 JPEG，再处理原文件；两者都经 HEAD 核对后才把原文件列为 ready。
@@ -261,7 +256,12 @@ capability 的代大于 0 create 返回 409，防止热回滚后的旧 Auth 把�
 图片处理配额。视频截帧仅支持 H.264/H.265，其他编码应显示占位图。
 视频截帧按调用计费，客户端应只为可见文件请求并复用未到期链接。
 
-### 20 GB / 100 MB 版本的迁移和回退边界
+### M4V 与按配额上传的迁移和回退边界
+
+升级签名服务后再升级账号服务。M4V 使用独立的 `.m4v` 对象键及 `video/x-m4v`，
+账号服务启动时在事务中扩展原表的类型检查，并保留目录、分片、缩略图和索引。
+回退前先检查是否已有旧程序无法读取的 M4V、较大原件或动态分片任务。
+
 
 `openStore` 在既有媒体迁移之后追加隐藏 JPEG 对象键、upload ID、字节数、状态和完成
 开始时间列；旧行的辅助字节默认 0，原 ID、原 OSS key、在途 8 MiB 分片和 Session 表不变。

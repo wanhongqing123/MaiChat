@@ -3,12 +3,13 @@
 // Account-bound metadata and resumable OSS multipart control. Media bytes never enter this service.
 const { randomUUID } = require('node:crypto');
 
-const DEFAULT_VIDEO_BYTES = 20_000_000_000;
-const DEFAULT_IMAGE_BYTES = 100_000_000;
+// OSS has at most 10,000 parts of 5 GiB. Use the same deterministic
+// geometry on resume so all existing 8 MiB checkpoints stay valid.
+const OSS_OBJECT_BYTES = 10_000 * 5 * 1024 ** 3;
+const partSize = bytes => Math.max(PART_BYTES, Math.ceil(bytes / (10_000 * 1024 ** 2)) * 1024 ** 2);
 // Storage limits are separate from OSS processing and the existing Session policy.
 const SESSION_VIDEO_BYTES = 2_000_000_000;
 const SESSION_IMAGE_BYTES = 20_000_000;
-const OSS_IMAGE_PROCESSING_BYTES = 20_000_000;
 const THUMBNAIL_BYTES = 2_000_000;
 const DEFAULT_QUOTA_BYTES = 10_000_000_000;
 const PART_BYTES = 8 * 1024 * 1024;
@@ -49,6 +50,9 @@ function mediaType(name, mode = 'drive') {
       /[\u0000-\u001f\u007f-\u009f\u2028\u2029/\\]/u.test(name)) return null;
   if (mode === 'session' && (/[<>:"|?*]/u.test(name) || /[. ]$/u.test(name) ||
       /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name))) return null;
+  // Keep M4V as its own original format. Session attachments have a separate contract.
+  if (mode === 'drive' && /\.m4v$/i.test(name))
+    return { contentType:'video/x-m4v', extension:'.m4v',kind:'video' };
   if (/\.mp4$/i.test(name)) return { contentType:'video/mp4', extension:'.mp4',kind:'video' };
   if (/\.mov$/i.test(name)) return { contentType:'video/quicktime', extension:'.mov',kind:'video' };
   if (/\.jpe?g$/i.test(name))
@@ -100,8 +104,8 @@ function createCloudDriveService({ db, now = Date.now, startUpload, signPart,
   maxImageBytes,
   quotaBytes = DEFAULT_QUOTA_BYTES, allowedAccountIds = null,
   mode = 'drive' }) {
-  const videoCeiling = mode === 'session' ? SESSION_VIDEO_BYTES : DEFAULT_VIDEO_BYTES;
-  const imageCeiling = mode === 'session' ? SESSION_IMAGE_BYTES : DEFAULT_IMAGE_BYTES;
+  const videoCeiling = mode === 'session' ? SESSION_VIDEO_BYTES : OSS_OBJECT_BYTES;
+  const imageCeiling = mode === 'session' ? SESSION_IMAGE_BYTES : OSS_OBJECT_BYTES;
   maxVideoBytes ??= videoCeiling;
   maxImageBytes ??= imageCeiling;
   if (!db || !Number.isSafeInteger(maxVideoBytes) || maxVideoBytes < PART_BYTES ||
@@ -132,9 +136,9 @@ function createCloudDriveService({ db, now = Date.now, startUpload, signPart,
   const storageReady = (...callbacks) => callbacks.every(callback =>
     typeof callback === 'function');
   const expiresISO = value => new Date(value).toISOString();
-  const partsTotal = row => Math.ceil(row.size_bytes/PART_BYTES);
-  const partBytes = (row,partNumber) => Math.min(PART_BYTES,
-    row.size_bytes-(partNumber-1)*PART_BYTES);
+  const partsTotal = row => Math.ceil(row.size_bytes/partSize(row.size_bytes));
+  const partBytes = (row,partNumber) => Math.min(partSize(row.size_bytes),
+    row.size_bytes-(partNumber-1)*partSize(row.size_bytes));
   const own = (id,userId) => prepare(`SELECT * FROM cloud_drive_videos
     WHERE id=? AND owner_user_id=?`).get(id,userId);
   // The JPEG is an associated physical resource, never another visible item.
@@ -189,7 +193,7 @@ function createCloudDriveService({ db, now = Date.now, startUpload, signPart,
   function initialReceipt(row) {
     return { video_id:row.id,upload_id:row.upload_id,
       attachment_id:row.id,room_key:row.room_key,media_type:'image',
-      ...temporaryMetadata(row),part_size:PART_BYTES,parts_total:partsTotal(row),
+      ...temporaryMetadata(row),part_size:partSize(row.size_bytes),parts_total:partsTotal(row),
       upload_expires_at:expiresISO(row.upload_expires_at),quota:quota(row.owner_user_id) };
   }
   function imageReceiptResult(receipt,body,principal) {
@@ -421,8 +425,7 @@ function createCloudDriveService({ db, now = Date.now, startUpload, signPart,
         !Number.isSafeInteger(bytes) || bytes < 1 ||
         bytes > (media.kind === 'image' ? maxImageBytes : maxVideoBytes) ||
         (hasThumbnail && (mode !== 'drive' || media.kind !== 'image' ||
-          !Number.isSafeInteger(thumbnailBytes) || thumbnailBytes < 1 || thumbnailBytes > THUMBNAIL_BYTES)) ||
-        (mode === 'drive' && media.kind === 'image' && bytes > OSS_IMAGE_PROCESSING_BYTES && !hasThumbnail))
+          !Number.isSafeInteger(thumbnailBytes) || thumbnailBytes < 1 || thumbnailBytes > THUMBNAIL_BYTES)))
       return result(400,{ error:'Invalid cloud media upload' });
     if (isTemporary) {
       const fields = new Set(['purpose','name','size_bytes','content_type',
@@ -554,8 +557,8 @@ function createCloudDriveService({ db, now = Date.now, startUpload, signPart,
         part_size:PART_BYTES,parts_total:1}} : {}),
       ...(mode === 'session' ? { attachment_id:id,room_key:binding } : {}),
       ...(isTemporary ? temporaryMetadata(own(id,principal.user_id)) : {}),
-      part_size:PART_BYTES,
-      parts_total:Math.ceil(bytes/PART_BYTES),upload_expires_at:expiresISO(expires),
+      part_size:partSize(bytes),
+      parts_total:Math.ceil(bytes/partSize(bytes)),upload_expires_at:expiresISO(expires),
       quota:quota(principal.user_id) });
   }
 
@@ -584,7 +587,7 @@ function createCloudDriveService({ db, now = Date.now, startUpload, signPart,
     const authorization = await authorizeImageUpload(row,principal,headers);
     if (authorization) return authorization;
     const partNumber = Number(number);
-    if (!/^[1-9][0-9]{0,3}$/.test(number) ||
+    if (!/^(?:[1-9][0-9]{0,3}|10000)$/.test(number) ||
         !Number.isInteger(partNumber) || partNumber > partsTotal(row) ||
         !validMD5(body.content_md5_base64))
       return result(400,{ error:'Invalid upload part' });
@@ -615,7 +618,7 @@ function createCloudDriveService({ db, now = Date.now, startUpload, signPart,
   }
 
   async function uploadedParts(id,principal,headers,associated = false) {
-    const readyParts = row => result(200,{ video_id:id,status:'ready',part_size:PART_BYTES,
+    const readyParts = row => result(200,{ video_id:id,status:'ready',part_size:partSize(row.size_bytes),
       parts_total:partsTotal(row),parts:[],
       upload_expires_at:expiresISO(row.upload_expires_at),...temporaryMetadata(row) });
     if (validID(id)) {
@@ -655,7 +658,7 @@ function createCloudDriveService({ db, now = Date.now, startUpload, signPart,
       return result(502,{ error:'Invalid uploaded part list' });
     const valid = parts.filter(part => part.part_number <= partsTotal(row) &&
       part.size_bytes === partBytes(row,part.part_number));
-    return result(200,{ video_id:id,status:row.status,part_size:PART_BYTES,
+    return result(200,{ video_id:id,status:row.status,part_size:partSize(row.size_bytes),
       parts_total:partsTotal(row),parts:valid,
       upload_expires_at:expiresISO(row.upload_expires_at),...temporaryMetadata(row) });
   }

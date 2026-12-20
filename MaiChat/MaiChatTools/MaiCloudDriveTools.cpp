@@ -74,9 +74,12 @@ const char* toolDescription(Action action) {
                    "requires an enabled account cloud drive.";
         case Action::Upload:
             return "Only after maichat_cloud_drive_list_media succeeds, upload an existing "
-                   "local MP4 or MOV video (maximum 20 GB) or JPEG, PNG, WebP or HEIC image "
-                   "(maximum 100 MB) to this account's private drive. Available capacity comes "
+                   "local MP4, M4V or MOV video or JPEG, PNG, WebP or HEIC image "
+                   "to this account's private drive. Available capacity comes "
                    "from the account's returned quota, not a fixed local allowance. "
+                   "Preserve originals. Never resize, re-encode, remux or discard a Live Photo component "
+                   "to work around an error without explicit user consent. A preview failure does not establish "
+                   "a pixel limit. Report the actual error and keep the original. "
                    "Use only the user's confirmed upload scope. Before any upload, confirm the source files or "
                    "folder, filters, whether to include subfolders and destination account with the user. "
                    "An explicit user request defining the scope counts as confirmation. If ambiguous, ask in "
@@ -365,11 +368,11 @@ public:
                 const std::string name = resolved.substr(separator == std::string::npos ? 0 : separator + 1);
                 MaiCloudDriveMediaInfo media{};
                 if (!mai_cloud_drive_media_info(name.c_str(), &media))
-                    return invalid("only MP4, MOV, JPEG, PNG, WebP and HEIC files can be uploaded");
+                    return invalid("only MP4, M4V, MOV, JPEG, PNG, WebP and HEIC files can be uploaded");
                 std::uint64_t bytes = 0;
                 if (!MaiFileSystem::fileSize(path, bytes) || bytes == 0 || bytes > media.max_size_bytes)
                     return invalid(std::string("the ") + media.media_type_utf8 +
-                        " exceeds its per-file size limit or is empty");
+                        " is empty, unreadable or beyond multipart storage capacity");
                 arguments["file_path"] = resolved;
                 break;
             }

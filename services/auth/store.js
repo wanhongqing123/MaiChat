@@ -283,7 +283,7 @@ function openStore(filename) {
       upload_id TEXT,
       size_bytes INTEGER NOT NULL,
       content_type TEXT NOT NULL CHECK(content_type IN
-        ('video/mp4','video/quicktime','image/jpeg','image/png','image/webp','image/heic')),
+        ('video/mp4','video/quicktime','video/x-m4v','image/jpeg','image/png','image/webp','image/heic')),
       status TEXT NOT NULL CHECK(status IN ('uploading','completing','ready','deleted')),
       created_at INTEGER NOT NULL,
       upload_expires_at INTEGER NOT NULL,
@@ -392,7 +392,7 @@ function openStore(filename) {
         upload_id TEXT,
         size_bytes INTEGER NOT NULL,
         content_type TEXT NOT NULL CHECK(content_type IN
-          ('video/mp4','video/quicktime','image/jpeg','image/png','image/webp','image/heic')),
+          ('video/mp4','video/quicktime','video/x-m4v','image/jpeg','image/png','image/webp','image/heic')),
         status TEXT NOT NULL CHECK(status IN ('uploading','completing','ready','deleted')),
         created_at INTEGER NOT NULL,
         upload_expires_at INTEGER NOT NULL,
@@ -459,6 +459,25 @@ function openStore(filename) {
     db.exec(`ALTER TABLE cloud_drive_videos ADD COLUMN ${name} ${type}`);
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS cloud_drive_thumbnail_key
     ON cloud_drive_videos(thumbnail_object_key) WHERE thumbnail_object_key IS NOT NULL`);
+  // SQLite cannot extend a CHECK constraint in place. Preserve all columns
+  // (including paused uploads, folder links and thumbnail receipts) and indexes.
+  if (cloudSQL.includes("'image/jpeg'") && !cloudSQL.includes("'video/x-m4v'")) {
+    db.transaction(() => {
+      const schema = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='cloud_drive_videos'").get().sql;
+      if (schema.includes("'video/x-m4v'")) return;
+      const create = schema.replace(/^CREATE TABLE "?cloud_drive_videos"?/i, 'CREATE TABLE cloud_drive_videos_m4v')
+        .replace("'video/mp4'", "'video/mp4','video/x-m4v'");
+      if (!create.startsWith('CREATE TABLE cloud_drive_videos_m4v') || !create.includes("'video/x-m4v'"))
+        throw new Error('Unknown cloud media schema');
+      const objects = db.prepare(`SELECT sql FROM sqlite_master WHERE tbl_name='cloud_drive_videos'
+        AND type IN ('index','trigger') AND sql IS NOT NULL`).all();
+      db.exec(create);
+      db.exec(`INSERT INTO cloud_drive_videos_m4v SELECT * FROM cloud_drive_videos;
+        DROP TABLE cloud_drive_videos;
+        ALTER TABLE cloud_drive_videos_m4v RENAME TO cloud_drive_videos;`);
+      for (const {sql} of objects) db.exec(sql);
+    }).immediate();
+  }
   const phoneColumn = db.prepare('PRAGMA table_info(users)').all()
     .find(column => column.name === 'phone_e164');
   if (phoneColumn?.notnull) {

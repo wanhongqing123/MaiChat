@@ -49,12 +49,18 @@ namespace {
 using json = nlohmann::json;
 // Personal cloud policy is independent of Session attachments and temporary
 // publications. Their existing limits must not grow with the cloud ceiling.
-constexpr uint64_t kMaxVideoBytes = 20'000'000'000;
-constexpr uint64_t kMaxImageBytes = 100'000'000;
+// The account service enforces the remaining quota. Only OSS geometry limits an object.
+constexpr uint64_t kMaximumPartBytes = 5ull << 30;
+constexpr uint64_t kMaxObjectBytes = 10000 * kMaximumPartBytes;
 constexpr uint64_t kSessionMaxVideoBytes = 2'000'000'000;
 constexpr uint64_t kSessionMaxImageBytes = 20'000'000;
 constexpr uint64_t kMaxThumbnailBytes = 2'000'000;
 constexpr uint64_t kPartBytes = 8 * 1024 * 1024;
+// A fixed rule keeps every legacy checkpoint at 8 MiB. Match cloud-drive-service.js.
+constexpr uint64_t uploadPartBytes(uint64_t bytes) {
+    constexpr uint64_t unit = 1024 * 1024;
+    return std::max(kPartBytes, ((bytes + 10000 * unit - 1) / (10000 * unit)) * unit);
+}
 constexpr size_t kMaxJsonBytes = 1024 * 1024;
 constexpr size_t kMaxHeaderBytes = 16 * 1024;
 constexpr size_t kMaxRequestBytes = 32 * 1024;
@@ -261,14 +267,19 @@ bool mediaInfo(const std::string& name, MaiCloudDriveMediaInfo* output,
         const char* mediaType;
         uint64_t maxBytes;
     };
+    // Preserve the M4V object suffix and content type. Do not change the Session attachment contract.
+    if (!session && lower.size() > 4 && lower.compare(lower.size() - 4, 4, ".m4v") == 0) {
+        *output = {"video/x-m4v", "video", kMaxObjectBytes};
+        return true;
+    }
     static constexpr Format formats[] = {
-        {".mp4", "video/mp4", "video", kMaxVideoBytes},
-        {".mov", "video/quicktime", "video", kMaxVideoBytes},
-        {".jpg", "image/jpeg", "image", kMaxImageBytes},
-        {".jpeg", "image/jpeg", "image", kMaxImageBytes},
-        {".png", "image/png", "image", kMaxImageBytes},
-        {".webp", "image/webp", "image", kMaxImageBytes},
-        {".heic", "image/heic", "image", kMaxImageBytes},
+        {".mp4", "video/mp4", "video", kMaxObjectBytes},
+        {".mov", "video/quicktime", "video", kMaxObjectBytes},
+        {".jpg", "image/jpeg", "image", kMaxObjectBytes},
+        {".jpeg", "image/jpeg", "image", kMaxObjectBytes},
+        {".png", "image/png", "image", kMaxObjectBytes},
+        {".webp", "image/webp", "image", kMaxObjectBytes},
+        {".heic", "image/heic", "image", kMaxObjectBytes},
     };
     for (const Format& format : formats) {
         const size_t length = std::strlen(format.extension);
@@ -625,14 +636,6 @@ MaiCloudDriveStatus prepareThumbnail(const MaiCloudDriveOptions* options,
     return digestSource(&source, cancel, &snapshot->fingerprint);
 }
 
-MaiCloudDriveStatus readPart(const MaiCloudDriveSource* source, uint64_t offset,
-                             uint64_t size,
-                             std::vector<unsigned char>* output) {
-    if (size > kPartBytes) return MAI_CLOUD_DRIVE_FILE_ERROR;
-    output->resize(size_t(size));
-    return readSource(source, offset, output->data(), size_t(size));
-}
-
 int fileReadAt(void* context, uint64_t offset,
                unsigned char* output, size_t requested) {
     FILE* file = static_cast<FILE*>(context);
@@ -640,16 +643,41 @@ int fileReadAt(void* context, uint64_t offset,
     return std::fread(output, 1, requested, file) == requested ? 1 : 0;
 }
 
-bool contentMd5(const std::vector<unsigned char>& part, std::string* output) {
+// Keep small immutable parts in memory. Larger ranges are hashed in bounded
+// chunks and read again for the signed PUT. OSS checks the signed Content-MD5.
+struct UploadPart {
+    const MaiCloudDriveSource* source;
+    uint64_t start;
+    uint64_t length;
+    std::vector<unsigned char> snapshot;
+    uint64_t size() const { return length; }
+};
+
+MaiCloudDriveStatus preparePart(UploadPart& part, const MaiCloudDriveCancel* cancel,
+                               std::string* output) {
+    if (!part.length || part.length > kMaximumPartBytes) return MAI_CLOUD_DRIVE_FILE_ERROR;
+    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), &EVP_MD_CTX_free);
+    if (!ctx || EVP_DigestInit_ex(ctx.get(), EVP_md5(), nullptr) != 1)
+        return MAI_CLOUD_DRIVE_FILE_ERROR;
+    std::vector<unsigned char> chunk(size_t(std::min(part.length, kPartBytes)));
+    for (uint64_t offset = 0; offset < part.length;) {
+        if (canceled(cancel)) return MAI_CLOUD_DRIVE_CANCELED;
+        const auto count = size_t(std::min<uint64_t>(chunk.size(), part.length - offset));
+        auto status = readSource(part.source, part.start + offset, chunk.data(), count);
+        if (status != MAI_CLOUD_DRIVE_OK) return status;
+        if (EVP_DigestUpdate(ctx.get(), chunk.data(), count) != 1) return MAI_CLOUD_DRIVE_FILE_ERROR;
+        offset += count;
+    }
+    if (part.length <= kPartBytes) part.snapshot = std::move(chunk);
     unsigned char digest[EVP_MAX_MD_SIZE];
     unsigned int length = 0;
-    if (EVP_Digest(part.data(), part.size(), digest, &length,
-                   EVP_md5(), nullptr) != 1 || length != 16) return false;
+    if (EVP_DigestFinal_ex(ctx.get(), digest, &length) != 1 || length != 16)
+        return MAI_CLOUD_DRIVE_FILE_ERROR;
     unsigned char encoded[25]{};
     const int encodedLength = EVP_EncodeBlock(encoded, digest, int(length));
-    if (encodedLength != 24) return false;
+    if (encodedLength != 24) return MAI_CLOUD_DRIVE_FILE_ERROR;
     output->assign(reinterpret_cast<char*>(encoded), size_t(encodedLength));
-    return true;
+    return MAI_CLOUD_DRIVE_OK;
 }
 
 bool writeCheckpoint(const char* path, const Checkpoint& value) {
@@ -721,8 +749,8 @@ bool readCheckpoint(const char* path, Checkpoint* output, bool* exists) {
         !stringField(parsed, "source_id", &output->sourceId) ||
         output->sourceId.empty() || output->sourceId.size() > 4096 ||
         !stringField(parsed, "content_type", &output->contentType) ||
-        !uintField(parsed, "file_size", 1, kMaxVideoBytes, &output->size) ||
-        !uintField(parsed, "part_size", kPartBytes, kPartBytes, &output->partSize) ||
+        !uintField(parsed, "file_size", 1, kMaxObjectBytes, &output->size) ||
+        !uintField(parsed, "part_size", kPartBytes, kMaximumPartBytes, &output->partSize) ||
         !uintField(parsed, "parts_total", 1, 10000, &partTotal)) return false;
     const auto room = parsed.find("room_key");
     if (room != parsed.end() &&
@@ -761,7 +789,8 @@ bool readCheckpoint(const char* path, Checkpoint* output, bool* exists) {
         if (!completed->is_boolean()) return false;
         output->completed = completed->get<bool>();
     }
-    return output->partsTotal == (output->size + kPartBytes - 1) / kPartBytes;
+    return output->partSize == uploadPartBytes(output->size) &&
+           output->partsTotal == (output->size + output->partSize - 1) / output->partSize;
 }
 
 bool removeCheckpoint(const char* path) {
@@ -822,29 +851,33 @@ int onProgress(void* context, curl_off_t, curl_off_t,
     return 0;
 }
 
-struct MemoryRead {
-    const unsigned char* bytes = nullptr;
-    size_t size = 0;
-    size_t offset = 0;
+struct PartReader {
+    const UploadPart* part;
+    uint64_t offset = 0;
 };
 
-size_t readMemory(char* output, size_t size, size_t count, void* context) {
-    auto* input = static_cast<MemoryRead*>(context);
+size_t readUploadPart(char* output, size_t size, size_t count, void* context) {
+    auto* input = static_cast<PartReader*>(context);
     if (size != 0 && count > SIZE_MAX / size) return CURL_READFUNC_ABORT;
-    const size_t length = std::min(size * count, input->size - input->offset);
-    if (length) std::memcpy(output, input->bytes + input->offset, length);
+    const auto& part = *input->part;
+    const auto length = size_t(std::min<uint64_t>(size * count, part.length - input->offset));
+    if (!length) return 0;
+    if (!part.snapshot.empty()) std::memcpy(output, part.snapshot.data() + input->offset, length);
+    else if (readSource(part.source, part.start + input->offset,
+                        reinterpret_cast<unsigned char*>(output), length) != MAI_CLOUD_DRIVE_OK)
+        return CURL_READFUNC_ABORT;
     input->offset += length;
     return length;
 }
 
-int seekMemory(void* context, curl_off_t offset, int origin) {
-    auto* input = static_cast<MemoryRead*>(context);
+int seekUploadPart(void* context, curl_off_t offset, int origin) {
+    auto* input = static_cast<PartReader*>(context);
     int64_t target = offset;
     if (origin == SEEK_CUR) target += int64_t(input->offset);
-    else if (origin == SEEK_END) target += int64_t(input->size);
+    else if (origin == SEEK_END) target += int64_t(input->part->length);
     else if (origin != SEEK_SET) return CURL_SEEKFUNC_FAIL;
-    if (target < 0 || uint64_t(target) > input->size) return CURL_SEEKFUNC_FAIL;
-    input->offset = size_t(target);
+    if (target < 0 || uint64_t(target) > input->part->length) return CURL_SEEKFUNC_FAIL;
+    input->offset = uint64_t(target);
     return CURL_SEEKFUNC_OK;
 }
 
@@ -880,7 +913,7 @@ bool configureProxy(CURL* curl, const MaiCloudDriveOptions* options,
 
 void performHttp(const MaiCloudDriveOptions* options, const std::string& url,
                  const char* method, const std::string& body,
-                 const char* contentMd5Header, const std::vector<unsigned char>* part,
+                 const char* contentMd5Header, const UploadPart* part,
                  const MaiCloudDriveCancel* cancel, MaiCloudDriveProgress progress,
                  void* progressContext, uint64_t progressBase, uint64_t progressTotal,
                  MaiCloudDriveResult* result, int defaultMetadataTimeoutMs = 30'000) {
@@ -902,7 +935,7 @@ void performHttp(const MaiCloudDriveOptions* options, const std::string& url,
     response.progressBase = progressBase;
     response.progressTotal = progressTotal;
     response.partBytes = part ? part->size() : 0;
-    MemoryRead reader{part ? part->data() : nullptr, part ? part->size() : 0, 0};
+    PartReader reader{part};
     curl_slist* headers = nullptr;
     std::string proxy;
     std::string proxyUser;
@@ -971,9 +1004,9 @@ void performHttp(const MaiCloudDriveOptions* options, const std::string& url,
         if (headers) headers = curl_slist_append(headers, contentMd5.c_str());
         if (headers) headers = curl_slist_append(headers, "Expect:");
         set(CURLOPT_UPLOAD, 1L);
-        set(CURLOPT_READFUNCTION, readMemory);
+        set(CURLOPT_READFUNCTION, readUploadPart);
         set(CURLOPT_READDATA, &reader);
-        set(CURLOPT_SEEKFUNCTION, seekMemory);
+        set(CURLOPT_SEEKFUNCTION, seekUploadPart);
         set(CURLOPT_SEEKDATA, &reader);
         set(CURLOPT_INFILESIZE_LARGE, curl_off_t(part->size()));
     } else {
@@ -1079,10 +1112,10 @@ bool parseInitial(const json& response, uint64_t fileBytes,
         !validResponseMediaType(response, contentType) ||
         !stringField(response, "upload_id", &output->uploadId) ||
         output->uploadId.empty() || output->uploadId.size() > 512 ||
-        !uintField(response, "part_size", kPartBytes, kPartBytes, &partSize) ||
+        !uintField(response, "part_size", kPartBytes, kMaximumPartBytes, &partSize) ||
         !uintField(response, "parts_total", 1, 10000, &partCount) ||
         !stringField(response, "upload_expires_at", &expiry) || expiry.empty() ||
-        partCount != (fileBytes + kPartBytes - 1) / kPartBytes) return false;
+        partSize != uploadPartBytes(fileBytes) || partCount != (fileBytes + partSize - 1) / partSize) return false;
     output->size = fileBytes;
     output->partSize = partSize;
     output->partsTotal = uint32_t(partCount);
@@ -1112,7 +1145,7 @@ bool parseParts(const json& response, const Checkpoint& checkpoint,
     uint64_t partSize = 0;
     uint64_t partCount = 0;
     if (status != "uploading" ||
-        !uintField(response, "part_size", kPartBytes, kPartBytes, &partSize) ||
+        !uintField(response, "part_size", kPartBytes, kMaximumPartBytes, &partSize) ||
         !uintField(response, "parts_total", 1, 10000, &partCount) ||
         partSize != checkpoint.partSize || partCount != checkpoint.partsTotal ||
         !response.contains("parts") || !response["parts"].is_array() ||
@@ -1124,7 +1157,7 @@ bool parseParts(const json& response, const Checkpoint& checkpoint,
         uint64_t bytes = 0;
         std::string etag;
         if (!uintField(entry, "part_number", 1, checkpoint.partsTotal, &number) ||
-            !uintField(entry, "size_bytes", 1, kPartBytes, &bytes) ||
+            !uintField(entry, "size_bytes", 1, checkpoint.partSize, &bytes) ||
             !stringField(entry, "etag", &etag) || etag.empty() ||
             etag.size() > 512 || seen[size_t(number)] ||
             bytes != expectedPartBytes(checkpoint, uint32_t(number))) return false;
@@ -1213,17 +1246,10 @@ void uploadPart(const MaiCloudDriveOptions* options, const std::string& base,
                 MaiCloudDriveResult* result, bool thumbnail = false) {
     resetResult(result);
     const uint64_t bytes = expectedPartBytes(checkpoint, number);
-    std::vector<unsigned char> contents;
-    result->status = readPart(source,
-        uint64_t(number - 1) * checkpoint.partSize, bytes, &contents);
-    if (result->status != MAI_CLOUD_DRIVE_OK) {
-        return;
-    }
+    UploadPart contents{source, uint64_t(number - 1) * checkpoint.partSize, bytes, {}};
     std::string md5;
-    if (!contentMd5(contents, &md5)) {
-        result->status = MAI_CLOUD_DRIVE_FILE_ERROR;
-        return;
-    }
+    result->status = preparePart(contents, cancel, &md5);
+    if (result->status != MAI_CLOUD_DRIVE_OK) return;
     const std::string route = apiRoot(options) + "/uploads/" +
         checkpoint.videoId + (thumbnail ? "/thumbnail" : "") +
         "/parts/" + std::to_string(number) + "/sign";
@@ -1733,11 +1759,11 @@ extern "C" void mai_cloud_drive_request(const MaiCloudDriveOptions* options,
             stringField(details, "content_type", &type) &&
             stringField(details, "media_type", &mediaType) &&
             uintField(details, "size_bytes", 1,
-                      temporary ? kSessionMaxImageBytes : kMaxVideoBytes, &size);
+                      temporary ? kSessionMaxImageBytes : kMaxObjectBytes, &size);
         const bool image = mediaType == "image" &&
             (type == "image/jpeg" || type == "image/png" || type == "image/webp" || type == "image/heic");
         const bool video = mediaType == "video" &&
-            (type == "video/mp4" || type == "video/quicktime");
+            (type == "video/mp4" || type == "video/quicktime" || type == "video/x-m4v");
         bool matches = true;
         if (temporary) {
             for (const char* key : {"name", "content_type", "media_type", "size_bytes", "expires_at", "attachment_id"})
@@ -1746,7 +1772,7 @@ extern "C" void mai_cloud_drive_request(const MaiCloudDriveOptions* options,
         mai_cloud_drive_result_free(result);
         if (!valid || !matches || (!temporary && !image && !video) ||
             (temporary && (mediaType != "image" || size != expectedSize)) ||
-            (image && size > (temporary ? kSessionMaxImageBytes : kMaxImageBytes))) {
+            (image && size > (temporary ? kSessionMaxImageBytes : kMaxObjectBytes))) {
             result->status = MAI_CLOUD_DRIVE_INVALID_RESPONSE; return;
         }
         if (cancel && !cancel->download) { result->status = MAI_CLOUD_DRIVE_FILE_ERROR; return; }
@@ -2051,10 +2077,6 @@ extern "C" void mai_cloud_drive_upload_resumable_source(
             if (options->cloud_drive_thumbnail_path_utf8) {
                 result->status = prepareThumbnail(options, cancel, &thumbnail);
                 if (result->status != MAI_CLOUD_DRIVE_OK) return;
-            } else if (!sessionMode(options) &&
-                       std::string(info.media_type_utf8) == "image" && bytes > kSessionMaxImageBytes) {
-                result->status = MAI_CLOUD_DRIVE_FILE_ERROR;
-                return;
             }
             createSession(options, base, checkpointPath, bytes,
                           source->stable_id_utf8, name,
@@ -2077,11 +2099,6 @@ extern "C" void mai_cloud_drive_upload_resumable_source(
     }
     if (ready) {
         completeUpload(options, base, checkpoint, checkpointPath, cancel, result);
-        return;
-    }
-    if (!checkpoint.thumbnailSize && !sessionMode(options) &&
-        std::string(info.media_type_utf8) == "image" && bytes > kSessionMaxImageBytes) {
-        result->status = MAI_CLOUD_DRIVE_CHECKPOINT_MISMATCH;
         return;
     }
     // The associated resource uses the same list/sign/PUT/complete helpers.
@@ -2171,7 +2188,7 @@ extern "C" void mai_cloud_drive_stage_stream(
     if (!result) return;
     resetResult(result);
     if (!targetPath || !*targetPath || std::strlen(targetPath) > 4096 ||
-        !readNext || expectedBytes == 0 || expectedBytes > kMaxVideoBytes) return;
+        !readNext || expectedBytes == 0 || expectedBytes > kMaxObjectBytes) return;
     std::filesystem::path target;
     try {
         target = std::filesystem::u8path(targetPath);

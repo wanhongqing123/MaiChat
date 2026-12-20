@@ -5,7 +5,7 @@ const { handler } = require('./index');
 
 const MAX_REQUEST_BYTES = 4096;
 // Only the internal completion route carries a large authoritative part list.
-// 20 GB uses 2385 fixed 8 MiB parts; public/control metadata stays at 4 KiB.
+// Cloud objects can use up to 10,000 parts; public/control metadata stays at 4 KiB.
 const MAX_CLOUD_COMPLETE_BYTES = 1024 * 1024;
 
 function createServer(handle = handler) {

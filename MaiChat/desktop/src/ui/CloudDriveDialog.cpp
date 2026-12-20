@@ -320,7 +320,7 @@ CloudDriveDialog::CloudDriveDialog(AccessProvider access, AccountIdProvider acco
     uploadButton_->setObjectName(QStringLiteral("cloudDriveUpload"));
     connect(uploadButton_, &QPushButton::clicked, this, [this] {
         const QString file = QFileDialog::getOpenFileName(this, QStringLiteral("选择图片或视频"), {},
-            QStringLiteral("图片和视频 (*.jpg *.jpeg *.png *.webp *.heic *.mp4 *.mov)"));
+            QStringLiteral("图片和视频 (*.jpg *.jpeg *.png *.webp *.heic *.mp4 *.mov *.m4v)"));
         if (!file.isEmpty()) startUpload(file);
     });
     header->addWidget(uploadButton_);
@@ -561,7 +561,7 @@ void CloudDriveDialog::renderCheckpoints(const QJsonArray& uploads) {
                 path = relocate_ ? relocate_(name) :
                     QFileDialog::getOpenFileName(this,
                         QStringLiteral("原文件已移动，请重新选择"), {},
-                        QStringLiteral("图片和视频 (*.jpg *.jpeg *.png *.webp *.heic *.mp4 *.mov)"));
+                        QStringLiteral("图片和视频 (*.jpg *.jpeg *.png *.webp *.heic *.mp4 *.mov *.m4v)"));
             }
             if (!path.isEmpty()) startUpload(path, checkpoint, name);
         });
@@ -919,7 +919,7 @@ void CloudDriveDialog::startUpload(const QString& sourcePath,
     const bool supported = mai_cloud_drive_media_info(displayName.constData(), &media) == 1;
     const bool image = supported && QByteArray(media.media_type_utf8) == QByteArray("image");
     if (!supported) {
-        setStatus(QStringLiteral("请选择 JPEG、PNG、WebP、HEIC 图片或 MP4、MOV 视频。"), true);
+        setStatus(QStringLiteral("请选择 JPEG、PNG、WebP、HEIC 图片或 MP4、M4V、MOV 视频。"), true);
         return;
     }
     if (!file.isFile() || !file.isReadable() || file.size() < 1) {

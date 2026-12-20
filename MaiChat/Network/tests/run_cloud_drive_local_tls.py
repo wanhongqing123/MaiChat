@@ -471,9 +471,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             thumbnail_size = body.get("thumbnail_size_bytes", 0)
             image = isinstance(content_type, str) and content_type.startswith("image/")
             size_limit = ((20_000_000 if image else 2_000_000_000) if session_mode else
-                          (100_000_000 if image else 20_000_000_000))
+                          (10_000 * (5 << 30)))
             if (account != "author" or content_type not in (
-                    "video/mp4", "video/quicktime", "image/jpeg", "image/png",
+                    "video/mp4", "video/x-m4v", "video/quicktime", "image/jpeg", "image/png",
                     "image/webp", "image/heic") and not session_mode or
                     session_mode and content_type not in (
                         "video/mp4", "video/quicktime", "image/jpeg", "image/png",
@@ -482,8 +482,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     not isinstance(body.get("size_bytes"), int) or
                     not 0 < body["size_bytes"] <= size_limit or
                     has_thumbnail and (session_mode or not image or type(thumbnail_size) is not int or
-                                       not 0 < thumbnail_size <= 2_000_000) or
-                    not session_mode and image and body["size_bytes"] > 20_000_000 and not has_thumbnail):
+                                       not 0 < thumbnail_size <= 2_000_000)):
                 self.reply(400, {"error": "invalid_media"})
                 return
             with self.server.lock:

@@ -98,6 +98,12 @@ int main() {
             "valid iPhone image upload was rejected");
     require(nlohmann::json::parse(lastArguments)["file_path"] == MaiFileSystem::resolve(image).toUtf8(),
             "image upload did not pass a resolved local path");
+    // The host gets the original M4V path without a conversion or rename.
+    const MaiFilePath m4v = directory.append(MaiFilePath::fromUtf8("camera.M4V"));
+    require(!MaiFileSystem::writeFile(m4v, "video").hasError(), "cannot create M4V fixture");
+    require(!upload->execute(R"({"file_path":"camera.M4V"})", context).hasError() &&
+            nlohmann::json::parse(lastArguments)["file_path"] == MaiFileSystem::resolve(m4v).toUtf8(),
+            "M4V upload lost the original path");
     const int beforeInvalid = calls;
     require(upload->execute(R"({"file_path":"../outside.mp4"})", context).hasError(), "upload escaped the workspace");
     require(upload->execute(R"({"file_path":"sample.MP4","secret":true})", context).hasError(),

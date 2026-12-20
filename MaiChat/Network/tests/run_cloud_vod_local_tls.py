@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 VIDEO_ID = "123e4567-e89b-42d3-a456-426614174000"
 RENEW_ID = "223e4567-e89b-42d3-a456-426614174000"
 SESSION_ID = "323e4567-e89b-42d3-a456-426614174000"
-VIRTUAL_SIZE = 19_000_000_001
+VIRTUAL_SIZE = 29_000_000_001
 SESSION_OVERSIZE = 3_000_000_000
 PAYLOAD = (bytes(range(251)) * ((12 * 1024 * 1024 + 123) // 251 + 1))[:
     12 * 1024 * 1024 + 123]
@@ -161,7 +161,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.server.range_start_counts.get(range_key, 0) + 1)
             same_range_calls = self.server.range_start_counts[range_key]
         self.send_response(206)
-        total = object_size if path != "/oss/oversize" else 20_000_000_001
+        total = object_size if path != "/oss/oversize" else 10_000 * (5 << 30) + 1
         self.send_header("Content-Range", f"bytes {first}-{last}/{total}")
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Content-Type", "video/quicktime")
