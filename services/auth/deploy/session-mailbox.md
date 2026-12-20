@@ -1,0 +1,22 @@
+# Session 临时投递与可选的 Apple 通知
+
+## 投递范围
+
+查看设备在首次打开房间后协商 `maiim_mailbox=1`，后续仅对该账号、设备槽位、安装标识和房间代次暂存。设备已有的聊天记录仍在本机。服务端将已发布的完整用户和助手消息、删除标记与发布事务一同写入 SQLite。相同消息 ID 的后续修订覆盖前一版并更换收据。执行中的增量、输入操作、审批和停止不进入待投递队列。
+
+暂存最多 7 天，订阅绑定在 28 天没有续订后清除。设备每页接收至多 20 个条目，成功写入本地后提交本页准确的收据。旧收据无法删除同 ID 的新版本。通知送达不删除消息。数据库与 WAL 可能在确认前含有消息正文，应限制文件权限、备份范围及保留时间。账号清理工具已覆盖新增表。
+
+先备份 Session 数据库，再更新转发服务，最后更新客户端。使用集群授权模式时，协调服务和所有候选节点的表结构签名需要同步升级。升级会改变签名，不能混用旧协调服务。单机或同一协调库的部署能在宿主离线时补收。未覆盖独立数据库之间的离线队列迁移。未成功提交到服务端、从未订阅或超期的消息无法承诺恢复。
+
+## 可选 APNs
+
+目前接入单机 Session 服务。已有的前台及后台本地提醒不依赖 APNs。测试推送实际送达需要已启用 Push Notifications 的 App ID、匹配的签名描述文件和服务端 APNs 密钥。参见 [Apple 应用注册说明](https://developer.apple.com/documentation/usernotifications/registering-your-app-with-apns) 和 [服务端发送说明](https://developer.apple.com/documentation/usernotifications/sending-notification-requests-to-apns)。
+
+| 环境 | MaiChat 目标的 Swift 编译条件 | MAICHAT_APNS_ENVIRONMENT | 服务端 MAIIM_APNS_ENV |
+| --- | --- | --- | --- |
+| 开发 | MAICHAT_SESSION_APNS | development | sandbox |
+| 分发 | MAICHAT_SESSION_APNS 和 MAICHAT_APNS_PRODUCTION | production | production |
+
+在 MaiChat 应用目标设置 `MAICHAT_SESSION_ENTITLEMENTS=SessionPush.entitlements`。使用团队的签名配置，检查产物的 aps-environment。非推送构建保持默认值。服务端设置 MAIIM_APNS_TEAM、MAIIM_APNS_KEY_ID、MAIIM_APNS_ENV 和 MAIIM_APNS_KEY_FILE。最后一项只填写运行账号可读的密钥文件路径，推荐用 systemd LoadCredential 提供。不得将密钥内容、设备令牌写入仓库或日志。四项全部省略时推送关闭。
+
+客户端通过下一次已认证的登记更新授权和免打扰偏好。建议验证前台已读不提醒、后台能本地收取时不重复推送、系统挂起时收到通用提醒、点击进入创作中心，以及重新上线后确认清除。服务端等待约 3 秒以允许本机确认，合并通知，不传消息正文，失败退避重试。无网络、系统限制或用户关闭通知时，应用重新连接仍使用队列补收。Android 未接入额外厂商 SDK。
