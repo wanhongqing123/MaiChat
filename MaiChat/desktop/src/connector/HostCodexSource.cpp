@@ -72,6 +72,40 @@ std::optional<MaiConversationMessage> project(const QJsonObject& item, const QSt
     m.parts.push_back(std::move(part));
     return m;
 }
+// A Codex turn can contain several commentary items before its answer.
+// Keep one completed row, keyed by its last text item, for live and history
+// alike. A terminal snapshot may contain the text even without item events.
+std::optional<MaiConversationMessage> turnReply(const QJsonObject& turn, qint64 started, qint64 ended,
+                                                QHash<QString, int> order, QHash<QString, QString> texts) {
+    if (turn["status"] != "completed") return {};
+    const auto items = turn["items"].toArray();
+    // A complete snapshot can fill gaps after attaching mid-turn. Partial
+    // snapshots must preserve the original positions of already seen items.
+    QHash<QString, int> positions;
+    for (const auto& entry : items) {
+        const auto item = entry.toObject();
+        const auto id = value(item, "id");
+        if (id.isEmpty()) continue;
+        if (!positions.contains(id)) positions.insert(id, int(positions.size()));
+        if (!order.contains(id)) order.insert(id, int(order.size()));
+        if (item["type"] == "agentMessage" && item["text"].isString())
+            texts.insert(id, value(item, "text"));
+    }
+    if (positions.size() == order.size()) order = std::move(positions);
+    auto ids = texts.keys();
+    std::sort(ids.begin(), ids.end(), [&](const auto& a, const auto& b) { return order.value(a) < order.value(b); });
+    QStringList paragraphs;
+    QString last;
+    for (const auto& id : ids) {
+        const auto body = texts.value(id);
+        if (body.trimmed().isEmpty()) continue;
+        last = id;
+        paragraphs.append(body);
+    }
+    if (last.isEmpty()) return {};
+    return project({{"type", "agentMessage"}, {"id", last}, {"text", paragraphs.join("\n\n")}},
+                   value(turn, "id"), started + order.value(last), true, ended);
+}
 } // namespace
 
 HostCodexConnection::HostCodexConnection(QString account, QObject* parent)
@@ -364,7 +398,7 @@ void HostCodexSource::close() {
     handler_ = {};
     approvals_.clear();
     questions_.clear();
-    liveItems_.clear();
+    replyItems_.clear();
     shells_.clear();
     policyRequest_.clear();
     requestedPolicy_.reset();
@@ -377,7 +411,9 @@ void HostCodexSource::failure(const std::string& request, const QString& message
     changed();
 }
 void HostCodexSource::updateTurn(const QString& id, qint64 started) {
+    if (turn_ == id) return; // Reattachment may repeat the start notification.
     ++turnRevision_;
+    replyItems_.clear();
     outcome_.clear();
     fresh_ = false;
     turn_ = id;
@@ -525,18 +561,24 @@ void HostCodexSource::history(const MaiConversationCommand& command, const MaiCo
                 const bool running = t["status"] == "inProgress";
                 // A slow snapshot must not restart an already completed turn.
                 if (first && running && turn_.isEmpty() && revision == turnRevision_) updateTurn(turn, start);
-                int offset = 0;
+                const auto end = t["completedAt"].toInteger() * 1000;
+                QHash<QString, int> order;
                 for (auto item : t["items"].toArray()) {
                     const auto itemId = value(item.toObject(), "id");
+                    if (itemId.isEmpty()) continue;
+                    if (!order.contains(itemId)) order.insert(itemId, int(order.size()));
+                    const auto offset = order.value(itemId);
                     if (running && turn_ == turn) itemOrder_.insert(itemId, offset);
-                    if (running && turn_ == turn && item.toObject()["type"] == "agentMessage")
-                        liveItems_.insert(value(item.toObject(), "id"));
-                    auto m = project(item.toObject(), turn, start + offset++, !running, t["completedAt"].toInteger() * 1000);
+                    // History can contain a draft even after interruption.
+                    if (item.toObject()["type"] == "agentMessage") continue;
+                    auto m = project(item.toObject(), turn, start + offset, !running, end);
                     if (m) {
                         rememberShell(item.toObject(), *m, true);
                         page.messages.push_back(std::move(*m));
                     }
                 }
+                if (auto reply = turnReply(t, start, end, {}, {}))
+                    page.messages.push_back(std::move(*reply));
             }
             publish(std::move(page));
         });
@@ -795,10 +837,11 @@ void HostCodexSource::receive(const QJsonObject& msg) {
     const auto t = p["turn"].toObject();
     if (method == "turn/started" && !value(t, "id").isEmpty()) {
         updateTurn(value(t, "id"), t["startedAt"].toInteger() * 1000);
-    } else if (method == "turn/completed" && t["id"] == turn_) {
+    } else if (method == "turn/completed" && !turn_.isEmpty() && t["id"] == turn_) {
         ++turnRevision_;
         const auto finished = std::exchange(turn_, {});
-        liveItems_.clear();
+        auto reply = turnReply(t, turnStarted_, QDateTime::currentMSecsSinceEpoch(),
+                               std::exchange(itemOrder_, {}), std::exchange(replyItems_, {}));
         for (const auto& key : approvals_.keys()) {
             if (questions_.remove(key))
                 publish(MaiConversationQuestionRemoved{bytes(key)});
@@ -808,6 +851,8 @@ void HostCodexSource::receive(const QJsonObject& msg) {
         approvals_.clear();
         if (!pendingInput_.isEmpty())
             failure(bytes(std::exchange(pendingInput_, {})), tr("未收到输入回执，已保留草稿"));
+        // Deliver the committed row before the idle event clears the turn.
+        if (reply) publish(std::move(*reply));
         publish(MaiConversationActivity{bytes(finished), false});
         const auto state = t["status"] == "completed"     ? MaiConversationTurnState::Completed
                            : t["status"] == "interrupted" ? MaiConversationTurnState::Canceled
@@ -841,19 +886,24 @@ void HostCodexSource::receive(const QJsonObject& msg) {
         const auto item = p["item"].toObject();
         const auto turn = value(p, "turnId");
         if (!turn_.isEmpty() && turn != turn_) return;
-        // A streamed item and its completed/replayed version must upsert
-        // the same room message. Codex timestamps turns in seconds.
+        // Count hidden text items too: the row key uses the item's position
+        // within the turn and must match a later history read.
         const auto itemId = value(item, "id");
+        if (itemId.isEmpty() || turn.isEmpty()) return;
+        if (item["type"] == "agentMessage" && turn != turn_) return;
         if (!itemOrder_.contains(itemId)) itemOrder_.insert(itemId, int(itemOrder_.size()));
+        if (item["type"] == "agentMessage") {
+            // item/completed closes a segment, not the whole turn. Repeated
+            // snapshots replace that segment. Ignore text deltas entirely.
+            if (method == "item/completed" && item["text"].isString())
+                replyItems_.insert(itemId, value(item, "text"));
+            return;
+        }
         const auto now = QDateTime::currentMSecsSinceEpoch();
         auto row = project(item, turn, turnStarted_ ? turnStarted_ + itemOrder_.value(itemId) : now,
                            method == "item/completed", now);
         if (!row) return;
         rememberShell(item, *row, false);
-        if (method == "item/started")
-            liveItems_.insert(value(item, "id"));
-        else
-            liveItems_.remove(value(item, "id"));
         if (row->role == MaiConversationRole::User && !pendingInput_.isEmpty() && item["clientId"] == pendingInput_) {
             if (needsTitle_ && !row->parts.empty()) {
                 // Give simultaneous new threads distinct labels as soon as
@@ -868,9 +918,5 @@ void HostCodexSource::receive(const QJsonObject& msg) {
             return;
         }
         publish(std::move(*row));
-    } else if (method == "item/agentMessage/delta" && p["turnId"] == turn_) {
-        const auto id = value(p, "itemId");
-        if (!id.isEmpty() && liveItems_.contains(id))
-            publish(MaiConversationTextDelta{bytes(turn_ + "/" + id), bytes(id), bytes(value(p, "delta"))});
     }
 }

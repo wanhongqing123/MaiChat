@@ -32,6 +32,7 @@ int fixture() {
     const QJsonObject turn{{"id", "real-turn"}, {"status", "inProgress"}, {"startedAt", 1700000000}};
     const bool localReport = qEnvironmentVariableIsSet("MAICHAT_TEST_STATUS_ACCOUNT");
     int catalogs = 0;
+    QJsonObject snapshot;
     QSet<QString> loaded;
     QSet<QString> cleared;
     for (std::string line; std::getline(std::cin, line);) {
@@ -101,6 +102,10 @@ int fixture() {
         else if (method == "thread/sample" && p["expectedTurnId"] == "older")
             reply({{"text", p["prompt"]}, {"sourceTurnId", "older"}});
         else if (method == "thread/turns/list") {
+            if (!snapshot.isEmpty()) {
+                reply({{"data", QJsonArray{snapshot}}});
+                continue;
+            }
             if (cleared.contains(tid)) {
                 reply({{"data", QJsonArray{}}});
                 continue;
@@ -144,6 +149,31 @@ int fixture() {
             const QJsonObject ai{{"type", "agentMessage"}, {"id", "assistant"}, {"text", ""}};
             notify("item/started", {{"item", ai}});
             notify("item/agentMessage/delta", {{"itemId", "assistant"}, {"delta", other ? "stream B" : "stream"}});
+            const auto prompt = p["input"].toArray().at(0).toObject()["text"].toString();
+            if (prompt.startsWith("boundary-")) {
+                QJsonObject first{{"type","agentMessage"},{"id","assistant"},{"text","progress"}};
+                QJsonObject tool{{"type","commandExecution"},{"id","cmd"},{"status","completed"},{"command","pwd"}};
+                QJsonObject last{{"type","agentMessage"},{"id","final"},{"text","done"}};
+                const bool snapshotOnly = prompt == "boundary-snapshot";
+                if (!snapshotOnly) {
+                    notify("item/completed", {{"item",first}});
+                    notify("item/completed", {{"item",first}});
+                }
+                notify("item/completed", {{"item",tool}});
+                if (!snapshotOnly) notify("item/completed", {{"item",last}});
+                snapshot = running;
+                snapshot["items"] = QJsonArray{user,first,tool,last};
+                snapshot["status"] = snapshotOnly ? QString("completed") : prompt.mid(9);
+                if (snapshot["status"] != "inProgress") {
+                    // Some hosts omit items from the final turn event.
+                    auto end = snapshot;
+                    if (!snapshotOnly && snapshot["status"] == "completed") end.remove("items");
+                    notify("turn/completed", {{"turn",end}});
+                    notify("turn/completed", {{"turn",end}});
+                    notify("item/completed", {{"item",first}});
+                }
+                continue;
+            }
             send(
                 {{"id", other ? 18 : 17},
                  {"method", "item/commandExecution/requestApproval"},
@@ -358,6 +388,60 @@ class HostCodexConnectorTest final : public QObject {
         host.disconnectHost();
     }
 
+    void replyBoundary_data() {
+        QTest::addColumn<QString>("status");
+        for (auto status : {"completed", "snapshot", "failed", "interrupted", "inProgress"})
+            QTest::newRow(status) << QString(status);
+    }
+
+    void replyBoundary() {
+        QFETCH(QString, status);
+        HostCodexConnection host("owner");
+        QSignalSpy rows(&host, &HostCodexConnection::catalogPage), selected(&host, &HostCodexConnection::selected);
+        host.connectHost(QCoreApplication::applicationFilePath(), false);
+        QTRY_COMPARE(rows.size(), 1);
+        host.selectThread("host-thread");
+        QTRY_COMPARE(selected.size(), 1);
+        auto src = host.source("host-thread");
+        MaiConversationScope scope{{"host-codex", "owner", "host-thread"}, 5};
+        int tools = 0, deltas = 0, ended = 0, receipts = 0;
+        std::vector<MaiConversationMessage> replies;
+        std::optional<MaiConversationHistoryResult> page;
+        const auto reply = [](const MaiConversationMessage& m) {
+            return m.role == MaiConversationRole::Assistant && m.parts.front().kind == MaiConversationPartKind::Text;
+        };
+        src->open(scope, [&](const MaiConversationEvent& e) {
+            if (auto* m = std::get_if<MaiConversationMessage>(&e.body)) {
+                if (reply(*m)) replies.push_back(*m);
+                if (m->parts.front().kind == MaiConversationPartKind::Tool) ++tools;
+            }
+            if (auto* h = std::get_if<MaiConversationHistoryResult>(&e.body)) page = *h;
+            receipts += std::holds_alternative<MaiConversationInputReceipt>(e.body);
+            deltas += std::holds_alternative<MaiConversationTextDelta>(e.body);
+            ended += std::holds_alternative<MaiConversationTurnOutcome>(e.body);
+        });
+        src->dispatch({scope,"prompt",MaiConversationSend{"boundary-" + status.toStdString()}});
+        QTRY_COMPARE(tools, 1);
+        QCOMPARE(receipts, 1);
+        if (status != "inProgress") QTRY_COMPARE(ended, 1);
+        src->dispatch({scope,"read",MaiConversationHistoryRead{}});
+        QTRY_VERIFY(page.has_value());
+        QCOMPARE(deltas, 0);
+        const int expected = (status == "completed" || status == "snapshot") ? 1 : 0;
+        QCOMPARE(int(replies.size()), expected);
+        QCOMPARE(std::count_if(page->messages.begin(),page->messages.end(),reply), expected);
+        if (expected) {
+            const auto& result = replies.front();
+            QCOMPARE(result.parts.front().text, std::string("progress\n\ndone"));
+            QVERIFY(result.completedMillis > 0);
+            const auto& saved = page->messages.back();
+            QCOMPARE(saved.id, result.id);
+            QCOMPARE(saved.createdMillis, result.createdMillis);
+            QCOMPARE(saved.parts.front().text, result.parts.front().text);
+        }
+        host.disconnectHost();
+    }
+
     void independentHostRoundTrip() {
         HostCodexConnection s("owner");
         QSignalSpy rows(&s, &HostCodexConnection::catalogPage), selection(&s, &HostCodexConnection::selected);
@@ -396,13 +480,13 @@ class HostCodexConnectorTest final : public QObject {
         src->dispatch({stale, "stale", MaiConversationSend{"not sent"}});
         src->dispatch({scope, "one", MaiConversationSend{"first"}});
         QTRY_VERIFY(!ticket.empty());
-        QCOMPARE(streamed, 1);
+        QCOMPARE(streamed, 0);
         QCOMPARE(receipts, QStringList{"one"});
         src->dispatch({scope, "deny", MaiConversationPermissionDecision{ticket, "decline"}});
-        QTRY_COMPARE(denied, 1);
         QTRY_VERIFY(!question.empty());
+        QCOMPARE(denied, 0);
         src->dispatch({scope, "answer", MaiConversationQuestionAnswer{question, {{"here"}}}});
-        QTRY_VERIFY(answered);
+        // An accepted question may produce text before a later interruption.
         src->dispatch({scope, "again", MaiConversationPermissionDecision{ticket, "accept"}});
         QCOMPARE(errors, 1);
         src->dispatch({scope, "two", MaiConversationSend{"second"}});
@@ -410,6 +494,7 @@ class HostCodexConnectorTest final : public QObject {
         QCOMPARE(receipts.back(), QString("two"));
         src->dispatch({scope, "cancel", MaiConversationInterrupt{"real-turn"}});
         QTRY_COMPARE(ended, 1);
+        QVERIFY(!answered && !denied && !streamed);
         s.disconnectHost();
         QVERIFY(!src->capabilities().send);
         s.connectHost(QCoreApplication::applicationFilePath(), false);
@@ -466,8 +551,7 @@ class HostCodexConnectorTest final : public QObject {
         b->dispatch({sb, "same-input", MaiConversationSend{"B"}});
         QTRY_VERIFY(!ticketB.empty());
         QVERIFY(ticketA != ticketB && a->busy() && b->busy());
-        QCOMPARE(streamA, std::string("stream"));
-        QCOMPARE(streamB, std::string("stream B"));
+        QVERIFY(streamA.empty() && streamB.empty());
         b->dispatch({sb, "cross", MaiConversationPermissionDecision{ticketA, "accept"}});
         b->dispatch({sb, "wrong-turn", MaiConversationInterrupt{"real-turn"}});
         QCOMPARE(rejected, 2);
@@ -644,7 +728,7 @@ class HostCodexConnectorTest final : public QObject {
         QTRY_VERIFY_WITH_TIMEOUT(terminal, 15000);
         QVERIFY(live);
         QVERIFY(answer);
-        QVERIFY(deltas);
+        QVERIFY(!deltas);
         QCOMPARE(receipt, !attach);
         src->dispatch({scope, "history", MaiConversationHistoryRead{}});
         QTRY_VERIFY(history);

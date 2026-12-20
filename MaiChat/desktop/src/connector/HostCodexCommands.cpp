@@ -154,7 +154,7 @@ void HostCodexSource::runCommand(const QString& name, const QString& argument, C
                 notice_.clear();
                 shells_.clear();
                 itemOrder_.clear();
-                liveItems_.clear();
+                replyItems_.clear();
                 publish(MaiConversationUsage{});
             }
             changed();

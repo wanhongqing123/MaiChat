@@ -164,11 +164,16 @@ void sharedConnectorOverWss() {
     auto session = host.session("host-thread");
     auto local = session->port(MaiConversationSession::Access::Local);
     MaiConversationBinding binding;
-    int inputs = 0, answers = 0, finished = 0;
+    int inputs = 0, answers = 0, finished = 0, remoteReplies = 0;
+    bool premature = false;
     local->open(binding.activate(session->identity()), [&](const MaiConversationEvent& event) {
         if (auto* message = std::get_if<MaiConversationMessage>(&event.body)) {
             inputs += message->role == MaiConversationRole::User;
-            answers += !message->parts.empty() && message->parts.front().text == "A finished";
+            if (message->role == MaiConversationRole::Assistant && !message->parts.empty() &&
+                message->parts.front().kind == MaiConversationPartKind::Text) {
+                premature |= !message->completedMillis || message->parts.front().text != "A finished";
+                ++answers;
+            }
         }
         finished += std::holds_alternative<MaiConversationTurnOutcome>(event.body);
     });
@@ -193,8 +198,10 @@ void sharedConnectorOverWss() {
     owner.setConnectedHandler([&] { sync.connectionReady(); connected = true; });
     owner.setDisconnectedHandler([&] { sync.connectionLost(); connected = false; });
     phone.setConnectedHandler([&] {
+        // Negotiate the same Session protocol as a signed-in phone.
         phone.request("session-sync/presence", "POST",
-                      {{"device_id", "owned-phone"}, {"name", "Phone"}, {"sessions", QJsonArray{}}},
+                      {{"device_id", "owned-phone"}, {"name", "Phone"}, {"sessions", QJsonArray{}},
+                       {"maiim_version", 1}, {"maiim_controls", 1}, {"maiim_actions", 1}, {"maiim_parts", 1}},
                       [&](const auto&, const QString& error) { registered = error.isEmpty(); });
     });
     phone.setCatalogHandler([&](const auto& rows) { viewer.acceptCatalog(rows); });
@@ -206,9 +213,16 @@ void sharedConnectorOverWss() {
             results.insert(packet["request_id"].toString(), packet["result"]);
         const auto permissions = packet["permissions"].toArray();
         if (!permissions.isEmpty()) ticket = permissions.first().toObject()["id"].toString();
-        for (auto message : packet["messages"].toArray())
-            for (auto part : message.toObject()["parts"].toArray())
+        for (auto message : packet["messages"].toArray()) {
+            const auto row = message.toObject();
+            if (row["role"] != "assistant") continue;
+            for (auto part : row["parts"].toArray()) {
+                if (part.toObject()["kind"] != "text") continue;
+                ++remoteReplies;
+                premature |= row["active"].toBool() || part.toObject()["text"] != "A finished";
                 published |= part.toObject()["text"] == "A finished";
+            }
+        }
     });
     owner.start();
     phone.start();
@@ -218,6 +232,13 @@ void sharedConnectorOverWss() {
     QTRY_VERIFY_WITH_TIMEOUT(!sync.remoteDevices().isEmpty() && viewer.remoteSessions().size() == 1, 10000);
     const auto room = viewer.remoteSessions().first().toObject();
     QCOMPARE(room["id"].toString(), id);
+    // Opening the local page establishes the subscription. Pre-open host
+    // transcripts must not appear on the remote device.
+    bool opened = false;
+    viewer.requestRemoteHistory(room, {}, 8, [&](const auto& page, const QString& error) {
+        opened = error.isEmpty() && page["messages"].toArray().isEmpty();
+    });
+    QTRY_VERIFY(opened);
     // An IM route update alone does not change the account owning the grant.
     sync.setConversationOwner({"owned", "updated-im-route"}, [] { return true; });
     QVERIFY(sync.isShared(id));
@@ -281,17 +302,25 @@ void sharedConnectorOverWss() {
     QVERIFY(!receipt.toObject()["user_message_id"].toString().isEmpty());
     viewer.sendRemoteCommand(room, prompt, accepted);
     QTRY_VERIFY_WITH_TIMEOUT(results.contains(promptId), 10000);
-    QCOMPARE(results[promptId].toObject(), receipt.toObject());
+    // Repeated command receipts can omit the original display-only payload.
+    QVERIFY(results[promptId].toObject()["ok"].toBool());
+    QCOMPARE(results[promptId].toObject()["user_message_id"], receipt.toObject()["user_message_id"]);
     QTRY_VERIFY_WITH_TIMEOUT(!ticket.isEmpty(), 10000);
+    QCOMPARE(answers, 0);
+    QCOMPARE(remoteReplies, 0);
+    QVERIFY(!premature);
     viewer.sendRemoteCommand(room, {{"action", "permission"}, {"requestId", approvalId},
                                     {"id", ticket}, {"decision", "approved"}}, accepted);
     QTRY_VERIFY_WITH_TIMEOUT(results[approvalId].toObject()["ok"].toBool() && published && finished == 1, 10000);
     QCOMPARE(inputs, 1);
     QCOMPARE(answers, 1);
+    QCOMPARE(remoteReplies, 1);
+    QVERIFY(!premature);
     viewer.requestRemoteHistory(room, {}, 8, [&](const auto& page, const QString& error) {
         const auto bytes = QJsonDocument(page).toJson(QJsonDocument::Compact);
         history = error.isEmpty() && bytes.contains("[图片]") && (imageOnly || bytes.contains("test input")) &&
-                  bytes.contains("A finished") && bytes.contains("saved answer");
+                  bytes.contains("A finished") && !bytes.contains("saved answer") &&
+                  !bytes.contains("stream") && page["messages"].toArray().size() == 2;
     });
     QTRY_VERIFY_WITH_TIMEOUT(history, 10000);
     sync.unshareConversation(id);
@@ -301,6 +330,13 @@ void sharedConnectorOverWss() {
     QVERIFY(rejected);
     QVERIFY(local->capabilities().send);
 
+    // Allow the turn-delivery regression to run without a friend authority.
+    // The default suite continues through all cross-account checks below.
+    if (config["sameAccountOnly"].toBool()) {
+        host.disconnectHost();
+        QTRY_VERIFY_WITH_TIMEOUT(QCoreApplication::instance()->findChildren<QProcess*>().isEmpty(), 5000);
+        return;
+    }
     // The friend has a separate account and can only address the opaque
     // published room through the authenticated device socket.
     DesktopSessionSyncChannel visitor(url, [&] { return config["visitor"].toString(); }, nullptr, ca);

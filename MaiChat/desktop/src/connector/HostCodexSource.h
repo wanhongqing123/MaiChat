@@ -114,7 +114,9 @@ class HostCodexSource final : public QObject, public MaiConversationSource {
     quint64 generation_ = 0, sequence_ = 0;
     QHash<QString, QJsonValue> approvals_;
     QHash<QString, QStringList> questions_;
-    QSet<QString> liveItems_;
+    // Only completed text items from the active turn. Neither deltas nor
+    // unfinished turns may enter the local timeline or shared Session feed.
+    QHash<QString, QString> replyItems_;
     quint64 turnRevision_ = 0;
     qint64 turnStarted_ = 0;
     QHash<QString, int> itemOrder_;

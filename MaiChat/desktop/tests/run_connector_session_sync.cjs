@@ -13,7 +13,8 @@ const { openSessionSyncStore } = require('../../../services/auth/session-sync-st
 const { createSessionSyncService } = require('../../../services/auth/session-sync-service')
 
 async function run(imageOnly, mixed = false) {
-  if (process.argv.length !== 3) throw new Error('Expected the desktop build bin directory')
+  const sameAccountOnly = process.argv[3] === '--same-account'
+  if (process.argv.length !== (sameAccountOnly ? 4 : 3)) throw new Error('Expected bin directory [--same-account]')
   const bin = path.resolve(process.argv[2])
   const win = process.platform === 'win32'
   const executable = name => path.join(bin, name + (win ? '.exe' : ''))
@@ -97,7 +98,7 @@ async function run(imageOnly, mixed = false) {
       ['originalDynamicCallThroughSharedTools:sync-connector-wss'],
       { cwd: temp, env, stdio: ['pipe', 'inherit', 'inherit'], windowsHide: true, timeout: 90000 })
     const done = once(child, 'close')
-    child.stdin.end(JSON.stringify({ url, owner, phone, visitor, attachment, imageOnly, doc: mixed ? doc : null, ca: cert.toString('base64') }) + '\n')
+    child.stdin.end(JSON.stringify({ url, owner, phone, visitor, sameAccountOnly, attachment, imageOnly, doc: mixed ? doc : null, ca: cert.toString('base64') }) + '\n')
     const [code] = await done
     if (code !== 0) throw new Error('Connector WSS test failed')
     if (reads !== (mixed ? 3 : 2)) throw new Error('Expected downloads for the account switch and valid prompt only')
