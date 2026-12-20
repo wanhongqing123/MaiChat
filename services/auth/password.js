@@ -6,14 +6,31 @@ const { promisify } = require('node:util');
 const scrypt = promisify(callbackScrypt);
 const COST = Object.freeze({ N: 1 << 15, r: 8, p: 3, maxmem: 64 * 1024 * 1024 });
 
+// Count Unicode code points for new user passwords only. Existing hashes
+// retain their original verification limit, including long passphrases.
+const PASSWORD_LENGTH_ERROR = 'Password must be 6-32 characters';
+
 function validPassword(password) {
-  // 密码登录是单因素；允许长密码短语与粘贴，不强制字符种类。
-  return typeof password === 'string' && [...password].length >= 15 &&
-    [...password].length <= 128 && Buffer.byteLength(password, 'utf8') <= 512;
+  if (typeof password !== 'string' || password.length > 64) return false;
+  const count = [...password].length;
+  return count >= 6 && count <= 32;
 }
 
 async function hashPassword(password) {
-  if (!validPassword(password)) throw new Error('Password must be 15-128 characters');
+  if (!validPassword(password)) throw new Error(PASSWORD_LENGTH_ERROR);
+  return derivePasswordHash(password);
+}
+
+// Administrator-provisioned test identities have a separate policy. The
+// deployment probes use generated credentials longer than 32 characters.
+function validTestPassword(password) {
+  if (typeof password !== 'string' || password.length > 256) return false;
+  const count = [...password].length;
+  return count >= 15 && count <= 128;
+}
+
+async function hashTestPassword(password) {
+  if (!validTestPassword(password)) throw new Error('Test password must be 15-128 characters');
   return derivePasswordHash(password);
 }
 
@@ -49,4 +66,5 @@ async function verifyPassword(password, encoded) {
   return timingSafeEqual(actual, expected);
 }
 
-module.exports = { validPassword, hashPassword, hashImportedTestPassword, verifyPassword };
+module.exports = { PASSWORD_LENGTH_ERROR, validPassword, hashPassword, verifyPassword,
+  validTestPassword, hashTestPassword, hashImportedTestPassword };

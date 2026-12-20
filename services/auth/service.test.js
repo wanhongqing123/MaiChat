@@ -777,6 +777,41 @@ test('desktop phone in account_id uses the existing phone identity and throttlin
   assert.equal((await login({phone:'invalid',account_id:'13900000001'})).statusCode, 400);
 });
 
+test('password changes count code points and still require recent authentication', async t => {
+  const setup = fixture();
+  t.after(() => setup.db.close());
+  const change = (value, token) => setup.call('POST', '/v1/auth/password/set',
+    { new_password: value }, token);
+  const minimum = 'a'.repeat(5) + '🙂';
+  assert.equal((await change(minimum)).statusCode, 401);
+  const initial = await signInWithSms(setup);
+  const token = initial.body.access_token;
+  for (const bad of ['🙂'.repeat(5), 'a'.repeat(33)])
+    assert.equal((await change(bad, token)).statusCode, 400);
+  for (const password of [minimum, '🙂'.repeat(32)]) {
+    assert.equal((await change(password, token)).statusCode, 200);
+    const login = await setup.call('POST', '/v1/auth/password/login',
+      { phone: '13900000001', device_slot: 'windows', password });
+    assert.equal(login.statusCode, 200);
+    assert.equal(login.body.user.id, initial.body.user.id);
+  }
+  setup.advance(601000);
+  assert.equal((await change(minimum, token)).statusCode, 403);
+});
+
+test('existing passwords longer than the new setting limit still sign in', async t => {
+  const setup = fixture();
+  t.after(() => setup.db.close());
+  const initial = await signInWithSms(setup);
+  const password = '🙂'.repeat(128);
+  const encoded = await require('./password').hashImportedTestPassword(password);
+  setup.db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(encoded, initial.body.user.id);
+  const logged = await setup.call('POST', '/v1/auth/password/login',
+    { phone: '13900000001', device_slot: 'windows', password });
+  assert.equal(logged.statusCode, 200);
+  assert.equal(logged.body.user.id, initial.body.user.id);
+});
+
 test('password login, refresh rotation, and logout preserve account identity', async () => {
   const setup = fixture();
   const sent = await setup.call('POST', '/v1/auth/sms/challenge', { phone: '13900000001' });
@@ -784,7 +819,7 @@ test('password login, refresh rotation, and logout preserve account identity', a
     phone: '13900000001', challenge_id: sent.body.challenge_id,
     code: setup.messages[0].code
   });
-  const password = 'a long passphrase for this account';
+  const password = 'a long account passphrase';
   assert.equal((await setup.call('POST', '/v1/auth/password/set',
     { new_password: password }, initial.body.access_token)).statusCode, 200);
   const bad = await setup.call('POST', '/v1/auth/password/login',
@@ -847,11 +882,17 @@ test('password reset revokes old sessions', async () => {
   setup.advance(61_000);
   const reset = await setup.call('POST', '/v1/auth/sms/challenge',
     { phone: '13900000001', purpose: 'reset' });
-  const changed = await setup.call('POST', '/v1/auth/password/reset', {
+  // Length errors must not consume the SMS challenge.
+  const submit = new_password => setup.call('POST', '/v1/auth/password/reset', {
     phone: '13900000001', challenge_id: reset.body.challenge_id,
-    code: setup.messages[1].code, new_password: 'another long passphrase for account',
-    device_slot: 'android_phone'
+    code: setup.messages[1].code, new_password, device_slot: 'android_phone'
   });
+  for (const invalid of ['a'.repeat(5), 'a'.repeat(33)]) {
+    const result = await submit(invalid);
+    assert.equal(result.statusCode, 400);
+    assert.equal(result.body.error, 'Password must be 6-32 characters');
+  }
+  const changed = await submit('a'.repeat(6));
   assert.equal(changed.statusCode, 200);
   assert.equal(changed.body.device_slot, 'android_phone');
   assert.equal((await setup.call('GET', '/v1/auth/me', {}, login.body.access_token)).statusCode, 401);

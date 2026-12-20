@@ -69,15 +69,16 @@ public class AccountPasswordRequestsTest {
         catch (IllegalStateException expected) {}
     }
 
-    @Test public void passwordsUseServerCodepointAndUtf8BoundsWithoutNormalization() {
+    @Test public void newPasswordsUseServerCodepointBoundsWithoutNormalization() {
         assertFalse(MaiAccountPasswordRequests.isValidPassword("short", "short"));
         String valid = "a safe long passphrase";
         assertTrue(MaiAccountPasswordRequests.isValidPassword(valid, valid));
         assertFalse(MaiAccountPasswordRequests.isValidPassword(valid, valid + " "));
         String emoji = new String(Character.toChars(0x1f642));
-        String fifteen = String.join("", java.util.Collections.nCopies(15, emoji));
-        assertTrue(MaiAccountPasswordRequests.isValidPassword(fifteen, fifteen));
-        String maximum = String.join("", java.util.Collections.nCopies(128, emoji));
+        String five = String.join("", java.util.Collections.nCopies(5, emoji));
+        assertFalse(MaiAccountPasswordRequests.isValidPassword(five, five));
+        assertTrue(MaiAccountPasswordRequests.isValidPassword(five + emoji, five + emoji));
+        String maximum = String.join("", java.util.Collections.nCopies(32, emoji));
         assertTrue(MaiAccountPasswordRequests.isValidPassword(maximum, maximum));
         String excessive = maximum + "a";
         assertFalse(MaiAccountPasswordRequests.isValidPassword(excessive, excessive));

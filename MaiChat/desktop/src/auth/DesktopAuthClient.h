@@ -84,6 +84,8 @@ public:
     void loginWithPassword(const QString& accountId, const QString& password,
                            Completion completion);
     // 密码只交给普通鉴权请求；回调仅返回固定错误码，不能带回密码或服务端原文。
+    // 仅设置新密码时限制长度，登录仍接受旧版已保存的长密码。
+    static bool validNewPassword(const QString& password);
     using PasswordCompletion = std::function<void(const QString& errorCode)>;
     void setPassword(const QString& password, PasswordCompletion completion);
     void updateNickname(const QString& nickname, Completion completion);

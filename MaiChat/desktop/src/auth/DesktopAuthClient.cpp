@@ -810,11 +810,16 @@ void DesktopAuthClient::updateNickname(const QString& nickname, Completion compl
     });
 }
 
+// 表单与提交共用 Unicode 码点计数，避免补充平面字符被算成两个。
+bool DesktopAuthClient::validNewPassword(const QString& password) {
+    const auto count = password.toUcs4().size();
+    return count >= 6 && count <= 32;
+}
+
 // 密码由本地表单调用，不经过 Agent 参数、结果、历史或诊断。服务端确认字段
 // 必须是布尔 true；只依赖 HTTP 200 会把未修改或畸形回复误报为成功。
 void DesktopAuthClient::setPassword(const QString& password, PasswordCompletion completion) {
-    const int characters = password.toUcs4().size();
-    if (characters < 15 || characters > 128 || password.toUtf8().size() > 512) {
+    if (!validNewPassword(password)) {
         if (completion) completion(QStringLiteral("invalid_input"));
         return;
     }

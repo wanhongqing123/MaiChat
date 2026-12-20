@@ -4201,7 +4201,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         confirmation.setHint("再次输入新密码");
         confirmation.setContentDescription("再次输入新密码");
         TextView help = MaiChatTheme.label(this,
-            "密码须为 15–128 个字符；修改前须在最近 10 分钟内登录。保存后其他设备需重新登录，当前设备保持登录。", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.SECONDARY);
+            "密码须为 6–32 个字符。修改前须在最近 10 分钟内登录。保存后其他设备需重新登录，当前设备保持登录。", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.SECONDARY);
         form.addView(help, matchWrap());
         TextView result = MaiChatTheme.label(this, "", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.DANGER);
         form.addView(result, matchWrap());

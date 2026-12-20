@@ -785,6 +785,11 @@ void LoginDialogTest::accountPasswordLoginUsesServerSignedCredential() {
 
 // 普通鉴权 API 只把服务端布尔 true 当成功；密码不经工具，也不把服务端原文当结果。
 void LoginDialogTest::passwordChangeRequiresServerConfirmationAndRecentLogin() {
+    const auto emoji = QString::fromUcs4(U"🙂");
+    QVERIFY(!DesktopAuthClient::validNewPassword(emoji.repeated(5)));
+    QVERIFY(DesktopAuthClient::validNewPassword(emoji.repeated(6)));
+    QVERIFY(DesktopAuthClient::validNewPassword(emoji.repeated(32)));
+    QVERIFY(!DesktopAuthClient::validNewPassword(emoji.repeated(33)));
     FakeQrServer server;
     DesktopAuthClient auth(nullptr, server.url(), false);
     bool signedIn = false;

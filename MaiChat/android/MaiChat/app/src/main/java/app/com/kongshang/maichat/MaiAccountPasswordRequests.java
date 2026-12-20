@@ -3,7 +3,6 @@
 package com.kongshang.maichat;
 
 import java.util.LinkedHashMap;
-import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -77,7 +76,8 @@ public final class MaiAccountPasswordRequests {
     public static boolean isValidPassword(String password, String confirmation) {
         if (password == null || !password.equals(confirmation)) return false;
         int length = password.codePointCount(0, password.length());
-        return length >= 15 && length <= 128 && password.getBytes(StandardCharsets.UTF_8).length <= 512;
+        // 仅在设置时按码点限制长度，登录仍可使用旧版长密码。
+        return length >= 6 && length <= 32;
     }
 
     public void dismiss(String id) {

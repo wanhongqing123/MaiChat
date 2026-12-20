@@ -7,7 +7,8 @@ const { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEq
 const { generatePngQrCode } = require('@juit/qrcode');
 const { createUserSig } = require('./usersig');
 const { remoteDesktopCredential } = require('./remote-desktop-credential');
-const { hashPassword, validPassword, verifyPassword } = require('./password');
+const { PASSWORD_LENGTH_ERROR, hashPassword, validPassword, verifyPassword,
+  validTestPassword, hashTestPassword } = require('./password');
 const { createFriendService } = require('./friends');
 const { createVideoCircleService } = require('./video-circle-service');
 const { createCloudDriveService } = require('./cloud-drive-service');
@@ -115,7 +116,7 @@ function createAuthService(options) {
   const socialSubjectHash = (provider, appId, subject) =>
     keyedHash(`social:${provider}:${JSON.stringify([appId, subject])}`);
   const randomToken = () => randomBytes(32).toString('base64url');
-  const dummyHash = hashPassword('unregistered-account-dummy-password');
+  const dummyHash = hashPassword('unregistered-account-dummy');
   const friends = createFriendService({ db, now, normalizePhone,
     lookupTimes: friendLookupTimes });
   const videoCircle = options.videoCircle ? createVideoCircleService({
@@ -628,7 +629,7 @@ function createAuthService(options) {
   }
 
   async function createTestAccount(accountId, password) {
-    if (!validAccountId(accountId) || !validPassword(password))
+    if (!validAccountId(accountId) || !validTestPassword(password))
       return json(400, { error: 'Invalid account ID or password' });
     if (db.prepare('SELECT 1 FROM users WHERE id=? OR account_id=? OR im_user_id=?')
       .get(accountId, accountId, accountId))
@@ -641,7 +642,7 @@ function createAuthService(options) {
         return json(503, { error: 'Could not verify the IM account ID' });
       }
     }
-    const encoded = await hashPassword(password);
+    const encoded = await hashTestPassword(password);
     return db.transaction(() => {
       if (db.prepare('SELECT 1 FROM users WHERE id=? OR account_id=? OR im_user_id=?')
         .get(accountId, accountId, accountId))
@@ -690,7 +691,7 @@ function createAuthService(options) {
     if (now() - session.auth_time > 10 * MINUTE)
       return json(403, { error: 'Sign in again before changing the password' });
     if (!validPassword(body?.new_password))
-      return json(400, { error: 'Password must be 15-128 characters' });
+      return json(400, { error: PASSWORD_LENGTH_ERROR });
     const encoded = await hashPassword(body.new_password);
     return db.transaction(() => {
       const current = db.prepare(`SELECT sessions.revoked_at,sessions.revoked_reason,
@@ -888,7 +889,7 @@ function createAuthService(options) {
     if (body?.age_confirmed_14_plus !== true)
       return json(403, { error: 'Minimum age confirmation required' });
     if (!validPassword(body?.new_password))
-      return json(400, { error: 'Password must be 15-128 characters' });
+      return json(400, { error: PASSWORD_LENGTH_ERROR });
     const device = mobileDevice(body, requireDeviceSlot);
     if (!device) return mobileDeviceError(body);
     // 先核验一次性码，再做耗 CPU 的密码哈希；否则未登录者可用假码耗尽服务器。

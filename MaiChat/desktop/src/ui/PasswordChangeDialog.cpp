@@ -11,6 +11,7 @@
 #include <QVBoxLayout>
 #include <utility>
 
+#include "auth/DesktopAuthClient.h"
 #include "ui/UiZoom.h"
 
 PasswordChangeDialog::PasswordChangeDialog(const QString& account, Submit submit,
@@ -37,7 +38,7 @@ PasswordChangeDialog::PasswordChangeDialog(const QString& account, Submit submit
     auto* title = new QLabel(QStringLiteral("修改登录密码"), panel);
     title->setObjectName(QStringLiteral("passwordChangeTitle"));
     layout->addWidget(title);
-    auto* description = new QLabel(QStringLiteral("账号：%1\n密码须为 15–128 个字符。修改后其他设备会退出登录，此电脑保持登录。")
+    auto* description = new QLabel(QStringLiteral("账号：%1\n密码须为 6–32 个字符。修改后其他设备会退出登录，此电脑保持登录。")
                                        .arg(account), panel);
     description->setWordWrap(true);
     layout->addWidget(description);
@@ -49,7 +50,7 @@ PasswordChangeDialog::PasswordChangeDialog(const QString& account, Submit submit
     confirmation_->setPlaceholderText(QStringLiteral("再次输入新密码"));
     for (QLineEdit* input : {password_, confirmation_}) {
         input->setEchoMode(QLineEdit::Password);
-        input->setMaxLength(256); // 128 个补充平面码点可占 256 个 UTF-16 code unit。
+        // 提交时按码点校验，粘贴超长密码时提示错误，避免截断后误保存。
         input->setInputMethodHints(Qt::ImhHiddenText | Qt::ImhSensitiveData | Qt::ImhNoPredictiveText);
         input->setClearButtonEnabled(false);
         layout->addWidget(input);
@@ -109,9 +110,8 @@ void PasswordChangeDialog::setSubmitting(bool submitting) {
 void PasswordChangeDialog::submit() {
     if (submitting_ || finished_ || !submit_) return;
     QString password = password_->text();
-    const int characters = password.toUcs4().size();
-    if (characters < 15 || characters > 128 || password.toUtf8().size() > 512) {
-        error_->setText(QStringLiteral("密码须为 15–128 个字符，且不超过 512 字节。"));
+    if (!DesktopAuthClient::validNewPassword(password)) {
+        error_->setText(QStringLiteral("密码须为 6–32 个字符。"));
         error_->show();
         return;
     }

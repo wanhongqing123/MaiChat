@@ -241,7 +241,9 @@ enum MaiChatAuthError: LocalizedError {
                 "Phone or password is incorrect": "手机号或密码错误",
                 "Minimum age confirmation required": "请先确认已年满 14 周岁",
                 "Please wait before trying again": "登录尝试过多，请稍后再试",
-                "Password must be 15-128 characters": "密码须为 15–128 个字符",
+                // 新旧服务端的长度提示分别映射，滚动升级时以实际响应为准。
+                "Password must be 6-32 characters": "密码须为 6–32 个字符",
+                "Password must be 15-128 characters": "当前服务要求密码为 15–128 个字符",
                 "Sign in again before changing the password": "请重新登录后再修改密码",
                 "Desktop login request not found": "未找到这次电脑登录请求",
                 "Desktop login request expired": "电脑登录二维码已过期，请刷新后重试",

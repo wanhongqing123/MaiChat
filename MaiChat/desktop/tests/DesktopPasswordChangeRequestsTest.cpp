@@ -83,7 +83,7 @@ void DesktopPasswordChangeRequestsTest::submittingCannotBeCanceledAndLateResultC
     DesktopPasswordChangeRequests requests(&window);
     requests.setHandlers([] { return QStringLiteral("fixture-account"); }, [&] { return identity; },
         [&](const QString& password, DesktopPasswordChangeRequests::Completion reply) {
-            QVERIFY(password.size() >= 15);
+            QCOMPARE(password.toUcs4().size(), 6);
             ++submitted; complete = std::move(reply);
         });
     const QString id = requests.open().value(QStringLiteral("request_id")).toString();
@@ -92,7 +92,15 @@ void DesktopPasswordChangeRequestsTest::submittingCannotBeCanceledAndLateResultC
     QVERIFY(dialog);
     auto* password = dialog->findChild<QLineEdit*>(QStringLiteral("passwordChangeNew"));
     auto* confirmation = dialog->findChild<QLineEdit*>(QStringLiteral("passwordChangeConfirm"));
-    password->setText(QStringLiteral("local-safe-fixture-password"));
+    // 补充平面字符应计为一个，超长粘贴不能被静默截断后提交。
+    const QString symbol = QString::fromUcs4(U"🙂");
+    for (int count : {5, 33}) {
+        password->setText(symbol.repeated(count));
+        confirmation->setText(password->text());
+        dialog->findChild<QPushButton*>(QStringLiteral("passwordChangeSave"))->click();
+        QCOMPARE(submitted, 0);
+    }
+    password->setText(symbol.repeated(6));
     confirmation->setText(password->text());
     dialog->findChild<QPushButton*>(QStringLiteral("passwordChangeSave"))->click();
     QCOMPARE(submitted, 1);

@@ -654,7 +654,8 @@ struct AccountPasswordView: View {
 
     private var isValid: Bool {
         let count = password.unicodeScalars.count
-        return (15...128).contains(count) && password.utf8.count <= 512 && password == confirmation
+        // 和服务端按 Unicode 码点计数。两次输入须逐字节匹配，避免隐式规范化。
+        return (6...32).contains(count) && password.utf8.elementsEqual(confirmation.utf8)
     }
 
     var body: some View {
@@ -670,7 +671,7 @@ struct AccountPasswordView: View {
                         .disabled(isSaving)
                         .accessibilityIdentifier("account-password-confirm")
                 } footer: {
-                    MySettingsText("密码须为 15–128 个字符；修改前须在最近 10 分钟内登录。保存后其他设备需重新登录，当前设备保持登录。")
+                    MySettingsText("密码须为 6–32 个字符。修改前须在最近 10 分钟内登录。保存后其他设备需重新登录，当前设备保持登录。")
                 }
                 if let message {
                     MySettingsText(message).foregroundStyle(AppAppearance.secondary)

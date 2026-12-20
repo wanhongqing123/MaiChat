@@ -1203,7 +1203,9 @@ public final class MaiChatAuthClient {
             case "Phone or password is incorrect": return "手机号或密码错误";
             case "Account or password is incorrect": return "账号或密码错误";
             case "Invalid login request": return "账号或密码格式不正确";
-            case "Password must be 15-128 characters": return "密码须为 15–128 个字符";
+            // 兼容仍在使用旧长度策略的服务端。
+            case "Password must be 6-32 characters": return "密码须为 6–32 个字符";
+            case "Password must be 15-128 characters": return "当前服务要求密码为 15–128 个字符";
             case "Sign in again before changing the password": return "请重新登录后再修改密码";
             case "Invalid nickname": return "昵称格式不符合要求";
             case "Please wait before trying again": return "登录尝试过多，请稍后再试";
