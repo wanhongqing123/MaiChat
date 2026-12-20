@@ -126,7 +126,7 @@ function validQuestionMessages(value) {
       (part.error === undefined || typeof part.error === 'string')));
 }
 
-function createSessionSyncService({ db, authorize, friendAccess, now = Date.now, shortPoll=false }) {
+function createSessionSyncService({ db, authorize, friendAccess, now = Date.now, shortPoll=false, onRoomChange }) {
   if (!db || typeof authorize !== 'function') throw new Error('Sync service needs a store and auth');
   const waiters = new Map();
   const mailboxes = new Map();
@@ -209,6 +209,9 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now,
     if (changed.changes) publishCatalog(principal.accountId);
   }
   function isCurrent(principal) {
+    // Only the trusted peer adapter sets this after matching both connection
+    // generations. A remote viewer never registers a shadow local device.
+    if (principal.peerSource) return principal.peerSenders.get(principal.slot)?.login_session_id===principal.loginSessionId;
     const row = device.get(principal.accountId, principal.slot);
     return row && row.login_session_id === principal.loginSessionId;
   }
@@ -284,9 +287,13 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now,
     const actions = body.maiim_actions===1 && body.maiim_version===1;
     const sameDevice = previous && previous.login_session_id===principal.loginSessionId &&
       previous.device_id===body.device_id;
-    const deviceEpoch = actions ? (sameDevice && previous.invoke_epoch || randomUUID()) : null;
+    const deviceEpoch = actions ? (sameDevice && !principal.freshOwner && previous.invoke_epoch || randomUUID()) : null;
     if (previous && (!sameDevice || (previous.invoke_epoch && !actions))) {
       maiim.revoke(principal.accountId,principal.slot);
+    } else if (previous && principal.freshOwner) {
+      // Returning to an older SQLite file is not a continuous ownership
+      // grant. Retire this host's inputs, not its requests to other hosts.
+      maiim.revoke(principal.accountId,principal.slot,undefined,true);
     } else if (previous) {
       for (const row of db.prepare(`SELECT session_id,receipt_epoch,input_parts,controls,invoke_epoch FROM sync_sessions
         WHERE account_id=? AND slot=?`).all(principal.accountId,principal.slot)) {
@@ -780,6 +787,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now,
         throw error;
       }
       if (live) forwardLive(principal,body,changed,targets);
+      if (live && stateChanged) onRoomChange?.(principal);
       for (const member of members)
         if (changed.length || stateChanged)
           wake(principal.accountId, member.slot, member.login_session_id);
@@ -938,7 +946,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now,
         return reply(400, { error: 'Invalid acknowledgement' });
       // Only session.commit can settle a MaiIM input. A generic mailbox
       // ACK carries no proof that the owner accepted or rejected this prompt.
-      const ack = db.prepare(`UPDATE sync_envelopes SET acked_at=? WHERE id=? AND kind NOT IN ('session.input','session.control','session.invoke')
+      const ack = db.prepare(`UPDATE sync_envelopes SET acked_at=? WHERE id=? AND kind NOT IN ('session.input','session.control','session.invoke','peer.checkout')
         AND account_id=? AND to_slot=? AND to_login_session_id=?`);
       let acknowledged = 0;
       for (const id of body.ids) acknowledged += ack.run(now(), id, principal.accountId,
@@ -949,7 +957,23 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now,
     return reply(404, { error: 'Not found' });
   }
 
-  return { observe, handle, cleanup, subscribe, markDisconnected };
+  // The recipient's own mailbox allocates its ACK id. Reusing a remote
+  // SQLite rowid could acknowledge an unrelated local message.
+  function acceptPeerResult(target,source,row) {
+    if (!isCurrent(target) || !['session.receipt','session.result'].includes(row.kind) ||
+        !validId(row.client_message_id) || !validId(row.session_id) || typeof row.payload!=='string' ||
+        !Number.isSafeInteger(row.expires_at) || row.expires_at<=now()) return false;
+    if (Buffer.byteLength(row.payload)>MAX_ROOM_MESSAGE_BYTES*9 ||
+        !validId(JSON.parse(row.payload)?.request_id,96)) return false;
+    const saved=db.prepare(`INSERT INTO sync_envelopes(account_id,to_slot,to_login_session_id,
+      from_slot,from_login_session_id,client_message_id,session_id,kind,payload,created_at,expires_at,publication)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,2) ON CONFLICT(account_id,from_slot,from_login_session_id,client_message_id)
+      DO NOTHING`).run(target.accountId,target.slot,target.loginSessionId,source.slot,source.loginSessionId,
+        row.client_message_id,row.session_id,row.kind,row.payload,now(),Math.min(row.expires_at,now()+ENVELOPE_LIFETIME_MS));
+    if (saved.changes) wake(target.accountId,target.slot,target.loginSessionId);
+    return true;
+  }
+  return { observe, handle, cleanup, subscribe, markDisconnected, acceptPeerResult };
 }
 
-module.exports = { createSessionSyncService };
+module.exports = { createSessionSyncService, DEVICE_SLOTS, ONLINE_TIMEOUT_MS };

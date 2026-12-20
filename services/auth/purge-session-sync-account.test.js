@@ -33,13 +33,29 @@ test('account deletion purges persisted Session room messages and state', () => 
       (account_id,sender_slot,sender_login,sender_device,request_id,owner_slot,owner_login,
        session_id,epoch,envelope_id,content_hash,state,created_at,reserve_until)
       VALUES ('alice','mac','a','dev','r','windows','b','room','epoch',1,'hash','accepted',1,2)`);
+    require('./maiim-handoff').createHandoff(sync);
+    sync.exec(`INSERT INTO maiim_peer_checkout(account_id,sender,login,request,owner,owner_login,
+      installation,origin,grant,wire_id,expires) VALUES('alice','mac','a','r','windows','b','dev','node','epoch',1,2)`);
     main([requestId], env);
     assert.equal(sync.prepare('SELECT COUNT(*) FROM maiim_session_receipts').pluck().get(),1);
     assert.equal(sync.prepare(`SELECT COUNT(*) AS count FROM sync_room_messages`).get().count, 1);
     main(['--execute', requestId], env);
+    assert.equal(sync.prepare('SELECT COUNT(*) FROM maiim_peer_checkout').pluck().get(),0);
     assert.equal(sync.prepare('SELECT COUNT(*) FROM maiim_session_receipts').pluck().get(),0);
     assert.equal(sync.prepare(`SELECT COUNT(*) AS count FROM sync_room_messages`).get().count, 0);
     assert.equal(sync.prepare(`SELECT COUNT(*) AS count FROM sync_room_state`).get().count, 0);
+    const routes=join(directory,'routes.db');
+    const {createDirectory}=require('./maiim-directory');
+    const registry=createDirectory(Date.now,routes);
+    for (const account of ['alice','bob']) registry.handle('node','bind',{account,slot:'mac',previous:null,
+      device:{device_slot:'mac',device_id:'device',login_session_id:'example'},sessions:[]});
+    registry.close();
+    main(['--execute',requestId],{...env,MAICHAT_SESSION_SYNC_DB_PATH:routes});
+    const restored=createDirectory(Date.now,routes);
+    try {
+      assert.equal(restored.handle('node','view',{account:'alice'}).routes.length,0);
+      assert.equal(restored.handle('node','view',{account:'bob'}).routes.length,1);
+    } finally {restored.close();}
   } finally {
     sync.close();
     auth.close();

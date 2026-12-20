@@ -64,6 +64,10 @@ function installSessionReceipts(db) {
 }
 
 function sessionReceipts({db, device, now, wake, validId, validWorkspacePath, onlineMs, lifetimeMs, attachmentMs, maxPending}) {
+  // In peer mode the owner still owns the only request ledger. Resolve the
+  // sender against the authenticated route snapshot, not a stale local slot.
+  const senderDevice=(principal,slot)=>principal.peerSenders ? principal.peerSenders.get(slot) :
+    device.get(principal.accountId,slot);
   const room = db.prepare(`SELECT receipt_epoch,input_parts,controls,busy,turn_id FROM sync_sessions
     WHERE account_id=? AND slot=? AND login_session_id=? AND session_id=?`);
   const lookup = db.prepare(`SELECT * FROM maiim_session_receipts
@@ -91,7 +95,7 @@ function sessionReceipts({db, device, now, wake, validId, validWorkspacePath, on
   const ack = db.prepare(`UPDATE sync_envelopes SET acked_at=?,
     payload=json_object('request_id',json_extract(payload,'$.request_id'))
     WHERE id=? AND acked_at IS NULL`);
-  const calls = require('./maiim-actions').actions({db,device,now,wake,validId,validWorkspacePath,
+  const calls = require('./maiim-actions').actions({db,device,senderDevice,now,wake,validId,validWorkspacePath,
     onlineMs,lifetimeMs,attachmentMs,maxPending,capacity,inFlight,reserve,lookup,enqueue,ack,record,
     delivered,maxOpen:MAX_OPEN_RECEIPTS});
   const eraseEnvelope = db.prepare('DELETE FROM sync_envelopes WHERE id=?');
@@ -176,7 +180,7 @@ function sessionReceipts({db, device, now, wake, validId, validWorkspacePath, on
         attachments:refs,quoteMessageId:body.quoteMessageId});
     }
     if (!matches(accountId,body.to_slot,body.to_login_session_id,body.session_id,body.session_epoch)) return stale();
-    const sender = device.get(accountId,slot);
+    const sender = senderDevice(principal,slot);
     const owner = device.get(accountId,body.to_slot);
     if (!sender || sender.login_session_id !== loginSessionId ||
         owner?.login_session_id !== body.to_login_session_id) return stale();
@@ -220,7 +224,7 @@ function sessionReceipts({db, device, now, wake, validId, validWorkspacePath, on
         !validId(body.request_id,96) || !Number.isSafeInteger(body.input_id) ||
         !validId(body.session_id) || typeof body.result?.ok !== 'boolean') return invalid();
     const row = lookup.get(accountId,body.from_slot,body.from_login_session_id,body.request_id);
-    const sender = device.get(accountId,body.from_slot);
+    const sender = senderDevice(principal,body.from_slot);
     if (!row || row.operation.startsWith('invoke:') || row.owner_slot !== slot || row.owner_login !== loginSessionId ||
         row.session_id !== body.session_id || row.envelope_id !== body.input_id ||
         row.epoch !== body.session_epoch || sender?.login_session_id !== row.sender_login ||
@@ -248,7 +252,7 @@ function sessionReceipts({db, device, now, wake, validId, validWorkspacePath, on
     if (!delivered.get(row.envelope_id,timestamp)) return stale();
     // A receipt is a bounded, typed mailbox item. No content chunking,
     // transfer reassembly or caller-selected destination is involved.
-    const receipt = {request_id:row.request_id,session_epoch:row.epoch,state,result};
+    const receipt = {request_id:row.request_id,session_epoch:principal.originalEpoch||row.epoch,state,result};
     const until = timestamp+lifetimeMs;
     const resultId = enqueue.run(accountId,row.sender_slot,row.sender_login,slot,loginSessionId,
       randomUUID(),row.session_id,'session.receipt',JSON.stringify(receipt),timestamp,until,RECEIPT_LANE).lastInsertRowid;
@@ -263,7 +267,7 @@ function sessionReceipts({db, device, now, wake, validId, validWorkspacePath, on
         body.request_ids.some(id=>!validId(id,96)) || !validId(body.to_slot) ||
         !validId(body.to_login_session_id) || !validId(body.session_id)) return invalid();
     if (!matches(accountId,body.to_slot,body.to_login_session_id,body.session_id,body.session_epoch)) return stale();
-    const sender = device.get(accountId,slot);
+    const sender = senderDevice(principal,slot);
     return reply(200,{receipts:body.request_ids.map(id=>{
       const row = lookup.get(accountId,slot,loginSessionId,id);
       return snapshot(row && !row.operation.startsWith('invoke:') && row.epoch === body.session_epoch && row.sender_device === sender?.device_id
@@ -273,14 +277,14 @@ function sessionReceipts({db, device, now, wake, validId, validWorkspacePath, on
 
   // Called within the directory/room transaction. Keep a dedup tombstone
   // but remove pending input, return payload and readable result together.
-  function revoke(account, slot, session) {
+  function revoke(account, slot, session, ownerOnly=false) {
     // Retire only indexes owned by this slot, never rooms it merely viewed.
     if (session === undefined) db.prepare('DELETE FROM maiim_room_changes WHERE account_id=? AND owner_slot=?').run(account,slot);
     else db.prepare('DELETE FROM maiim_room_changes WHERE account_id=? AND owner_slot=? AND session_id=?')
       .run(account,slot,session);
     const rows = session === undefined
       ? db.prepare(`SELECT envelope_id,result_id FROM maiim_session_receipts WHERE account_id=?
-          AND (owner_slot=? OR sender_slot=?) AND state<>'retired'`).all(account,slot,slot)
+          AND (owner_slot=? OR sender_slot=?) AND state<>'retired'`).all(account,slot,ownerOnly?null:slot)
       : db.prepare(`SELECT envelope_id,result_id FROM maiim_session_receipts
           WHERE account_id=? AND owner_slot=? AND session_id=? AND state<>'retired'`).all(account,slot,session);
     if (session!==undefined) {

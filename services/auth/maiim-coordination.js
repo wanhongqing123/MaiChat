@@ -35,8 +35,9 @@ async function parse(input) {
   }
   return JSON.parse(Buffer.concat(chunks,size));
 }
-function createLedgerServer({db,identity,allowed,ttl}) {
-  const ledger=createLedger(db,{ttl});
+// Share the authenticated transport, not the ledger's authority. Each listener
+// has its own closed operation list and derives caller identity from mTLS.
+function createInternalServer({identity,allowed,operations,handle}) {
   const server=https.createServer({...identity,requestCert:true,rejectUnauthorized:true,
     handshakeTimeout:5000,requestTimeout:10000,headersTimeout:5000},async(req,res)=>{
     res.setHeader('Cache-Control','no-store');
@@ -45,22 +46,26 @@ function createLedgerServer({db,identity,allowed,ttl}) {
     try {
       const peer=req.socket.getPeerCertificate().fingerprint256?.replaceAll(':','').toLowerCase();
       if (!req.socket.authorized || !allowed.has(peer)) return fail(403);
-      const path=/^\/internal\/maiim\/(claim|renew|ready|commit|page|status|release)$/.exec(req.url);
-      if (req.method!=='POST' || !path) return fail(404);
+      const path=/^\/internal\/maiim\/([a-z]+)$/.exec(req.url);
+      if (req.method!=='POST' || !path || !operations.includes(path[1])) return fail(404);
       const request=await parse(req);
       if (!request || Array.isArray(request) || typeof request!=='object') return fail(400);
-      const reply=ledger(allowed.get(peer),path[1],request);
+      const reply=await handle(allowed.get(peer),path[1],request);
       res.end(JSON.stringify(reply));
     } catch {fail(503);}
   });
   server.keepAliveTimeout=30000;
   return server;
 }
-function createClient({address,identity,timeout=2500}) {
+function createLedgerServer({db,identity,allowed,ttl}) {
+  return createInternalServer({identity,allowed,handle:createLedger(db,{ttl}),
+    operations:['claim','renew','ready','commit','page','status','release']});
+}
+function createClient({address,identity,timeout=2500,maxSockets=4}) {
   const origin=new URL(address);
   if (origin.protocol!=='https:' || origin.username || origin.password ||
       origin.pathname!=='/' || origin.search || origin.hash) throw Error('Invalid ledger origin');
-  const agent=new https.Agent({...identity,rejectUnauthorized:true,keepAlive:true,maxSockets:4});
+  const agent=new https.Agent({...identity,rejectUnauthorized:true,keepAlive:true,maxSockets});
   function call(op,body={}) {
     return new Promise((resolve,reject)=>{
       const bytes=Buffer.from(JSON.stringify(body));
@@ -95,4 +100,4 @@ function startLedger(env) {
 }
 
 if (require.main===module) startLedger(process.env);
-module.exports={credentials,members,createLedgerServer,createClient,startLedger};
+module.exports={credentials,members,createInternalServer,createLedgerServer,createClient,startLedger};

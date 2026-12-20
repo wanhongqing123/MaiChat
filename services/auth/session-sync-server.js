@@ -5,7 +5,8 @@ const {createHash}=require('node:crypto');
 const { wireFor } = require('./maiim-wire');
 const { WebSocket, WebSocketServer } = require('ws');
 const { openSessionSyncStore } = require('./session-sync-store');
-const { createSessionSyncService } = require('./session-sync-service');
+const { createSessionSyncService, DEVICE_SLOTS } = require('./session-sync-service');
+const { configured,accountReader } = require('./maiim-origin');
 
 const MAX_BODY_BYTES = 96 * 1024;
 // Installed shared sockets accept at most 1 MiB per complete WS message.
@@ -115,7 +116,10 @@ function attachWebSocket(server, service, authorize = async () => null, options 
     let windowStarted = Date.now();
     let framesInWindow = 0;
     const headers = { ...request.headers };
-    const call = (method, path, body = {}) => service.handle({ method, path, body, headers });
+    // A transport-local identity is never taken from client headers. A
+    // delayed operation cannot renew the route of a replacement socket.
+    const connection = {principal, current:()=>sockets.get(route)===socket && socket.readyState===WebSocket.OPEN};
+    const call = (method, path, body = {}) => service.handle({ method, path, body, headers, connection });
     function emitCatalog({sessions,devices}) {
       if (!incremental) return sendDirectory({type:'catalog',sessions,devices},sessions);
       const rows = new Map(sessions.map(row=>[identity(row),JSON.stringify(row)]));
@@ -205,7 +209,7 @@ function attachWebSocket(server, service, authorize = async () => null, options 
       unsubscribe();
       if (sockets.get(route) === socket) {
         sockets.delete(route);
-        service.markDisconnected(principal);
+        service.markDisconnected(principal,connection);
       }
       connected.delete(socket);
       if (!connected.size) {
@@ -433,20 +437,20 @@ function attachWebSocket(server, service, authorize = async () => null, options 
 }
 
 function createAccountAuthorizer(origin, fetcher = fetch) {
+  const read=accountReader(origin,fetcher);
   return async headers => {
     const bearer = headers?.authorization;
     if (typeof bearer !== 'string' || !/^Bearer [A-Za-z0-9_-]{43}$/.test(bearer))
       return null;
     try {
-      const response = await fetcher(`${origin}/v1/auth/me`, {
-        headers: { Authorization: bearer }, redirect: 'error',
-        signal: AbortSignal.timeout(5000)
-      });
-      if (response.status === 401) return null;
+      const response = await read('/v1/auth/me',{headers:{Authorization:bearer}});
+      if (response.status===401 || response.status===403) return null;
       if (response.status !== 200) throw new Error('Account service is unavailable');
       const body = await response.json();
-      return { accountId: body.user?.id, slot: body.device_slot,
-        loginSessionId: body.login_session_id };
+      const valid=value=>typeof value==='string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+      if (!valid(body.user?.id) || !valid(body.login_session_id) || !DEVICE_SLOTS.has(body.device_slot))
+        throw Error('Invalid account response');
+      return {accountId:body.user.id,slot:body.device_slot,loginSessionId:body.login_session_id};
     } catch {
       const error = new Error('Account service is unavailable');
       error.code = 'AUTH_UNAVAILABLE';
@@ -456,9 +460,11 @@ function createAccountAuthorizer(origin, fetcher = fetch) {
 }
 
 function createFriendAccess(origin, fetcher = fetch) {
+  const read=accountReader(origin,fetcher);
   return async (headers, request) => {
-    const response = await fetcher(`${origin}/v1/friends/session-access`, {
-      method:'POST', redirect:'error', signal:AbortSignal.timeout(5000),
+    // This POST only reads the current relationship. Never retry a command.
+    const response = await read('/v1/friends/session-access', {
+      method:'POST',
       headers:{Authorization:headers.authorization, 'Content-Type':'application/json'},
       body:JSON.stringify(request)
     });
@@ -477,8 +483,9 @@ function start(env = process.env) {
       port === authPort)
     throw new Error('Session sync configuration is incomplete');
   const db = openSessionSyncStore(dbPath);
-  const authorize = createAccountAuthorizer(`http://127.0.0.1:${authPort}`);
-  const friendAccess = createFriendAccess(`http://127.0.0.1:${authPort}`);
+  const origins=configured(env,'MAIIM_AUTH_ORIGIN','MAIIM_AUTH_ORIGINS',`http://127.0.0.1:${authPort}`);
+  const authorize = createAccountAuthorizer(origins);
+  const friendAccess = createFriendAccess(origins);
   const service = createSessionSyncService({ db, authorize, friendAccess });
   // Roll back framing independently of the durable input/receipt ledger.
   const {sessionPush,appleProvider}=require('./maiim-push');
@@ -514,8 +521,11 @@ module.exports = { createServer, attachWebSocket, createAccountAuthorizer, creat
 if (require.main === module) {
   // Never silently open an independent writer when cluster configuration
   // is incomplete. Leave existing single-node deployments opt-in.
-  if (['MAIIM_NODE_ID','MAIIM_LEDGER_URL','MAIIM_MEMBERS','MAIIM_WORKERS'].some(k=>Object.hasOwn(process.env,k))) {
-    require('./maiim-cluster').start(process.env).catch(()=>{
+  const preview=['MAIIM_PEER_PREVIEW','MAIIM_DIRECTORY_URL','MAIIM_DIRECTORY_URLS',
+    'MAIIM_DIRECTORY_ID','MAIIM_PEER_DB'].some(key=>Object.hasOwn(process.env,key));
+  if (preview || ['MAIIM_NODE_ID','MAIIM_LEDGER_URL','MAIIM_MEMBERS','MAIIM_WORKERS'].some(k=>Object.hasOwn(process.env,k))) {
+    const runtime=preview?require('./maiim-peer'):require('./maiim-cluster');
+    runtime.start(process.env).catch(()=>{
       console.error('Session cluster configuration or startup failed');
       process.exit(1);
     });

@@ -91,7 +91,7 @@ function validOperation(body,validId,validWorkspacePath) {
   return true;
 }
 
-function actions({db,device,now,wake,validId,validWorkspacePath,onlineMs,lifetimeMs,attachmentMs,
+function actions({db,device,senderDevice,now,wake,validId,validWorkspacePath,onlineMs,lifetimeMs,attachmentMs,
                   maxPending,capacity,inFlight,reserve,lookup,enqueue,ack,record,delivered,maxOpen}) {
   const room=db.prepare(`SELECT invoke_epoch,turn_id,busy FROM sync_sessions
     WHERE account_id=? AND slot=? AND login_session_id=? AND session_id=?`);
@@ -123,7 +123,7 @@ function actions({db,device,now,wake,validId,validWorkspacePath,onlineMs,lifetim
         !validId(body.to_slot) || !validId(body.to_login_session_id) || slot===body.to_slot ||
         Object.keys(body).some(k=>!['request_id','session_id','invoke_epoch','to_slot','to_login_session_id','operation'].includes(k)))
       return invalid();
-    const sender=device.get(accountId,slot);
+    const sender=senderDevice(principal,slot);
     if (!sender?.invoke_epoch || sender.login_session_id!==loginSessionId) return changed();
     const prior=lookup.get(accountId,slot,loginSessionId,body.request_id);
     if (!query && !validOperation(body,validId,validWorkspacePath)) return invalid();
@@ -167,7 +167,7 @@ function actions({db,device,now,wake,validId,validWorkspacePath,onlineMs,lifetim
     if (!row || row.account_id!==principal.accountId || row.owner_slot!==principal.slot ||
         row.owner_login!==principal.loginSessionId || row.epoch!==body.invoke_epoch ||
         row.request_id!==body.request_id || row.state==='retired' || !current(row,true)) return changed();
-    const sender=device.get(row.account_id,row.sender_slot);
+    const sender=senderDevice(principal,row.sender_slot);
     if (sender?.login_session_id!==row.sender_login || sender.device_id!==row.sender_device) return changed();
     const value=body.result, name=row.operation.slice(7);
     if (value.requestId!==undefined && value.requestId!==row.request_id) return conflict();
@@ -193,7 +193,7 @@ function actions({db,device,now,wake,validId,validWorkspacePath,onlineMs,lifetim
     if (value.ok && ['steer','prompt'].includes(name)) summary.user_message_id=value.user_message_id;
     if (state==='unknown') summary.delivery_unknown=true;
     const timestamp=now(), until=timestamp+lifetimeMs;
-    const packet={request_id:row.request_id,action:name,result:value,invoke_epoch:row.epoch};
+    const packet={request_id:row.request_id,action:name,result:value,invoke_epoch:principal.originalEpoch||row.epoch};
     const output=enqueue.run(row.account_id,row.sender_slot,row.sender_login,row.owner_slot,row.owner_login,
       randomUUID(),row.session_id,'session.result',JSON.stringify(packet),timestamp,until,2).lastInsertRowid;
     record.run(state,JSON.stringify({hash,summary}),output,until,row.envelope_id);

@@ -26,7 +26,11 @@ function main(args = process.argv.slice(2), env = process.env) {
   try {
     // The purge utility must also work before the additive MaiIM migration.
     const exists = sync.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");
-    const tables = [...TABLES, ...['maiim_session_receipts','maiim_room_changes','maiim_image_grants'].filter(name=>exists.get(name))];
+    // A preview directory is an independent store. Operational cleanup runs
+    // against each stopped peer and its directory, never a live shared file.
+    const tables = exists.get('maiim_routes') && !exists.get('sync_devices') ? ['maiim_routes'] :
+      [...TABLES, ...['maiim_session_receipts','maiim_room_changes','maiim_image_grants','maiim_peer_checkout']
+        .filter(name=>exists.get(name))];
     // Additive queue tables may not exist on a pre-upgrade database.
     for (const table of ['maiim_followers','maiim_pending','maiim_push'])
       if (exists.get(table)) tables.push(table);

@@ -307,6 +307,23 @@ Android 模拟器完成 JNI/WSS 握手及远端会话界面测试；Mac 和 Wind
 
 部署方式和演练见 [MaiIM 集群操作说明](deploy/maiim-ha/README.md)。集群中各入口通过双向 TLS 接到当前取得写入权的处理节点。独立协调库先持久化变更，再允许投递与确认。主节点故障后由其他候选者接手，旧授权失效。协调库失联时停止接纳，登录服务不可用时无法重新鉴权。现有单机和固定入口模式不会自动开启集群。
 
+### 同账号原生 Session 对等预览（仅隔离测试）
+
+此模式不选举全局 IM 写入者。账号进程额外开一个仅限可信成员的双向 TLS 目录，保存短期登录位置、代次和会话目录字段，不接收指令或聊天正文。宿主所在节点处理输入、操作、收据和去重；同节点直接调用原服务，跨节点按实际请求建立并复用双向认证的 HTTPS 连接。仅接受声明 `maiim_version=1`、`maiim_sync=1`、`maiim_local=1` 的长连接；不提供旧信箱、好友控制、附件鉴权及历史同步接口。
+
+- **不要切换生产流量。** 在 `services/auth` 运行 `node --test --test-name-pattern='peer|handoff|directory recovery' maiim-process-failover.test.js`。使用临时数据库、测试 CA、模拟账号和回环地址；指定 `MAIIM_TEST_BINARY_DIR` 后另测原生 QUIC 跨节点输入和回执。见[初版记录](../../docs/diagnostics/2026-12-19-maiim-peer-preview.md)和[跨节点恢复](../../docs/diagnostics/2026-12-19-maiim-peer-handoff.md)。
+- 隔离环境按[原成员配置](deploy/maiim-ha/README.md)设置 `MAIIM_MEMBERS` 和各自的 `MAIIM_CLUSTER_CA`、`MAIIM_CLUSTER_CERT`、`MAIIM_CLUSTER_KEY`。成员之间互验 CA、服务名和成员指纹。目录证书使用独立的服务身份；所有私网端口只接受受信任的运维网络。所有参与进程显式设置 `MAIIM_PEER_PREVIEW=1`。
+- 账号进程 `server.js` 设置 `MAIIM_DIRECTORY_PORT`（可选 `MAIIM_DIRECTORY_HOST`，默认回环）。`MAIIM_DIRECTORY_DB` 指向单独的 SQLite 新文件，使用私有目录和受限文件权限。不设则只在内存中保存。重启不会延长 45 秒登记有效期，移除的成员不恢复。只能运行一个目录实例，不支持用复制的库并行授权。
+- 每个 `session-sync-server.js` 使用独立的 `MAIIM_PEER_DB` 新文件、`MAIIM_DIRECTORY_URL`（HTTPS）、`MAIIM_NODE_ID` 和 `MAIIM_WORKERS`；复用原 `MAIIM_AUTH_ORIGIN`、`MAIIM_WORKER_HOST`、`MAIIM_WORKER_PORT`、回环入口及传输配置。不能同时设置 `MAIIM_LEDGER_URL`、`MAIIM_LEDGER_DB` 或 `MAICHAT_SESSION_SYNC_DB_PATH`。未设置预览配置时仍按原模式启动。
+- 发送设备连 A、宿主连 B 时，B 领取指令后先将不可执行的领取记录写到仍在线的 A，确认后才交给宿主。备份回复不明确时不交付，原请求查询返回 `unknown`。宿主在旧登记有效期内切到 A，且登录、安装和会话身份连续时，可按原请求号查询已同步结果或补交原回执。旧授权不能发新指令。原指令正文和私有工具输出不进领取记录。
+- 目录与登录鉴权必须可达，仍逐次校验。只覆盖有对应领取记录的单次迁移；未领取输入、同节点断电、发送端离线、第三节点接管、旧登记过期、目录丢失等没有该保证。不要用新请求号重放结果未知的写入。预览库不能与单机库或协调库互换。删号维护时，停用每个预览节点和目录后，按原 `purge-session-sync-account.js` 流程分别对每个节点库与目录库预检和执行。
+
+#### 多个鉴权和目录入口（隔离演练）
+
+- Session 网关可将单个 `MAIIM_AUTH_ORIGIN` 替换为 `MAIIM_AUTH_ORIGINS`，值为 1 到 8 个不同 HTTPS 源的 JSON 数组。仅本机 127.0.0.1 可用 HTTP。所有入口必须读取同一份最新账号状态。只有鉴权和好友访问检查遇到连接故障、超时、502、503 或 504 才换入口。拒绝、限流、重定向、响应格式错误均不会再问其他入口。此选项不会改写客户端的登录或刷新地址。
+- 对等网关可将 `MAIIM_DIRECTORY_URL` 替换为 `MAIIM_DIRECTORY_URLS`，格式相同，仅允许 HTTPS。切换前单独初始化持久目录，查询 `SELECT id FROM maiim_directory_identity WHERE singleton=1`。多个入口时在网关和目录进程设置同一 `MAIIM_DIRECTORY_ID`。该值只用于识别存储，双向 TLS 的校验仍然生效。固定 ID 时文件必须已存在且匹配。旧目录进程需先升级再启用多入口。
+- 一次只允许一个进程写目录库。接管前必须确认原进程失去写权限并取得最新数据。复制旧文件会连同 ID 一起复制，ID 本身无法防止并行写入或状态回退。读取目录可自动切换。绑定、续期、更新、下线在响应丢失时返回失败，下一次请求先重新查询，避免重复写入。演练记录见[入口切换及离线补收](../../docs/diagnostics/2026-12-20-maiim-control-failover.md)。
+
 ### 登录分配 IP 和第二入口
 
 登录服务支持可选环境变量 `MAIIM_NODES`。下例为文档专用地址，部署前须替换并验证实际入口。

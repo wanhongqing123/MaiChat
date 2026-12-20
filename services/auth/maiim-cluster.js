@@ -158,28 +158,28 @@ async function startClusterNode({id,call,identity,allowed,workers,authorize,frie
   } catch (error) { await close(); throw error; }
 }
 
-async function start(env) {
+function nodeOptions(env) {
   const identity=credentials(env);
   const allowed=members(env.MAIIM_MEMBERS);
   const workers=routes(env.MAIIM_WORKERS,allowed);
   const id=env.MAIIM_NODE_ID;
   const privatePort=Number(env.MAIIM_WORKER_PORT||9141);
   const httpPort=Number(env.MAICHAT_SESSION_SYNC_PORT||9102);
-  const auth=new URL(env.MAIIM_AUTH_ORIGIN||'http://127.0.0.1:9100');
-  if ((auth.protocol!=='https:' && !(auth.protocol==='http:' && auth.hostname==='127.0.0.1')) ||
-      auth.username || auth.password || auth.search || auth.hash) throw Error('Invalid account origin');
-  const origin=auth.href.replace(/\/$/,'');
-  const ledger=createClient({address:env.MAIIM_LEDGER_URL,identity});
-  const node=await startClusterNode({identity,allowed,workers,id,privatePort,httpPort,
-    privateHost:env.MAIIM_WORKER_HOST||'127.0.0.1',call:ledger.call,
+  const origin=require('./maiim-origin').configured(env,'MAIIM_AUTH_ORIGIN','MAIIM_AUTH_ORIGINS','http://127.0.0.1:9100');
+  return {identity,allowed,workers,id,privatePort,httpPort,
+    privateHost:env.MAIIM_WORKER_HOST||'127.0.0.1',
     authorize:createAccountAuthorizer(origin),friendAccess:createFriendAccess(origin),
     tcp:env.MAIIM_TCP_PORT?{host:env.MAIIM_TCP_HOST,port:Number(env.MAIIM_TCP_PORT),
       certificate:env.MAIIM_TCP_CERT||env.MAIIM_QUIC_CERT,key:env.MAIIM_TCP_KEY||env.MAIIM_QUIC_KEY}:undefined,
     quic:env.MAIIM_QUIC_PORT?{host:env.MAIIM_QUIC_HOST,port:Number(env.MAIIM_QUIC_PORT),
       executable:env.MAIIM_QUIC_EXECUTABLE,certificate:env.MAIIM_QUIC_CERT,key:env.MAIIM_QUIC_KEY}:undefined,
-    onError:stage=>console.error('Session node waiting for '+stage)
-  });
+    onError:stage=>console.error('Session node waiting for '+stage)};
+}
+async function start(env) {
+  const options=nodeOptions(env);
+  const ledger=createClient({address:env.MAIIM_LEDGER_URL,identity:options.identity});
+  const node=await startClusterNode({...options,call:ledger.call});
   process.once('SIGTERM',async()=>{await node.close();ledger.close();});
   return node;
 }
-module.exports={startClusterNode,start,routes};
+module.exports={startClusterNode,start,routes,tlsOptions,nodeOptions};

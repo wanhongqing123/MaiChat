@@ -306,6 +306,12 @@ function start(env = process.env) {
   }, 5_000);
   profileSync.unref();
   const server = createServer(service, require('./maiim-routes').sessionRoutes(env.MAIIM_NODES));
+  // An isolated peer preview may use the account process for route metadata
+  // only. Never mount private directory methods on the public HTTP router.
+  if (Object.hasOwn(env,'MAIIM_DIRECTORY_PORT')) {
+    const directory=require('./maiim-directory').startDirectory(env);
+    server.once('close',()=>directory.close());
+  }
   server.on('close', () => {
     clearInterval(maintenance); clearInterval(cloudMaintenance);
     clearInterval(friendSync); clearInterval(profileSync);
