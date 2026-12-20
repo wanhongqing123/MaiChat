@@ -6,6 +6,7 @@
 #include "../../MaiAgent/third_party/sqlite/sqlite3.h"
 #include <openssl/sha.h>
 #include <algorithm>
+#include <cstring>
 #include <memory>
 #include <string>
 
@@ -19,6 +20,8 @@ class MaiSessionTimeline {
         if (sqlite3_open(path.empty()?":memory:":path.c_str(),&db)==SQLITE_OK &&
             sqlite3_exec(db,"PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS local_messages("
                 "scope BLOB NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(scope,id)) WITHOUT ROWID;"
+                "CREATE TABLE IF NOT EXISTS local_history_sources("
+                "source BLOB PRIMARY KEY,history BLOB NOT NULL) WITHOUT ROWID;"
                 "CREATE TABLE IF NOT EXISTS session_follow(scope BLOB PRIMARY KEY,cursor INTEGER NOT NULL);"
                 "CREATE TABLE IF NOT EXISTS session_seen(scope BLOB,id TEXT,rev INTEGER,finished INTEGER,unread INTEGER,"
                 "PRIMARY KEY(scope,id)) WITHOUT ROWID;"
@@ -51,6 +54,38 @@ public:
         unsigned char hash[SHA256_DIGEST_LENGTH];
         SHA256(reinterpret_cast<const unsigned char*>(identity.data()),identity.size(),hash);
         return {reinterpret_cast<const char*>(hash),sizeof(hash)};
+    }
+    // Viewing history belongs to an installation pair and room. Never use
+    // this key for routing, commands, unread revisions or resume cursors.
+    static std::string historyPartition(const std::string& origin,const std::string& viewer,const Json& owner) {
+        auto identity=Json::array({"local-history-v2",origin,viewer,owner.at("device_slot"),
+                                   owner.at("device_id"),owner.at("id")}).dump();
+        unsigned char hash[SHA256_DIGEST_LENGTH];
+        SHA256(reinterpret_cast<const unsigned char*>(identity.data()),identity.size(),hash);
+        return {reinterpret_cast<const char*>(hash),sizeof(hash)};
+    }
+    // Only import a previously authenticated local partition once. Existing
+    // canonical rows win, and a deletion must not be undone by reopening.
+    bool importHistory(const std::string& history,const std::string& source) {
+        if (history==source) return true;
+        if (!open() || history.size()!=SHA256_DIGEST_LENGTH || source.size()!=SHA256_DIGEST_LENGTH) return false;
+        auto known=prepare("SELECT history FROM local_history_sources WHERE source=?",source);
+        if (!known) return false;
+        const int rc=sqlite3_step(known.get());
+        if (rc==SQLITE_ROW)
+            return sqlite3_column_bytes(known.get(),0)==int(history.size()) &&
+                std::memcmp(sqlite3_column_blob(known.get(),0),history.data(),history.size())==0;
+        if (rc!=SQLITE_DONE || sqlite3_exec(db,"BEGIN IMMEDIATE",nullptr,nullptr,nullptr)!=SQLITE_OK) return false;
+        auto bind=[&](const char* sql) {
+            auto q=prepare(sql,source);
+            return q && sqlite3_bind_blob(q.get(),2,history.data(),int(history.size()),SQLITE_TRANSIENT)==SQLITE_OK &&
+                sqlite3_step(q.get())==SQLITE_DONE;
+        };
+        if (bind("INSERT OR IGNORE INTO local_messages(scope,id,body) SELECT ?2,id,body FROM local_messages WHERE scope=?1") &&
+            bind("INSERT INTO local_history_sources(source,history) VALUES(?1,?2)") &&
+            sqlite3_exec(db,"COMMIT",nullptr,nullptr,nullptr)==SQLITE_OK) return true;
+        sqlite3_exec(db,"ROLLBACK",nullptr,nullptr,nullptr);
+        return false;
     }
     // -2 means never opened, -1 waits for the first host watermark.
     int64_t cursor(const std::string& scope) {
@@ -146,7 +181,9 @@ public:
         sqlite3_exec(db,"ROLLBACK",nullptr,nullptr,nullptr);
         return false;
     }
-    bool apply(const std::string& scope,Json& update,bool visible=true,bool track=false) {
+    bool apply(const std::string& scope,Json& update,bool visible=true,bool track=false,
+               const std::string& history={}) {
+        const auto& messages=history.empty()?scope:history;
         if (!update.contains("messages") || !update["messages"].is_array()) return false;
         if (!update.contains("delivery") && update["messages"].empty() && (!update.contains("deleted") || update["deleted"].empty())) return true;
         if (!open() || sqlite3_exec(db,"BEGIN IMMEDIATE",nullptr,nullptr,nullptr)!=SQLITE_OK) return false;
@@ -189,7 +226,7 @@ public:
                 // A late text-only snapshot must not discard an attachment
                 // reference received separately for the same user message.
                 if (item.value("role","")=="user") {
-                    auto old=prepare("SELECT body FROM local_messages WHERE scope=? AND id=?",scope,id);
+                    auto old=prepare("SELECT body FROM local_messages WHERE scope=? AND id=?",messages,id);
                     if (!old) return false;
                     if (sqlite3_step(old.get())==SQLITE_ROW) {
                         auto previous=Json::parse(reinterpret_cast<const char*>(sqlite3_column_text(old.get(),0)),nullptr,false);
@@ -204,7 +241,7 @@ public:
                         }
                     }
                 }
-                auto put=prepare("INSERT OR REPLACE INTO local_messages VALUES(?,?,?)",scope,id);
+                auto put=prepare("INSERT OR REPLACE INTO local_messages VALUES(?,?,?)",messages,id);
                 auto bytes=item.dump();
                 if (!put || sqlite3_bind_text(put.get(),3,bytes.data(),int(bytes.size()),SQLITE_TRANSIENT)!=SQLITE_OK ||
                     sqlite3_step(put.get())!=SQLITE_DONE) return false;
@@ -216,7 +253,7 @@ public:
                 if (rc<0) return false;
                 if (!rc) continue;
                 deleted.push_back(item);
-                auto remove=prepare("DELETE FROM local_messages WHERE scope=? AND id=?",scope,item.get<std::string>());
+                auto remove=prepare("DELETE FROM local_messages WHERE scope=? AND id=?",messages,item.get<std::string>());
                 if (!remove || sqlite3_step(remove.get())!=SQLITE_DONE) return false;
             }
             if (track && through>=0 && delivery.contains("after")) {

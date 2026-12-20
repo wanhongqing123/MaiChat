@@ -15,6 +15,10 @@ typedef void (*MaiSessionSyncEventCallback)(void* context, int event, const char
 MaiSessionSyncHandle* maiSessionSyncCreate(MaiSessionSyncEventCallback callback, void* context);
 // Update the IP list for the next connection without disrupting a live link.
 void maiSessionSyncSetNodes(MaiSessionSyncHandle* handle, const char* json);
+// On-device migration only, before opening the Session socket. Both keys are
+// authenticated 32-byte local partition digests. No message data crosses here.
+int maiSessionSyncImportViewerHistory(const char* path, const unsigned char* history,
+                                      const unsigned char* source, size_t length);
 // Configure the app-private cache before starting. Default is memory only.
 void maiSessionSyncSetCache(MaiSessionSyncHandle* handle, const char* path);
 int maiSessionSyncStart(MaiSessionSyncHandle* handle, const char* url, const char* bearer, const char* caPem,

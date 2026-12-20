@@ -1,6 +1,7 @@
 #include "MaiSessionSyncC.h"
 
 #include "MaiSessionSyncSocket.h"
+#include "MaiSessionTimeline.h"
 
 #include <new>
 #include <string>
@@ -25,6 +26,16 @@ MaiSessionSyncHandle* maiSessionSyncCreate(MaiSessionSyncEventCallback callback,
 void maiSessionSyncSetNodes(MaiSessionSyncHandle* handle, const char* json) {
     if (!handle || !json) return;
     try { handle->socket.setNodes(json); } catch (...) { /* Keep the previous list. */ }
+}
+
+int maiSessionSyncImportViewerHistory(const char* path, const unsigned char* history,
+                                      const unsigned char* source, size_t length) {
+    if (!path || !*path || !history || !source || length != SHA256_DIGEST_LENGTH) return 0;
+    try {
+        MaiSessionTimeline database(path);
+        return database.importHistory(std::string(reinterpret_cast<const char*>(history), length),
+                                      std::string(reinterpret_cast<const char*>(source), length)) ? 1 : 0;
+    } catch (...) { return 0; }
 }
 
 void maiSessionSyncSetCache(MaiSessionSyncHandle* handle, const char* path) {

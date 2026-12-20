@@ -76,6 +76,71 @@ int main(int argc, char** argv) {
         assert(received.back()["body"]["messages"].empty());
     }
     {
+        // Simulate a viewer that accumulated three legacy login partitions.
+        // Only message rows migrate. A newer edit wins and a later delete
+        // cannot be undone by retrying a previously completed recovery.
+        MaiSessionTimeline disk(argv[1]);
+        const auto owner=Json{{"device_slot","mac"},{"device_id","device"},{"id","room"}};
+        const auto history=MaiSessionTimeline::historyPartition("local","viewer",owner);
+        const auto source=[&](const char* login) {
+            auto route=owner;
+            route["login_session_id"]=login;
+            route["session_epoch"]=std::string(login)+"-epoch";
+            return MaiSessionTimeline::partition("local","viewer",route);
+        };
+        for (const auto* name:{"third","second","first"}) {
+            auto key=source(name);
+            Json rows={{"messages",Json::array({{{"id",name},{"role","user"}},
+                {{"id","shared"},{"role","user"},{"text",name}}})}};
+            assert(disk.apply(key,rows));
+            assert(disk.importHistory(history,key));
+            assert(disk.importHistory(history,key));
+            assert(disk.page(key,"",8)["messages"].size()==2);
+            assert(disk.cursor(history)==-2 && disk.unread(history)==0);
+        }
+        auto first=disk.page(history,"",2);
+        assert(first["messages"].size()==2 && first["messages"][1]["text"]=="third");
+        assert(disk.page(history,first["next_before"],2)["messages"].size()==2);
+        Json deleted={{"messages",Json::array()},{"deleted",Json::array({"shared"})}};
+        assert(disk.apply(source("third"),deleted,true,true,history));
+        assert(disk.importHistory(history,source("first")));
+        assert(disk.page(history,"",8)["messages"].size()==3);
+        auto other=MaiSessionTimeline::historyPartition("local","another",owner);
+        assert(!disk.importHistory(other,source("first")));
+        assert(disk.page(other,"",8)["messages"].empty());
+    }
+    // Cold starts after a host sign-in must keep the viewer’s local messages.
+    // The replacement grant still owns all control and delivery state.
+    auto reopen=[&](const char* viewer,const char* device,const char* host,const char* epoch,
+                    int expected,const char* add) {
+        MaiSessionReplica client("local-history",argv[1],send,deliver);
+        client.outgoing(presence.dump());
+        client.incoming(Json{{"type","response"},{"id","p"},{"status",200},
+            {"body",{{"maiim_sync",1},{"maiim_local",1},{"owner_slot","ios_phone"},
+                {"login_session_id","viewer-login"},{"timeline_scope",viewer}}}}.dump());
+        auto owner=row("A",1);
+        owner["device_id"]=device;
+        owner["login_session_id"]=host;
+        owner["session_epoch"]=epoch;
+        client.incoming(Json{{"type","catalog"},{"revision","1"},{"devices",Json::array()},
+            {"sessions",Json::array({owner})}}.dump());
+        select(client,"A",70);
+        assert(received.back()["body"]["messages"].size()==size_t(expected));
+        assert(received.back()["body"]["session_epoch"]==epoch);
+        assert(received.back()["body"]["permissions"].empty());
+        if (add) {
+            client.incoming(Json{{"type","room.live"},{"owner_slot","mac"},{"owner_login",host},
+                {"session_id","A"},{"session_epoch",epoch},{"body",{{"messages",Json::array({
+                    {{"id",add},{"role","assistant"},{"text","example"}}})}}}}.dump());
+        }
+    };
+    reopen("first","mac-device","host-1","first-epoch",0,"01");
+    reopen("first","mac-device","host-2","next-epoch",1,"02");
+    reopen("first","mac-device","host-2","next-epoch",2,nullptr);
+    reopen("second","mac-device","host-2","next-epoch",0,nullptr);
+    reopen("first","different-mac","host-3","new-device",0,nullptr);
+
+    {
         // Reconnect while a command is outstanding. Only its route and
         // stable request ID may be queried. The operation must not be replayed.
         auto calls=std::make_shared<MaiSessionActions>();

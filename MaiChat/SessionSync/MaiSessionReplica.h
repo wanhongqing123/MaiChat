@@ -53,6 +53,16 @@ class MaiSessionReplica {
         const auto scope=field(grant,"timeline_scope");
         return MaiSessionTimeline::partition(origin,scope.empty()?login:scope,owner);
     }
+    // Keep legacy grants isolated unless the server established the viewer
+    // scope and supplied the host installation. Only the transcript survives
+    // reauthentication. The owner outbox and control state stay grant-bound.
+    std::string history(const Json& owner,const std::string& source) {
+        const auto viewer=field(grant,"timeline_scope");
+        if (viewer.empty() || field(owner,"device_id").empty() || field(owner,"device_slot")==ownerSlot)
+            return source;
+        const auto key=MaiSessionTimeline::historyPartition(origin,viewer,owner);
+        return timeline.importHistory(key,source)?key:std::string();
+    }
     void respond(const std::string& id,const Json& body,int status=200) {
         deliver(Json{{"type","response"},{"id",id},{"status",status},{"body",body}}.dump());
     }
@@ -157,7 +167,8 @@ class MaiSessionReplica {
         const auto scope=partition(owner);
         const bool visible=room==watch && epoch==watchedEpoch;
         const auto version=update.value("delivery",Json::object());
-        if (!timeline.apply(scope,update,visible,true) || !timeline.mergeQuestions(scope,update)) {
+        const auto local=history(owner,scope);
+        if (local.empty() || !timeline.apply(scope,update,visible,true,local) || !timeline.mergeQuestions(scope,update)) {
             deliver(Json{{"type","room.storage_error"},{"session_id",owner.at("id")}}.dump());
             return;
         }
@@ -187,7 +198,8 @@ class MaiSessionReplica {
             return respond(id,{{"error","Session unavailable"}},409);
         const auto& owner=directory.at(room);
         const auto before=field(body,"before");
-        Json page=timeline.page(partition(owner),before,body.value("limit",8));
+        const auto local=history(owner,partition(owner));
+        Json page=local.empty()?Json(nullptr):timeline.page(local,before,body.value("limit",8));
         if (!page.is_object()) return respond(id,{{"error","Local history unavailable"}},500);
         page["session_epoch"]=epochOf(owner);
         page["busy"]=owner.value("busy",false);
@@ -290,7 +302,8 @@ public:
                     }
                     follow();
                     if (hiddenChanges.erase(key)) {
-                        auto changes=timeline.page(scope,"",64);
+                        const auto local=history(owner,scope);
+                        auto changes=local.empty()?Json(nullptr):timeline.page(local,"",64);
                         if (changes.is_object()) {
                             auto& rows=changes["messages"];
                             std::reverse(rows.begin(),rows.end());
