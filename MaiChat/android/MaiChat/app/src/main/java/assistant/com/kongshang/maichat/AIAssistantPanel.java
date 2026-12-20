@@ -807,6 +807,10 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         int count = array.length();
         List<JSONObject> next = new ArrayList<>();
         for (int i = 0; i < count; i++) next.add(array.optJSONObject(i));
+        // Show the private outbox immediately in the transcript. Keep it out
+        // of canonical messages so a remote publication cannot echo it.
+        JSONArray prompts = state.data.optJSONArray("outgoingPrompts");
+        for (int i = 0; prompts != null && i < prompts.length(); i++) next.add(prompts.optJSONObject(i));
         AIAssistantController.State snapshot = state;
         String owner = messageOwner(snapshot);
         long preparation = ++messagePreparation;
@@ -2012,11 +2016,11 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                 : owner != null && owner.optString("id").equals(state.remoteSession.optString("id"))
                     && owner.optString("device_slot").equals(state.remoteSession.optString("device_slot"))
                     && owner.optString("login_session_id").equals(state.remoteSession.optString("login_session_id"));
-            if (!sameOwner) continue;
+            if (!sameOwner || AIAssistantOutgoingRows.preview(entry)) continue;
             String phase = entry.optString("state");
             String label = phase.equals("unknown") ? "送达待确认，内容已保留" : phase.equals("failed")
                 ? "未受理，内容已保留" : phase.equals("dispatching") ? "正在发送"
-                : phase.equals("forwarded") ? "已发出，等待所属设备接收"
+                : phase.equals("forwarded") ? "正在提交回答"
                 : phase.equals("preparing") ? "正在准备附件" : "排队中";
             TextView retained = text(label + "\n" + payload.optString("text"), MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
             retained.setMaxLines(4); retained.setTextIsSelectable(true);

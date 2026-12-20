@@ -132,7 +132,7 @@ final class AIAssistantMessagePresentation {
                 Collections.singletonList(kind.equals("audio") ? MessagePresentation.MediaAction.PLAY : MessagePresentation.MediaAction.PREVIEW)));
         }
         EnumMap<MessagePresentation.Action, Boolean> actions = new EnumMap<>(MessagePresentation.Action.class);
-        actions.put(MessagePresentation.Action.QUOTE, !message.optBoolean("questionProjection") && sourceScope.equals(visibleScope));
+        actions.put(MessagePresentation.Action.QUOTE, !message.optBoolean("questionProjection") && !message.optBoolean("outgoingPreview") && sourceScope.equals(visibleScope));
         actions.put(MessagePresentation.Action.COPY_BODY, true); actions.put(MessagePresentation.Action.COPY_INFO, true);
         List<MessagePresentation.ForwardPart> forward = new ArrayList<>();
         boolean forwardReady = true;
@@ -243,6 +243,8 @@ final class AIAssistantMessagePresentation {
         boolean matching = turn.isEmpty();
         for (int i = rows.size()-1; i >= 0; --i) {
             JSONObject row = rows.get(i);
+            // A queued follow-up does not prove the next turn has begun.
+            if (row.optBoolean("outgoingPreview")) continue;
             String owner = row.optString("turnId");
             if ("user".equals(row.optString("role"))) {
                 // Old user records are untagged; their assistant carries the turn.

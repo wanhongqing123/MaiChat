@@ -214,6 +214,35 @@ public final class AIAssistantActivityTailTest {
         }
     }
 
+    @Test public void remoteForwardedInputIsOneBubbleNotAComposerNotice() throws Exception {
+        remote();
+        String prompt = "LOCAL_PREVIEW_ONCE";
+        JSONObject owner = owner();
+        AIAssistantOutgoingQueue queue = new AIAssistantOutgoingQueue(new AIAssistantOutgoingQueue.Storage() {
+            @Override public String read() { return ""; }
+            @Override public boolean write(String value) { return true; }
+        });
+        String request = queue.enqueue(AIAssistantController.outgoingOwner(SESSION, owner),
+            new JSONObject().put("session", SESSION).put("remote", owner)
+                .put("operation", "enqueue").put("text", prompt));
+        queue.transition(request, "dispatching", null);
+        queue.transition(request, "forwarded", null);
+        worker(() -> {
+            ReflectionHelpers.setField(controller, "outgoingQueue", queue);
+            ReflectionHelpers.callInstanceMethod(controller, "publishState");
+        });
+        show();
+        View row = body(prompt);
+        assertSame(list, row.getParent());
+        ViewGroup pending = ReflectionHelpers.getField(panel, "pending");
+        assertEquals(0, pending.getChildCount());
+        queue.transition(request, "unknown", null);
+        worker(() -> ReflectionHelpers.callInstanceMethod(controller, "publishState"));
+        show();
+        assertNull(findBody(prompt));
+        assertTrue(pending.getChildCount() > 0);
+    }
+
     @Test public void ordinarySelectionAndClearCannotCarryTheOldTailIntoAnotherOwner() throws Exception {
         ActivityBubbleView previous = singleTail();
         OwnedNative.snapshot = snapshot(OTHER, false, "", JSONObject.NULL, false, false);

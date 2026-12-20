@@ -169,7 +169,8 @@ public final class AIAssistantController {
             String encoded = (messages == null ? "" : messages.toString())
                 + String.valueOf(data.optJSONArray("questionMessages")) + String.valueOf(data.optJSONArray("questions"))
                 + String.valueOf(data.optJSONArray("questionAnswerEchoes")) + String.valueOf(data.optJSONArray("messageDisplayUpdates"))
-                + String.valueOf(data.optJSONObject("toolDetails"));
+                + String.valueOf(data.optJSONObject("toolDetails"))
+                + String.valueOf(data.optJSONArray("outgoingPrompts"));
             // Rebind unchanged image rows when retry availability or the selection fence changes.
             if (remoteSession != null)
                 encoded += "\0" + data.optLong("remoteSelectionGeneration") + ":" + remoteSession.optBoolean("online");
@@ -351,6 +352,7 @@ public final class AIAssistantController {
     private final String testEndpoint;
     private final String accountUserId;
     private AIAssistantOutgoingQueue outgoingQueue;
+    private final AIAssistantOutgoingRows outgoingRows = new AIAssistantOutgoingRows();
     private final AIAssistantQuestionEchoes questionEchoes = new AIAssistantQuestionEchoes();
     private final Set<String> nativeChangedSessions = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final java.util.concurrent.atomic.AtomicBoolean nativeChangesPosted = new java.util.concurrent.atomic.AtomicBoolean();
@@ -1401,7 +1403,10 @@ public final class AIAssistantController {
             toolDetails.observeMessages(visible.optJSONArray("messages"));
             toolDetails.observeMessages(visible.optJSONArray("messageDisplayUpdates"));
             visible.put("toolDetails", toolDetails.snapshot());
-            visible.put("outgoing", outgoingQueue == null ? new JSONArray() : outgoingQueue.entries());
+            JSONArray pending = outgoingQueue == null ? new JSONArray() : outgoingQueue.entries();
+            visible.put("outgoing", pending);
+            visible.put("outgoingPrompts", outgoingRows.visible(outgoingOwner(shown, selectedRemote),
+                pending, visible.optJSONArray("messages"), visible.optJSONArray("messageDisplayUpdates")));
             visible.put("questionAnswerEchoes", questionEchoes.visible(outgoingOwner(shown, selectedRemote),
                 visible.optJSONArray("messages"), visible.optJSONArray("questionMessages"),
                 visible.optJSONArray("messageDisplayUpdates")));
@@ -3180,9 +3185,10 @@ public final class AIAssistantController {
             if (answer && receipt.optBoolean("ok")) {
                 outgoingQueue.acceptAnswer(id, receipt.getString("question_id"));
                 questionEchoes.acknowledge(owner, payload);
-            } else if (receipt.optBoolean("ok") && !receipt.optString("user_message_id").isEmpty())
+            } else if (receipt.optBoolean("ok") && !receipt.optString("user_message_id").isEmpty()) {
                 outgoingQueue.accept(id, receipt.getString("user_message_id"), receipt.optString("turnId"));
-            else outgoingQueue.transition(id, receipt.optBoolean("unknown") || receipt.optBoolean("delivery_unknown") || receipt.optBoolean("ok")
+                outgoingRows.acknowledge(head, receipt.getString("user_message_id"));
+            } else outgoingQueue.transition(id, receipt.optBoolean("unknown") || receipt.optBoolean("delivery_unknown") || receipt.optBoolean("ok")
                 ? "unknown" : "failed", null);
         } catch (Exception failure) { error = safeMessage(failure); }
         if (id.equals(outgoingActiveInputs.get(owner))) {

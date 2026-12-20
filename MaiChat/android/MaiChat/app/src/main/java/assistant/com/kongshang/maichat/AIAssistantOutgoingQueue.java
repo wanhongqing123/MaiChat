@@ -74,6 +74,7 @@ final class AIAssistantOutgoingQueue {
             }
             capture.remove("questionCandidates");
             next.put(new JSONObject().put("id", id).put("owner", owner).put("state", "queued")
+                .put("created", System.currentTimeMillis())
                 .put("payload", capture));
             commit(next);
             return id;

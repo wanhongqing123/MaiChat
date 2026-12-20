@@ -14,6 +14,30 @@ public final class AIAssistantOutgoingQueueTest {
         public String read() { return saved; }
         public boolean write(String value) { if (!writable) return false; saved = value; return true; }
     }
+    @Test public void forwardedTextStaysInConversationUntilCanonicalRowArrives() throws Exception {
+        AIAssistantOutgoingRows rows = new AIAssistantOutgoingRows();
+        JSONObject item = new JSONObject().put("id", "one").put("owner", "remote-one")
+            .put("payload", payload("Hello").put("operation", "enqueue"));
+        JSONArray outbox = new JSONArray().put(item);
+        for (String phase : new String[]{"queued", "preparing", "dispatching", "forwarded"}) {
+            item.put("state", phase);
+            JSONArray visible = rows.visible("remote-one", outbox, null, null);
+            assertEquals(1, visible.length());
+            JSONObject prompt = visible.getJSONObject(0);
+            assertEquals("user", prompt.getString("role"));
+            assertTrue(prompt.getJSONArray("parts").getJSONObject(0).getString("text").startsWith("Hello"));
+            assertEquals(0, rows.visible("remote-two", outbox, null, null).length());
+        }
+        rows.acknowledge(item, "canonical");
+        JSONArray second = new JSONArray().put(new JSONObject(item.toString()).put("id", "two"));
+        assertEquals(2, rows.visible("remote-one", second, null, null).length());
+        JSONArray canonical = new JSONArray().put(new JSONObject().put("role", "user").put("id", "canonical"));
+        assertEquals(1, rows.visible("remote-one", second, canonical, null).length());
+        assertEquals(0, rows.visible("remote-one", new JSONArray(), null, null).length());
+        assertFalse(AIAssistantOutgoingRows.preview(item.put("state", "unknown")));
+        assertFalse(AIAssistantOutgoingRows.preview(item.put("state", "failed")));
+    }
+
     private JSONObject payload(String text) throws Exception {
         return new JSONObject().put("session", "session-one").put("text", text)
             .put("quoteMessageId", "quote-one").put("turnId", "turn-one")

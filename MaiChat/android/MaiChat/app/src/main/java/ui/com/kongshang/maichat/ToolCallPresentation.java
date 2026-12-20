@@ -29,7 +29,9 @@ final class ToolCallPresentation {
         MaiChatTypography.apply(view, MaiChatTypographyTokens.Role.METADATA);
         view.setTextColor(MaiChatTheme.SECONDARY);
         disclosure(view);
-        view.setPadding(0, dp(view.getContext(), 4), 0, dp(view.getContext(), 4));
+        // Tool surfaces replace the normal message bubble padding.
+        int inset = dp(view.getContext(), 13);
+        view.setPadding(inset, dp(view.getContext(), 4), inset, dp(view.getContext(), 4));
     }
 
     static LinearLayout.LayoutParams groupSummaryLayout(Context context) {
@@ -38,7 +40,7 @@ final class ToolCallPresentation {
 
     static void applyCard(View view) {
         Context context = view.getContext();
-        view.setPadding(dp(context, 12), dp(context, 6), dp(context, 12), dp(context, 10));
+        view.setPadding(dp(context, 13), dp(context, 6), dp(context, 13), dp(context, 10));
         view.setBackground(MaiChatTheme.bordered(MaiChatTheme.PANEL, MaiChatTheme.BORDER, 14, context));
     }
 

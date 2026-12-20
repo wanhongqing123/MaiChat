@@ -35,6 +35,17 @@ public final class ToolCallPresentationTest {
     private AIAssistantController controller;
     private AIAssistantPanel panel;
 
+    @Test public void toolSummaryAndExpandedTitleUseTheBodyInset() {
+        TextView summary = ToolCallPresentation.groupSummary(ApplicationProvider.getApplicationContext());
+        LinearLayout card = new LinearLayout(ApplicationProvider.getApplicationContext());
+        ToolCallPresentation.applyCard(card);
+        // mdpi fixture, same 13dp gutter as text inside a mixed message.
+        assertEquals(13, summary.getPaddingLeft());
+        assertEquals(13, summary.getPaddingRight());
+        assertEquals(summary.getPaddingLeft(), card.getPaddingLeft());
+        assertEquals(summary.getPaddingRight(), card.getPaddingRight());
+    }
+
     @After public void close() {
         if (panel != null) panel.setForeground(false);
         if (controller != null) controller.close();
