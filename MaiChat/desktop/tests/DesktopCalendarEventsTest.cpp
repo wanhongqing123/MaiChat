@@ -65,8 +65,8 @@ int main(int argc, char** argv) {
             [](const QUrl&) { return true; });
     });
     MaiTool* tool = tools.findForModel("maichat_calendar_create_event");
-    require(tool && tool->requiresPerCallApproval("{}"),
-            "calendar write tool lacks per-call approval");
+    require(tool && !tool->requiresApproval("{}") && !tool->requiresPerCallApproval("{}"),
+            "calendar creation should use the host permission flow without an extra tool prompt");
     const auto utc = [](qint64 value) {
         return QDateTime::fromMSecsSinceEpoch(value, Qt::UTC)
             .toString(QStringLiteral("yyyy-MM-dd'T'HH:mm:ss'Z'"));

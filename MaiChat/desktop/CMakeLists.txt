@@ -2076,7 +2076,8 @@ add_executable(remote_im_application_test tests/RemoteIMApplicationTest.cpp)
 target_link_libraries(remote_im_application_test PRIVATE remote_im_desktop_app remote_im_core Qt6::Test)
 
 add_executable(maichat_host_tools_test tests/MaiChatHostToolsTest.cpp)
-target_link_libraries(maichat_host_tools_test PRIVATE remote_im_desktop_app remote_im_core maiagent Qt6::Test)
+# Use the in-process scripted model to exercise the real send gate without a live account.
+target_link_libraries(maichat_host_tools_test PRIVATE remote_im_desktop_app remote_im_core maiagent mai_context_regression_support Qt6::Test)
 
 add_executable(conversation_source_view_test tests/ConversationSourceViewTest.cpp)
 target_link_libraries(conversation_source_view_test PRIVATE maichat_conversation_presentation Qt6::Test)

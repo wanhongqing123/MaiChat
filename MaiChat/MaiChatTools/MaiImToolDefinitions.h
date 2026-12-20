@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string_view>
+
 // IM function declarations shared by the desktop and mobile host adapters.
 // Registration stays in platform order. Only the callback and its platform
 // resources differ. Account profile and drive tools already share their own
@@ -62,8 +64,7 @@ inline constexpr Definition searchMessages{
 
 inline constexpr Definition sendText{
     "maichat_send_text",
-    "Queue a text message to a MaiChat contact. This changes external state "
-    "and follows the Agent approval policy.",
+    "Queue a text message to a MaiChat contact. Each send requires explicit user approval.",
     R"({"type":"object","properties":{"peer_id":{"type":"string"},"text":{"type":"string"}},"required":["peer_id",)"
     R"("text"]})",
     true};
@@ -73,7 +74,7 @@ inline constexpr Definition sendMedia{
     "Send an accessible workspace image or video as a persistent MaiChat message "
     "bubble, or audio/generic files as file cards. Use type=file for PDF, documents, "
     "archives and other ordinary files. Optional caption is kept with the attachment. "
-    "This changes external state; approval follows the Agent policy.",
+    "Each send requires explicit user approval for the recipient, attachment and caption.",
     R"({"type":"object","properties":{"peer_id":{"type":"string"},"file_path":{"type":"string"},)"
     R"("type":{"type":"string","enum":["image","video","audio","file"]},"caption":{"type":"string"}},)"
     R"("required":["peer_id","file_path","type"],"additionalProperties":false})",
@@ -81,10 +82,23 @@ inline constexpr Definition sendMedia{
 
 inline constexpr Definition replyMessage{
     "maichat_reply_message",
-    "Queue a quoted text reply to a MaiChat message. This changes external "
-    "state; approval follows the Agent policy.",
+    "Queue a quoted text reply to a MaiChat message. Each reply requires explicit user approval.",
     R"({"type":"object","properties":{"peer_id":{"type":"string"},"message_id":{"type":"string"},)"
     R"("text":{"type":"string"}},"required":["peer_id","message_id","text"]})",
     true};
+
+// Match registered tools only. A model cannot turn off the send gate with
+// an argument or a change of session policy. Manual UI sends do not use it.
+inline constexpr bool isMessageSend(std::string_view name) {
+    return name == sendText.name || name == sendMedia.name || name == replyMessage.name ||
+           name == "maichat_send_group_text" || name == "maichat_broadcast_text";
+}
+
+inline constexpr Definition setNickname{
+    "maichat_set_nickname",
+    "Set the current MaiChat account nickname to the value requested by the user. "
+    "Only use an empty string when the user asks to clear the nickname.",
+    R"({"type":"object","properties":{"nickname":{"type":"string","maxLength":32}},"required":["nickname"]})",
+    false};
 
 }  // namespace MaiImTools

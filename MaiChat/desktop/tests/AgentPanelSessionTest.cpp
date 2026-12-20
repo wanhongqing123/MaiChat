@@ -8488,13 +8488,10 @@ void AgentPanelSessionTest::qrCodeToolProducesOneImageLiveAndAfterReplay() {
     panel->show();
     QVERIFY(QTest::qWaitForWindowExposed(panel.get()));
     QVERIFY(controller.sendPrompt(session, QStringLiteral("Create the owned QR code once.")));
-    QTRY_VERIFY_WITH_TIMEOUT(!controller.agent().listPendingPermissions().empty(), 5000);
-    const auto permissions = controller.agent().listPendingPermissions();
-    QCOMPARE(permissions.size(), std::size_t(1));
-    QCOMPARE(permissions.front().toolName, std::string("maichat_generate_qr_code"));
-    QVERIFY(controller.approvePermission(QString::fromStdString(permissions.front().id)));
+    // A private QR artifact should complete without a manual approval round trip.
     QTRY_VERIFY_WITH_TIMEOUT(!controller.agent().isBusy(session.toStdString()), 5000);
     controller.agent().waitIdle();
+    QVERIFY(controller.agent().listPendingPermissions().empty());
     QCOMPARE(observed->calls.load(), deliver ? 3 : 2);
     int generations = 0;
     int images = 0;

@@ -99,7 +99,7 @@ final class AIAssistantActionMenu extends LinearLayout {
         addView(policyHeading, match(dp(44)));
         policyGroup = options(new String[]{"请求批准", "帮我批准", "完全访问"}, POLICIES,
             policyChoices, policyChecks, POLICY_SECTION);
-        TextView explanation = text("完全访问免除一般操作确认；付费任务仍需批准。", MaiChatTypographyTokens.Role.METADATA,
+        TextView explanation = text("完全访问下，向他人发送消息和付费任务仍需逐次确认。", MaiChatTypographyTokens.Role.METADATA,
             MaiChatTheme.SECONDARY);
         explanation.setPadding(dp(14), 0, dp(14), dp(6));
         policyGroup.addView(explanation, match(LayoutParams.WRAP_CONTENT));

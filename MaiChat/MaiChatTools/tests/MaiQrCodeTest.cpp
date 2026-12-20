@@ -82,8 +82,8 @@ int main(int argc, char** argv) {
     MaiToolRegistry tools;
     registerMaiQrCodeTools(tools);
     MaiTool* tool = tools.findForModel("maichat_generate_qr_code");
-    require(tool && tool->requiresPerCallApproval("{}"),
-            "QR Agent tool is missing or lacks write approval");
+    require(tool && !tool->requiresApproval("{}") && !tool->requiresPerCallApproval("{}"),
+            "workspace QR generation must not prompt");
     require(nlohmann::json::parse(tool->parametersSchema(), nullptr, false).is_object(),
             "QR Agent tool schema is invalid");
     MaiToolContext context;

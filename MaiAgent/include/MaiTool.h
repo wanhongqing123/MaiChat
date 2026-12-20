@@ -202,11 +202,16 @@ public:
     virtual bool requiresApproval(const std::string& argumentsJson) const;
 
     // 在请求批准/帮我批准模式下，这一类调用每次都要确认，不能记入会话授权。
-    // 完全访问会跳过它；付费动作由 requiresPaidApproval() 单独保留确认。
+    // 完全访问会跳过普通逐次确认；强制确认和付费确认不受该策略影响。
     //
     // 默认 false。返回 true 的工具也应让 requiresApproval() 返回 true，便于宿主在工具清单和
     // 审计界面里保持一致；核心会优先按本方法处理。
     virtual bool requiresPerCallApproval(const std::string& argumentsJson) const;
+
+    // 不论权限策略如何，都要求用户对本次调用单独确认，不能沿用会话授权。
+    // 默认 false；对外发送消息等必须每次确认的工具须覆盖此方法。
+    // 付费任务仍单独声明 requiresPaidApproval，避免误显示计费提示。
+    virtual bool requiresMandatoryApproval(const std::string& argumentsJson) const;
 
     // 这次调用会向供应商提交可能扣费的任务。完全访问模式也必须逐次确认。
     // 仅标记计费类提交（含限时免费），不要把取消、删除、发送消息等混进来。

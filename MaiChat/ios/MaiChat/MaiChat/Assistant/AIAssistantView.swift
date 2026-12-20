@@ -1865,7 +1865,7 @@ private struct AIActionPanel: View {
                     policyOption("请求批准", value: "on-request")
                     policyOption("帮我批准", value: "unless-trusted")
                     policyOption("完全访问", value: "never")
-                    Text("完全访问免除一般操作确认；付费任务仍需批准。")
+                    Text("完全访问下，向他人发送消息和付费任务仍需逐次确认。")
                         .font(AppTypography.metadata)
                         .foregroundStyle(AppAppearance.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)

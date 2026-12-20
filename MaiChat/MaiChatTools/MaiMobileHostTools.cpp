@@ -618,6 +618,9 @@ public:
     std::string name() const override { return mName; }
     std::string description() const override { return mDescription; }
     std::string parametersSchema() const override { return mSchema; }
+    bool requiresMandatoryApproval(const std::string&) const override {
+        return MaiImTools::isMessageSend(mName);
+    }
     bool requiresApproval(const std::string&) const override { return mApproval; }
     bool requiresPerCallApproval(const std::string&) const override { return mApproval; }
     MaiToolResult execute(const std::string& argumentsJson,
@@ -1106,12 +1109,7 @@ void registerMaiChatHostTools(MaiToolRegistry& tools,
         "The recipient must accept.",
         R"({"type":"object","properties":{"account":{"type":"string"}},"required":["account"]})",
         true);
-    add("maichat_set_nickname",
-        "Set or clear the current MaiChat account nickname. Empty string clears it. "
-        "Approval follows the Agent policy.",
-        R"({"type":"object","properties":{"nickname":{"type":"string","maxLength":32}},)"
-            R"("required":["nickname"]})",
-        true);
+    addIm(MaiImTools::setNickname);
 #if defined(__ANDROID__)
     // 头像由上面的三端共用 factory 注册，Android 不再覆盖其 path/取消协议。
     // 只打开设置页共用的注销安全表单；密码、验证码、账号与校验回执不经过模型工具。
@@ -1119,10 +1117,8 @@ void registerMaiChatHostTools(MaiToolRegistry& tools,
     add("maichat_request_account_deletion",
         "Open the current MaiChat account's secure account deletion form. "
         "The user must verify locally and confirm deletion in that form. This tool only opens "
-        "the form and accepts no passwords, verification codes, account identifiers or receipt tokens. "
-        "Approval follows the Agent policy.",
-        R"({"type":"object","properties":{},"additionalProperties":false})",
-        true);
+        "the form and accepts no passwords, verification codes, account identifiers or receipt tokens.",
+        R"({"type":"object","properties":{},"additionalProperties":false})");
     // 只读报告与设置页复用同一账号服务；工具不创建另一条 HTTP 路径。
     add("maichat_list_safety_reports",
         "List safety reports for the current MaiChat account using the same service as Settings.",
@@ -1162,11 +1158,11 @@ void registerMaiChatHostTools(MaiToolRegistry& tools,
         "Return only the file path and size, never the log contents. A shareable file card "
         "appears in the current AI conversation; this tool does not send it to anyone.",
         R"({"type":"object","properties":{},"additionalProperties":false})");
-    // 普通模式下发送消息须确认；完全访问按用户选定的权限策略执行。
+    // 向他人发送 IM 消息必须逐条确认，完全访问也不能跳过。
     addIm(MaiImTools::sendText);
     add("maichat_send_group_text",
-        "Send text to a joined MaiChat group. Approval follows the Agent policy; show the "
-        "group and full text when approval is requested.",
+        "Send text to a joined MaiChat group. Each send requires approval; show the "
+        "group and full text to the user.",
         R"({"type":"object","properties":{"group_id":{"type":"string"},)"
             R"("text":{"type":"string","minLength":1}},"required":["group_id","text"],)"
             R"("additionalProperties":false})",
@@ -1175,7 +1171,7 @@ void registerMaiChatHostTools(MaiToolRegistry& tools,
     addIm(MaiImTools::replyMessage);
     add("maichat_broadcast_text",
         "Send the same text to multiple MaiChat contacts through the host. The complete recipient list and text "
-        "follow the Agent approval policy.",
+        "require approval for each send.",
         // peer_ids 为本次完整收件人列表，1–200 人；需要审批时展示名单和正文。
         R"({"type":"object","properties":{"peer_ids":{"type":"array","items":{"type":"string"},"minItems":1,)"
         R"("maxItems":200},"text":{"type":"string"}},"required":["peer_ids","text"]})",

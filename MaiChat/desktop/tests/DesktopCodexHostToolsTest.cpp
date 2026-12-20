@@ -573,6 +573,11 @@ void DesktopCodexHostToolsTest::sharedDirectoryAndAdmission() {
         QCOMPARE(spec.description, entry.tool.description);
         QVERIFY(spec.inputGrammar.empty());
         QCOMPARE(entry.requiresApproval, tool->requiresPerCallApproval("{}"));
+        // Only outbound IM calls in this account directory must ignore full access.
+        const bool sendsMessage = spec.name == "maichat_send_text" || spec.name == "maichat_send_media" ||
+                                  spec.name == "maichat_reply_message";
+        QCOMPARE(tool->requiresMandatoryApproval("{}"), sendsMessage);
+        if (sendsMessage) QVERIFY(entry.requiresApproval);
     }
     auto cancel = fixture.tools->createCancellation();
     MaiToolContext context;

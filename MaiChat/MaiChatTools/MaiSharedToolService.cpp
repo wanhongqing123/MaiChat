@@ -32,6 +32,9 @@ public:
     bool requiresPerCallApproval(const std::string& args) const override {
         return mTool->requiresPerCallApproval(args);
     }
+    bool requiresMandatoryApproval(const std::string& args) const override {
+        return mTool->requiresMandatoryApproval(args);
+    }
     bool requiresPaidApproval(const std::string& args) const override {
         return mTool->requiresPaidApproval(args);
     }
@@ -91,7 +94,7 @@ std::vector<MaiSharedToolSpec> MaiSharedToolService::codexSpecs(const std::strin
         // Use the same function description and schema that MaiAgent sees.
         // The adapter adds execution policy without replacing the tool spec.
         result.push_back({std::move(spec), tool->requiresApproval("{}") || tool->requiresPerCallApproval("{}") ||
-                                               tool->requiresPaidApproval("{}")});
+                                               tool->requiresMandatoryApproval("{}") || tool->requiresPaidApproval("{}")});
     }
     return result;
 }
@@ -149,7 +152,8 @@ MaiToolResult MaiSharedToolService::executeCodex(const std::string& name, const 
     if (context.root.empty() && tool->requiresWorkingDirectory(arguments))
         return MaiToolResult::failure(MaiErrorCode::InvalidInput, "This tool requires an explicit workspace.");
     try {
-        if ((tool->requiresPaidApproval(arguments) || tool->requiresPerCallApproval(arguments) ||
+        if ((tool->requiresMandatoryApproval(arguments) || tool->requiresPaidApproval(arguments) ||
+             tool->requiresPerCallApproval(arguments) ||
              tool->requiresApproval(arguments)) &&
             (!authorize || !authorize()))
             return MaiToolResult::failure(MaiErrorCode::Canceled, "This tool requires a live user approval.");

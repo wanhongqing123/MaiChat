@@ -39,17 +39,14 @@ int main() {
                 "cloud tool schema is invalid JSON");
         MaiTool* tool = tools.findForModel(spec.name);
         require(tool != nullptr, "cloud tool is not model-visible");
-        const bool write = spec.name == "maichat_cloud_drive_resume_upload" ||
-                           spec.name == "maichat_cloud_drive_abort_upload" ||
-                           spec.name == "maichat_cloud_drive_delete_media" ||
-                           spec.name == "maichat_cloud_drive_create_folder" ||
-                           spec.name == "maichat_cloud_drive_update_folder" ||
-                           spec.name == "maichat_cloud_drive_delete_folder" ||
-                           spec.name == "maichat_cloud_drive_move_media" ||
-                           spec.name == "maichat_cloud_drive_rename_media";
-        require(tool->requiresApproval("{}") == write, "cloud tool approval policy is wrong");
-        require(tool->requiresPerCallApproval("{}") == write,
-                "cloud write must ask in prompting modes");
+        // Only destructive actions retain a separate tool approval.
+        const bool destructive = spec.name == "maichat_cloud_drive_abort_upload" ||
+                                 spec.name == "maichat_cloud_drive_delete_media" ||
+                                 spec.name == "maichat_cloud_drive_delete_folder";
+        require(tool->requiresApproval("{}") == destructive, "cloud tool approval policy is wrong");
+        require(tool->requiresPerCallApproval("{}") == destructive,
+                "unexpected per-call cloud drive approval");
+        require(!tool->requiresPaidApproval("{}"), "unexpected paid cloud drive approval");
     }
 
     const MaiFilePath directory =

@@ -37,15 +37,14 @@ public:
     std::string description() const override {
         return "Add one event to the device's system calendar, or open an import "
                "sheet where direct writing is unavailable. Call current_time first "
-               "and confirm the user's time zone. When approval is requested, show the "
-               "full title, times and notes. A calendar event reminds the user; it does not run an "
+               "and use the user's time zone. Ask in conversation if the requested event or time "
+               "is unclear. A calendar event reminds the user; it does not run an "
                "Agent task. Use maichat_session_task_create separately for execution.";
     }
     std::string parametersSchema() const override {
         return R"({"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":120},"notes":{"type":"string","maxLength":4000},"starts_at":{"type":"string","minLength":20,"maxLength":25},"ends_at":{"type":"string","minLength":20,"maxLength":25}},"required":["title","starts_at","ends_at"],"additionalProperties":false})";
     }
-    bool requiresApproval(const std::string&) const override { return true; }
-    bool requiresPerCallApproval(const std::string&) const override { return true; }
+    // The host retains system permission and calendar import checks.
     MaiToolResult execute(const std::string& argumentsJson,
                           const MaiToolContext& context) override {
         if (context.isCanceled())

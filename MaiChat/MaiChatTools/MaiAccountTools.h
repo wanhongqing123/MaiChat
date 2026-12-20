@@ -17,6 +17,6 @@ using MaiAccountToolCancelHandler = std::function<void(const std::string& reques
 std::unique_ptr<MaiTool> makeMaiCurrentAccountTool(MaiAccountToolHandler handler);
 
 // 参数 {"path":"workspace image"}；统一通过 context.resolvePath 后将绝对 path 交给宿主。
-// 外部写入遵守已有审批策略；结果只含 updated=true 和稳定、无签名的 avatar_url。
+// 按用户指定图片修改当前账号资料，仍需宿主确认写入成功；结果只含 updated=true 和稳定、无签名的 avatar_url。
 // 移动桥接可提供内部取消通知；监视线程在处理器返回前回收，不保存悬空 context。
 std::unique_ptr<MaiTool> makeMaiSetAvatarTool(MaiAccountToolHandler handler, MaiAccountToolCancelHandler cancel = {});

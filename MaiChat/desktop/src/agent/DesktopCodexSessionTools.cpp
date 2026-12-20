@@ -40,7 +40,8 @@ bool only(const QJsonObject& args, const QStringList& fields) {
 // Share MaiAgent's declarations at registration and dispatch. Session state
 // changes alone do not imply approval, and a paid tool still declares its gate.
 bool requiresToolApproval(const MaiTool& tool, const std::string& args) {
-    return tool.requiresApproval(args) || tool.requiresPerCallApproval(args) || tool.requiresPaidApproval(args);
+    return tool.requiresApproval(args) || tool.requiresPerCallApproval(args) ||
+           tool.requiresMandatoryApproval(args) || tool.requiresPaidApproval(args);
 }
 }  // namespace
 

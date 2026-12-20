@@ -91,7 +91,7 @@ int main() {
         received = Json::parse(arguments);
         return MaiToolResult::success(avatarResult.dump());
     });
-    require(write->requiresApproval("{}") && write->requiresPerCallApproval("{}"), "avatar write bypassed approval");
+    require(!write->requiresApproval("{}") && !write->requiresPerCallApproval("{}"), "avatar change asked for tool approval");
     for (const char* invalid : {"{}", R"({"path":3})", R"({"path":"../outside.png"})",
                                 R"({"path":"image.png","request_id":"forged"})", R"({"path":"missing.png"})"}) {
         require(write->execute(invalid, context).hasError() && mutations == 0,

@@ -118,9 +118,9 @@ public:
         return mWritesAvatar
                    ? "Change the currently signed-in MaiChat account avatar using an accessible local image path. "
                      "The host prepares a square JPEG, uploads it directly to storage and waits for IM profile "
-                     "confirmation. The original image is unchanged. This changes the account profile and follows "
-                     "the Agent approval policy. Use only when the user requests an avatar change; return the stable "
-                     "avatar_url only after updated=true."
+                     "confirmation. The original image is unchanged. Use only the image explicitly selected "
+                     "by the user for their visible profile. Ask if ambiguous. Return the stable avatar_url "
+                     "only after updated=true."
                    : "Read the current signed-in MaiChat account's local profile without changing it. Returns "
                      "logged_in, public account_id, im_user_id, nickname, masked phone and stable avatar_url; "
                      "unknown fields are null. Network disconnection does not mean the account is signed out. "
@@ -132,13 +132,8 @@ public:
                    ? R"({"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":4096}},"required":["path"],"additionalProperties":false})"
                    : R"({"type":"object","properties":{},"additionalProperties":false})";
     }
-    bool requiresApproval(const std::string&) const override {
-        return mWritesAvatar;
-    }
-    bool requiresPerCallApproval(const std::string&) const override {
-        return mWritesAvatar;
-    }
-
+    // The user selects the current profile change in conversation. The host
+    // still validates account ownership, path access and the SDK response.
     MaiToolResult execute(const std::string& argumentsJson, const MaiToolContext& context) override {
         const Json input = argumentsJson.size() <= 32 * 1024 ? Json::parse(argumentsJson, nullptr, false) : Json{};
         if (!input.is_object() || (mWritesAvatar ? input.size() != 1 || !input.contains("path") : !input.empty()))

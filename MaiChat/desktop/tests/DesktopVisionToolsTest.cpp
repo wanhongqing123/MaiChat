@@ -37,7 +37,8 @@ void DesktopVisionToolsTest::detectsFacesAndWritesPersonMaskFromWorkspaceImage()
     QVERIFY(detect != nullptr);
     QVERIFY(segment != nullptr);
     QVERIFY(!detect->requiresApproval("{}"));
-    QVERIFY(segment->requiresApproval("{}"));
+    QVERIFY(!segment->requiresApproval("{}"));
+    QVERIFY(!segment->requiresPerCallApproval("{}"));
 
     MaiToolContext context;
     context.root = workspace.path().toUtf8().toStdString();

@@ -72,8 +72,7 @@ public:
     std::string parametersSchema() const override {
         return R"({"type":"object","properties":{"text":{"type":"string","minLength":1,"maxLength":768}},"required":["text"],"additionalProperties":false})";
     }
-    bool requiresApproval(const std::string&) const override { return true; }
-    bool requiresPerCallApproval(const std::string&) const override { return true; }
+    // Only a newly named PNG inside the checked workspace is created.
     MaiToolResult execute(const std::string& argumentsJson,
                           const MaiToolContext& context) override {
         if (context.isCanceled())

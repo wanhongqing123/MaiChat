@@ -28,6 +28,9 @@
 #include <thread>
 #include <utility>
 
+#include "MaiAgent.h"
+#include "MaiFakeModelClient.h"
+#include "MaiMemoryStore.h"
 #include "MaiTool.h"
 #include "MaiChatTools/MaiChatHostTools.h"
 #include "app/RemoteIMApplication.h"
@@ -42,7 +45,7 @@ private slots:
   void registersMaiChatReadAndWriteTools();
   void diagnosticsReaderHasStrictLocalScopeAndCancellation();
   void nicknameToolUsesTheAccountUpdater();
-  void accountToolsExposeOnlyPublicProfileAndGateAvatarWrites();
+  void accountToolsValidateProfileAndAvatarWithoutExtraApproval();
   void readsContactsMessagesSearchAndUnreadState();
   void searchesPersistedHistoryOutsidePreviewAndOpenConversationPage();
   void searchPagesPersistedHistoryWithFiltersAndStableTies();
@@ -55,6 +58,7 @@ private slots:
   void blockedApplicationQueueDoesNotHoldMessageQueries();
   void preCanceledMessageQueriesNeverEnterTheDatabasePath();
   void sendsAndRepliesOnlyThroughApprovalGatedTools();
+  void fullAccessStillRequiresConsentForEachRecipient();
   void sendsAgentImageAsPersistentMediaMessage();
   void sendsAgentFileAsPersistentMessage();
   void fileMediaRejectsUnavailableOrEscapedFilesBeforeQueueing();
@@ -66,6 +70,47 @@ private slots:
   void createGroupToolReturnsExistingPendingGroupWithoutDuplicating();
   void diagnosticsReaderUsesOnlyOwnedActiveLogAndRedactsWholeRecords();
 };
+
+void MaiChatHostToolsTest::fullAccessStillRequiresConsentForEachRecipient() {
+  QTemporaryDir workspace;
+  QVERIFY(workspace.isValid());
+  auto client = std::make_unique<FakeRemoteIMClient>();
+  auto *fake = client.get();
+  RemoteIMApplication app(QStringLiteral("owner"), std::move(client));
+  app.addContact(QStringLiteral("alice"), QStringLiteral("Alice"));
+  app.addContact(QStringLiteral("bob"), QStringLiteral("Bob"));
+  auto tools = std::make_unique<MaiToolRegistry>();
+  registerMaiChatHostTools(*tools, app);
+  // 同一轮连续发送，第一条的会话授权也不能替第二条作出决定。
+  std::vector<MaiFakeModelClient::Turn> script(3);
+  script[0].invocations.push_back({"first", "maichat_send_text", R"({"peer_id":"alice","text":"one"})"});
+  script[1].invocations.push_back({"second", "maichat_send_text", R"({"peer_id":"bob","text":"two"})"});
+  script[2].textChunks = {"done"};
+  MaiAgent::Options options;
+  options.defaultModel = "glm-5.4";
+  options.approvalPolicy = MaiApprovalPolicy::Never;
+  MaiAgent agent(makeMaiMemoryStore(), std::make_unique<MaiFakeModelClient>(std::move(script)),
+                 std::move(tools), options);
+  const auto session = agent.submit(MaiCreateSession{workspace.path().toStdString(), "", ""});
+  QVERIFY(session);
+  QVERIFY(agent.submit(MaiSendPrompt{session.value(), "send two messages"}));
+  QTRY_COMPARE(agent.listPendingPermissions().size(), std::size_t(1));
+  const auto first = agent.listPendingPermissions().front();
+  QVERIFY(!first.allowForSession);
+  QVERIFY(first.arguments.find("alice") != std::string::npos);
+  QVERIFY(fake->lastText().isEmpty());
+  QVERIFY(agent.submit(MaiReplyPermission{first.id, MaiPermissionDecision::ApprovedForSession}));
+  QTRY_VERIFY(!agent.listPendingPermissions().empty() && agent.listPendingPermissions().front().id != first.id);
+  const auto second = agent.listPendingPermissions().front();
+  QVERIFY(!second.allowForSession);
+  QVERIFY(second.arguments.find("bob") != std::string::npos);
+  QCOMPARE(fake->lastTextPeerId(), QStringLiteral("alice"));
+  QVERIFY(agent.submit(MaiReplyPermission{second.id, MaiPermissionDecision::Denied}));
+  QTRY_VERIFY(!agent.isBusy(session.value()));
+  agent.waitIdle();
+  QCOMPARE(fake->lastTextPeerId(), QStringLiteral("alice"));
+  QCOMPARE(fake->lastText(), QStringLiteral("one"));
+}
 
 void MaiChatHostToolsTest::registersMaiChatReadAndWriteTools() {
   RemoteIMApplication app(QStringLiteral("owner"),
@@ -86,8 +131,15 @@ void MaiChatHostToolsTest::registersMaiChatReadAndWriteTools() {
   QVERIFY(!registry.find("maichat_list_contacts")->requiresApproval("{}"));
   QVERIFY(!registry.find("maichat_change_password")->requiresApproval(R"({"action":"open"})"));
   QVERIFY(registry.find("maichat_request_friend")->requiresApproval("{}"));
-  QVERIFY(registry.find("maichat_set_nickname")->requiresApproval("{}"));
-  QVERIFY(registry.find("maichat_set_nickname")->requiresPerCallApproval("{}"));
+  QVERIFY(!registry.find("maichat_set_nickname")->requiresApproval("{}"));
+  QVERIFY(!registry.find("maichat_set_nickname")->requiresPerCallApproval("{}"));
+  for (const char* name : {"maichat_send_text", "maichat_send_media", "maichat_reply_message",
+                           "maichat_send_group_text", "maichat_broadcast_text"}) {
+    const auto* send = registry.find(name);
+    QVERIFY2(send && send->requiresMandatoryApproval("{}"), name);
+    QVERIFY2(!send->requiresPaidApproval("{}"), name);
+    QVERIFY2(send->requiresMandatoryApproval(R"({"approved":true})"), name);
+  }
   QVERIFY(registry.find("maichat_send_text")->requiresApproval("{}"));
   QVERIFY(registry.find("maichat_send_media")->requiresApproval("{}"));
   QVERIFY(registry.find("maichat_reply_message")->requiresApproval("{}"));
@@ -208,7 +260,7 @@ void MaiChatHostToolsTest::diagnosticsReaderUsesOnlyOwnedActiveLogAndRedactsWhol
   QVERIFY(last.value("text").toString().contains(QStringLiteral("owned-reader-bounded-final")));
 }
 
-void MaiChatHostToolsTest::accountToolsExposeOnlyPublicProfileAndGateAvatarWrites() {
+void MaiChatHostToolsTest::accountToolsValidateProfileAndAvatarWithoutExtraApproval() {
   auto client = std::make_unique<FakeRemoteIMClient>();
   auto *fake = client.get();
   RemoteIMApplication app(QStringLiteral("owner"), std::move(client));
@@ -219,8 +271,8 @@ void MaiChatHostToolsTest::accountToolsExposeOnlyPublicProfileAndGateAvatarWrite
   auto *set = registry.find("maichat_set_avatar");
   QVERIFY(get && set);
   QVERIFY(!get->requiresApproval("{}"));
-  QVERIFY(set->requiresApproval(R"({"path":"avatar.png"})"));
-  QVERIFY(set->requiresPerCallApproval(R"({"path":"avatar.png"})"));
+  QVERIFY(!set->requiresApproval(R"({"path":"avatar.png"})"));
+  QVERIFY(!set->requiresPerCallApproval(R"({"path":"avatar.png"})"));
   const auto loggedOut = get->execute("{}", context);
   QVERIFY(!loggedOut.hasError());
   const auto empty =

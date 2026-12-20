@@ -2043,6 +2043,7 @@ bool MaiTurnRunner::isParallelCall(const MaiToolInvocation& call,
            (!context.root.empty() || !tool->requiresWorkingDirectory(call.arguments)) &&
            !tool->requiresApproval(call.arguments) &&
            !tool->requiresPerCallApproval(call.arguments) &&
+           !tool->requiresMandatoryApproval(call.arguments) &&
            !tool->requiresPaidApproval(call.arguments);
 }
 
@@ -2248,8 +2249,9 @@ MaiToolResult MaiTurnRunner::checkPermission(const MaiToolInvocation& call,
     // 会话授权按工具给出的每个键核对：文件操作逐个路径，终端按完整命令。
     std::vector<std::string> approvalKeys = tool->approvalKeys(call.arguments, context);
     if (approvalKeys.empty()) approvalKeys.push_back(tool->approvalKey(call.arguments));
-    const bool perCallApproval =
-        tool->requiresPerCallApproval(call.arguments) || tool->requiresPaidApproval(call.arguments);
+    const bool perCallApproval = tool->requiresPerCallApproval(call.arguments) ||
+                                 tool->requiresMandatoryApproval(call.arguments) ||
+                                 tool->requiresPaidApproval(call.arguments);
     if (!perCallApproval) {
         const bool allAllowed =
             std::all_of(approvalKeys.begin(), approvalKeys.end(), [&](const std::string& key) {
@@ -2317,7 +2319,10 @@ MaiTool* MaiTurnRunner::findDeclaredTool(const std::string& name) const {
 bool MaiTurnRunner::toolNeedsApproval(const MaiToolInvocation& call) const {
     MaiTool* tool = findDeclaredTool(call.name);
     if (tool == nullptr) return false;
-    if (tool->requiresPaidApproval(call.arguments)) return true;
+    // 强制逐次确认优先于完全访问；不能用会话授权代替当前发送的同意。
+    if (tool->requiresMandatoryApproval(call.arguments) ||
+        tool->requiresPaidApproval(call.arguments))
+        return true;
     if (mDependencies.approvalPolicy == MaiApprovalPolicy::Never) return false;
     if (tool->requiresPerCallApproval(call.arguments)) return true;
     if (!tool->requiresApproval(call.arguments)) return false;

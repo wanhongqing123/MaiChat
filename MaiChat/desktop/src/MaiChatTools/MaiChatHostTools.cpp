@@ -254,6 +254,9 @@ public:
   bool requiresApproval(const std::string &) const override {
     return mApproval;
   }
+  bool requiresMandatoryApproval(const std::string &) const override {
+    return MaiImTools::isMessageSend(mName);
+  }
   bool requiresPerCallApproval(const std::string &) const override {
     return mApproval;
   }
@@ -1101,12 +1104,7 @@ void registerMaiChatHostTools(MaiToolRegistry &registry,
           "The recipient must accept.",
           R"({"type":"object","properties":{"account":{"type":"string"}},"required":["account"]})",
           app, true);
-  addTool(registry, HostToolKind::SetNickname, "maichat_set_nickname",
-          "Set or clear the current MaiChat account nickname. Empty string clears it. "
-          "Approval follows the Agent policy.",
-          R"({"type":"object","properties":{"nickname":{"type":"string","maxLength":32}})"
-          R"(,"required":["nickname"]})",
-          app, true);
+  addIm(HostToolKind::SetNickname, MaiImTools::setNickname);
   addIm(HostToolKind::ListConversations, MaiImTools::listConversations);
   addIm(HostToolKind::GetMessages, MaiImTools::getMessages);
   addIm(HostToolKind::SearchMessages, MaiImTools::searchMessages);
@@ -1117,7 +1115,7 @@ void registerMaiChatHostTools(MaiToolRegistry &registry,
   addTool(
       registry, HostToolKind::BroadcastText, "maichat_broadcast_text",
       "Queue the same text message to multiple MaiChat contacts. The complete "
-      "recipient list and text follow the Agent approval policy.",
+      "recipient list and text require approval for each send.",
       R"({"type":"object","properties":{"peer_ids":{"type":"array","items":{"type":"string"},"minItems":1,)"
           R"("maxItems":200},"text":{"type":"string"}},"required":["peer_ids","text"]})",
       app, true);
@@ -1136,7 +1134,7 @@ void registerMaiChatHostTools(MaiToolRegistry &registry,
           app);
   addTool(registry, HostToolKind::SendGroupText, "maichat_send_group_text",
           "Send a text message to a joined MaiChat group. "
-          "Approval follows the Agent policy.",
+          "Each send requires explicit user approval.",
           R"({"type":"object","properties":{"group_id":{"type":"string"},"text":{"type":"string","minLength":1}},"required":["group_id","text"],"additionalProperties":false})",
           app, true);
 }

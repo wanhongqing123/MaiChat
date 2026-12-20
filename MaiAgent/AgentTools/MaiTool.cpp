@@ -127,6 +127,11 @@ bool MaiTool::requiresPerCallApproval(const std::string& argumentsJson) const {
     return false;
 }
 
+bool MaiTool::requiresMandatoryApproval(const std::string& argumentsJson) const {
+    (void)argumentsJson;
+    return false;
+}
+
 bool MaiTool::requiresPaidApproval(const std::string& argumentsJson) const {
     (void)argumentsJson;
     return false;

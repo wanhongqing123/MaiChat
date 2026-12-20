@@ -101,9 +101,8 @@ public:
             R"(h"}},"required":["path"],"additionalProperties":false})";
     }
 
-    bool requiresApproval(const std::string&) const override {
-        return mAction == VisionAction::SegmentPerson;
-    }
+    // As on mobile, segmentation creates a unique, non-overwriting workspace
+    // mask. Neither vision action sends the source to another user.
 
     MaiToolResult execute(const std::string& argumentsJson,
                           const MaiToolContext& context) override {

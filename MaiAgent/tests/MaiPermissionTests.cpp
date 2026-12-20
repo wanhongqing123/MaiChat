@@ -40,13 +40,13 @@ const std::atomic<bool> kNeverCancel{false};
 std::atomic<int> forcedToolRuns{0};
 std::atomic<int> paidToolRuns{0};
 
-class AlwaysConfirmTool final : public MaiTool {
+class PerCallTool : public MaiTool {
 public:
     std::string name() const override {
-        return "external_send";
+        return "ordinary_action";
     }
     std::string description() const override {
-        return "Send data to an external recipient.";
+        return "Perform an ordinary action with policy-dependent approval.";
     }
     std::string parametersSchema() const override {
         return R"({"type":"object","properties":{"text":{"type":"string"}}})";
@@ -59,7 +59,18 @@ public:
     }
     MaiToolResult execute(const std::string&, const MaiToolContext&) override {
         ++forcedToolRuns;
-        return MaiToolResult::success("sent");
+        return MaiToolResult::success("done");
+    }
+};
+
+// 用相同的执行计数验证额外的强制确认标记，不把发消息伪装成扣费。
+class MaiMandatorySendTool final : public PerCallTool {
+public:
+    std::string name() const override {
+        return "mandatory_send";
+    }
+    bool requiresMandatoryApproval(const std::string&) const override {
+        return true;
     }
 };
 
@@ -327,7 +338,8 @@ AgentUnderTest makeAgent(std::vector<MaiFakeModelClient::Turn> script,
 
     auto tools = std::make_unique<MaiToolRegistry>();
     registerMaiBuiltinTools(*tools);
-    tools->add(std::make_unique<AlwaysConfirmTool>());
+    tools->add(std::make_unique<PerCallTool>());
+    tools->add(std::make_unique<MaiMandatorySendTool>());
     tools->add(std::make_unique<MaiPaidChargeTool>());
 
     MaiAgent::Options options;
@@ -742,14 +754,14 @@ void test_per_call_approval_ignores_session_grants() {
     Workspace workspace;
     forcedToolRuns = 0;
     auto underTest =
-        makeAgent({callTurn("external_send", R"({"text":"first"})", "call_1"),
-                   callTurn("external_send", R"({"text":"second"})", "call_2"), sayTurn("Sent.")},
+        makeAgent({callTurn("ordinary_action", R"({"text":"first"})", "call_1"),
+                   callTurn("ordinary_action", R"({"text":"second"})", "call_2"), sayTurn("Done.")},
                   MaiApprovalPolicy::OnRequest);
     Recorder recorder;
     recorder.attach(*underTest.agent);
     const std::string sessionId =
         underTest.agent->submit(MaiCreateSession{workspace.utf8Root(), "", ""}).value();
-    underTest.agent->submit(MaiSendPrompt{sessionId, "send two messages"});
+    underTest.agent->submit(MaiSendPrompt{sessionId, "perform two actions"});
 
     CHECK(waitFor([&] { return underTest.agent->listPendingPermissions().size() == 1; }));
     CHECK(forcedToolRuns == 0);
@@ -772,21 +784,53 @@ void test_per_call_approval_ignores_session_grants() {
     CHECK(recorder.count(MaiEventType::PermissionAsked) == 2);
 }
 
-void test_full_access_bypasses_nonpaid_per_call_approval() {
+void test_full_access_bypasses_ordinary_per_call_approval() {
     Workspace workspace;
     forcedToolRuns = 0;
     auto underTest =
-        makeAgent({callTurn("external_send", R"({"text":"first"})", "call_1"),
-                   callTurn("external_send", R"({"text":"second"})", "call_2"), sayTurn("Sent.")},
+        makeAgent({callTurn("ordinary_action", R"({"text":"first"})", "call_1"),
+                   callTurn("ordinary_action", R"({"text":"second"})", "call_2"), sayTurn("Done.")},
                   MaiApprovalPolicy::Never);
     Recorder recorder;
     recorder.attach(*underTest.agent);
     const std::string sessionId =
         underTest.agent->submit(MaiCreateSession{workspace.utf8Root(), "", ""}).value();
-    underTest.agent->submit(MaiSendPrompt{sessionId, "send two messages"});
+    underTest.agent->submit(MaiSendPrompt{sessionId, "perform two actions"});
     underTest.agent->waitIdle();
     CHECK(forcedToolRuns == 2);
     CHECK(recorder.count(MaiEventType::PermissionAsked) == 0);
+}
+
+void test_mandatory_send_never_inherits_permission() {
+    for (const auto policy : {MaiApprovalPolicy::OnRequest, MaiApprovalPolicy::UnlessTrusted,
+                              MaiApprovalPolicy::Never}) {
+        Workspace workspace;
+        forcedToolRuns = 0;
+        auto underTest = makeAgent(
+            {callTurn("mandatory_send", R"({"text":"first"})", "send_1"),
+             callTurn("mandatory_send", R"({"text":"second"})", "send_2"), sayTurn("Done.")},
+            policy);
+        auto& agent = *underTest.agent;
+        const auto session = agent.submit(MaiCreateSession{workspace.utf8Root(), "", ""}).value();
+        CHECK(agent.submit(MaiSendPrompt{session, "send two messages"}));
+        CHECK(waitFor([&] { return !agent.listPendingPermissions().empty(); }));
+        auto pending = agent.listPendingPermissions();
+        if (pending.empty()) continue;
+        CHECK(forcedToolRuns == 0);
+        CHECK(!pending.front().allowForSession);
+        const auto first = pending.front().id;
+        CHECK(agent.submit(MaiReplyPermission{first, MaiPermissionDecision::ApprovedForSession}));
+        CHECK(waitFor([&] {
+            pending = agent.listPendingPermissions();
+            return !pending.empty() && pending.front().id != first;
+        }));
+        if (pending.empty()) continue;
+        CHECK(forcedToolRuns == 1);
+        CHECK(!pending.front().allowForSession);
+        CHECK(agent.submit(MaiReplyPermission{pending.front().id, MaiPermissionDecision::Denied}));
+        agent.waitIdle();
+        CHECK(forcedToolRuns == 1);
+    }
 }
 
 void test_paid_approval_ignores_full_access_and_session_grants() {
@@ -947,8 +991,10 @@ int main() {
     test_never_policy_runs_without_prompting();
     std::printf("-> test_per_call_approval_ignores_session_grants\n");
     test_per_call_approval_ignores_session_grants();
-    std::printf("-> test_full_access_bypasses_nonpaid_per_call_approval\n");
-    test_full_access_bypasses_nonpaid_per_call_approval();
+    std::printf("-> test_full_access_bypasses_ordinary_per_call_approval\n");
+    test_full_access_bypasses_ordinary_per_call_approval();
+    std::printf("-> test_mandatory_send_never_inherits_permission\n");
+    test_mandatory_send_never_inherits_permission();
     std::printf("-> test_paid_approval_ignores_full_access_and_session_grants\n");
     test_paid_approval_ignores_full_access_and_session_grants();
     test_session_delete_without_approval_in_all_modes();

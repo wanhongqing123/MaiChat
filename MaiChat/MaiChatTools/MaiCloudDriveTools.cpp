@@ -90,7 +90,7 @@ const char* toolDescription(Action action) {
         case Action::Resume:
             return "Only while this account's private cloud drive is enabled, resume a "
                    "paused upload by task ID from maichat_cloud_drive_list_pending_uploads. "
-                   "Approval follows the Agent policy.";
+                   "Only resume a task within the user's confirmed upload scope.";
         case Action::Abort:
             return "Only while this account's private cloud drive is enabled, permanently discard "
                    "a paused upload by task ID from maichat_cloud_drive_list_pending_uploads. "
@@ -244,13 +244,10 @@ public:
         return toolSchema(mAction);
     }
     bool requiresApproval(const std::string&) const override {
-        // The user defines the batch in conversation. The shared host still
-        // validates every workspace path, media type, account and size.
-        return mAction == Action::Resume ||
-               mAction == Action::Abort || mAction == Action::Delete ||
-               mAction == Action::CreateFolder || mAction == Action::UpdateFolder ||
-               mAction == Action::DeleteFolder || mAction == Action::MoveMedia ||
-               mAction == Action::RenameMedia;
+        // Organizing owned files and continuing a scoped transfer are
+        // reversible. Discarding an upload or deleting content is not.
+        return mAction == Action::Abort || mAction == Action::Delete ||
+               mAction == Action::DeleteFolder;
     }
     bool requiresPerCallApproval(const std::string& arguments) const override {
         return requiresApproval(arguments);
