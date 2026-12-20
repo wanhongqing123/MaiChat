@@ -79,27 +79,21 @@ int main() {
     for (const auto& spec : standalone.metadata()) names.insert(spec.name);
     ok &= check(names.size() == standalone.metadata().size() && names.size() > 14
                 && standalone.find("maichat_list_groups"), "standalone ordinary registry lost tools or duplicated them");
-    for (const char* name : {"maichat_send_text", "maichat_send_media", "maichat_reply_message",
-                             "maichat_broadcast_text", "maichat_send_group_text"}) {
-        const auto* send = registry.find(name);
-        ok &= check(send && send->requiresMandatoryApproval("{}") && !send->requiresPaidApproval("{}"),
-                    "mobile send lost mandatory approval");
+    // Check all account tools on both registration paths, independent of the production policy.
+    const std::set<std::string> sends{"maichat_send_text", "maichat_send_media", "maichat_reply_message",
+                                      "maichat_broadcast_text", "maichat_send_group_text"};
+    for (auto* tools : {&registry, &standalone}) {
+        for (const auto& name : sends) ok &= check(tools->find(name) != nullptr, name.c_str());
+        for (const auto& entry : tools->metadata()) {
+            if (entry.name.rfind("maichat_", 0) != 0) continue;
+            const auto* tool = tools->find(entry.name);
+            const bool send = sends.count(entry.name) != 0;
+            ok &= check(tool && tool->requiresApproval("{}") == send &&
+                        tool->requiresPerCallApproval("{}") == send &&
+                        tool->requiresMandatoryApproval("{}") == send &&
+                        !tool->requiresPaidApproval("{}"), entry.name.c_str());
+        }
     }
-    for (const char* name : {"maichat_set_nickname", "maichat_set_avatar",
-                             "maichat_cloud_drive_create_folder", "maichat_cloud_drive_resume_upload"}) {
-        const auto* tool = registry.find(name);
-        ok &= check(tool && !tool->requiresApproval("{}") && !tool->requiresPerCallApproval("{}") &&
-                    !tool->requiresMandatoryApproval("{}"), "mobile routine action unnecessarily prompted");
-    }
-#if defined(__ANDROID__)
-    // Opening the secure form must leave the final decision to the user in that form.
-    const auto* form = registry.find("maichat_request_account_deletion");
-    ok &= check(form && !form->requiresApproval("{}") && !form->requiresPerCallApproval("{}") &&
-                !form->requiresMandatoryApproval("{}"), "opening the secure form prompted twice");
-#endif
-    ok &= check(registry.find("maichat_send_text")->requiresApproval("{}")
-                && registry.find("maichat_cloud_drive_delete_media")->requiresApproval("{}"),
-                "proxy routing weakened original write approval policy");
     std::puts(ok ? "owned mobile proxy routing: PASS" : "owned mobile proxy routing: FAIL");
     return ok ? 0 : 1;
 }

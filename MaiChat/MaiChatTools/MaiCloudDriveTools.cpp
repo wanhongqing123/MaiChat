@@ -95,15 +95,14 @@ const char* toolDescription(Action action) {
             return "Only while this account's private cloud drive is enabled, permanently discard "
                    "a paused upload by task ID from maichat_cloud_drive_list_pending_uploads. "
                    "This starts cleanup; reserved cloud space is released after cleanup completes. "
-                   "Pause an active upload first. "
-                   "Approval follows the Agent policy.";
+                   "Pause an active upload first. Use only the task specified by the user.";
         case Action::Play:
             return "Only while this account's private cloud drive is enabled, open one "
                    "of its images or videos in the device viewer. Use a media_id from "
                    "maichat_cloud_drive_list_media.";
         case Action::Delete:
             return "Only while this account's private cloud drive is enabled, permanently "
-                   "delete one of its images or videos. Approval follows the Agent policy.";
+                   "delete the image or video specified by the user. Ask if the target is ambiguous.";
         case Action::Download:
             return "Download an original image or video from this account's private cloud drive "
                    "into the current Agent workspace so local tools can inspect it. Use a media_id "
@@ -243,16 +242,8 @@ public:
     std::string parametersSchema() const override {
         return toolSchema(mAction);
     }
-    bool requiresApproval(const std::string&) const override {
-        // Organizing owned files and continuing a scoped transfer are
-        // reversible. Discarding an upload or deleting content is not.
-        return mAction == Action::Abort || mAction == Action::Delete ||
-               mAction == Action::DeleteFolder;
-    }
-    bool requiresPerCallApproval(const std::string& arguments) const override {
-        return requiresApproval(arguments);
-    }
-
+    // Private-drive actions use the normal account, scope and input checks below.
+    // No action in this registry sends an IM message or requests tool approval.
     MaiToolResult execute(const std::string& argumentsJson, const MaiToolContext& context) override {
         if (!mHandler)
             return MaiToolResult::failure(MaiErrorCode::NotConfigured, "the private cloud drive is unavailable");

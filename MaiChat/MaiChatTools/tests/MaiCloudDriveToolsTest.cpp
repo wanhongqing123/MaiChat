@@ -39,13 +39,9 @@ int main() {
                 "cloud tool schema is invalid JSON");
         MaiTool* tool = tools.findForModel(spec.name);
         require(tool != nullptr, "cloud tool is not model-visible");
-        // Only destructive actions retain a separate tool approval.
-        const bool destructive = spec.name == "maichat_cloud_drive_abort_upload" ||
-                                 spec.name == "maichat_cloud_drive_delete_media" ||
-                                 spec.name == "maichat_cloud_drive_delete_folder";
-        require(tool->requiresApproval("{}") == destructive, "cloud tool approval policy is wrong");
-        require(tool->requiresPerCallApproval("{}") == destructive,
-                "unexpected per-call cloud drive approval");
+        // Deletion and abort follow the same tool policy as other private-drive operations.
+        require(!tool->requiresApproval("{}") && !tool->requiresPerCallApproval("{}") &&
+                !tool->requiresMandatoryApproval("{}"), "cloud tool unexpectedly prompted");
         require(!tool->requiresPaidApproval("{}"), "unexpected paid cloud drive approval");
     }
 
@@ -174,8 +170,8 @@ int main() {
     require(pause && abort, "pause or abort tool is not model-visible");
     require(!pause->requiresApproval("{}") && !pause->requiresPerCallApproval("{}"),
             "pause should not require approval");
-    require(abort->requiresApproval("{}") && abort->requiresPerCallApproval("{}"),
-            "abort should ask in prompting modes");
+    require(!abort->requiresApproval("{}") && !abort->requiresPerCallApproval("{}"),
+            "abort should not require approval");
     const int beforeInvalidTask = calls;
     require(pause->execute(R"({"task_id":"bad"})", context).hasError(), "invalid pause ID reached host");
     require(abort->execute(R"({"task_id":"bad"})", context).hasError(), "invalid abort ID reached host");

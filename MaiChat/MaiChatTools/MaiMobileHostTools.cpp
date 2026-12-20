@@ -255,11 +255,7 @@ public:
                     {"additionalProperties", false}}
             .dump();
     }
-    bool requiresApproval(const std::string& arguments) const override {
-        const Json parsed = Json::parse(arguments, nullptr, false);
-        return parsed.is_object() && parsed.contains("request") && parsed["request"].is_object() &&
-               parsed["request"].value("action", Json{}) == "delete_batch";
-    }
+    // Cleanup uses the same account and session checks as opening an archived frame.
     MaiToolResult execute(const std::string& argumentsJson,
                           const MaiToolContext& context) override {
         const Json envelope = Json::parse(argumentsJson, nullptr, false);
@@ -450,11 +446,7 @@ public:
                     {"additionalProperties", false}}
             .dump();
     }
-    bool requiresApproval(const std::string& arguments) const override {
-        const Json parsed = Json::parse(arguments, nullptr, false);
-        return parsed.is_object() && parsed.contains("request") && parsed["request"].is_object() &&
-               parsed["request"].value("action", Json{}) == "delete_batch";
-    }
+    // Cleanup uses the same account and session checks as opening an archived frame.
     MaiToolResult execute(const std::string& argumentsJson, const MaiToolContext& context) override {
         const Json envelope = Json::parse(argumentsJson, nullptr, false);
         if (!envelope.is_object() || envelope.size() != 1 || !envelope.contains("request") ||
@@ -621,8 +613,12 @@ public:
     bool requiresMandatoryApproval(const std::string&) const override {
         return MaiImTools::isMessageSend(mName);
     }
-    bool requiresApproval(const std::string&) const override { return mApproval; }
-    bool requiresPerCallApproval(const std::string&) const override { return mApproval; }
+    bool requiresApproval(const std::string& args) const override {
+        return mApproval || requiresMandatoryApproval(args);
+    }
+    bool requiresPerCallApproval(const std::string& args) const override {
+        return requiresApproval(args);
+    }
     MaiToolResult execute(const std::string& argumentsJson,
                           const MaiToolContext& context) override {
         // 两个历史查询只读取账号持久化记录，不触发媒体导出或 UI 状态变化。
@@ -1075,14 +1071,12 @@ void registerMaiChatHostTools(MaiToolRegistry& tools,
                                                     const MaiToolContext&) {
         return callMaiMobileHostTool(dispatcher, "maichat_change_password", arguments);
     }));
-    const auto add = [&](const char* name, const char* description, const char* schema,
-                         bool approval = false) {
-        tools.add(std::make_unique<MaiMobileHostTool>(name, description, schema, dispatcher,
-                                                      approval));
+    // MaiChat 账号工具按注册名称统一判断发送审批，不能由模型传参决定。
+    const auto add = [&](const char* name, const char* description, const char* schema) {
+        tools.add(std::make_unique<MaiMobileHostTool>(name, description, schema, dispatcher, false));
     };
-    // MaiChat 内部联系人与手机系统通讯录是两套数据：以下 maichat_* 只查 IM 会话。
     const auto addIm = [&](const MaiImTools::Definition& tool) {
-        add(tool.name, tool.description, tool.inputSchema, tool.requiresApproval);
+        add(tool.name, tool.description, tool.inputSchema);
     };
     addIm(MaiImTools::listContacts);
     add("maichat_list_groups",
@@ -1091,13 +1085,11 @@ void registerMaiChatHostTools(MaiToolRegistry& tools,
             R"("maximum":200}},"additionalProperties":false})");
     add("maichat_create_group",
         "Create a MaiChat text group with 1 to 19 accepted friends. The owner is added "
-        "automatically. Approval follows the Agent policy; show the group name and members "
-        "when approval is requested.",
+        "automatically. Use the group name and accepted members specified by the user.",
         R"({"type":"object","properties":{"name":{"type":"string","minLength":1},)"
             R"("member_ids":{"type":"array","items":{"type":"string"},"minItems":1,)"
             R"("maxItems":19,"uniqueItems":true}},"required":["name","member_ids"],)"
-            R"("additionalProperties":false})",
-        true);
+            R"("additionalProperties":false})");
     add("maichat_get_group_messages",
         "Read recent text messages from a joined MaiChat group without changing the open chat.",
         R"({"type":"object","properties":{"group_id":{"type":"string"},)"
@@ -1105,10 +1097,8 @@ void registerMaiChatHostTools(MaiToolRegistry& tools,
             R"("required":["group_id"],"additionalProperties":false})");
     add("maichat_request_friend",
         "Send a MaiChat friend request by phone number or account ID. "
-        "Approval follows the Agent policy. "
         "The recipient must accept.",
-        R"({"type":"object","properties":{"account":{"type":"string"}},"required":["account"]})",
-        true);
+        R"({"type":"object","properties":{"account":{"type":"string"}},"required":["account"]})");
     addIm(MaiImTools::setNickname);
 #if defined(__ANDROID__)
     // 头像由上面的三端共用 factory 注册，Android 不再覆盖其 path/取消协议。
@@ -1165,8 +1155,7 @@ void registerMaiChatHostTools(MaiToolRegistry& tools,
         "group and full text to the user.",
         R"({"type":"object","properties":{"group_id":{"type":"string"},)"
             R"("text":{"type":"string","minLength":1}},"required":["group_id","text"],)"
-            R"("additionalProperties":false})",
-        true);
+            R"("additionalProperties":false})");
     addIm(MaiImTools::sendMedia);
     addIm(MaiImTools::replyMessage);
     add("maichat_broadcast_text",
@@ -1174,8 +1163,7 @@ void registerMaiChatHostTools(MaiToolRegistry& tools,
         "require approval for each send.",
         // peer_ids 为本次完整收件人列表，1–200 人；需要审批时展示名单和正文。
         R"({"type":"object","properties":{"peer_ids":{"type":"array","items":{"type":"string"},"minItems":1,)"
-        R"("maxItems":200},"text":{"type":"string"}},"required":["peer_ids","text"]})",
-        true);
+        R"("maxItems":200},"text":{"type":"string"}},"required":["peer_ids","text"]})");
 #if defined(__ANDROID__)
     // 电话号码和系统短信权限只在 Android 注册；iOS 接收用户的快捷指令输入。
     // permission 只允许列出的系统能力；Android 比 iOS 多号码和短信两项。
@@ -1265,8 +1253,7 @@ void registerMaiChatHostTools(MaiToolRegistry& tools,
         "The user confirms the call in iOS. Opening the confirmation does not mean the call was placed.",
 #endif
         R"({"type":"object","properties":{"phone_number":{"type":"string","minLength":3,)"
-            R"("maxLength":32}},"required":["phone_number"],"additionalProperties":false})",
-        false);
+            R"("maxLength":32}},"required":["phone_number"],"additionalProperties":false})");
 #endif
 #if defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)
     add("mobile_compose_sms",
@@ -1275,8 +1262,7 @@ void registerMaiChatHostTools(MaiToolRegistry& tools,
         "A returned composer_opened status never means the message was sent or delivered.",
         R"({"type":"object","properties":{"recipients":{"type":"array","items":{"type":"string"},)"
             R"("minItems":1,"maxItems":10},"body":{"type":"string","minLength":1,)"
-            R"("maxLength":2000}},"required":["recipients","body"],"additionalProperties":false})",
-        false);
+            R"("maxLength":2000}},"required":["recipients","body"],"additionalProperties":false})");
 #endif
     // 会话内视频预览和 IM 视频消息走同一个播放器；控制指令只操作当前打开的实例。
     // 创作中心打开视频时播放器固定在上半屏，下半屏继续输入自然语言控制当前视频。

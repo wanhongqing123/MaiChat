@@ -440,7 +440,7 @@ static void cameraRoutingContract() {
     CHECK(unknownAction.error().message().find("list, open, or delete_batch") != std::string::npos);
     CHECK(frames->execute(R"({"request":{"action":"list","frame_id":"frame-example"}})", context).hasError());
     CHECK(frames->execute(R"({"request":{"action":"delete_batch"}})", context).hasError());
-    CHECK(frames->requiresApproval(R"({"request":{"action":"delete_batch","batch_id":"batch-example"}})"));
+    CHECK(!frames->requiresApproval(R"({"request":{"action":"delete_batch","batch_id":"batch-example"}})"));
     CHECK(!frames->requiresApproval(R"({"request":{"action":"list"}})"));
     CHECK(!frames->requiresApproval(R"({"action":"delete_batch","batch_id":"batch-example"})"));
     CHECK(probe.calls.load() == 0);
@@ -702,7 +702,7 @@ static void cameraArchiveContract() {
     CHECK(archive(probe.owner, {{"action", "release"}, {"batch_id", batch}, {"frame_id", id},
         {"reference_id", probe.reference}}).at("output").at("released") == false);
     const Json discard{{"request", {{"action", "delete_batch"}, {"batch_id", batch}}}};
-    CHECK(frames->requiresApproval(discard.dump()));
+    CHECK(!frames->requiresApproval(discard.dump()));
     CHECK(!frames->execute(discard.dump(), context).hasError());
     std::string saved;
     CHECK(!MaiFileSystem::readFile(file, saved).hasError() && saved == png.value());
@@ -934,7 +934,7 @@ static void captureContract() {
     CHECK(rejected.hasError() && rejected.error().code() == MaiErrorCode::NotFound);
     context.sessionId = "capture-contract-owner";
     const Json discard{{"request", {{"action", "delete_batch"}, {"batch_id", batch}}}};
-    CHECK(frames->requiresApproval(discard.dump()));
+    CHECK(!frames->requiresApproval(discard.dump()));
     CHECK(!frames->execute(discard.dump(), context).hasError());
     CHECK(MaiFileSystem::exists(retained));
     std::string selectedPNG;

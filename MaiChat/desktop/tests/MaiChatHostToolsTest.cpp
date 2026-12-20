@@ -58,7 +58,8 @@ private slots:
   void blockedApplicationQueueDoesNotHoldMessageQueries();
   void preCanceledMessageQueriesNeverEnterTheDatabasePath();
   void sendsAndRepliesOnlyThroughApprovalGatedTools();
-  void fullAccessStillRequiresConsentForEachRecipient();
+  void onlyMessageSendsRequireConsent_data();
+  void onlyMessageSendsRequireConsent();
   void sendsAgentImageAsPersistentMediaMessage();
   void sendsAgentFileAsPersistentMessage();
   void fileMediaRejectsUnavailableOrEscapedFilesBeforeQueueing();
@@ -71,24 +72,35 @@ private slots:
   void diagnosticsReaderUsesOnlyOwnedActiveLogAndRedactsWholeRecords();
 };
 
-void MaiChatHostToolsTest::fullAccessStillRequiresConsentForEachRecipient() {
+void MaiChatHostToolsTest::onlyMessageSendsRequireConsent_data() {
+  QTest::addColumn<int>("policy");
+  QTest::newRow("ask") << int(MaiApprovalPolicy::OnRequest);
+  QTest::newRow("assisted") << int(MaiApprovalPolicy::UnlessTrusted);
+  QTest::newRow("full") << int(MaiApprovalPolicy::Never);
+}
+
+void MaiChatHostToolsTest::onlyMessageSendsRequireConsent() {
+  QFETCH(int, policy);
   QTemporaryDir workspace;
   QVERIFY(workspace.isValid());
   auto client = std::make_unique<FakeRemoteIMClient>();
   auto *fake = client.get();
   RemoteIMApplication app(QStringLiteral("owner"), std::move(client));
+  app.connectToService(123456, QStringLiteral("sig"));
   app.addContact(QStringLiteral("alice"), QStringLiteral("Alice"));
   app.addContact(QStringLiteral("bob"), QStringLiteral("Bob"));
   auto tools = std::make_unique<MaiToolRegistry>();
   registerMaiChatHostTools(*tools, app);
   // 同一轮连续发送，第一条的会话授权也不能替第二条作出决定。
   std::vector<MaiFakeModelClient::Turn> script(3);
+  // 建群和发消息各自判断。建群不弹审批，发给两位联系人时必须分别批准。
+  script[0].invocations.push_back({"group", "maichat_create_group", R"({"name":"Team","member_ids":["alice"]})"});
   script[0].invocations.push_back({"first", "maichat_send_text", R"({"peer_id":"alice","text":"one"})"});
   script[1].invocations.push_back({"second", "maichat_send_text", R"({"peer_id":"bob","text":"two"})"});
   script[2].textChunks = {"done"};
   MaiAgent::Options options;
   options.defaultModel = "glm-5.4";
-  options.approvalPolicy = MaiApprovalPolicy::Never;
+  options.approvalPolicy = static_cast<MaiApprovalPolicy>(policy);
   MaiAgent agent(makeMaiMemoryStore(), std::make_unique<MaiFakeModelClient>(std::move(script)),
                  std::move(tools), options);
   const auto session = agent.submit(MaiCreateSession{workspace.path().toStdString(), "", ""});
@@ -96,6 +108,8 @@ void MaiChatHostToolsTest::fullAccessStillRequiresConsentForEachRecipient() {
   QVERIFY(agent.submit(MaiSendPrompt{session.value(), "send two messages"}));
   QTRY_COMPARE(agent.listPendingPermissions().size(), std::size_t(1));
   const auto first = agent.listPendingPermissions().front();
+  QVERIFY(first.toolName == "maichat_send_text");
+  QCOMPARE(app.groups().size(), 1);
   QVERIFY(!first.allowForSession);
   QVERIFY(first.arguments.find("alice") != std::string::npos);
   QVERIFY(fake->lastText().isEmpty());
@@ -128,36 +142,18 @@ void MaiChatHostToolsTest::registersMaiChatReadAndWriteTools() {
         "maichat_read_diagnostics"}) {
     QVERIFY2(registry.find(name) != nullptr, name);
   }
-  QVERIFY(!registry.find("maichat_list_contacts")->requiresApproval("{}"));
-  QVERIFY(!registry.find("maichat_change_password")->requiresApproval(R"({"action":"open"})"));
-  QVERIFY(registry.find("maichat_request_friend")->requiresApproval("{}"));
-  QVERIFY(!registry.find("maichat_set_nickname")->requiresApproval("{}"));
-  QVERIFY(!registry.find("maichat_set_nickname")->requiresPerCallApproval("{}"));
-  for (const char* name : {"maichat_send_text", "maichat_send_media", "maichat_reply_message",
-                           "maichat_send_group_text", "maichat_broadcast_text"}) {
-    const auto* send = registry.find(name);
-    QVERIFY2(send && send->requiresMandatoryApproval("{}"), name);
-    QVERIFY2(!send->requiresPaidApproval("{}"), name);
-    QVERIFY2(send->requiresMandatoryApproval(R"({"approved":true})"), name);
+  // 与生产注册分开枚举，防止新增非发送工具又悄悄要求审批。
+  const QSet<QString> sends = {"maichat_send_text", "maichat_send_media", "maichat_reply_message",
+                               "maichat_send_group_text", "maichat_broadcast_text"};
+  for (const auto &entry : registry.metadata()) {
+    const auto *tool = registry.find(entry.name);
+    const bool send = sends.contains(QString::fromStdString(entry.name));
+    QVERIFY2(tool && tool->requiresApproval("{}") == send, entry.name.c_str());
+    QVERIFY2(tool->requiresPerCallApproval("{}") == send, entry.name.c_str());
+    QVERIFY2(tool->requiresMandatoryApproval("{}") == send, entry.name.c_str());
+    QVERIFY2(tool->requiresMandatoryApproval(R"({"approved":true})") == send, entry.name.c_str());
+    QVERIFY2(!tool->requiresPaidApproval("{}"), entry.name.c_str());
   }
-  QVERIFY(registry.find("maichat_send_text")->requiresApproval("{}"));
-  QVERIFY(registry.find("maichat_send_media")->requiresApproval("{}"));
-  QVERIFY(registry.find("maichat_reply_message")->requiresApproval("{}"));
-  QVERIFY(registry.find("maichat_broadcast_text")->requiresApproval("{}"));
-  QVERIFY(!registry.find("maichat_list_contacts")
-               ->requiresPerCallApproval("{}"));
-  QVERIFY(registry.find("maichat_send_text")
-              ->requiresPerCallApproval("{}"));
-  QVERIFY(registry.find("maichat_send_media")
-              ->requiresPerCallApproval("{}"));
-  QVERIFY(registry.find("maichat_reply_message")
-              ->requiresPerCallApproval("{}"));
-  QVERIFY(registry.find("maichat_broadcast_text")
-              ->requiresPerCallApproval("{}"));
-  QVERIFY(!registry.find("maichat_list_groups")->requiresApproval("{}"));
-  QVERIFY(!registry.find("maichat_get_group_messages")->requiresApproval("{}"));
-  QVERIFY(registry.find("maichat_create_group")->requiresPerCallApproval("{}"));
-  QVERIFY(registry.find("maichat_send_group_text")->requiresPerCallApproval("{}"));
 }
 
 void MaiChatHostToolsTest::diagnosticsReaderHasStrictLocalScopeAndCancellation() {

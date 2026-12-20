@@ -244,21 +244,21 @@ LocalMessageSearchResult awaitMessageQuery(
 class MaiChatHostTool final : public MaiTool {
 public:
   MaiChatHostTool(HostToolKind kind, const char *name, const char *description,
-                  const char *schema, RemoteIMApplication &app, bool approval)
+                  const char *schema, RemoteIMApplication &app)
       : mKind(kind), mName(name), mDescription(description), mSchema(schema),
-        mApp(&app), mQueryGeneration(app.messageQueryGeneration()), mApproval(approval) {}
+        mApp(&app), mQueryGeneration(app.messageQueryGeneration()) {}
 
   std::string name() const override { return mName; }
   std::string description() const override { return mDescription; }
   std::string parametersSchema() const override { return mSchema; }
-  bool requiresApproval(const std::string &) const override {
-    return mApproval;
+  bool requiresApproval(const std::string &args) const override {
+    return requiresMandatoryApproval(args);
   }
   bool requiresMandatoryApproval(const std::string &) const override {
     return MaiImTools::isMessageSend(mName);
   }
-  bool requiresPerCallApproval(const std::string &) const override {
-    return mApproval;
+  bool requiresPerCallApproval(const std::string &args) const override {
+    return requiresMandatoryApproval(args);
   }
 
   MaiToolResult execute(const std::string &argumentsJson,
@@ -984,19 +984,18 @@ private:
   std::string mSchema;
   QPointer<RemoteIMApplication> mApp;
   std::shared_ptr<const std::atomic<quint64>> mQueryGeneration;
-  bool mApproval = false;
 };
 
 void addTool(MaiToolRegistry &registry, HostToolKind kind, const char *name,
              const char *description, const char *schema,
-             RemoteIMApplication &app, bool approval = false) {
+             RemoteIMApplication &app) {
   registry.add(std::make_unique<MaiChatHostTool>(kind, name, description,
-                                                 schema, app, approval));
+                                                 schema, app));
 }
 
 } // namespace
 
-// 桌面宿主工具按读写能力注册；有外部副作用的工具必须经过审批，名称与 Schema 供模型发现。
+// 桌面与移动端共享发送工具名单，建群和好友申请仍由宿主核对账号与目标。
 void registerMaiChatHostTools(MaiToolRegistry &registry,
                               RemoteIMApplication &app) {
   addTool(registry, HostToolKind::ReadDiagnostics, "maichat_read_diagnostics",
@@ -1095,15 +1094,14 @@ void registerMaiChatHostTools(MaiToolRegistry &registry,
         });
       }));
   const auto addIm = [&](HostToolKind kind, const MaiImTools::Definition &tool) {
-    addTool(registry, kind, tool.name, tool.description, tool.inputSchema, app, tool.requiresApproval);
+    addTool(registry, kind, tool.name, tool.description, tool.inputSchema, app);
   };
   addIm(HostToolKind::ListContacts, MaiImTools::listContacts);
   addTool(registry, HostToolKind::RequestFriend, "maichat_request_friend",
           "Send a MaiChat friend request by phone or account ID. "
-          "Approval follows the Agent policy. "
           "The recipient must accept.",
           R"({"type":"object","properties":{"account":{"type":"string"}},"required":["account"]})",
-          app, true);
+          app);
   addIm(HostToolKind::SetNickname, MaiImTools::setNickname);
   addIm(HostToolKind::ListConversations, MaiImTools::listConversations);
   addIm(HostToolKind::GetMessages, MaiImTools::getMessages);
@@ -1118,16 +1116,16 @@ void registerMaiChatHostTools(MaiToolRegistry &registry,
       "recipient list and text require approval for each send.",
       R"({"type":"object","properties":{"peer_ids":{"type":"array","items":{"type":"string"},"minItems":1,)"
           R"("maxItems":200},"text":{"type":"string"}},"required":["peer_ids","text"]})",
-      app, true);
+      app);
   addTool(registry, HostToolKind::ListGroups, "maichat_list_groups",
           "List joined MaiChat Work groups by name or group ID.",
           R"({"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false})",
           app);
   addTool(registry, HostToolKind::CreateGroup, "maichat_create_group",
           "Create a MaiChat Work group with accepted friend IDs. "
-          "Approval follows the Agent policy.",
+          "Use the group name and accepted members specified by the user.",
           R"({"type":"object","properties":{"name":{"type":"string","minLength":1},"member_ids":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":19,"uniqueItems":true}},"required":["name","member_ids"],"additionalProperties":false})",
-          app, true);
+          app);
   addTool(registry, HostToolKind::GetGroupMessages, "maichat_get_group_messages",
           "Read up to 20 recent text messages from a joined MaiChat group.",
           R"({"type":"object","properties":{"group_id":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":20}},"required":["group_id"],"additionalProperties":false})",
@@ -1136,5 +1134,5 @@ void registerMaiChatHostTools(MaiToolRegistry &registry,
           "Send a text message to a joined MaiChat group. "
           "Each send requires explicit user approval.",
           R"({"type":"object","properties":{"group_id":{"type":"string"},"text":{"type":"string","minLength":1}},"required":["group_id","text"],"additionalProperties":false})",
-          app, true);
+          app);
 }

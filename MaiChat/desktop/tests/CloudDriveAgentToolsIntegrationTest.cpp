@@ -242,7 +242,7 @@ int main(int argc, char** argv) {
             "Agent download leaked a read link or opened a viewer");
 
     MaiTool* remove = registry.findForModel("maichat_cloud_drive_delete_media");
-    require(remove && remove->requiresPerCallApproval("{}"), "delete lost per-call approval");
+    require(remove && !remove->requiresPerCallApproval("{}"), "private delete unexpectedly prompted");
     const QJsonObject deleted = output(remove->execute(idArgs.toStdString(), context));
     require(deleted.value(QStringLiteral("status")) == QStringLiteral("deleted"),
             "delete was not confirmed by account server");
@@ -397,7 +397,7 @@ int main(int argc, char** argv) {
     MaiTool* pause = registry.findForModel("maichat_cloud_drive_pause_upload");
     MaiTool* abort = registry.findForModel("maichat_cloud_drive_abort_upload");
     require(pause && abort && !pause->requiresPerCallApproval("{}") &&
-        abort->requiresPerCallApproval("{}"), "pause/abort approval policy changed");
+        !abort->requiresPerCallApproval("{}"), "pause/abort unexpectedly prompted");
     require(abort->execute(taskArgs.toStdString(), largeContext).error().code() == MaiErrorCode::Busy,
             "active upload could be discarded without pausing");
     {
