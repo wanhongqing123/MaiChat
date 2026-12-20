@@ -258,6 +258,8 @@ public:
                                     user.insert(QStringLiteral("phone_masked"), mePhoneMasked);
                                     response.insert(QStringLiteral("user"), user);
                                 }
+                            } else if (status == 401 && genericMeUnauthorized) {
+                                response = {{QStringLiteral("error"), QStringLiteral("Authentication required")}};
                             } else if (status == 401) {
                                 response = {
                                     {QStringLiteral("error"), QStringLiteral("Session replaced by another device")},
@@ -336,6 +338,10 @@ public:
                             status = 404;
                         }
                         const QByteArray payload = QJsonDocument(response).toJson(QJsonDocument::Compact);
+                        if (deferRefresh && headers.startsWith("post /v1/auth/refresh ")) {
+                            releaseRefresh = [reply, status, payload] { reply->finish(status, payload); };
+                            return;
+                        }
                         reply->finish(status, payload);
                     },
                     Qt::QueuedConnection))
@@ -416,6 +422,9 @@ public:
     bool deferClaimResponse = false;
     std::shared_ptr<DeferredHttpReply> deferredClaimSocket;
     int initialAccessExpiresIn = 900;
+    bool genericMeUnauthorized = false;
+    bool deferRefresh = false;
+    std::function<void()> releaseRefresh;
     int refreshCount = 0;
     int passwordLoginCount = 0;
     int passwordSetCount = 0;
@@ -500,6 +509,9 @@ private slots:
     void retriesCredentialAfterAccessIsRejected();
     void showsDeniedAndExpiredStates();
     void distinguishesRevokedApprovalFromExplicitDenial();
+    void checksDeadlineBeforeScheduledRotation();
+    void foregroundCheckDuringRotation_data();
+    void foregroundCheckDuringRotation();
     void detectsReplacedSessionDuringForegroundCheck();
     void logoutRevokesServerSessionAndClearsMemory();
     void refusesOversizedQrResponseAndAuthRedirect();
@@ -1135,6 +1147,73 @@ void LoginDialogTest::cachesMaskedPhoneAcrossMeRefreshAndAccountChanges() {
     QTRY_VERIFY_WITH_TIMEOUT(done, 5000);
     QVERIFY(ok);
     QCOMPARE(replacement.maiChatAccountId(), QStringLiteral("m-another-test"));
+}
+
+void LoginDialogTest::checksDeadlineBeforeScheduledRotation() {
+    FakeQrServer server;
+    server.initialAccessExpiresIn = 86400;
+    DesktopAuthClient auth(nullptr, server.url(), false);
+    QString error;
+    QVERIFY(auth.adoptSession(server.approvedSession(), &error));
+    // Simulate the first bounded timer wakeup with hours left on the token.
+    QVERIFY(QMetaObject::invokeMethod(&auth.refreshTimer_, "timeout"));
+    QVERIFY(!auth.refreshInFlight_);
+    QVERIFY(auth.refreshTimer_.isActive());
+    auth.accessExpiresAt_ = QDateTime::currentDateTimeUtc().addSecs(45);
+    QVERIFY(QMetaObject::invokeMethod(&auth.refreshTimer_, "timeout"));
+    QTRY_COMPARE_WITH_TIMEOUT(server.refreshCount, 1, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!auth.refreshInFlight_, 5000);
+    QVERIFY(server.validRefreshToken);
+}
+
+void LoginDialogTest::foregroundCheckDuringRotation_data() {
+    QTest::addColumn<int>("refreshStatus");
+    QTest::addColumn<bool>("replaced");
+    QTest::newRow("rotated") << 200 << false;
+    QTest::newRow("revoked") << 401 << false;
+    QTest::newRow("unavailable") << 503 << false;
+    QTest::newRow("explicit-replacement") << 200 << true;
+}
+
+void LoginDialogTest::foregroundCheckDuringRotation() {
+    QFETCH(int, refreshStatus);
+    QFETCH(bool, replaced);
+    FakeQrServer server;
+    server.genericMeUnauthorized = !replaced;
+    server.refreshStatus = refreshStatus;
+    server.deferRefresh = true;
+    server.meStatus = 401;
+    DesktopAuthClient auth(nullptr, server.url(), false);
+    QString error;
+    QVERIFY(auth.adoptSession(server.approvedSession(), &error));
+    int invalidations = 0;
+    auth.setSessionInvalidatedHandler([&](const QString&) { ++invalidations; });
+    auth.monitoringSession_ = true;
+    auth.checkSessionNow();
+    // /me is already in flight. The server rotates before the client receives
+    // the successful refresh, so the old access hash no longer exists.
+    auth.refresh({});
+    QTRY_VERIFY_WITH_TIMEOUT(server.releaseRefresh && !auth.livenessInFlight_, 5000);
+    QCOMPARE(invalidations, replaced ? 1 : 0);
+    if (!replaced) {
+        auth.checkSessionNow();
+        QVERIFY(!auth.livenessInFlight_);
+    }
+    server.meStatus = 200;
+    server.releaseRefresh();
+    QTRY_VERIFY_WITH_TIMEOUT(!auth.refreshInFlight_, 5000);
+    QCOMPARE(server.meRequestCount, 1);
+    if (replaced || refreshStatus == 401) {
+        QCOMPARE(invalidations, 1);
+        QVERIFY(!auth.hasRestorableSession());
+        return;
+    }
+    if (refreshStatus == 503) QVERIFY(auth.refreshTimer_.isActive());
+    auth.checkSessionNow();
+    QTRY_VERIFY_WITH_TIMEOUT(server.meRequestCount >= 2 && !auth.livenessInFlight_, 5000);
+    QCOMPARE(invalidations, 0);
+    QCOMPARE(server.refreshCount, 1);
+    QVERIFY(auth.hasRestorableSession());
 }
 
 void LoginDialogTest::detectsReplacedSessionDuringForegroundCheck() {

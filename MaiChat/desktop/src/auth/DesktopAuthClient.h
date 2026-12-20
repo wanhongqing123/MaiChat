@@ -154,6 +154,7 @@ public:
     void setSessionInvalidatedHandler(std::function<void(const QString&)> handler);
 
 private:
+    friend class LoginDialogTest;  // Drive expiry and concurrent HTTP completions without waiting a day.
     struct HttpResult {
         int status = 0;
         QJsonObject body;
