@@ -91,7 +91,9 @@ final class MaiCloudDriveThumbnail {
                 long previewBudget = tiled ? 32_000_000L : 64_000_000L;
                 if (bounds.outWidth > 0 && bounds.outHeight > 0 &&
                     (long) bounds.outWidth * bounds.outHeight > previewBudget) return largeImageIcon();
-                return decoder.decode(source.getAbsolutePath(), edge, edge);
+                // A recognized image can still exceed the platform decoder budget.
+                Bitmap preview = decoder.decode(source.getAbsolutePath(), edge, edge);
+                return preview == null && bounds.outWidth > 0 && bounds.outHeight > 0 ? largeImageIcon() : preview;
             }
         });
     }

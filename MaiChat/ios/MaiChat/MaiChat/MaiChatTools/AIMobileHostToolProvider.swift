@@ -541,8 +541,9 @@ final class AIMobileHostToolProvider {
                 let size = attributes.fileSize, size > 0,
                 UInt64(size) <= mediaInfo.max_size_bytes else {
                 return .failure(code: "invalid_input",
-                    message: "file_path must be an MP4, MOV, JPEG, PNG, WebP or HEIC inside the current workspace")
+                    message: "file_path must be an MP4, M4V, MOV, JPEG, PNG, WebP or HEIC inside the current workspace")
             }
+            let owner = appState.maiChatAccountID
             let drive = MaiCloudDriveModel.shared
             drive.activate(accountID: appState.maiChatAccountID)
             await drive.probe()
@@ -553,6 +554,25 @@ final class AIMobileHostToolProvider {
             }
             guard AIMobileInvocationContext.current?.canUseCurrentAccount != false else {
                 return .failure(code: "canceled", message: "The upload call was canceled before queueing.")
+            }
+            guard owner == appState.maiChatAccountID else {
+                return .failure(code: "canceled", message: "Account changed before upload.")
+            }
+            // Only the reserved name of a complete Live Photo export opts into pairing.
+            // Ordinary files never cause a directory scan or an unrelated movie upload.
+            if let movieName = MaiCloudLivePhoto.movieName(for: fileName) {
+                let movie = source.deletingLastPathComponent().appendingPathComponent(movieName)
+                guard movie.resolvingSymlinksInPath().path.hasPrefix(workspace.path + "/"),
+                      let values = try? movie.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                      values.isRegularFile == true, values.isSymbolicLink != true else {
+                    return .failure(code: "invalid_input", message: "Missing Live Photo video. Re-export the pair.")
+                }
+                do {
+                    let ids = try await drive.addAgentLivePhoto(still: source, movie: movie, expectedAccountID: owner)
+                    return Self.jsonSuccess(["accepted": true, "task_id": ids[0],
+                        "paired_video_task_id": ids[1], "paired_video_name": movieName,
+                        "state": "queued", "completion_check": "Both originals must appear in the drive."])
+                } catch { return Self.cloudDriveFailure(error) }
             }
             guard let taskID = await drive.addAgentVideo(
                 source, expectedAccountID: appState.maiChatAccountID) else {

@@ -400,6 +400,11 @@ void associatedThumbnailCases(MaiCloudDriveOptions author, const std::string& en
             "unexpected companion response was accepted or wrote an unrelated checkpoint");
     require(state()["status"] == "deleted" && state()["parts"].empty(),
             "unexpected companion response leaked its newly created main reservation");
+    setCase("original_fits");
+    writeJpeg(jpeg);
+    const auto fits = publish(author, directory + "/original-fits.maicloud.json");
+    require(fits.status == MAI_CLOUD_DRIVE_OK && state()["status"] == "ready",
+            "optional thumbnail consumed space needed for the original");
     std::cout << "cloud thumbnail init/first/cancel/resume/identity/legacy passed\n";
 }
 

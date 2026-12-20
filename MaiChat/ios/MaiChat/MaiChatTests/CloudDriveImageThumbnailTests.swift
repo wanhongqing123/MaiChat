@@ -8,6 +8,17 @@ import UniformTypeIdentifiers
 @testable import MaiChatCore
 
 final class CloudDriveImageThumbnailTests: XCTestCase {
+    func testCloudPairRequiresAnExplicitLiveExportName() {
+        let stem = "mai-live-" + UUID().uuidString.lowercased()
+        for ext in ["heic", "JPG", "jpeg"] {
+            XCTAssertEqual(MaiCloudLivePhoto.movieName(for: stem + "." + ext), stem + ".mov")
+        }
+        for name in ["IMG_0001.jpg", "mai-live-1.jpg", stem + ".mov", stem + ".heic.jpg",
+                     "../" + stem + ".jpg", "folder/" + stem + ".heic"] {
+            XCTAssertNil(MaiCloudLivePhoto.movieName(for: name))
+        }
+    }
+
     private func directory() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -125,16 +136,16 @@ final class CloudDriveImageThumbnailTests: XCTestCase {
             checkpoint: checkpoint, sourceID: "legacy", size: 19_000_000,
             sourceURL: { XCTFail("Legacy checkpoint does not prepare another source"); return root },
             isCanceled: { false }))
-        XCTAssertThrowsError(try MaiCloudDriveImageThumbnail.prepare(
-            checkpoint: checkpoint, sourceID: "missing-thumb", size: 21_000_000,
+        XCTAssertNil(try MaiCloudDriveImageThumbnail.prepare(
+            checkpoint: checkpoint, sourceID: "original-only", size: 21_000_000,
             sourceURL: { root }, isCanceled: { false }))
     }
 
-    func testOversizeAndCanceledRequestsDoNotOpenTheOriginal() throws {
+    func testStreamingAndCanceledRequestsDoNotOpenTheOriginalForPreview() throws {
         let root = try directory(), checkpoint = root.appendingPathComponent("upload.maicloud.json")
-        XCTAssertThrowsError(try MaiCloudDriveImageThumbnail.prepare(
+        XCTAssertNil(try MaiCloudDriveImageThumbnail.prepare(
             checkpoint: checkpoint, sourceID: "oversize", size: 100_000_001,
-            sourceURL: { XCTFail("Oversize is rejected before opening"); return root },
+            sourceURL: { XCTFail("Streaming must bypass the local thumbnail snapshot"); return root },
             isCanceled: { false }))
         XCTAssertThrowsError(try MaiCloudDriveImageThumbnail.prepare(
             checkpoint: checkpoint, sourceID: "canceled", size: 1,

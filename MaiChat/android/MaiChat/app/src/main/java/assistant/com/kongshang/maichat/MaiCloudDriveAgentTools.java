@@ -645,6 +645,7 @@ public final class MaiCloudDriveAgentTools {
         String suffix;
         switch (contentType) {
         case "video/mp4": suffix = ".mp4"; break;
+        case "video/x-m4v": suffix = ".m4v"; break;
         case "video/quicktime": suffix = ".mov"; break;
         case "image/jpeg": suffix = ".jpg"; break;
         case "image/png": suffix = ".png"; break;

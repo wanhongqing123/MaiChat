@@ -1389,14 +1389,15 @@ void registerMobilePhotoTools(MaiToolRegistry& tools,
     tools.add(std::make_unique<MaiMobileHostTool>(
         "mobile_export_photo_original",
         // 仅相册素材需要先导出；id 必须来自相册查询，已有工作区路径直接交给处理工具。
-        // Live Photo 可明确选择静图或配对视频，原相册项目不改动。
+        // iOS 实况默认保留两个原始资源。仅明确指定单一组件时分开导出。
         "Export original photo or video bytes from the authorized system photo library. "
         "id must be a library asset identifier returned by mobile_list_photos, never a filename "
         "or workspace path. Already imported or captured workspace files go directly to image "
         "processing tools without another export. Preserve source format and color metadata. "
         "The library item stays unchanged. For an iOS Live Photo, "
-        "component=video exports its paired video; otherwise its still photo is exported.",
-        // id 是相册项目 ID；Live Photo 的 component=video 取配对视频，省略取静图。
+        "omit component to keep the still and paired video together. Pass path once to the private drive. "
+        "Use component=photo or video only when the user wants an isolated component.",
+        // id 是相册项目 ID；Live Photo 的 component=video 取配对视频，省略保留整对。
         R"({"type":"object","properties":{"id":{"type":"string"},"component":{"type":"string","enum":["photo","video"])"
             R"(}},"required":["id"]})",
         dispatcher, false));
@@ -1406,7 +1407,8 @@ void registerMobilePhotoTools(MaiToolRegistry& tools,
         "Export the original photo or video file from the authorized system library into the "
         "Agent workspace, preserving its media format. id must come from mobile_list_photos; "
         "it is not a filename or workspace path. Use existing workspace files directly with "
-        "ffprobe, ffmpeg, or playback. A Live Photo exports its still image unless component=video.",
+        "ffprobe, ffmpeg, or playback. For iOS Live Photos omit component and upload path once to preserve both resources. "
+        "Explicit component=photo or video exports just one resource.",
         // 与原图导出共用素材 ID/Live Photo component 约定；视频分析应选原始视频。
         R"({"type":"object","properties":{"id":{"type":"string"},"component":{"type":"string","enum":["photo","video"])"
             R"(}},"required":["id"]})",

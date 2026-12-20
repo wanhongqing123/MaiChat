@@ -401,7 +401,8 @@ struct MaiCloudDriveView: View {
                 }, loadVideo: { media in
                     let vod = try await MaiCloudDriveClient.shared.openVod(
                         videoID: media.id,
-                        extensionName: media.contentType == "video/quicktime" ? "mov" : "mp4")
+                        extensionName: media.contentType == "video/quicktime" ? "mov" :
+                            (media.contentType == "video/x-m4v" ? "m4v" : "mp4"))
                     guard !Task.isCancelled,
                           item.accountID == appState.maiChatAccountID,
                           item.folderID == model.currentFolderID else {

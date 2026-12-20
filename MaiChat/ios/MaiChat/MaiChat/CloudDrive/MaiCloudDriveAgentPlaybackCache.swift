@@ -77,7 +77,7 @@ import Foundation
 
     private func owns(_ file: URL) -> Bool {
         file.standardizedFileURL.deletingLastPathComponent() == directory.standardizedFileURL &&
-            ["mp4", "mov", "jpg", "png", "webp", "heic"].contains(
+            ["mp4", "m4v", "mov", "jpg", "png", "webp", "heic"].contains(
                 file.pathExtension.lowercased()) &&
             UUID(uuidString: file.deletingPathExtension().lastPathComponent) != nil
     }
@@ -87,7 +87,7 @@ import Foundation
               let range = file.lastPathComponent.range(of: ".maitmp-") else { return false }
         let original = String(file.lastPathComponent[..<range.lowerBound])
         let source = URL(fileURLWithPath: original)
-        return ["mp4", "mov", "jpg", "png", "webp", "heic"].contains(
+        return ["mp4", "m4v", "mov", "jpg", "png", "webp", "heic"].contains(
             source.pathExtension.lowercased()) &&
             UUID(uuidString: source.deletingPathExtension().lastPathComponent) != nil
     }

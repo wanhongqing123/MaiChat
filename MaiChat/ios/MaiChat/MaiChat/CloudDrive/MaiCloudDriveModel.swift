@@ -263,6 +263,50 @@ struct MaiCloudDriveUploadProgress: Sendable {
         } catch { notice = error.localizedDescription; return nil }
     }
 
+    // Both resources are durable before either upload starts. Each keeps its
+    // own checkpoint, so a failed transfer can be resumed without losing its peer.
+    func addAgentLivePhoto(still: URL, movie: URL, expectedAccountID: String) async throws -> [String] {
+        let expected = generation
+        guard !accountID.isEmpty, accountID == expectedAccountID else { throw CancellationError() }
+        let folder = directory()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let originals = [still, movie]
+        let copies = originals.map { folder.appendingPathComponent(UUID().uuidString).appendingPathExtension($0.pathExtension) }
+        var records: [MaiCloudDriveLocalTask] = []
+        var queued = false
+        defer {
+            if !queued {
+                for record in records {
+                    try? FileManager.default.removeItem(at: folder.appendingPathComponent(recordURL(for: record).lastPathComponent))
+                }
+                for url in copies { try? FileManager.default.removeItem(at: url) }
+            }
+        }
+        try await Task.detached(priority: .utility) {
+            for (from, to) in zip(originals, copies) {
+                try FileManager.default.copyItem(at: from, to: to)
+                let values = try to.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard values.isRegularFile == true, values.isSymbolicLink != true else {
+                    throw CocoaError(.fileReadNoPermission)
+                }
+            }
+        }.value
+        _ = try await MaiCloudLivePhoto.load(still: copies[0], movie: copies[1])
+        guard !Task.isCancelled, generation == expected, accountID == expectedAccountID,
+              AIMobileInvocationContext.current?.canUseCurrentAccount != false else { throw CancellationError() }
+        records = try zip(originals, copies).map { original, copy in
+            try prepareTask(file: copy, allowBookmark: false, displayName: original.lastPathComponent,
+                            ownsSource: true)
+        }
+        for record in records { try save(record) }
+        queued = true
+        localTasks.insert(contentsOf: records, at: 0)
+        for record in records where !upload(record) {
+            errors[record.id] = "实况照片的此项资源尚未开始上传，请点继续"
+        }
+        return records.map { $0.id }
+    }
+
     func addStagedPhoto(_ file: URL, displayName: String,
                         expectedAccountID: String) async {
         guard !accountID.isEmpty, expectedAccountID == accountID else {
@@ -304,7 +348,7 @@ struct MaiCloudDriveUploadProgress: Sendable {
               let mime = info.content_type_utf8.map({ String(cString: $0) }),
               let kind = info.media_type_utf8.map({ String(cString: $0) }) else {
             throw MaiCloudDriveError(status: 0, httpStatus: 0,
-                                     detail: "请选择 MP4、MOV、JPEG、PNG、WebP 或 HEIC 文件")
+                                     detail: "请选择 MP4、M4V、MOV、JPEG、PNG、WebP 或 HEIC 文件")
         }
         let ext = file.pathExtension.lowercased()
         guard name.lowercased().hasSuffix("." + ext) else {

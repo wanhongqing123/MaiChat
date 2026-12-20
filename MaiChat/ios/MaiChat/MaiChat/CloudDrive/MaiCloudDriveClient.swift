@@ -323,6 +323,7 @@ struct MaiCloudDriveClient: Sendable {
         let extensionName: String
         switch contentType {
         case "video/mp4": extensionName = "mp4"
+        case "video/x-m4v": extensionName = "m4v"
         case "video/quicktime": extensionName = "mov"
         case "image/jpeg": extensionName = "jpg"
         case "image/png": extensionName = "png"
@@ -384,6 +385,37 @@ struct MaiCloudDriveClient: Sendable {
         if let folderID { payload["folder_id"] = folderID }
         if let before { payload["before"] = before }
         return try await request(action: MAI_CLOUD_DRIVE_SEARCH_MEDIA, payload: payload)
+    }
+
+    // Search across pages and folders by the export UUID. Never infer a pair
+    // from adjacent photos, dates, or common camera filenames.
+    func downloadLiveMovie(named name: String) async throws -> URL {
+        struct Match: Decodable {
+            let mediaId: String
+            let name: String
+            let contentType: String
+            let sizeBytes: UInt64
+            let createdAt: Int64
+        }
+        struct Page: Decodable {
+            let matches: [Match]
+            let nextCursor: String?
+        }
+        var cursor: String?
+        var visited = Set<String>()
+        repeat {
+            try Task.checkCancellation()
+            let page = try decode(Page.self, from: await search(query: name, exactName: true,
+                                                                mediaType: "video", before: cursor))
+            if let item = page.matches.first(where: { $0.name == name && $0.contentType == "video/quicktime" }) {
+                try Task.checkCancellation()
+                return try await downloadForExplicitSave(MaiCloudDriveVideo(id: item.mediaId, name: item.name,
+                    sizeBytes: item.sizeBytes, contentType: item.contentType, mediaType: "video",
+                    createdAt: item.createdAt, folderId: nil))
+            }
+            cursor = page.nextCursor
+        } while cursor.map({ visited.insert($0).inserted }) == true
+        throw MaiCloudDriveError(status: 0, httpStatus: 0, detail: "实况视频尚未上传完成或已被移除")
     }
 
     func createFolder(name: String, parentID: String? = nil)

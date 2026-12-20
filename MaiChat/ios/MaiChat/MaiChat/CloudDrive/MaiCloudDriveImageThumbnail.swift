@@ -5,6 +5,18 @@ import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
 
+// The UUID belongs to a single export, never to a library or account ID.
+// Only Photos may decide if the two original resources form a usable Live Photo.
+enum MaiCloudLivePhoto {
+    static func movieName(for name: String) -> String? {
+        let stem = (name as NSString).deletingPathExtension
+        guard name == (name as NSString).lastPathComponent, stem.hasPrefix("mai-live-"),
+              ["heic", "jpg", "jpeg"].contains((name as NSString).pathExtension.lowercased()),
+              UUID(uuidString: String(stem.dropFirst("mai-live-".count))) != nil else { return nil }
+        return stem + ".mov"
+    }
+}
+
 enum MaiCloudDriveImageThumbnail {
     private struct Failure: LocalizedError {
         let detail: String
@@ -36,7 +48,7 @@ enum MaiCloudDriveImageThumbnail {
 
     // ImageIO 可能需要解码原图。只让一个准备任务进入，传输本身不占用此锁。
     private static let preparationLock = NSLock()
-    private static let maximumSourceBytes: UInt64 = 100_000_000
+    private static let snapshotBudget: UInt64 = 100_000_000
     private static let maximumSourcePixels: Int64 = 64_000_000
     private static let maximumJPEGBytes = 2_000_000
 
@@ -47,9 +59,11 @@ enum MaiCloudDriveImageThumbnail {
         defer { preparationLock.unlock() }
         try checkCancellation(isCanceled)
         guard checkpoint.isFileURL, checkpoint.path.hasPrefix("/"),
-              !sourceID.isEmpty, size > 0, size <= maximumSourceBytes else {
+              !sourceID.isEmpty, size > 0 else {
             throw failure("图片文件信息无效")
         }
+        // Beyond the local preview budget the sender reads the original by range.
+        if size > snapshotBudget { return nil }
         let files = Files(checkpoint)
         let manager = FileManager.default
         if manager.fileExists(atPath: files.receipt.path) {
@@ -76,10 +90,8 @@ enum MaiCloudDriveImageThumbnail {
             return Prepared(source: files.source, jpeg: files.jpeg)
         }
         if manager.fileExists(atPath: checkpoint.path) {
-            // 已有小图的旧 checkpoint 保留原上传方式，避免把旧断点切成新 source 模式。
-            guard size <= 20_000_000 else {
-                throw failure("上传缩略图已缺失，请取消该上传后重新选择图片")
-            }
+            // 仅根据已持久化的关联信息恢复，不以文件大小推断缩略图是否必需。
+            // 共享核心仍会验证源指纹，以及实际存在的缩略图断点。
             return nil
         }
 
@@ -153,6 +165,25 @@ enum MaiCloudDriveImageThumbnail {
         }
     }
 
+    // An identified original stays untouched even if the preview codec fails.
+    private static func placeholderJPEG() throws -> Data {
+        guard let icon = CGContext(data: nil, width: 160, height: 120, bitsPerComponent: 8,
+                                   bytesPerRow: 640, space: CGColorSpaceCreateDeviceRGB(),
+                                   bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+            throw failure("图片缩略图内存不足")
+        }
+        icon.setFillColor(red: 0.93, green: 0.94, blue: 0.96, alpha: 1)
+        icon.fill(CGRect(x: 0, y: 0, width: 160, height: 120))
+        icon.setStrokeColor(red: 0.43, green: 0.49, blue: 0.58, alpha: 1)
+        icon.setLineWidth(4)
+        icon.stroke(CGRect(x: 44, y: 33, width: 72, height: 54))
+        icon.strokeEllipse(in: CGRect(x: 61, y: 65, width: 10, height: 10))
+        icon.addLines(between: [CGPoint(x: 45, y: 42), CGPoint(x: 63, y: 57),
+                                CGPoint(x: 75, y: 47), CGPoint(x: 94, y: 66), CGPoint(x: 115, y: 47)])
+        icon.strokePath()
+        return try jpegData(icon)
+    }
+
     private static func encode(_ source: URL) throws -> Data {
         guard let imageSource = CGImageSourceCreateWithURL(
             source as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
@@ -169,21 +200,7 @@ enum MaiCloudDriveImageThumbnail {
         // 大图原件按原字节上传。超出本机预览预算时仅创建小图标，
         // 不解码整幅大图，仍遵守大文件的独立 JPEG 断点协议。
         if width > 20_000 || height > 20_000 || Int64(width) * Int64(height) > maximumSourcePixels {
-            guard let icon = CGContext(data: nil, width: 160, height: 120, bitsPerComponent: 8,
-                                       bytesPerRow: 640, space: CGColorSpaceCreateDeviceRGB(),
-                                       bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
-                throw failure("图片缩略图内存不足")
-            }
-            icon.setFillColor(red: 0.93, green: 0.94, blue: 0.96, alpha: 1)
-            icon.fill(CGRect(x: 0, y: 0, width: 160, height: 120))
-            icon.setStrokeColor(red: 0.43, green: 0.49, blue: 0.58, alpha: 1)
-            icon.setLineWidth(4)
-            icon.stroke(CGRect(x: 44, y: 33, width: 72, height: 54))
-            icon.strokeEllipse(in: CGRect(x: 61, y: 65, width: 10, height: 10))
-            icon.addLines(between: [CGPoint(x: 45, y: 42), CGPoint(x: 63, y: 57),
-                                    CGPoint(x: 75, y: 47), CGPoint(x: 94, y: 66), CGPoint(x: 115, y: 47)])
-            icon.strokePath()
-            return try jpegData(icon)
+            return try placeholderJPEG()
         }
         guard let decoded = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -197,7 +214,7 @@ enum MaiCloudDriveImageThumbnail {
                 bitsPerComponent: 8, bytesPerRow: decoded.width * 4,
                 space: CGColorSpaceCreateDeviceRGB(),
                 bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
-            throw failure("图片无法生成缩略图，请使用可正常预览的图片")
+            return try placeholderJPEG()
         }
         // JPEG 没有透明通道；只为派生小图合成白色底，用户原图仍逐字节保留。
         bitmap.setFillColor(CGColor(gray: 1, alpha: 1))

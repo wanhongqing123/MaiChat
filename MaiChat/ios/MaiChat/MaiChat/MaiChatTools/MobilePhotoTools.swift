@@ -35,12 +35,16 @@ enum MaiPhotoLibraryMediaWriter {
         }
     }
 
-    nonisolated static func saveImage(at fileURL: URL, createdAt: Date) async throws {
+    nonisolated static func saveImage(at fileURL: URL, createdAt: Date, pairedVideo: URL? = nil) async throws {
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetCreationRequest.forAsset()
             let options = PHAssetResourceCreationOptions()
             options.shouldMoveFile = false
             request.addResource(with: .photo, fileURL: fileURL, options: options)
+            // One Photos transaction binds the original identifiers and retains motion/audio.
+            if let pairedVideo {
+                request.addResource(with: .pairedVideo, fileURL: pairedVideo, options: nil)
+            }
             request.creationDate = createdAt
         }
     }
@@ -178,6 +182,8 @@ extension AIMobileHostToolProvider {
             return Self.jsonSuccess([
                 "id": id, "path": imported.relativePath, "mime_type": imported.mimeType,
                 "next_tool": "mobile_preview_image", "vision_tool": "view_image",
+                "preview_only": true, "mediaType": Self.galleryMediaType(asset),
+                "upload_instruction": "This is a preview. For backup use mobile_export_photo_original without component.",
             ])
         } catch {
             return .failure(code: "internal", message: error.localizedDescription)
@@ -186,6 +192,8 @@ extension AIMobileHostToolProvider {
 
     /// 导出用户授权照片的原始资源到受控工作区。
     /// 异步导出完成后才返回路径，取消或失败时清理不完整临时文件。
+    // Export originals directly to disk. ImageIO previews, edits and UIImage conversions
+    // can drop both the still's content identifier and the paired MOV.
     func exportPhotoOriginal(_ arguments: [String: Any]) async -> AIMaiChatHostToolExecution {
         let status = await photoAuthorization()
         guard status == .authorized || status == .limited else {
@@ -196,91 +204,70 @@ extension AIMobileHostToolProvider {
               asset.mediaType == .image || asset.mediaType == .video else {
             return .failure(code: "not_found", message: "media item not found in the authorized library")
         }
-        let workspacePath = AIAssistantModel.shared.workspacePath
-        guard !workspacePath.isEmpty else {
+        let lease = AIMobileInvocationContext.current
+        let workspacePath = lease?.workspace ?? AIAssistantModel.shared.workspacePath
+        guard !workspacePath.isEmpty, lease?.canUseCurrentAccount != false else {
             return .failure(code: "not_configured", message: "Agent working directory is unavailable")
         }
         let component = Self.string(arguments, key: "component")
-        if asset.mediaType == .video || component == "video" {
-            guard asset.mediaType == .video || asset.mediaSubtypes.contains(.photoLive) else {
-                return .failure(code: "invalid_input", message: "this media item has no video component")
-            }
-            let resources = PHAssetResource.assetResources(for: asset)
-            let resource = resources.first(where: {
-                $0.type == (asset.mediaType == .video ? .video : .pairedVideo)
-            })
-            guard let resource else {
-                return .failure(code: "not_found", message: "original video resource is unavailable")
-            }
-            let mediaType = UTType(resource.uniformTypeIdentifier)
-            let originalSuffix = URL(fileURLWithPath: resource.originalFilename)
-                .pathExtension.lowercased()
-            let suffix = ["mov", "mp4", "m4v"].contains(originalSuffix)
-                ? originalSuffix : (mediaType?.preferredFilenameExtension ?? "mov")
-            let targetName = "gallery-\(UUID().uuidString).\(suffix)"
-            let target = URL(fileURLWithPath: workspacePath, isDirectory: true)
-                .appendingPathComponent(targetName)
+        guard ["", "photo", "video"].contains(component) else {
+            return .failure(code: "invalid_input", message: "component must be photo or video when provided")
+        }
+        let live = asset.mediaSubtypes.contains(.photoLive)
+        let videoOnly = asset.mediaType == .video || component == "video"
+        let pair = live && !videoOnly && component.isEmpty
+        let resources = PHAssetResource.assetResources(for: asset)
+        let type: PHAssetResourceType = asset.mediaType == .video ? .video : videoOnly ? .pairedVideo : .photo
+        guard let primary = resources.first(where: { $0.type == type }) else {
+            return .failure(code: "not_found", message: "original media resource is unavailable")
+        }
+        let root = URL(fileURLWithPath: workspacePath, isDirectory: true)
+        let stem = (pair ? "mai-live-" : "gallery-") + UUID().uuidString.lowercased()
+        var outputs: [URL] = []
+        var finished = false
+        defer {
+            if !finished { for url in outputs { try? FileManager.default.removeItem(at: url) } }
+        }
+        func write(_ resource: PHAssetResource, _ suffix: String) async throws -> (String, Int) {
+            guard !Task.isCancelled, lease?.canUseCurrentAccount != false else { throw CancellationError() }
+            let file = root.appendingPathComponent(stem).appendingPathExtension(suffix)
             let options = PHAssetResourceRequestOptions()
             options.isNetworkAccessAllowed = true
-            let exportError: Error? = await withCheckedContinuation { continuation in
-                PHAssetResourceManager.default().writeData(
-                    for: resource, toFile: target, options: options
-                ) { error in continuation.resume(returning: error) }
-            }
-            if let exportError {
-                try? FileManager.default.removeItem(at: target)
-                return .failure(code: "internal", message: "video export failed: \(exportError.localizedDescription)")
-            }
-            do {
-                let bytes = try target.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-                guard bytes > 0 else {
-                    try? FileManager.default.removeItem(at: target)
-                    return .failure(code: "internal", message: "original video resource is empty")
-                }
-                return Self.jsonSuccess([
-                    "id": id, "path": targetName,
-                    "mediaType": asset.mediaType == .video ? "video" : "livephoto",
-                    "mime_type": mediaType?.preferredMIMEType ??
-                        (suffix == "mp4" || suffix == "m4v" ? "video/mp4" : "video/quicktime"),
-                    "bytes": bytes, "width": asset.pixelWidth,
-                    "height": asset.pixelHeight,
-                    "duration_ms": Int64((asset.duration * 1000).rounded()),
-                ])
-            } catch {
-                try? FileManager.default.removeItem(at: target)
-                return .failure(code: "internal", message: error.localizedDescription)
-            }
+            outputs.append(file)
+            try await PHAssetResourceManager.default().writeData(for: resource, toFile: file, options: options)
+            guard !Task.isCancelled, lease?.canUseCurrentAccount != false else { throw CancellationError() }
+            let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard size > 0 else { throw CocoaError(.fileReadCorruptFile) }
+            return (file.lastPathComponent, size)
         }
-        let options = PHImageRequestOptions()
-        options.isNetworkAccessAllowed = true
-        options.version = .original
-        let result: (Data, String)? = await withCheckedContinuation { continuation in
-            PHImageManager.default().requestImageDataAndOrientation(for: asset, options: options) {
-                data, type, _, _ in
-                guard let data, let type else { continuation.resume(returning: nil); return }
-                continuation.resume(returning: (data, type))
-            }
-        }
-        guard let (data, type) = result, !data.isEmpty, data.count <= 100 * 1024 * 1024 else {
-            return .failure(code: "invalid_input", message: "photo is unavailable or exceeds 100 MB")
-        }
-        guard let imageType = UTType(type), imageType.conforms(to: .image),
-              let suffix = imageType.preferredFilenameExtension,
-              let mimeType = imageType.preferredMIMEType else {
-            return .failure(code: "invalid_input", message: "unsupported system photo format")
-        }
-        let name = "gallery-\(UUID().uuidString).\(suffix)"
-        let target = URL(fileURLWithPath: workspacePath, isDirectory: true)
-            .appendingPathComponent(name)
         do {
-            try await Task.detached(priority: .utility) {
-                try data.write(to: target, options: .atomic)
-            }.value
-            return Self.jsonSuccess([
-                "id": id, "path": name, "mime_type": mimeType,
-                "mediaType": Self.galleryMediaType(asset),
-                "bytes": data.count, "width": asset.pixelWidth, "height": asset.pixelHeight,
-            ])
+            let format = UTType(primary.uniformTypeIdentifier)
+            let originalSuffix = URL(fileURLWithPath: primary.originalFilename).pathExtension.lowercased()
+            let suffix = videoOnly && ["mov", "mp4", "m4v"].contains(originalSuffix)
+                ? originalSuffix : (format?.preferredFilenameExtension ?? originalSuffix)
+            guard !suffix.isEmpty, suffix.allSatisfy({ $0.isLetter || $0.isNumber }) else {
+                return .failure(code: "invalid_input", message: "unsupported original format")
+            }
+            let (path, bytes) = try await write(primary, suffix)
+            var result: [String: Any] = [
+                "id": id, "path": path, "mime_type": format?.preferredMIMEType ?? "application/octet-stream",
+                "mediaType": Self.galleryMediaType(asset), "bytes": bytes,
+                "width": asset.pixelWidth, "height": asset.pixelHeight
+            ]
+            if videoOnly { result["duration_ms"] = Int64((asset.duration * 1000).rounded()) }
+            if pair {
+                guard let movie = resources.first(where: { $0.type == .pairedVideo }) else {
+                    return .failure(code: "not_found", message: "Live Photo motion is unavailable. Retry the original export.")
+                }
+                let (motion, motionBytes) = try await write(movie, "mov")
+                result["paired_video_path"] = motion
+                result["paired_video_bytes"] = motionBytes
+                result["upload_instruction"] = "Upload path once to include both resources. Do not upload paired_video_path separately."
+            }
+            finished = true
+            return Self.jsonSuccess(result)
+        } catch is CancellationError {
+            return .failure(code: "canceled", message: "original export canceled")
         } catch {
             return .failure(code: "internal", message: error.localizedDescription)
         }

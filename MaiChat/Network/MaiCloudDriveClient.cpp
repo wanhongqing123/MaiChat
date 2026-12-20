@@ -1305,6 +1305,27 @@ void createSession(const MaiCloudDriveOptions* options, const std::string& base,
     }
     requestInternal(options, base, apiRoot(options) + "/uploads", "POST",
         request, cancel, &initial);
+    // A quota rejection precedes any reservation. If only the optional
+    // preview would overflow, retry once without it. Never repeat an unknown
+    // or timed-out initialization, or change an existing checkpoint.
+    if (!thumbnail.bytes.empty() && !sessionMode(options) &&
+        initial.status == MAI_CLOUD_DRIVE_HTTP_ERROR && initial.http_status == 413) {
+        const auto body = parseResponse(initial);
+        if (body.is_object() && body.contains("quota") && body["quota"].is_object()) {
+            const auto& quota = body["quota"];
+            uint64_t used = 0, reserved = 0, total = 0;
+            constexpr uint64_t safeInteger = 9'007'199'254'740'991;
+            if (uintField(quota, "limit_bytes", 1, safeInteger, &total) &&
+                uintField(quota, "used_bytes", 0, total, &used) &&
+                uintField(quota, "reserved_bytes", 0, total - used, &reserved) &&
+                bytes <= total - used - reserved) {
+                mai_cloud_drive_result_free(&initial);
+                createSession(options, base, checkpointPath, bytes, sourceId, name, contentType,
+                              fingerprint, ThumbnailSnapshot{}, cancel, checkpoint, result);
+                return;
+            }
+        }
+    }
     if (initial.status != MAI_CLOUD_DRIVE_OK) {
         moveResult(result, &initial);
         return;

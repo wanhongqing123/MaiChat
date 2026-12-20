@@ -2,6 +2,28 @@
 // preview URLs belong to this presentation and are removed when it closes.
 import SwiftUI
 import UIKit
+import Photos
+import PhotosUI
+
+extension MaiCloudLivePhoto {
+    static func load(still: URL, movie: URL) async throws -> PHLivePhoto {
+        try await withCheckedThrowingContinuation { continuation in
+            PHLivePhoto.request(withResourceFileURLs: [still, movie], placeholderImage: nil,
+                                targetSize: CGSize(width: 1600, height: 1600), contentMode: .aspectFit) { photo, info in
+                if (info[PHLivePhotoInfoIsDegradedKey] as? Bool) == true { return }
+                if let photo { continuation.resume(returning: photo) }
+                else { continuation.resume(throwing: CocoaError(.fileReadCorruptFile)) }
+            }
+        }
+    }
+}
+
+// The downloaded movie is owned for the lifetime of its page or a pending library write.
+private final class LiveMovieFile {
+    let url: URL
+    init(_ url: URL) { self.url = url }
+    deinit { try? FileManager.default.removeItem(at: url) }
+}
 
 @MainActor
 struct MaiCloudDriveMediaPager: UIViewControllerRepresentable {
@@ -284,6 +306,18 @@ final class MaiCloudDriveMediaPagerController: UIViewController,
                 guard !Task.isCancelled, !self.disposed,
                       self.tickets[target] == ticket else { return }
                 self.pages[target]?.show(image)
+                if let name = MaiCloudLivePhoto.movieName(for: item.name) {
+                    do {
+                        let movie = LiveMovieFile(try await MaiCloudDriveClient.shared.downloadLiveMovie(named: name))
+                        try Task.checkCancellation()
+                        let live = try await MaiCloudLivePhoto.load(still: url, movie: movie.url)
+                        guard !Task.isCancelled, !self.disposed, self.tickets[target] == ticket else { return }
+                        self.pages[target]?.showLive(live, movie: movie)
+                    } catch {
+                        guard !Task.isCancelled, !self.disposed, self.tickets[target] == ticket else { return }
+                        self.pages[target]?.showError("实况视频暂不可用，请确认两份原件均已上传后重试")
+                    }
+                }
                 self.tasks[target] = nil
                 self.trimCache()
                 self.refreshActions()
@@ -388,7 +422,10 @@ final class MaiCloudDriveMediaPagerController: UIViewController,
 
     private func refreshActions() {
         let isImage = items.indices.contains(index) && items[index].isImage
-        let ready = pages[index]?.hasImage == true && files[index] != nil
+        let paired = isImage && MaiCloudLivePhoto.movieName(for: items[index].name) != nil
+        let ready = pages[index]?.hasImage == true && files[index] != nil &&
+            (!paired || pages[index]?.movie != nil)
+        if paired && ready && feedback.text?.isEmpty != false { feedback.text = "实况 · 长按播放" }
         shareButton.isHidden = !isImage
         saveButton.isHidden = !isImage
         shareButton.isEnabled = ready
@@ -477,7 +514,8 @@ final class MaiCloudDriveMediaPagerController: UIViewController,
 
     @objc private func shareTapped() {
         guard let url = files[index], pages[index]?.hasImage == true else { return }
-        let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        let resources = pages[index]?.movie.map { [url, $0.url] } ?? [url]
+        let sheet = UIActivityViewController(activityItems: resources, applicationActivities: nil)
         sheet.popoverPresentationController?.sourceView = shareButton
         sheet.popoverPresentationController?.sourceRect = shareButton.bounds
         present(sheet, animated: true)
@@ -485,6 +523,8 @@ final class MaiCloudDriveMediaPagerController: UIViewController,
 
     @objc private func saveTapped() {
         guard let url = files[index], pages[index]?.hasImage == true else { return }
+        let movie = pages[index]?.movie
+        guard MaiCloudLivePhoto.movieName(for: items[index].name) == nil || movie != nil else { return }
         let savedIndex = index
         saveButton.isEnabled = false
         Task { @MainActor [weak self] in
@@ -494,8 +534,11 @@ final class MaiCloudDriveMediaPagerController: UIViewController,
                     self?.refreshActions()
                     return
                 }
-                try await MaiPhotoLibraryMediaWriter.saveImage(at: url, createdAt: Date())
-                if self?.index == savedIndex { self?.feedback.text = "已保存到相册" }
+                guard let self, !self.disposed, self.files[savedIndex] == url else { return }
+                // The page can be trimmed while Photos imports both resources.
+                defer { withExtendedLifetime(movie) {} }
+                try await MaiPhotoLibraryMediaWriter.saveImage(at: url, createdAt: Date(), pairedVideo: movie?.url)
+                if self.index == savedIndex { self.feedback.text = movie == nil ? "已保存到相册" : "实况照片已保存到相册" }
             } catch {
                 if self?.index == savedIndex { self?.feedback.text = error.localizedDescription }
             }
@@ -541,6 +584,8 @@ private final class MaiCloudDriveMediaPageController: UIViewController, UIScroll
     var readyChanged: (() -> Void)?
     private let scroll = MaiCloudDriveZoomScrollView()
     private let imageView = UIImageView()
+    private(set) var movie: LiveMovieFile?
+    private var liveView: PHLivePhotoView?
     private let spinner = UIActivityIndicatorView(style: .large)
     private let message = UILabel()
     private let retryButton = UIButton(type: .system)
@@ -627,7 +672,21 @@ private final class MaiCloudDriveMediaPageController: UIViewController, UIScroll
         retryButton.isHidden = true
     }
 
+    func showLive(_ photo: PHLivePhoto, movie: LiveMovieFile) {
+        self.movie = movie
+        let live = PHLivePhotoView(frame: imageView.bounds)
+        live.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        live.contentMode = .scaleAspectFit
+        live.livePhoto = photo
+        imageView.isUserInteractionEnabled = true
+        imageView.addSubview(live)
+        liveView = live
+    }
+
     func show(_ image: UIImage) {
+        liveView?.removeFromSuperview()
+        liveView = nil
+        movie = nil
         loadViewIfNeeded()
         imageView.image = image
         stateStack.isHidden = true

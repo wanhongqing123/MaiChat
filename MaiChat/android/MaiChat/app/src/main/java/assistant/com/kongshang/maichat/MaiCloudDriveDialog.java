@@ -922,7 +922,8 @@ final class MaiCloudDriveDialog {
         setStatus("正在缓冲视频…");
         int requestGeneration = generation;
         String expectedAccount = account;
-        String extension = name.toLowerCase(Locale.ROOT).endsWith(".mov") ? "mov" : "mp4";
+        String extension = name.toLowerCase(Locale.ROOT).endsWith(".mov") ? "mov" :
+            name.toLowerCase(Locale.ROOT).endsWith(".m4v") ? "m4v" : "mp4";
         VOD_WORKERS.execute(() -> {
             MaiCloudVod.Session source = null;
             String error = null;
@@ -992,7 +993,8 @@ final class MaiCloudDriveDialog {
                 setStatus("云盘保存链接无效");
                 return;
             }
-            String extension = name.toLowerCase(Locale.ROOT).endsWith(".mov") ? ".mov" : ".mp4";
+            String extension = name.toLowerCase(Locale.ROOT).endsWith(".mov") ? ".mov" :
+                name.toLowerCase(Locale.ROOT).endsWith(".m4v") ? ".m4v" : ".mp4";
             File target = new File(directory, UUID.randomUUID() + extension);
             MaiChatAttachmentDownload.Scope scope = downloadScope;
             downloads.download(url, target, info.maxBytes, scope,

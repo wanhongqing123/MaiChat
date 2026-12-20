@@ -468,6 +468,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "expires_at": int(time.time() * 1000) + self.server.temporary_lifetime_ms}
             content_type = body.get("content_type")
             has_thumbnail = "thumbnail_size_bytes" in body
+            if has_thumbnail and self.server.thumbnail_case == "original_fits":
+                self.reply(413, {"error": "Cloud drive quota exceeded", "quota": {
+                    "limit_bytes": body["size_bytes"] + 15, "used_bytes": 10, "reserved_bytes": 5}})
+                return
             thumbnail_size = body.get("thumbnail_size_bytes", 0)
             image = isinstance(content_type, str) and content_type.startswith("image/")
             size_limit = ((20_000_000 if image else 2_000_000_000) if session_mode else

@@ -312,7 +312,7 @@ final class MaiCloudDrive {
     private static Source validate(Source source) throws IOException {
         MediaInfo info = mediaInfo(source.name);
         if (info == null)
-            throw new IOException("仅支持 MP4、MOV、JPEG、PNG、WebP 或 HEIC 文件");
+            throw new IOException("仅支持 MP4、M4V、MOV、JPEG、PNG、WebP 或 HEIC 文件");
         if (source.bytes <= 0 || source.bytes > info.maxBytes)
             throw new IOException(source.bytes < 0 ? "文件提供方没有给出文件大小，请从文件管理器重新选择" :
                 fileLimitError(info));
@@ -484,7 +484,8 @@ final class MaiCloudDrive {
     // its serial worker. A successful handoff owns one immutable source/JPEG
     // pair until the ordinary upload settles; no HTTP logic is duplicated.
     Source prepareImageForUploadBlocking(Source source, File checkpoint) throws IOException {
-        if (source.type == null || !source.type.startsWith("image/")) return source;
+        // Large originals use file/FD ranges instead of a full thumbnail snapshot.
+        if (source.type == null || !source.type.startsWith("image/") || source.bytes > 100_000_000L) return source;
         if (Looper.myLooper() == Looper.getMainLooper())
             throw new IOException("Image preparation requires a worker thread");
         if (!checkpoint.getCanonicalFile().getParentFile().equals(accountDirectory().getCanonicalFile()))
@@ -587,7 +588,7 @@ final class MaiCloudDrive {
                         String base = testBase == null ? access.authBaseUrl : testBase;
                         String suffix = testBase == null ? null : "localhost";
                         byte[] pem = trustPem();
-                        boolean image = source.type != null && source.type.startsWith("image/");
+                        boolean image = source.type != null && source.type.startsWith("image/") && source.bytes <= 100_000_000L;
                         if (image && (preparedImage != null || !MaiCloudDriveThumbnail.legacyCheckpoint(checkpoint))) {
                             if (preparedImage == null) {
                                 NativeProgress stageBridge = (done, total) -> {

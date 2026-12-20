@@ -27,7 +27,7 @@ final class MaiCloudDrivePlaybackCache {
         String currentPath = active == null ? "" : active.currentVideoPath();
         for (File file : files) {
             if (file.isFile() && !file.getAbsolutePath().equals(currentPath) &&
-                (file.getName().endsWith(".mp4") || file.getName().endsWith(".mov")))
+                (file.getName().endsWith(".mp4") || file.getName().endsWith(".mov") || file.getName().endsWith(".m4v")))
                 file.delete();
         }
     }

@@ -4137,6 +4137,7 @@ public final class AIAssistantController {
         case "image/heic":
         case "image/heif": extension = "heic"; break;
         case "video/mp4": extension = "mp4"; break;
+        case "video/x-m4v": extension = "m4v"; break;
         case "video/quicktime": extension = "mov"; break;
         case "video/x-matroska": extension = "mkv"; break;
         case "video/3gpp": extension = "3gp"; break;
@@ -4153,8 +4154,8 @@ public final class AIAssistantController {
             int count;
             while ((count = input.read(buffer)) >= 0) {
                 copied += count;
-                if (copied > 100L * 1024 * 1024)
-                    throw new IllegalArgumentException(image ? "照片超过 100 MB" : "视频超过 100 MB");
+                // Export original bytes to disk, independent of thumbnail and cloud quota.
+                if (Thread.currentThread().isInterrupted()) throw new IOException("已取消原件导出");
                 output.write(buffer, 0, count);
             }
             if (copied == 0) throw new IOException("媒体文件为空");

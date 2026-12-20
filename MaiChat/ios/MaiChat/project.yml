@@ -112,6 +112,7 @@ targets:
       - path: MaiChat/Settings/AppAppearance.swift
       - path: MaiChat/Chat/MessageBubbleLayout.swift
       - path: MaiChat/Chat/ComposerDraftState.swift
+      - path: MaiChat/CloudDrive/MaiCloudDriveImageThumbnail.swift
       - path: MaiChat/Diagnostics/RemoteDiagnosticsCoordinator.swift
       - path: MaiChat/Diagnostics/RemoteDiagnosticsView.swift
       - path: MaiChat/MaiChatTools/AIMobileSMSInbox.swift
