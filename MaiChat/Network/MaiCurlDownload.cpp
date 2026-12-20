@@ -18,6 +18,7 @@
 #include <fcntl.h>
 #include <io.h>
 #include <windows.h>
+#include "MaiNetworkWindowsPath.h"
 #else
 #include <unistd.h>
 #ifdef __ANDROID__
@@ -161,24 +162,13 @@ bool validUrl(const char* url) {
     return valid;
 }
 
-#ifdef _WIN32
-std::wstring toWide(const char* utf8) {
-    if (!utf8) return {};
-    const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, nullptr, 0);
-    if (length <= 1) return {};
-    std::wstring result(size_t(length), L'\0');
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, result.data(), length) != length)
-        return {};
-    result.resize(size_t(length - 1));
-    return result;
-}
-#endif
+
 
 class TemporaryFile {
 public:
     explicit TemporaryFile(const char* finalPath) {
 #ifdef _WIN32
-        finalPath_ = toWide(finalPath);
+        finalPath_ = maiNetworkWindowsPath(finalPath);
         if (finalPath_.empty()) return;
         static std::atomic_uint64_t sequence{0};
         for (int attempt = 0; attempt < 16; ++attempt) {

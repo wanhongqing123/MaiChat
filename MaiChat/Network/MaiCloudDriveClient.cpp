@@ -33,6 +33,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include "MaiNetworkWindowsPath.h"
 #include <io.h>
 #else
 #include <unistd.h>
@@ -467,24 +468,12 @@ bool initializeCurl(MaiCloudDriveResult* result) {
     return false;
 }
 
-#ifdef _WIN32
-std::wstring toWide(const char* utf8) {
-    if (!utf8) return {};
-    const int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
-                                          utf8, -1, nullptr, 0);
-    if (count <= 1) return {};
-    std::wstring wide(size_t(count), L'\0');
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1,
-                            wide.data(), count) != count) return {};
-    wide.resize(size_t(count - 1));
-    return wide;
-}
-#endif
+
 
 FILE* openFile(const char* path, const char* mode) {
     if (!path || !*path) return nullptr;
 #ifdef _WIN32
-    const std::wstring wide = toWide(path);
+    const std::wstring wide = maiNetworkWindowsPath(path);
     if (wide.empty()) return nullptr;
     std::wstring wideMode;
     for (const char* c = mode; *c; ++c) wideMode.push_back(wchar_t(*c));
@@ -613,7 +602,7 @@ MaiCloudDriveStatus prepareThumbnail(const MaiCloudDriveOptions* options,
     const char* path = options->cloud_drive_thumbnail_path_utf8;
     if (!path || !*path || std::strlen(path) > 4096) return MAI_CLOUD_DRIVE_FILE_ERROR;
 #ifdef _WIN32
-    const auto wide = toWide(path);
+    const auto wide = maiNetworkWindowsPath(path);
     const bool absolute = wide.size() >= 3 &&
         (((wide[0] >= L'A' && wide[0] <= L'Z') || (wide[0] >= L'a' && wide[0] <= L'z')) &&
          wide[1] == L':' && (wide[2] == L'\\' || wide[2] == L'/'));
@@ -708,8 +697,8 @@ bool writeCheckpoint(const char* path, const Checkpoint& value) {
 #endif
     file.reset();
 #ifdef _WIN32
-    const std::wstring source = toWide(temp.c_str());
-    const std::wstring target = toWide(path);
+    const std::wstring source = maiNetworkWindowsPath(temp.c_str());
+    const std::wstring target = maiNetworkWindowsPath(path);
     return !source.empty() && !target.empty() &&
         MoveFileExW(source.c_str(), target.c_str(),
                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
@@ -795,7 +784,7 @@ bool readCheckpoint(const char* path, Checkpoint* output, bool* exists) {
 
 bool removeCheckpoint(const char* path) {
 #ifdef _WIN32
-    const std::wstring wide = toWide(path);
+    const std::wstring wide = maiNetworkWindowsPath(path);
     if (wide.empty()) return false;
     return _wremove(wide.c_str()) == 0 || errno == ENOENT;
 #else
@@ -2191,7 +2180,11 @@ extern "C" void mai_cloud_drive_stage_stream(
         !readNext || expectedBytes == 0 || expectedBytes > kMaxObjectBytes) return;
     std::filesystem::path target;
     try {
+#ifdef _WIN32
+        target = maiNetworkWindowsPath(targetPath);
+#else
         target = std::filesystem::u8path(targetPath);
+#endif
         if (!target.is_absolute()) return;
         std::error_code error;
         if (!std::filesystem::is_directory(target.parent_path(), error) || error ||
@@ -2283,8 +2276,8 @@ extern "C" void mai_cloud_drive_stage_stream(
         return;
     }
 #ifdef _WIN32
-    const std::wstring sourceWide = toWide(temporary.c_str());
-    const std::wstring targetWide = toWide(targetPath);
+    const std::wstring sourceWide = maiNetworkWindowsPath(temporary.c_str());
+    const std::wstring targetWide = maiNetworkWindowsPath(targetPath);
     const bool moved = !sourceWide.empty() && !targetWide.empty() &&
         MoveFileExW(sourceWide.c_str(), targetWide.c_str(),
                     MOVEFILE_WRITE_THROUGH) != 0;
@@ -2305,7 +2298,12 @@ extern "C" void mai_cloud_drive_list_local_checkpoints(const char* directory,
     resetResult(result);
     if (!directory || !*directory || std::strlen(directory) > 4096) return;
     try {
-        const std::filesystem::path root = std::filesystem::u8path(directory);
+        const std::filesystem::path displayRoot = std::filesystem::u8path(directory);
+#ifdef _WIN32
+        const std::filesystem::path root(maiNetworkWindowsPath(directory));
+#else
+        const auto& root = displayRoot;
+#endif
         if (!root.is_absolute()) return;
         std::error_code error;
         if (!std::filesystem::is_directory(root, error) || error) {
@@ -2325,7 +2323,7 @@ extern "C" void mai_cloud_drive_list_local_checkpoints(const char* directory,
             if (iterator->is_symlink(error) ||
                 !iterator->is_regular_file(error)) continue;
             if (error) break;
-            const std::string path = iterator->path().u8string();
+            const std::string path = (displayRoot / iterator->path().filename()).u8string();
             const std::string suffix = ".maicloud.json";
             if (path.size() < suffix.size() ||
                 path.compare(path.size() - suffix.size(), suffix.size(), suffix) != 0)
