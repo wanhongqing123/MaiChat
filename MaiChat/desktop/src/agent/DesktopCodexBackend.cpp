@@ -330,8 +330,21 @@ DesktopCodexBackend::Metadata DesktopCodexBackend::decodeMetadata(
     result.kind = value.value("kind").toString();
     result.request = value.value("request_id").toString();
     result.thread = value.value("thread_id").toString();
-    if (result.kind == "core_event")
-        result.eventType = value.value("payload").toObject().value("msg").toObject().value("type").toString();
+    if (result.kind == "core_event") {
+        const auto msg = value["payload"].toObject()["msg"].toObject();
+        result.eventType = msg["type"].toString();
+        // A limits-only event has no last_token_usage. Keep the two
+        // measurements independent and never forward quota via syncEvent.
+        if (result.eventType == "token_count" && !result.thread.isEmpty() &&
+            (!msg.contains("thread_id") || msg["thread_id"].toString() == result.thread) &&
+            msg["rate_limits"].isObject()) {
+            const auto data = msg["rate_limits"].toObject();
+            const auto primary = CodexStatus::Window::fromCore(data["primary"].toObject());
+            const auto secondary = CodexStatus::Window::fromCore(data["secondary"].toObject());
+            if (primary.minutes > 0 || secondary.minutes > 0)
+                result.limits = LimitSample{primary, secondary, QDateTime::currentSecsSinceEpoch()};
+        }
+    }
     if ((sync || result.eventType == "token_count" || result.kind == "model_configuration") &&
         !result.thread.isEmpty() &&
         (result.kind != "history_page" || result.request.startsWith("sync-"))) {
@@ -398,11 +411,27 @@ void DesktopCodexBackend::apply(Metadata value) {
             formatCodexContextUsage(usage);
             status.context = QString::fromStdString(usage.summary);
         }
+        // The embedded provider uses MaiChat credentials. Never query a
+        // separate CLI account, or estimate its allowance from token counts.
+        if (status.provider == "openai") {
+            const auto now = QDateTime::currentSecsSinceEpoch();
+            if (const auto* sample = limitsByThread_.object(control.thread);
+                sample && now >= sample->receivedAt && now - sample->receivedAt < 900) {
+                for (const auto& window : {sample->primary, sample->secondary}) {
+                    if (window.reset > 0 && window.reset <= now) continue;
+                    const auto line = window.line();
+                    if (!line.isEmpty()) status.limits << line;
+                }
+            }
+            if (status.limits.isEmpty()) status.limits << tr("当前会话暂无可用的额度数据");
+        }
         return control.reply({{"ok",true},{"text",status.markdown()}});
     }
     // Use only the original native settings snapshot, never another thread's directory.
     if (!value.thread.isEmpty() && !value.workspace.isEmpty() && QDir::isAbsolutePath(value.workspace))
         workspaces_.insert(value.thread, value.workspace);
+    if (value.limits)
+        limitsByThread_.insert(value.thread, new LimitSample(*value.limits));
     // Keep numeric samples while the view is detached. Never replay a measurement
     // as a command or derive window occupancy from the account's cumulative cost.
     for (const auto& event : value.events) {
@@ -415,6 +444,7 @@ void DesktopCodexBackend::apply(Metadata value) {
             for (auto& session : liveSessions_) {
                 if (session.id != value.thread.toStdString() || session.model == model->modelId) continue;
                 session.model = model->modelId;
+                limitsByThread_.remove(value.thread);
                 usageByThread_.remove(value.thread);
                 usageOrder_.removeAll(value.thread);
             }
@@ -438,6 +468,7 @@ void DesktopCodexBackend::apply(Metadata value) {
             // page, and invalidate only the matching thread on success.
             const bool cleared = value.kind == "session_cleared";
             if (cleared) {
+                limitsByThread_.remove(value.thread);
                 usageByThread_.remove(value.thread);
                 usageOrder_.removeAll(value.thread);
             }
@@ -499,6 +530,7 @@ void DesktopCodexBackend::apply(Metadata value) {
             }), rows.end());
         };
         workspaces_.remove(value.thread);
+        limitsByThread_.remove(value.thread);
         usageByThread_.remove(value.thread);
         usageOrder_.removeAll(value.thread);
         remove(liveSessions_);

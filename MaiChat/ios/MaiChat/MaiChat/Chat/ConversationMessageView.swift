@@ -123,7 +123,9 @@ struct ConversationMessageView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).clipped()
                     }
                 }
-                .padding(.horizontal, tool != nil || ((media?.kind == .image || media?.kind == .video) && value.outgoing) ? 0 : MessageBubbleMetrics.textHorizontalInset)
+                // 工具组标题、展开行和详情共用正文的左右边距。只让发出的图片和视频贴合气泡。
+                .padding(.horizontal, (media?.kind == .image || media?.kind == .video) && value.outgoing
+                         ? 0 : MessageBubbleMetrics.textHorizontalInset)
                 .padding(.vertical, media?.kind == .image || media?.kind == .video || tool != nil ? 0 : 11)
                 .background(value.outgoing && media?.kind != .image && media?.kind != .video
                             ? RemoteIMStyle.outgoingBubbleBackground : .clear,

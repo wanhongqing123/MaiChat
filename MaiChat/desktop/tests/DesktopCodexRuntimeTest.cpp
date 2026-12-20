@@ -1268,6 +1268,16 @@ void DesktopCodexRuntimeTest::exerciseOwnedStream(bool overload, bool advice, in
             response.set_content(bytes.toStdString(), "text/event-stream");
             return;
         }
+        // The actual embedded core parses provider rate-limit headers and
+        // forwards them independently of the context-window measurement.
+        if (overload && advice) {
+            response.set_header("x-codex-primary-used-percent", "18");
+            response.set_header("x-codex-primary-window-minutes", "300");
+            response.set_header("x-codex-secondary-used-percent", "75");
+            response.set_header("x-codex-secondary-window-minutes", "10080");
+            response.set_header("x-codex-secondary-reset-at",
+                                std::to_string(QDateTime::currentSecsSinceEpoch() + 3600));
+        }
         auto stage = std::make_shared<int>(0);
         response.set_chunked_content_provider("text/event-stream", [&, stage](std::size_t, httplib::DataSink& sink) {
             const int next = ++*stage;
@@ -1352,6 +1362,7 @@ void DesktopCodexRuntimeTest::exerciseOwnedStream(bool overload, bool advice, in
     DesktopCodexBackend::Configuration owner;
     owner.libraryPath = library;
     owner.account = "owned";
+    owner.hostToolsOwnerValid = [] { return true; };
     owner.credentials = std::make_shared<MaiCodexCredentialBridge>(
         123, [] { return std::string("owned-stream-key"); },
         [](bool, const std::atomic<bool>& canceled) { return !canceled.load(); });
@@ -1375,7 +1386,11 @@ void DesktopCodexRuntimeTest::exerciseOwnedStream(bool overload, bool advice, in
         model.insert("context_window", 1050000);
         model.insert("reasoning_effort", "max");
         model.insert("reasoning_efforts", QJsonArray{"low", "medium", "high", "xhigh", "max"});
-        owner.options.insert("model_routes", QJsonArray{QJsonObject{{"credential_binding", "openai"}, {"model", model}}});
+        auto alternate = model;
+        alternate.insert("id", "gpt-6.3-astra");
+        owner.options.insert("model_routes", QJsonArray{
+            QJsonObject{{"credential_binding", "openai"}, {"model", model}},
+            QJsonObject{{"credential_binding", "openai"}, {"model", alternate}}});
     }
     auto backend = std::make_unique<DesktopCodexBackend>(std::move(owner));
     std::shared_ptr<MaiConversationSource> observer;
@@ -1401,7 +1416,10 @@ void DesktopCodexRuntimeTest::exerciseOwnedStream(bool overload, bool advice, in
     MaiConversationBinding observing;
     const auto observingScope = observing.activate({"codex", "owned", a.toStdString()});
     bool middleObserved = false;
+    std::string selectedModel;
     observer->open(observingScope, [&](MaiConversationEvent event) {
+        if (const auto* model = std::get_if<MaiConversationModelState>(&event.body))
+            selectedModel = model->modelId;
         if (const auto* delta = std::get_if<MaiConversationTextDelta>(&event.body))
             middleObserved |= delta->text.find("middle") != std::string::npos;
     });
@@ -1449,6 +1467,24 @@ void DesktopCodexRuntimeTest::exerciseOwnedStream(bool overload, bool advice, in
             view.detachSource();
             view.setSource(backend->source(a), {"codex", "owned", a.toStdString()});
             QTRY_VERIFY(usage->text().contains("39.6K") && bar->isVisible());
+            QJsonObject report;
+            backend->runSessionCommand(a, "status", {}, [&](QJsonObject result) { report = result; });
+            QTRY_VERIFY_WITH_TIMEOUT(!report.isEmpty(), 10000);
+            const QString status = report.value("text").toString();
+            QVERIFY(status.contains("39.6K"));
+            QVERIFY(status.contains("### Limits"));
+            QVERIFY(status.contains("5h limit: 82% left"));
+            QVERIFY(status.contains("Weekly limit: 25% left (resets "));
+            QVERIFY(!status.contains("**Account:**"));
+            observer->dispatch({observingScope, "switch-limit-model",
+                                MaiConversationModelSelect{"gpt-6.3-astra", std::nullopt}});
+            QTRY_COMPARE(selectedModel, std::string("gpt-6.3-astra"));
+            report = {};
+            backend->runSessionCommand(a, "status", {}, [&](QJsonObject result) { report = result; });
+            QTRY_VERIFY_WITH_TIMEOUT(!report.isEmpty(), 10000);
+            const auto nextStatus = report.value("text").toString();
+            QVERIFY(nextStatus.contains("GPT-6.3-Astra") && nextStatus.contains("### Limits"));
+            QVERIFY(!nextStatus.contains("% left") && !nextStatus.contains("39.6K"));
             QCOMPARE(requests.load(), 2);
 
             // A clear must keep the original root and its draft, and the next
@@ -1493,6 +1529,14 @@ void DesktopCodexRuntimeTest::exerciseOwnedStream(bool overload, bool advice, in
             QTRY_COMPARE(items, 0);
             QTRY_VERIFY(send->isEnabled());
             QVERIFY(!bar->isVisible());
+            // Clearing the same thread must invalidate both measurements.
+            report = {};
+            backend->runSessionCommand(a, "status", {}, [&](QJsonObject result) { report = result; });
+            QTRY_VERIFY_WITH_TIMEOUT(!report.isEmpty(), 10000);
+            const auto emptyStatus = report.value("text").toString();
+            QVERIFY(emptyStatus.contains("### Limits"));
+            QVERIFY(!emptyStatus.contains("% left") && !emptyStatus.contains("39.6K"));
+            QVERIFY(!emptyStatus.contains("**Account:**") && !emptyStatus.contains("settings/usage"));
             check->close();
             QCOMPARE(requests.load(), 2);
         } else {

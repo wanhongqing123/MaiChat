@@ -1156,6 +1156,20 @@ final class AIAssistantUITests: XCTestCase {
         let member = app.buttons["conversation-tool-cx_4"]
         XCTAssertTrue(member.waitForExistence(timeout: 6))
         XCTAssertEqual(app.staticTexts["tool-detail-request-count"].label, "只读请求 0")
+        // Both the tool name and disclosure arrow follow the group title's
+        // content margins, including after an orientation change.
+        func assertAligned() {
+            XCTAssertEqual(member.frame.minX, header.frame.minX, accuracy: 1)
+            XCTAssertEqual(member.frame.maxX, header.frame.maxX, accuracy: 1)
+            XCTAssertGreaterThanOrEqual(member.frame.height, 44)
+        }
+        let rows = XCTAttachment(screenshot: app.screenshot())
+        rows.name = "remote-tool-row-margins"; rows.lifetime = .keepAlways; add(rows)
+        let shell = app.buttons["conversation-tool-cx_1"]
+        XCTAssertTrue(shell.waitForExistence(timeout: 3))
+        XCTAssertEqual(shell.frame.minX, header.frame.minX, accuracy: 1)
+        XCTAssertEqual(shell.frame.maxX, header.frame.maxX, accuracy: 1)
+        assertAligned()
         member.tap()
         let output = app.staticTexts["tool-detail-text-output-cx_4"]
         XCTAssertTrue(output.waitForExistence(timeout: 8))
@@ -1171,10 +1185,19 @@ final class AIAssistantUITests: XCTestCase {
             app.frame.width > app.frame.height && field.frame.width > portrait.width
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [wider], timeout: 8), .completed)
+        assertAligned()
         XCTAssertLessThan(field.frame.height, portrait.height)
         XCTAssertLessThanOrEqual(member.frame.height, 60)
         XCTAssertTrue(field.label.hasSuffix("limit=10"))
-        let wide = XCTAttachment(screenshot: app.screenshot())
+        // The accessibility tree may be in landscape a frame earlier
+        // than the screen capture. Verify the settled layout as well.
+        let rotated = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let size = XCUIScreen.main.screenshot().image.size
+            return size.width > size.height
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [rotated], timeout: 6), .completed)
+        assertAligned()
+        let wide = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         wide.name = "remote-native-wide"; wide.lifetime = .keepAlways; add(wide)
         app.buttons["tool-layout-rotate"].tap()
         let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in

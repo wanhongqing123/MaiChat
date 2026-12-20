@@ -6,6 +6,7 @@
 #include <deque>
 #include <memory>
 #include "agent/DesktopCodexRuntime.h"
+#include "ui/CodexStatus.h"
 #include "MaiConversationProtocol.h"
 #include "MaiSharedToolService.h"
 #include <map>
@@ -81,7 +82,12 @@ signals:
 
 private:
     friend class DesktopCodexSyncHost;
+    struct LimitSample {
+        CodexStatus::Window primary, secondary;
+        qint64 receivedAt = 0;
+    };
     struct Metadata {
+        std::optional<LimitSample> limits;
         QString kind, request, thread, error, cursor, eventType, model, title;
         std::vector<MaiConversationSessionInfo> sessions;
         QJsonObject tool, page, control;
@@ -106,6 +112,8 @@ private:
     QHash<QString, Control> controls_;
     QHash<QString, QString> workspaces_;
     QHash<QString, MaiConversationUsage> usageByThread_;
+    // This cache belongs to one signed-in MaiChat backend and stays local.
+    QCache<QString, LimitSample> limitsByThread_{32};
     QStringList usageOrder_;
     QString managementRequest_, managementThread_, managementAction_, managementTitle_;
     // Set only while the original, already-open thread awaits its native rename receipt.

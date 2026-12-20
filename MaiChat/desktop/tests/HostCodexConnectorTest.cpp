@@ -264,6 +264,16 @@ class HostCodexConnectorTest final : public QObject {
         QCOMPARE(opening.size(), 0);
         host.disconnectHost();
     }
+    void codexLimitsUseTheSameNumbersForCoreAndConnector() {
+        const auto core = CodexStatus::Window::fromCore({{"used_percent", 12.5}, {"window_minutes", 300}});
+        const auto connector = CodexStatus::Window::fromConnector({{"usedPercent", 12.5}, {"windowDurationMins", 300}});
+        QCOMPARE(core.line(), QString("5h limit: 87.5% left"));
+        QCOMPARE(core.line(), connector.line());
+        QVERIFY(CodexStatus::Window::fromCore({{"window_minutes", 300}}).line().isEmpty());
+        QVERIFY(CodexStatus::Window::fromCore({{"used_percent", 50}}).line().isEmpty());
+        const auto exhausted = CodexStatus::Window::fromCore({{"used_percent", 105.1}, {"window_minutes", 10080}});
+        QCOMPARE(exhausted.line(), QString("Weekly limit: 0% left"));
+    }
     void codexStatusUsesOnlyReportedFields() {
         CodexStatus status;
         status.model = "gpt-6.1-sol";

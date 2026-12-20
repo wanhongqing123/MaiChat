@@ -3,8 +3,6 @@
 #include "connector/HostCodexSource.h"
 #include "ui/CodexStatus.h"
 #include <QDir>
-#include <QDateTime>
-#include <QLocale>
 #include "ConversationDiff.h"
 #include <QTimer>
 #include <utility>
@@ -12,23 +10,6 @@
 namespace {
 QJsonObject success(const QString& text) { return {{"ok", true}, {"text", text}}; }
 QJsonObject failed(const QString& error) { return {{"ok", false}, {"error", error}}; }
-
-// Only scalar values from the connector protocol enter the Markdown report.
-// In particular a missing window must never look like 100% availability.
-QString limitLine(const QJsonObject& window) {
-    const int used = window["usedPercent"].toInt(-1);
-    const int minutes = window["windowDurationMins"].toInt();
-    if (used < 0 || used > 100 || minutes <= 0) return {};
-    const auto period = minutes == 7 * 24 * 60 ? QStringLiteral("Weekly")
-                      : minutes % 60 == 0 ? QString::number(minutes / 60) + "h"
-                                          : QString::number(minutes) + "m";
-    auto line = period + " limit: " + QString::number(100 - used) + "% left";
-    const auto reset = window["resetsAt"].toInteger();
-    if (reset > 0 && reset < 253402300800LL)
-        line += " (resets " + QLocale(QLocale::English).toString(
-            QDateTime::fromSecsSinceEpoch(reset).toLocalTime(), "HH:mm 'on' d MMM") + ")";
-    return line;
-}
 } // namespace
 
 void HostCodexSource::runCommand(const QString& name, const QString& argument, CommandReply reply, Audience audience) {
@@ -106,7 +87,7 @@ void HostCodexSource::runCommand(const QString& name, const QString& argument, C
                     if (ok) {
                         const auto limits = value["rateLimits"].toObject();
                         for (const auto* key : {"primary", "secondary"}) {
-                            const auto line = limitLine(limits[key].toObject());
+                            const auto line = CodexStatus::Window::fromConnector(limits[key].toObject()).line();
                             if (!line.isEmpty()) report->limits << line;
                         }
                     }
