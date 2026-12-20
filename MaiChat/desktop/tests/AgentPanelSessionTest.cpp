@@ -4530,11 +4530,13 @@ void AgentPanelSessionTest::thinkingContentNeverRendersLiveOrAfterRestore() {
     QTest::mouseClick(send, Qt::LeftButton);
 
     controller.agent().waitIdle();
+    // A fast answer can finish before the prompt row is mounted. The
+    // absence of a spinner no longer implies that the row batch is ready.
     QTRY_VERIFY(panel.findChildren<QWidget*>(QStringLiteral("agentThinkingCard")).isEmpty());
     auto* view = panel.findChild<MarkdownView*>();
     QVERIFY(view != nullptr);
     view->selectAll();
-    QVERIFY(CreatorMessageRowTestHelpers::documentText(*view).contains(QStringLiteral("回答完了")));
+    QTRY_VERIFY(CreatorMessageRowTestHelpers::documentText(*view).contains(QStringLiteral("回答完了")));
     QVERIFY(!CreatorMessageRowTestHelpers::documentText(*view).contains(QStringLiteral("想一想")));
 
     const QString other = controller.createSession(QDir::currentPath());
@@ -4542,7 +4544,7 @@ void AgentPanelSessionTest::thinkingContentNeverRendersLiveOrAfterRestore() {
     panel.openSession(mine);
     QTRY_VERIFY(panel.findChildren<QWidget*>(QStringLiteral("agentThinkingCard")).isEmpty());
     view->selectAll();
-    QVERIFY(CreatorMessageRowTestHelpers::documentText(*view).contains(QStringLiteral("回答完了")));
+    QTRY_VERIFY(CreatorMessageRowTestHelpers::documentText(*view).contains(QStringLiteral("回答完了")));
     QVERIFY(!CreatorMessageRowTestHelpers::documentText(*view).contains(QStringLiteral("想一想")));
 }
 

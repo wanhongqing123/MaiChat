@@ -216,6 +216,9 @@ struct ConversationSourceView::State {
     std::unordered_map<std::string, MaiConversationMessage> messages;
     std::unordered_set<std::string> liveMessages;
     std::string cursor, pendingInput, pendingHistory;
+    // A submission receipt can precede the first visible input part.
+    bool awaitingPromptRow = false;
+    std::string promptRowId;
     HistoryBatch history;
     std::vector<MaiConversationMessage> remainder;
     QString pendingDraft;
@@ -659,7 +662,32 @@ void ConversationSourceView::showUsage(const MaiConversationUsage& usage) {
 
 // A transient row follows the actual transcript. It never enters stored or retained history.
 void ConversationSourceView::updateTurnNotice(const QString& failure) {
-    const bool executing = failure.isEmpty() && (state_->running || !state_->pendingInput.empty()) &&
+    // Keep Stop and input admission independent from the transcript footer.
+    // A running event may arrive before either the receipt or the actual row.
+    if (state_->awaitingPromptRow && !state_->promptRowId.empty()) {
+        const auto prompt = state_->messages.find(state_->promptRowId);
+        if (prompt != state_->messages.end()) {
+            for (const auto& part : prompt->second.parts) {
+                if (state_->rows.value(rowKey(prompt->first, part.id))) {
+                    state_->awaitingPromptRow = false;
+                    break;
+                }
+            }
+        }
+    }
+    // A turn started by a different device has no local pending request.
+    // Wait for a mounted row from that turn too. A restored view may start
+    // inside its answer or tool group, with the prompt on an earlier page.
+    const bool hasBody = state_->running && !state_->awaitingPromptRow &&
+        std::any_of(state_->messages.begin(), state_->messages.end(), [this](const auto& entry) {
+            const auto& message = entry.second;
+            if (message.id != state_->promptRowId && message.turnId != state_->activeTurn) return false;
+            for (const auto& part : message.parts)
+                if (state_->rows.value(rowKey(message.id, part.id)) &&
+                    (part.kind != MaiConversationPartKind::Text || !part.text.empty())) return true;
+            return false;
+        });
+    const bool executing = failure.isEmpty() && hasBody &&
         state_->prompts.isEmpty() && state_->approvalRows.isEmpty();
     // Several tools can run concurrently. Keep the tool activity until
     // the last running item on this turn finishes, as in the IM timeline.
@@ -726,6 +754,8 @@ void ConversationSourceView::applyActivity(const MaiConversationActivity& activi
         // different running turn starts a fresh clock. Preserve local send
         // time until the source supplies an earlier timestamp for this turn.
         if (state_->activeTurn != activity.turnId) {
+            if (!state_->activeTurn.empty() && state_->pendingInput.empty() && !state_->awaitingPromptRow)
+                state_->promptRowId.clear();
             if (!state_->activeTurn.empty() && state_->pendingInput.empty()) state_->taskStarted = 0;
             state_->modelFailure.clear();
         }
@@ -740,6 +770,8 @@ void ConversationSourceView::applyActivity(const MaiConversationActivity& activi
         for (const auto& question : prompts)
             if (question.turnId == activity.turnId) closeQuestion(question.questionId);
         state_->running = false;
+        state_->awaitingPromptRow = false;
+        state_->promptRowId.clear();
         if (state_->pendingInput.empty()) state_->taskStarted = 0;
     }
     refreshComposer();
@@ -1090,6 +1122,8 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
     state_->older->hide();
     state_->status->clear();
     state_->status->hide();
+    state_->awaitingPromptRow = false;
+    state_->promptRowId.clear();
     state_->pendingInput.clear();
     state_->pendingHistory.clear();
     state_->pendingDraft.clear();
@@ -1278,6 +1312,9 @@ void ConversationSourceView::sendText() {
     auto* receiver = dynamic_cast<ConversationImageInput*>(state_->source.get());
     if (!state_->images.isEmpty() && !receiver && !state_->inlineImages) return inputNotice(tr("此会话暂不支持图片"));
     state_->submittedRevision = state_->imageRevision;
+    // Steering an existing turn must not hide its current activity.
+    state_->awaitingPromptRow = !state_->running;
+    state_->promptRowId.clear();
     state_->pendingInput = bytes(QUuid::createUuid().toString(QUuid::WithoutBraces));
     state_->pendingInputTurn.clear();
     state_->terminalBeforeBinding.clear();
@@ -2139,7 +2176,8 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         refreshComposer();
     } else if (const auto* message = std::get_if<MaiConversationMessage>(&event.body)) {
         upsert(*message);
-        if (state_->running && message->turnId == state_->activeTurn) updateTurnNotice();
+        if (state_->running && (message->turnId == state_->activeTurn ||
+                               message->id == state_->promptRowId)) updateTurnNotice();
     } else if (const auto* removed = std::get_if<MaiConversationMessageRemoved>(&event.body)) {
         removeMessage(removed->messageId);
         if (state_->running) updateTurnNotice();
@@ -2227,10 +2265,12 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
                 ++state_->imageRevision;
                 refreshImages();
             }
+            state_->promptRowId = receipt->messageId;
             state_->pendingInput.clear();
             state_->status->clear();
             state_->status->hide();
             state_->running = true;
+            updateTurnNotice();
             refreshComposer();
         }
     } else if (const auto* approval = std::get_if<MaiConversationApproval>(&event.body)) {
@@ -2338,6 +2378,7 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         }
         const bool inputFailed = !request.empty() && request == state_->pendingInput;
         if (inputFailed) {
+            state_->awaitingPromptRow = false;
             state_->pendingInput.clear();
             refreshComposer();
         }

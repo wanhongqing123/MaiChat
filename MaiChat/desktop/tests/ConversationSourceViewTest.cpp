@@ -1258,10 +1258,22 @@ void ConversationSourceViewTest::failedTurnRestoresComposerWithoutEndingAnotherT
     QTRY_VERIFY(send->isEnabled());
     send->click();
     QCOMPARE(source->commands.size(), std::size_t(1));
-    QTRY_VERIFY(view.findChild<QLabel*>("agentThinkingCard"));
+    // Admission, activity and the rendered user row may arrive in any order.
+    // Neither a click nor a receipt alone is a visible transcript row.
+    QVERIFY(!view.findChild<QLabel*>("agentThinkingCard"));
     source->emitEvent(MaiConversationActivity{"turn-a", true});
     source->emitEvent(MaiConversationInputReceipt{source->commands.back().requestId, "real-user-id"});
     QTRY_VERIFY(editor->toPlainText().isEmpty());
+    QVERIFY(!view.findChild<QLabel*>("agentThinkingCard"));
+    MaiConversationMessage prompt;
+    prompt.id = "real-user-id";
+    prompt.turnId = "turn-a";
+    prompt.direction = MaiConversationDirection::Outgoing;
+    prompt.role = MaiConversationRole::User;
+    prompt.parts.push_back({"part",MaiConversationPartKind::Text,"send once"});
+    source->emitEvent(prompt);
+    QTRY_COMPARE(sourceRows(view).size(),qsizetype(1));
+    QTRY_VERIFY(view.findChild<QLabel*>("agentThinkingCard"));
     editor->setPlainText("next draft");
     source->emitEvent(MaiConversationFailure{{}, "model_request_failed", "server_is_overloaded"});
     source->emitEvent(MaiConversationTurnOutcome{"turn-a", MaiConversationTurnState::Failed});
@@ -1370,6 +1382,15 @@ void ConversationSourceViewTest::approvalControlUsesTheOriginalTargetAndDoesNotC
     QSignalSpy finished(&view, &ConversationSourceView::turnFinished);
     auto* timeline = view.findChild<MarkdownView*>();
     source->emitEvent(MaiConversationActivity{"owned", true});
+    QCoreApplication::processEvents();
+    QVERIFY(!timeline->contains("creator-turn-notice"));
+    MaiConversationMessage input;
+    input.id = "remote-user";
+    input.turnId = "owned";
+    input.role = MaiConversationRole::User;
+    input.direction = MaiConversationDirection::Outgoing;
+    input.parts.push_back({"part", MaiConversationPartKind::Text, "remote input"});
+    source->emitEvent(input);
     QTRY_VERIFY(timeline->contains("creator-turn-notice"));
     source->emitEvent(approval);
     QTRY_VERIFY(view.findChild<QPushButton*>("approvalApproveOnceButton"));
@@ -1377,8 +1398,9 @@ void ConversationSourceViewTest::approvalControlUsesTheOriginalTargetAndDoesNotC
     auto* details = view.findChild<QPlainTextEdit*>("approvalDescription");
     QVERIFY(details && details->isReadOnly());
     QVERIFY(details->toPlainText().contains(QString::fromStdString(approval.summary)));
-    QCOMPARE(sourceRows(view).size(), qsizetype(1));
-    QVERIFY(sourceRows(view).front()->logicalMessageId().isEmpty());
+    const auto rows = sourceRows(view);
+    QCOMPARE(rows.size(), qsizetype(2));
+    QCOMPARE(std::count_if(rows.cbegin(),rows.cend(),[](auto* row) { return row->logicalMessageId().isEmpty(); }),1);
     view.findChild<QPushButton*>("approvalApproveOnceButton")->click();
     QCOMPARE(source->commands.size(), std::size_t(1));
     const auto& decision = std::get<MaiConversationPermissionDecision>(source->commands.back().body);

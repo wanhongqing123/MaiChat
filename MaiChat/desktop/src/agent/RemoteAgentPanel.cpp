@@ -3880,7 +3880,28 @@ void RemoteAgentPanel::updateThinking() {
         runtime_->taskStarted = started;
         if (runtime_->thinking) runtime_->thinking->setStart(started);
     }
-    const bool show = running && runtime_->questions.isEmpty() && runtime_->permissionRows.isEmpty();
+    // A directory update or command receipt may outrun the actual prompt.
+    // Count mounted rows only. Older MaiAgent prompts lack a turn ID, so
+    // bind them to the latest matching assistant or a pending local echo.
+    bool promptVisible = false;
+    if (running) {
+        bool matching = turn.isEmpty();
+        for (auto it = runtime_->messages.constEnd(); it != runtime_->messages.constBegin();) {
+            const auto& row = *--it;
+            const auto rowTurn = row["turnId"].toString();
+            if (row["role"] != "user") {
+                matching |= rowTurn == turn || row["id"].toString() == turn;
+                continue;
+            }
+            if (rowTurn.isEmpty() ? (matching || it.key() == runtime_->messages.lastKey() ||
+                                      runtime_->localTail.contains(it.key())) : rowTurn == turn) {
+                promptVisible = std::any_of(runtime_->messageRows.cbegin(), runtime_->messageRows.cend(),
+                    [&](const auto& mounted) { return mounted.row && mounted.messageId == it.key(); });
+            }
+            break;
+        }
+    }
+    const bool show = running && promptVisible && runtime_->questions.isEmpty() && runtime_->permissionRows.isEmpty();
     if (show && !runtime_->thinking) {
         const bool followedLatest = runtime_->view->isAtBottom();
         runtime_->thinking = new ConversationActivityLine(runtime_->taskStarted);

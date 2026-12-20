@@ -135,6 +135,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now,
   // Live, negotiated destinations consume revisions instead of duplicate
   // publication fragments. Legacy observers keep their original mailbox.
   const observers = new Map();
+  const mailbox = require('./maiim-mailbox').createMailbox(db,now);
   function observe(principal, forward) {
     const id = key(principal.accountId,principal.slot,principal.loginSessionId);
     const token = {principal,forward,following:new Set(),resumes:new Map()};
@@ -247,6 +248,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now,
   });
   function cleanup() {
     friends.cleanup();
+    mailbox.cleanup();
     db.prepare('DELETE FROM sync_envelopes WHERE expires_at<=? OR acked_at<=?')
       .run(now(), now() - 60_000);
     db.prepare('DELETE FROM maiim_session_receipts WHERE created_at<=?').run(now() - RECEIPT_LIFETIME_MS);
@@ -346,6 +348,17 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now,
     if (!row || !body.session_epoch || (row.receipt_epoch||row.invoke_epoch)!==body.session_epoch ||
         row.login_session_id!==body.owner_login) return reply(409,{error:'Session replaced'});
     const id=liveKey(accountId,body.owner_slot,body.session_id,row);
+    // Negotiate explicitly. A live-only device must not accumulate mail.
+    let queued;
+    if (body.mailbox===1) {
+      const deviceRow=principal.peerSource?principal.peerSenders.get(slot):device.get(accountId,slot);
+      if (!deviceRow?.device_id) return reply(409,{error:'Viewer unavailable'});
+      const target=mailbox.viewer(principal,deviceRow);
+      queued=mailbox.follow(JSON.parse(id),slot,target,body);
+      if (!queued) return reply(400,{error:'Invalid acknowledgement'});
+      observer.viewer=target;
+      if (body.received!==undefined) return reply(200,queued);
+    }
     // Continue receiving the remainder of a turn after switching tabs.
     observer.following.delete(id);
     observer.following.add(id);
@@ -371,6 +384,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now,
       return reply(200,{ok:true});
     }
     return reply(200,{ok:true,busy:!!row.busy,turnId:row.turn_id,
+      ...(queued?.receipts?.length?{mail:queued}:{}),
       ...(pendingControls.get(id)||{permissions:[],questions:[],questionMessages:[]})});
   }
   // A replay cannot publish controls, change busy state, allocate command
@@ -398,7 +412,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now,
     }
     return reply(409,{error:'Expired resume'});
   }
-  function forwardLive(principal,body,changed) {
+  function forwardLive(principal,body,changed,targets) {
     const {accountId,slot,loginSessionId}=principal;
     const row=liveRoom.get(accountId,slot,body.session_id);
     const id=liveKey(accountId,slot,body.session_id,row);
@@ -417,8 +431,11 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now,
         Number.isSafeInteger(version.through) && version.through>version.after)
       event.body.delivery={after:version.after,through:version.through};
     for (const viewer of observers.values()) {
-      if (viewer.principal.accountId===accountId && viewer.following.has(id) && isCurrent(viewer.principal))
-        viewer.forward(event);
+      if (viewer.principal.accountId!==accountId || !viewer.following.has(id) || !isCurrent(viewer.principal)) continue;
+      const target=targets.get(viewer.principal.slot);
+      if (target && target.viewer===viewer.viewer)
+        viewer.forward({...event,body:{...event.body,receipts:target.receipts}});
+      else viewer.forward(event);
     }
   }
 
@@ -514,7 +531,14 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now,
     // deletion from omissions in a partial publication or backfill.
     const removed = runtime.removed_ids || [];
     for (const id of removed) deleteGrant.run(principal.accountId,principal.slot,sessionId,id);
-    if (live) return {changed,members,stateChanged};
+    if (live) {
+      // Reserve offline deliveries in the very same transaction as the
+      // publication, before acknowledging the host or emitting live events.
+      const row=liveRoom.get(principal.accountId,principal.slot,sessionId);
+      const route=JSON.parse(liveKey(principal.accountId,principal.slot,sessionId,row));
+      const targets=mailbox.publish(route,changed,removed,runtime.delivery);
+      return {changed,members,stateChanged,targets};
+    }
     for (const id of removed)
       db.prepare(`DELETE FROM sync_room_messages WHERE account_id=? AND owner_slot=? AND session_id=? AND message_id=?`)
         .run(principal.accountId,principal.slot,sessionId,id);
@@ -744,9 +768,9 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now,
               principal.loginSessionId,body.session_id,body.session_epoch))
           return reply(400,{error:'Invalid removal'});
       }
-      let changed, members, stateChanged, revision;
+      let changed, members, stateChanged, revision, targets;
       try {
-        ({ changed, members, stateChanged, revision } = publishMessages(principal,
+        ({ changed, members, stateChanged, revision, targets } = publishMessages(principal,
           body.session_id, body.messages, body.permissions || [], body.questions || [], body,live));
       } catch (error) {
         if (error.code === 'IMAGE_PUBLICATION_CONFLICT')
@@ -755,7 +779,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now,
           return reply(413, { error:'Room message is too large' });
         throw error;
       }
-      if (live) forwardLive(principal,body,changed);
+      if (live) forwardLive(principal,body,changed,targets);
       for (const member of members)
         if (changed.length || stateChanged)
           wake(principal.accountId, member.slot, member.login_session_id);
@@ -767,6 +791,8 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now,
       if (!isCurrent(principal)) return reply(409, { error: 'Device login was replaced' });
       if (!validId(body.session_id)) return reply(400, { error: 'Invalid Session ID' });
       const removed = db.transaction(() => {
+        const prior=liveRoom.get(principal.accountId,principal.slot,body.session_id);
+        if (prior) mailbox.revoke(JSON.parse(liveKey(principal.accountId,principal.slot,body.session_id,prior)));
         maiim.revoke(principal.accountId,principal.slot,body.session_id);
         db.prepare(`UPDATE sync_sessions SET receipt_epoch=NULL,invoke_epoch=NULL WHERE account_id=? AND slot=?
           AND session_id=?`).run(principal.accountId,principal.slot,body.session_id);

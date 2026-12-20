@@ -1453,6 +1453,7 @@
 					"-framework",
 					Accelerate,
 				);
+				CODE_SIGN_ENTITLEMENTS = "$(MAICHAT_SESSION_ENTITLEMENTS)";
 				PRODUCT_BUNDLE_IDENTIFIER = com.kongshang.maichat;
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = "MaiChat/MaiChat-Bridging-Header.h";
@@ -1791,6 +1792,7 @@
 					"-framework",
 					Accelerate,
 				);
+				CODE_SIGN_ENTITLEMENTS = "$(MAICHAT_SESSION_ENTITLEMENTS)";
 				PRODUCT_BUNDLE_IDENTIFIER = com.kongshang.maichat;
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = "MaiChat/MaiChat-Bridging-Header.h";

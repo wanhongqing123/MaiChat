@@ -748,8 +748,16 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         refreshSessionDrawer();
         updateActionMenu();
     }
+    private MessageActivityPresentation visibleActivity() {
+        // Use the adapter's committed rows. The catalog can arrive a frame
+        // earlier and must not make the execution footer the first bubble.
+        return state != null && renderedMessagesSession.equals(messageOwner(state)) &&
+            AIAssistantMessagePresentation.hasTurnPrompt(messages,
+                state.runtime(state.selected).optString("turnId"))
+            ? AIAssistantMessagePresentation.activity(state, controller.modelRetry(state)) : null;
+    }
     private void updateVisibleMessageTimes() {
-        MessageActivityPresentation next = AIAssistantMessagePresentation.activity(state, controller.modelRetry(state));
+        MessageActivityPresentation next = visibleActivity();
         boolean changedCount = (activityTail == null) != (next == null);
         String anchor = ""; int top = 0;
         int first = list.getFirstVisiblePosition();
@@ -858,6 +866,9 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         renderedMessagesSession = owner;
         renderedMessageHash = snapshot.messageHash;
         renderedMessageLength = snapshot.messageLength;
+        // Markdown preparation can complete after the busy callback. Publish
+        // the footer with the prepared rows in the same adapter transaction.
+        activityTail = visibleActivity();
         adapter.notifyDataSetChanged();
         if (!anchor.isEmpty()) list.restoreHistory(anchor, top, owner);
         applyingMessages = false;

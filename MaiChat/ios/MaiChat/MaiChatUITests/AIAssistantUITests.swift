@@ -3909,6 +3909,11 @@ final class AIAssistantUITests: XCTestCase {
         remote.tap()
         let composer = app.textViews["ai-composer"]
         guard composer.waitForExistence(timeout: 20) else { XCTFail("未找到远端输入框"); return }
+        // The fixture announces busy before sending an input. There must
+        // be no standalone activity row preceding the first visible prompt.
+        if maiim {
+            XCTAssertFalse(app.descendants(matching: .any)["ai-execution-progress"].exists)
+        }
         let texts = ["queue-pipeline-A", "queue-pipeline-B", "queue-pipeline-A"]
         for text in texts { composer.tap(); composer.typeText(text + "\n") }
         var received: [[String: Any]] = []

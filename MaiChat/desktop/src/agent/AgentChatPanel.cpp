@@ -1220,6 +1220,7 @@ struct AgentChatPanel::ConversationState {
     QSet<QString> loadedMessageIds;
     QHash<QString, int> userTextCharacters;
     ThinkingLine* pendingThinking = nullptr;
+    bool awaitingPromptRow = false;
     QString pendingThinkingItemId;
     struct ToolField {
         QByteArray raw;
@@ -2472,7 +2473,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
             return;
         ++runtime_->turnGeneration;
         // 绑定/调度等入口不经过 onSend；由实际受理轮次开启同一等待 UI。
-        // 本地 onSend 的即时反馈仍可保留，startPendingThinking 本身去重。
+        // 用户行异步读库时先启用停止按钮，等行挂上时间线后再展示执行状态。
         refreshCompactionNotice(nullptr);
         setRunning(true);
         refreshTurnFailureNotice();
@@ -3799,6 +3800,13 @@ void AgentChatPanel::appendStoredUserMessage(const MaiMessage& message, const Ma
             runtime_->messageItems.value(messageId);
         positionQuestionTranscript();
     }
+    if (runtime_->awaitingPromptRow && !runtime_->messageItems.value(messageId).isEmpty()) {
+        runtime_->awaitingPromptRow = false;
+        if (runtime_->running && runtime_->pendingQuestionId.isEmpty()) {
+            runtime_->hint->setText(QStringLiteral("正在执行"));
+            if (!refreshModelRetryProgress()) startPendingThinking();
+        }
+    }
     updateWelcomeVisibility();
 }
 
@@ -4380,7 +4388,7 @@ void AgentChatPanel::dismissTurnFailureForInput() {
 }
 
 void AgentChatPanel::startPendingThinking() {
-    if (runtime_->pendingThinking != nullptr) return;
+    if (runtime_->pendingThinking != nullptr || runtime_->awaitingPromptRow) return;
     runtime_->pendingThinkingItemId = QStringLiteral("pending-thinking-%1").arg(++runtime_->noticeSerial);
     // A restored assistant already has a creation clock in the selected page.
     const auto turn = fromUtf8(runtime_->controller->agent().activeTurnId(toUtf8(runtime_->sessionId)));
@@ -4404,6 +4412,7 @@ bool AgentChatPanel::refreshModelRetryProgress() {
     // it never resubmits a prompt, executes a tool or starts another wait loop.
     setRunning(true);
     startPendingThinking();
+    if (!runtime_->pendingThinking) return true;  // The input row is still being mounted.
     const auto& status = progress->status;
     runtime_->pendingThinking->setCaption(status.waitingForConnection
         ? QStringLiteral("正在等待网络连接，恢复后自动继续")
@@ -5809,12 +5818,14 @@ void AgentChatPanel::onSend() {
     // 发送时绑定当前轮次；此提交的 ID 不会被内部重试重建。核心同步受理并保存
     // 成功后才分离草稿，结束/停止窗口的拒绝不得降级为另一轮 Send。
     const QString requestId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    if (turnId.isEmpty()) runtime_->awaitingPromptRow = true;
     const bool accepted =
         turnId.isEmpty()
             ? runtime_->controller->sendPrompt(runtime_->sessionId, text, imagePaths, videoPaths, quotedMessageId)
             : runtime_->controller->steerPrompt(runtime_->sessionId, turnId, requestId, text, imagePaths, videoPaths,
                                                 quotedMessageId);
     if (!accepted) {
+        runtime_->awaitingPromptRow = false;
         appendNotice(runtime_->controller->lastError(), true);
         return;
     }
@@ -5824,7 +5835,7 @@ void AgentChatPanel::onSend() {
     runtime_->editor->clear();
     updateComposerPlaceholder();
     setRunning(true);
-    if (turnId.isEmpty()) startPendingThinking();
+    // appendStoredUserMessage owns the initial execution footer.
     runtime_->view->scrollToBottom();
 }
 
@@ -5874,6 +5885,7 @@ void AgentChatPanel::onClear() {
 }
 
 void AgentChatPanel::setRunning(bool running) {
+    if (!running) runtime_->awaitingPromptRow = false;
     runtime_->running = running;
     CreatorSurface::send(runtime_->send);
     runtime_->stop->setVisible(running);
@@ -5889,7 +5901,7 @@ void AgentChatPanel::setRunning(bool running) {
                                               : QStringLiteral("查看和管理当前会话的定时任务"));
     }
     if (running && runtime_->actionPanel) runtime_->actionPanel->hide();
-    if (running) {
+    if (running && !runtime_->awaitingPromptRow) {
         runtime_->hint->setText(QStringLiteral("正在执行"));
     } else {
         updateApprovalPolicyUi();

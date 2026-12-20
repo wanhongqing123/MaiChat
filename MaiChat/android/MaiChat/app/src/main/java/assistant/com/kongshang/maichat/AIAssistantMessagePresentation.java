@@ -239,6 +239,28 @@ final class AIAssistantMessagePresentation {
             : state.equals("pending") ? "等待授权" : "正在运行";
     }
     private static String basename(String path) { int slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')); return path.substring(slash + 1); }
+    static boolean hasTurnPrompt(java.util.List<JSONObject> rows, String turn) {
+        boolean matching = turn.isEmpty();
+        for (int i = rows.size()-1; i >= 0; --i) {
+            JSONObject row = rows.get(i);
+            String owner = row.optString("turnId");
+            if ("user".equals(row.optString("role"))) {
+                // Old user records are untagged; their assistant carries the turn.
+                return owner.isEmpty() ? matching || i == rows.size()-1 : turn.isEmpty() || owner.equals(turn);
+            }
+            if (!turn.isEmpty() && (turn.equals(owner) || turn.equals(row.optString("id")))) {
+                matching = true;
+                // A restored window can start inside a running response. A
+                // visible body is sufficient there; an empty placeholder isn't.
+                JSONArray parts = row.optJSONArray("parts");
+                if (parts != null) for (int n = 0; n < parts.length(); ++n) {
+                    JSONObject part = parts.optJSONObject(n);
+                    if (part != null && !part.optString("text").isEmpty()) return true;
+                }
+            }
+        }
+        return false;
+    }
     static MessageActivityPresentation activity(AIAssistantController.State state, AIAssistantController.ModelRetry retry) {
         if (state == null || !state.ready || state.selected.isEmpty() || !state.busy()) return null;
         String turn = state.runtime(state.selected).optString("turnId");

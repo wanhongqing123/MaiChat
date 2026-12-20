@@ -79,6 +79,17 @@ public final class AIAssistantActivityTailTest {
         if (activity != null) activity.finish();
     }
 
+    @Test public void busyWithoutPromptNeverCreatesTheFirstRow() throws Exception {
+        List<JSONObject> rows = new ArrayList<>();
+        assertFalse(AIAssistantMessagePresentation.hasTurnPrompt(rows, TURN));
+        rows.add(message(SESSION, "previous", DONE, 10, false));
+        rows.add(message(SESSION, TURN, "", 20, true));
+        assertFalse(AIAssistantMessagePresentation.hasTurnPrompt(rows, TURN));
+        rows.add(1, message(SESSION, "prompt", "hello", 15, false).put("role", "user").put("turnId", TURN));
+        assertTrue(AIAssistantMessagePresentation.hasTurnPrompt(rows, TURN));
+        assertFalse(AIAssistantMessagePresentation.hasTurnPrompt(rows, "later"));
+    }
+
     @Test public void busyRootSteeringAndChildShareOneNeutralTailAfterRealBodyRows() throws Exception {
         JSONObject active = snapshot(SESSION, true, TURN, JSONObject.NULL, true, true);
         active.getJSONArray("messages").getJSONObject(1).put("created", System.currentTimeMillis() - 67000);

@@ -1055,7 +1055,25 @@ private actor AIRemoteSessionTransport {
 
     private func announcePresence(_ body: [String: Any]) async throws {
         let generation = connectionGeneration
-        let response = try await requestConnected("presence", body: body)
+        var announcement = body
+        #if MAICHAT_SESSION_APNS
+        let (enabled, token) = await MainActor.run {
+            let center = RemoteIMSystemNotificationCenter.shared
+            return (center.sessionPushEnabled, center.sessionDeviceToken)
+        }
+        guard generation == connectionGeneration else { throw CancellationError() }
+        if !enabled {
+            announcement["session_push"] = ["enabled": false]
+        } else if let token {
+            #if MAICHAT_APNS_PRODUCTION
+            let mode = "production"
+            #else
+            let mode = "sandbox"
+            #endif
+            announcement["session_push"] = ["enabled": true, "token": token, "mode": mode] as [String: Any]
+        }
+        #endif
+        let response = try await requestConnected("presence", body: announcement)
         guard connected, generation == connectionGeneration,
               let value = try JSONSerialization.jsonObject(with: response) as? [String: Any],
               let login = value["login_session_id"] as? String, !login.isEmpty else {

@@ -321,6 +321,10 @@ function attachWebSocket(server, service, authorize = async () => null, options 
         const path = op === 'history'
           ? `/v1/session-sync/history?${new URLSearchParams(frame.body)}`
           : `/v1/session-sync/${op === 'catalog' ? 'sessions' : op}`;
+        // Device notification credentials are never part of catalog state,
+        // the cross-node protocol or a persisted presence record.
+        const registration = op==='presence' ? frame.body.session_push : undefined;
+        if (registration!==undefined) delete frame.body.session_push;
         const result = await call(method, path, frame.body);
         if (result.statusCode===200 && op==='presence' && frame.body.maiim_sync===1 && service.observe && options.incremental!==false) {
           incremental = true;
@@ -335,6 +339,7 @@ function attachWebSocket(server, service, authorize = async () => null, options 
           // servers would interpret a replay as a fresh room publication.
           if (localTimeline && frame.body.maiim_resume===1) {
             result.body.maiim_resume=1;
+            if (frame.body.maiim_mailbox===1) result.body.maiim_mailbox=1;
             result.body.owner_slot=principal.slot;
           }
           // A new viewer login must not hide that installation's own rows.
@@ -342,6 +347,8 @@ function attachWebSocket(server, service, authorize = async () => null, options 
           // caller-provided account identifier. It is not a routing grant.
           result.body.timeline_scope=createHash('sha256').update(JSON.stringify([
             principal.accountId,principal.slot,frame.body.device_id])).digest('hex');
+          if (options.push && registration && sockets.get(route)===socket)
+            options.push.bind(principal,result.body.timeline_scope,registration);
           result.body.maiim_sync = 1;
           result.body.maiim_parts = 1;
           if (frame.body.maiim_wire===1 && options.binary!==false) {
@@ -474,7 +481,10 @@ function start(env = process.env) {
   const friendAccess = createFriendAccess(`http://127.0.0.1:${authPort}`);
   const service = createSessionSyncService({ db, authorize, friendAccess });
   // Roll back framing independently of the durable input/receipt ledger.
+  const {sessionPush,appleProvider}=require('./maiim-push');
+  const push=sessionPush(db,appleProvider(env));
   const server = createServer(service, authorize, {
+    push,
     tcp:env.MAIIM_TCP_PORT ? {
       host:env.MAIIM_TCP_HOST,port:Number(env.MAIIM_TCP_PORT),
       certificate:env.MAIIM_TCP_CERT || env.MAIIM_QUIC_CERT,key:env.MAIIM_TCP_KEY || env.MAIIM_QUIC_KEY
@@ -485,10 +495,14 @@ function start(env = process.env) {
     } : undefined,
     incremental:env.MAIIM_INCREMENTAL !== '0', binary:env.MAIIM_BINARY !== '0'
   });
+  const alerts=push && setInterval(()=>push.tick().catch(()=>{}),2000);
+  alerts?.unref();
   const maintenance = setInterval(() => service.cleanup(), 60_000);
   maintenance.unref();
   server.on('close', () => {
     clearInterval(maintenance);
+    clearInterval(alerts);
+    push?.close();
     void server.drainSessions().then(()=>db.close());
   });
   server.listen(port, '127.0.0.1');

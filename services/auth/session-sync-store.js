@@ -128,6 +128,7 @@ function openSessionSyncStore(filename, {exclusive=false}={}) {
   const roomStateColumns = new Set(db.pragma('table_info(sync_room_state)').map(row => row.name));
   if (!roomStateColumns.has('question_messages'))
     db.exec("ALTER TABLE sync_room_state ADD COLUMN question_messages TEXT NOT NULL DEFAULT '[]'");
+  require('./maiim-mailbox').installMailbox(db);
   installSessionReceipts(db);
   require('./maiim-history').installRoomHistory(db);
   resetSessionConnections(db);

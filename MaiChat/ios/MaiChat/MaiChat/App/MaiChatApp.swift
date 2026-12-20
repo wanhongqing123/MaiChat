@@ -129,6 +129,16 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
     @Published private(set) var sessionUnread = 0
     @Published private(set) var sessionRouteRevision = 0
     private let sessionIdentifier = "remote-im-message-session-summary"
+    // Only signed push builds register a token. Never persist it in app
+    // preferences, diagnostic output or the local conversation database.
+    private(set) var sessionDeviceToken: String?
+    func acceptSessionToken(_ data: Data) {
+        sessionDeviceToken = data.map { String(format: "%02x", $0) }.joined()
+    }
+    var sessionPushEnabled: Bool {
+        !isDoNotDisturbEnabled && (authorizationStatus == .authorized ||
+            authorizationStatus == .provisional || authorizationStatus == .ephemeral)
+    }
     private var sessionPost: Task<Void, Never>?
     @Published private(set) var isDoNotDisturbEnabled: Bool
     @Published private(set) var pendingRouteRevision: UInt64 = 0
@@ -327,7 +337,8 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        if response.notification.request.identifier == "remote-im-message-session-summary" {
+        if response.notification.request.identifier == "remote-im-message-session-summary" ||
+            response.notification.request.content.userInfo["maiim_session"] as? Bool == true {
             completionHandler()
             Task { @MainActor [weak self] in self?.sessionRouteRevision &+= 1 }
             return
@@ -404,8 +415,26 @@ private final class MaiChatBootstrap: ObservableObject {
     }
 }
 
+#if MAICHAT_SESSION_APNS
+private final class SessionPushDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions options:
+                     [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        #if !targetEnvironment(simulator)
+        application.registerForRemoteNotifications()
+        #endif
+        return true
+    }
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
+        RemoteIMSystemNotificationCenter.shared.acceptSessionToken(token)
+    }
+}
+#endif
+
 @main
 struct MaiChatApp: App {
+    #if MAICHAT_SESSION_APNS
+    @UIApplicationDelegateAdaptor(SessionPushDelegate.self) private var sessionPush
+    #endif
     @StateObject private var bootstrap = MaiChatBootstrap()
     @StateObject private var voiceOverlay = VoiceTranscriptionOverlayState.shared
 

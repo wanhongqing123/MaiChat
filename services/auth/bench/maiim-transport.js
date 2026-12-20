@@ -192,6 +192,22 @@ async function run() {
       await sendRow('msg_34','another turn');
       await unread(again,1);
       assert.equal((await again.request('history',{...localPage,limit:64})).messages.length,26);
+      const pending=()=>db.prepare('SELECT count(*) n FROM maiim_pending').get().n;
+      const drain=async()=>{
+        for (let i=0; i<100 && pending(); i++) await new Promise(r=>setTimeout(r,20));
+        assert.equal(pending(),0);
+      };
+      await drain();
+      await again.exit();
+      await sendRow('msg_35','last reply before owner shutdown');
+      assert.equal(pending(),1);
+      await owner.exit();
+      const orphan=await reopen();
+      await unread(orphan,1);
+      const restored=await orphan.request('history',{...localPage,limit:64});
+      assert.equal(restored.messages.filter(m=>m.id==='msg_35').length,1);
+      await drain();
+      console.log('Owner offline: final message committed on viewer and ACKed');
       assert.equal(remoteReads,0);
       for (const table of ['sync_room_messages','maiim_room_changes'])
         assert.equal(db.prepare('SELECT count(*) n FROM '+table).get().n,0);

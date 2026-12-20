@@ -186,6 +186,8 @@ QJsonObject serializeMessage(const MaiMessage& message, bool busy, const std::st
                       {QStringLiteral("active"), history.state == MaiIMHistoryDisplayState::NotImported &&
                                                      busy && message.isInProgress()},
                       {QStringLiteral("parts"), parts}};
+    // Remote presentation uses the owner turn to disambiguate late activity.
+    if (!message.turnId.empty()) value.insert(QStringLiteral("turnId"), text(message.turnId));
     if (history.state != MaiIMHistoryDisplayState::NotImported)
         value.insert(QStringLiteral("historyDisplay"), historyDisplayJson(history));
     return value;

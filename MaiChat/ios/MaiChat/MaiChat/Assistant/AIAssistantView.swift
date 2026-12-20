@@ -1287,6 +1287,21 @@ private struct AIAssistantMessageList: View {
     @State private var keyboardTransitionOpening: Bool?
     @State private var bottomCorrectionRequest = 0
 
+    private static func hasTurnPrompt(_ messages: [AIMessage], turn: String?) -> Bool {
+        let target = turn ?? ""
+        var matching = target.isEmpty
+        for message in messages.reversed() {
+            if message.role == "user" {
+                if let owner = message.turnId, !owner.isEmpty { return target.isEmpty || owner == target }
+                // Legacy user rows are untagged. The active assistant owns the
+                // turn marker, or the latest user bubble is still at the tail.
+                return matching || messages.last?.id == message.id
+            }
+            if message.turnId == target || message.id == target { matching = true }
+        }
+        return false
+    }
+
     var body: some View {
         #if DEBUG
         let _ = AISessionDrawerDiagnostics.listBody()
@@ -1296,6 +1311,9 @@ private struct AIAssistantMessageList: View {
         let displayedMessages = model.visibleMessages
         let outgoing = model.visibleOutgoingRows
         let turn = model.selectedRemote?.turnId ?? model.sessions.first { $0.id == model.selected }?.turnId
+        // Busy can precede the user row on a different channel. Only the
+        // presentation waits; the stop button still sees the real turn state.
+        let promptVisible = !outgoing.isEmpty || Self.hasTurnPrompt(displayedMessages, turn: turn)
         let showWelcome = displayedMessages.isEmpty && outgoing.isEmpty && model.historyLoaded && !model.busy
         GeometryReader { geometry in
             ScrollViewReader { proxy in
@@ -1356,7 +1374,7 @@ private struct AIAssistantMessageList: View {
                                 .messageDivider(visible: !displayedMessages.isEmpty || row.id != outgoing.first?.id)
                                 .id("outgoing-" + row.entry.requestID)
                         }
-                        if isActive && model.busy && model.modelRetry == nil &&
+                        if isActive && promptVisible && model.busy && model.modelRetry == nil &&
                             model.permissions.isEmpty && model.questions.isEmpty {
                             AICreatorExecutionLine(messages: displayedMessages)
                                 .id(model.messagePresentationBindingID + "-execution-" + (turn ?? ""))

@@ -56,6 +56,7 @@ class MaiSessionReplica {
     void respond(const std::string& id,const Json& body,int status=200) {
         deliver(Json{{"type","response"},{"id",id},{"status",status},{"body",body}}.dump());
     }
+    bool mailbox() const { return grant.is_object() && grant.value("maiim_mailbox",0)==1; }
     bool recovery() const { return grant.is_object() && grant.value("maiim_resume",0)==1; }
     void countChanged(const std::string& room,int count,bool notify) {
         if (counts[room]==count) return;
@@ -78,6 +79,7 @@ class MaiSessionReplica {
             body["after"]=cursor;
             internal.insert(id);
         } else {
+            if (mailbox()) body["mailbox"]=1;
             following[room]=epoch;
             follows[id]={room,epoch};
         }
@@ -86,13 +88,26 @@ class MaiSessionReplica {
     void follow() {
         if (!watch.empty() && directory.count(watch) && watchedEpoch==epochOf(directory.at(watch))) followRoom(watch);
     }
+    // Acknowledge exact versions only after SQLite has committed. Newer
+    // revisions and other installations retain independent receipt tokens.
+    void acknowledge(const std::string& room,const Json& update) {
+        if (!mailbox() || !update.contains("receipts") || update["receipts"].empty()) return;
+        const auto& owner=directory.at(room);
+        const auto id="received_"+std::to_string(++serial);
+        const bool next=update.value("more",false);
+        if (next) follows[id]={room,epochOf(owner)};
+        else internal.insert(id);
+        send(Json{{"op","room.follow"},{"id",id},{"body",{{"mailbox",1},{"received",update["receipts"]},
+            {"next",next},{"owner_slot",owner.at("device_slot")},{"owner_login",owner.at("login_session_id")},
+            {"session_id",owner.at("id")},{"session_epoch",epochOf(owner)}}}}.dump());
+    }
     // Drain previously opened rooms in bounded batches. A large directory
     // must not exhaust the socket's per-minute frame allowance on reconnect.
     void restoreSubscriptions() {
         if (!recovery()) return;
         int budget=16;
         for (const auto& room:openedRooms) {
-            if (following.count(room) || !directory.count(room) || !directory.at(room).value("online",true)) continue;
+            if (following.count(room) || !directory.count(room) || (!mailbox() && !directory.at(room).value("online",true))) continue;
             followRoom(room);
             if (!--budget) break;
         }
@@ -146,6 +161,8 @@ class MaiSessionReplica {
             deliver(Json{{"type","room.storage_error"},{"session_id",owner.at("id")}}.dump());
             return;
         }
+        acknowledge(room,update);
+        update.erase("receipts");
         countChanged(room,timeline.unread(scope),!version.value("replay",false));
         if (!visible && (!update["messages"].empty() || !update.value("deleted",Json::array()).empty()))
         {
@@ -306,6 +323,7 @@ public:
             body["maiim_sync"]=1;
             body["maiim_local"]=1;
             body["maiim_resume"]=1;
+            body["maiim_mailbox"]=1;
             if (wire) body["maiim_wire"]=1;
             if (frame.dump().size()<=96*1024) return send(frame.dump());
         }
@@ -363,11 +381,19 @@ public:
                 auto target=follows.at(id);
                 follows.erase(id);
                 if (frame.value("status",0)==200) {
-                    // Wait until the peer gateway has installed its live route.
-                    if (recovery() && directory.count(target.first) && epochOf(directory.at(target.first))==target.second)
+                    auto response=frame.at("body");
+                    if (!directory.count(target.first) || epochOf(directory.at(target.first))!=target.second) return;
+                    // A follow can contain current controls and one mailbox page.
+                    // A live update may already have delivered newer controls.
+                    const auto mail=response.contains("mail")?response.at("mail"):response;
+                    response.erase("mail");
+                    if (response.contains("busy") && !runtime.count(target.first))
+                        receiveLive(target.first,target.second,response);
+                    if (mail.contains("receipts") && !mail["receipts"].empty())
+                        receiveLive(target.first,target.second,mail);
+                    // Owner recovery covers gaps preceding an unavailable relay.
+                    if (!mail.value("more",false) && recovery() && directory.at(target.first).value("online",true))
                         followRoom(target.first,true);
-                    // An event can precede the initial control state response.
-                    if (!runtime.count(target.first)) receiveLive(target.first,target.second,frame.at("body"));
                 } else if (following[target.first]==target.second) following.erase(target.first);
                 return;
             }
