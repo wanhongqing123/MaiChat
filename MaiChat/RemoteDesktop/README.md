@@ -1,10 +1,12 @@
 # 原生 WebRTC 远控
 
-Mac 与 iOS 共享 MCRemotePeer。Mac 通过 ScreenCaptureKit 捕获主屏，iOS 只观看和控制。远控协商复用已登录的 MaiIM 连接，普通聊天不变。授权、停止、按键释放和坐标映射继续由现有控制器负责。
+Mac 与 iOS 共享 MCRemotePeer。Mac 通过 ScreenCaptureKit 捕获主屏，iOS 与 Android 只观看和控制。远控协商复用已登录的 MaiIM 连接，普通聊天不变。授权、停止、按键释放和坐标映射继续由现有控制器负责。
 
 ## 依赖
 
 Apple 目标使用 [stasel/WebRTC 159.0.0](https://github.com/stasel/WebRTC/releases/tag/159.0.0) 分发的 Google WebRTC 原生预编译框架，上游提交 `e4a7ca72d35873b589b3b5cb85bb016c60b2534d`。压缩包 SHA-256 为 `34c3be7fbb40818e1f56215d58998811771692c8324d4583a1237ecc6fbaffa7`，授权见包内 WebRTC.xcframework/LICENSE。未改动框架。Mac 在 CMake 配置时执行 fetch-apple.sh，也可提前以归档绝对路径作为唯一参数运行。iOS 在 MaiChat/ios/MaiChat 下执行 `pod install`。两个入口固定同一摘要。SDK 和解压缓存不提交。
+
+Android 端由 Gradle 从 Maven Central 获取 `io.github.webrtc-sdk:android:150.7871.10`，使用预编译的原生 WebRTC 和 Java 接口。面向 `arm64-v8a` 与 `armeabi-v7a`，不提交 AAR。依赖校验与真机验收状态见[控制端合入记录](../../docs/diagnostics/2026-12-22-android-viewer-and-ios-303.md)。
 
 ## 连接约定
 
