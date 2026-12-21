@@ -50,28 +50,6 @@ QPushButton* disconnectButton(QWidget* parent) {
     return button;
 }
 
-// Draw in logical coordinates so the terminal mark stays sharp on both
-// Retina displays and desktops with fractional scaling.
-class TerminalMark final : public QWidget {
-  public:
-    explicit TerminalMark(QWidget* parent) : QWidget(parent) { setFixedSize(UiZoom::s(68), UiZoom::s(68)); }
-
-  protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setWindow(0, 0, 68, 68);
-        QLinearGradient blue(12, 0, 56, 68);
-        blue.setColorAt(0, QColor("#32a7ff"));
-        blue.setColorAt(1, QColor("#0863de"));
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(blue);
-        painter.drawRoundedRect(QRectF(1, 1, 66, 66), 17, 17);
-        painter.setPen(QPen(Qt::white, 4.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        painter.drawPolyline(QPolygonF{{18, 23}, {29, 34}, {18, 45}});
-        painter.drawLine(34, 45, 49, 45);
-    }
-};
 // Both the Creator and connector tabs send the same request. Validate the
 // path in the destination's syntax; only that computer can check existence.
 class RemoteCodexDialog final : public AppTextInputDialog {
@@ -301,17 +279,15 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     auto* form = new QVBoxLayout(card);
     form->setContentsMargins(0, 0, 0, 0);
     form->setSpacing(UiZoom::s(12));
-    form->addWidget(new TerminalMark(card), 0, Qt::AlignHCenter);
-    auto* heading = new QLabel(tr("本机 Codex"), card);
-    heading->setObjectName("connectorHeading");
-    heading->setAlignment(Qt::AlignCenter);
-    form->addWidget(heading);
-    auto* scope = new QLabel(tr("你的其他设备和好友可查看和操作在这里创建的会话"), card);
-    scope->setAlignment(Qt::AlignCenter);
-    scope->setWordWrap(true);
-    scope->setObjectName("connectorHint");
-    form->addWidget(scope);
-    form->addSpacing(UiZoom::s(4));
+    // Use the bundled Codex artwork even before local CLI discovery or login.
+    auto* mark = new QLabel(card);
+    mark->setObjectName("hostCodexMark");
+    mark->setAccessibleName(tr("Codex"));
+    mark->setFixedSize(UiZoom::s(100), UiZoom::s(100));
+    mark->setPixmap(QPixmap(QStringLiteral(":/maichat/icons/codex.png")));
+    mark->setScaledContents(true);
+    form->addWidget(mark, 0, Qt::AlignHCenter);
+    form->addSpacing(UiZoom::s(8));
 
     // Resolve on each connection attempt. Both modes use the platform
     // installation and the CLI's own default socket, never a user path.
@@ -328,17 +304,21 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     form->addWidget(status);
     auto* start = new QPushButton(card);
     start->setObjectName("hostCodexConnect");
+    start->setAccessibleDescription(tr("连接本机 Codex。你的其他设备和好友可查看和操作在这里创建的会话。"));
     start->setCursor(Qt::PointingHandCursor);
     form->addWidget(start);
-    auto* advanced = new QPushButton(tr("高级设置"), card);
+    // Keep the alternate connection mode available outside the primary action.
+    auto* advanced = new QPushButton(welcome);
     advanced->setObjectName("hostCodexAdvanced");
+    advanced->setProperty("connectorAction", true);
+    advanced->setIcon(QIcon(QStringLiteral(":/maichat/icons/settings.svg")));
+    advanced->setIconSize(QSize(UiZoom::s(19), UiZoom::s(19)));
+    advanced->setFixedSize(UiZoom::s(32), UiZoom::s(32));
     advanced->setCheckable(true);
+    advanced->setToolTip(tr("高级设置"));
+    advanced->setAccessibleName(advanced->toolTip());
     advanced->setCursor(Qt::PointingHandCursor);
-    form->addWidget(advanced, 0, Qt::AlignHCenter);
-    connect(advanced, &QPushButton::toggled, this, [=](bool open) {
-        attach->setVisible(open);
-        advanced->setText(open ? tr("收起设置") : tr("高级设置"));
-    });
+    connect(advanced, &QPushButton::toggled, attach, &QCheckBox::setVisible);
     const auto showStatus = [status](const QString& message) {
         status->setText(message);
         status->setVisible(!message.isEmpty());
@@ -353,9 +333,13 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     centered->addStretch(1);
     centered->addWidget(card, 6);
     centered->addStretch(1);
+    // Equal top and bottom space keeps the mark and button vertically centered.
+    center->setSpacing(0);
+    center->addWidget(advanced, 0, Qt::AlignRight);
     center->addStretch();
     center->addLayout(centered);
     center->addStretch();
+    center->addSpacing(advanced->height());
     auto* split = new QSplitter(Qt::Horizontal, this);
     split->setChildrenCollapsible(false);
     split->setHandleWidth(1);
@@ -470,6 +454,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
         }
         showStatus({});
         card->setEnabled(false);
+        advanced->setEnabled(false);
         start->setText(tr("正在连接…"));
         connection->connectHost(path, attach->isChecked());
     });
@@ -677,21 +662,19 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
         }
     });
     UiZoom::setStyle(card, QStringLiteral(R"(
-        #connectorHeading { font-size:23px; font-weight:600; }
         #hostCodexStatus { color:#b54708; font-size:14px; }
         #hostCodexMode { font-size:14px; spacing:7px; }
         #hostCodexConnect { border:none; border-radius:11px; padding:12px; background:#1677df; color:white; font-size:16px; font-weight:600; }
         #hostCodexConnect:hover { background:#1467c7; }
         #hostCodexConnect:pressed { background:#115cb5; }
         #hostCodexConnect:disabled { background:#729ecd; }
-        #hostCodexAdvanced { background:transparent; border:none; color:#707070; padding:5px 10px; font-size:14px; }
-        #hostCodexAdvanced:hover,#hostCodexAdvanced:focus { color:#1677df; }
     )"));
     UiPalette::setStyleSheet(this, QStringLiteral(R"(
         #hostCodexPage { background:#ffffff; }
         #hostCodexSidebar { background:#fafafa; }
         #connectorHint { color:#707070; font-size:14px; }
         #hostCodexNotice { color:#b54708; padding:6px; }
+        #hostCodexAdvanced:checked { background:#eaeaea; }
         QPushButton[connectorAction="true"] { border:none; border-radius:7px; background:transparent; padding:0; }
         QPushButton[connectorAction="true"]:hover, QPushButton[connectorAction="true"]:focus { background:#eaeaea; }
         QPushButton[connectorAction="true"]:pressed { background:#dedede; }

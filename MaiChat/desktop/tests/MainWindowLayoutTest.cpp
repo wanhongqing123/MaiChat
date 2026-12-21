@@ -3015,6 +3015,26 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
     auto* socket = panel->findChild<QLineEdit*>("hostCodexSocket");
     auto* status = panel->findChild<QLabel*>("hostCodexStatus");
     QVERIFY(advanced && !program && attach && !socket && status);
+    // Keep the empty state compact. The connection mode stays available
+    // through a keyboard-accessible icon outside the main action.
+    auto* mark = panel->findChild<QLabel*>("hostCodexMark");
+    QVERIFY(mark && mark->isVisible() && !mark->pixmap().isNull());
+    QVERIFY(!mark->accessibleName().isEmpty());
+    QCOMPARE(mark->width(), mark->height());
+    const auto centerOf = [panel](QWidget* widget) {
+        return widget->mapTo(panel, widget->rect().center());
+    };
+    QVERIFY(qAbs(centerOf(mark).x() - centerOf(start).x()) <= 1);
+    QVERIFY(centerOf(mark).y() < centerOf(start).y());
+    QCOMPARE(start->text(), QStringLiteral("连接"));
+    QVERIFY(advanced->text().isEmpty() && !advanced->icon().pixmap(24, 24).isNull());
+    QVERIFY(!advanced->accessibleName().isEmpty());
+    QVERIFY(centerOf(advanced).y() < centerOf(mark).y());
+    for (auto* label : panel->findChildren<QLabel*>()) {
+        if (!label->isVisible()) continue;
+        QVERIFY(label->text() != QStringLiteral("本机 Codex"));
+        QVERIFY(!label->text().contains(QStringLiteral("你的其他设备和好友")));
+    }
     QVERIFY(advanced->isVisible() && !attach->isVisible());
     QVERIFY(!attach->isChecked() && !status->isVisible());
     QVERIFY(start->width() <= UiZoom::s(332));
