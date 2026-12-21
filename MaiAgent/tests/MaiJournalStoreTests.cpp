@@ -149,6 +149,90 @@ int nativeCount(const OwnedFixture& fixture, const char* sql) {
     sqlite3_close(db);
     return result;
 }
+// 普通 SQLite 连接没有注册日志函数，仍须能独立查询历史聊天原文。
+void test_chat_text_survives_checkpoint_reopen_and_replay() {
+    OwnedFixture f;
+    auto checkText = [&] {
+        CHECK(nativeCount(f,
+                          "SELECT count(*) FROM mai_chat_text WHERE "
+                          "(source_id='prt_owned' AND body='original prompt') OR "
+                          "(source_id='prt_reply' AND body='revised answer')") == 2);
+        CHECK(nativeCount(f, "SELECT count(*) FROM mai_chat_text WHERE entry=0") == 2);
+    };
+    {
+        auto opened = makeMaiSqliteStore(f.db.toUtf8());
+        CHECK(opened);
+        if (!opened) return;
+        auto& store = *opened.value();
+        createOwnedSession(store);
+        auto user = makeOwnedMessage("original prompt");
+        user.role = MaiRole::User;
+        store.putMessage("ses_owned", user);
+        auto reply = makeOwnedMessage("first answer");
+        reply.id = "msg_reply";
+        reply.role = MaiRole::Assistant;
+        reply.parts[0].id = "prt_reply";
+        MaiMessagePart thought;
+        thought.id = "prt_thought";
+        thought.body = MaiReasoningPart{"private"};
+        reply.parts.push_back(thought);
+        store.putMessage("ses_owned", reply);
+        reply.parts[0].body = MaiTextPart{"revised answer"};
+        store.putMessage("ses_owned", reply);
+        CHECK(!store.lastWriteError());
+        auto source = store.listMessages("ses_owned");
+        MaiContextCheckpoint checkpoint;
+        checkpoint.sessionId = "ses_owned";
+        checkpoint.revision = 1;
+        checkpoint.sourceMessageCount = source.size();
+        checkpoint.firstMessageId = user.id;
+        checkpoint.throughMessageId = reply.id;
+        checkpoint.sourceFingerprint =
+            maiContextSourceFingerprint("ses_owned", source, source.size());
+        checkpoint.summary = "short summary";
+        checkpoint.references = "[]";
+        checkpoint.model = "fixture";
+        checkpoint.created = reply.created + 1;
+        CHECK(!store.advanceContextCheckpoint("ses_owned", 0, checkpoint));
+        checkText();
+    }
+    // 模拟尚未有正文表的现有 v16 索引，之后再从日志重建整个索引。
+    sqlite3* db = nullptr;
+    CHECK(sqlite3_open(f.db.toUtf8().c_str(), &db) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "DROP TABLE IF EXISTS mai_chat_text", nullptr, nullptr, nullptr) ==
+          SQLITE_OK);
+    sqlite3_close(db);
+    for (bool rebuild : {false, true}) {
+        if (rebuild) MaiFileSystem::removeFile(f.db);
+        auto opened = makeMaiSqliteStore(f.db.toUtf8());
+        CHECK(opened);
+        if (!opened) return;
+        if (!rebuild) {
+            CHECK(nativeCount(f, "SELECT count(*) FROM mai_chat_text") == 0);
+            CHECK(opened.value()->listMessagesPage("ses_owned", "", 2).size() == 2);
+        }
+        checkText();
+        // 只移走隔离样本正文文件。热页若仍读取 text 或 turn_state 虚拟列就会失败。
+        MaiFilePath source;
+        MaiFileSystem::walk(
+            f.root.append(MaiFilePath::fromUtf8("sessions")), [&](const MaiFileEntry& entry) {
+                if (!entry.isDirectory && entry.nameUtf8.compare(0, 8, "rollout-") == 0)
+                    source = entry.path;
+                return MaiWalkAction::Continue;
+            });
+        const auto held = f.root.append(MaiFilePath::fromUtf8("held.jsonl"));
+        CHECK(!source.isEmpty() && !MaiFileSystem::moveFile(source, held));
+        const auto page = opened.value()->listMessagesPage("ses_owned", "msg_reply", 1);
+        CHECK(!opened.value()->lastReadError());
+        CHECK(!MaiFileSystem::moveFile(held, source));
+        CHECK(page.size() == 1 &&
+              std::get<MaiTextPart>(page.front().parts.front().body).text == "original prompt");
+        if (rebuild) {
+            CHECK(opened.value()->clearMessages("ses_owned"));
+            CHECK(nativeCount(f, "SELECT count(*) FROM mai_chat_text") == 0);
+        }
+    }
+}
 void test_message_part_delta_replays_without_rewriting_history() {
     OwnedFixture f;
     const auto journalPath =
@@ -907,6 +991,7 @@ void test_current_factory_cannot_enable_legacy_import() {
 }
 }  // namespace
 int main() {
+    test_chat_text_survives_checkpoint_reopen_and_replay();
     test_message_part_delta_replays_without_rewriting_history();
     test_verified_journal_prefix_and_damaged_tail();
     test_current_startup_uses_its_own_journal();
@@ -932,7 +1017,7 @@ int main() {
         MaiFilePath::fromUtf8("journal-contract-" + MaiIdGenerator::newSessionId()));
     MaiFileSystem::createDirectories(root);
     auto db = root.append(MaiFilePath::fromUtf8("agent.db"));
-    std::string body = "journal-body-7a438c-must-not-be-copied";
+    std::string body = "journal-body-7a438c-local-chat";
     {
         auto r = makeMaiSqliteStore(db.toUtf8());
         if (!r) return 2;
@@ -963,8 +1048,8 @@ int main() {
     }
     std::string bytes;
     MaiFileSystem::readFile(db, bytes);
-    if (bytes.find(body) != std::string::npos) {
-        std::puts("FAIL SQLite contains body");
+    if (bytes.find(body) == std::string::npos) {
+        std::puts("FAIL SQLite missing chat body");
         ++failures;
     }
     int logs = 0;

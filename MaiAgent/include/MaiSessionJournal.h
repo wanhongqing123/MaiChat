@@ -14,7 +14,7 @@ struct MaiSqliteStoreOpenOptions;
 struct sqlite3_stmt;
 
 // 内部接口：调用者独占 SQLite 连接，并以存储锁串行调用；所有方法均可能阻塞。
-// SQLite 只保存正文引用；权威元数据事务在 .journal 内按提交顺序持久化。
+// SQLite 为聊天分页保留文本和轮次信息。元数据日志只记录引用，按提交顺序重建。
 // commit 成功刷日志后即不可撤销；SQLite 提交失败只设置 projectionError，不能重发业务。
 // 临时模式使用自有临时目录，析构删除；不提供旧版正文 SQLite 写入路径。
 class MaiSessionJournal {

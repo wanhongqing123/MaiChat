@@ -33,8 +33,8 @@ MaiResult<std::unique_ptr<MaiSessionStore>> makeMaiCurrentSessionStore(
     const std::string& configuredDatabasePathUtf8, const MaiSqliteStoreOpenOptions& options = {});
 
 // databasePathUtf8 是账号根目录中的索引文件；父目录自动创建。
-// 消息、工具正文和续接状态只保存到 sessions/YYYY/MM/DD/ 的追加 JSONL，
-// SQLite 保存元数据和字节引用；删除索引后使用同账户 sessions/.journal 提交日志重建。
+// 消息、工具正文和续接状态保存到 sessions/YYYY/MM/DD/ 的追加 JSONL，
+// SQLite 另存已确认的聊天文字和轮次信息，删除索引后使用同账户日志重建。
 // 本底层入口保留显式迁移/诊断契约；产品启动必须使用 makeMaiCurrentSessionStore，
 // 不将旧版 1..15 的历史自动导入新会话。直接传旧库的诊断行为不作为产品升级策略。
 // 损坏或未完成来源明确失败，不把正文读取错误伪装成空历史。

@@ -1707,17 +1707,28 @@ private:
         MaiError mBefore;
     };
 
+    struct ChatTextMiss {
+        int entry;
+        std::string id;
+        std::string reference;
+        std::string text;
+    };
+
     bool appendMessagePageLocked(std::vector<MaiMessage>& page, const std::string& sessionId,
                                  const std::string& beforeId, std::size_t limit,
-                                 const std::string& importId) const {
+                                 const std::string& importId,
+                                 std::vector<ChatTextMiss>* missing = nullptr) const {
         // 两个索引分开查询，隐藏的旧快照再大也不影响普通消息或当前快照的 keyset 分页。
         auto* statement = prepareLocked(
             importId.empty()
                 ? "SELECT "
-                  "id,role,created,completed,input_request_id,pending_input,NULL,NULL,turn_state "
-                  "FROM "
-                  "messages "
-                  "WHERE session_id=?1 AND context_import_id IS NULL AND id<?2 ORDER BY id DESC "
+                  "m.id,role,created,completed,input_request_id,pending_input,NULL,NULL,"
+                  "coalesce(c.body,m.turn_state),CASE WHEN c.source_id IS NULL THEN "
+                  "m.turn_state_ref END "
+                  "FROM messages m LEFT JOIN mai_chat_text c ON c.entry=1 AND c.source_id=m.id "
+                  "AND c.source_ref=m.turn_state_ref "
+                  "WHERE session_id=?1 AND context_import_id IS NULL AND m.id<?2 ORDER BY m.id "
+                  "DESC "
                   "LIMIT ?3"
                 : "SELECT m.id,m.role,m.created,m.completed,m.input_request_id,m.pending_input,"
                   "i.source_key,m.context_source_id,m.turn_state FROM messages m JOIN "
@@ -1741,6 +1752,9 @@ private:
             message.inputRequestId = textColumn(statement, 4);
             message.pendingInput = sqlite3_column_int(statement, 5) != 0;
             restoreImportOrigin(statement, message);
+            if (missing && importId.empty() && sqlite3_column_type(statement, 9) != SQLITE_NULL)
+                missing->push_back(
+                    {1, message.id, textColumn(statement, 9), textColumn(statement, 8)});
             page.push_back(std::move(message));
         }
         return code == SQLITE_DONE;
@@ -1968,7 +1982,8 @@ public:
         mLastReadError = {};
         std::vector<MaiMessage> page;
         if (limit == 0) return page;
-        if (!appendMessagePageLocked(page, sessionId, beforeId, limit, {})) return {};
+        std::vector<ChatTextMiss> missing;
+        if (!appendMessagePageLocked(page, sessionId, beforeId, limit, {}, &missing)) return {};
         auto* sources =
             prepareLocked("SELECT import_id FROM context_import_sources WHERE session_id=?1");
         if (!sources) return {};
@@ -1988,10 +2003,11 @@ public:
         if (page.size() > limit) page.resize(limit);
         for (auto& message : page) {
             bool succeeded = false;
-            message.parts = readPartsLocked(message.id, &succeeded);
+            message.parts = readPartsLocked(message.id, &succeeded, &missing);
             if (!succeeded) return {};
             mergeDraftPartsLocked(sessionId, message);
         }
+        if (!missing.empty()) populateChatTextLocked(missing);
         return page;
     }
 
@@ -2400,7 +2416,7 @@ private:
         Reset guard(statement);
 
         // 业务字段仍按同一列语义索引；正文绑定为源位置，读取时生成列回读。
-        // 完整 DTO 另在应用完成事件中无损保存，SQLite 页面永不复制原始正文。
+        // 日志事务另将已确认的聊天文本物化到 SQLite，避免分页反复打开会话文件。
         int kind = kText;
         std::string text, tool, callId, input, output, error, execution;
         const MaiModelContinuationState* continuation = nullptr;
@@ -2469,15 +2485,56 @@ private:
             noteError("Message part does not belong to this message.");
     }
 
-    std::vector<MaiMessagePart> readPartsLocked(const std::string& messageId,
-                                                bool* succeeded = nullptr) const {
+    // 旧版本会话只补当前页，使用已读出的原文，不再走一遍文件 I/O。
+    // 补齐属于可重建缓存。写锁忙时仍交付已成功读取的原文，重试时核对源版本。
+    void populateChatTextLocked(const std::vector<ChatTextMiss>& missing) const {
+        if (!sqlite3_get_autocommit(mDatabase)) return;
+        auto* insert = prepareLocked(
+            "INSERT OR REPLACE INTO mai_chat_text(entry,source_id,source_ref,body) "
+            "SELECT 0,id,text_ref,?3 FROM parts WHERE ?4=0 AND id=?1 AND text_ref=?2 AND kind=0 "
+            "AND state=0 "
+            "UNION ALL SELECT 1,id,turn_state_ref,?3 FROM messages WHERE ?4=1 AND id=?1 AND "
+            "turn_state_ref=?2");
+        if (!insert ||
+            sqlite3_exec(mDatabase, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) != SQLITE_OK)
+            return;
+        for (const auto& item : missing) {
+            Reset guard(insert);
+            bindText(insert, 1, item.id);
+            bindText(insert, 2, item.reference);
+            bindText(insert, 3, item.text);
+            sqlite3_bind_int(insert, 4, item.entry);
+            if (sqlite3_step(insert) != SQLITE_DONE) {
+                sqlite3_exec(mDatabase, "ROLLBACK", nullptr, nullptr, nullptr);
+                return;
+            }
+        }
+        if (sqlite3_exec(mDatabase, "COMMIT", nullptr, nullptr, nullptr) != SQLITE_OK)
+            sqlite3_exec(mDatabase, "ROLLBACK", nullptr, nullptr, nullptr);
+    }
+
+    std::vector<MaiMessagePart> readPartsLocked(
+        const std::string& messageId, bool* succeeded = nullptr,
+        std::vector<ChatTextMiss>* missing = nullptr) const {
         if (succeeded) *succeeded = false;
         std::vector<MaiMessagePart> out;
+        // 历史页只在缓存未命中时求值虚拟列 text。模型上下文、压缩校验、
+        // 原始消息检查仍按日志读取，避免缓存掩盖来源损坏。
         sqlite3_stmt* statement = prepareLocked(
-            "SELECT id, kind, created, text, tool, call_id, input, output, error, state, "
-            "execution, "
-            "continuation_format, continuation_provider, continuation_model, continuation_payload "
-            "FROM parts WHERE message_id = ?1 ORDER BY id");
+            missing
+                ? "SELECT "
+                  "p.id,kind,created,coalesce(c.body,p.text),tool,call_id,input,output,error,"
+                  "state,execution,continuation_format,continuation_provider,continuation_model,"
+                  "continuation_payload,CASE WHEN c.source_id IS NULL AND kind=0 AND state=0 "
+                  "THEN p.text_ref END FROM parts p LEFT JOIN mai_chat_text c "
+                  "ON c.entry=0 AND c.source_id=p.id AND c.source_ref=p.text_ref AND p.kind=0 AND "
+                  "p.state=0 "
+                  "WHERE p.message_id=?1 ORDER BY p.id"
+                : "SELECT id, kind, created, text, tool, call_id, input, output, error, state, "
+                  "execution, "
+                  "continuation_format, continuation_provider, continuation_model, "
+                  "continuation_payload "
+                  "FROM parts WHERE message_id = ?1 ORDER BY id");
         if (!statement) return out;
         Reset guard(statement);
         bindText(statement, 1, messageId);
@@ -2524,6 +2581,9 @@ private:
                 part.body = std::move(tool);
             } else {
                 part.body = MaiTextPart{textColumn(statement, 3)};
+                if (missing && sqlite3_column_type(statement, 15) != SQLITE_NULL)
+                    missing->push_back({0, part.id, textColumn(statement, 15),
+                                        std::get<MaiTextPart>(part.body).text});
             }
             out.push_back(std::move(part));
         }

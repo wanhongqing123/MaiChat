@@ -174,7 +174,7 @@ MaiSqliteProjectionMutationOptions mutationOptions(sqlite3* db) {
     if (sqlite3_prepare_v2(db,
                            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE "
                            "'sqlite_%' AND name NOT IN ('mai_journal_cursor',"
-                           "'mai_journal_verification') ORDER BY name",
+                           "'mai_journal_verification','mai_chat_text') ORDER BY name",
                            -1, &s, nullptr) == SQLITE_OK) {
         while (sqlite3_step(s) == SQLITE_ROW) o.allowedTables.push_back(text(s, 0));
     }
@@ -191,6 +191,50 @@ MaiError bindStep(sqlite3* db, const char* sql, const std::vector<std::string>& 
     int code = sqlite3_step(s);
     sqlite3_finalize(s);
     return code == SQLITE_DONE ? MaiError{} : sqlError(db, "Cannot write journal metadata");
+}
+// 物化正式文本与分页需要的轮次元数据。捕获结束后、同一 SQLite 事务内更新，避免把大段原文
+// 再复制到元数据日志。重放和正常写入都从最终片段状态生成同一份正文。
+MaiError projectChatText(sqlite3* db, const std::vector<MaiSqliteProjectionMutation>& changes) {
+    std::set<std::pair<int, std::string>> ids;
+    for (const auto& change : changes) {
+        if (change.table != "parts" && change.table != "messages") continue;
+        const int entry = change.table == "parts" ? 0 : 1;
+        // 两表的首个普通列都是 id，删除和改名也要移除旧主键。
+        if (!change.oldValues.empty()) ids.emplace(entry, change.oldValues.front().bytes);
+        if (!change.newValues.empty()) ids.emplace(entry, change.newValues.front().bytes);
+    }
+    if (ids.empty()) return {};
+    sqlite3_stmt* remove = nullptr;
+    sqlite3_stmt* put = nullptr;
+    const char* insert =
+        "INSERT INTO mai_chat_text(entry,source_id,source_ref,body) "
+        "SELECT 0,id,text_ref,text FROM parts WHERE ?2=0 AND id=?1 AND kind=0 AND state=0 "
+        "UNION ALL SELECT 1,id,turn_state_ref,turn_state FROM messages "
+        "WHERE ?2=1 AND id=?1 AND turn_state_ref IS NOT NULL";
+    if (sqlite3_prepare_v2(db, "DELETE FROM mai_chat_text WHERE source_id=?1 AND entry=?2", -1,
+                           &remove, nullptr) != SQLITE_OK ||
+        sqlite3_prepare_v2(db, insert, -1, &put, nullptr) != SQLITE_OK) {
+        sqlite3_finalize(remove);
+        sqlite3_finalize(put);
+        return sqlError(db, "Cannot prepare chat text");
+    }
+    MaiError error;
+    for (const auto& [entry, id] : ids) {
+        for (auto* statement : {remove, put}) {
+            if (sqlite3_bind_text64(statement, 1, id.data(), id.size(), SQLITE_TRANSIENT,
+                                    SQLITE_UTF8) != SQLITE_OK ||
+                sqlite3_bind_int(statement, 2, entry) != SQLITE_OK ||
+                sqlite3_step(statement) != SQLITE_DONE) {
+                error = sqlError(db, "Cannot update chat text");
+                break;
+            }
+            sqlite3_reset(statement);
+        }
+        if (error) break;
+    }
+    sqlite3_finalize(remove);
+    sqlite3_finalize(put);
+    return error;
 }
 }  // namespace
 
@@ -259,7 +303,7 @@ struct MaiSessionJournal::State {
             if (!maiDecodeSqliteProjectionMutations(v["mutations"].dump(), changes, &error) ||
                 !maiApplySqliteProjectionMutations(db, changes, options, &error))
                 return {MaiErrorCode::Internal, "Cannot replay committed projection: " + error};
-            return {};
+            return projectChatText(db, changes);
         });
         if (!end) return end.error();
         if (auto durable = metadata->confirmDurable()) return durable;
@@ -459,6 +503,13 @@ MaiResult<std::unique_ptr<MaiSessionJournal>> MaiSessionJournal::open(sqlite3* d
         }
         if (auto e = exec(db, "COMMIT")) return e;
     }
+    // 老索引不做全库日志扫描，已存在的片段在第一次翻到该页时按需补齐。
+    if (auto e = exec(db,
+                      "CREATE TABLE IF NOT EXISTS mai_chat_text("
+                      "entry INTEGER NOT NULL,source_id TEXT NOT NULL,source_ref TEXT NOT NULL,"
+                      "body TEXT NOT NULL,PRIMARY KEY(entry,source_id))"
+                      " WITHOUT ROWID"))
+        return e;
     journal->mState->options = mutationOptions(db);
     journal->mState->recorder =
         std::make_unique<MaiSqliteProjectionMutationRecorder>(db, journal->mState->options);
@@ -562,7 +613,6 @@ MaiError MaiSessionJournal::begin() {
 }
 MaiError MaiSessionJournal::commit() {
     auto& s = *mState;
-    s.provisionalBodies.clear();
     if (!s.capturing) return {MaiErrorCode::Internal, "No captured projection transaction."};
     s.capturing = false;
     if (!s.recorder->endCapture()) {
@@ -587,8 +637,13 @@ MaiError MaiSessionJournal::commit() {
         }
     }
     s.dirtyLogs.clear();
-    s.provisionalBodies.clear();
     const auto& changes = s.recorder->capturedChanges();
+    auto chatError = projectChatText(s.db, changes);
+    s.provisionalBodies.clear();
+    if (chatError) {
+        exec(s.db, "ROLLBACK");
+        return chatError;
+    }
     if (changes.empty()) return exec(s.db, "COMMIT");
     std::string payload, error;
     if (!maiEncodeSqliteProjectionMutations(changes, payload, &error)) {
