@@ -6204,8 +6204,15 @@ final class AIAssistantUITests: XCTestCase {
         app.launch()
         let conversation = app.buttons["im-conversation-im-test-peer"]
         XCTAssertTrue(conversation.waitForExistence(timeout: 15))
+        // 自己的入口无需进入私聊，好友页的按钮在消息列表中不应存在。
+        let mine = app.buttons["im-my-computer"]
+        XCTAssertTrue(mine.isHittable)
+        XCTAssertEqual(mine.label, "我的电脑")
+        XCTAssertFalse(app.buttons["chatRemoteDesktop"].exists)
         conversation.tap()
         XCTAssertTrue(app.buttons["chatRemoteDesktop"].waitForExistence(timeout: 15))
+        XCTAssertFalse(mine.isHittable)
+        XCTAssertEqual(app.buttons["chatRemoteDesktop"].label, "远程控制 横屏测试联系人")
         XCTAssertFalse(app.buttons["chatMoreMenu"].exists, "移除唯一排障项后收起更多菜单")
         XCTAssertFalse(conversation.isHittable)
         let detail = XCTAttachment(screenshot: app.screenshot())

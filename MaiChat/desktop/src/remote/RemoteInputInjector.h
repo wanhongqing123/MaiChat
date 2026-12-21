@@ -28,6 +28,9 @@ class IRemoteInputSink {
 public:
     virtual ~IRemoteInputSink() = default;
 
+    // 只有受 macOS 辅助功能限制的系统输入端会报告缺少授权。
+    virtual bool missingAccessibilityPermission() const { return false; }
+
     // 坐标是相对被采集屏幕的归一化值 [0,1]。
     virtual void moveTo(double x, double y) = 0;
     virtual void mouseButton(MouseButton button, bool pressed, double x, double y) = 0;
@@ -44,6 +47,9 @@ public:
     // 被控端都不该留着 Ctrl 按住的状态——人不在电脑旁，没法自己解。
     void beginSession(const QString& sessionId);
     void endSession();
+    bool missingAccessibilityPermission() const {
+        return sink_ && sink_->missingAccessibilityPermission();
+    }
     bool isSessionActive() const { return sessionActive_; }
 
     // 返回 false 表示整包被拒（无会话 / 会话 ID 不符 / 过期包）。

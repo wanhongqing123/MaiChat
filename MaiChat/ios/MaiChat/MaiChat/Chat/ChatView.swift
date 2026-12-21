@@ -560,7 +560,7 @@ struct ChatView: View {
                     searchTargetMessageID: $searchTargetMessageID
                 )
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    HeaderView(isActionsOpen: $isMessageActionsOpen)
+                    HeaderView(isActionsOpen: $isMessageActionsOpen, showRemoteDesktop: showRemoteDesktop)
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                 // 竖屏返回时页签随会话列表一同出现；横屏则留在左栏底部。
@@ -831,11 +831,14 @@ struct RemoteIMPresenceBadge: View {
 
 private struct HeaderView: View {
     @Binding var isActionsOpen: Bool
+    let showRemoteDesktop: () -> Void
+    @EnvironmentObject private var appState: RemoteIMAppState
 
     var body: some View {
         // 列表只保留右侧操作；顶栏仍与聊天页共用高度，保证返回时分隔线同高。
         HStack(spacing: 14) {
             Spacer(minLength: 0)
+            RemoteComputerButton(session: appState.remoteDesktop, contact: nil, showRemoteDesktop: showRemoteDesktop)
             Button {
                 withAnimation(.easeOut(duration: 0.15)) {
                     isActionsOpen.toggle()
@@ -2741,10 +2744,6 @@ private struct ChatDetailHeader: View {
     @Binding var activeContact: RemoteIMContact?
     @ObservedObject var session: RemoteDesktopSession
     let showRemoteDesktop: () -> Void
-    @EnvironmentObject private var appState: RemoteIMAppState
-    @State private var showRemoteDevices = false
-    @State private var remoteOwnDevices = false
-
     var body: some View {
         HStack(spacing: 10) {
             Button {
@@ -2767,32 +2766,7 @@ private struct ChatDetailHeader: View {
                 .frame(maxWidth: .infinity, alignment: .center)
                 .accessibilityIdentifier("im-conversation-title")
 
-            Button {
-                if session.state.isActive {
-                    showRemoteDesktop()
-                } else {
-                    showRemoteDevices = true
-                }
-            } label: {
-                ZStack {
-                    Image(systemName: "display")
-                        .font(AppTypography.symbol(size: 16, weight: .semibold))
-                    if session.state == .inviting || session.state == .connecting {
-                        ProgressView()
-                            .tint(remoteButtonColor)
-                            .scaleEffect(0.65)
-                            .offset(x: 12, y: -11)
-                    }
-                }
-                .frame(width: 36, height: 34)
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(remoteButtonStyle)
-            .background(remoteButtonBackground, in: RoundedRectangle(cornerRadius: 8))
-            .disabled(!canUseRemoteButton)
-            .accessibilityLabel(remoteButtonAccessibilityLabel)
-            .accessibilityIdentifier("chatRemoteDesktop")
-
+            RemoteComputerButton(session: session, contact: contact, showRemoteDesktop: showRemoteDesktop)
         }
         .padding(.horizontal, 10)
         .frame(height: RemoteIMBarMetrics.headerHeight)
@@ -2801,23 +2775,58 @@ private struct ChatDetailHeader: View {
         .overlay(alignment: .bottom) {
             RemoteIMBarSeparator()
         }
+    }
+}
+
+/// 消息列表只查本账号，私聊只查对方。发现和邀请共用同一个目标，避免发给另一账号。
+private struct RemoteComputerButton: View {
+    @ObservedObject var session: RemoteDesktopSession
+    let contact: RemoteIMContact?
+    let showRemoteDesktop: () -> Void
+    @EnvironmentObject private var appState: RemoteIMAppState
+    @State private var showRemoteDevices = false
+
+    var body: some View {
+        Button {
+            if session.state.isActive {
+                showRemoteDesktop()
+            } else {
+                showRemoteDevices = true
+            }
+        } label: {
+            ZStack {
+                Image(systemName: "display")
+                    .font(AppTypography.symbol(size: 16, weight: .semibold))
+                if session.state == .inviting || session.state == .connecting {
+                    ProgressView()
+                        .tint(remoteButtonColor)
+                        .scaleEffect(0.65)
+                        .offset(x: 12, y: -11)
+                }
+            }
+            .frame(width: contact == nil ? 44 : 36, height: contact == nil ? 44 : 34)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(remoteButtonStyle)
+        .background(remoteButtonBackground, in: RoundedRectangle(cornerRadius: 8))
+        .disabled(!canUseRemoteButton)
+        .accessibilityLabel(remoteButtonAccessibilityLabel)
+        .accessibilityIdentifier(contact == nil ? "im-my-computer" : "chatRemoteDesktop")
         .sheet(isPresented: $showRemoteDevices, onDismiss: { session.cancelDeviceDiscovery() }) {
+            let peerID = contact?.userID ?? appState.masterUserID
             AppSheetSurface {
                 NavigationStack {
                     List {
                         Group {
-                            Picker("电脑所属账号", selection: $remoteOwnDevices) {
-                                Text("对方的电脑").tag(false)
-                                Text("我的电脑").tag(true)
-                            }.pickerStyle(.segmented)
-                            .onChange(of: remoteOwnDevices) { _ in
-                                Task { await session.discoverDevices(peerUserID: remoteOwnDevices
-                                    ? appState.chatState.ownerUserID : contact.userID) }
-                            }
                             if session.isDiscoveringDevices {
                                 HStack { ProgressView(); Text("正在查找在线的电脑…") }
+                            } else if let error = session.discoveryError {
+                                Text(error).foregroundStyle(AppAppearance.secondary)
                             } else if session.discoveredDevices.isEmpty {
-                                Text("未找到支持的电脑。请确认电脑在线并已更新 MaiChat，再刷新。")
+                                Text(contact == nil
+                                    ? "未发现在线电脑。请在电脑上用当前账号登录 MaiChat，再刷新。"
+                                    : "未发现对方的电脑。请确认对方已在电脑上登录 MaiChat 并保持在线，再刷新。")
                                     .foregroundStyle(AppAppearance.secondary)
                             }
                             ForEach(session.discoveredDevices, id: \.sourceDeviceID) { device in
@@ -2825,8 +2834,8 @@ private struct ChatDetailHeader: View {
                                     showRemoteDevices = false
                                     showRemoteDesktop()
                                     Task {
-                                        await appState.requestRemoteDesktopView(of: contact,
-                                            targetDeviceID: device.sourceDeviceID, ownDevices: remoteOwnDevices)
+                                        await appState.requestRemoteDesktopView(peerUserID: peerID,
+                                            targetDeviceID: device.sourceDeviceID)
                                     }
                                 } label: {
                                     VStack(alignment: .leading, spacing: 4) {
@@ -2842,16 +2851,17 @@ private struct ChatDetailHeader: View {
                     }
                     .scrollContentBackground(.hidden)
                     .background(AppAppearance.groupedPage)
-                    .navigationTitle("选择远程电脑")
+                    .navigationTitle(contact == nil ? "我的电脑" : "对方的电脑")
+                    .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("取消") { showRemoteDevices = false }
                         }
                         ToolbarItem(placement: .primaryAction) {
-                            Button("刷新") { Task { await session.discoverDevices(peerUserID: remoteOwnDevices ? appState.chatState.ownerUserID : contact.userID) } }
+                            Button("刷新") { Task { await session.discoverDevices(peerUserID: peerID) } }
                         }
                     }
-                    .task { await session.discoverDevices(peerUserID: remoteOwnDevices ? appState.chatState.ownerUserID : contact.userID) }
+                    .task { await session.discoverDevices(peerUserID: peerID) }
                 }
             }
         }
@@ -2903,7 +2913,7 @@ private struct ChatDetailHeader: View {
         case .viewing:
             return "进入远程桌面"
         case .idle, .failed:
-            return "远程控制 \(contact.displayName)"
+            return contact.map { "远程控制 \($0.displayName)" } ?? "我的电脑"
         }
     }
 }

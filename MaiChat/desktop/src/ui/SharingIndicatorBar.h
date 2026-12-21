@@ -22,17 +22,21 @@ public:
     // 开始共享；bar 变可见并从 00:00 开始计时。
     void startSharing(const QString& peerUserId);
     void stopSharing();
+    void setAccessibilityRequired(bool required);
+    static QString accessibilityHelp();
 
     QString currentText() const;
 
 signals:
     void stopRequested();
+    void accessibilitySettingsRequested();
 
 private:
     void applyStyle();
     void refreshText();
 
     QLabel* textLabel_ = nullptr;
+    QPushButton* permissionButton_ = nullptr;
     QPushButton* stopButton_ = nullptr;
     QTimer* tickTimer_ = nullptr;
     QElapsedTimer elapsed_;

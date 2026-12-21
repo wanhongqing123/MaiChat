@@ -74,6 +74,7 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
     @Published private(set) var state: RemoteDesktopViewerState = .idle
     @Published private(set) var peerUserID = ""
     @Published private(set) var noticeText: String?
+    @Published private(set) var inputPermissionMissing = false
     @Published private(set) var remoteVideoSize: CGSize = .zero
     @Published private(set) var captureGeometry: CaptureGeometry?
     @Published private(set) var isControlEnabled = false
@@ -84,6 +85,7 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
     private var credentials: MaiChatRemoteDesktopCredential?
     @Published private(set) var discoveredDevices: [RemoteDesktopSignal] = []
     @Published private(set) var isDiscoveringDevices = false
+    @Published private(set) var discoveryError: String?
     private var discoveryPeerUserID = ""
     private var discoveryID = ""
     private var discoveryTask: Task<Void, Never>?
@@ -198,22 +200,44 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
     func discoverDevices(peerUserID: String) async {
         AIAssistantModel.shared.remoteDesktopViewer = self
         cancelDeviceDiscovery()
-        discoveredDevices = []
-        guard canStart, !peerUserID.isEmpty else { return }
+        guard canStart, !peerUserID.isEmpty else {
+            discoveryError = "当前无法查找电脑，请检查登录和远控状态后刷新。"
+            return
+        }
         let id = Self.newIdentifier()
         discoveryID = id
         discoveryPeerUserID = peerUserID
         isDiscoveringDevices = true
+        do {
+            try await send(RemoteDesktopSignal(kind: .discover, sessionID: id), to: peerUserID)
+        } catch {
+            guard discoveryID == id else { return }
+            finishDiscovery()
+            // 可能先收到电脑的回复，随后才丢失发送回执，此时保留有效结果。
+            guard discoveredDevices.isEmpty else { return }
+            switch (error as? AIBackendError)?.statusCode {
+            case 403: discoveryError = "无法确认好友关系，请确认双方已互加好友后刷新。"
+            case 401, 409: discoveryError = "设备连接已失效，请重新连接后刷新。"
+            default: discoveryError = "查找请求发送失败，请检查网络后刷新。"
+            }
+            return
+        }
+        // 发送成功后再给电脑留出应答时间。刷新或关闭后，旧请求不能覆盖新结果。
+        guard discoveryID == id else { return }
         discoveryTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled, let self, self.discoveryID == id else { return }
-            self.cancelDeviceDiscovery()
+            self.finishDiscovery()
         }
-        do { try await send(RemoteDesktopSignal(kind: .discover, sessionID: id), to: peerUserID) }
-        catch { if discoveryID == id { cancelDeviceDiscovery() } }
     }
 
     func cancelDeviceDiscovery() {
+        finishDiscovery()
+        discoveredDevices = []
+        discoveryError = nil
+    }
+
+    private func finishDiscovery() {
         discoveryTask?.cancel()
         discoveryTask = nil
         discoveryID = ""
@@ -276,6 +300,7 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
         if signal.kind == .device {
             guard userID == discoveryPeerUserID, signal.sessionID == discoveryID,
                   signal.canShareScreen else { return true }
+            isDiscoveringDevices = false
             if let index = discoveredDevices.firstIndex(where: { $0.sourceDeviceID == signal.sourceDeviceID }) {
                 discoveredDevices[index] = signal
             } else if discoveredDevices.count < 64 {
@@ -345,6 +370,14 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
                 return true
             }
             switch signal.noticeCode {
+            case "mac-accessibility-denied":
+                // 本机仅作提示，不代替 Mac 授权。撤权时丢弃尚未发出的输入。
+                inputPermissionMissing = true
+                clearPendingTextInput()
+                disableControl(sendRelease: true, cause: "mac-accessibility-denied")
+            case "mac-accessibility-restored":
+                // 恢复权限后仍需用户主动开启控制。
+                inputPermissionMissing = false
             case "secure-desktop-entered":
                 noticeText = "对方进入了安全桌面，画面可能暂时不可用"
                 log(
@@ -395,12 +428,12 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
 
     func setControlEnabled(_ enabled: Bool) {
         guard enabled != isControlEnabled else { return }
-        guard !enabled || state == .viewing else {
+        guard !enabled || (state == .viewing && !inputPermissionMissing) else {
             log(
                 level: .warning,
                 category: "remote-input",
                 event: "control-blocked",
-                fields: ["reason": "not-viewing"]
+                fields: ["reason": inputPermissionMissing ? "mac-accessibility-denied" : "not-viewing"]
             )
             return
         }
@@ -1039,6 +1072,7 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
     /// 停止 WebRTC 媒体流并释放当前远程桌面资源。
     /// 清理顺序避免旧连接回调重新激活已结束的页面。
     private func cleanupPeer() {
+        inputPermissionMissing = false
         stopViewerHeartbeat()
         disableControl(sendRelease: true, cause: "session-cleanup")
         peer?.close()

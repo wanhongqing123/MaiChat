@@ -134,13 +134,31 @@ void RemoteDesktopController::startHostControlSide() {
                              .arg(settings_.allowRemoteControl ? QStringLiteral("true")
                                                                : QStringLiteral("false"));
     if (injector_) injector_->beginSession(hostSessionId_);
+    refreshHostInputPermission();
     if (hostWatchdogTimer_) hostWatchdogTimer_->start();
     // 共享期间别让系统自动锁屏：一锁就进安全桌面，远程彻底失联，
     // 而人在外面没法自己解。
     sleepBlocker_.acquire();
 }
 
+// 不弹系统授权框。缺少权限时保留画面，按会话向观看端发送一次状态变化。
+void RemoteDesktopController::refreshHostInputPermission() {
+    if (hostState_ != HostState::Sharing || !injector_) return;
+    const bool missing = settings_.allowRemoteControl && injector_->missingAccessibilityPermission();
+    if (missing == missingAccessibility_) return;
+    missingAccessibility_ = missing;
+    emit accessibilityRequiredChanged(missing);
+    Signal notice;
+    notice.type = Type::Notice;
+    notice.sessionId = hostSessionId_;
+    notice.noticeCode = QString::fromLatin1(missing
+        ? RemoteDesktopSignals::NoticeCodes::kMacAccessibilityDenied
+        : RemoteDesktopSignals::NoticeCodes::kMacAccessibilityRestored);
+    send(hostPeerId_, notice);
+}
+
 void RemoteDesktopController::stopHostControlSide() {
+    missingAccessibility_ = false;
     if (hostWatchdogTimer_) hostWatchdogTimer_->stop();
     // endSession 内部会把按住的键鼠全部抬起。
     if (injector_) injector_->endSession();
@@ -149,6 +167,7 @@ void RemoteDesktopController::stopHostControlSide() {
 
 void RemoteDesktopController::tickHostWatchdogs(qint64 nowMs) {
     if (injector_) injector_->tickWatchdog(nowMs);
+    refreshHostInputPermission();
 
     if (!secureDesktopMonitor_ || hostState_ != HostState::Sharing) return;
     const auto change = secureDesktopMonitor_->poll(nowMs);
@@ -245,14 +264,15 @@ void RemoteDesktopController::flushInputTrace(qint64 nowMs) {
         qInfo().noquote()
             << QStringLiteral(
                    "[remote-input] host: received=%1 malformed=%2 denied=%3(%4) "
-                   "injected-events=%5 state=%6%7")
+                   "accepted-events=%5 state=%6%7 permission-denied=%8")
                    .arg(traceRecvPackets_)
                    .arg(traceRecvBadPayload_)
                    .arg(traceRecvDenied_)
                    .arg(QLatin1String(RemoteDesktop::inputVerdictName(traceLastVerdict_)))
-                   .arg(traceInjectedEvents_)
+                   .arg(traceAcceptedEvents_)
                    .arg(QLatin1String(RemoteDesktop::hostStateName(hostState_)))
-                   .arg(sample);
+                   .arg(sample)
+                   .arg(tracePermissionDenied_);
     }
 
     traceSentOk_ = 0;
@@ -261,7 +281,8 @@ void RemoteDesktopController::flushInputTrace(qint64 nowMs) {
     traceRecvPackets_ = 0;
     traceRecvBadPayload_ = 0;
     traceRecvDenied_ = 0;
-    traceInjectedEvents_ = 0;
+    traceAcceptedEvents_ = 0;
+    tracePermissionDenied_ = 0;
 }
 
 void RemoteDesktopController::handleCustomMessage(const QString& fromUserId, int cmdId,
@@ -291,11 +312,17 @@ void RemoteDesktopController::handleCustomMessage(const QString& fromUserId, int
         return;
     }
 
+    // 应用层校验通过仍需系统授权；不把被系统拦截的输入计为已执行。
+    if (injector_->missingAccessibilityPermission()) {
+        ++tracePermissionDenied_;
+        return;
+    }
+
     const auto channel = cmdId == RemoteInput::kCmdIdReliable ? RemoteInput::Channel::Reliable
                                                              : RemoteInput::Channel::Unreliable;
     // 门禁放行了不等于真注入了：序号乱序/重复的包会在注入器里被丢掉。
     if (injector_->handlePacket(packet, channel, QDateTime::currentMSecsSinceEpoch())) {
-        traceInjectedEvents_ += packet.events.size();
+        traceAcceptedEvents_ += packet.events.size();
     }
 }
 
@@ -345,6 +372,7 @@ const RemoteDesktopSettings& RemoteDesktopController::settings() const { return 
 
 void RemoteDesktopController::updateSettings(const RemoteDesktopSettings& settings) {
     settings_ = settings;
+    refreshHostInputPermission();
 }
 
 void RemoteDesktopController::send(const QString& peerId,

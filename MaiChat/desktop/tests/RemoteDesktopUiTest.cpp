@@ -25,6 +25,7 @@ private slots:
     void indicatorBarHiddenUntilSharing();
     void indicatorBarNamesPeerAndCountsTime();
     void indicatorBarEmitsStopRequest();
+    void indicatorOffersLocalPermissionActionOnlyWhenRequired();
     void indicatorBarActuallyPaintsRedBackground();
     void viewerShowsPlaceholderUntilStreamArrives();
     void viewerHasNoDisconnectButtonAndClosesCleanly();
@@ -206,6 +207,30 @@ void RemoteDesktopUiTest::indicatorBarNamesPeerAndCountsTime() {
 
     bar.stopSharing();
     QVERIFY(!bar.isVisible());
+}
+
+void RemoteDesktopUiTest::indicatorOffersLocalPermissionActionOnlyWhenRequired() {
+    SharingIndicatorBar bar;
+    bar.resize(740, 48);
+    bar.startSharing(QStringLiteral("测试手机"));
+    auto* button = bar.findChild<QPushButton*>(QStringLiteral("sharingIndicatorPermission"));
+    QVERIFY(button && !button->isVisible());
+    QSignalSpy open(&bar, &SharingIndicatorBar::accessibilitySettingsRequested);
+    QSignalSpy stop(&bar, &SharingIndicatorBar::stopRequested);
+    bar.setAccessibilityRequired(true);
+    QVERIFY(button->isVisible());
+    QCOMPARE(open.count(), 0);
+    const QString capture = qEnvironmentVariable("MAICHAT_PERMISSION_BAR_CAPTURE");
+    if (!capture.isEmpty()) QVERIFY(bar.grab().save(capture));
+    button->click();
+    QCOMPARE(open.count(), 1);
+    QCOMPARE(stop.count(), 0);
+    bar.setAccessibilityRequired(false);
+    QVERIFY(!button->isVisible());
+    bar.setAccessibilityRequired(true);
+    bar.stopSharing();
+    bar.startSharing(QStringLiteral("另一台手机"));
+    QVERIFY(!button->isVisible());
 }
 
 void RemoteDesktopUiTest::indicatorBarEmitsStopRequest() {

@@ -124,6 +124,8 @@ std::optional<RemoteDesktop::CaptureGeometry> decodeCaptureGeometry(const QJsonV
 namespace NoticeCodes {
 const char kSecureDesktopEntered[] = "secure-desktop-entered";
 const char kSecureDesktopLeft[] = "secure-desktop-left";
+const char kMacAccessibilityDenied[] = "mac-accessibility-denied";
+const char kMacAccessibilityRestored[] = "mac-accessibility-restored";
 }  // namespace NoticeCodes
 
 QString mediaUserId(const QString &ownerUserId, const QString &deviceId) {

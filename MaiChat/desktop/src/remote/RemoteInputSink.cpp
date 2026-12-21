@@ -204,6 +204,10 @@ CGEventType mouseButtonEventType(MouseButton button, bool pressed) {
 
 class MacInputSink final : public IRemoteInputSink {
 public:
+    bool missingAccessibilityPermission() const override {
+        return !hasInputInjectionPermission();
+    }
+
     void moveTo(double x, double y) override {
         if (!AXIsProcessTrusted()) return;
 

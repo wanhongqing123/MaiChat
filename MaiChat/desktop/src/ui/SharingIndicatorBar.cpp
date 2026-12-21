@@ -38,6 +38,16 @@ SharingIndicatorBar::SharingIndicatorBar(QWidget* parent) : QWidget(parent) {
     stopButton_->setCursor(Qt::PointingHandCursor);
 
     layout->addWidget(textLabel_, 1);
+    // 用户在共享期间仍能停止共享；仅本地点击可以打开系统授权页。
+    permissionButton_ = new QPushButton(QStringLiteral("仅可观看 · 去授权"), this);
+    permissionButton_->setObjectName(QStringLiteral("sharingIndicatorPermission"));
+    permissionButton_->setCursor(Qt::PointingHandCursor);
+    permissionButton_->setToolTip(accessibilityHelp());
+    permissionButton_->setAccessibleDescription(accessibilityHelp());
+    permissionButton_->hide();
+    connect(permissionButton_, &QPushButton::clicked, this,
+            &SharingIndicatorBar::accessibilitySettingsRequested);
+    layout->addWidget(permissionButton_);
     layout->addWidget(stopButton_);
 
     applyStyle();
@@ -59,8 +69,19 @@ void SharingIndicatorBar::startSharing(const QString& peerUserId) {
 
 void SharingIndicatorBar::stopSharing() {
     tickTimer_->stop();
+    setAccessibilityRequired(false);
     setVisible(false);
     peerUserId_.clear();
+}
+
+QString SharingIndicatorBar::accessibilityHelp() {
+    // 系统可能仍显示旧构建的已授权条目，但当前进程并未获得授权。
+    return QStringLiteral("在「设备控制和数据访问」（旧版为「辅助功能」）中开启 MaiChat。"
+                          "若开关已打开仍无法控制，请用「−」移除旧条目，再用「＋」添加当前的 MaiChat.app。");
+}
+
+void SharingIndicatorBar::setAccessibilityRequired(bool required) {
+    permissionButton_->setVisible(required);
 }
 
 QString SharingIndicatorBar::currentText() const {
@@ -84,7 +105,7 @@ void SharingIndicatorBar::applyStyle() {
             font-weight: 700;
             background: transparent;
         }
-        #sharingIndicatorStop {
+        #sharingIndicatorPermission, #sharingIndicatorStop {
             background: rgba(255, 255, 255, 0.18);
             border: 1px solid rgba(255, 255, 255, 0.45);
             border-radius: 8px;
@@ -93,7 +114,7 @@ void SharingIndicatorBar::applyStyle() {
             font-weight: 700;
             padding: 5px 14px;
         }
-        #sharingIndicatorStop:hover {
+        #sharingIndicatorPermission:hover, #sharingIndicatorStop:hover {
             background: rgba(255, 255, 255, 0.32);
         }
     )"));

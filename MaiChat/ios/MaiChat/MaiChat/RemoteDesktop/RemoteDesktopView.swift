@@ -230,7 +230,8 @@ private struct RemoteDesktopContent: View {
                 }
             }
 
-            if let noticeText = session.noticeText {
+            if let noticeText = session.noticeText ?? (session.inputPermissionMissing
+                ? "目前只能观看。请在 Mac 的共享提示条点「去授权」，在系统设置中开启 MaiChat。" : nil) {
                 VStack {
                     Text(noticeText)
                         .font(AppTypography.detail.weight(.semibold))
@@ -265,6 +266,8 @@ private struct RemoteDesktopContent: View {
                 ) {
                     session.setControlEnabled(!session.isControlEnabled)
                 }
+                .disabled(session.inputPermissionMissing)
+                .opacity(session.inputPermissionMissing ? 0.45 : 1)
 
                 if session.isControlEnabled {
                     RemoteControlButton(

@@ -1567,7 +1567,7 @@ MainWindow::MainWindow(
               if (panel && panel->isVisible())
                 sessionSync_->setWatchVisible(panel->session(), state == Qt::ApplicationActive && !isMinimized());
             }
-            // macOS 从“辅助功能”设置切回来后立即刷新授权状态。
+            // 从 macOS 系统设置返回时重新检查输入权限。
             if (state == Qt::ApplicationActive) {
               refreshRemoteDesktopSettings();
               // 回到前台后系统通知已失去意义；清掉「已经提醒过」状态，
@@ -8499,7 +8499,7 @@ QWidget *MainWindow::buildRemoteDesktopSettingsPanel(QWidget *parent) {
       "人不在电脑前时弹窗没人应答，等于让无人值守失效。");
 #ifdef Q_OS_MAC
   remoteControlHelp += QStringLiteral(
-      " macOS 首次开启还需在“隐私与安全性 > 辅助功能”中允许 MaiChat。");
+      " 在 Mac 上点「去授权」，在系统设置中开启 MaiChat。");
 #endif
   auto *controlRow =
       createSettingsRow(QStringLiteral("允许远程控制"),
@@ -8524,24 +8524,46 @@ QWidget *MainWindow::buildRemoteDesktopSettingsPanel(QWidget *parent) {
             settings.allowRemoteControl = checked;
             remoteDesktop_->updateSettings(settings);
             remoteDesktopSettingsStore_->save(settings);
-            if (checked && !RemoteInput::hasInputInjectionPermission()) {
-              RemoteInput::requestInputInjectionPermission();
-              AppMessageDialog::show(
-                  this, AppMessageDialog::Kind::Info,
-                  QStringLiteral("需要辅助功能权限"),
-                  QStringLiteral(
-                      "请在“系统设置 > 隐私与安全性 > 辅助功能”中允许 MaiChat。"
-                      "授权后返回本应用即可接受远程鼠标和键盘操作。"));
-            }
+            if (checked && !RemoteInput::hasInputInjectionPermission())
+              openRemoteAccessibilitySettings();
             refreshRemoteDesktopSettings();
           });
   if (auto *rowLayout = qobject_cast<QHBoxLayout *>(controlRow->layout())) {
+#ifdef Q_OS_MACOS
+    remoteAccessibilityButton_ = new QPushButton(QStringLiteral("去授权"), controlRow);
+    remoteAccessibilityButton_->setObjectName(QStringLiteral("remoteAccessibilityButton"));
+    remoteAccessibilityButton_->setProperty("settingsRowButton", true);
+    remoteAccessibilityButton_->setCursor(Qt::PointingHandCursor);
+    remoteAccessibilityButton_->setToolTip(SharingIndicatorBar::accessibilityHelp());
+    remoteAccessibilityButton_->setAccessibleDescription(SharingIndicatorBar::accessibilityHelp());
+    remoteAccessibilityButton_->hide();
+    connect(remoteAccessibilityButton_, &QPushButton::clicked, this,
+            &MainWindow::openRemoteAccessibilitySettings);
+    rowLayout->addWidget(remoteAccessibilityButton_);
+#endif
     rowLayout->addWidget(remoteDesktopControlToggle_);
   }
   layout->addWidget(controlRow);
 
 
   return panel;
+}
+
+// 只有本机明确点击授权或开启控制才跳转。邀请、重连及权限轮询只刷新提示。
+void MainWindow::openRemoteAccessibilitySettings() {
+#ifdef Q_OS_MACOS
+  if (RemoteInput::hasInputInjectionPermission()) {
+    refreshRemoteDesktopSettings();
+    return;
+  }
+  const QUrl pane(QStringLiteral("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"));
+  if (!QDesktopServices::openUrl(pane)) {
+    RemoteInput::requestInputInjectionPermission();
+    AppMessageDialog::show(this, AppMessageDialog::Kind::Info,
+        QStringLiteral("需要系统授权"),
+        SharingIndicatorBar::accessibilityHelp());
+  }
+#endif
 }
 
 void MainWindow::refreshRemoteDesktopSettings() {
@@ -8565,12 +8587,13 @@ void MainWindow::refreshRemoteDesktopSettings() {
         settings.allowRemoteControl);
   }
   if (remoteDesktopControlValue_) {
+    const bool missing = settings.allowRemoteControl && !RemoteInput::hasInputInjectionPermission();
+    if (remoteAccessibilityButton_) remoteAccessibilityButton_->setVisible(missing);
     QString status = QStringLiteral("仅可观看");
     if (!RemoteInput::isInputInjectionSupported()) {
       status = QStringLiteral("当前平台暂不支持");
-    } else if (settings.allowRemoteControl &&
-               !RemoteInput::hasInputInjectionPermission()) {
-      status = QStringLiteral("等待辅助功能授权");
+    } else if (missing) {
+      status = QStringLiteral("等待系统授权");
     } else if (settings.allowRemoteControl) {
       status = QStringLiteral("已允许");
     }
@@ -8666,6 +8689,10 @@ void MainWindow::setupRemoteDesktop() {
           });
   connect(remoteDesktop_, &RemoteDesktopController::sharingStopped, this,
           [this] { sharingIndicator_->stopSharing(); });
+  connect(remoteDesktop_, &RemoteDesktopController::accessibilityRequiredChanged,
+          sharingIndicator_, &SharingIndicatorBar::setAccessibilityRequired);
+  connect(sharingIndicator_, &SharingIndicatorBar::accessibilitySettingsRequested,
+          this, &MainWindow::openRemoteAccessibilitySettings);
   connect(sharingIndicator_, &SharingIndicatorBar::stopRequested, this,
           [this] { remoteDesktop_->stopSession(); });
 
@@ -8791,7 +8818,9 @@ void MainWindow::setupRemoteDesktop() {
               "对方电脑弹出了系统授权框（UAC）或已锁屏。这段时间画面会卡住、"
               "鼠标键盘也点不动，需要有人在那台电脑前操作一下。");
         }
-        // 离开安全桌面时 text 为空，正好撤下提示。
+        if (noticeCode == QLatin1String(RemoteDesktopSignals::NoticeCodes::kMacAccessibilityDenied))
+          text = QStringLiteral("目前只能观看。请在被控 Mac 的共享提示条点击「去授权」，在系统设置中开启 MaiChat。");
+        // 离开安全桌面或恢复授权时撤下提示。
         remoteDesktopView_->setNoticeText(QString(), text);
       });
 

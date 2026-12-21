@@ -115,7 +115,7 @@ public:
 signals:
   void devicesChanged();
   void discoveryFinished();
-  // 控制端收到被控端的状态播报（当前只有安全桌面进出）。
+  // 控制端收到被控端的状态播报（安全桌面或系统权限变化）。
   void peerNoticeReceived(const QString &noticeCode);
 
 signals:
@@ -124,6 +124,7 @@ signals:
     // 被控端开始/结束共享——UI 据此显示或撤下常驻指示条。
     void sharingStarted(const QString& peerUserId);
     void sharingStopped();
+    void accessibilityRequiredChanged(bool required);
     // 无人值守连续失败触发的模式降级，UI 应提示用户。
     void modeDowngraded();
     // 控制端状态变化；failureReason 仅在失败时非空。
@@ -147,6 +148,8 @@ private:
     RemoteDesktop::WebRtcSessionParams roomParams(const QString& roomId) const;
     void handleCustomMessage(const QString& fromUserId, int cmdId, const QByteArray& payload);
     void startHostControlSide();
+    void refreshHostInputPermission();
+    bool missingAccessibility_ = false;
     void stopHostControlSide();
     // 诊断日志每秒汇总一次输出。移动包一秒二十几个，一包一行会把日志冲垮，
     // 也看不出趋势。空闲时不产生任何输出，只有真在会话里才写。
@@ -202,7 +205,8 @@ private:
     int traceRecvPackets_ = 0;
     int traceRecvBadPayload_ = 0;
     int traceRecvDenied_ = 0;
-    int traceInjectedEvents_ = 0;
+    int traceAcceptedEvents_ = 0;
+    int tracePermissionDenied_ = 0;
     RemoteDesktop::InputVerdict traceLastVerdict_ = RemoteDesktop::InputVerdict::Accepted;
     // 连续多少个空窗口。攒够 5 个报一次到，免得"日志里什么都没有"分不清
     // 是没收到包还是日志没开。

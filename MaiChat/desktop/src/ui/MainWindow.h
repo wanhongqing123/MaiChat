@@ -374,6 +374,7 @@ private:
     void promptRemoteDesktopPassword(const QString& peerUserId);
     QWidget* buildRemoteDesktopSettingsPanel(QWidget* parent);
     void refreshRemoteDesktopSettings();
+    void openRemoteAccessibilitySettings();
     void editRemoteDesktopPassword();
     void showConversationContextMenu(const QPoint& pos);
     void showContactContextMenu(QListWidget* list, const QPoint& pos);
@@ -540,6 +541,7 @@ private:
     QButtonGroup* remoteDesktopModeGroup_ = nullptr;
     QLabel* remoteDesktopPasswordValue_ = nullptr;
     QLabel* remoteDesktopControlValue_ = nullptr;
+    QPushButton* remoteAccessibilityButton_ = nullptr;
     QCheckBox* remoteDesktopControlToggle_ = nullptr;
     QPushButton* settingsNicknameButton_ = nullptr;
     QPushButton* settingsPasswordButton_ = nullptr;

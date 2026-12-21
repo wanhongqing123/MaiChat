@@ -3376,7 +3376,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         }
     }
 
-    func requestRemoteDesktopView(of contact: RemoteIMContact, targetDeviceID: String, ownDevices: Bool = false) async {
+    func requestRemoteDesktopView(peerUserID: String, targetDeviceID: String) async {
         let localUserID = masterUserID.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             let identity = remoteDiagnosticsIdentity
@@ -3384,7 +3384,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                 deviceID: remoteDesktop.localDeviceID, expectedUserID: localUserID)
             guard remoteDiagnosticsIdentity == identity else { return }
             await remoteDesktop.requestView(
-                peerUserID: ownDevices ? localUserID : contact.userID,
+                peerUserID: peerUserID,
                 targetDeviceID: targetDeviceID,
                 localUserID: localUserID,
                 credential: credential

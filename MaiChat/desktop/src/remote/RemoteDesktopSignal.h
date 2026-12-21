@@ -34,6 +34,9 @@ namespace NoticeCodes {
 // 这是在等人操作，而不是断网或崩溃。
 extern const char kSecureDesktopEntered[];
 extern const char kSecureDesktopLeft[];
+// Mac 的屏幕录制、辅助功能分别授权。观看正常时也可能不能控制。
+extern const char kMacAccessibilityDenied[];
+extern const char kMacAccessibilityRestored[];
 }  // namespace NoticeCodes
 
 struct Signal {

@@ -23,6 +23,8 @@ namespace {
 // 记录型注入 sink：断言"到底动没动鼠标"，而不是只看有没有报错。
 class RecordingInputSink final : public RemoteInput::IRemoteInputSink {
 public:
+    bool missingPermission = false;
+    bool missingAccessibilityPermission() const override { return missingPermission; }
     QStringList calls;
 
     void moveTo(double x, double y) override {
@@ -257,6 +259,7 @@ private slots:
   void handlesVideoCallbackDuringViewStart();
   void dropsRemoteInputWhenControlSwitchIsOff();
   void injectsRemoteInputOnceControlIsAllowed();
+  void reportsMissingAccessibilityWithoutStoppingVideo();
   void dropsRemoteInputFromNonPeerAndStaleSession();
   void releasesHeldKeysWhenSessionStops();
   void notifiesControlledPeerBeforeViewerShutdownCompletes();
@@ -389,6 +392,29 @@ void RemoteDesktopControllerTest::dropsRemoteInputWhenControlSwitchIsOff() {
     QVERIFY2(h.sink->calls.isEmpty(),
              qPrintable(QStringLiteral("控制开关关着却注入了：%1")
                             .arg(h.sink->calls.join(QStringLiteral(", ")))));
+}
+
+void RemoteDesktopControllerTest::reportsMissingAccessibilityWithoutStoppingVideo() {
+    Harness h(HostMode::Unattended);
+    h.settings.allowRemoteControl = true;
+    h.controller->updateSettings(h.settings);
+    h.sink->missingPermission = true;
+    startSharing(h);
+    QCOMPARE(h.lastSent().noticeCode, QStringLiteral("mac-accessibility-denied"));
+    QCOMPARE(h.lastSent().targetDeviceId, kPeerDevice);
+    const auto count = h.sent.size();
+    h.controller->tickHostWatchdogs(1000);
+    QCOMPARE(h.sent.size(), count);
+    h.deliverInput(QStringLiteral("s-1"), 1, {keyDown(0x41)});
+    QVERIFY(h.sink->calls.isEmpty());
+    h.sink->missingPermission = false;
+    h.controller->tickHostWatchdogs(2000);
+    QCOMPARE(h.lastSent().noticeCode, QStringLiteral("mac-accessibility-restored"));
+    QCOMPARE(h.controller->hostState(), HostState::Sharing);
+    QVERIFY(h.sink->calls.isEmpty());
+    h.sink->missingPermission = true;
+    h.controller->tickHostWatchdogs(3000);
+    QCOMPARE(h.lastSent().noticeCode, QStringLiteral("mac-accessibility-denied"));
 }
 
 void RemoteDesktopControllerTest::injectsRemoteInputOnceControlIsAllowed() {

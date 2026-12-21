@@ -898,7 +898,8 @@ private actor AIRemoteSessionTransport {
             let status = frame["status"] as? Int ?? 0
             if status != 200 {
                 continuation.resume(throwing: AIBackendError(
-                    message: body["error"] as? String ?? "设备同步请求失败", code: body["errorCode"] as? String))
+                    message: body["error"] as? String ?? "设备同步请求失败",
+                    code: body["errorCode"] as? String, statusCode: status))
             } else {
                 do { continuation.resume(returning: try JSONSerialization.data(withJSONObject: body)) }
                 catch { continuation.resume(throwing: error) }
@@ -2021,6 +2022,8 @@ struct AIBackendError: LocalizedError {
     // Unknown delivery may be retried with the original steering request ID.
     var definitive = true
     var code: String? = nil
+    // Use the response status to distinguish access denial from a successful empty discovery.
+    var statusCode: Int? = nil
     var errorDescription: String? { message }
 }
 
