@@ -37,12 +37,15 @@ function createRemoteDesktopRelay(authorize, friendAccess, send) {
     if (discovery ? !!signal.targetDeviceId : !id(signal.targetDeviceId)) return 400;
     if (signal.sdp !== undefined && (signal.type !== 'notice' || typeof signal.sdp !== 'string' ||
         !['webrtc-offer', 'webrtc-answer'].includes(signal.noticeCode))) return 400;
-    if (!await verified(source)) return 401;
+    const bearer = source.headers.authorization;
+    if (!await verified(source) || bearer !== source.headers.authorization) return 401;
     const { accountId, imUserId } = source.principal;
     let targetAccount = accountId;
     if (imUserId !== peer) {
-      const link = await friendAccess(source.headers, { action: 'status', peer_im_id: peer });
-      if (!link || link.account !== accountId || link.actor !== imUserId || !id(link.peer)) return 403;
+      // Look up the destination under the same bearer just verified for this socket.
+      // No account identifiers or contact names supplied by the client confer access.
+      const link = await friendAccess({ authorization:bearer }, { action:'desktop', peer_im_id:peer });
+      if (!link || !id(link.peer) || link.peer === accountId) return 403;
       targetAccount = link.peer;
     }
     // Bind to the exact socket generation. Never deliver a stale invite to a
@@ -52,7 +55,7 @@ function createRemoteDesktopRelay(authorize, friendAccess, send) {
       (discovery || other.device === signal.targetDeviceId));
     if (!discovery && targets.length !== 1) return 409;
     const valid = await Promise.all(targets.map(verified));
-    if (!source.current() || Date.now() > deadline) return 409;
+    if (!source.current() || endpoints.get(socket) !== source || Date.now() > deadline) return 409;
     let count = 0;
     for (const [index, target] of targets.entries()) {
       if (valid[index] && target.current() && endpoints.get(target.socket) === target &&

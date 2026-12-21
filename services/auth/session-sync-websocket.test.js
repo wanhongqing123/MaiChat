@@ -773,11 +773,75 @@ test('desktop signaling stays online, device addressed, friend checked and outsi
     assert.equal((await friend.next(m=>m.type==='desktop.signal')).from,'im_a');
     friends=false;
     assert.equal((await request('revoked','im_b',{targetDeviceId:device(2)})).status,403);
+    // The standalone My Computer entry works without any friend relationship.
+    assert.equal((await request('own','im_a',{type:'discover',targetDeviceId:''})).status,200);
+    assert.equal((await mac.next(m=>m.type==='desktop.signal')).signal.type,'discover');
+    const answer = {v:2, type:'device', sessionId:'s1', sourceDeviceId:device(0),
+      targetDeviceId:device(1), available:true, canShareScreen:true, platform:'macOS'};
+    assert.equal((await mac.request('reply','desktop.signal',{peer:'im_a',signal:answer})).status,200);
+    assert.deepEqual((await phone.next(m=>m.type==='desktop.signal')).signal,answer);
     identities.mac = null;
     assert.equal((await request('expired','im_a')).status,409);
     assert.ok(clients.every(c=>!c.received.some(m=>m.type==='inbox' || m.type==='desktop.signal')));
   } finally {
     for (const c of clients) c.socket.terminate();
     await new Promise(resolve=>server.close(resolve)); await server.drainSessions(); db.close();
+  }
+});
+
+test('desktop discover and device reply work with the confirmed friend list alone', async () => {
+  const { openStore } = require('./store');
+  const { createFriendService } = require('./friends');
+  const { createFriendAccess } = require('./session-sync-server');
+  const accounts = openStore(':memory:');
+  const friends = createFriendService({db:accounts, now:Date.now});
+  const db = openSessionSyncStore(':memory:');
+  const users = ['phone','desktop'];
+  for (const user of users)
+    accounts.prepare('INSERT INTO users(id,account_id,im_user_id,created_at,updated_at) VALUES(?,?,?,?,?)')
+      .run(user, user+'Account', user+'IM', Date.now(), Date.now());
+  accounts.prepare('INSERT INTO friendships VALUES(?,?,?)').run('desktop','phone',Date.now());
+  const who = h => h.authorization.slice(7);
+  const authorize = async h => ({accountId:who(h)+'Account', imUserId:who(h)+'IM',
+    slot:who(h)==='phone'?'ios_phone':'mac', loginSessionId:who(h)+'Login'});
+  let unavailable = false;
+  const friendAccess = createFriendAccess('http://127.0.0.1:9100',async (url,options) => {
+    // Older account services expose the canonical friend list but no session-access POST.
+    if (unavailable) return new Response('{}',{status:503});
+    if (!url.endsWith('/v1/friends') || (options.method || 'GET') !== 'GET')
+      return new Response('{}',{status:404});
+    const user = options.headers.Authorization.slice(7);
+    const res = friends.handle('GET','/v1/friends',{}, {user_id:user,account_id:user+'Account'});
+    return Response.json(res.body,{status:res.statusCode});
+  });
+  const server = createServer(createSessionSyncService({ db, authorize }), authorize, { friendAccess });
+  server.listen(0,'127.0.0.1'); await once(server,'listening');
+  const clients = users.map(name => connected('ws://127.0.0.1:'+server.address().port+'/v1/session-sync/ws', name));
+  const [phone, mac] = clients;
+  const src = 'phone_installation_1', dst = 'mac_installation_2';
+  const discover = {v:2,type:'discover',sessionId:'lookup',sourceDeviceId:src};
+  const query = id => phone.request(id,'desktop.signal',{peer:'desktopIM',signal:discover});
+  try {
+    await Promise.all(clients.map(c => once(c.socket, 'open')));
+    for (const [i, c] of clients.entries()) {
+      const res = await c.request('init','presence',{device_id:[src,dst][i],name:'fixture',sessions:[],remote_desktop:1});
+      assert.equal(res.body.remote_desktop,1);
+    }
+    assert.equal((await query('first')).status,200);
+    assert.equal((await mac.next(m=>m.type==='desktop.signal')).from,'phoneIM');
+    const device = {v:2,type:'device',sessionId:'lookup',sourceDeviceId:dst,targetDeviceId:src,
+      available:true,canShareScreen:true,platform:'mac'};
+    assert.equal((await mac.request('answer','desktop.signal',{peer:'phoneIM',signal:device})).status,200);
+    assert.deepEqual((await phone.next(m=>m.type==='desktop.signal')).signal,device);
+    unavailable = true;
+    assert.equal((await query('unavailable')).status,503);
+    unavailable = false;
+    accounts.prepare('DELETE FROM friendships').run();
+    assert.equal((await query('removed')).status,403);
+    assert.ok(!mac.received.some(m=>m.type==='desktop.signal'));
+  } finally {
+    for (const c of clients) c.socket.terminate();
+    await new Promise(resolve=>server.close(resolve)); await server.drainSessions(); db.close();
+    accounts.close();
   }
 });

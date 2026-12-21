@@ -480,6 +480,16 @@ function createAccountAuthorizer(origin, fetcher = fetch) {
 function createFriendAccess(origin, fetcher = fetch) {
   const read=accountReader(origin,fetcher);
   return async (headers, request) => {
+    // Desktop discovery only needs a confirmed account pair. The account service
+    // can support this read without enabling shared Agent sessions or issuing an epoch.
+    if (request.action === 'desktop') {
+      const response = await read('/v1/friends', {headers:{Authorization:headers.authorization}});
+      if (response.status !== 200) throw new Error('Friend list unavailable');
+      const { friends } = await response.json();
+      if (!Array.isArray(friends)) throw new Error('Invalid friend list');
+      const match = friends.find(friend => friend?.im_user_id === request.peer_im_id);
+      return match ? { peer:match.account_id } : null;
+    }
     // This POST only reads the current relationship. Never retry a command.
     const response = await read('/v1/friends/session-access', {
       method:'POST',
