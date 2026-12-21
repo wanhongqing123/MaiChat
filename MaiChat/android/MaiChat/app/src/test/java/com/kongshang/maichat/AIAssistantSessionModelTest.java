@@ -10,7 +10,7 @@ public final class AIAssistantSessionModelTest {
     private static final String LEGACY_LOCAL = "local:builtin-qwen3.5-2b-q4_k_m";
 
     @Test public void oldSessionCannotBorrowTheDefaultEndpointOrRewriteHistory() throws Exception {
-        for (String id : new String[]{LEGACY_LOCAL, "particle-ai/particle-1:free"}) {
+        for (String id : new String[]{LEGACY_LOCAL, "particle-ai/particle-1:free", "anthropic/claude-opus-5.5"}) {
             JSONObject snapshot = new JSONObject().put("sessions", new JSONArray()
                 .put(new JSONObject().put("id", "a").put("model", id)))
                 .put("messages", new JSONArray().put(new JSONObject().put("text", "keep me")));
@@ -43,12 +43,17 @@ public final class AIAssistantSessionModelTest {
     }
 
     @Test public void retiredOwnerMetadataDisplacesStaleChoiceWithoutAllowingSelection() throws Exception {
-        for (String id : new String[]{"local:old", "particle-ai/particle-1:free"}) {
+        for (String id : new String[]{"local:old", "particle-ai/particle-1:free", "anthropic/claude-fable-5.2"}) {
             AIAssistantSessionModels.Remote cache = new AIAssistantSessionModels.Remote();
             JSONObject target = owner("pc", "login", "old");
             assertTrue(cache.accept(cache.begin(target, null), receipt("old", "deepseek-flash", "high")));
             assertTrue(cache.accept(cache.begin(target, null), receipt("old", id, "high").put("wire", "")));
             assertEquals(id, cache.project(target).getString("model"));
+            if (id.startsWith("anthropic/")) {
+                assertTrue(cache.accept(cache.begin(target, null), receipt("old", id, "xhigh")));
+                assertEquals("high", cache.project(target).getString("reasoningEffort"));
+                assertThrows(IllegalStateException.class, () -> AIAssistantSessionModels.requireActive(id));
+            }
             assertThrows(IllegalArgumentException.class, () -> cache.begin(target, id));
             assertThrows(IllegalArgumentException.class, () -> AIAssistantSessionModels.selection("", id, null));
         }
@@ -60,15 +65,15 @@ public final class AIAssistantSessionModelTest {
             JSONObject owner = owner("mac", "login-wire-guard", "wire-session");
             assertTrue(cache.accept(cache.begin(owner, null), receipt("wire-session", "deepseek-flash", "high")));
             try {
-                cache.accept(cache.begin(owner, "anthropic/claude-fable-5.2", "medium"),
-                    receipt("wire-session", "anthropic/claude-fable-5.2", "medium").put("wire", wire));
-                fail("A correlated Fable medium ACK must still use the catalog's Responses wire");
+                cache.accept(cache.begin(owner, "gpt-6.2-astra", "medium"),
+                    receipt("wire-session", "gpt-6.2-astra", "medium").put("wire", wire));
+                fail("A correlated Astra medium ACK must still use the catalog's Responses wire");
             } catch (IllegalStateException expected) { }
             assertEquals("deepseek-flash", cache.project(owner).getString("model"));
             assertEquals("high", cache.project(owner).getString("reasoningEffort"));
             assertEquals("responses", cache.project(owner).getString("wire"));
-            assertTrue(cache.accept(cache.begin(owner, "anthropic/claude-fable-5.2", "medium"),
-                receipt("wire-session", "anthropic/claude-fable-5.2", "medium")));
+            assertTrue(cache.accept(cache.begin(owner, "gpt-6.2-astra", "medium"),
+                receipt("wire-session", "gpt-6.2-astra", "medium")));
             assertEquals("medium", cache.project(owner).getString("reasoningEffort"));
         }
     }
@@ -78,13 +83,13 @@ public final class AIAssistantSessionModelTest {
             AIAssistantSessionModels.Remote cache = new AIAssistantSessionModels.Remote();
             JSONObject owner = owner("mac", "login-local-wire", "local-session");
             assertTrue(cache.accept(cache.begin(owner, null),
-                receipt("local-session", "anthropic/claude-fable-5.2", "medium")));
+                receipt("local-session", "gpt-6.2-astra", "medium")));
             try {
                 cache.accept(cache.begin(owner, null),
                     receipt("local-session", LEGACY_LOCAL, "high").put("wire", wire));
                 fail("A local model ACK must use its local wire");
             } catch (IllegalStateException expected) { }
-            assertEquals("anthropic/claude-fable-5.2", cache.project(owner).getString("model"));
+            assertEquals("gpt-6.2-astra", cache.project(owner).getString("model"));
             assertEquals("medium", cache.project(owner).getString("reasoningEffort"));
             assertEquals("responses", cache.project(owner).getString("wire"));
             assertTrue(cache.accept(cache.begin(owner, null),
@@ -96,55 +101,55 @@ public final class AIAssistantSessionModelTest {
 
     @Test public void effortValidationIsBoundToTheRequestedModelAndPreservesInheritance() throws Exception {
         for (String effort : new String[]{"low", "medium", "high", "xhigh", "max"}) {
-            JSONObject choice = AIAssistantSessionModels.selection("fable", "anthropic/claude-fable-5.2", effort);
+            JSONObject choice = AIAssistantSessionModels.selection("astra", "gpt-6.2-astra", effort);
             assertEquals(effort, choice.getString("reasoningEffort"));
         }
         for (String model : new String[]{"glm-5.4", "deepseek-flash"})
             for (String effort : new String[]{"medium", "xhigh"}) {
                 try {
                     AIAssistantSessionModels.selection("other", model, effort);
-                    fail("Explicit Fable-only effort must be rejected for another model");
+                    fail("Explicit Astra-only effort must be rejected for another model");
                 } catch (IllegalArgumentException expected) { }
             }
-        assertFalse(AIAssistantSessionModels.selection("fable", "deepseek-flash", null).has("reasoningEffort"));
-        assertEquals("", AIAssistantSessionModels.selection("fable", "anthropic/claude-fable-5.2", "")
+        assertFalse(AIAssistantSessionModels.selection("astra", "deepseek-flash", null).has("reasoningEffort"));
+        assertEquals("", AIAssistantSessionModels.selection("astra", "gpt-6.2-astra", "")
             .getString("reasoningEffort"));
     }
 
     @Test public void remoteModelAndNormalizedEffortCommitTogetherOnlyAfterOwnerAck() throws Exception {
         for (String effort : new String[]{"medium", "xhigh"}) {
             AIAssistantSessionModels.Remote cache = new AIAssistantSessionModels.Remote();
-            JSONObject owner = owner("mac", "login-five-efforts", "fable");
-            assertTrue(cache.accept(cache.begin(owner, null), receipt("fable", "anthropic/claude-fable-5.2", effort)));
+            JSONObject owner = owner("mac", "login-five-efforts", "astra");
+            assertTrue(cache.accept(cache.begin(owner, null), receipt("astra", "gpt-6.2-astra", effort)));
             JSONObject choice = AIAssistantSessionModels.Remote.request("deepseek-flash", null);
             assertFalse(choice.has("reasoningEffort"));
             AIAssistantSessionModels.Remote.Ticket pending = cache.begin(owner, "deepseek-flash", null);
-            assertEquals("anthropic/claude-fable-5.2", cache.project(owner).getString("model"));
+            assertEquals("gpt-6.2-astra", cache.project(owner).getString("model"));
             assertEquals(effort, cache.project(owner).getString("reasoningEffort"));
-            assertTrue(cache.accept(pending, receipt("fable", "deepseek-flash", "high")));
+            assertTrue(cache.accept(pending, receipt("astra", "deepseek-flash", "high")));
             assertEquals("deepseek-flash", cache.project(owner).getString("model"));
             assertEquals("high", cache.project(owner).getString("reasoningEffort"));
             try {
-                cache.accept(cache.begin(owner, null), receipt("fable", "deepseek-flash", effort));
+                cache.accept(cache.begin(owner, null), receipt("astra", "deepseek-flash", effort));
                 fail("An invalid model/effort pair cannot replace the acknowledged configuration");
             } catch (IllegalStateException expected) { }
             assertEquals("deepseek-flash", cache.project(owner).getString("model"));
             assertEquals("high", cache.project(owner).getString("reasoningEffort"));
-            assertTrue(cache.accept(cache.begin(owner, "anthropic/claude-fable-5.2", effort),
-                receipt("fable", "anthropic/claude-fable-5.2", effort)));
+            assertTrue(cache.accept(cache.begin(owner, "gpt-6.2-astra", effort),
+                receipt("astra", "gpt-6.2-astra", effort)));
         }
     }
 
     @Test public void openRouterSessionUsesItsOwnEndpointAndExactSelection() throws Exception {
         JSONObject snapshot = new JSONObject().put("sessions", new JSONArray()
-            .put(new JSONObject().put("id", "fable").put("model", "anthropic/claude-fable-5.2")
+            .put(new JSONObject().put("id", "astra").put("model", "gpt-6.2-astra")
                 .put("reasoningEffort", "max").put("wire", "responses")));
-        assertEquals("anthropic/claude-fable-5.2", state(snapshot, "fable").model);
-        assertEquals("https://openrouter.ai/api/v1", state(snapshot, "fable").baseUrl);
-        assertEquals("max", state(snapshot, "fable").reasoningEffort);
-        JSONObject selection = AIAssistantSessionModels.selection("fable", "anthropic/claude-fable-5.2", "low");
-        assertEquals("fable", selection.getString("session"));
-        assertEquals("anthropic/claude-fable-5.2", selection.getString("model"));
+        assertEquals("gpt-6.2-astra", state(snapshot, "astra").model);
+        assertEquals("https://api.openai.com/v1", state(snapshot, "astra").baseUrl);
+        assertEquals("max", state(snapshot, "astra").reasoningEffort);
+        JSONObject selection = AIAssistantSessionModels.selection("astra", "gpt-6.2-astra", "low");
+        assertEquals("astra", selection.getString("session"));
+        assertEquals("gpt-6.2-astra", selection.getString("model"));
         assertFalse(selection.has("apiKey"));
         assertFalse(selection.has("baseUrl"));
         assertEquals("deepseek-flash", state(snapshot, "").model);

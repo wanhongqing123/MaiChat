@@ -60,12 +60,12 @@ struct AIModelSettings: Codable, Sendable, Equatable {
         ("gpt-6-luna", "GPT-6 Luna")
     ]
     static let openRouterUrl = "https://openrouter.ai/api/v1"
-    static let fableModel = "anthropic/claude-fable-5.2"
-    static let opusModel = "anthropic/claude-opus-5.5"
     // Decode retired choices for existing transcripts only. Changing one to
     // a billable route requires a new, explicit selection from the user.
     static func isRetired(_ id: String) -> Bool {
-        id.hasPrefix("local:") || id == "particle-ai/particle-1:free"
+        let normalized = id.lowercased()
+        return id.hasPrefix("local:") || id == "particle-ai/particle-1:free" ||
+            normalized.contains("claude") || normalized.contains("anthropic")
     }
     struct ModelProvider: Identifiable, Equatable, Sendable {
         let id: String
@@ -77,7 +77,6 @@ struct AIModelSettings: Codable, Sendable, Equatable {
     static let cloudProviders: [ModelProvider] = [
         .init(id: "deepseek", title: "DeepSeek", models: ["deepseek-flash", "deepseek-v4-pro"], route: "deepseek"),
         .init(id: "glm", title: "智谱 GLM", models: ["glm-5.4", "glm-5.3-flash"], route: "glm"),
-        .init(id: "claude", title: "Claude", models: [fableModel, opusModel], route: "openrouter"),
         .init(id: "openai", title: "OpenAI", models: openAIModels.map(\.id), route: "openai")
     ]
     static let cloudModels = cloudProviders.flatMap(\.models)
@@ -88,7 +87,7 @@ struct AIModelSettings: Codable, Sendable, Equatable {
 
     static let deepSeekUrl = "https://api.deepseek.com"
     static let ordinaryReasoningEfforts = ["low", "high", "max"]
-    static let fableReasoningEfforts = ["low", "medium", "high", "xhigh", "max"]
+    static let extendedReasoningEfforts = ["low", "medium", "high", "xhigh", "max"]
 
     // Exact read migration: Flash/custom IDs and stored history retain their identity.
     static func restoredCloudModel(_ model: String) -> String {
@@ -101,11 +100,11 @@ struct AIModelSettings: Codable, Sendable, Equatable {
     }
 
     private static func usesFiveEfforts(_ model: String) -> Bool {
-        model == fableModel || model == opusModel || cloudProvider(for: model) == "openai"
+        cloudProvider(for: model) == "openai"
     }
 
     static func reasoningEfforts(for model: String, advertised: [String]? = nil) -> [String] {
-        let known = usesFiveEfforts(model) ? fableReasoningEfforts : ordinaryReasoningEfforts
+        let known = usesFiveEfforts(model) ? extendedReasoningEfforts : ordinaryReasoningEfforts
         guard let advertised else { return known }
         // Choice metadata may narrow capability, but cannot grant an unknown model extra values.
         return !advertised.isEmpty && Set(advertised).count == advertised.count &&
@@ -133,7 +132,7 @@ struct AIModelSettings: Codable, Sendable, Equatable {
         // Only a known five-level model default crosses to a three-level model
         // as high. Unknown strings (or inconsistent capability metadata) remain
         // invalid so callers reject them instead of reporting a made-up default.
-        if fableReasoningEfforts.contains(value) && !reasoningEfforts(for: model).contains(value) {
+        if extendedReasoningEfforts.contains(value) && !reasoningEfforts(for: model).contains(value) {
             return "high"
         }
         return value
@@ -181,8 +180,6 @@ struct AIModelSettings: Codable, Sendable, Equatable {
         case "glm-5.4": return "GLM-5.4"
         case "glm-5.3-flash": return "GLM-5.3-Flash"
         case "deepseek-v4-pro": return "DeepSeek V4 Pro"
-        case Self.fableModel: return "Claude Fable 5.2"
-        case Self.opusModel: return "Claude Opus 5.5"
         default: return "DeepSeek Flash"
         }
     }
@@ -4112,7 +4109,7 @@ final class AIAssistantModel: ObservableObject {
                       validRemoteModelConfiguration(model: model, effort: effort, wire: wire,
                           supported: result["supportedReasoningEfforts"] as? [String],
                           inherited: result["defaultReasoningEffort"] as? String),
-                      pending.model == nil || pending.model == model,
+                      pending.model == nil || (pending.model == model && !AIModelSettings.isRetired(model)),
                       pending.reasoningEffort == nil || effort == pending.reasoningEffort else { return }
             }
             pendingRemoteCommands.removeValue(forKey: id)
@@ -4210,13 +4207,17 @@ final class AIAssistantModel: ObservableObject {
 
     private func validRemoteModelConfiguration(model: String, effort: String, wire: String,
                                                supported: [String]? = nil, inherited: String? = nil) -> Bool {
+        // 老设备可能仍返回五档数据。只允许读取历史，不把档位授予当前可选模型。
+        if !model.hasPrefix("local:"), AIModelSettings.isRetired(model) {
+            return (wire.isEmpty || wire == "responses") &&
+                (effort.isEmpty || AIModelSettings.extendedReasoningEfforts.contains(effort))
+        }
         guard AIModelSettings.validReasoningMetadata(supported, for: model),
               AIModelSettings.isValidReasoningEffort(effort, for: model, advertised: supported),
               AIModelSettings.isValidReasoningEffort(AIModelSettings.normalizedDefaultReasoningEffort(
                   inherited, for: model, advertised: supported), for: model, advertised: supported)
         else { return false }
         if model.hasPrefix("local:") { return model.count > "local:".count && (wire == "local" || wire.isEmpty) }
-        if AIModelSettings.isRetired(model) { return wire.isEmpty || wire == "responses" }
         guard AIModelSettings.cloudModels.contains(model) else { return false }
         return wire == "responses"
     }
@@ -6968,14 +6969,23 @@ final class AIAssistantModel: ObservableObject {
                                              supported: [String]? = nil, inherited: String? = nil) {
         let resolvedDefault = AIModelSettings.normalizedDefaultReasoningEffort(
             inherited ?? sessionDefaultReasoningEffort, for: model, advertised: supported)
+        // 历史模型可能存有已下线的思考档位，仍需显示停用状态并允许重选。
+        if AIModelSettings.isRetired(model) {
+            settings.modelProvider = model.hasPrefix("local:") ? "llama" : "remote"
+            settings.model = model
+            settings.advertisedReasoningEfforts = nil
+            settings.reasoningEffort = nil
+            sessionDefaultReasoningEffort = "high"
+            settings.inheritedReasoningEffort = sessionDefaultReasoningEffort
+            actualModelID = model
+            if let wire { actualWire = wire }
+            return
+        }
         guard AIModelSettings.validReasoningMetadata(supported, for: model),
               AIModelSettings.isValidReasoningEffort(effort ?? "", for: model, advertised: supported),
               AIModelSettings.isValidReasoningEffort(resolvedDefault, for: model, advertised: supported)
         else { return }
-        if AIModelSettings.isRetired(model) {
-            settings.modelProvider = model.hasPrefix("local:") ? "llama" : "remote"
-            settings.model = model
-        } else if AIModelSettings.cloudModels.contains(model) {
+        if AIModelSettings.cloudModels.contains(model) {
             settings.selectModel(model)
         } else {
             #if DEBUG && targetEnvironment(simulator)

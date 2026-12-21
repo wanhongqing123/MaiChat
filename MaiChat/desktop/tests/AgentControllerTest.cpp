@@ -398,13 +398,14 @@ private slots:
     void staleTurnCompletionDoesNotFinishReplacement_data();
     void staleTurnCompletionDoesNotFinishReplacement();
     void sessionEffortAndModelPersistTogetherAcrossRestart();
-    void fableEffortModelChangesAreAtomic_data();
-    void fableEffortModelChangesAreAtomic();
-    void fableConfiguredDefaultsKeepTheirModelSpecificEffort_data();
-    void fableConfiguredDefaultsKeepTheirModelSpecificEffort();
+    void astraEffortModelChangesAreAtomic_data();
+    void astraEffortModelChangesAreAtomic();
+    void astraConfiguredDefaultsKeepTheirModelSpecificEffort_data();
+    void astraConfiguredDefaultsKeepTheirModelSpecificEffort();
     void sessionConfigurationUsesFixedLegacyDefaultsAndAtomicValidation();
     void sessionConfigurationRejectsMissingProviderWithoutMutation();
     void sessionConfigurationReflectsOnlySelectedProviderCredentials();
+    void retiredModelOnlyProjectsUnconfiguredHistory();
     void sessionConfigurationWithoutClientRejectsUnknownModel();
     void sessionConfigurationAcceptsInjectedLocalClient();
     void credentialWaitDoesNotRetargetOtherSession();
@@ -937,9 +938,9 @@ void AgentControllerTest::sessionEffortAndModelPersistTogetherAcrossRestart() {
                              QStringLiteral("glm-5.3-flash"),
                              QStringLiteral("deepseek-flash"),
                              QStringLiteral("deepseek-v4-pro"),
-                             QStringLiteral("anthropic/claude-fable-5.2"),
-                             QStringLiteral("anthropic/claude-fable-5.2"),
-                             QStringLiteral("anthropic/claude-fable-5.2")};
+                             QStringLiteral("gpt-6.2-astra"),
+                             QStringLiteral("gpt-6.2-astra"),
+                             QStringLiteral("gpt-6.2-astra")};
     const QStringList efforts{QStringLiteral("low"),  QStringLiteral("high"), QStringLiteral("max"),
                               QStringLiteral("low"),  QStringLiteral("max"),  QStringLiteral("medium"),
                               QStringLiteral("xhigh")};
@@ -973,7 +974,7 @@ void AgentControllerTest::sessionEffortAndModelPersistTogetherAcrossRestart() {
     QCOMPARE(recorded->requestedEfforts(), efforts);
 }
 
-void AgentControllerTest::fableEffortModelChangesAreAtomic_data() {
+void AgentControllerTest::astraEffortModelChangesAreAtomic_data() {
     QTest::addColumn<QString>("effort");
     QTest::addColumn<QString>("target");
     for (const auto& effort : {QStringLiteral("medium"), QStringLiteral("xhigh")})
@@ -984,7 +985,7 @@ void AgentControllerTest::fableEffortModelChangesAreAtomic_data() {
         }
 }
 
-void AgentControllerTest::fableEffortModelChangesAreAtomic() {
+void AgentControllerTest::astraEffortModelChangesAreAtomic() {
     QFETCH(QString, effort);
     QFETCH(QString, target);
     QTemporaryDir directory;
@@ -993,12 +994,12 @@ void AgentControllerTest::fableEffortModelChangesAreAtomic() {
     auto* observed = model.get();
     AgentController controller(std::move(model), QString());
     const auto session = controller.createSession(directory.path(), QStringLiteral("model effort pair"));
-    const auto fable = QStringLiteral("anthropic/claude-fable-5.2");
-    QVERIFY(controller.setSessionModelConfiguration(session, fable, effort));
+    const auto astra = QStringLiteral("gpt-6.2-astra");
+    QVERIFY(controller.setSessionModelConfiguration(session, astra, effort));
     QVERIFY(!controller.setSessionModelConfiguration(session, target, effort));
     AgentController::SessionModelConfiguration selected;
     QVERIFY(controller.sessionModelConfiguration(session, selected));
-    QCOMPARE(selected.model, fable);
+    QCOMPARE(selected.model, astra);
     QCOMPARE(selected.reasoningEffort, effort);
     QVERIFY(controller.setSessionModelConfiguration(session, target));
     QVERIFY(controller.sessionModelConfiguration(session, selected));
@@ -1013,29 +1014,29 @@ void AgentControllerTest::fableEffortModelChangesAreAtomic() {
     QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 10'000);
     QCOMPARE(observed->requestedModels(), QStringList{target});
     QCOMPARE(observed->requestedEfforts(), QStringList{QStringLiteral("high")});
-    QVERIFY(controller.setSessionModelConfiguration(session, fable, effort));
-    QVERIFY(controller.setSessionModelConfiguration(session, fable, QString()));
+    QVERIFY(controller.setSessionModelConfiguration(session, astra, effort));
+    QVERIFY(controller.setSessionModelConfiguration(session, astra, QString()));
     QVERIFY(controller.agent().getSession(session.toStdString(), stored));
     QVERIFY(stored.reasoningEffort.empty());
 }
 
-void AgentControllerTest::fableConfiguredDefaultsKeepTheirModelSpecificEffort_data() {
+void AgentControllerTest::astraConfiguredDefaultsKeepTheirModelSpecificEffort_data() {
     QTest::addColumn<QString>("effort");
     QTest::newRow("medium") << QStringLiteral("medium");
     QTest::newRow("xhigh") << QStringLiteral("xhigh");
 }
 
-void AgentControllerTest::fableConfiguredDefaultsKeepTheirModelSpecificEffort() {
+void AgentControllerTest::astraConfiguredDefaultsKeepTheirModelSpecificEffort() {
     QFETCH(QString, effort);
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
     AgentController::ModelConfig model;
-    model.modelName = QStringLiteral("anthropic/claude-fable-5.2");
+    model.modelName = QStringLiteral("gpt-6.2-astra");
     model.reasoningEffort = effort;
-    model.openrouterBaseUrl = QStringLiteral("http://127.0.0.1:1/synthetic-openrouter");
+    model.openaiBaseUrl = QStringLiteral("http://127.0.0.1:1/synthetic-openai");
     model.accountModelKeyProvider = [](const QString&) { return QStringLiteral("synthetic-fixture-key"); };
     AgentController controller(model, QString());
-    const auto session = controller.createSession(directory.path(), QStringLiteral("Fable default effort"));
+    const auto session = controller.createSession(directory.path(), QStringLiteral("Astra default effort"));
     QVERIFY(!session.isEmpty());
     AgentController::SessionModelConfiguration selected;
     QVERIFY(controller.sessionModelConfiguration(session, selected));
@@ -1134,12 +1135,12 @@ void AgentControllerTest::sessionConfigurationReflectsOnlySelectedProviderCreden
     QVERIFY(directory.isValid());
     QHash<QString, QString> keys{{QStringLiteral("glm"), QStringLiteral("synthetic-glm-key")},
                                  {QStringLiteral("deepseek"), QStringLiteral("synthetic-deepseek-key")},
-                                 {QStringLiteral("openrouter"), QStringLiteral("synthetic-openrouter-key")}};
+                                 {QStringLiteral("openai"), QStringLiteral("synthetic-openai-key")}};
     QStringList requestedProviders;
     AgentController::ModelConfig model;
     model.glmBaseUrl = QStringLiteral("http://127.0.0.1:1/glm-profile");
     model.deepseekBaseUrl = QStringLiteral("http://127.0.0.1:1/deepseek-profile");
-    model.openrouterBaseUrl = QStringLiteral("http://127.0.0.1:1/openrouter-profile");
+    model.openaiBaseUrl = QStringLiteral("http://127.0.0.1:1/openai-profile");
     model.accountModelKeyProvider = [&](const QString& provider) {
         requestedProviders.push_back(provider);
         return keys.value(provider);
@@ -1177,23 +1178,35 @@ void AgentControllerTest::sessionConfigurationReflectsOnlySelectedProviderCreden
     QVERIFY(controller.sessionModelConfiguration(session, config));
     QCOMPARE(config.model, QStringLiteral("glm-5.3-flash"));
     QCOMPARE(config.reasoningEffort, QStringLiteral("max"));
-    QVERIFY(controller.setSessionModelConfiguration(session, QStringLiteral("anthropic/claude-fable-5.2"),
+    QVERIFY(controller.setSessionModelConfiguration(session, QStringLiteral("gpt-6.2-astra"),
                                                     QStringLiteral("low")));
     requestedProviders.clear();
     QVERIFY(controller.sessionModelConfiguration(session, config));
-    QCOMPARE(config.model, QStringLiteral("anthropic/claude-fable-5.2"));
+    QCOMPARE(config.model, QStringLiteral("gpt-6.2-astra"));
     QCOMPARE(config.reasoningEffort, QStringLiteral("low"));
     QCOMPARE(config.wire, MaiWireApi::Responses);
     QVERIFY(config.configured);
-    QCOMPARE(requestedProviders, (QStringList{QStringLiteral("openrouter")}));
-    keys.remove(QStringLiteral("openrouter"));
+    QCOMPARE(requestedProviders, (QStringList{QStringLiteral("openai")}));
+    keys.remove(QStringLiteral("openai"));
     QVERIFY(controller.sessionModelConfiguration(session, config));
     QVERIFY(!config.configured);
     // Other providers remain available, but cannot authorize the selected route.
     QVERIFY(controller.setSessionModelConfiguration(session, QStringLiteral("deepseek-flash")));
-    QVERIFY(!controller.setSessionModelConfiguration(session, QStringLiteral("anthropic/claude-fable-5.2")));
+    QVERIFY(!controller.setSessionModelConfiguration(session, QStringLiteral("gpt-6.2-astra")));
     QVERIFY(controller.sessionModelConfiguration(session, config));
     QCOMPARE(config.model, QStringLiteral("deepseek-flash"));
+}
+
+void AgentControllerTest::retiredModelOnlyProjectsUnconfiguredHistory() {
+    AgentController controller(std::make_unique<SessionSelectionModel>(), QString());
+    MaiSession old;
+    old.model = "anthropic/claude-opus-5.5";
+    old.reasoningEffort = "xhigh";
+    AgentController::SessionModelConfiguration choice;
+    QVERIFY(controller.sessionModelConfiguration(old, choice));
+    QCOMPARE(choice.model, QString::fromStdString(old.model));
+    QVERIFY(!choice.configured && !choice.credentialAcquisitionAvailable);
+    QVERIFY(!controller.setDefaultModel(choice.model));
 }
 
 void AgentControllerTest::sessionConfigurationWithoutClientRejectsUnknownModel() {
@@ -1323,19 +1336,19 @@ void AgentControllerTest::accountModelClientUsesProviderProtocolAndProfile_data(
     QTest::addColumn<QString>("effort");
     for (const QString& model :
          {QStringLiteral("glm-5.4"), QStringLiteral("glm-5.3-flash"), QStringLiteral("deepseek-flash"),
-          QStringLiteral("deepseek-v4-pro"), QStringLiteral("anthropic/claude-fable-5.2"),
-          QStringLiteral("anthropic/claude-opus-5.5")}) {
+          QStringLiteral("deepseek-v4-pro"), QStringLiteral("gpt-6.2-astra"),
+          QStringLiteral("gpt-6.2-sol")}) {
         for (const QString& effort : {QStringLiteral("low"), QStringLiteral("medium"), QStringLiteral("high"),
                                       QStringLiteral("xhigh"), QStringLiteral("max")}) {
-            if (model != QStringLiteral("anthropic/claude-fable-5.2") &&
-                model != QStringLiteral("anthropic/claude-opus-5.5") &&
+            if (model != QStringLiteral("gpt-6.2-astra") &&
+                model != QStringLiteral("gpt-6.2-sol") &&
                 (effort == QStringLiteral("medium") || effort == QStringLiteral("xhigh")))
                 continue;
             const QByteArray name = (model + QLatin1Char('-') + effort).toUtf8();
             QTest::newRow(name.constData())
                 << model
                 << (model.startsWith(QStringLiteral("glm-"))         ? QStringLiteral("glm")
-                    : model.startsWith(QStringLiteral("anthropic/")) ? QStringLiteral("openrouter")
+                    : model.startsWith(QStringLiteral("gpt-")) ? QStringLiteral("openai")
                                                                      : QStringLiteral("deepseek"))
                 << effort;
         }
@@ -1348,14 +1361,14 @@ void AgentControllerTest::accountModelClientUsesProviderProtocolAndProfile() {
     QFETCH(QString, effort);
     AccountRouteProbe glm;
     AccountRouteProbe deepseek;
-    AccountRouteProbe openrouter;
-    QVERIFY(glm.port > 0 && deepseek.port > 0 && openrouter.port > 0);
-    QVERIFY(glm.server.is_running() && deepseek.server.is_running() && openrouter.server.is_running());
+    AccountRouteProbe openai;
+    QVERIFY(glm.port > 0 && deepseek.port > 0 && openai.port > 0);
+    QVERIFY(glm.server.is_running() && deepseek.server.is_running() && openai.server.is_running());
     QStringList requestedProviders;
     DesktopAccountModelClient::Config config;
     config.glmBaseUrl = glm.baseUrl(QStringLiteral("glm-profile"));
     config.deepseekBaseUrl = deepseek.baseUrl(QStringLiteral("deepseek-profile"));
-    config.openrouterBaseUrl = openrouter.baseUrl(QStringLiteral("openrouter-profile"));
+    config.openaiBaseUrl = openai.baseUrl(QStringLiteral("openai-profile"));
     config.keyProvider = [&](const QString& requestedProvider) {
         requestedProviders.push_back(requestedProvider);
         return requestedProvider + QStringLiteral("-synthetic-key");
@@ -1369,7 +1382,11 @@ void AgentControllerTest::accountModelClientUsesProviderProtocolAndProfile() {
     QCOMPARE(client.wireApiForModel("glm-5.3-flash").value_or(MaiWireApi::Mixed), MaiWireApi::Responses);
     QCOMPARE(client.wireApiForModel("deepseek-flash").value_or(MaiWireApi::Mixed), MaiWireApi::Responses);
     QCOMPARE(client.wireApiForModel("deepseek-v4-pro").value_or(MaiWireApi::Mixed), MaiWireApi::Responses);
-    QCOMPARE(client.wireApiForModel("anthropic/claude-fable-5.2").value_or(MaiWireApi::Mixed), MaiWireApi::Responses);
+    for (const auto* retired : {"anthropic/claude-fable-5.2", "anthropic/claude-opus-5.5"}) {
+        QVERIFY(!DesktopAccountModelClient::supportedModels().contains(QString::fromLatin1(retired)));
+        QVERIFY(!client.wireApiForModel(retired));
+    }
+    QCOMPARE(client.wireApiForModel("gpt-6.2-astra").value_or(MaiWireApi::Mixed), MaiWireApi::Responses);
     QVERIFY(!client.wireApiForModel("unknown-cloud-model"));
     QVERIFY(requestedProviders.isEmpty());
     MaiModelRequest request;
@@ -1409,9 +1426,9 @@ void AgentControllerTest::accountModelClientUsesProviderProtocolAndProfile() {
     QCOMPARE(requestedProviders, (QStringList{provider}));
     const auto received = provider == QStringLiteral("glm")        ? glm.recordedRequests()
                           : provider == QStringLiteral("deepseek") ? deepseek.recordedRequests()
-                                                                   : openrouter.recordedRequests();
+                                                                   : openai.recordedRequests();
     QCOMPARE(received.size(), std::size_t(1));
-    QCOMPARE(glm.recordedRequests().size() + deepseek.recordedRequests().size() + openrouter.recordedRequests().size(),
+    QCOMPARE(glm.recordedRequests().size() + deepseek.recordedRequests().size() + openai.recordedRequests().size(),
              std::size_t(1));
     QCOMPARE(received.front().authorization, QStringLiteral("Bearer ") + provider + QStringLiteral("-synthetic-key"));
     QCOMPARE(received.front().body.value(QStringLiteral("model")).toString(), model);
@@ -1431,7 +1448,7 @@ void AgentControllerTest::accountModelClientUsesProviderProtocolAndProfile() {
 void AgentControllerTest::productGlmWebToolsStayIndependentOfPrimaryModel_data() {
     QTest::addColumn<QString>("model");
     for (const auto* model :
-         {"anthropic/claude-fable-5.2", "deepseek-flash", "deepseek-v4-pro", "glm-5.4", "glm-5.3-flash"})
+         {"gpt-6.2-astra", "deepseek-flash", "deepseek-v4-pro", "glm-5.4", "glm-5.3-flash"})
         QTest::newRow(model) << QString::fromLatin1(model);
 }
 
@@ -1660,9 +1677,9 @@ void AgentControllerTest::canceledCredentialAcquisitionNeverSendsToAnyProvider()
 void AgentControllerTest::accountModelClientRoutesBySelectedModelAndFreshKey() {
     AccountRouteProbe glm;
     AccountRouteProbe deepseek;
-    AccountRouteProbe openrouter;
-    QVERIFY(glm.port > 0 && deepseek.port > 0 && openrouter.port > 0);
-    QVERIFY(glm.server.is_running() && deepseek.server.is_running() && openrouter.server.is_running());
+    AccountRouteProbe openai;
+    QVERIFY(glm.port > 0 && deepseek.port > 0 && openai.port > 0);
+    QVERIFY(glm.server.is_running() && deepseek.server.is_running() && openai.server.is_running());
     QHash<QString, QString> keys = {
         {QStringLiteral("glm"), QStringLiteral("glm-account-key")},
         {QStringLiteral("deepseek"), QStringLiteral("deepseek-account-key")}};
@@ -1670,7 +1687,7 @@ void AgentControllerTest::accountModelClientRoutesBySelectedModelAndFreshKey() {
     QStringList requestedProviders;
     config.glmBaseUrl = glm.baseUrl(QStringLiteral("glm-profile"));
     config.deepseekBaseUrl = deepseek.baseUrl(QStringLiteral("deepseek-profile"));
-    config.openrouterBaseUrl = openrouter.baseUrl(QStringLiteral("openrouter-profile"));
+    config.openaiBaseUrl = openai.baseUrl(QStringLiteral("openai-profile"));
     config.keyProvider = [&](const QString& provider) {
         requestedProviders.push_back(provider);
         return keys.value(provider);
@@ -1718,20 +1735,20 @@ void AgentControllerTest::accountModelClientRoutesBySelectedModelAndFreshKey() {
     QCOMPARE(requestedProviders.size(), 6);
     QCOMPARE(glm.recordedRequests().size(), std::size_t(2));
     QCOMPARE(deepseek.recordedRequests().size(), std::size_t(2));
-    keys.insert(QStringLiteral("openrouter"), QStringLiteral("synthetic-openrouter-first"));
-    request.model = "anthropic/claude-fable-5.2";
+    keys.insert(QStringLiteral("openai"), QStringLiteral("synthetic-openai-first"));
+    request.model = "gpt-6.2-astra";
     QVERIFY(!client.stream(request, sink, cancel));
-    QCOMPARE(openrouter.recordedRequests().back().authorization, QStringLiteral("Bearer synthetic-openrouter-first"));
-    keys.insert(QStringLiteral("openrouter"), QStringLiteral("synthetic-openrouter-rotated"));
+    QCOMPARE(openai.recordedRequests().back().authorization, QStringLiteral("Bearer synthetic-openai-first"));
+    keys.insert(QStringLiteral("openai"), QStringLiteral("synthetic-openai-rotated"));
     QVERIFY(!client.stream(request, sink, cancel));
-    QCOMPARE(openrouter.recordedRequests().back().authorization, QStringLiteral("Bearer synthetic-openrouter-rotated"));
-    keys.remove(QStringLiteral("openrouter"));
+    QCOMPARE(openai.recordedRequests().back().authorization, QStringLiteral("Bearer synthetic-openai-rotated"));
+    keys.remove(QStringLiteral("openai"));
     QCOMPARE(client.stream(request, sink, cancel).code(), MaiErrorCode::NotConfigured);
-    QCOMPARE(openrouter.recordedRequests().size(), std::size_t(2));
+    QCOMPARE(openai.recordedRequests().size(), std::size_t(2));
     QCOMPARE(glm.recordedRequests().size(), std::size_t(2));
     QCOMPARE(deepseek.recordedRequests().size(), std::size_t(2));
     QCOMPARE(requestedProviders.mid(6),
-             (QStringList{QStringLiteral("openrouter"), QStringLiteral("openrouter"), QStringLiteral("openrouter")}));
+             (QStringList{QStringLiteral("openai"), QStringLiteral("openai"), QStringLiteral("openai")}));
 }
 
 

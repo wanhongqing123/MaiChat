@@ -134,7 +134,7 @@ struct MaiToolSpec {
 struct MaiModelRequest {
     // 模型名。会话上配了就用会话的，否则用 MaiAgent::Options::defaultModel。
     std::string model;
-    // 空串使用供应商默认；显式值按型号校验，Sol/Claude 五档，其余型号保留 low/high/max。
+    // 空串使用供应商默认；显式值按型号校验，OpenAI 五档，其余型号保留 low/high/max。
     // Responses 对不支持的显式值返回 InvalidInput，不能静默省略或误发给其它型号。
     // 此值仅影响本次请求，不修改持久化会话。
     std::string reasoningEffort;

@@ -876,6 +876,11 @@ void MaiTurnRunner::runUnchecked(const std::atomic<bool>& cancel) {
     mContext.workingDirectory = session.directory;
 
     mContext.model = session.model.empty() ? mDependencies.defaultModel : session.model;
+    // 已经排队的轮次或子任务也必须在加载历史、工具和凭据之前复查。
+    if (maiIsRetiredCloudModel(mContext.model)) {
+        mError = {MaiErrorCode::InvalidInput, "This model is retired. Select another model."};
+        return;
+    }
     mContext.reasoningEffort =
         session.reasoningEffort.empty()
             ? (mDependencies.reasoningEffortProvider ? mDependencies.reasoningEffortProvider()

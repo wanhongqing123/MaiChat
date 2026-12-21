@@ -173,7 +173,7 @@ MaiMessagePart textPart(const std::string& id, const std::string& text) {
 
 MaiModelContinuationState syntheticContinuationState() {
     return {
-        "responses.output.v1", "openrouter", "anthropic/claude-fable-5.2",
+        "responses.output.v1", "openrouter", "particle-ai/particle-1:free",
         R"([{"type":"reasoning","id":"rs_synthetic","encrypted_content":"synthetic-only","signature":"fake-signature","unknown":{"nested":[1,"two"]}},{"type":"function_call","id":"fc_synthetic","call_id":"call_synthetic","name":"echo","arguments":"{\"text\":\"hello\"}"},{"type":"message","id":"msg_synthetic","content":[{"type":"output_text","text":"answer"}]}])"};
 }
 

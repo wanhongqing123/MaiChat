@@ -36,7 +36,7 @@ struct MaiCreateSession {
     std::string directory;
     std::string title;
     std::string model;
-    // 空串继承宿主默认；显式值按所选型号校验，Fable 五档，其余保留 low/high/max。
+    // 空串继承宿主默认；显式值按所选型号校验，OpenAI 五档，其余保留 low/high/max。
     // 追加末尾保留原三字段聚合初始化。
     std::string reasoningEffort;
 };

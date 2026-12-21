@@ -245,6 +245,7 @@ struct AgentController::Runtime {
           newSessionDefaultModel(initialDefaultModel) {}
 
     bool supportsModel(const QString& model) const {
+        if (maiIsRetiredCloudModel(toUtf8(model))) return false;
         if (!modelClient) return maiCloudModelInfo(toUtf8(model)).has_value();
         const auto wire = modelClient->wireApiForModel(toUtf8(model));
         return wire && *wire != MaiWireApi::Mixed;
@@ -1138,6 +1139,11 @@ bool AgentController::sessionModelConfiguration(const MaiSession& session,
         session.reasoningEffort.empty() ? runtime_->initialDefaultReasoningEffort : fromUtf8(session.reasoningEffort);
     resolved.reasoningEffort =
         fromUtf8(maiNormalizeReasoningEffortForModel(toUtf8(resolved.model), toUtf8(resolved.reasoningEffort)));
+    // 旧会话仍需刷新面板，避免沿用上一页的型号或凭据状态。此处仅投影历史元数据。
+    if (maiIsRetiredCloudModel(toUtf8(resolved.model))) {
+        out = std::move(resolved);
+        return true;
+    }
     if (runtime_->modelClient) {
         const auto wire = runtime_->modelClient->wireApiForModel(toUtf8(resolved.model));
         if (!wire || *wire == MaiWireApi::Mixed) return false;

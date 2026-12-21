@@ -193,7 +193,7 @@ void testNativeSchemaAndCompleteDelivery() {
         CHECK(!tool.contains("parameters"));
     }
     server.script = terminal(Json::array());
-    for (const auto* model : {"glm-5.4", "deepseek-v4-pro", "anthropic/claude-opus-5.5"}) {
+    for (const auto* model : {"glm-5.4", "deepseek-v4-pro", "particle-ai/particle-1:free"}) {
         request.model = model;
         CHECK(!client->stream(request, {}, cancel));
         CHECK(server.bodies.back()["tools"][0]["type"] == "function");

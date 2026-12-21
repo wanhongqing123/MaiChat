@@ -530,7 +530,7 @@ void test_openrouter_402_classifies_in_flight_budget_without_retry() {
                       .dump();
     fake.start();
     MaiModelRequest request;
-    request.model = "anthropic/claude-fable-5.2";
+    request.model = "particle-ai/particle-1:free";
     const Collected answer = runAgainst(fake, request);
     CHECK(answer.code == MaiErrorCode::RateLimited);
     CHECK(answer.error.find("HTTP 402") != std::string::npos);
@@ -552,17 +552,17 @@ void test_openrouter_402_limits_do_not_infer_missing_or_foreign_metadata() {
         bool singleRequest;
     };
     const LimitCase cases[] = {
-        {"anthropic/claude-fable-5.2",
+        {"particle-ai/particle-1:free",
          {{"reason", "weight_exceeds_budget"},
           {"limit_source", "openrouter_credits"},
           {"debug", "synthetic-metadata-secret"}},
          true},
-        {"anthropic/claude-fable-5.2", nullptr, false},
-        {"anthropic/claude-fable-5.2",
+        {"particle-ai/particle-1:free", nullptr, false},
+        {"particle-ai/particle-1:free",
          {{"reason", "synthetic-unknown-reason\nInjected"},
           {"limit_source", "synthetic-source-secret"}},
          false},
-        {"anthropic/claude-fable-5.2",
+        {"particle-ai/particle-1:free",
          {{"reason", "in_flight_budget_exhausted"}, {"limit_source", "openrouter_credits"}},
          false},
         {"glm-5.4",
@@ -637,7 +637,7 @@ void test_openrouter_402_retry_after_only_accepts_bounded_numeric_seconds() {
                           .dump();
         fake.start();
         MaiModelRequest request;
-        request.model = "anthropic/claude-fable-5.2";
+        request.model = "particle-ai/particle-1:free";
         const Collected answer = runAgainst(fake, request);
         CHECK(answer.code == MaiErrorCode::RateLimited);
         if (item.expected)
@@ -763,7 +763,7 @@ void test_openrouter_402_truncated_reset_response_is_not_retried() {
             return true;
         };
         MaiModelRequest request;
-        request.model = "anthropic/claude-fable-5.2";
+        request.model = "particle-ai/particle-1:free";
         request.allowConnectionWait = true;
         unsigned textEvents = 0, reasoningEvents = 0, toolEvents = 0, continuationEvents = 0;
         MaiStreamSink sink;
@@ -2023,7 +2023,7 @@ void test_responses_continuation_replays_original_output_before_tool_results() {
         {"content", json::array({json{{"type", "reasoning_text"}, {"text", reasoning}}})},
         {"signature", "synthetic-signature+/=="},
         {"encrypted_content", nullptr},
-        {"format", "anthropic-claude-v1"},
+        {"format", "fixture-reasoning-v1"},
         {"provider_extension", {{"nullable", nullptr}, {"values", {1, true, "x"}}}}};
     const json commentary{{"id", "msg_commentary"},
                           {"type", "message"},
@@ -2108,7 +2108,7 @@ void test_responses_continuation_replays_original_output_before_tool_results() {
                      {"response", {{"status", "completed"}, {"output", output}}}});
         fake.start();
         MaiModelRequest request;
-        request.model = "anthropic/claude-fable-5.2";
+        request.model = "particle-ai/particle-1:free";
         request.reasoningEffort = "max";
         const Collected answer = runAgainst(fake, request);
         CHECK(answer.done);
@@ -2182,7 +2182,7 @@ void test_responses_continuation_uses_completed_items_without_terminal_output() 
         sse(json{{"type", "response.completed"}, {"response", {{"status", "completed"}}}});
     fake.start();
     MaiModelRequest request;
-    request.model = "anthropic/claude-fable-5.2";
+    request.model = "particle-ai/particle-1:free";
     const Collected answer = runAgainst(fake, request);
     CHECK(answer.done);
     CHECK(answer.reasoning == "Summary");
@@ -2206,7 +2206,7 @@ void test_responses_explicit_empty_terminal_does_not_recover_old_tool() {
                  {"response", {{"status", "completed"}, {"output", json::array()}}}});
     fake.start();
     MaiModelRequest request;
-    request.model = "anthropic/claude-fable-5.2";
+    request.model = "particle-ai/particle-1:free";
     const Collected answer = runAgainst(fake, request);
     CHECK(!answer.done);
     CHECK(answer.code == MaiErrorCode::Protocol);
@@ -2234,7 +2234,7 @@ void test_responses_item_snapshot_fallback_rejects_unfinished_visible_item() {
         sse(json{{"type", "response.completed"}, {"response", {{"status", "completed"}}}});
     fake.start();
     MaiModelRequest request;
-    request.model = "anthropic/claude-fable-5.2";
+    request.model = "particle-ai/particle-1:free";
     const Collected answer = runAgainst(fake, request);
     CHECK(answer.text == "Visible answer");
     CHECK(!answer.done);
@@ -2281,7 +2281,7 @@ void test_responses_never_publishes_continuation_or_tools_from_unsuccessful_outp
         fake.script = script;
         fake.start();
         MaiModelRequest request;
-        request.model = "anthropic/claude-fable-5.2";
+        request.model = "particle-ai/particle-1:free";
         const Collected answer = runAgainst(fake, request);
         CHECK(!answer.done);
         CHECK(answer.calls.empty());
@@ -2307,7 +2307,7 @@ void test_responses_cancel_during_state_callback_prevents_tool_delivery() {
     config.apiKey = "synthetic-cancel-key";
     auto client = makeMaiModelClient(config);
     MaiModelRequest request;
-    request.model = "anthropic/claude-fable-5.2";
+    request.model = "particle-ai/particle-1:free";
     std::atomic<bool> cancel{false};
     int states = 0, calls = 0;
     MaiStreamSink sink;
@@ -2328,7 +2328,7 @@ void test_responses_continuation_checks_source_and_rejects_corruption() {
                            {"response", {{"status", "completed"}, {"output", json::array()}}}});
     fake.start();
     MaiModelRequest request;
-    request.model = "anthropic/claude-fable-5.2";
+    request.model = "particle-ai/particle-1:free";
     MaiModelMessage assistant;
     assistant.role = MaiModelRole::Assistant;
     assistant.content = "Visible history";
@@ -2379,8 +2379,8 @@ void test_responses_foreign_continuation_uses_only_ordinary_history() {
         const char* targetModel;
     };
     const RouteCase cases[] = {
-        {"openrouter", "anthropic/claude-fable-5.2", "glm-5.4"},
-        {"openrouter", "anthropic/claude-fable-5.2", "deepseek-flash"},
+        {"openrouter", "particle-ai/particle-1:free", "glm-5.4"},
+        {"openrouter", "particle-ai/particle-1:free", "deepseek-flash"},
         {"deepseek", "deepseek-flash", "deepseek-v4-pro"},
     };
     FakeServer fake;
@@ -2451,66 +2451,49 @@ void test_glm_responses_completes_without_done_and_keeps_metadata_only_state() {
     }
 }
 
-// Opus 使用正式客户端入口核对型号能力与真实请求，不借用其它型号的声明或凭据。
-void test_opus_55_catalog_and_responses_request() {
-    const std::string model = "anthropic/claude-opus-5.5";
-    const auto info = maiCloudModelInfo(model);
-    CHECK(info && info->provider == "openrouter" && info->wire == MaiWireApi::Responses);
-    CHECK(info && info->supportsImages && info->supportsReasoningEffort);
-    CHECK(info && info->contextLimits.contextWindowTokens == 1000000);
-    CHECK(info && info->contextLimits.maxOutputTokens == 128000);
-    const auto limits = maiOfficialModelContextLimits("https://openrouter.ai/api/v1", model);
-    CHECK(limits.contextWindowTokens == 1000000 && limits.maxOutputTokens == 128000);
-    CHECK(!maiCloudModelInfo(model + "-preview"));
-    CHECK(maiReasoningEffortsForModel(model) ==
-          std::vector<std::string>({"low", "medium", "high", "xhigh", "max"}));
-    CHECK(maiNormalizeReasoningEffortForModel(model, "medium") == "medium");
-    CHECK(maiNormalizeReasoningEffortForModel(model, "xhigh") == "xhigh");
-    CHECK(maiNormalizeReasoningEffortForModel("deepseek-flash", "xhigh") == "high");
+// 旧配置、显式自定义路由和直接 Responses 客户端都不得把下架模型送往供应商。
+void test_retired_model_routes_stop_before_credentials_and_transport() {
     FakeServer fake;
     fake.script = sse(json{{"type", "response.completed"},
                            {"response", {{"status", "completed"}, {"output", json::array()}}}});
     fake.start();
-    MaiModelRequest request;
-    request.model = model;
-    request.sessionId = "owned_opus_session";
-    request.baseInstructions = "Keep this fixed instruction.";
-    MaiModelMessage user;
-    user.role = MaiModelRole::User;
-    user.content = "Check the selected model.";
-    request.messages.push_back(user);
-    request.tools = {{"lookup", "Read an owned fixture", R"({"type":"object"})"}};
-    for (const char* effort : {"low", "medium", "high", "xhigh", "max"}) {
-        request.reasoningEffort = effort;
-        CHECK(maiIsValidReasoningEffortForModel(model, effort));
-        CHECK(runAgainst(fake, request).done);
-        std::lock_guard<std::mutex> lock(fake.mutex);
-        const auto body = json::parse(fake.lastBody);
-        CHECK(wireValue(body, "/model") == model);
-        CHECK(wireValue(body, "/reasoning/effort") == effort);
-        CHECK(wireValue(body, "/session_id") == request.sessionId);
-        CHECK(wireValue(body, "/cache_control") == json({{"type", "ephemeral"}}));
-        CHECK(wireValue(body, "/instructions") == request.baseInstructions);
-        CHECK(wireValue(body, "/tools/0/name") == "lookup");
-        CHECK(wireValue(body, "/store") == false);
+    int reads = 0;
+    MaiModelRoute route;
+    route.modelNames = {
+        "anthropic/claude-fable-5.2",         "anthropic/claude-opus-5.5", "claude-sonnet-4",
+        "router/Anthropic/CLAUDE-haiku:beta", "vendor/claude-future",      "anthropic/custom"};
+    route.config.baseUrl = fake.base();
+    route.config.wire = MaiWireApi::Responses;
+    route.config.maxRetries = 0;
+    route.apiKeyProvider = [&] {
+        ++reads;
+        return "fixture-only";
+    };
+    auto client = makeMaiRoutedModelClient({{route}});
+    route.config.apiKey = "fixture-only";
+    auto direct = makeMaiResponsesClient(route.config);
+    const std::atomic<bool> cancel{false};
+    for (const auto& model : route.modelNames) {
+        CHECK(!maiCloudModelInfo(model));
+        CHECK(!maiIsValidReasoningEffortForModel(model, "xhigh"));
+        CHECK(!client->wireApiForModel(model));
+        MaiModelRequest request;
+        request.model = model;
+        CHECK(!direct->requestBodyBytes(request));
+        CHECK(direct->stream(request, {}, cancel).code() == MaiErrorCode::InvalidInput);
+        CHECK(client->stream(request, {}, cancel).code() == MaiErrorCode::InvalidInput);
     }
-    const auto before = fake.requestCount.load();
-    for (const char* effort : {"none", "invalid"}) {
-        request.reasoningEffort = effort;
-        CHECK(runAgainst(fake, request).code == MaiErrorCode::InvalidInput);
-    }
-    CHECK(fake.requestCount == before);
+    CHECK(reads == 0);
+    CHECK(fake.requestCount.load() == 0);
 }
 
-// 会话提示只增加已核供应商的顶层字段；工具 schema 本身含同名字段，不能对原始 JSON 搜索判定。
 void test_responses_cache_session_hints_preserve_the_original_request() {
     struct ProviderCase {
         const char* model;
         int hints;  // 0: 无提示；1: OpenRouter；2: GLM。
     };
     const ProviderCase cases[] = {
-        {"anthropic/claude-fable-5.2", 1},
-        {"anthropic/claude-opus-5.5", 1},
+        {"particle-ai/particle-1:free", 1},
         {"glm-5.4", 2},
         {"glm-5.3-flash", 2},
         {"deepseek-flash", 0},
@@ -2578,7 +2561,7 @@ void test_responses_cache_session_hints_preserve_the_original_request() {
             CHECK(wireValue(actual, "/instructions") == request.baseInstructions);
             if (item.hints == 1) {
                 CHECK(wireValue(actual, "/session_id") == sessions[index]);
-                CHECK(wireValue(actual, "/cache_control") == json({{"type", "ephemeral"}}));
+                CHECK(!actual.contains("cache_control"));
                 CHECK(!actual.contains("prompt_cache_key"));
             } else if (item.hints == 2) {
                 CHECK(wireValue(actual, "/prompt_cache_key") == sessions[index]);
@@ -2629,9 +2612,8 @@ void test_responses_cache_session_rejects_bad_ids_before_http() {
         marker + "\xC3\xA9",
         marker + "\xE7\x95\x8C",
     };
-    for (const char* model :
-         {"anthropic/claude-fable-5.2", "glm-5.4", "glm-5.3-flash", "deepseek-flash",
-          "deepseek-v4-pro", "unknown-fixture", "local:synthetic"}) {
+    for (const char* model : {"gpt-6.2-astra", "glm-5.4", "glm-5.3-flash", "deepseek-flash",
+                              "deepseek-v4-pro", "unknown-fixture", "local:synthetic"}) {
         FakeServer fake;
         fake.script = sse(json{{"type", "response.completed"},
                                {"response", {{"status", "completed"}, {"output", json::array()}}}});
@@ -2651,7 +2633,7 @@ void test_responses_cache_session_rejects_bad_ids_before_http() {
     }
 }
 
-// 免费主模型只使用精确免费 ID；目录能力不能靠前缀猜测或沿用付费 Fable 五档。
+// 免费主模型只使用精确免费 ID；目录能力不能靠前缀猜测或沿用付费 Astra 五档。
 void test_particle_free_primary_catalog_uses_the_exact_free_model() {
     const std::string model = "particle-ai/particle-1:free";
     const auto info = maiCloudModelInfo(model);
@@ -2680,7 +2662,7 @@ void test_particle_free_primary_catalog_uses_the_exact_free_model() {
 }
 
 // 即使普通调用没有 sessionId，免费请求仍须带完整零价约束并显式关闭增值插件。
-// 缓存路由只携带现有 ID；Claude 专用断点不能顺带发给另一供应商的模型。
+// 缓存路由只携带现有 ID；其他供应商的专用断点不能顺带发给另一供应商的模型。
 void test_particle_free_primary_wire_keeps_zero_price_guards_without_a_session() {
     FakeServer fake;
     fake.script = sse(json{{"type", "response.completed"},
@@ -2741,10 +2723,9 @@ void test_particle_free_primary_wire_keeps_zero_price_guards_without_a_session()
     CHECK(fake.requestCount.load() == 2);
 }
 
-// 增加免费型号不能改变旧供应商字段；Fable 的 Claude 缓存规则仍按原空/非空身份工作。
+// 增加免费型号不能改变旧供应商字段；仅保留现有供应商支持的缓存提示。
 void test_particle_free_primary_does_not_change_existing_provider_fields() {
-    for (const char* model :
-         {"anthropic/claude-fable-5.2", "glm-5.4", "deepseek-flash", "unknown-fixture"}) {
+    for (const char* model : {"glm-5.4", "deepseek-flash", "unknown-fixture"}) {
         FakeServer fake;
         fake.script = sse(json{{"type", "response.completed"},
                                {"response", {{"status", "completed"}, {"output", json::array()}}}});
@@ -2760,11 +2741,7 @@ void test_particle_free_primary_does_not_change_existing_provider_fields() {
             if (!body.is_object()) continue;
             CHECK(!body.contains("provider"));
             CHECK(!body.contains("plugins"));
-            if (std::string(model) == "anthropic/claude-fable-5.2" && !id.empty()) {
-                CHECK(wireValue(body, "/session_id") == id);
-                CHECK(wireValue(body, "/cache_control") == json({{"type", "ephemeral"}}));
-                CHECK(!body.contains("prompt_cache_key"));
-            } else if (std::string(model) == "glm-5.4" && !id.empty()) {
+            if (std::string(model) == "glm-5.4" && !id.empty()) {
                 CHECK(wireValue(body, "/prompt_cache_key") == id);
                 CHECK(!body.contains("session_id"));
                 CHECK(!body.contains("cache_control"));
@@ -2802,7 +2779,7 @@ void test_particle_free_primary_quota_errors_never_fall_back_to_paid_routes() {
             return std::string{"synthetic-free-route-key"};
         };
         MaiModelRoute paidRoute;
-        paidRoute.modelNames = {"anthropic/claude-fable-5.2"};
+        paidRoute.modelNames = {"fixture/paid"};
         paidRoute.config.baseUrl = paid.base();
         paidRoute.config.wire = MaiWireApi::Responses;
         paidRoute.apiKeyProvider = [&] {
@@ -2838,14 +2815,14 @@ void test_particle_free_primary_quota_errors_never_fall_back_to_paid_routes() {
     }
 }
 
-// Fable 五档是模型能力，不能用旧全局三档列表把 medium/xhigh 静默省略或映射成其它值。
-void test_fable_responses_preserves_all_five_reasoning_efforts() {
+// Astra 五档是模型能力，不能用旧全局三档列表把 medium/xhigh 静默省略或映射成其它值。
+void test_astra_responses_preserves_all_five_reasoning_efforts() {
     FakeServer fake;
     fake.script = sse(json{{"type", "response.completed"},
                            {"response", {{"status", "completed"}, {"output", json::array()}}}});
     fake.start();
     MaiModelRequest request;
-    request.model = "anthropic/claude-fable-5.2";
+    request.model = "gpt-6.2-astra";
     for (const char* effort : {"low", "medium", "high", "xhigh", "max"}) {
         request.reasoningEffort = effort;
         CHECK(runAgainst(fake, request).done);
@@ -2881,7 +2858,7 @@ void test_responses_rejects_unsupported_model_efforts_before_http() {
     }
     for (const char* effort : {"minimal", "none", "ultra"}) {
         MaiModelRequest request;
-        request.model = "anthropic/claude-fable-5.2";
+        request.model = "gpt-6.2-astra";
         request.reasoningEffort = effort;
         const Collected answer = runAgainst(fake, request);
         CHECK(!answer.done);
@@ -2897,8 +2874,8 @@ void test_cloud_effort_levels_reach_responses() {
     fake.script = sse(json{{"type", "response.completed"},
                            {"response", {{"status", "completed"}, {"output", json::array()}}}});
     fake.start();
-    for (const char* model : {"deepseek-flash", "deepseek-v4-pro", "glm-5.4", "glm-5.3-flash",
-                              "anthropic/claude-fable-5.2"}) {
+    for (const char* model :
+         {"deepseek-flash", "deepseek-v4-pro", "glm-5.4", "glm-5.3-flash", "gpt-6.2-astra"}) {
         for (const char* effort : {"low", "high", "max"}) {
             MaiModelRequest request;
             request.model = model;
@@ -2957,7 +2934,7 @@ void test_routed_models_keep_wire_key_and_failure_isolation() {
         return deepseekKey;
     };
     MaiModelRoute openrouterRoute;
-    openrouterRoute.modelNames = {"anthropic/claude-fable-5.2"};
+    openrouterRoute.modelNames = {"particle-ai/particle-1:free"};
     openrouterRoute.config.baseUrl = openrouter.base();
     openrouterRoute.config.wire = MaiWireApi::Responses;
     openrouterRoute.config.maxRetries = 0;
@@ -2969,7 +2946,7 @@ void test_routed_models_keep_wire_key_and_failure_isolation() {
     CHECK(client->wireApi() == MaiWireApi::Responses);
     CHECK(client->wireApiForModel("glm-5.4") == MaiWireApi::Responses);
     CHECK(client->wireApiForModel("deepseek-v4-pro") == MaiWireApi::Responses);
-    CHECK(client->wireApiForModel("anthropic/claude-fable-5.2") == MaiWireApi::Responses);
+    CHECK(client->wireApiForModel("particle-ai/particle-1:free") == MaiWireApi::Responses);
     CHECK(!client->wireApiForModel("glm-unknown"));
     CHECK(glmKeyReads == 0 && deepseekKeyReads == 0 && openrouterKeyReads == 0);
     std::atomic<bool> cancel{false};
@@ -2987,7 +2964,7 @@ void test_routed_models_keep_wire_key_and_failure_isolation() {
     output.content = "Result";
     request.messages.push_back(output);
     for (const char* model : {"glm-5.4", "deepseek-v4-pro", "glm-5.3-flash", "deepseek-flash",
-                              "anthropic/claude-fable-5.2"}) {
+                              "particle-ai/particle-1:free"}) {
         request.model = model;
         CHECK(!client->stream(request, {}, cancel));
     }
@@ -4640,8 +4617,8 @@ int main(int argc, char** argv) {
         test_default_retry_budget_matches_five_reconnects();
         return failures == 0 ? 0 : 1;
     }
-    if (argc == 2 && std::string(argv[1]) == "--opus-55") {
-        test_opus_55_catalog_and_responses_request();
+    if (argc == 2 && std::string(argv[1]) == "--retired-models") {
+        test_retired_model_routes_stop_before_credentials_and_transport();
         return failures == 0 ? 0 : 1;
     }
     if (argc == 2 && std::string(argv[1]) == "--image-preview") {
@@ -4672,7 +4649,7 @@ int main(int argc, char** argv) {
         return failures == 0 ? 0 : 1;
     }
     if (argc == 2 && std::string(argv[1]) == "--reasoning-efforts") {
-        test_fable_responses_preserves_all_five_reasoning_efforts();
+        test_astra_responses_preserves_all_five_reasoning_efforts();
         test_responses_rejects_unsupported_model_efforts_before_http();
         test_cloud_effort_levels_reach_responses();
         return failures == 0 ? 0 : 1;
@@ -4696,7 +4673,7 @@ int main(int argc, char** argv) {
         test_responses_continuation_checks_source_and_rejects_corruption();
         test_responses_foreign_continuation_uses_only_ordinary_history();
         test_glm_responses_completes_without_done_and_keeps_metadata_only_state();
-        test_fable_responses_preserves_all_five_reasoning_efforts();
+        test_astra_responses_preserves_all_five_reasoning_efforts();
         test_responses_rejects_unsupported_model_efforts_before_http();
         test_cloud_effort_levels_reach_responses();
         test_routed_models_keep_wire_key_and_failure_isolation();
@@ -4778,7 +4755,7 @@ int main(int argc, char** argv) {
     test_no_tools_field_when_empty();
     test_user_image_is_sent_as_multimodal_content();
     test_view_image_tool_pixels_reach_next_http_request();
-    test_opus_55_catalog_and_responses_request();
+    test_retired_model_routes_stop_before_credentials_and_transport();
     test_large_historical_image_uses_cached_bounded_preview();
     test_absolute_desktop_image_can_be_outside_the_workspace();
     test_missing_historical_image_does_not_break_later_turns();
@@ -4798,7 +4775,7 @@ int main(int argc, char** argv) {
     test_responses_continuation_checks_source_and_rejects_corruption();
     test_responses_foreign_continuation_uses_only_ordinary_history();
     test_glm_responses_completes_without_done_and_keeps_metadata_only_state();
-    test_fable_responses_preserves_all_five_reasoning_efforts();
+    test_astra_responses_preserves_all_five_reasoning_efforts();
     test_responses_cache_session_hints_preserve_the_original_request();
     test_responses_cache_session_rejects_bad_ids_before_http();
     test_responses_rejects_unsupported_model_efforts_before_http();

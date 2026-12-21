@@ -480,19 +480,20 @@ extension AIAssistantModel {
         } catch { require(false, "publisher fixture failed: " + error.localizedDescription) }
         uiTestSupport.sessionModelPublishHandler = nil
         await selectRemoteConversation(a)
-        await selectPrimaryModel(AIModelSettings.fableModel, reasoningEffort: "high")
-        if let fable = commands.last {
-            require(fable.2["action"] as? String == "set_model" &&
-                fable.2["model"] as? String == AIModelSettings.fableModel, "Fable did not target the owner model command")
-            var invalid = result(a, model: AIModelSettings.fableModel, effort: "high")
+        let expandedModel = "gpt-6.2-astra"
+        await selectPrimaryModel(expandedModel, reasoningEffort: "high")
+        if let astra = commands.last {
+            require(astra.2["action"] as? String == "set_model" &&
+                astra.2["model"] as? String == expandedModel, "Astra did not target the owner model command")
+            var invalid = result(a, model: expandedModel, effort: "high")
             invalid["wire"] = "unsupported_wire"
-            await deliverSessionModelUITestReceipt(owner: a, id: fable.1, result: invalid)
-            require(selectedRemote?.model != AIModelSettings.fableModel, "Fable accepted the wrong wire")
-            await deliverSessionModelUITestReceipt(owner: a, id: fable.1,
-                result: result(a, model: AIModelSettings.fableModel, effort: "high"))
-            require(settings.model == AIModelSettings.fableModel && settings.displayName == "Claude Fable 5.2" &&
-                selectedRemote?.wire == "responses", "Fable owner ACK was not projected")
-        } else { require(false, "Fable owner command missing") }
+            await deliverSessionModelUITestReceipt(owner: a, id: astra.1, result: invalid)
+            require(selectedRemote?.model != expandedModel, "Astra accepted the wrong wire")
+            await deliverSessionModelUITestReceipt(owner: a, id: astra.1,
+                result: result(a, model: expandedModel, effort: "high"))
+            require(settings.model == expandedModel && settings.displayName == "GPT-6.2 Astra" &&
+                selectedRemote?.wire == "responses", "Astra owner ACK was not projected")
+        } else { require(false, "Astra owner command missing") }
         // This exercises host command/ACK semantics with an owned peer, not a
         // claim that the pre-upgrade local CAPI accepts medium/xhigh.
         func capableResult(model: String, effort: String, fallback: String = "high") -> [String: Any] {
@@ -501,15 +502,15 @@ extension AIAssistantModel {
             value["defaultReasoningEffort"] = fallback
             return value
         }
-        require(availableReasoningEfforts == AIModelSettings.fableReasoningEfforts,
-                "legacy owner missing capabilities did not use exact Fable fallback")
+        require(availableReasoningEfforts == AIModelSettings.extendedReasoningEfforts,
+                "legacy owner missing capabilities did not use exact Astra fallback")
         for wanted in ["medium", "xhigh"] {
             let previous = settings.effectiveReasoningEffort
             await selectReasoningEffort(wanted)
             guard let firstAttempt = commands.last else { return }
-            require(firstAttempt.2["model"] as? String == AIModelSettings.fableModel &&
+            require(firstAttempt.2["model"] as? String == expandedModel &&
                     firstAttempt.2["reasoningEffort"] as? String == wanted,
-                    "Fable level was silently remapped before owner dispatch")
+                    "Astra level was silently remapped before owner dispatch")
             require(settings.effectiveReasoningEffort == previous, "selection committed before owner ACK")
             // An older owner can reject a new value; no optimistic success may leak through.
             await deliverSessionModelUITestReceipt(owner: a, id: firstAttempt.1,
@@ -518,9 +519,9 @@ extension AIAssistantModel {
             await selectReasoningEffort(wanted)
             guard let acceptedAttempt = commands.last else { return }
             await deliverSessionModelUITestReceipt(owner: a, id: acceptedAttempt.1,
-                result: capableResult(model: AIModelSettings.fableModel, effort: wanted))
+                result: capableResult(model: expandedModel, effort: wanted))
             require(settings.reasoningEffort == wanted && settings.effectiveReasoningEffort == wanted,
-                    "valid Fable effort ACK was rejected or normalized")
+                    "valid Astra effort ACK was rejected or normalized")
             await selectPrimaryModel("deepseek-flash")
             guard let switched = commands.last else { return }
             require(switched.2["model"] as? String == "deepseek-flash" &&
@@ -528,16 +529,16 @@ extension AIAssistantModel {
                     "model-only switch did not dispatch an atomic normalized pair")
             await deliverSessionModelUITestReceipt(owner: a, id: switched.1,
                 result: capableResult(model: "deepseek-flash", effort: wanted))
-            require(settings.model == AIModelSettings.fableModel && settings.reasoningEffort == wanted,
+            require(settings.model == expandedModel && settings.reasoningEffort == wanted,
                     "invalid DeepSeek effort ACK consumed the pending switch")
             var malformed = capableResult(model: "deepseek-flash", effort: "high")
-            malformed["supportedReasoningEfforts"] = AIModelSettings.fableReasoningEfforts
+            malformed["supportedReasoningEfforts"] = AIModelSettings.extendedReasoningEfforts
             await deliverSessionModelUITestReceipt(owner: a, id: switched.1, result: malformed)
-            require(settings.model == AIModelSettings.fableModel, "foreign capability list granted DeepSeek Fable levels")
+            require(settings.model == expandedModel, "foreign capability list granted DeepSeek Astra levels")
             var badDefault = capableResult(model: "deepseek-flash", effort: "high")
             badDefault["defaultReasoningEffort"] = "not-a-mode"
             await deliverSessionModelUITestReceipt(owner: a, id: switched.1, result: badDefault)
-            require(settings.model == AIModelSettings.fableModel, "unknown default metadata was silently accepted as high")
+            require(settings.model == expandedModel, "unknown default metadata was silently accepted as high")
             await deliverSessionModelUITestReceipt(owner: a, id: switched.1,
                 result: capableResult(model: "deepseek-flash", effort: "high"))
             require(settings.model == "deepseek-flash" && settings.effectiveReasoningEffort == "high",
@@ -546,18 +547,18 @@ extension AIAssistantModel {
             await selectPrimaryModel("deepseek-flash", reasoningEffort: wanted)
             require(commands.count == beforeInvalid && settings.effectiveReasoningEffort == "high",
                     "explicit invalid DeepSeek effort was coerced or dispatched")
-            await selectPrimaryModel(AIModelSettings.fableModel)
+            await selectPrimaryModel(expandedModel)
             guard let back = commands.last else { return }
             await deliverSessionModelUITestReceipt(owner: a, id: back.1,
-                result: capableResult(model: AIModelSettings.fableModel, effort: "high"))
+                result: capableResult(model: expandedModel, effort: "high"))
         }
         await selectReasoningEffort("")
         if let inherited = commands.last {
             await deliverSessionModelUITestReceipt(owner: a, id: inherited.1,
-                result: capableResult(model: AIModelSettings.fableModel, effort: "", fallback: "medium"))
+                result: capableResult(model: expandedModel, effort: "", fallback: "medium"))
             require(settings.reasoningEffort == "" && settings.effectiveReasoningEffort == "medium",
                     "empty inheritance was stored as an explicit high override")
-            // A historical DS page was captured before the Fable/empty ACK. Its
+            // A historical DS page was captured before the Astra/empty ACK. Its
             // normalized high default must not replace this accepted medium default.
             let delayed: [String: Any] = ["ok": true, "session": a.sessionID,
                 "model": "deepseek-flash", "reasoningEffort": "", "wire": "responses",
@@ -566,9 +567,9 @@ extension AIAssistantModel {
                     "completed": 1, "active": false, "parts": [["id": "owned-delayed-text", "kind": "text", "text": "Owned older page"]]]]]
             if let data = try? JSONSerialization.data(withJSONObject: delayed) {
                 deliverSessionModelUITestHistory(data, owner: a, older: true)
-                require(settings.model == AIModelSettings.fableModel && settings.reasoningEffort == "" &&
+                require(settings.model == expandedModel && settings.reasoningEffort == "" &&
                         settings.effectiveReasoningEffort == "medium",
-                        "delayed older DS page replaced accepted Fable inherited default")
+                        "delayed older DS page replaced accepted Astra inherited default")
             } else { require(false, "cannot encode owned older history fixture") }
             await selectPrimaryModel("deepseek-flash")
             if let normalized = commands.last {
@@ -583,19 +584,19 @@ extension AIAssistantModel {
                 "unknown default was normalized to high")
         var malformedSettings = AIModelSettings()
         malformedSettings.reasoningEffort = "not-a-mode"
-        malformedSettings.selectModel(AIModelSettings.fableModel)
+        malformedSettings.selectModel(expandedModel)
         require(malformedSettings.effectiveReasoningEffort == "not-a-mode" &&
                 !AIModelSettings.isValidReasoningEffort(malformedSettings.effectiveReasoningEffort,
                     for: malformedSettings.model), "settings getter silently converted an invalid explicit mode to high")
         // Missing/null old-owner defaults must not inherit another room's
-        // already-accepted Fable medium default through shared display state.
+        // already-accepted Astra medium default through shared display state.
         let savedOwnerHandler = uiTestSupport.sessionModelCommandHandler
         for usesNull in [false, true] {
             uiTestSupport.sessionModelCommandHandler = { [weak self] peer, id, payload in
                 guard let self else { throw CancellationError() }
                 if payload["action"] as? String == "get_session", peer.id == a.id || peer.id == b.id {
-                    var value = result(peer, model: AIModelSettings.fableModel, effort: "")
-                    value["supportedReasoningEfforts"] = AIModelSettings.fableReasoningEfforts
+                    var value = result(peer, model: expandedModel, effort: "")
+                    value["supportedReasoningEfforts"] = AIModelSettings.extendedReasoningEfforts
                     if peer.id == a.id { value["defaultReasoningEffort"] = "medium" }
                     else if usesNull { value["defaultReasoningEffort"] = NSNull() }
                     else { value.removeValue(forKey: "defaultReasoningEffort") }
@@ -603,7 +604,7 @@ extension AIAssistantModel {
                 } else if let savedOwnerHandler { try await savedOwnerHandler(peer, id, payload) }
             }
             await selectRemoteConversation(a)
-            require(settings.model == AIModelSettings.fableModel && settings.reasoningEffort == "" &&
+            require(settings.model == expandedModel && settings.reasoningEffort == "" &&
                     settings.effectiveReasoningEffort == "medium", "owner A inherited medium setup failed")
             await selectRemoteConversation(b)
             require(selectedRemote?.id == b.id && settings.reasoningEffort == "" &&

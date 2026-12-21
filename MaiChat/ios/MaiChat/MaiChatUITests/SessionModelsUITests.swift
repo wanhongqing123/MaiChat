@@ -129,7 +129,6 @@ final class SessionModelsUITests: XCTestCase {
         switch model {
         case "deepseek-flash", "deepseek-v4-pro": group = "deepseek"
         case "glm-5.4", "glm-5.3-flash": group = "glm"
-        case "anthropic/claude-fable-5.2", "anthropic/claude-opus-5.5": group = "claude"
         case let id where id.hasPrefix("gpt-"): group = "openai"
         default: return XCTFail("Unknown test model")
         }
@@ -141,14 +140,14 @@ final class SessionModelsUITests: XCTestCase {
         continueAfterFailure = false
         let glm = try SessionModelHTTPFixture(provider: .glm)
         let deepseek = try SessionModelHTTPFixture(provider: .deepseek)
-        let openrouter = try SessionModelHTTPFixture(provider: .openrouter)
+        let openai = try SessionModelHTTPFixture(provider: .openai)
         let app = XCUIApplication()
         app.launchArguments = ["--ai-ui-test", "--ai-session-reveal-ui-test", "--ai-session-model-ui-test",
             "-maichat.notification-preprompt-dismissed", "YES"]
         app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
         app.launchEnvironment["MAICHAT_SESSION_MODELS_GLM_PORT"] = String(glm.port)
         app.launchEnvironment["MAICHAT_SESSION_MODELS_DEEPSEEK_PORT"] = String(deepseek.port)
-        app.launchEnvironment["MAICHAT_SESSION_MODELS_OPENROUTER_PORT"] = String(openrouter.port)
+        app.launchEnvironment["MAICHAT_SESSION_MODELS_OPENAI_PORT"] = String(openai.port)
         app.launch(); defer { app.terminate() }
         let config = app.staticTexts["primary-ui-session-configuration"]
         XCTAssertTrue(config.waitForExistence(timeout: 30))
@@ -171,22 +170,20 @@ final class SessionModelsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["ai-primary-model-deepseek-v4-pro"].exists)
         XCTAssertFalse(app.buttons["ai-primary-model-anthropic/claude-opus-5.5"].exists)
         provider.tap()
-        let claude = app.buttons["ai-provider-claude"]
-        XCTAssertTrue(claude.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["ai-provider-openai"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["ai-provider-claude"].exists)
         for name in ["openai", "glm", "deepseek"] {
             XCTAssertTrue(app.buttons["ai-provider-" + name].exists)
         }
         XCTAssertFalse(app.buttons["ai-provider-particle"].exists)
         XCTAssertFalse(app.buttons["ai-provider-local"].exists)
         capture("provider-list")
-        claude.tap()
-        let fable = app.buttons["ai-primary-model-anthropic/claude-fable-5.2"]
-        XCTAssertTrue(fable.waitForExistence(timeout: 4))
-        XCTAssertTrue(app.buttons["ai-primary-model-anthropic/claude-opus-5.5"].exists)
+        app.buttons["ai-provider-glm"].tap()
+        XCTAssertTrue(app.buttons["ai-primary-model-glm-5.4"].waitForExistence(timeout: 4))
         XCTAssertFalse(app.buttons["ai-primary-model-deepseek-flash"].exists)
         XCTAssertFalse(app.buttons["ai-primary-model-particle-ai/particle-1:free"].exists)
         XCTAssertEqual(model.value as? String, "请选择型号")
-        capture("provider-claude")
+        capture("provider-glm")
         XCTAssertTrue((config.value as? String ?? "").contains("model:deepseek-flash;"))
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.55)).tap()
         XCTAssertTrue(provider.waitForNonExistence(timeout: 4))
@@ -195,21 +192,19 @@ final class SessionModelsUITests: XCTestCase {
         provider.tap()
         app.buttons["ai-provider-openai"].tap()
         XCTAssertTrue(app.buttons["ai-primary-model-gpt-6.1-sol"].waitForExistence(timeout: 4))
-        XCTAssertFalse(fable.exists)
+        XCTAssertFalse(app.buttons["ai-primary-model-anthropic/claude-fable-5.2"].exists)
         for modelID in ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"] {
             XCTAssertTrue(app.buttons["ai-primary-model-" + modelID].exists)
         }
         capture("openai-models")
-        provider.tap()
-        app.buttons["ai-provider-claude"].tap()
-        fable.tap()
+        app.buttons["ai-primary-model-gpt-6.2-astra"].tap()
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "value == %@", "Claude Fable 5.2"), object: model)],
+            predicate: NSPredicate(format: "value == %@", "GPT-6.2 Astra"), object: model)],
             timeout: 12), .completed)
-        XCTAssertEqual(provider.value as? String, "Claude")
-        XCTAssertTrue((config.value as? String ?? "").contains("model:anthropic/claude-fable-5.2;"))
+        XCTAssertEqual(provider.value as? String, "OpenAI")
+        XCTAssertTrue((config.value as? String ?? "").contains("model:gpt-6.2-astra;"))
         capture("provider-confirmed")
-        XCTAssertTrue(openrouter.requests().isEmpty && glm.requests().isEmpty && deepseek.requests().isEmpty)
+        XCTAssertTrue(openai.requests().isEmpty && glm.requests().isEmpty && deepseek.requests().isEmpty)
     }
 
     @MainActor
@@ -374,13 +369,13 @@ final class SessionModelsUITests: XCTestCase {
     }
 
     @MainActor
-    func testFableOffersFiveReasoningLevelsAndOtherModelsKeepThree() throws {
-        try checkFiveReasoningLevels(model: "anthropic/claude-fable-5.2")
+    func testAstraOffersFiveReasoningLevelsAndOtherModelsKeepThree() throws {
+        try checkFiveReasoningLevels(model: "gpt-6.2-astra")
     }
 
     @MainActor
-    func testOpusFiveReasoningLevelsUseTheOrdinaryOpenRouterRoute() throws {
-        try checkFiveReasoningLevels(model: "anthropic/claude-opus-5.5")
+    func testSolFiveReasoningLevelsUseTheOrdinaryOpenAIRoute() throws {
+        try checkFiveReasoningLevels(model: "gpt-6.2-sol")
     }
 
     @MainActor
@@ -388,14 +383,14 @@ final class SessionModelsUITests: XCTestCase {
         continueAfterFailure = false
         let glm = try SessionModelHTTPFixture(provider: .glm)
         let deepseek = try SessionModelHTTPFixture(provider: .deepseek)
-        let openrouter = try SessionModelHTTPFixture(provider: .openrouter)
+        let openai = try SessionModelHTTPFixture(provider: .openai)
         let app = XCUIApplication()
         app.launchArguments = ["--ai-ui-test", "--ai-session-reveal-ui-test", "--ai-session-model-ui-test",
             "-maichat.notification-preprompt-dismissed", "YES"]
         app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
         app.launchEnvironment["MAICHAT_SESSION_MODELS_GLM_PORT"] = String(glm.port)
         app.launchEnvironment["MAICHAT_SESSION_MODELS_DEEPSEEK_PORT"] = String(deepseek.port)
-        app.launchEnvironment["MAICHAT_SESSION_MODELS_OPENROUTER_PORT"] = String(openrouter.port)
+        app.launchEnvironment["MAICHAT_SESSION_MODELS_OPENAI_PORT"] = String(openai.port)
         app.launch(); defer { app.terminate() }
         XCTAssertTrue(app.textViews["ai-composer"].waitForExistence(timeout: 30))
         let panel = app.descendants(matching: .any)["ai-action-panel"]
@@ -417,7 +412,7 @@ final class SessionModelsUITests: XCTestCase {
                 predicate: NSPredicate(format: "enabled == true"), object: control)], timeout: 10), .completed)
             control.tap()
         }
-        app.buttons["更多"].tap(); openProvider("claude", in: app)
+        app.buttons["更多"].tap(); openProvider("openai", in: app)
         let choice = app.buttons["ai-primary-model-" + model]
         XCTAssertTrue(choice.waitForExistence(timeout: 5)); tapPanel(choice)
         let config = app.staticTexts["primary-ui-session-configuration"]
@@ -428,23 +423,23 @@ final class SessionModelsUITests: XCTestCase {
         let menu = app.descendants(matching: .any)["ai-effort-menu"]
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
         let image = XCTAttachment(screenshot: app.screenshot())
-        image.name = "claude-five-effort-menu-" + model.replacingOccurrences(of: "/", with: "-"); image.lifetime = .keepAlways; add(image)
-        XCTAssertEqual(menu.buttons.count, 5, "The selected Claude model requires five distinct reasoning levels")
+        image.name = "openai-five-effort-menu-" + model.replacingOccurrences(of: "/", with: "-"); image.lifetime = .keepAlways; add(image)
+        XCTAssertEqual(menu.buttons.count, 5, "The selected OpenAI model requires five distinct reasoning levels")
         for label in ["低", "中", "高", "超高", "最高"] {
-            XCTAssertTrue(menu.buttons[label].exists, "Missing Claude level: " + label)
+            XCTAssertTrue(menu.buttons[label].exists, "Missing OpenAI level: " + label)
         }
-        if model == "anthropic/claude-opus-5.5" {
+        if model == "gpt-6.2-sol" {
             tapPanel(menu.buttons["中"])
             XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate:
                 NSPredicate(format: "value CONTAINS %@", "effort:medium;"), object: config)],
                 timeout: 10), .completed)
             app.buttons["更多"].tap()
             app.textViews["ai-composer"].tap()
-            app.textViews["ai-composer"].typeText("Owned Opus route reply\n")
+            app.textViews["ai-composer"].typeText("Owned Sol route reply\n")
             XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate:
-                NSPredicate(format: "value CONTAINS %@", "Fixture OpenRouter reply (medium)"),
+                NSPredicate(format: "value CONTAINS %@", "Fixture OpenAI reply (medium)"),
                 object: app.staticTexts["primary-ui-model-output"])], timeout: 15), .completed)
-            let request = try XCTUnwrap(openrouter.requests().last)
+            let request = try XCTUnwrap(openai.requests().last)
             XCTAssertEqual(request["model"] as? String, model)
             XCTAssertEqual((request["reasoning"] as? [String: Any])?["effort"] as? String, "medium")
             XCTAssertFalse((request["session_id"] as? String ?? "").isEmpty)
@@ -469,7 +464,7 @@ final class SessionModelsUITests: XCTestCase {
         continueAfterFailure = false
         let glm = try SessionModelHTTPFixture(provider: .glm)
         let deepseek = try SessionModelHTTPFixture(provider: .deepseek)
-        let openrouter = try SessionModelHTTPFixture(provider: .openrouter)
+        let openai = try SessionModelHTTPFixture(provider: .openai)
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launchArguments = ["--ai-ui-test", "--ai-session-reveal-ui-test", "--ai-session-model-ui-test",
@@ -477,7 +472,7 @@ final class SessionModelsUITests: XCTestCase {
         app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
         app.launchEnvironment["MAICHAT_SESSION_MODELS_GLM_PORT"] = String(glm.port)
         app.launchEnvironment["MAICHAT_SESSION_MODELS_DEEPSEEK_PORT"] = String(deepseek.port)
-        app.launchEnvironment["MAICHAT_SESSION_MODELS_OPENROUTER_PORT"] = String(openrouter.port)
+        app.launchEnvironment["MAICHAT_SESSION_MODELS_OPENAI_PORT"] = String(openai.port)
         app.launchEnvironment["MAICHAT_FIXTURE_ORIENTATION"] = "left"
         app.launch(); defer { XCUIDevice.shared.orientation = .portrait; app.terminate() }
         XCTAssertTrue(app.textViews["ai-composer"].waitForExistence(timeout: 30))
@@ -488,15 +483,14 @@ final class SessionModelsUITests: XCTestCase {
         let more = app.buttons["更多"]
         XCTAssertTrue(more.waitForExistence(timeout: 10)); more.tap()
         let settings = app.buttons["ai-primary-model-settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 5)); openProvider("claude", in: app)
+        XCTAssertTrue(settings.waitForExistence(timeout: 5)); openProvider("openai", in: app)
         let panel = app.descendants(matching: .any)["ai-action-panel"]
         XCTAssertTrue(panel.waitForExistence(timeout: 5))
         XCTAssertLessThanOrEqual(panel.frame.maxY, app.frame.maxY + 1)
         XCTAssertGreaterThanOrEqual(panel.frame.minY + 1, app.frame.minY)
-        let fable = app.buttons["ai-primary-model-anthropic/claude-fable-5.2"]
-        if !fable.isHittable { panel.swipeUp() }
-        XCTAssertTrue(fable.isHittable, "Fable must be reachable in the cloud-model menu")
-        openProvider("openai", in: app)
+        let astra = app.buttons["ai-primary-model-gpt-6.2-astra"]
+        if !astra.isHittable { panel.swipeUp() }
+        XCTAssertTrue(astra.isHittable, "Astra must be reachable in the cloud-model menu")
         let luna = app.buttons["ai-primary-model-gpt-6-luna"]
         if !luna.isHittable { panel.swipeUp() }
         XCTAssertTrue(luna.isHittable, "Last model must be reachable by scrolling inside the viewport")
@@ -519,7 +513,7 @@ final class SessionModelsUITests: XCTestCase {
         continueAfterFailure = false
         let glm = try SessionModelHTTPFixture(provider: .glm)
         let deepseek = try SessionModelHTTPFixture(provider: .deepseek)
-        let openrouter = try SessionModelHTTPFixture(provider: .openrouter)
+        let openai = try SessionModelHTTPFixture(provider: .openai)
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launchArguments = ["--ai-ui-test", "--ai-session-reveal-ui-test", "--ai-session-model-ui-test",
@@ -529,7 +523,7 @@ final class SessionModelsUITests: XCTestCase {
         app.launchEnvironment["no_proxy"] = "*"
         app.launchEnvironment["MAICHAT_SESSION_MODELS_GLM_PORT"] = String(glm.port)
         app.launchEnvironment["MAICHAT_SESSION_MODELS_DEEPSEEK_PORT"] = String(deepseek.port)
-        app.launchEnvironment["MAICHAT_SESSION_MODELS_OPENROUTER_PORT"] = String(openrouter.port)
+        app.launchEnvironment["MAICHAT_SESSION_MODELS_OPENAI_PORT"] = String(openai.port)
         app.launch(); defer { app.terminate() }
         XCUIDevice.shared.orientation = .portrait
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in app.frame.height > app.frame.width }, object: app)], timeout: 10), .completed)
@@ -614,46 +608,46 @@ final class SessionModelsUITests: XCTestCase {
         chooseModel("glm-5.3-flash"); chooseEffort("高"); require("glm-5.3-flash", "high")
         closePanel(); selectSession(b); require("deepseek-v4-pro", "max")
         let separate = XCTAttachment(screenshot: app.screenshot()); separate.name = "session-B-pro-max-isolated"; separate.lifetime = .keepAlways; add(separate)
-        // A third ordinary session exercises OpenRouter without changing either existing session or the default.
+        // A third ordinary session exercises OpenAI without changing either existing session or the default.
         let c = try createSession()
         require("deepseek-flash", "high")
-        let fable = "anthropic/claude-fable-5.2"
-        chooseModel(fable)
+        let astra = "gpt-6.2-astra"
+        chooseModel(astra)
         for (value, label) in [("low", "低"), ("medium", "中"), ("high", "高"), ("xhigh", "超高"), ("max", "最高")] {
-            chooseEffort(label); require(fable, value)
+            chooseEffort(label); require(astra, value)
             closePanel(); composer.tap(); composer.typeText("Reply at " + value + "\n")
             XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "value CONTAINS %@", "Fixture OpenRouter reply (" + value + ")"),
+                predicate: NSPredicate(format: "value CONTAINS %@", "Fixture OpenAI reply (" + value + ")"),
                 object: app.staticTexts["primary-ui-model-output"])], timeout: 15), .completed)
         }
         for (value, label) in [("medium", "中"), ("xhigh", "超高")] {
-            chooseEffort(label); require(fable, value)
+            chooseEffort(label); require(astra, value)
             chooseModel("deepseek-flash"); require("deepseek-flash", "high")
             XCTAssertTrue((config.value as? String ?? "").contains("stored-effort:high;"),
-                          "Model-only switch must atomically persist high after a Fable-only level")
-            chooseModel(fable)
+                          "Model-only switch must atomically persist high after a Astra-only level")
+            chooseModel(astra)
         }
-        chooseEffort("最高"); require(fable, "max")
+        chooseEffort("最高"); require(astra, "max")
         closePanel()
         let routed = XCTAttachment(screenshot: app.screenshot())
-        routed.name = "session-C-fable-responses"; routed.lifetime = .keepAlways; add(routed)
+        routed.name = "session-C-astra-responses"; routed.lifetime = .keepAlways; add(routed)
         selectSession(a); require("glm-5.3-flash", "high")
         selectSession(b); require("deepseek-v4-pro", "max")
-        selectSession(c); require(fable, "max")
+        selectSession(c); require(astra, "max")
         app.terminate(); app.launch()
         XCTAssertTrue(config.waitForExistence(timeout: 30))
         selectSession(a); require("glm-5.3-flash", "high")
         selectSession(b); require("deepseek-v4-pro", "max")
-        selectSession(c); require(fable, "max")
+        selectSession(c); require(astra, "max")
         let restored = XCTAttachment(screenshot: app.screenshot())
-        restored.name = "session-C-fable-native-wire-after-relaunch"; restored.lifetime = .keepAlways; add(restored)
+        restored.name = "session-C-astra-native-wire-after-relaunch"; restored.lifetime = .keepAlways; add(restored)
         XCTAssertTrue(glm.requests().contains { $0["model"] as? String == "glm-5.4" && ($0["reasoning"] as? [String: Any])?["effort"] as? String == "low" })
         XCTAssertTrue(deepseek.requests().contains { $0["model"] as? String == "deepseek-v4-pro" && ($0["reasoning"] as? [String: Any])?["effort"] as? String == "max" })
         for value in ["low", "medium", "high", "xhigh", "max"] {
-            XCTAssertTrue(openrouter.requests().contains { $0["model"] as? String == fable &&
+            XCTAssertTrue(openai.requests().contains { $0["model"] as? String == astra &&
                 ($0["reasoning"] as? [String: Any])?["effort"] as? String == value &&
                 $0["input"] is [Any] && $0["messages"] == nil && $0["thinking"] == nil },
-                "Native Responses request did not preserve exact Fable effort: " + value)
+                "Native Responses request did not preserve exact Astra effort: " + value)
         }
         XCTAssertFalse(deepseek.requests().contains {
             ["medium", "xhigh"].contains(($0["reasoning"] as? [String: Any])?["effort"] as? String ?? "")

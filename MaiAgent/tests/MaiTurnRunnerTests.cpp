@@ -816,7 +816,7 @@ void test_runner_session_identity_survives_tools_and_final_answer_recovery() {
     auto* observedTool = tool.get();
     tools->add(std::move(tool));
     MaiAgent::Options options;
-    options.defaultModel = "anthropic/claude-fable-5.2";
+    options.defaultModel = "gpt-6.2-astra";
     options.reasoningEffort = "medium";
     options.baseInstructions = "Keep the original instructions and reference order.";
     MaiAgent agent(makeMaiMemoryStore(), std::move(model), std::move(tools), options);
@@ -975,8 +975,8 @@ void test_reasoning_goes_to_its_own_part() {
 MaiModelContinuationState syntheticContinuation(bool withTools, bool finalResponse) {
     MaiModelContinuationState state;
     state.format = "responses.output.v1";
-    state.provider = "openrouter";
-    state.model = "anthropic/claude-fable-5.2";
+    state.provider = "openai";
+    state.model = "gpt-6.2-astra";
     if (finalResponse) {
         state.payload = R"([{"id":"rs_final","type":"reasoning",)"
                         R"("encrypted_content":"synthetic-final-cipher",)"
@@ -1126,7 +1126,7 @@ struct ContinuationRunnerFixture {
         : store(std::move(selectedStore)) {
         session.id = "ses_response_continuation";
         session.title = "Synthetic continuation test";
-        session.model = "anthropic/claude-fable-5.2";
+        session.model = "gpt-6.2-astra";
         store->putSession(session);
         MaiMessage user;
         user.id = "msg_continuation_user";
@@ -3326,27 +3326,27 @@ void test_runner_efforts_follow_the_actual_model_and_preserve_invalid_errors() {
             CHECK(request.reasoningEffort == expectedEffort);
         }
     };
-    const std::string fable = "anthropic/claude-fable-5.2";
+    const std::string astra = "gpt-6.2-astra";
     for (const auto& effort : {"low", "medium", "high", "xhigh", "max"}) {
-        runCase(fable, effort, "deepseek-flash", "unknown-default", false, true, effort);
-        runCase("", "", fable, effort, false, true, effort);
-        runCase(fable, "", "deepseek-flash", effort, true, true, effort);
+        runCase(astra, effort, "deepseek-flash", "unknown-default", false, true, effort);
+        runCase("", "", astra, effort, false, true, effort);
+        runCase(astra, "", "deepseek-flash", effort, true, true, effort);
     }
     for (const auto& model : {"glm-5.4", "glm-5.3-flash", "deepseek-flash", "deepseek-v4-pro"}) {
         for (const auto& effort : {"low", "high", "max"})
-            runCase(model, effort, fable, "xhigh", false, true, effort);
+            runCase(model, effort, astra, "xhigh", false, true, effort);
         for (const auto& effort : {"medium", "xhigh"}) {
             // 兼容已保存值及宿主继承值；只按当前请求实际型号归一，不回写全局偏好。
-            runCase(model, effort, fable, "low", false, true, "high");
-            runCase(model, "", fable, effort, false, true, "high");
+            runCase(model, effort, astra, "low", false, true, "high");
+            runCase(model, "", astra, effort, false, true, "high");
             runCase("", "", model, effort, true, true, "high");
         }
     }
     for (const auto& invalid : {"unknown-effort", "none", "MEDIUM"}) {
-        runCase(fable, invalid, fable, "low", false, false, "");
-        runCase("deepseek-flash", "", fable, invalid, true, false, "");
+        runCase(astra, invalid, astra, "low", false, false, "");
+        runCase("deepseek-flash", "", astra, invalid, true, false, "");
     }
-    runCase(fable, "", fable, "", false, true, "");
+    runCase(astra, "", astra, "", false, true, "");
 }
 
 // 两会话共用客户端时仍把选择写入各自会话；活动轮次/工具上下文使用固定配置。

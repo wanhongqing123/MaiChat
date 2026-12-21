@@ -7,6 +7,7 @@
 #include <map>
 #include <utility>
 
+#include "MaiCloudModelCatalog.h"
 #include "MaiResponsesClient.h"
 
 namespace {
@@ -131,6 +132,8 @@ private:
     }
 
     const MaiModelRoute* findRoute(const std::string& model) const {
+        // 自定义路由同样适用，在读取提供商凭据或创建客户端之前拦截。
+        if (maiIsRetiredCloudModel(model)) return nullptr;
         for (const auto& route : mConfig.routes) {
             if (std::find(route.modelNames.begin(), route.modelNames.end(), model) !=
                 route.modelNames.end())

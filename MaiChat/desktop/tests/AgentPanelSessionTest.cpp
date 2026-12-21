@@ -1119,22 +1119,22 @@ void AgentPanelSessionTest::headerProviderFollowsEffectiveSessionModel() {
         {QStringLiteral("gpt-6.1-sol"), QStringLiteral("OpenAI")},
         {QStringLiteral("deepseek-flash"), QStringLiteral("DeepSeek")},
         {QStringLiteral("glm-5.4"), QStringLiteral("智谱 GLM")},
-        {QStringLiteral("anthropic/claude-opus-5.5"), QStringLiteral("OpenRouter")},
+        {QStringLiteral("gpt-6.2-sol"), QStringLiteral("OpenAI")},
         {QStringLiteral("owned-custom-model"), QStringLiteral("提供商未确认")}};
     for (const auto& item : cases) {
         QVERIFY(harness.controller->setModel(harness.mine, item.first));
         harness.panel->refreshModelConfiguration();
-        QCOMPARE(provider->text(), item.second);
+        QTRY_COMPARE(provider->text(), item.second);
         QVERIFY(provider->isVisibleTo(harness.panel.get()));
         QVERIFY(provider->toolTip().contains(item.first));
     }
     QVERIFY(harness.controller->setModel(harness.other, QStringLiteral("gpt-6.1-sol")));
     harness.panel->openSession(harness.other);
-    QCOMPARE(provider->text(), QStringLiteral("OpenAI"));
+    QTRY_COMPARE(provider->text(), QStringLiteral("OpenAI"));
     harness.panel->setModelLabel(QStringLiteral("正在连接模型"), false);
-    QCOMPARE(provider->text(), QStringLiteral("OpenAI"));
+    QTRY_COMPARE(provider->text(), QStringLiteral("OpenAI"));
     harness.panel->openSession(harness.mine);
-    QCOMPARE(provider->text(), QStringLiteral("提供商未确认"));
+    QTRY_COMPARE(provider->text(), QStringLiteral("提供商未确认"));
     harness.panel->openSession(harness.other);
     const QString evidence = qEnvironmentVariable("MAICHAT_AGENT_EVIDENCE_DIR");
     if (!evidence.isEmpty()) {
@@ -2365,15 +2365,17 @@ void AgentPanelSessionTest::mainModelChoicesStaySeparateFromReasoningEffort() {
     QVERIFY(effort);
     QTest::mouseClick(effort, Qt::LeftButton);
     auto* high = actions->findChild<QPushButton*>(QStringLiteral("agentEffortOption-high"));
-    QVERIFY(high && high->isVisible() && high->isChecked());
+    QTRY_VERIFY(high && high->isVisible() && high->isChecked());
     QTest::mouseClick(models, Qt::LeftButton);
     QVERIFY(!high->isVisible());
     const QStringList ids{QStringLiteral("glm-5.4"),
                           QStringLiteral("glm-5.3-flash"),
                           QStringLiteral("deepseek-flash"),
                           QStringLiteral("deepseek-v4-pro"),
-                          QStringLiteral("anthropic/claude-fable-5.2"),
-                          QStringLiteral("anthropic/claude-opus-5.5"), QStringLiteral("gpt-6.1-sol")};
+                          QStringLiteral("gpt-6.2-astra"),
+                          QStringLiteral("gpt-6.2-sol"), QStringLiteral("gpt-6.1-sol")};
+    QVERIFY(!actions->findChild<QPushButton*>(QStringLiteral("agentModelOption-anthropic/claude-fable-5.2")));
+    QVERIFY(!actions->findChild<QPushButton*>(QStringLiteral("agentModelOption-anthropic/claude-opus-5.5")));
     for (const QString& id : ids) {
         auto* option = actions->findChild<QPushButton*>(QStringLiteral("agentModelOption-") + id);
         QVERIFY2(option && option->isVisible(), qPrintable(id));
@@ -2387,29 +2389,29 @@ void AgentPanelSessionTest::mainModelChoicesStaySeparateFromReasoningEffort() {
     QVERIFY(captureAgentFixture(*actions, QStringLiteral("openai-sol-model-choices")));
     QSignalSpy modelChanged(harness.panel.get(), &AgentChatPanel::modelChangeRequested);
     QSignalSpy effortChanged(harness.panel.get(), &AgentChatPanel::reasoningEffortChangeRequested);
-    auto* pro = actions->findChild<QPushButton*>(QStringLiteral("agentModelOption-anthropic/claude-fable-5.2"));
+    auto* pro = actions->findChild<QPushButton*>(QStringLiteral("agentModelOption-gpt-6.2-astra"));
     QTest::mouseClick(pro, Qt::LeftButton);
     QCOMPARE(modelChanged.count(), 1);
-    QCOMPARE(modelChanged.first().first().toString(), QStringLiteral("anthropic/claude-fable-5.2"));
+    QCOMPARE(modelChanged.first().first().toString(), QStringLiteral("gpt-6.2-astra"));
     QCOMPARE(effortChanged.count(), 0);
     QVERIFY(!actions->isVisible());
     MaiSession session;
     QVERIFY(harness.controller->agent().getSession(harness.mine.toStdString(), session));
-    QCOMPARE(QString::fromStdString(session.model), QStringLiteral("anthropic/claude-fable-5.2"));
+    QCOMPARE(QString::fromStdString(session.model), QStringLiteral("gpt-6.2-astra"));
     auto* value = actions->findChild<QLabel*>(QStringLiteral("agentModelValue"));
     QVERIFY(value);
-    QCOMPARE(value->text(), QStringLiteral("anthropic/claude-fable-5.2"));
+    QTRY_COMPARE(value->text(), QStringLiteral("GPT-6.2 Astra"));
     QTest::mouseClick(more, Qt::LeftButton);
-    auto* opus = actions->findChild<QPushButton*>(QStringLiteral("agentModelOption-anthropic/claude-opus-5.5"));
-    QVERIFY(opus);
-    if (!opus->isVisible()) QTest::mouseClick(models, Qt::LeftButton);
-    QVERIFY(opus->isVisible());
-    QTest::mouseClick(opus, Qt::LeftButton);
+    auto* sol62 = actions->findChild<QPushButton*>(QStringLiteral("agentModelOption-gpt-6.2-sol"));
+    QVERIFY(sol62);
+    if (!sol62->isVisible()) QTest::mouseClick(models, Qt::LeftButton);
+    QVERIFY(sol62->isVisible());
+    QTest::mouseClick(sol62, Qt::LeftButton);
     QCOMPARE(modelChanged.count(), 2);
-    QCOMPARE(modelChanged.last().first().toString(), QStringLiteral("anthropic/claude-opus-5.5"));
+    QCOMPARE(modelChanged.last().first().toString(), QStringLiteral("gpt-6.2-sol"));
     QCOMPARE(effortChanged.count(), 0);
     QVERIFY(harness.controller->agent().getSession(harness.mine.toStdString(), session));
-    QCOMPARE(QString::fromStdString(session.model), QStringLiteral("anthropic/claude-opus-5.5"));
+    QCOMPARE(QString::fromStdString(session.model), QStringLiteral("gpt-6.2-sol"));
     QTest::mouseClick(more, Qt::LeftButton);
     auto* sol = actions->findChild<QPushButton*>(QStringLiteral("agentModelOption-gpt-6.1-sol"));
     QVERIFY(sol);
@@ -2422,12 +2424,12 @@ void AgentPanelSessionTest::mainModelChoicesStaySeparateFromReasoningEffort() {
     QCOMPARE(effortChanged.count(), 0);
     QVERIFY(harness.controller->agent().getSession(harness.mine.toStdString(), session));
     QCOMPARE(QString::fromStdString(session.model), QStringLiteral("gpt-6.1-sol"));
-    QCOMPARE(value->text(), QStringLiteral("GPT-6.1 Sol"));
+    QTRY_COMPARE(value->text(), QStringLiteral("GPT-6.1 Sol"));
 }
 
 void AgentPanelSessionTest::mainModelEffortOptionsFollowTheSelectedModel_data() {
     QTest::addColumn<QString>("model");
-    QTest::newRow("fable") << QStringLiteral("anthropic/claude-fable-5.2");
+    QTest::newRow("astra") << QStringLiteral("gpt-6.2-astra");
     QTest::newRow("openai-sol") << QStringLiteral("gpt-6.1-sol");
 }
 
@@ -2437,11 +2439,14 @@ void AgentPanelSessionTest::mainModelEffortOptionsFollowTheSelectedModel() {
     QVERIFY(harness.controller->setSessionModelConfiguration(harness.mine, model, QStringLiteral("medium")));
     harness.panel->openSession(harness.mine);
     QVERIFY(QTest::qWaitForWindowExposed(harness.panel.get()));
+    // Session history and its model metadata reach the panel asynchronously.
+    auto* selected = harness.panel->findChild<QPushButton*>(QStringLiteral("agentModelOption-") + model);
+    QTRY_VERIFY(selected && selected->isChecked());
     if (model == QStringLiteral("gpt-6.1-sol")) {
         auto* value = harness.panel->findChild<QLabel*>(QStringLiteral("agentModelValue"));
         auto* option = harness.panel->findChild<QPushButton*>(QStringLiteral("agentModelOption-gpt-6.1-sol"));
         QVERIFY(value && option);
-        QCOMPARE(value->text(), QStringLiteral("GPT-6.1 Sol"));
+        QTRY_COMPARE(value->text(), QStringLiteral("GPT-6.1 Sol"));
         QCOMPARE(option->text(), QStringLiteral("GPT-6.1 Sol"));
         QVERIFY(option->isChecked());
     }
@@ -2463,16 +2468,16 @@ void AgentPanelSessionTest::mainModelEffortOptionsFollowTheSelectedModel() {
         QCOMPARE(option->text(), effort.second);
         QCOMPARE(option->isChecked(), effort.first == QStringLiteral("medium"));
     }
-    QCOMPARE(section->accessibleName(), QStringLiteral("思考强度：中"));
+    QTRY_COMPARE(section->accessibleName(), QStringLiteral("思考强度：中"));
     if (model == QStringLiteral("gpt-6.1-sol"))
         QVERIFY(captureAgentFixture(*actions, QStringLiteral("openai-sol-five-efforts")));
     QVERIFY(harness.controller->setSessionModelConfiguration(harness.mine, model, QStringLiteral("xhigh")));
     harness.panel->refreshModelConfiguration();
-    QCOMPARE(section->accessibleName(), QStringLiteral("思考强度：超高"));
+    QTRY_COMPARE(section->accessibleName(), QStringLiteral("思考强度：超高"));
     QVERIFY(harness.panel->applySelectedModel(QStringLiteral("deepseek-flash")));
     auto* high = actions->findChild<QPushButton*>(QStringLiteral("agentEffortOption-high"));
-    QVERIFY(high && high->isVisible() && high->isChecked());
-    QCOMPARE(section->accessibleName(), QStringLiteral("思考强度：高"));
+    QTRY_VERIFY(high && high->isVisible() && high->isChecked());
+    QTRY_COMPARE(section->accessibleName(), QStringLiteral("思考强度：高"));
     for (const auto& effort : {QStringLiteral("medium"), QStringLiteral("xhigh")}) {
         auto* option = actions->findChild<QPushButton*>(QStringLiteral("agentEffortOption-") + effort);
         QVERIFY(!option || !option->isVisible());
@@ -2486,11 +2491,11 @@ void AgentPanelSessionTest::mainModelValueFollowsTheSelectedSession() {
     harness.panel->openSession(harness.mine);
     auto* value = harness.panel->findChild<QLabel*>(QStringLiteral("agentModelValue"));
     QVERIFY2(value, "The main-model value must be projected from the selected session.");
-    QCOMPARE(value->text(), QStringLiteral("glm-5.3-flash"));
+    QTRY_COMPARE(value->text(), QStringLiteral("glm-5.3-flash"));
     harness.panel->openSession(harness.other);
-    QCOMPARE(value->text(), QStringLiteral("deepseek-v4-pro"));
+    QTRY_COMPARE(value->text(), QStringLiteral("deepseek-v4-pro"));
     harness.panel->openSession(harness.mine);
-    QCOMPARE(value->text(), QStringLiteral("glm-5.3-flash"));
+    QTRY_COMPARE(value->text(), QStringLiteral("glm-5.3-flash"));
 
     // An explicit future-session default must not copy the just-selected page.
     QVERIFY(harness.controller->setDefaultModel(QStringLiteral("deepseek-flash")));
@@ -2499,7 +2504,7 @@ void AgentPanelSessionTest::mainModelValueFollowsTheSelectedSession() {
     harness.panel->openNewSessionInDirectory(workspace.path());
     QVERIFY(harness.panel->sessionId() != harness.mine &&
             harness.panel->sessionId() != harness.other);
-    QCOMPARE(value->text(), QStringLiteral("deepseek-flash"));
+    QTRY_COMPARE(value->text(), QStringLiteral("deepseek-flash"));
     MaiSession first, other;
     QVERIFY(harness.controller->agent().getSession(harness.mine.toStdString(), first));
     QVERIFY(harness.controller->agent().getSession(harness.other.toStdString(), other));

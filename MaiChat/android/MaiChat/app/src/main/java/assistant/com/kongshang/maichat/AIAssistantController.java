@@ -1081,7 +1081,6 @@ public final class AIAssistantController {
     private String cloudKey(String model) {
         if (testEndpoint != null) return "test-key";
         if (AIAssistantModelSettings.OPENAI.containsKey(model)) return modelProviderKey("openai");
-        if (AIAssistantModelSettings.isOpenRouterModel(model)) return modelProviderKey("openrouter");
         if ("deepseek-flash".equals(model) || "deepseek-v4-pro".equals(model)) return modelProviderKey("deepseek");
         if ("glm-5.4".equals(model) || "glm-5.3-flash".equals(model)) return modelProviderKey("glm");
         return "";
@@ -3391,7 +3390,7 @@ public final class AIAssistantController {
             publishState();
             try {
                 // Core keeps compatible effort/inheritance, and atomically saves high when a
-                // model-only change leaves Fable's medium/xhigh for a model with three efforts.
+                // model-only change leaves medium/xhigh for a model with three efforts.
                 // Sending a displayed fallback here would make an inherited value explicit.
                 applySessionModel(clicked, name, null);
                 success = true;

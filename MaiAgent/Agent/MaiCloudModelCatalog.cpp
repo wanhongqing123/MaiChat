@@ -17,11 +17,16 @@ bool isOpenAiChatModel(const std::string& model) {
     return std::find(names.begin(), names.end(), model) != names.end();
 }
 
-bool hasFiveEfforts(const std::string& model) {
-    return isOpenAiChatModel(model) || model == "anthropic/claude-fable-5.2" ||
-           model == "anthropic/claude-opus-5.5";
-}
 }  // namespace
+
+// 旧会话、第三方路由（含命名空间和变体）也需拒绝。仅检查型号，绝不扫描正文。
+bool maiIsRetiredCloudModel(const std::string& model) {
+    std::string lower = model;
+    for (char& c : lower)
+        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    return lower.find("claude") != std::string::npos ||
+           lower.find("anthropic") != std::string::npos;
+}
 
 std::optional<MaiCloudModelInfo> maiCloudModelInfo(const std::string& model) {
     // 2026-11-27 官方模型页和 /models 文档；主聊天协议是产品选择，不是 Key 格式推断。
@@ -37,10 +42,6 @@ std::optional<MaiCloudModelInfo> maiCloudModelInfo(const std::string& model) {
         return MaiCloudModelInfo{
             model, "deepseek",       MaiWireApi::Responses, model == "deepseek-flash",
             true,  {1048576, 393216}};
-    // https://openrouter.ai/anthropic/claude-opus-5.5；两型号均支持图像、工具和五档推理。
-    if (model == "anthropic/claude-fable-5.2" || model == "anthropic/claude-opus-5.5")
-        return MaiCloudModelInfo{model, "openrouter", MaiWireApi::Responses,
-                                 true,  true,         {1000000, 128000}};
     // 免费端点必须保留精确后缀，不能用同名收费型号替代。能力及实际三档由一手文档核对。
     // https://openrouter.ai/particle-ai/particle-1:free
     // https://docs.particle.ai/models
@@ -65,17 +66,17 @@ bool maiIsValidReasoningEffort(const std::string& effort) {
 
 std::vector<std::string> maiReasoningEffortsForModel(const std::string& model) {
     // 六款 OpenAI 型号统一开放这五档，不下发部分型号拒绝的 none。
-    if (hasFiveEfforts(model)) return {"low", "medium", "high", "xhigh", "max"};
+    if (isOpenAiChatModel(model)) return {"low", "medium", "high", "xhigh", "max"};
     return {"low", "high", "max"};
 }
 
 bool maiIsValidReasoningEffortForModel(const std::string& model, const std::string& effort) {
     return maiIsValidReasoningEffort(effort) ||
-           (hasFiveEfforts(model) && (effort == "medium" || effort == "xhigh"));
+           (isOpenAiChatModel(model) && (effort == "medium" || effort == "xhigh"));
 }
 
 std::string maiNormalizeReasoningEffortForModel(const std::string& model,
                                                 const std::string& effort) {
-    if (!hasFiveEfforts(model) && (effort == "medium" || effort == "xhigh")) return "high";
+    if (!isOpenAiChatModel(model) && (effort == "medium" || effort == "xhigh")) return "high";
     return effort;
 }

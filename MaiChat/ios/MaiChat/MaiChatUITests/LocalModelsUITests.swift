@@ -27,7 +27,7 @@ final class LocalModelsUITests: XCTestCase {
         XCTAssertEqual(group.buttons.count, 4)
         XCTAssertFalse(app.buttons["ai-provider-local"].exists)
         XCTAssertFalse(app.buttons["ai-provider-particle"].exists)
-        for name in ["openai", "deepseek", "glm", "claude"] {
+        for name in ["openai", "deepseek", "glm"] {
             app.buttons["ai-provider-" + name].tap()
             let models = app.descendants(matching: .any)["ai-primary-model-menu"]
             XCTAssertTrue(models.waitForExistence(timeout: 5))

@@ -99,10 +99,12 @@ public final class AIAssistantActionMenuTest {
         for (boolean remote : new boolean[]{false, true}) {
             AIAssistantActionMenu menu = menu(remote);
             click(menu, "主模型");
-            assertNotNull(option(menu, "Claude Opus 5.5"));
-            option(menu, "Claude Opus 5.5").performClick();
-            assertEquals("anthropic/claude-opus-5.5", modelSelections.get(modelSelections.size() - 1));
-            menu.update("anthropic/claude-opus-5.5", false, "medium", "on-request", true, true, true);
+            assertNull(option(menu, "Claude Opus 5.5"));
+            assertNull(option(menu, "anthropic/claude-fable-5.2"));
+            assertNotNull(option(menu, "GPT-6.2 Sol"));
+            option(menu, "GPT-6.2 Sol").performClick();
+            assertEquals("gpt-6.2-sol", modelSelections.get(modelSelections.size() - 1));
+            menu.update("gpt-6.2-sol", false, "medium", "on-request", true, true, true);
             click(menu, "思考强度");
             for (String title : new String[]{"低", "中", "高", "超高", "最高"})
                 assertNotNull(option(menu, title));
@@ -111,17 +113,17 @@ public final class AIAssistantActionMenuTest {
             assertEquals("xhigh", efforts.get(efforts.size() - 1));
         }
     }
-    @Test public void fableMenusOfferFiveEffortsAndSwitchBackToThreeForOtherModels() {
+    @Test public void astraMenusOfferFiveEffortsAndSwitchBackToThreeForOtherModels() {
         for (boolean remote : new boolean[]{false, true}) {
             AIAssistantActionMenu menu = menu(remote);
-            menu.update("anthropic/claude-fable-5.2", false, "medium", "on-request", true, true, true);
+            menu.update("gpt-6.2-astra", false, "medium", "on-request", true, true, true);
             click(menu, "思考强度");
             for (String title : new String[]{"低", "中", "高", "超高", "最高"})
-                assertNotNull("Missing Fable effort: " + title, option(menu, title));
+                assertNotNull("Missing Astra effort: " + title, option(menu, title));
             assertTrue(option(menu, "中").isSelected());
             option(menu, "超高").performClick();
             assertEquals("xhigh", efforts.get(efforts.size() - 1));
-            menu.update("anthropic/claude-fable-5.2", false, "xhigh", "on-request", true, true, true);
+            menu.update("gpt-6.2-astra", false, "xhigh", "on-request", true, true, true);
             assertTrue(option(menu, "超高").isSelected());
             for (String model : new String[]{"glm-5.4", "deepseek-flash"}) {
                 menu.update(model, false, "high", "on-request", true, true, true);
@@ -138,7 +140,7 @@ public final class AIAssistantActionMenuTest {
         AIAssistantActionMenu menu = menu();
         click(menu, "主模型");
         for (String model : new String[]{"glm-5.4", "glm-5.3-flash", "deepseek-flash", "deepseek-v4-pro",
-                "anthropic/claude-fable-5.2"})
+                "GPT-6.2 Astra"})
             assertNotNull("Missing main-model choice: " + model, option(menu, model));
         assertNull(option(menu, "本地模型"));
         assertNull(option(menu, "低"));
@@ -172,7 +174,7 @@ public final class AIAssistantActionMenuTest {
         AIAssistantActionMenu menu = menu(true);
         click(menu, "主模型");
         for (String model : new String[]{"glm-5.4", "glm-5.3-flash", "deepseek-flash", "deepseek-v4-pro",
-                "anthropic/claude-fable-5.2"})
+                "GPT-6.2 Astra"})
             assertNotNull(option(menu, model));
         assertNull(option(menu, "本地模型"));
         assertNull(heading(menu, "操作权限"));

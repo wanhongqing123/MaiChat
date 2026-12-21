@@ -44,8 +44,7 @@ final class AIAssistantActionMenu extends LinearLayout {
     private static final String[] POLICIES = {"on-request", "unless-trusted", "never"};
     private static String[] availableModels() {
         List<String> choices = new ArrayList<>(java.util.Arrays.asList("glm-5.4", "glm-5.3-flash",
-            "deepseek-flash", "deepseek-v4-pro", AIAssistantModelSettings.OPENROUTER_MODEL,
-            AIAssistantModelSettings.OPUS_MODEL));
+            "deepseek-flash", "deepseek-v4-pro"));
         choices.addAll(AIAssistantModelSettings.OPENAI.keySet());
         return choices.toArray(new String[0]);
     }

@@ -878,16 +878,16 @@ void test_provider_web_discovery_requires_a_native_provider_contract() {
     };
     MaiToolRegistry registry;
     registerMaiProviderWebTools(registry, std::move(options));
-    const auto fable = maiCloudModelInfo("anthropic/claude-fable-5.2");
-    CHECK(fable && fable->provider == "openrouter");
+    const auto particle = maiCloudModelInfo("particle-ai/particle-1:free");
+    CHECK(particle && particle->provider == "openrouter");
     // 型号进入主聊天目录不代表它有 GLM/DeepSeek 原生网页合同。
-    CHECK(registry.specs("anthropic/claude-fable-5.2").empty());
+    CHECK(registry.specs("particle-ai/particle-1:free").empty());
     for (const auto* name : {"web_search", "web_fetch"}) {
         auto* tool = registry.find(name);
         CHECK(tool != nullptr);
         if (!tool) continue;
-        CHECK(!tool->isAvailableForModel("anthropic/claude-fable-5.2"));
-        CHECK(registry.findForModel(name, "anthropic/claude-fable-5.2") == nullptr);
+        CHECK(!tool->isAvailableForModel("particle-ai/particle-1:free"));
+        CHECK(registry.findForModel(name, "particle-ai/particle-1:free") == nullptr);
         CHECK(registry.findForModel(name, "unconfigured-model") == nullptr);
         CHECK(registry.findForModel(name, "local:synthetic-model") == nullptr);
         for (const auto* model : {"glm-5.4", "glm-5.3-flash", "deepseek-flash", "deepseek-v4-pro"})
@@ -899,16 +899,16 @@ void test_provider_web_discovery_requires_a_native_provider_contract() {
     CHECK(glmKeyReads == 0);
 }
 
-void test_provider_web_direct_execution_rejects_fable_without_keys_or_http() {
+void test_provider_web_direct_execution_rejects_particle_without_keys_or_http() {
     MaiDeepSeekFakeProvider deepseek;
     MaiDeepSeekFakeProvider glm;
     MaiToolRegistry registry;
     registerMaiProviderWebTools(registry, {deepseek.options(), glm.glmOptions()});
-    const auto fable = maiCloudModelInfo("anthropic/claude-fable-5.2");
-    CHECK(fable && fable->provider == "openrouter");
+    const auto particle = maiCloudModelInfo("particle-ai/particle-1:free");
+    CHECK(particle && particle->provider == "openrouter");
     MaiToolContext context;
     context.sessionId = "ses_native_web_provider_guard";
-    for (const auto* model : {"anthropic/claude-fable-5.2", "glm-unknown", "unconfigured-model",
+    for (const auto* model : {"particle-ai/particle-1:free", "glm-unknown", "unconfigured-model",
                               "local:synthetic-model", ""}) {
         context.model = model;
         for (const auto* name : {"web_search", "web_fetch"}) {
@@ -1019,13 +1019,13 @@ int main(int argc, char** argv) {
 #endif
     if (argc == 2 && std::string(argv[1]) == "--provider-dispatch") {
         test_provider_web_discovery_requires_a_native_provider_contract();
-        test_provider_web_direct_execution_rejects_fable_without_keys_or_http();
+        test_provider_web_direct_execution_rejects_particle_without_keys_or_http();
         test_glm_errors_cancel_and_provider_dispatch_never_fallback();
         std::printf("native web provider dispatch checks: %d failure(s)\n", failures);
         return failures == 0 ? 0 : 1;
     }
     test_provider_web_discovery_requires_a_native_provider_contract();
-    test_provider_web_direct_execution_rejects_fable_without_keys_or_http();
+    test_provider_web_direct_execution_rejects_particle_without_keys_or_http();
     test_glm_filters_do_not_make_count_a_hard_response_limit();
     test_glm_native_search_reader_and_exact_limits();
     test_glm_errors_cancel_and_provider_dispatch_never_fallback();

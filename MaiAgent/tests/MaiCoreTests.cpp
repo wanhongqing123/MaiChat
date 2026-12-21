@@ -99,8 +99,7 @@ static void test_session_crud_and_events() {
 }
 
 static std::vector<MaiSession> model_effort_session_contract(
-    std::unique_ptr<MaiSessionStore> store,
-    const std::string& expandedModel = "anthropic/claude-fable-5.2") {
+    std::unique_ptr<MaiSessionStore> store, const std::string& expandedModel = "gpt-6.2-astra") {
     auto* stored = store.get();
     MaiAgent::Options options;
     options.defaultModel = expandedModel;
@@ -108,7 +107,7 @@ static std::vector<MaiSession> model_effort_session_contract(
     std::vector<MaiSession> expectedPersisted;
     for (const auto& effort : {"low", "medium", "high", "xhigh", "max"}) {
         const auto created =
-            agent.submit(MaiCreateSession{"", "Fable effort", expandedModel, effort});
+            agent.submit(MaiCreateSession{"", "Astra effort", expandedModel, effort});
         CHECK(created);
         if (created) {
             MaiSession session;
@@ -118,7 +117,7 @@ static std::vector<MaiSession> model_effort_session_contract(
         }
     }
     for (const auto& model : {"glm-5.4", "glm-5.3-flash", "deepseek-flash", "deepseek-v4-pro",
-                              "anthropic/claude-fable-5.2-preview", "fixture"}) {
+                              "gpt-6.2-astra-preview", "fixture"}) {
         for (const auto& effort : {"medium", "xhigh"}) {
             const auto rejected =
                 agent.submit(MaiCreateSession{"", "Invalid effort", model, effort});
@@ -128,7 +127,7 @@ static std::vector<MaiSession> model_effort_session_contract(
             CHECK(agent.submit(MaiCreateSession{"", "Existing effort", model, effort}));
     }
     for (const auto& effort : {"medium", "xhigh"}) {
-        // 空 model 按宿主默认 Fable 校验，但不把继承标记改成显式型号。
+        // 空 model 按宿主默认 Astra 校验，但不把继承标记改成显式型号。
         const auto inherited = agent.submit(MaiCreateSession{"", "Inherited model", "", effort});
         CHECK(inherited);
         if (inherited) {
@@ -188,15 +187,15 @@ static std::vector<MaiSession> model_effort_session_contract(
                 agent.submit(MaiCreateSession{"", "Compound target", target, "low"});
             CHECK(promoted);
             if (promoted) {
-                CHECK(agent.submit(MaiUpdateSession{promoted.value(), "Fable selected",
+                CHECK(agent.submit(MaiUpdateSession{promoted.value(), "Astra selected",
                                                     expandedModel, "", "", effort}));
                 MaiSession session;
                 CHECK(agent.getSession(promoted.value(), session));
                 CHECK(session.model == expandedModel && session.reasoningEffort == effort &&
-                      session.title == "Fable selected");
+                      session.title == "Astra selected");
                 session.model = expandedModel;
                 session.reasoningEffort = effort;
-                session.title = "Fable selected";
+                session.title = "Astra selected";
                 expectedPersisted.push_back(session);
             }
         }
@@ -204,8 +203,33 @@ static std::vector<MaiSession> model_effort_session_contract(
     return expectedPersisted;
 }
 
+// 历史记录仍能打开，用户明确重选型号前不接受新的提示。
+static void test_retired_session_requires_explicit_reselection() {
+    auto store = makeMaiMemoryStore();
+    auto* stored = store.get();
+    MaiAgent agent(std::move(store), nullptr, nullptr, MaiAgent::Options{});
+    const std::string retired = "anthropic/claude-fable-5.2";
+    CHECK(!agent.submit(MaiCreateSession{"", "Rejected", retired, "high"}));
+    const auto result = agent.submit(MaiCreateSession{"", "History", "glm-5.4", "high"});
+    CHECK(result);
+    if (!result) return;
+    const auto id = result.value();
+    CHECK(!agent.submit(MaiUpdateSession{id, "", retired}));
+    CHECK(stored->mutateSession(id, [&](MaiSession& value) {
+        value.model = retired;
+        value.reasoningEffort = "xhigh";
+    }));
+    CHECK(!agent.submit(MaiSendPrompt{id, "Keep draft"}));
+    MaiSession session;
+    CHECK(agent.getSession(id, session));
+    CHECK(session.model == retired && session.title == "History");
+    CHECK(agent.submit(MaiUpdateSession{id, "", "deepseek-flash"}));
+    CHECK(agent.getSession(id, session));
+    CHECK(session.model == "deepseek-flash" && session.reasoningEffort == "high");
+}
+
 static void test_model_specific_effort_creation_updates_and_reopen() {
-    model_effort_session_contract(makeMaiMemoryStore(), "anthropic/claude-opus-5.5");
+    model_effort_session_contract(makeMaiMemoryStore(), "gpt-6.2-sol");
     model_effort_session_contract(makeMaiMemoryStore());
     const auto path = MaiFileSystem::temporaryDirectory().append(
         MaiFilePath::fromUtf8("mai-model-effort-" + MaiIdGenerator::newSessionId() + ".sqlite"));
@@ -229,7 +253,7 @@ static void test_model_specific_effort_creation_updates_and_reopen() {
     defaults.defaultModel = "deepseek-flash";
     MaiAgent other(makeMaiMemoryStore(), nullptr, nullptr, defaults);
     for (const auto& effort : {"medium", "xhigh"}) {
-        const auto rejected = other.submit(MaiCreateSession{"", "Inherited non-Fable", "", effort});
+        const auto rejected = other.submit(MaiCreateSession{"", "Inherited non-Astra", "", effort});
         CHECK(!rejected && rejected.error().code() == MaiErrorCode::InvalidInput);
     }
 }
@@ -702,8 +726,7 @@ static void test_model_specific_effort_changes_remain_busy_guarded() {
                    std::make_unique<MaiInterruptTestModel>(
                        std::vector<std::shared_ptr<MaiInterruptTestGate>>{gate}),
                    nullptr);
-    const auto created =
-        agent.submit(MaiCreateSession{"", "Active Fable", "anthropic/claude-fable-5.2", "low"});
+    const auto created = agent.submit(MaiCreateSession{"", "Active Astra", "gpt-6.2-astra", "low"});
     CHECK(created);
     if (!created) return;
     const auto session = created.value();
@@ -719,7 +742,7 @@ static void test_model_specific_effort_changes_remain_busy_guarded() {
     CHECK(!blockedModel && blockedModel.error().code() == MaiErrorCode::Busy);
     MaiSession unchanged;
     CHECK(agent.getSession(session, unchanged));
-    CHECK(unchanged.title == "Active Fable" && unchanged.model == "anthropic/claude-fable-5.2" &&
+    CHECK(unchanged.title == "Active Astra" && unchanged.model == "gpt-6.2-astra" &&
           unchanged.reasoningEffort == "low");
     gate->released.store(true);
     agent.waitIdle();
@@ -1039,6 +1062,7 @@ static void test_interrupt_turn_empty_target_keeps_legacy_session_stop() {
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--model-efforts") {
+        test_retired_session_requires_explicit_reselection();
         test_model_specific_effort_creation_updates_and_reopen();
         test_model_specific_effort_changes_remain_busy_guarded();
         std::printf("model effort session checks: %d failure(s)\n", failures);
@@ -1054,6 +1078,7 @@ int main(int argc, char** argv) {
     test_exact_message_query_uses_the_requested_session();
     test_id_prefix_and_monotonic();
     test_session_crud_and_events();
+    test_retired_session_requires_explicit_reselection();
     test_model_specific_effort_creation_updates_and_reopen();
     test_model_specific_effort_changes_remain_busy_guarded();
     test_model_session_tools_use_the_existing_session_operations();

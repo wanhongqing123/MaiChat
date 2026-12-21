@@ -540,7 +540,7 @@ void testStoredReasoningDoesNotEnterDefaultHistory() {
 void testResponseContinuationKeepsEveryResponseAndToolBatch() {
     const auto state = [](std::string payload) {
         return MaiModelContinuationState{"responses.output.v1", "openrouter",
-                                         "anthropic/claude-fable-5.2", std::move(payload)};
+                                         "particle-ai/particle-1:free", std::move(payload)};
     };
     const auto first =
         state("[{\"type\":\"reasoning\",\"id\":\"rs_fixture\",\"encrypted_content\":\"" +
@@ -595,13 +595,14 @@ void testResponseContinuationKeepsEveryResponseAndToolBatch() {
 
 void testResponseContinuationContributesToInputBudget() {
     MaiModelRequest request;
-    request.model = "anthropic/claude-fable-5.2";
+    request.model = "particle-ai/particle-1:free";
     MaiModelMessage message;
     message.role = MaiModelRole::Assistant;
     request.messages.push_back(message);
     const auto before = maiEstimateModelInputTokens(request);
-    request.messages.front().continuation = MaiModelContinuationState{
-        "responses.output.v1", "openrouter", "anthropic/claude-fable-5.2", std::string(40000, 'x')};
+    request.messages.front().continuation =
+        MaiModelContinuationState{"responses.output.v1", "openrouter",
+                                  "particle-ai/particle-1:free", std::string(40000, 'x')};
     const auto after = maiEstimateModelInputTokens(request);
     CHECK(after.tokens > before.tokens + 10000);
     CHECK(!after.exact);

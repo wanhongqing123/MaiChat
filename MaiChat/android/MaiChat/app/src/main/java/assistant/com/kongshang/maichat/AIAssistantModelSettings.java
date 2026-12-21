@@ -7,8 +7,6 @@ import java.util.Map;
 import org.json.JSONObject;
 
 final class AIAssistantModelSettings {
-    static final String OPENROUTER_MODEL = "anthropic/claude-fable-5.2";
-    static final String OPUS_MODEL = "anthropic/claude-opus-5.5";
     static final String RETIRED_MESSAGE = "原模型已下线，请在更多 → 主模型中选择新模型。草稿已保留";
     // Keep menu order and exact route membership together. Never route by a GPT prefix.
     static final Map<String, String> OPENAI;
@@ -37,12 +35,14 @@ final class AIAssistantModelSettings {
 
     // Retired identifiers are history metadata only, including local IDs from older bundles.
     static boolean retired(String name) {
-        return name != null && (name.startsWith("local:") || "particle-ai/particle-1:free".equals(name));
+        if (name == null) return false;
+        String normalized = name.toLowerCase(java.util.Locale.ROOT);
+        return name.startsWith("local:") || "particle-ai/particle-1:free".equals(name)
+            || normalized.contains("claude") || normalized.contains("anthropic");
     }
 
     static String title(String name) {
         if (retired(name)) return "已下线，请选择";
-        if (OPUS_MODEL.equals(name)) return "Claude Opus 5.5";
         return OPENAI.getOrDefault(name, name);
     }
 
@@ -74,7 +74,6 @@ final class AIAssistantModelSettings {
     // capabilities and request serialization for the same exact cloud model identifiers.
     static String baseUrlForModel(String model) {
         if (OPENAI.containsKey(model)) return "https://api.openai.com/v1";
-        if (isOpenRouterModel(model)) return "https://openrouter.ai/api/v1";
         if ("deepseek-flash".equals(model) || "deepseek-v4-pro".equals(model))
             return "https://api.deepseek.com";
         if ("glm-5.4".equals(model) || "glm-5.3-flash".equals(model))
@@ -113,11 +112,7 @@ final class AIAssistantModelSettings {
 
     static boolean supportedCloud(String model) {
         return "deepseek-flash".equals(model) || "deepseek-v4-pro".equals(model)
-            || OPENAI.containsKey(model) || "glm-5.4".equals(model) || "glm-5.3-flash".equals(model) || isOpenRouterModel(model);
-    }
-    // Only active, exact OpenRouter identifiers can use the account credential.
-    static boolean isOpenRouterModel(String model) {
-        return OPENROUTER_MODEL.equals(model) || OPUS_MODEL.equals(model);
+            || OPENAI.containsKey(model) || "glm-5.4".equals(model) || "glm-5.3-flash".equals(model);
     }
     private static boolean supportedPolicy(String policy) {
         return "on-request".equals(policy) || "unless-trusted".equals(policy) || "never".equals(policy);
@@ -126,11 +121,11 @@ final class AIAssistantModelSettings {
     // unsupported explicit input is rejected before any compatibility normalization.
     static boolean supportedEffortForModel(String model, String effort) {
         return "".equals(effort) || "low".equals(effort) || "high".equals(effort) || "max".equals(effort)
-            || ((OPENROUTER_MODEL.equals(model) || OPUS_MODEL.equals(model) || OPENAI.containsKey(model))
+            || (OPENAI.containsKey(model)
                 && ("medium".equals(effort) || "xhigh".equals(effort)));
     }
     static String normalizeEffortForModel(String model, String effort) {
-        return !OPENROUTER_MODEL.equals(model) && !OPUS_MODEL.equals(model) && !OPENAI.containsKey(model)
+        return !OPENAI.containsKey(model)
             && ("medium".equals(effort) || "xhigh".equals(effort))
             ? "high" : effort;
     }

@@ -211,18 +211,18 @@ MaiFilePath effortWorkspace() {
     return root;
 }
 
-Json effortConfiguration(const MaiFilePath& root, const EffortProvider& openrouter, const EffortProvider& deepseek,
+Json effortConfiguration(const MaiFilePath& root, const EffortProvider& openai, const EffortProvider& deepseek,
                          const std::string& model, const std::string& effort) {
-    const bool openrouterModel = model == "anthropic/claude-fable-5.2" || model == "anthropic/claude-opus-5.5";
+    const bool openaiModel = model == "gpt-6.2-astra" || model == "gpt-6.2-sol";
     return {{"op", "configure"},
             {"database", root.append(MaiFilePath::fromUtf8("sessions.sqlite")).toUtf8()},
             {"workspace", root.toUtf8()},
             {"appRoot", root.toUtf8()},
-            {"baseUrl", openrouterModel ? openrouter.url : deepseek.url},
-            {"openrouterBaseUrl", openrouter.url},
+            {"baseUrl", openaiModel ? openai.url : deepseek.url},
+            {"openaiBaseUrl", openai.url},
             {"glmBaseUrl", deepseek.url},
             {"deepseekBaseUrl", deepseek.url},
-            {"apiKey", openrouterModel ? "synthetic-openrouter-key" : "synthetic-deepseek-key"},
+            {"apiKey", openaiModel ? "synthetic-openai-key" : "synthetic-deepseek-key"},
             {"wire", "responses"},
             {"model", model},
             {"reasoningEffort", effort},
@@ -253,7 +253,7 @@ std::string storedEffort(const MaiFilePath& root, const std::string& id) {
     return result;
 }
 
-// Simulate a persisted valid Fable value arriving from another supported owner.
+// Simulate a persisted valid Astra value arriving from another supported owner.
 // The Agent is destroyed before changing this newly-created test database.
 void seedOwnedEffort(const MaiFilePath& root, const std::string& id, const std::string& effort) {
     sqlite3* database = nullptr;
@@ -271,7 +271,7 @@ void seedOwnedEffort(const MaiFilePath& root, const std::string& id, const std::
     sqlite3_close(database);
 }
 
-const Json kFableEfforts = Json::array({"low", "medium", "high", "xhigh", "max"});
+const Json kFiveEfforts = Json::array({"low", "medium", "high", "xhigh", "max"});
 const Json kOtherCloudEfforts = Json::array({"low", "high", "max"});
 
 void expectEffortChoices(ModelEffortChecks& checks, void* handle, const std::string& id, const std::string& model,
@@ -309,9 +309,9 @@ void expectEffortChoices(ModelEffortChecks& checks, void* handle, const std::str
                   entry + " remote_snapshot supportedReasoningEfforts");
 }
 
-int runModelEfforts(const std::string& model = "anthropic/claude-fable-5.2") {
-    EffortProvider openrouter("openrouter"), deepseek("deepseek");
-    const std::string fable = model;
+int runModelEfforts(const std::string& model = "gpt-6.2-astra") {
+    EffortProvider openai("openai"), deepseek("deepseek");
+    const std::string astra = model;
     const std::string ds = "deepseek-flash";
     ModelEffortChecks checks;
     Keys keys;
@@ -321,22 +321,22 @@ int runModelEfforts(const std::string& model = "anthropic/claude-fable-5.2") {
         const auto root = effortWorkspace();
         Handle handle;
         bindEffortKeys(handle, keys);
-        check(call(handle.value, effortConfiguration(root, openrouter, deepseek, fable, "high")).value("ok", false),
-              "Fable high baseline control failed before the new effort assertions");
-        const auto configured = call(handle.value, effortConfiguration(root, openrouter, deepseek, fable, effort));
-        if (!checks.accepted(configured, std::string("configure Fable ") + effort)) continue;
+        check(call(handle.value, effortConfiguration(root, openai, deepseek, astra, "high")).value("ok", false),
+              "Astra high baseline control failed before the new effort assertions");
+        const auto configured = call(handle.value, effortConfiguration(root, openai, deepseek, astra, effort));
+        if (!checks.accepted(configured, std::string("configure Astra ") + effort)) continue;
         const auto created = call(handle.value, {{"op", "create"}});
-        if (!checks.accepted(created, std::string("create with Fable configured default ") + effort)) continue;
+        if (!checks.accepted(created, std::string("create with Astra configured default ") + effort)) continue;
         const auto id = created.at("id").get<std::string>();
-        expectEffortChoices(checks, handle.value, id, fable, effort, effort, kFableEfforts,
-                            std::string("configured Fable ") + effort);
-        // An inherited DS choice must not expose the incompatible host's Fable
+        expectEffortChoices(checks, handle.value, id, astra, effort, effort, kFiveEfforts,
+                            std::string("configured Astra ") + effort);
+        // An inherited DS choice must not expose the incompatible host's Astra
         // default. Its stored empty marker still means inherit, not an override.
         const auto inherited = call(handle.value, {{"op", "create"}, {"model", ds}, {"reasoningEffort", ""}});
-        if (checks.accepted(inherited, "create inherited DS under Fable default")) {
+        if (checks.accepted(inherited, "create inherited DS under Astra default")) {
             const auto dsId = inherited.at("id").get<std::string>();
             expectEffortChoices(checks, handle.value, dsId, ds, "", "high", kOtherCloudEfforts,
-                                std::string("DS under Fable default ") + effort);
+                                std::string("DS under Astra default ") + effort);
             checks.expect(storedEffort(root, dsId).empty(), "Inherited DS value remains empty in storage");
         }
     }
@@ -344,31 +344,31 @@ int runModelEfforts(const std::string& model = "anthropic/claude-fable-5.2") {
         const auto root = effortWorkspace();
         Handle handle;
         bindEffortKeys(handle, keys);
-        check(call(handle.value, effortConfiguration(root, openrouter, deepseek, fable, "high")).value("ok", false),
+        check(call(handle.value, effortConfiguration(root, openai, deepseek, astra, "high")).value("ok", false),
               "Cannot initialize explicit effort fixture");
         for (const char* effort : {"medium", "xhigh"}) {
-            const auto created = call(handle.value, {{"op", "create"}, {"model", fable}, {"reasoningEffort", effort}});
-            if (checks.accepted(created, std::string("create explicit Fable ") + effort))
-                expectEffortChoices(checks, handle.value, created.at("id").get<std::string>(), fable, effort, "high",
-                                    kFableEfforts, std::string("created Fable ") + effort);
+            const auto created = call(handle.value, {{"op", "create"}, {"model", astra}, {"reasoningEffort", effort}});
+            if (checks.accepted(created, std::string("create explicit Astra ") + effort))
+                expectEffortChoices(checks, handle.value, created.at("id").get<std::string>(), astra, effort, "high",
+                                    kFiveEfforts, std::string("created Astra ") + effort);
         }
-        const auto created = call(handle.value, {{"op", "create"}, {"model", fable}, {"reasoningEffort", "high"}});
-        check(created.value("ok", false), "Cannot create old-supported Fable high control");
+        const auto created = call(handle.value, {{"op", "create"}, {"model", astra}, {"reasoningEffort", "high"}});
+        check(created.value("ok", false), "Cannot create old-supported Astra high control");
         const auto id = created.at("id").get<std::string>();
-        expectEffortChoices(checks, handle.value, id, fable, "high", "high", kFableEfforts, "Fable high control");
+        expectEffortChoices(checks, handle.value, id, astra, "high", "high", kFiveEfforts, "Astra high control");
         for (const char* effort : {"medium", "xhigh"}) {
             const auto selected = call(
-                handle.value, {{"op", "set_model"}, {"session", id}, {"model", fable}, {"reasoningEffort", effort}});
-            if (checks.accepted(selected, std::string("set_model Fable ") + effort)) {
+                handle.value, {{"op", "set_model"}, {"session", id}, {"model", astra}, {"reasoningEffort", effort}});
+            if (checks.accepted(selected, std::string("set_model Astra ") + effort)) {
                 checks.expect(selected.contains("supportedReasoningEfforts") &&
-                                  selected["supportedReasoningEfforts"] == kFableEfforts,
-                              "set_model choice returns Fable effort profile");
-                expectEffortChoices(checks, handle.value, id, fable, effort, "high", kFableEfforts,
-                                    std::string("selected Fable ") + effort);
+                                  selected["supportedReasoningEfforts"] == kFiveEfforts,
+                              "set_model choice returns Astra effort profile");
+                expectEffortChoices(checks, handle.value, id, astra, effort, "high", kFiveEfforts,
+                                    std::string("selected Astra ") + effort);
             }
         }
     }
-    // Reopen a private persisted Fable medium value to test getters and a
+    // Reopen a private persisted Astra medium value to test getters and a
     // model-only switch even against old production that rejects setting it.
     {
         const auto root = effortWorkspace();
@@ -376,35 +376,35 @@ int runModelEfforts(const std::string& model = "anthropic/claude-fable-5.2") {
         {
             Handle handle;
             bindEffortKeys(handle, keys);
-            check(call(handle.value, effortConfiguration(root, openrouter, deepseek, fable, "high")).value("ok", false),
+            check(call(handle.value, effortConfiguration(root, openai, deepseek, astra, "high")).value("ok", false),
                   "Cannot initialize persisted effort fixture");
-            const auto created = call(handle.value, {{"op", "create"}, {"model", fable}, {"reasoningEffort", "high"}});
+            const auto created = call(handle.value, {{"op", "create"}, {"model", astra}, {"reasoningEffort", "high"}});
             check(created.value("ok", false), "Cannot create persisted effort control");
             id = created.at("id").get<std::string>();
         }
         seedOwnedEffort(root, id, "medium");
         Handle handle;
         bindEffortKeys(handle, keys);
-        check(call(handle.value, effortConfiguration(root, openrouter, deepseek, fable, "high")).value("ok", false),
+        check(call(handle.value, effortConfiguration(root, openai, deepseek, astra, "high")).value("ok", false),
               "Cannot reopen persisted effort fixture");
-        expectEffortChoices(checks, handle.value, id, fable, "medium", "high", kFableEfforts, "reopened Fable medium");
+        expectEffortChoices(checks, handle.value, id, astra, "medium", "high", kFiveEfforts, "reopened Astra medium");
         const auto switched = call(handle.value, {{"op", "set_model"}, {"session", id}, {"model", ds}});
-        if (checks.accepted(switched, "model-only Fable medium to DS")) {
+        if (checks.accepted(switched, "model-only Astra medium to DS")) {
             const auto actual = call(handle.value, {{"op", "get_session"}, {"session", id}});
             const auto stored = actual.value("reasoningEffort", "<missing>");
             const auto effective = stored.empty() ? actual.value("defaultReasoningEffort", "") : stored;
             checks.expect(effective == "high" && actual.value("defaultReasoningEffort", "") == "high",
-                          "model-only DS normalizes incompatible Fable medium to effective high");
+                          "model-only DS normalizes incompatible Astra medium to effective high");
             expectEffortChoices(checks, handle.value, id, ds, stored, "high", kOtherCloudEfforts, "model-only DS");
         }
-        const auto before = openrouter.requestCount() + deepseek.requestCount();
+        const auto before = openai.requestCount() + deepseek.requestCount();
         for (const auto& rejected :
              {call(handle.value, {{"op", "set_model"}, {"session", id}, {"model", ds}, {"reasoningEffort", "medium"}}),
               call(handle.value, {{"op", "create"}, {"model", ds}, {"reasoningEffort", "medium"}}),
-              call(handle.value, effortConfiguration(root, openrouter, deepseek, ds, "medium"))})
+              call(handle.value, effortConfiguration(root, openai, deepseek, ds, "medium"))})
             checks.expect(!rejected.value("ok", false) && rejected.value("errorCode", "") == "invalid_input",
                           "explicit DS medium rejected before state/HTTP effects");
-        checks.expect(openrouter.requestCount() + deepseek.requestCount() == before,
+        checks.expect(openai.requestCount() + deepseek.requestCount() == before,
                       "explicit DS medium refusal performs zero HTTP");
         const auto inherited = call(handle.value, {{"op", "create"}, {"model", ds}, {"reasoningEffort", ""}});
         if (checks.accepted(inherited, "create explicit empty stored DS effort")) {
@@ -414,10 +414,10 @@ int runModelEfforts(const std::string& model = "anthropic/claude-fable-5.2") {
             checks.expect(storedEffort(root, inheritedId).empty(), "Empty stored DS marker survives choice reads");
         }
     }
-    checks.expect(openrouter.requestCount() == 0 && deepseek.requestCount() == 0,
+    checks.expect(openai.requestCount() == 0 && deepseek.requestCount() == 0,
                   "Configuration and choice APIs perform zero provider HTTP");
     std::printf("Model efforts: failures=%d checks=%d providerHTTP=%zu\n", checks.failures, checks.checks,
-                openrouter.requestCount() + deepseek.requestCount());
+                openai.requestCount() + deepseek.requestCount());
     return checks.failures ? 1 : 0;
 }
 
@@ -441,9 +441,14 @@ int runSol() {
     Keys keys;
     Handle handle;
     bindEffortKeys(handle, keys);
-    auto configuration = effortConfiguration(root, openrouter, deepseek, "deepseek-flash", "high");
-    configuration["openaiBaseUrl"] = openai.url;
+    auto configuration = effortConfiguration(root, openai, deepseek, "deepseek-flash", "high");
+    configuration["openrouterBaseUrl"] = openrouter.url;
     check(call(handle.value, configuration).value("ok", false), "Cannot initialize Sol route control");
+    // Old saved identifiers must not reopen a route or obtain an account key.
+    for (const auto* retired : {"anthropic/claude-fable-5.2", "anthropic/claude-opus-5.5"}) {
+        check(!call(handle.value, {{"op", "create"}, {"model", retired}}).value("ok", false),
+              "Retired model accepted on mobile");
+    }
     const auto created = call(handle.value, {{"op", "create"}, {"model", "gpt-6.1-sol"}});
     check(created.value("ok", false), "Exact Sol model must be selectable on mobile");
     const auto id = created.at("id").get<std::string>();
@@ -455,7 +460,7 @@ int runSol() {
                        {{"op", "set_model"}, {"session", id}, {"model", model}, {"reasoningEffort", effort}})
                       .value("ok", false),
                   "Sol effort must be selectable");
-            expectEffortChoices(checks, handle.value, id, model, effort, "high", kFableEfforts, "Sol choice");
+            expectEffortChoices(checks, handle.value, id, model, effort, "high", kFiveEfforts, "Sol choice");
             const auto before = openai.requestCount();
             check(call(handle.value, {{"op", "send"}, {"session", id}, {"text", "Owned Sol prompt"}}).value("ok", false),
                   "Cannot send Sol prompt");
@@ -479,7 +484,7 @@ int runSol() {
     check(deepseek.requestCount() == 0 && openrouter.requestCount() == 0, "Sol must never use another provider");
     keys.openaiKey = "synthetic-openai-key";
     check(call(handle.value, configuration).value("ok", false), "Cannot reopen Sol session");
-    expectEffortChoices(checks, handle.value, id, "gpt-6.1-sol", "max", "high", kFableEfforts, "Reopened Sol");
+    expectEffortChoices(checks, handle.value, id, "gpt-6.1-sol", "max", "high", kFiveEfforts, "Reopened Sol");
     check(!call(handle.value, {{"op", "create"}, {"model", "gpt-6.1-sol-preview"}}).value("ok", false),
           "Sol alias must not gain a product route");
     std::printf("Mobile Sol: failures=%d checks=%d OpenAIHTTP=%zu keyReads=%d\n", checks.failures, checks.checks,
@@ -663,7 +668,6 @@ int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string(argv[1]) == "--sol") return runSol();
         if (argc == 2 && std::string(argv[1]) == "--model-efforts") return runModelEfforts();
-        if (argc == 2 && std::string(argv[1]) == "--opus-55") return runModelEfforts("anthropic/claude-opus-5.5");
         run(argc == 2 && std::string(argv[1]) == "--legacy-overwrite");
         return 0;
     } catch (const std::exception& error) {

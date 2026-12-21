@@ -292,7 +292,10 @@ MaiError validateOutput(const Json& output) {
 // 工具结果引用原调用标识；图像准备失败时直接返回错误，不能发送缺媒体的请求。
 MaiResult<std::string> buildBody(const MaiModelRequest& request,
                                  const MaiModelImagePreparer& prepareImage) {
-    // 显式档位按选中型号校验；不能静默丢弃不支持值或把 Sol/Claude 五档压回旧三档。
+    // 普通客户端也可直接构造请求，必须在处理历史或图像附件之前拒绝下架型号。
+    if (maiIsRetiredCloudModel(request.model))
+        return {MaiErrorCode::InvalidInput, "This model is retired. Select another model."};
+    // 显式档位按选中型号校验；不能静默丢弃不支持值或把 OpenAI 五档压回旧三档。
     if (!maiIsValidReasoningEffortForModel(request.model, request.reasoningEffort))
         return {MaiErrorCode::InvalidInput, "Unsupported reasoning effort for the selected model"};
     // 路由身份只接受有界不透明标识，不回显非法值，也不以正文或路径生成替代身份。
@@ -419,10 +422,6 @@ MaiResult<std::string> buildBody(const MaiModelRequest& request,
         // 空身份保留旧普通调用；自动缓存提示不改变原 input/instructions/tools 或输出预算。
         if (capability->provider == "openrouter") {
             body["session_id"] = request.sessionId;
-            // 此显式自动断点是已核 Claude 合同，不能仅凭同为 OpenRouter 推给免费模型。
-            if (request.model == "anthropic/claude-fable-5.2" ||
-                request.model == "anthropic/claude-opus-5.5")
-                body["cache_control"] = Json{{"type", "ephemeral"}};
         } else if (capability->provider == "glm" || capability->provider == "openai") {
             // OpenAI 接受稳定缓存标识；沿用会话身份，不设置额外缓存模式或保留时长。
             // https://developers.openai.com/api/docs/guides/prompt-caching
@@ -1131,7 +1130,13 @@ public:
         return MaiWireApi::Responses;
     }
 
+    std::optional<MaiWireApi> wireApiForModel(const std::string& model) const override {
+        if (maiIsRetiredCloudModel(model)) return std::nullopt;
+        return MaiWireApi::Responses;
+    }
+
     MaiModelContextLimits contextLimits(const std::string& model) const override {
+        if (maiIsRetiredCloudModel(model)) return {};
         return mConfig.contextLimits ? mConfig.contextLimits(model)
                                      : maiOfficialModelContextLimits(mConfig.baseUrl, model);
     }

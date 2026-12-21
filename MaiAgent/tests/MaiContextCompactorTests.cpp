@@ -341,7 +341,7 @@ void test_cache_session_identity_is_bound_without_changing_the_request() {
         const auto history = store->listMessages(authority);
         for (bool supplied : {false, true}) {
             SummaryModel model;
-            auto input = request("anthropic/claude-fable-5.2");
+            auto input = request("gpt-6.2-astra");
             input.reasoningEffort = "xhigh";
             input.workingDirectory = "/owned/cache-session-workspace";
             input.temperature = 0.37;
@@ -410,7 +410,7 @@ void test_cache_session_survives_summary_chunks_and_format_retry() {
         model.interleave = [&](int index) {
             model.response = index == 1 ? "not JSON" : summaryJson();
         };
-        auto input = request("anthropic/claude-fable-5.2");
+        auto input = request("gpt-6.2-astra");
         input.sessionId = supplied ? authority : std::string{};
         input.reasoningEffort = "medium";
         input.workingDirectory = "/owned/cache-session-workspace";
@@ -800,7 +800,7 @@ void test_usage_fixed_overhead_does_not_multiply_future_history(int mode = 0) {
 }
 
 void test_continuation_estimate_counts_content_without_transport_inflation() {
-    auto input = request("anthropic/claude-opus-5.5");
+    auto input = request("gpt-6.2-sol");
     const auto capability = maiCloudModelInfo(input.model);
     CHECK(capability);
     if (!capability) return;
@@ -1003,8 +1003,8 @@ std::vector<MaiMessage> windowHistoryAtTokens(MaiSessionStore& store, const std:
 
 void test_codex_window_defaults_do_not_reserve_the_catalog_maximum_output() {
     std::puts("   default cloud windows retain original input below the raw-window trigger");
-    for (const char* name : {"deepseek-flash", "glm-5.4", "anthropic/claude-fable-5.2",
-                             "particle-ai/particle-1:free"}) {
+    for (const char* name :
+         {"deepseek-flash", "glm-5.4", "gpt-6.2-astra", "particle-ai/particle-1:free"}) {
         const auto capability = maiCloudModelInfo(name);
         CHECK(capability);
         if (!capability) continue;
@@ -2899,8 +2899,8 @@ void test_continuation_response_is_not_split_between_tool_results() {
                               {"name", "read"},
                               {"arguments", "{}"}});
         }
-        MaiModelContinuationState state{"responses.output.v1", "openrouter",
-                                        "anthropic/claude-fable-5.2", output.dump()};
+        MaiModelContinuationState state{"responses.output.v1", "openai", "gpt-6.2-astra",
+                                        output.dump()};
         assistant.parts.push_back({MaiIdGenerator::newPartId(), MaiReasoningPart{"", state}, 1});
         for (int index = 0; index < count; ++index) {
             MaiToolPart tool;
@@ -2920,9 +2920,9 @@ void test_continuation_response_is_not_split_between_tool_results() {
     SummaryModel model;
     model.limits = {8192, 1024};
     const std::atomic<bool> cancel{false};
-    const auto compacted = MaiContextCompactor{}.prepare(
-        *store, model, MaiContextBuilder{}, sessionId, store->listMessages(sessionId),
-        request("anthropic/claude-fable-5.2"), cancel);
+    const auto compacted = MaiContextCompactor{}.prepare(*store, model, MaiContextBuilder{},
+                                                         sessionId, store->listMessages(sessionId),
+                                                         request("gpt-6.2-astra"), cancel);
     CHECK(compacted && compacted.value().advancedCheckpoint);
     if (!compacted) return;
     MaiContextCheckpoint checkpoint;

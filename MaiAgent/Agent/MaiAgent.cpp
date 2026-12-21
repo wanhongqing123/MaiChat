@@ -1838,6 +1838,9 @@ MaiResult<std::string> MaiAgent::submit(const MaiOperation& operation) {
             if constexpr (std::is_same_v<T, MaiCreateSession>) {
                 const auto& selectedModel =
                     operation.model.empty() ? mRuntime->options.defaultModel : operation.model;
+                if (maiIsRetiredCloudModel(selectedModel))
+                    return {MaiErrorCode::InvalidInput,
+                            "This model is retired. Select another model."};
                 if (!maiIsValidReasoningEffortForModel(selectedModel, operation.reasoningEffort))
                     return {MaiErrorCode::InvalidInput, "Unsupported reasoning effort."};
                 if (!operation.model.empty() && mRuntime->model &&
@@ -1867,6 +1870,10 @@ MaiResult<std::string> MaiAgent::submit(const MaiOperation& operation) {
                     const auto valid = maiValidateSessionTitle(operation.title);
                     if (valid) return valid;
                 }
+                // 允许给历史会话改名或重选可用型号，不允许切回已下架型号。
+                if (maiIsRetiredCloudModel(operation.model))
+                    return {MaiErrorCode::InvalidInput,
+                            "This model is retired. Select another model."};
                 if (!operation.model.empty() && mRuntime->model &&
                     !mRuntime->model->wireApiForModel(operation.model))
                     return {MaiErrorCode::InvalidInput, "The selected model is not configured."};
@@ -2030,6 +2037,12 @@ MaiResult<std::string> MaiAgent::submit(const MaiOperation& operation) {
                 MaiSession session;
                 if (!mRuntime->store->getSession(operation.sessionId, session))
                     return {MaiErrorCode::NotFound, "session not found"};
+                // 保留旧会话，用户明确重选前不要落入队消息或发起请求。
+                if (maiIsRetiredCloudModel(session.model.empty() ? mRuntime->options.defaultModel
+                                                                 : session.model))
+                    return {MaiErrorCode::InvalidInput,
+                            "This model is retired. Select another model."};
+
                 MaiMessage quoted;
                 if (!operation.quotedMessageId.empty()) {
                     if (operation.quotedMessageId.rfind("msg_", 0) != 0 ||
@@ -2259,6 +2272,12 @@ MaiResult<std::string> MaiAgent::submit(const MaiOperation& operation) {
                 MaiSession session;
                 if (!mRuntime->store->getSession(operation.sessionId, session))
                     return {MaiErrorCode::NotFound, "session not found"};
+
+                // 保留旧会话，用户明确重选前不要落入队消息或发起请求。
+                if (maiIsRetiredCloudModel(session.model.empty() ? mRuntime->options.defaultModel
+                                                                 : session.model))
+                    return {MaiErrorCode::InvalidInput,
+                            "This model is retired. Select another model."};
 
                 MaiMessage quoted;
                 if (!operation.quotedMessageId.empty()) {

@@ -161,6 +161,10 @@ final class AIAssistantSessionModels {
                 boolean validWire = archived ? wire.isEmpty()
                     || wire.equals(model.startsWith("local:") ? "local" : "responses")
                     : wire.equals("responses");
+                // Older owners may still report a five-level choice. Normalize
+                // only the archived projection, never a model-change receipt.
+                if (archived && effort instanceof String)
+                    effort = AIAssistantModelSettings.normalizeEffortForModel(model, (String)effort);
                 if ((!AIAssistantModelSettings.supportedCloud(model) && !archived)
                     || !(effort instanceof String)
                     || !AIAssistantModelSettings.supportedEffortForModel(model, (String)effort)

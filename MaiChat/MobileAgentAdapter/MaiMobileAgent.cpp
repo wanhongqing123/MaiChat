@@ -686,6 +686,9 @@ struct MaiMobileAgent {
         std::optional<MaiModelRoute> nextLocalRoute;
         bool nextLocalSupportsImages = false;
         const auto requestedModel = maiCanonicalCloudModel(request.at("model").get<std::string>());
+        // Do not turn a retired selection into a generic custom route.
+        if (maiIsRetiredCloudModel(requestedModel))
+            throw std::runtime_error("This model is retired. Select another model.");
         const auto defaultCapability = maiCloudModelInfo(requestedModel);
         if (!isLocal && defaultCapability) {
             config.wire = defaultCapability->wire;
@@ -737,24 +740,21 @@ struct MaiMobileAgent {
                                                                                  : std::string{};
         };
         MaiRoutedModelConfig nextRoutes;
-        for (const std::string providerName : {"glm", "deepseek", "openrouter", "openai"}) {
+        for (const std::string providerName : {"glm", "deepseek", "openai"}) {
             MaiModelRoute route;
             if (providerName == "glm")
                 route.modelNames = {"glm-5.4", "glm-5.3-flash"};
             else if (providerName == "deepseek")
                 route.modelNames = {"deepseek-flash", "deepseek-v4-pro"};
-            else if (providerName == "openai")
-                route.modelNames = maiOpenAiChatModels();
             else
-                route.modelNames = {"anthropic/claude-fable-5.2", "anthropic/claude-opus-5.5"};
+                route.modelNames = maiOpenAiChatModels();
             route.config = config;
             route.config.apiKey.clear();
             route.config.wire = MaiWireApi::Responses;
             const std::string field = providerName + "BaseUrl";
             const char* official = providerName == "glm"        ? "https://open.bigmodel.cn/api/v1"
                                    : providerName == "deepseek" ? "https://api.deepseek.com"
-                                   : providerName == "openai"   ? "https://api.openai.com/v1"
-                                                                : "https://openrouter.ai/api/v1";
+                                   : "https://api.openai.com/v1";
             route.config.baseUrl = request.value(field, defaultCapability && defaultCapability->provider == providerName
                                                             ? config.baseUrl
                                                             : std::string(official));

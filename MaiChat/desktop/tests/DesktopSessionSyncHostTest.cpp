@@ -354,8 +354,8 @@ private slots:
     void remoteHostRejectsInvalidAndBusyModelChangesWithoutMutation();
     void coordinatorModelCommandKeepsOwnerTupleAndRejectsOldLogin();
     void remoteModelDisplayWaitsForOwnerAckAndSurvivesCatalogRefresh();
-    void remoteFableEffortsAndNormalizedModelPairWaitForOwnerAck_data();
-    void remoteFableEffortsAndNormalizedModelPairWaitForOwnerAck();
+    void remoteOpenAiEffortsAndNormalizedModelPairWaitForOwnerAck_data();
+    void remoteOpenAiEffortsAndNormalizedModelPairWaitForOwnerAck();
     void remoteModelReceiptsCannotCrossSessionOrLogin();
     void remoteLocalConfigurationKeepsCloudChoicesButDisablesEffort();
     void remoteModelFailureSurvivesNormalHistory_data();
@@ -4317,11 +4317,9 @@ void DesktopSessionSyncHostTest::remoteModelDisplayWaitsForOwnerAckAndSurvivesCa
     QCOMPARE(composer->toPlainText(), QStringLiteral("Keep this draft during model selection"));
 }
 
-void DesktopSessionSyncHostTest::remoteFableEffortsAndNormalizedModelPairWaitForOwnerAck_data() {
+void DesktopSessionSyncHostTest::remoteOpenAiEffortsAndNormalizedModelPairWaitForOwnerAck_data() {
     QTest::addColumn<QString>("model");
     QTest::addColumn<QString>("label");
-    QTest::newRow("fable") << QStringLiteral("anthropic/claude-fable-5.2")
-                           << QStringLiteral("anthropic/claude-fable-5.2");
     QTest::newRow("openai-sol") << QStringLiteral("gpt-6.1-sol") << QStringLiteral("GPT-6.1 Sol");
     QTest::newRow("openai-astra63") << QStringLiteral("gpt-6.3-astra") << QStringLiteral("GPT-6.3 Astra");
     QTest::newRow("openai-astra62") << QStringLiteral("gpt-6.2-astra") << QStringLiteral("GPT-6.2 Astra");
@@ -4330,14 +4328,14 @@ void DesktopSessionSyncHostTest::remoteFableEffortsAndNormalizedModelPairWaitFor
     QTest::newRow("openai-luna") << QStringLiteral("gpt-6-luna") << QStringLiteral("GPT-6 Luna");
 }
 
-void DesktopSessionSyncHostTest::remoteFableEffortsAndNormalizedModelPairWaitForOwnerAck() {
+void DesktopSessionSyncHostTest::remoteOpenAiEffortsAndNormalizedModelPairWaitForOwnerAck() {
     QFETCH(QString, model);
     QFETCH(QString, label);
     QTemporaryDir spool;
     QVERIFY(spool.isValid());
     RemoteAgentPanel panel(nullptr, spool.filePath(QStringLiteral("five-effort-outbox.json")));
     panel.resize(900, 680);
-    const auto owner = modelOwner(QStringLiteral("ses_fable_effort_ack"));
+    const auto owner = modelOwner(QStringLiteral("ses_choice_effort_ack"));
     QList<QJsonObject> commands;
     panel.setHistoryHandler(
         [&](const QJsonObject& remote, const QString&, int, RemoteAgentPanel::Completion completion) {
@@ -4353,21 +4351,21 @@ void DesktopSessionSyncHostTest::remoteFableEffortsAndNormalizedModelPairWaitFor
     panel.show();
     panel.openSession(owner);
     QTRY_VERIFY_WITH_TIMEOUT(!commands.isEmpty(), 3000);
-    auto fable = modelReceipt(owner, model);
-    fable.insert(QStringLiteral("reasoningEffort"), QStringLiteral("medium"));
+    auto choice = modelReceipt(owner, model);
+    choice.insert(QStringLiteral("reasoningEffort"), QStringLiteral("medium"));
     auto* value = panel.findChild<QLabel*>(QStringLiteral("remoteAgentModelValue"));
     auto* effortValue = panel.findChild<QLabel*>(QStringLiteral("remoteAgentEffortValue"));
     QVERIFY(value && effortValue);
     const auto unconfirmedModel = value->text();
     const auto unconfirmedEffort = effortValue->text();
     for (const auto& wire : {QStringLiteral("mixed"), QStringLiteral("local")}) {
-        auto wrongWire = fable;
+        auto wrongWire = choice;
         wrongWire.insert(QStringLiteral("wire"), wire);
         deliverModelReceipt(panel, owner, commands.first(), wrongWire);
         QCOMPARE(value->text(), unconfirmedModel);
         QCOMPARE(effortValue->text(), unconfirmedEffort);
     }
-    deliverModelReceipt(panel, owner, commands.first(), fable);
+    deliverModelReceipt(panel, owner, commands.first(), choice);
     QCOMPARE(value->text(), label);
     QCOMPARE(effortValue->text(), QStringLiteral("中"));
     if (model.startsWith("gpt-")) {

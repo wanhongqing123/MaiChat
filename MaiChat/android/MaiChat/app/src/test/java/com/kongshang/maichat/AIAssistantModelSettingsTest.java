@@ -8,8 +8,12 @@ import org.junit.Test;
 
 public final class AIAssistantModelSettingsTest {
     @Test public void retiredSourcesHaveNoEndpointAndCannotBecomePaidFallbacks() throws Exception {
-        for (String id : new String[]{"local:old", "particle-ai/particle-1:free"}) {
+        for (String id : new String[]{"local:old", "particle-ai/particle-1:free",
+                "anthropic/claude-fable-5.2", "anthropic/claude-opus-5.5", "vendor/Claude-Future"}) {
+            assertTrue(AIAssistantModelSettings.retired(id));
             assertFalse(AIAssistantModelSettings.supportedCloud(id));
+            assertThrows(IllegalArgumentException.class,
+                () -> AIAssistantModelSettings.defaults().withOptions(id, "on-request", "high"));
             assertEquals("", AIAssistantModelSettings.baseUrlForModel(id));
             JSONObject old = new JSONObject().put("model", id).put("cloudModel", "deepseek-flash");
             assertEquals(id, AIAssistantModelSettings.fromJson(old).model());
@@ -34,63 +38,44 @@ public final class AIAssistantModelSettingsTest {
             }
         }
         assertFalse(AIAssistantModelSettings.supportedCloud("gpt-6.1-sol-preview"));
-        assertFalse(AIAssistantModelSettings.isOpenRouterModel("gpt-6.1-sol"));
         assertEquals("deepseek-flash", AIAssistantModelSettings.defaults().model());
     }
 
-    @Test public void opusFiveEffortsUseOpenRouterAndSurviveSettingsReopen() throws Exception {
-        for (String effort : new String[]{"low", "medium", "high", "xhigh", "max"}) {
-            String model = "anthropic/claude-opus-5.5";
-            AIAssistantModelSettings settings = AIAssistantModelSettings.defaults()
-                .withOptions(model, "on-request", effort);
-            JSONObject config = settings.configuration("synthetic-openrouter-key");
-            assertEquals(model, config.getString("model"));
-            assertEquals("responses", config.getString("wire"));
-            assertEquals("https://openrouter.ai/api/v1", config.getString("baseUrl"));
-            assertEquals("synthetic-openrouter-key", config.getString("apiKey"));
-            assertEquals(effort, config.getString("reasoningEffort"));
-            AIAssistantModelSettings reopened = AIAssistantModelSettings.fromJson(settings.toJson());
-            assertEquals(model, reopened.model());
-            assertEquals(effort, reopened.effort);
-        }
-        assertFalse(AIAssistantModelSettings.supportedCloud("anthropic/claude-opus-5.5-preview"));
-        assertFalse(AIAssistantModelSettings.supportedEffortForModel("deepseek-flash", "medium"));
-    }
     @Test public void allFiveCloudChoicesUseResponsesAndTheirOwnEndpoint() throws Exception {
         for (String model : new String[]{"glm-5.4", "glm-5.3-flash", "deepseek-flash", "deepseek-v4-pro",
-                "anthropic/claude-fable-5.2"}) {
+                "gpt-6.2-astra"}) {
             AIAssistantModelSettings settings = AIAssistantModelSettings.fromJson(
                 new JSONObject().put("model", model));
             assertEquals("The exact session choice must survive", model, settings.model());
             assertEquals("responses", settings.wire());
             assertEquals(model.startsWith("glm-") ? "https://open.bigmodel.cn/api/v1"
-                : model.equals("anthropic/claude-fable-5.2") ? "https://openrouter.ai/api/v1"
+                : model.equals("gpt-6.2-astra") ? "https://api.openai.com/v1"
                 : "https://api.deepseek.com", settings.baseUrl());
         }
     }
 
-    @Test public void openRouterConfigurationKeepsRemoteSourceAndExactSessionChoice() throws Exception {
+    @Test public void openAiConfigurationKeepsRemoteSourceAndExactSessionChoice() throws Exception {
         for (String effort : new String[]{"low", "medium", "high", "xhigh", "max"}) {
             AIAssistantModelSettings settings = AIAssistantModelSettings.defaults()
-                .withOptions("anthropic/claude-fable-5.2", "on-request", effort);
-            JSONObject config = settings.configuration("synthetic-openrouter-key");
+                .withOptions("gpt-6.2-astra", "on-request", effort);
+            JSONObject config = settings.configuration("synthetic-openai-key");
             assertEquals("remote", config.getString("modelProvider"));
-            assertEquals("anthropic/claude-fable-5.2", config.getString("model"));
+            assertEquals("gpt-6.2-astra", config.getString("model"));
             assertEquals("responses", config.getString("wire"));
-            assertEquals("https://openrouter.ai/api/v1", config.getString("baseUrl"));
-            assertEquals("synthetic-openrouter-key", config.getString("apiKey"));
+            assertEquals("https://api.openai.com/v1", config.getString("baseUrl"));
+            assertEquals("synthetic-openai-key", config.getString("apiKey"));
             assertEquals(effort, config.getString("reasoningEffort"));
-            assertEquals("anthropic/claude-fable-5.2",
+            assertEquals("gpt-6.2-astra",
                 AIAssistantModelSettings.fromJson(settings.toJson()).model());
         }
         assertEquals("deepseek-flash", AIAssistantModelSettings.defaults().model());
     }
 
-    @Test public void fableExtraEffortsSurviveRestoreAndOtherModelsNormalizeOnlyTheirProjection() throws Exception {
+    @Test public void astraExtraEffortsSurviveRestoreAndOtherModelsNormalizeOnlyTheirProjection() throws Exception {
         for (String effort : new String[]{"medium", "xhigh"}) {
-            JSONObject fable = new JSONObject().put("model", "anthropic/claude-fable-5.2")
+            JSONObject astra = new JSONObject().put("model", "gpt-6.2-astra")
                 .put("reasoningEffort", effort);
-            assertEquals(effort, AIAssistantModelSettings.fromJson(fable).effort);
+            assertEquals(effort, AIAssistantModelSettings.fromJson(astra).effort);
             for (String model : new String[]{"glm-5.4", "glm-5.3-flash", "deepseek-flash", "deepseek-v4-pro"}) {
                 JSONObject saved = new JSONObject().put("model", model).put("reasoningEffort", effort);
                 assertEquals("high", AIAssistantModelSettings.fromJson(saved).effort);
@@ -103,7 +88,7 @@ public final class AIAssistantModelSettingsTest {
             }
         }
         for (String effort : new String[]{"low", "high", "max"})
-            for (String model : new String[]{"glm-5.4", "deepseek-flash", "anthropic/claude-fable-5.2"})
+            for (String model : new String[]{"glm-5.4", "deepseek-flash", "gpt-6.2-astra"})
                 assertEquals(effort, AIAssistantModelSettings.fromJson(new JSONObject()
                     .put("model", model).put("reasoningEffort", effort)).effort);
     }

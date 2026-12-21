@@ -58,8 +58,7 @@ bool resolveSystemModelProxy(const std::string& url, MaiModelProxy& result) {
 
 QStringList DesktopAccountModelClient::supportedModels() {
     QStringList models{QStringLiteral("glm-5.4"), QStringLiteral("glm-5.3-flash"),
-                       QStringLiteral("deepseek-flash"), QStringLiteral("deepseek-v4-pro"),
-                       QStringLiteral("anthropic/claude-fable-5.2"), QStringLiteral("anthropic/claude-opus-5.5")};
+                       QStringLiteral("deepseek-flash"), QStringLiteral("deepseek-v4-pro")};
     for (const auto& id : maiOpenAiChatModels()) models.append(QString::fromStdString(id));
     return models;
 }
@@ -69,12 +68,11 @@ QString DesktopAccountModelClient::providerTitle(const QString& model) {
     if (info->provider == "openai") return QStringLiteral("OpenAI");
     if (info->provider == "glm") return QStringLiteral("智谱 GLM");
     if (info->provider == "deepseek") return QStringLiteral("DeepSeek");
-    // Show the same model family as iOS. The account route remains OpenRouter.
-    if (info->provider == "openrouter") return model.startsWith("anthropic/") ? QStringLiteral("Claude")
-                                                                             : QStringLiteral("OpenRouter");
+    if (info->provider == "openrouter") return QStringLiteral("OpenRouter");
     return {};
 }
 QString DesktopAccountModelClient::displayName(const QString& model) {
+    if (maiIsRetiredCloudModel(model.toStdString())) return QStringLiteral("已下线，请重选");
     // Only registered IDs get a friendly label. Never infer routing from a prefix.
     const auto info = maiCloudModelInfo(model.toStdString());
     if (!info || info->provider != "openai") return model;

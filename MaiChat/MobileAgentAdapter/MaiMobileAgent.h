@@ -59,7 +59,7 @@ extern "C" {
 void* maiMobileAgentCreate(void);
 void maiMobileAgentDestroy(void* handle);
 // 会话模型操作：set_model 带 session/model/reasoningEffort?，get_session 带 session。
-// effort 空串恢复继承，显式值按目标型号校验：Fable 五档，其余 low/high/max。
+// effort 空串恢复继承，显式值按目标型号校验：OpenAI 五档，其余 low/high/max。
 // 仅切型号而省略 effort 时，将原 medium/xhigh 在不支持它们的型号下原子归一到 high。
 // get_session/choice、snapshot 顶层及 sessions[] 提供 supportedReasoningEfforts 数组；
 // defaultReasoningEffort 为该选择实际型号下的继承值；非法/未配置/目标 busy 整次拒绝。
