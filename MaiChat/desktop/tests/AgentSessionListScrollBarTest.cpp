@@ -83,6 +83,101 @@ bool capture(AgentSessionList& sidebar, const QString& name) {
 class AgentSessionListScrollBarTest final : public QObject {
     Q_OBJECT
 private slots:
+    void selectionKeepsCatalogOrder_data() {
+        QTest::addColumn<bool>("connector");
+        QTest::newRow("creator") << false;
+        QTest::newRow("connector") << true;
+    }
+
+    void selectionKeepsCatalogOrder() {
+        QFETCH(bool, connector);
+        AgentSessionList sidebar;
+        if (connector) sidebar.setConnectorReady(true);
+        sidebar.resize(340, 480);
+        sidebar.show();
+        std::vector<MaiConversationSessionInfo> rows{{"a", "First", "model"}, {"b", "Second", "model"}};
+        sidebar.setCodexSessions(rows);
+        const QJsonObject device{{"device_slot", "windows"}, {"device_id", "pc"}, {"online", true}};
+        const QJsonObject other{{"device_slot", "mac"}, {"device_id", "mac"}, {"online", false}};
+        auto first = device, second = device;
+        first["id"] = "a";
+        first["title"] = "Remote first";
+        second["id"] = "b";
+        second["title"] = "Remote second";
+        second["unread_count"] = 3;
+        sidebar.setRemoteDevices({device, other});
+        sidebar.setRemoteSessions({first, second});
+        auto* list = sidebar.findChild<QListWidget*>("agentSessionEntries");
+        QVERIFY(list);
+        QVERIFY(QTest::qWaitForWindowExposed(&sidebar));
+        connect(&sidebar, &AgentSessionList::codexSelected, &sidebar, &AgentSessionList::setCurrentCodex);
+        connect(&sidebar, &AgentSessionList::remoteSelected, &sidebar, &AgentSessionList::setCurrentRemote);
+        const auto click = [&](int row) {
+            QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier,
+                              list->visualItemRect(list->item(row)).center());
+        };
+        click(2);
+        QCOMPARE(list->currentRow(), 2);
+        // A focus/receipt refresh may list the selected thread first.
+        rows[1].title = "Second renamed";
+        rows[1].updatedMillis = 3000;
+        sidebar.setCodexSessions({rows[1], rows[0]});
+        QCOMPARE(list->item(2)->text(), QStringLiteral("Second renamed"));
+        QCOMPARE(list->currentRow(), 2);
+        click(5);
+        second["unread_count"] = 0;
+        second["title"] = "Read";
+        sidebar.setRemoteSessions({second, first});
+        sidebar.setRemoteDevices({other, device});
+        QCOMPARE(list->item(3)->data(Qt::UserRole + 9).toJsonObject()["device_id"].toString(), QStringLiteral("pc"));
+        QCOMPARE(list->item(5)->text(), QStringLiteral("Read"));
+        QCOMPARE(list->item(5)->data(Qt::UserRole + 2).toJsonObject()["unread_count"].toInt(-1), 0);
+        QCOMPARE(list->currentRow(), 5);
+        QVERIFY(capture(sidebar, connector ? "connector-selection" : "creator-selection"));
+
+        // New entries retain their catalog slots. Deleted entries must not reappear.
+        sidebar.setCodexSessions({{"new", "New", "model"}, rows[1], rows[0], {"page", "Older", "model"}});
+        QCOMPARE(list->item(1)->text(), QStringLiteral("New"));
+        QCOMPARE(list->item(2)->text(), QStringLiteral("First"));
+        QCOMPARE(list->item(4)->text(), QStringLiteral("Older"));
+        sidebar.setRemoteSessions({first});
+        QCOMPARE(list->selectedItems().size(), 0);
+        sidebar.setRemoteSessions({});
+        sidebar.setRemoteDevices({});
+        sidebar.setRemoteDevices({other, device});
+        QCOMPARE(list->item(5)->data(Qt::UserRole + 9).toJsonObject()["device_id"].toString(), QStringLiteral("mac"));
+    }
+
+    void selectingVisibleThreadDoesNotResetScrolledList() {
+        AgentSessionList sidebar;
+        sidebar.setConnectorReady(true);
+        sidebar.resize(310, 350);
+        std::vector<MaiConversationSessionInfo> rows;
+        for (int n = 0; n < 40; ++n)
+            rows.push_back({std::to_string(n), "Item " + std::to_string(n), "model"});
+        sidebar.setCodexSessions(rows);
+        sidebar.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&sidebar));
+        auto* list = sidebar.findChild<QListWidget*>("agentSessionEntries");
+        QVERIFY(list);
+        list->verticalScrollBar()->setValue(15);
+        const int scroll = list->verticalScrollBar()->value();
+        QVERIFY(scroll > 0);
+        const auto rect = list->visualItemRect(list->item(17));
+        QVERIFY(list->viewport()->rect().contains(rect.center()));
+        connect(&sidebar, &AgentSessionList::codexSelected, &sidebar, &AgentSessionList::setCurrentCodex);
+        QPersistentModelIndex before(list->model()->index(17, 0));
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier, rect.center());
+        QCoreApplication::processEvents();
+        QVERIFY(before.isValid()); // Selecting a thread must not rebuild its list.
+        rows[16].title = "Updated title";
+        sidebar.setCodexSessions(rows);
+        QCoreApplication::processEvents();
+        QCOMPARE(list->currentRow(), 17);
+        QCOMPARE(list->verticalScrollBar()->value(), scroll);
+        QCOMPARE(list->visualItemRect(list->item(17)), rect);
+    }
+
     void codexCatalogUsesAnIndependentSourceIdentity() {
         OwnedSidebar fixture;
         fixture.sidebar.resize(340, 700);

@@ -74,23 +74,32 @@ private struct MaiCloudDrivePreview: Identifiable {
 private struct MaiCloudThumbnail: View {
     let accountID: String
     let media: MaiCloudDriveVideo
+    let isSaving: Bool
     @Binding var loaded: Bool
     @State private var image: UIImage?
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 12)
-                .fill(CloudDriveStyle.soft)
+        // 只固定列表占位。图片、圆角与保存遮罩共用等比缩放后的边界，
+        // 避免横图左右和竖图上下被截掉，同时保持加载前后文字对齐。
+        Group {
             if let image {
                 Image(uiImage: image)
                     .resizable()
-                    .scaledToFill()
+                    .scaledToFit()
             } else {
-                Image(systemName: media.isImage ? "photo" : "play.fill")
-                    .font(AppTypography.symbol(size: 18, weight: .semibold))
-                    .foregroundStyle(CloudDriveStyle.action)
+                CloudDriveStyle.soft
+                    .overlay {
+                        Image(systemName: media.isImage ? "photo" : "play.fill")
+                            .font(AppTypography.symbol(size: 18, weight: .semibold))
+                            .foregroundStyle(CloudDriveStyle.action)
+                    }
             }
-            if image != nil && !media.isImage {
+        }
+        .overlay {
+            if isSaving {
+                Color.black.opacity(0.45)
+                ProgressView().tint(.white)
+            } else if image != nil && !media.isImage {
                 Image(systemName: "play.fill")
                     .font(AppTypography.symbol(size: 11, weight: .bold))
                     .foregroundStyle(.white)
@@ -98,8 +107,8 @@ private struct MaiCloudThumbnail: View {
                     .background(.black.opacity(0.6), in: Circle())
             }
         }
+        .clipShape(RoundedRectangle(cornerRadius: image == nil ? 12 : 6, style: .continuous))
         .frame(width: 72, height: 72)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
         .task(id: accountID + ":" + media.id) {
             let key = accountID + ":" + media.id
             if let cached = MaiCloudThumbnailCache.shared.image(for: key) {
@@ -596,22 +605,14 @@ struct MaiCloudDriveView: View {
         HStack(spacing: 12) {
             Button { open(media) } label: {
                 HStack(spacing: 12) {
-                    ZStack {
-                        MaiCloudThumbnail(accountID: appState.maiChatAccountID,
-                                          media: media,
-                                          loaded: Binding(
-                                            get: { loadedThumbnailIDs.contains(media.id) },
-                                            set: { ready in
-                                                if ready { loadedThumbnailIDs.insert(media.id) }
-                                                else { loadedThumbnailIDs.remove(media.id) }
-                                            }))
-                        if savingID == media.id {
-                            RoundedRectangle(cornerRadius: 12)
-                                .fill(.black.opacity(0.45))
-                            ProgressView().tint(.white)
-                        }
-                    }
-                    .frame(width: 72, height: 72)
+                    MaiCloudThumbnail(accountID: appState.maiChatAccountID,
+                                      media: media, isSaving: savingID == media.id,
+                                      loaded: Binding(
+                                        get: { loadedThumbnailIDs.contains(media.id) },
+                                        set: { ready in
+                                            if ready { loadedThumbnailIDs.insert(media.id) }
+                                            else { loadedThumbnailIDs.remove(media.id) }
+                                        }))
                     VStack(alignment: .leading, spacing: 5) {
                         Text(media.name).font(AppTypography.detail.weight(.semibold))
                             .lineLimit(1).truncationMode(.middle)

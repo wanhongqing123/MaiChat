@@ -4,6 +4,7 @@
 #include "ui/UiPalette.h"
 #include "agent/AgentSessionList.h"
 
+#include <utility>
 #include <QDir>
 #include <QFrame>
 #include <QHash>
@@ -222,6 +223,36 @@ QString deviceLabel(const QJsonObject& session) {
     return name.contains(type, Qt::CaseInsensitive) ? name : type + QStringLiteral(" · ") + name;
 }
 
+// 目录可能因为打开、已读或在线状态改变而重排。只记本侧栏的展示顺序，
+// 每次使用最新记录。新增和翻页项保留传入位置，消失的 ID 随快照移除。
+template <class Rows, class Key>
+void keepSidebarOrder(Rows& rows, QStringList& previous, Key key) {
+    QStringList ids;
+    ids.reserve(rows.size());
+    for (const auto& row : rows) ids.append(key(row));
+    if (ids == previous) return;
+    if (!previous.isEmpty() && !ids.isEmpty()) {
+        QHash<QString, qsizetype> positions;
+        for (qsizetype i = 0; i < ids.size(); ++i) positions.insert(ids[i], i);
+        // 只交换已存在的行。按 ID 查找而非按标题，新旧同名会话不会串行。
+        qsizetype next = 0;
+        const QSet<QString> known(previous.cbegin(), previous.cend());
+        for (const auto& id : std::as_const(previous)) {
+            const auto source = positions.value(id, -1);
+            if (source < 0) continue;
+            while (next < ids.size() && !known.contains(ids[next])) ++next;
+            if (next >= ids.size()) break;
+            if (source != next) {
+                std::swap(rows[next], rows[source]);
+                ids.swapItemsAt(next, source);
+                positions[ids[source]] = source;
+            }
+            ++next;
+        }
+    }
+    previous = std::move(ids);
+}
+
 struct DeviceGroup {
     QString key;
     QString label;
@@ -246,6 +277,10 @@ struct AgentSessionList::Runtime {
     QJsonArray remoteDevices;
     QSet<QString> collapsedDevices;
     QStringList projectedLocalRoots;
+    QStringList localOrder;
+    QStringList codexOrder;
+    QStringList deviceOrder;
+    QHash<QString, QStringList> remoteOrder;
 };
 
 AgentSessionList::AgentSessionList(AgentController& controller, QWidget* parent)
@@ -542,9 +577,12 @@ void AgentSessionList::refresh() {
         item->setSizeHint(QSize(0, UiZoom::s(42)));
         runtime_->list->addItem(item);
     };
-    // listSessions 已经按 updated 倒序，最近动过的在最上面——和 IM 那边的会话列表一致。
-    const auto localSessions = runtime_->controller ? runtime_->controller->agent().listSessions()
-                                                    : std::vector<MaiSession>{};
+    // 首次展示使用核心目录顺序；同一侧栏内的选择和刷新不将旧会话置顶。
+    auto localSessions = runtime_->controller ? runtime_->controller->agent().listSessions()
+                                              : std::vector<MaiSession>{};
+    keepSidebarOrder(localSessions, runtime_->localOrder, [](const auto& session) {
+        return fromUtf8(session.id);
+    });
     const int localCount = int(localSessions.size() + runtime_->codexSessions.size());
     const auto previousRoots = runtime_->projectedLocalRoots;
     runtime_->projectedLocalRoots.clear();
@@ -623,6 +661,14 @@ void AgentSessionList::refresh() {
         if (group.device.isEmpty()) group.device = session;
         group.sessions.append(session);
     }
+    keepSidebarOrder(groups, runtime_->deviceOrder, [](const DeviceGroup& group) { return group.key; });
+    // 不同设备可能拥有同名或同 ID 的会话。折叠不丢顺序，移除设备则释放其顺序。
+    runtime_->remoteOrder.removeIf([&](const auto& entry) { return !groupIndex.contains(entry.key()); });
+    for (auto& group : groups) {
+        keepSidebarOrder(group.sessions, runtime_->remoteOrder[group.key], [](const QJsonObject& row) {
+            return row.value(QStringLiteral("id")).toString();
+        });
+    }
     QHash<QString, int> labelTotals;
     for (const DeviceGroup& group : groups) ++labelTotals[group.label];
     QHash<QString, int> labelNumbers;
@@ -652,6 +698,8 @@ void AgentSessionList::refresh() {
         empty->setForeground(QColor(kInkFaint));
         runtime_->list->addItem(empty);
     }
+    // clear() 后 Qt 会延迟重算范围。先完成布局再恢复，避免滚动值被临时的 0 截断。
+    runtime_->list->doItemsLayout();
     runtime_->list->verticalScrollBar()->setValue(scroll);
     updateLocalCreateButton();
 }
@@ -677,6 +725,9 @@ void AgentSessionList::setRemoteSessions(const QJsonArray& sessions) {
 
 void AgentSessionList::setCodexSessions(const std::vector<MaiConversationSessionInfo>& sessions, bool hasMore) {
     runtime_->codexSessions = sessions;
+    keepSidebarOrder(runtime_->codexSessions, runtime_->codexOrder, [](const auto& row) {
+        return fromUtf8(row.id);
+    });
     runtime_->moreCodexSessions = hasMore;
     refresh();
 }
@@ -684,8 +735,20 @@ void AgentSessionList::setCurrentCodex(const QString& thread) {
     runtime_->current.clear();
     runtime_->currentRemote.clear();
     runtime_->currentCodex = thread;
-    runtime_->collapsedDevices.remove(QStringLiteral("local"));
-    refresh();
+    // 两个入口的 sessionReady 只确认当前项，不能为一次点击重建目录。
+    if (thread.isEmpty()) {
+        runtime_->list->clearSelection();
+        return;
+    }
+    if (runtime_->collapsedDevices.remove(QStringLiteral("local"))) refresh();
+    for (int row = 0; row < runtime_->list->count(); ++row) {
+        auto* item = runtime_->list->item(row);
+        if (item->data(Qt::UserRole + 10).toString() == thread) {
+            runtime_->list->setCurrentItem(item);
+            return;
+        }
+    }
+    runtime_->list->clearSelection();
 }
 void AgentSessionList::setCurrent(const QString& sessionId) {
     runtime_->currentCodex.clear();
