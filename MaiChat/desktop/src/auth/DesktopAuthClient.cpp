@@ -1382,21 +1382,31 @@ void DesktopAuthClient::fetchRemoteDesktopCredential(const QString &deviceId,
                                                      RemoteDesktopCredentialCompletion completion) {
     const QString owner = userId_;
     authorizedRequest(
+#ifdef MAICHAT_REMOTE_WEBRTC
+        QStringLiteral("remote-desktop/ice"), "POST",
+#else
         QStringLiteral("remote-desktop/credential"), "POST",
+#endif
         {{QStringLiteral("device_id"), deviceId}},
         [this, owner, deviceId, completion = std::move(completion)](const HttpResult &result) {
-            DesktopImCredential credential;
+            RemoteMediaCredential credential;
             if (result.status != 200 || userId_ != owner || loggingOut_) {
                 if (completion)
                     completion({}, QStringLiteral("远控设备凭据暂不可用"));
                 return;
             }
-            credential.sdkAppId = result.body.value(QStringLiteral("sdk_app_id")).toInt();
             credential.userId = result.body.value(QStringLiteral("user_id")).toString();
-            credential.userSig = result.body.value(QStringLiteral("user_sig")).toString();
+#ifdef MAICHAT_REMOTE_WEBRTC
+            const auto nodes = result.body.value(QStringLiteral("ice_servers")).toArray();
+            if (result.body.value(QStringLiteral("ice_transport_policy")) == QStringLiteral("relay") && !nodes.isEmpty())
+                credential.access = QString::fromUtf8(QJsonDocument(nodes).toJson(QJsonDocument::Compact));
+#else
+            if (result.body.value(QStringLiteral("sdk_app_id")).toInt() == imCredential_.sdkAppId)
+                credential.access = result.body.value(QStringLiteral("user_sig")).toString();
+#endif
             credential.expiresAt = QDateTime::fromSecsSinceEpoch(
                 result.body.value(QStringLiteral("expires_at")).toVariant().toLongLong(), Qt::UTC);
-            if (!credential.isValid() || credential.sdkAppId != imCredential_.sdkAppId ||
+            if (credential.access.isEmpty() || credential.expiresAt <= QDateTime::currentDateTimeUtc() ||
                 result.body.value(QStringLiteral("owner_user_id")).toString() != owner ||
                 result.body.value(QStringLiteral("device_id")).toString() != deviceId ||
                 credential.userId != RemoteDesktopSignals::mediaUserId(owner, deviceId)) {

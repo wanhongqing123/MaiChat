@@ -164,6 +164,8 @@ QString encodeSignal(const Signal& signal) {
         object.insert(QStringLiteral("canShareScreen"), signal.canShareScreen);
         object.insert(QStringLiteral("available"), signal.available);
     }
+    if (signal.type == Type::Notice && !signal.sdp.isEmpty())
+        object.insert(QStringLiteral("sdp"), signal.sdp);
     if (!signal.sessionId.isEmpty()) object.insert(QStringLiteral("sessionId"), signal.sessionId);
     if (!signal.roomId.isEmpty()) object.insert(QStringLiteral("roomId"), signal.roomId);
     if (!signal.authProof.isEmpty()) object.insert(QStringLiteral("authProof"), signal.authProof);
@@ -206,6 +208,7 @@ Signal decodeSignal(const QString& text) {
 
     signal.type = type;
     signal.noticeCode = noticeCode;
+    if (type == Type::Notice) signal.sdp = object.value(QStringLiteral("sdp")).toString();
     signal.protocolVersion = version;
     signal.sourceDeviceId = object.value(QStringLiteral("sourceDeviceId")).toString();
     signal.targetDeviceId = object.value(QStringLiteral("targetDeviceId")).toString();

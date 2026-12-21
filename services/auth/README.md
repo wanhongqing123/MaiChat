@@ -917,23 +917,20 @@ node --test account-model-keys.test.js service.test.js server.test.js
 
 ## 多设备远程桌面媒体凭据
 
-连接发现、邀请、接受/拒绝、停止均继续使用腾讯 IM；账号服务不转发这些信令、画面或远控输入。
-`POST /v1/remote-desktop/credential` 复用现有 Bearer 登录，只接受 `{device_id}`。
-设备 ID 为16–128字节的 ASCII 字母/数字/下划线/连字符，不接受调用方指定账号或任意 UserID。
-返回 `{sdk_app_id,owner_user_id,device_id,user_id,user_sig,expires_at}`，禁缓存、有效期沿用现有 IM 的7天；
-客户端只在当前账号内存保留签名，并校验返回身份和有效期。
+新版远控沿用 MaiIM 的登录和长连接。客户端以 Bearer 调用 `POST /v1/remote-desktop/ice`，正文只接受 `{"device_id":"本机安装标识"}`。设备 ID 与 MaiIM presence 一致。账号服务返回 `owner_user_id`、`device_id`、`user_id`、`expires_at`（Unix 秒）、`ice_transport_policy`（固定为 `relay`）和 `ice_servers`。未登录返回 401，未配置中继返回 503。响应禁止缓存。临时密码有效一小时，禁止写入日志和客户端持久化存储。
 
-TRTC 身份为 `rd_` 加上 SHA256(`maichat-remote-v2` + NUL + 已认证 IM UserID + NUL + device_id)
-的前24个十六进制字符。Qt/iOS/Node 固定向量为账号 `owned_account`、
-设备 `0123456789abcdef0123456789abcdef` → `rd_0f41444bc8e51e0eef0dba30`。
-服务端用既有签名器签这个专属身份；IM 的账号登录身份保持原值。
-这使同一账号的 iPhone、Win、Mac 能作为不同参与者进入同一个远控房间，且签名不与身份错配。
-腾讯规定同房不能同时使用相同 UserID，签名也绑定 UserID，见[官方进房说明](https://trtc.io/document/47645)。
+`user_id` 为 `rd_` 加 SHA256(`maichat-remote-v2` + NUL + 已认证 im_user_id + NUL + device_id) 的前 24 个十六进制小写字符。账号 `owned_account` 和设备 `0123456789abcdef0123456789abcdef` 对应 `rd_0f41444bc8e51e0eef0dba30`。旧端的 `/v1/remote-desktop/credential` 在迁移期间独立保留。新端不回退到旧协议。
 
-须先部署具备此接口的账号服务，再安装支持按设备定向的双方客户端；没有接口/凭据、
-过期或身份不匹配时不回退到账号级邀请或错误的 IM 签名。
-2026-11-27 已按窄部署流程上线该接口与独立 helper；Auth/Sync 保持健康，未改变签名环境或数据库 schema。
-线上源码摘要、未授权 401 与合成签发逻辑已核对；真实账号认证签发及完整跨设备进房仍需独立联调，不能以健康检查代替。
+### 部署
+
+1. 两台 Linux 主机均安装 [coturn 4.19.2](https://github.com/coturn/coturn/releases/tag/4.19.2)。将 turnserver 及其依赖放到 `/opt/maichat/rtc/4.19.2/`，非系统动态库放在其 lib 子目录。使用发行版签名包或匹配主机的构建。核对 `turnserver --version` 和动态库依赖。
+2. 在目标机执行 `bash deploy/webrtc/install-node.sh PRIVATE_IPV4 PUBLIC_IPV4`。脚本只接受首次部署，独立生成根用户和受限服务账号可读的密钥。要求云网络支持同端口公网映射。入站开放 3478/UDP、3478/TCP 和 61000–61199/UDP，保持现有 MaiIM 入口。使用 TURN over UDP 或 TCP，只有 UDP 中继端口。关闭公网 STUN 和管理控制台，阻止私网及云元数据地址。未启用 TURN/TLS。
+3. 只在账号机的受保护环境文件中配置 `MAICHAT_REMOTE_ICE_NODES`，值为一至两个 JSON 对象组成的数组。每项的 `host` 为中继公网 IPv4，`secret` 为对应节点的 `static-auth-secret` 原文，64 位十六进制小写字符串。各节点密钥与地址必须不同。使用 root 权限、0600 文件和 systemd 的 EnvironmentFile。禁止通过命令行参数传密钥。
+4. 更新账号服务和 MaiIM，保留上一版启动配置供回退。用临时账号测试登录、定向邀请、过期凭据拒绝和两节点互传。变更密钥会影响现存连接。回退时先切回对应的旧应用和服务启动配置，再按需停用独立中继。无需回退数据库。
+
+### 远控信令
+
+升级客户端在 presence 中携带 `remote_desktop: 1`。在同一连接上发送 `desktop.signal`，body 为 `{peer,signal}`，peer 是目标账号的 im_user_id。下发为 `{type:"desktop.signal",from,signal}`。来源来自已认证账号，安装标识来自 presence。跨账号每次验证好友关系，单独重验对端登录。仅 discover 允许省略目标设备，其余动作必须明确一个在线目标设备。断开后不补发。具体媒体协商见 [Apple 原生远控](../../MaiChat/RemoteDesktop/README.md)。
 
 ### 好友会话
 

@@ -1,0 +1,36 @@
+# Only bind the instance address. The public IPv4 is mapped 1:1 by the cloud network.
+listening-ip=@PRIVATE@
+relay-ip=@PRIVATE@
+external-ip=@PUBLIC@/@PRIVATE@
+listening-port=3478
+min-port=61000
+max-port=61199
+realm=rtc.ichat.life
+fingerprint
+use-auth-secret
+# The installer appends a unique random static-auth-secret on the host.
+no-tls
+# No public STUN binding service. Only authenticated TURN allocations.
+no-stun
+no-tcp-relay
+no-multicast-peers
+# Do not allow TURN to relay to loopback, private networks or cloud metadata.
+denied-peer-ip=0.0.0.0-0.255.255.255
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=100.64.0.0-100.127.255.255
+denied-peer-ip=127.0.0.0-127.255.255.255
+denied-peer-ip=169.254.0.0-169.254.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.0.0.0-192.0.0.255
+denied-peer-ip=192.0.2.0-192.0.2.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+denied-peer-ip=198.18.0.0-198.19.255.255
+denied-peer-ip=198.51.100.0-198.51.100.255
+denied-peer-ip=203.0.113.0-203.0.113.255
+denied-peer-ip=224.0.0.0-255.255.255.255
+# Protect the other services on the two small instances during rollout.
+total-quota=96
+user-quota=8
+relay-threads=2
+pidfile=/run/maichat-turn/turnserver.pid
+log-file=stdout

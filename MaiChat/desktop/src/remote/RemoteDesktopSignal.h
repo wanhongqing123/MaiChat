@@ -56,6 +56,7 @@ struct Signal {
     bool canShareScreen = false;
     bool available = false;
     int protocolVersion = 2;
+    QString sdp;  // Only valid for directed offer/answer notices on MaiIM.
 };
 
 // v2 必须按设备定向。解析保留 v1 的只读兼容，但控制器不得据无端点的 v1 建连。
@@ -63,8 +64,7 @@ constexpr int kProtocolVersion = 2;
 
 // 便于测试与排错：允许调用方拿到裸前缀。
 QString signalPrefix();
-// 与账号服务及 iOS 使用同一个 domain-separated SHA256 截断格式；只用于 TRTC，
-// 不能取代 IM 账号或授权。签名必须由服务端按这个身份另行签发。
+// 与账号服务及 iOS 使用同一个远控设备标识，不能取代账号和会话授权。
 QString mediaUserId(const QString &ownerUserId, const QString &deviceId);
 
 // 这段文本是否是远程桌面信令（只看前缀，不做完整解析）。

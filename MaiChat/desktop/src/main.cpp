@@ -242,8 +242,8 @@ int main(int argc, char* argv[]) {
     window.setRemoteDesktopCredentialProvider(
         [&auth](const QString &deviceId, MainWindow::RemoteDesktopCredentialCompletion completion) {
             auth.fetchRemoteDesktopCredential(
-                deviceId, [completion](const DesktopImCredential &credential, const QString &) {
-                    completion(credential.userId, credential.userSig,
+                deviceId, [completion](const DesktopAuthClient::RemoteMediaCredential &credential, const QString &) {
+                    completion(credential.userId, credential.access,
                                credential.expiresAt.toSecsSinceEpoch());
                 });
         });
@@ -369,6 +369,22 @@ int main(int argc, char* argv[]) {
     window.show();
     DesktopSessionSyncChannel sessionChannel(auth.sessionSyncSocketUrl(),
                                              auth.sessionSyncAccessTokenProvider());
+#ifdef MAICHAT_REMOTE_WEBRTC
+    sessionChannel.setDesktopHandler([&window](const QString& from, const QJsonObject& signal) {
+        window.acceptDesktopSignal(from, signal);
+    });
+    window.setDesktopSignalSender([channel = QPointer<DesktopSessionSyncChannel>(&sessionChannel)](
+                                      const QJsonObject& body, std::function<void()> completion) {
+        if (!channel) {
+            if (completion) completion();
+            return;
+        }
+        channel->request(QStringLiteral("session-sync/desktop.signal"), "POST", body,
+                         [completion = std::move(completion)](const QJsonObject&, const QString&) {
+                             if (completion) completion();
+                         });
+    });
+#endif
     sessionChannel.setNodesProvider([&auth] { return auth.sessionSyncNodes(); });
     DesktopSessionSyncCoordinator sessionSync(
         [&sessionChannel](const QString& path, const QByteArray& method, const QJsonObject& body,

@@ -167,6 +167,9 @@ public:
                                    {QStringLiteral("body"), QJsonObject{}}};
         sendJson(connection, response);
     }
+    void sendDesktopNotice(int connection, const QJsonObject& body) {
+        sendJson(connection, {{"type", "desktop.signal"}, {"from", "owned-user"}, {"signal", body}});
+    }
     void sendCatalog(int connection) {
         sendJson(connection, {{QStringLiteral("type"), QStringLiteral("catalog")},
                               {QStringLiteral("sessions"), QJsonArray{}},
@@ -214,6 +217,7 @@ class DesktopSessionSyncChannelTest final : public QObject {
 private slots:
     void initTestCase();
     void connectsToLocalWssWithBearer();
+    void desktopSignalsShareTheAnnouncedConnection();
     void reauthenticatesWithoutRepeatingAnInFlightCommand();
     void failedReauthReconnectsWithoutRepeatingAnInFlightCommand();
 
@@ -237,6 +241,44 @@ void DesktopSessionSyncChannelTest::connectsToLocalWssWithBearer() {
     channel.start();
     QTRY_COMPARE_WITH_TIMEOUT(connected, 1, 5000);
     QCOMPARE(server.authorization(0), QByteArray("Bearer ") + token.toUtf8());
+}
+
+void DesktopSessionSyncChannelTest::desktopSignalsShareTheAnnouncedConnection() {
+    LocalWssServer server(identity_.certificate, identity_.privateKey);
+    QVERIFY(server.start());
+    const QString token(43, QLatin1Char('A'));
+    DesktopSessionSyncChannel channel(server.url(), [token] { return token; }, nullptr, identity_.certificate);
+    bool ready = false;
+    QJsonObject received;
+    channel.setDesktopHandler([&](const QString& from, const QJsonObject& packet) {
+        QCOMPARE(from, QStringLiteral("owned-user"));
+        received = packet;
+    });
+    channel.setConnectedHandler([&] { ready = true; });
+    channel.start();
+    QTRY_VERIFY_WITH_TIMEOUT(ready, 5000);
+    bool announced = false;
+    channel.request("session-sync/presence", "POST",
+                    {{"device_id", "owned-installation"}, {"name", "Test"}, {"sessions", QJsonArray{}}},
+                    [&](const QJsonObject&, const QString& error) { announced = error.isEmpty(); });
+    QTRY_COMPARE_WITH_TIMEOUT(server.operationCount("presence"), 1, 5000);
+    const auto presence = server.operationFrame("presence");
+    QCOMPARE(presence["body"].toObject()["remote_desktop"].toInt(), 1);
+    server.respond(0, presence["id"].toString(), 200);
+    QTRY_VERIFY_WITH_TIMEOUT(announced, 5000);
+    const QJsonObject signal{{"type","notice"}, {"noticeCode","webrtc-offer"}, {"sdp","fixture"}};
+    const QJsonObject body{{"peer","owned-user"}, {"signal",signal}};
+    bool sent = false;
+    channel.request("session-sync/desktop.signal", "POST", body,
+                    [&](const QJsonObject&, const QString& error) { sent = error.isEmpty(); });
+    QTRY_COMPARE_WITH_TIMEOUT(server.operationCount("desktop.signal"), 1, 5000);
+    const auto frame = server.operationFrame("desktop.signal");
+    QCOMPARE(frame["body"].toObject(), body);
+    server.respond(0, frame["id"].toString(), 200);
+    server.sendDesktopNotice(0, signal);
+    QTRY_VERIFY_WITH_TIMEOUT(sent && received == signal, 5000);
+    QCOMPARE(server.connectionCount(), 1);
+    QCOMPARE(server.operationCount("send"), 0);
 }
 
 void DesktopSessionSyncChannelTest::reauthenticatesWithoutRepeatingAnInFlightCommand() {

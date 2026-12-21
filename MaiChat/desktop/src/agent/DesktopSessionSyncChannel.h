@@ -30,6 +30,8 @@ public:
     void setCatalogHandler(CatalogHandler handler);
     void setDeviceHandler(DeviceHandler handler);
     void setInboxHandler(InboxHandler handler);
+    using DesktopHandler = std::function<void(const QString&, const QJsonObject&)>;
+    void setDesktopHandler(DesktopHandler handler) { desktopHandler_ = std::move(handler); }
     void setConnectedHandler(StateHandler handler);
     void setDisconnectedHandler(StateHandler handler);
     void start();
@@ -56,6 +58,7 @@ private:
     CatalogHandler catalogHandler_;
     DeviceHandler deviceHandler_;
     InboxHandler inboxHandler_;
+    DesktopHandler desktopHandler_;
     StateHandler connectedHandler_;
     StateHandler disconnectedHandler_;
     bool started_ = false;

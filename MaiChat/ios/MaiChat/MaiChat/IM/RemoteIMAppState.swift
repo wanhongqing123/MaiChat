@@ -329,7 +329,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         self.avatarUploader = avatarUploader
         self.friendRequestsLoader = friendRequestsLoader
         self.acceptedFriendsLoader = acceptedFriendsLoader
-        self.remoteDesktop = RemoteDesktopSession(client: client)
+        self.remoteDesktop = RemoteDesktopSession()
 
         var settings = loadedSettings
         let debugRequestedAutoConnect = Self.applyDebugLaunchOverrides(settings: &settings)
@@ -1248,6 +1248,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         prefetchASRCredentialAfterLogin()
         // 用户仍在 IM 页面时也让已登录的创作 Session 保持可发现和可接收远端操作。
         AICloudCredentialSync.accountModelKeysTask()
+        AIAssistantModel.shared.remoteDesktopViewer = remoteDesktop
         AIAssistantModel.shared.startSessionSyncForAccount()
         if wasConnected && previousUserID == session.user.imUserId {
             await refreshAcceptedFriends()
@@ -3376,42 +3377,17 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     }
 
     func requestRemoteDesktopView(of contact: RemoteIMContact, targetDeviceID: String, ownDevices: Bool = false) async {
-        guard connectionState == .connected else {
-            logIM(
-                level: .warning,
-                event: "remote-desktop-request-blocked",
-                fields: ["reason": "im-not-connected"],
-                userID: contact.userID
-            )
-            errorMessage = "请先连接 IM"
-            return
-        }
-        guard let sdkAppID = currentSDKAppID(), sdkAppID > 0 else {
-            logIM(
-                level: .warning,
-                event: "remote-desktop-request-blocked",
-                fields: ["reason": "invalid-sdk-app-id"],
-                userID: contact.userID
-            )
-            errorMessage = "IM 应用配置无效"
-            return
-        }
         let localUserID = masterUserID.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             let identity = remoteDiagnosticsIdentity
             let credential = try await accountAuth.remoteDesktopCredential(
                 deviceID: remoteDesktop.localDeviceID, expectedUserID: localUserID)
-            guard credential.sdkAppId == sdkAppID else {
-                throw MaiChatAuthError.invalidServerResponse
-            }
             guard remoteDiagnosticsIdentity == identity else { return }
             await remoteDesktop.requestView(
                 peerUserID: ownDevices ? localUserID : contact.userID,
                 targetDeviceID: targetDeviceID,
-                sdkAppID: sdkAppID,
                 localUserID: localUserID,
-                mediaUserID: credential.userId,
-                userSig: credential.userSig
+                credential: credential
             )
             errorMessage = nil
         } catch {
@@ -3432,10 +3408,8 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         }
         guard shouldAcceptIncomingSender(event.fromUserID, kind: "text") else { return }
         let receivingIdentity = remoteDiagnosticsIdentity
-        if await remoteDesktop.handleIncomingText(from: event.fromUserID, text: event.text,
-            shouldApply: { [weak self] in self?.remoteDiagnosticsIdentity == receivingIdentity }) {
-            return
-        }
+        // Never accept remote-desktop control from a legacy Tencent chat packet.
+        if RemoteDesktopSignal.isSignalText(event.text) { return }
         guard remoteDiagnosticsIdentity == receivingIdentity,
               await shouldAcceptIncomingMessage(remoteID: event.remoteID) else { return }
         guard remoteDiagnosticsIdentity == receivingIdentity else { return }

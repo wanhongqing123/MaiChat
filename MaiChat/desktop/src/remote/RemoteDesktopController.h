@@ -32,8 +32,7 @@ class RemoteDesktopController : public QObject {
 
 public:
     using SignalSendCompletion = std::function<void()>;
-    // 发送信令用的回调（实际由 RemoteIMClient::sendText 承接）。完成回调用于
-    // 应用退出时等待 stop 已交给 IM SDK，避免进程先结束导致对端收不到。
+    // WebRTC 经 MaiIM 定向发送，退出时等待停止信令的发送回调。
     using SendSignal = std::function<void(const QString& peerId,
                                           const QString& text,
                                           SignalSendCompletion completion)>;
@@ -145,6 +144,7 @@ private:
                            const QString& peerId,
                            SignalSendCompletion completion = {});
     void setViewerState(RemoteDesktop::ViewerState state, const QString& failureReason = QString());
+    bool mediaUnavailable() const;
     RemoteDesktop::TrtcRoomParams roomParams(const QString& roomId) const;
     void handleCustomMessage(const QString& fromUserId, int cmdId, const QByteArray& payload);
     void startHostControlSide();

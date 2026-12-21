@@ -174,11 +174,16 @@ struct MaiChatIMCredential: Decodable, Sendable {
 }
 
 struct MaiChatRemoteDesktopCredential: Decodable, Sendable {
-    let sdkAppId: Int
+    struct Server: Decodable, Sendable {
+        let urls: [String]
+        let username: String
+        let credential: String
+    }
     let ownerUserId: String
     let deviceId: String
     let userId: String
-    let userSig: String
+    let iceTransportPolicy: String
+    let iceServers: [Server]
     let expiresAt: Int
 }
 
@@ -579,19 +584,20 @@ actor MaiChatAuthClient {
         let token = try await currentAccessToken()
         let credential: MaiChatRemoteDesktopCredential
         do {
-            credential = try await request("remote-desktop/credential", method: "POST",
+            credential = try await request("remote-desktop/ice", method: "POST",
                 body: ["device_id": deviceID], bearer: token)
         } catch MaiChatAuthError.requestFailed("Authentication required") {
             guard sessionVersion == generation else { throw MaiChatAuthError.identityMismatch }
             if accessToken == token { accessToken = nil }
             let fresh = try await currentAccessToken()
-            credential = try await request("remote-desktop/credential", method: "POST",
+            credential = try await request("remote-desktop/ice", method: "POST",
                 body: ["device_id": deviceID], bearer: fresh)
         }
         guard sessionVersion == generation, credential.ownerUserId == expectedUserID,
               credential.deviceId == deviceID,
               credential.userId == RemoteDesktopSignal.mediaUserID(ownerUserID: expectedUserID, deviceID: deviceID),
-              credential.expiresAt > Int(Date().timeIntervalSince1970), !credential.userSig.isEmpty
+              credential.expiresAt > Int(Date().timeIntervalSince1970),
+              credential.iceTransportPolicy == "relay", !credential.iceServers.isEmpty
         else { throw MaiChatAuthError.identityMismatch }
         return credential
     }

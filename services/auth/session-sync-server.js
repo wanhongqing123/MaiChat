@@ -59,6 +59,7 @@ function createServer(service, authorize = async () => null, options = {}) {
 }
 
 function attachWebSocket(server, service, authorize = async () => null, options = {}) {
+  const desktop = require('./remote-desktop-relay').createRemoteDesktopRelay(authorize, options.friendAccess, send);
   const sockets = new Map();
   const connected = new Set();
   const drains = new Set();
@@ -203,6 +204,7 @@ function attachWebSocket(server, service, authorize = async () => null, options 
     }, 25000);
     socket.on('pong', () => { alive = true; });
     socket.on('close', () => {
+      desktop.remove(socket);
       clearInterval(heartbeat);
       clearTimeout(catalogTimer);
       releaseObserver?.();
@@ -242,7 +244,7 @@ function attachWebSocket(server, service, authorize = async () => null, options 
       if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id) ||
           !['presence', 'catalog', 'send', 'ack', 'publish', 'history',
             'room.live','room.follow','room-delete', 'friend-session', 'reauth', 'room.sync', 'heartbeat', 'session.submit', 'session.control', 'session.commit', 'session.query',
-            'session.invoke','session.resolve','session.lookup'].includes(op) ||
+            'session.invoke','session.resolve','session.lookup','desktop.signal'].includes(op) ||
           !frame.body || typeof frame.body !== 'object' || Array.isArray(frame.body)) {
         socket.close(1008, 'Invalid device request');
         return;
@@ -267,6 +269,7 @@ function attachWebSocket(server, service, authorize = async () => null, options 
           socket.close(1008,'Mismatched result');return;
         }
       }
+      const desktopDeadline = Date.now() + 10000;
       const execute = async () => {
         if (socket.readyState !== WebSocket.OPEN || sockets.get(route) !== socket) return;
         if (op === 'presence' && frame.body.page !== undefined) {
@@ -313,6 +316,14 @@ function attachWebSocket(server, service, authorize = async () => null, options 
             body: { error: 'Device presence is required' } });
           return;
         }
+        if (op === 'desktop.signal') {
+          let status;
+          try { status = await desktop.forward(socket, frame.body, desktopDeadline); }
+          catch { status = 503; }
+          send(socket, { type:'response', id, status,
+            body:status === 200 ? {} : { error:'Remote desktop unavailable' } });
+          return;
+        }
         if (localTimeline && ['room.sync','publish','history'].includes(op)) {
           send(socket,{type:'response',id,status:409,body:{error:'Session history is local'}});
           return;
@@ -327,9 +338,15 @@ function attachWebSocket(server, service, authorize = async () => null, options 
           : `/v1/session-sync/${op === 'catalog' ? 'sessions' : op}`;
         // Device notification credentials are never part of catalog state,
         // the cross-node protocol or a persisted presence record.
+        const desktopCapable = op === 'presence' && frame.body.remote_desktop === 1;
+        if (op === 'presence') delete frame.body.remote_desktop;
         const registration = op==='presence' ? frame.body.session_push : undefined;
         if (registration!==undefined) delete frame.body.session_push;
         const result = await call(method, path, frame.body);
+        if (desktopCapable && result.statusCode === 200 && sockets.get(route) === socket &&
+            desktop.register({ socket, principal, headers, current: () =>
+              sockets.get(route) === socket && socket.readyState === WebSocket.OPEN }, frame.body.device_id))
+          result.body.remote_desktop = 1;
         if (result.statusCode===200 && op==='presence' && frame.body.maiim_sync===1 && service.observe && options.incremental!==false) {
           incremental = true;
           // The authenticated socket owns its subscriptions. A replaced
@@ -394,7 +411,7 @@ function attachWebSocket(server, service, authorize = async () => null, options 
       // deletion or friend operation fences all three. A burst of per-message
       // delivery ACKs must not block the user's next command or its result.
       // Each operation still authenticates independently in service.handle.
-      if (['send','session.submit','session.control','session.commit','session.query','session.invoke','session.resolve','session.lookup'].includes(op)) {
+      if (['send','session.submit','session.control','session.commit','session.query','session.invoke','session.resolve','session.lookup','desktop.signal'].includes(op)) {
         live = live.then(execute).catch(failed);
       } else if (op === 'ack') {
         acknowledgements = acknowledgements.then(execute).catch(failed);
@@ -450,7 +467,8 @@ function createAccountAuthorizer(origin, fetcher = fetch) {
       const valid=value=>typeof value==='string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
       if (!valid(body.user?.id) || !valid(body.login_session_id) || !DEVICE_SLOTS.has(body.device_slot))
         throw Error('Invalid account response');
-      return {accountId:body.user.id,slot:body.device_slot,loginSessionId:body.login_session_id};
+      return {accountId:body.user.id,slot:body.device_slot,loginSessionId:body.login_session_id,
+        ...(valid(body.user.im_user_id) ? { imUserId:body.user.im_user_id } : {})};
     } catch {
       const error = new Error('Account service is unavailable');
       error.code = 'AUTH_UNAVAILABLE';
@@ -491,7 +509,7 @@ function start(env = process.env) {
   const {sessionPush,appleProvider}=require('./maiim-push');
   const push=sessionPush(db,appleProvider(env));
   const server = createServer(service, authorize, {
-    push,
+    push, friendAccess,
     tcp:env.MAIIM_TCP_PORT ? {
       host:env.MAIIM_TCP_HOST,port:Number(env.MAIIM_TCP_PORT),
       certificate:env.MAIIM_TCP_CERT || env.MAIIM_QUIC_CERT,key:env.MAIIM_TCP_KEY || env.MAIIM_QUIC_KEY

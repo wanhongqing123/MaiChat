@@ -13,7 +13,7 @@ target 'MaiChat' do
   use_frameworks!
 
   pod 'TXIMSDK_Plus_iOS_XCFramework'
-  pod 'TXLiteAVSDK_TRTC', :podspec => 'https://liteav.sdk.qcloud.com/pod/liteavsdkspec/TXLiteAVSDK_TRTC.podspec'
+  pod 'WebRTC', :podspec => '../../RemoteDesktop/WebRTC.podspec'
   # 普通 16k_zh 引擎使用 standard SDK，固定官方归档及 SHA256，保留 STS 鉴权。
   pod 'QCloudRealTime', :podspec => 'Vendor/TencentASR/QCloudRealTime.podspec'
   # 阿里 NLS 云端实时识别使用官方 01B 包，固定来源与摘要；保留腾讯 SDK。

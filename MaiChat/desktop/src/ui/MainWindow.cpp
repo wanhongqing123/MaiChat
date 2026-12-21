@@ -8540,6 +8540,7 @@ QWidget *MainWindow::buildRemoteDesktopSettingsPanel(QWidget *parent) {
   }
   layout->addWidget(controlRow);
 
+#ifndef MAICHAT_REMOTE_WEBRTC
   remoteDesktopProxyValue_ = new QLabel(panel);
   remoteDesktopProxyValue_->setObjectName(QStringLiteral("settingsRowValue"));
   remoteDesktopProxyValue_->setProperty("settingsRowValue", true);
@@ -8556,6 +8557,7 @@ QWidget *MainWindow::buildRemoteDesktopSettingsPanel(QWidget *parent) {
     rowLayout->addWidget(proxyButton);
   }
   layout->addWidget(proxyRow);
+#endif
 
   return panel;
 }
@@ -8711,6 +8713,15 @@ void MainWindow::setupRemoteDesktop() {
       config, remoteSettings, std::move(trtcEngine),
       [this](const QString &peerId, const QString &text,
              RemoteDesktopController::SignalSendCompletion completion) {
+#ifdef MAICHAT_REMOTE_WEBRTC
+        if (desktopSignalSender_) {
+          const auto packet = QJsonDocument::fromJson(
+              text.mid(RemoteDesktopSignals::signalPrefix().size()).toUtf8()).object();
+          desktopSignalSender_({{"peer", peerId}, {"signal", packet}}, std::move(completion));
+        } else if (completion) {
+          completion();
+        }
+#else
 // 远程桌面协议帧由程序生成，不是用户聊天输入；接收方不得通过 IM 自动回复。
         app_.client().sendMachineText(
             peerId, text,
@@ -8719,20 +8730,23 @@ void MainWindow::setupRemoteDesktop() {
               if (completion)
                 completion();
             });
+#endif
       },
       this);
   if (!trtcInitializationError.isEmpty()) {
     QTimer::singleShot(0, this, [this, trtcInitializationError] {
       AppMessageDialog::show(this, AppMessageDialog::Kind::Warning,
-                             QStringLiteral("TRTC 初始化失败"),
+                             QStringLiteral("远控组件初始化失败"),
                              trtcInitializationError);
     });
   }
 
+#ifndef MAICHAT_REMOTE_WEBRTC
   connect(&app_, &RemoteIMApplication::remoteDesktopSignalReceived, this,
           [this](const QString &fromUserId, const QString &text) {
             remoteDesktop_->handleIncomingText(fromUserId, text);
           });
+#endif
 
   connect(remoteDesktop_, &RemoteDesktopController::consentRequested, this,
           [this](const QString &fromUserId) {
@@ -8841,7 +8855,7 @@ void MainWindow::setupRemoteDesktop() {
         }
         remoteDesktopView_->setStreamActive(peerUserId, available);
       });
-  // TRTC 接收端实际编码帧分辨率，不等于被控屏幕。它与 Accept 里的
+  // 接收端实际编码帧分辨率，不等于被控屏幕。它与 Accept 里的
   // CaptureGeometry 一起参与两级换算；此前写死 1920x1080 会在首帧前映射错。
   remoteDesktop_->setRemoteVideoSizeHandler(
       [this](const QString &, int width, int height) {
@@ -9375,6 +9389,12 @@ QString MainWindow::contactName(const QString &userId) const {
                                            : contact.displayName;
   }
   return userId;
+}
+
+void MainWindow::acceptDesktopSignal(const QString &from, const QJsonObject &signal) {
+  if (!remoteDesktop_ || from.isEmpty() || signal.isEmpty()) return;
+  remoteDesktop_->handleIncomingText(from, RemoteDesktopSignals::signalPrefix() +
+      QString::fromUtf8(QJsonDocument(signal).toJson(QJsonDocument::Compact)));
 }
 
 void MainWindow::setRemoteDesktopCredentialProvider(RemoteDesktopCredentialProvider provider) {

@@ -1787,3 +1787,47 @@ test('remote desktop media identity uses the Qt and iOS shared wire vector', () 
   assert.equal(remoteDesktopUserId('owned_account', '0123456789abcdef0123456789abcdef'),
     'rd_0f41444bc8e51e0eef0dba30');
 });
+
+test('remote ICE bootstrap requires login, server-selected nodes and device-bound short credentials', async () => {
+  const target = '/v1/remote-desktop/ice';
+  const body = { device_id: '0123456789abcdef0123456789abcdef' };
+  const nodes = [{ host: '192.0.2.10', secret: randomBytes(32).toString('hex') },
+    { host: '192.0.2.11', secret: randomBytes(32).toString('hex') }];
+  const setup = fixture({ remoteIceNodes: nodes });
+  const login = await signInWithSms(setup);
+  const token = login.body.access_token;
+  assert.equal((await setup.call('POST', target, body)).statusCode, 401);
+  for (const invalid of [{}, { ...body, host: 'example.org' }, { ...body, device_id: 'x' }])
+    assert.equal((await setup.call('POST', target, invalid, token)).statusCode, 400);
+  const result = await setup.call('POST', target, body, token);
+  assert.equal(result.statusCode, 200);
+  assert.equal(result.headers['Cache-Control'], 'no-store');
+  const info = result.body;
+  assert.equal(info.owner_user_id, login.body.user.im_user_id);
+  assert.equal(info.device_id, body.device_id);
+  assert.equal(info.expires_at, 1_780_000_000 + 3600);
+  assert.equal(info.ice_transport_policy, 'relay');
+  assert.equal(info.ice_servers.length, 2);
+  for (const [index, node] of nodes.entries()) {
+    const turn = info.ice_servers[index];
+    assert.deepEqual(turn.urls, ['turn:' + node.host + ':3478?transport=udp',
+      'turn:' + node.host + ':3478?transport=tcp']);
+    assert.equal(turn.username, info.expires_at + ':' + info.user_id);
+    assert.equal(turn.credential, createHmac('sha1', node.secret).update(turn.username).digest('base64'));
+    assert.ok(!JSON.stringify(info).includes(node.secret));
+  }
+  assert.notEqual(info.ice_servers[0].credential, info.ice_servers[1].credential);
+  const disabled = fixture();
+  const other = await signInWithSms(disabled);
+  assert.equal((await disabled.call('POST', target, body, other.body.access_token)).statusCode, 503);
+});
+
+test('relay configuration fails closed without reflecting secret material', () => {
+  const { readIceNodes } = require('./remote-desktop-credential');
+  const entry = { host: '192.0.2.1', secret: randomBytes(32).toString('hex') };
+  assert.deepEqual(readIceNodes(undefined), []);
+  assert.deepEqual(readIceNodes(JSON.stringify([entry])), [entry]);
+  for (const bad of [entry.secret, [entry, entry], [{ ...entry, host: 'host:3478?param' }],
+    [entry, { ...entry, host: '192.0.2.2' }], [{ ...entry, secret: 'short' }]])
+    assert.throws(() => readIceNodes(JSON.stringify(bad)), { message: 'Invalid remote desktop ICE configuration' });
+});

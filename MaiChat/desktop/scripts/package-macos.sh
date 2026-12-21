@@ -174,17 +174,11 @@ for codex_notice in LICENSE NOTICE; do
   cmp "$codex_notice_source" "$codex_notice_target"
 done
 
-trtc_root="$project_root/vendor/tencent-trtc/macos/TXLiteAVSDK_TRTC_Mac"
-trtc_slice="macos-arm64_x86_64"
-trtc_target_dir="$staged_app/Contents/Frameworks"
-mkdir -p "$trtc_target_dir"
+framework_dir="$staged_app/Contents/Frameworks"
+test -f "$framework_dir/WebRTC.framework/WebRTC" || { echo "Missing WebRTC framework" >&2; exit 1; }
+# Exclude stale vendor artifacts when staging an incremental build.
 for framework in TXLiteAVSDK_TRTC_Mac TXFFmpeg TXSoundTouch; do
-  trtc_source="$trtc_root/$framework.xcframework/$trtc_slice/$framework.framework"
-  if [[ ! -d "$trtc_source" ]]; then
-    echo "Missing native TRTC SDK framework: $trtc_source" >&2
-    exit 1
-  fi
-  ditto "$trtc_source" "$trtc_target_dir/$framework.framework"
+  rm -rf "$framework_dir/$framework.framework"
 done
 
 # Qt 仅承担 UI。macdeployqt 会扫描 bundle 内已有的每个 dylib，旧 generic/TUIO
@@ -250,7 +244,7 @@ done
 # 审计 WebP 的额外动态依赖；源码 SDK 使用内置 WebP，此分支通常无需补库。
 # 将同一安装包的依赖放到库旁边，显式使用 loader_path，避免只在有 Homebrew 的打包机上能解码。
 webp_needs_sharpyuv=false
-for webp_library in "$trtc_target_dir"/libwebp*.dylib; do
+for webp_library in "$framework_dir"/libwebp*.dylib; do
   if [[ -f "$webp_library" ]] && otool -L "$webp_library" | grep -Fq '@rpath/libsharpyuv.0.dylib'; then
     webp_needs_sharpyuv=true
   fi
@@ -268,9 +262,9 @@ if [[ "$webp_needs_sharpyuv" == true ]]; then
     exit 1
   fi
   lipo -verify_arch arm64 "$sharpyuv_source"
-  cp -pL "$sharpyuv_source" "$trtc_target_dir/libsharpyuv.0.dylib"
-  install_name_tool -id '@rpath/libsharpyuv.0.dylib' "$trtc_target_dir/libsharpyuv.0.dylib"
-  for webp_library in "$trtc_target_dir"/libwebp*.dylib; do
+  cp -pL "$sharpyuv_source" "$framework_dir/libsharpyuv.0.dylib"
+  install_name_tool -id '@rpath/libsharpyuv.0.dylib' "$framework_dir/libsharpyuv.0.dylib"
+  for webp_library in "$framework_dir"/libwebp*.dylib; do
     if [[ -f "$webp_library" ]] && otool -L "$webp_library" | grep -Fq '@rpath/libsharpyuv.0.dylib'; then
       install_name_tool -change '@rpath/libsharpyuv.0.dylib' '@loader_path/libsharpyuv.0.dylib' "$webp_library"
     fi

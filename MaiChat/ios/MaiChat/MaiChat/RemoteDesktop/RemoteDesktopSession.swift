@@ -1,14 +1,12 @@
 // 文件作用：维护远程桌面连接、视频帧、输入事件和会话重连状态。
 // 阅读边界：会话协议与网络时序在这里处理；可视化和手势位于 RemoteDesktopView。
-// 维护 TRTC 远控连接、授权、首帧和退出状态。
+// 维护 WebRTC 中继连接、授权、首帧和退出状态。
 import Foundation
 import MaiChatCore
 import SwiftUI
 import UIKit
 
-#if canImport(TXLiteAVSDK_TRTC)
-@preconcurrency import TXLiteAVSDK_TRTC
-#endif
+@preconcurrency import WebRTC
 
 enum RemoteDesktopViewerState: Equatable {
     case idle
@@ -81,26 +79,18 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
     @Published private(set) var isControlEnabled = false
     @Published private(set) var isLeftButtonHeld = false
 
-    private weak var client: (any RemoteIMClient)?
     private let diagnosticLog: any DiagnosticLogSink
     private weak var renderView: UIView?
-    private var credentials: Credentials?
+    private var credentials: MaiChatRemoteDesktopCredential?
     @Published private(set) var discoveredDevices: [RemoteDesktopSignal] = []
     @Published private(set) var isDiscoveringDevices = false
     private var discoveryPeerUserID = ""
     private var discoveryID = ""
     private var discoveryTask: Task<Void, Never>?
     private var targetDeviceID = ""
-    private var peerMediaUserID: String {
-        RemoteDesktopSignal.mediaUserID(ownerUserID: peerUserID, deviceID: targetDeviceID)
-    }
-    let localDeviceID: String = {
-        let key = "remote-desktop/device-id"
-        if let value = UserDefaults.standard.string(forKey: key), !value.isEmpty { return value }
-        let value = UUID().uuidString.lowercased()
-        UserDefaults.standard.set(value, forKey: key)
-        return value
-    }()
+    var localDeviceID: String { AIAssistantModel.shared.syncDeviceID }
+    private var peer: MCRemotePeer?
+    private var surface: RTCMTLVideoView?
     private var sessionID = ""
     private var roomID = ""
     private var invitationTimeoutTask: Task<Void, Never>?
@@ -123,56 +113,7 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
     private var quietInputWindows = 0
     private var lastPointerCaptureDiagnostic: RemotePointerCaptureDiagnostic?
 
-    #if canImport(TXLiteAVSDK_TRTC)
-    private struct TRTCExitContext {
-        let generation: UInt64
-        let sessionID: String
-        let peerUserID: String
-        let roomID: String
-        let requestedAt: TimeInterval
-        var timedOut: Bool
-    }
-
-    private struct SubstreamRecoveryContext {
-        let generation: UInt64
-        let sessionID: String
-        let peerUserID: String
-        let roomID: String
-        let startedAt: TimeInterval
-    }
-
-    private let cloud = TRTCCloud.sharedInstance()
-    private var hasEnteredRoom = false
-    private var isEnterRoomInFlight = false
-    private var isRemoteViewStarted = false
-    private var pendingStartAfterExit = false
-    private var hasRegisteredTRTCDelegate = false
-    private var nextTRTCExitGeneration: UInt64 = 0
-    private var trtcExitContext: TRTCExitContext?
-    private var trtcExitWatchdogTask: Task<Void, Never>?
-    private var substreamRecoveryTask: Task<Void, Never>?
-    private var nextSubstreamRecoveryGeneration: UInt64 = 0
-    private var substreamRecoveryContext: SubstreamRecoveryContext?
-    private var connectionLostUptime: TimeInterval?
-    private var reconnectAttemptCount = 0
-    private var warningLastLogUptimeByCode: [Int: TimeInterval] = [:]
-
-    private var isTRTCExitPending: Bool {
-        trtcExitContext != nil
-    }
-    #endif
-
-    private struct Credentials {
-        let sdkAppID: Int
-        let localUserID: String
-        let userSig: String
-    }
-
-    init(
-        client: any RemoteIMClient,
-        diagnosticLog: any DiagnosticLogSink = AppDiagnosticLog.shared
-    ) {
-        self.client = client
+    init(diagnosticLog: any DiagnosticLogSink = AppDiagnosticLog.shared) {
         self.diagnosticLog = diagnosticLog
         super.init()
     }
@@ -195,13 +136,12 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
     func requestView(
         peerUserID: String,
         targetDeviceID: String,
-        sdkAppID: Int,
         localUserID: String,
-        mediaUserID: String,
-        userSig: String
+        credential: MaiChatRemoteDesktopCredential
     ) async {
-        guard canStart, !targetDeviceID.isEmpty,
-              mediaUserID == RemoteDesktopSignal.mediaUserID(ownerUserID: localUserID, deviceID: localDeviceID)
+        guard canStart, !targetDeviceID.isEmpty, credential.deviceId == localDeviceID,
+              credential.ownerUserId == localUserID,
+              credential.userId == RemoteDesktopSignal.mediaUserID(ownerUserID: localUserID, deviceID: localDeviceID)
         else {
             log(
                 level: .warning,
@@ -212,23 +152,8 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
             return
         }
 
-        #if canImport(TXLiteAVSDK_TRTC)
-        if trtcExitContext?.timedOut == true {
-            log(
-                level: .error,
-                category: "trtc",
-                event: "request-blocked",
-                fields: ["reason": "previous-room-exit-timeout"]
-            )
-            transition(
-                to: .failed("远程组件仍在释放，请稍后重试或重新打开 App"),
-                cause: "previous-room-exit-timeout"
-            )
-            return
-        }
-        #endif
-
-        cleanupTRTC()
+        AIAssistantModel.shared.remoteDesktopViewer = self
+        cleanupPeer()
         let identifier = Self.newIdentifier()
         let roomIdentifier = Self.newIdentifier()
         cancelDeviceDiscovery()
@@ -236,11 +161,7 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
         self.peerUserID = peerUserID
         self.sessionID = identifier
         self.roomID = "mc-\(localUserID)-\(roomIdentifier)"
-        self.credentials = Credentials(
-            sdkAppID: sdkAppID,
-            localUserID: mediaUserID,
-            userSig: userSig
-        )
+        self.credentials = credential
         captureGeometry = nil
         requestStartedUptime = ProcessInfo.processInfo.systemUptime
         enterRoomStartedUptime = nil
@@ -275,6 +196,7 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
 
     /// 发现仅走已登录的 IM，不进入远控房间；刷新/关闭使旧 nonce 与回包失效。
     func discoverDevices(peerUserID: String) async {
+        AIAssistantModel.shared.remoteDesktopViewer = self
         cancelDeviceDiscovery()
         discoveredDevices = []
         guard canStart, !peerUserID.isEmpty else { return }
@@ -402,7 +324,7 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
             }
             invitationTimeoutTask?.cancel()
             invitationTimeoutTask = nil
-            cleanupTRTC()
+            cleanupPeer()
             transition(
                 to: .failed(signal.reason.isEmpty ? "对方拒绝了请求" : signal.reason),
                 cause: "peer-rejected"
@@ -416,6 +338,10 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
         case .notice:
             guard userID == peerUserID, signal.sessionID == sessionID else {
                 logIgnoredSignal(signal, from: userID)
+                return true
+            }
+            if signal.noticeCode == "webrtc-answer", state == .connecting {
+                peer?.receiveDescription(signal.sdp)
                 return true
             }
             switch signal.noticeCode {
@@ -455,10 +381,16 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
             event: view == nil ? "render-unbound" : "render-bound",
             fields: ["remote_view_started": diagnosticBool(isRemoteViewStartedForDiagnostics)]
         )
-        #if canImport(TXLiteAVSDK_TRTC)
-        guard isRemoteViewStarted, !peerUserID.isEmpty else { return }
-        cloud.updateRemoteView(view, streamType: .sub, forUser: peerMediaUserID)
-        #endif
+        attachSurface()
+    }
+
+    private func attachSurface() {
+        surface?.removeFromSuperview()
+        guard let host = renderView, let surface else { return }
+        surface.frame = host.bounds
+        surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        surface.isUserInteractionEnabled = false
+        host.addSubview(surface)
     }
 
     func setControlEnabled(_ enabled: Bool) {
@@ -655,52 +587,51 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
 
         startViewerHeartbeat()
 
-        #if canImport(TXLiteAVSDK_TRTC)
-        if isTRTCExitPending {
-            pendingStartAfterExit = true
-            var fields = ["reason": "previous-room-exiting"]
-            if let exitContext = trtcExitContext {
-                fields["waiting_for_trace"] = Self.traceTag(for: exitContext.sessionID)
-                fields["exit_generation"] = String(exitContext.generation)
-            }
-            log(
-                level: .info,
-                category: "trtc",
-                event: "enter-room-deferred",
-                fields: fields
-            )
+        let servers: [[String: Any]] = credentials.iceServers.map {
+            ["urls": $0.urls, "username": $0.username, "credential": $0.credential]
+        }
+        guard credentials.iceTransportPolicy == "relay",
+              let link = MCRemotePeer(servers: servers, sharing: false) else {
+            fail("远程中继不可用")
             return
         }
-        pendingStartAfterExit = false
-        registerTRTCDelegateIfNeeded()
-        cloud.setDefaultStreamRecvMode(false, video: false)
-        cloud.muteAllRemoteAudio(true)
-
-        let params = TRTCParams()
-        params.sdkAppId = UInt32(credentials.sdkAppID)
-        params.userId = credentials.localUserID
-        params.userSig = credentials.userSig
-        params.strRoomId = roomID
+        peer = link
+        let id = sessionID
+        let user = peerUserID
+        surface = RTCMTLVideoView(frame: .zero)
+        surface?.videoContentMode = .scaleAspectFit
+        attachSurface()
+        // The shared Apple peer marshals callbacks to the main queue. A callback
+        // from a stopped connection must never affect the replacement session.
+        link.sendDescription = { [weak self] sdp in
+            Task { @MainActor in
+                guard let self, self.sessionID == id, self.state == .connecting else { return }
+                var offer = RemoteDesktopSignal(kind: .notice, sessionID: id, noticeCode: "webrtc-offer")
+                offer.sdp = sdp
+                do { try await self.send(offer, to: user) }
+                catch { if self.sessionID == id { self.fail("远程协商失败，请重新连接") } }
+            }
+        }
+        link.failed = { [weak self] _ in
+            guard let self, self.sessionID == id else { return }
+            self.fail("远程中继连接中断，请重新连接")
+        }
+        link.receivedFrame = { [weak self] frame in
+            guard let self, self.sessionID == id, self.state == .viewing || self.state == .connecting else { return }
+            let size = CGSize(width: Int(frame.width), height: Int(frame.height))
+            if self.remoteVideoSize != size {
+                self.remoteVideoSize = size
+                self.surface?.setSize(size)
+            }
+            self.surface?.renderFrame(frame)
+            if self.state == .connecting {
+                self.invitationTimeoutTask?.cancel()
+                self.invitationTimeoutTask = nil
+                self.transition(to: .viewing, cause: "first-video-frame")
+            }
+        }
         enterRoomStartedUptime = ProcessInfo.processInfo.systemUptime
-        log(
-            level: .info,
-            category: "trtc",
-            event: "enter-room-requested",
-            fields: [
-                "sdk_app_id": String(credentials.sdkAppID),
-                "render_bound": diagnosticBool(renderView != nil),
-            ]
-        )
-        isEnterRoomInFlight = true
-        cloud.enterRoom(params, appScene: .videoCall)
-        #else
-        log(
-            level: .error,
-            category: "trtc",
-            event: "sdk-unavailable"
-        )
-        fail("TRTC SDK 未集成，请执行 pod install 后使用 MaiChat.xcworkspace 编译")
-        #endif
+        link.startViewer()
     }
 
     private enum InputChannel {
@@ -720,7 +651,7 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
     private func flushPointerIfReady() {
         guard pointerFlushTask == nil, !pendingPointerPath.isEmpty else { return }
         let elapsed = ProcessInfo.processInfo.systemUptime - lastPointerSentAt
-        // 指针移动时仍须为可靠的键盘和点击事件留出 TRTC 共用的每秒 30 条自定义消息配额。
+        // 合并连续指针移动，可靠的键盘和点击事件走独立数据通道。
         let delay = max(0, (1.0 / 15.0) - elapsed)
         if delay == 0 {
             flushPendingPointer()
@@ -877,8 +808,7 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
             return false
         }
 
-        #if canImport(TXLiteAVSDK_TRTC)
-        guard hasEnteredRoom else {
+        guard let peer, peer.inputReady else {
             inputDiagnostics.recordBlockedNotInRoom()
             return false
         }
@@ -907,12 +837,7 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
         let commandID = reliable
             ? RemoteInputPacket.reliableCommandID
             : RemoteInputPacket.unreliableCommandID
-        guard cloud.sendCustomCmdMsg(
-            commandID,
-            data: data,
-            reliable: reliable,
-            ordered: reliable
-        ) else {
+        guard peer.sendInput(data, command: Int32(commandID)) else {
             inputDiagnostics.recordSDKRejection()
             return false
         }
@@ -927,10 +852,6 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
             byteCount: data.count
         )
         return true
-        #else
-        inputDiagnostics.recordBlockedNotInRoom()
-        return false
-        #endif
     }
 
     private func disableControl(sendRelease: Bool, cause: String) {
@@ -993,41 +914,6 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
         return chunks
     }
 
-    #if canImport(TXLiteAVSDK_TRTC)
-    private func startRemoteScreenView() {
-        guard hasEnteredRoom, !peerUserID.isEmpty else {
-            log(
-                level: .debug,
-                category: "trtc",
-                event: "remote-view-blocked",
-                fields: ["reason": hasEnteredRoom ? "peer-empty" : "not-in-room"]
-            )
-            return
-        }
-        let renderParams = TRTCRenderParams()
-        renderParams.fillMode = .fit
-        cloud.setRemoteRenderParams(peerMediaUserID, streamType: .sub, params: renderParams)
-        if isRemoteViewStarted {
-            cloud.updateRemoteView(renderView, streamType: .sub, forUser: peerMediaUserID)
-            log(
-                level: .info,
-                category: "trtc",
-                event: "remote-view-updated",
-                fields: ["render_bound": diagnosticBool(renderView != nil)]
-            )
-        } else {
-            cloud.startRemoteView(peerMediaUserID, streamType: .sub, view: renderView)
-            isRemoteViewStarted = true
-            log(
-                level: .info,
-                category: "trtc",
-                event: "remote-view-started",
-                fields: ["render_bound": diagnosticBool(renderView != nil)]
-            )
-        }
-    }
-    #endif
-
     private func scheduleInvitationTimeout(sessionID: String) {
         invitationTimeoutTask?.cancel()
         invitationTimeoutTask = Task { [weak self] in
@@ -1045,7 +931,7 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
                 event: "invitation-timeout",
                 fields: ["elapsed_ms": self.elapsedMilliseconds(since: self.requestStartedUptime)]
             )
-            self.cleanupTRTC()
+            self.cleanupPeer()
             self.transition(to: .failed("对方未在规定时间内响应"), cause: "invitation-timeout")
             do {
                 try await self.send(
@@ -1070,20 +956,6 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
             traceSource: signal.sessionID,
             peerSource: userID
         )
-        guard let client else {
-            log(
-                level: .error,
-                category: "remote-desktop",
-                event: "signal-send-failed",
-                fields: [
-                    "kind": signal.kind.rawValue,
-                    "reason": "client-unavailable",
-                ],
-                traceSource: signal.sessionID,
-                peerSource: userID
-            )
-            throw RemoteIMClientError.sdkInitializationFailed
-        }
         var addressed = signal
         addressed.version = RemoteDesktopSignal.protocolVersion
         addressed.sourceDeviceID = localDeviceID
@@ -1093,11 +965,7 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
         }
         guard addressed.kind == .discover || !addressed.targetDeviceID.isEmpty else { return }
         do {
-            _ = try await client.sendText(
-                to: userID,
-                text: addressed.encodedText(),
-                origin: .machine
-            )
+            try await AIAssistantModel.shared.sendDesktopSignal(addressed, to: userID)
             log(
                 level: .info,
                 category: "remote-desktop",
@@ -1135,10 +1003,7 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
         let failedDeviceID = targetDeviceID
         invitationTimeoutTask?.cancel()
         invitationTimeoutTask = nil
-        cleanupTRTC()
-        #if canImport(TXLiteAVSDK_TRTC)
-        pendingStartAfterExit = false
-        #endif
+        cleanupPeer()
         transition(to: .failed(reason), cause: cause, code: code)
         if !peer.isEmpty, !currentSessionID.isEmpty {
             Task { [weak self] in
@@ -1157,10 +1022,7 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
         cancelDeviceDiscovery()
         invitationTimeoutTask?.cancel()
         invitationTimeoutTask = nil
-        cleanupTRTC()
-        #if canImport(TXLiteAVSDK_TRTC)
-        pendingStartAfterExit = false
-        #endif
+        cleanupPeer()
         transition(to: .idle, cause: cause)
         peerUserID = ""
         targetDeviceID = ""
@@ -1174,84 +1036,22 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
         enterRoomStartedUptime = nil
     }
 
-    /// 停止 TRTC 媒体流并释放当前远程桌面资源。
+    /// 停止 WebRTC 媒体流并释放当前远程桌面资源。
     /// 清理顺序避免旧连接回调重新激活已结束的页面。
-    private func cleanupTRTC() {
+    private func cleanupPeer() {
         stopViewerHeartbeat()
-        var isTRTCExitOutstanding = false
-        let hadActiveResources = isControlEnabled
-            || hasEnteredRoomForDiagnostics
-            || isEnterRoomInFlightForDiagnostics
-            || isRemoteViewStartedForDiagnostics
-        if hadActiveResources {
-            log(
-                level: .info,
-                category: "trtc",
-                event: "cleanup-start",
-                fields: [
-                    "entered_room": diagnosticBool(hasEnteredRoomForDiagnostics),
-                    "remote_view_started": diagnosticBool(isRemoteViewStartedForDiagnostics),
-                ]
-            )
-        }
         disableControl(sendRelease: true, cause: "session-cleanup")
-        #if canImport(TXLiteAVSDK_TRTC)
-        cancelSubstreamRecoveryWatchdog()
-        if isRemoteViewStarted, !peerUserID.isEmpty {
-            cloud.stopRemoteView(peerMediaUserID, streamType: .sub)
-        }
-        let shouldExitRoom = !isTRTCExitPending
-            && (hasEnteredRoom || isEnterRoomInFlight)
-        if shouldExitRoom {
-            nextTRTCExitGeneration &+= 1
-            let context = TRTCExitContext(
-                generation: nextTRTCExitGeneration,
-                sessionID: sessionID,
-                peerUserID: peerUserID,
-                roomID: roomID,
-                requestedAt: ProcessInfo.processInfo.systemUptime,
-                timedOut: false
-            )
-            trtcExitContext = context
-            log(
-                level: .info,
-                category: "trtc",
-                event: "exit-room-requested",
-                fields: ["exit_generation": String(context.generation)],
-                traceSource: context.sessionID,
-                peerSource: context.peerUserID,
-                roomSource: context.roomID
-            )
-            scheduleTRTCExitWatchdog(generation: context.generation)
-            cloud.exitRoom()
-        } else if !isTRTCExitPending {
-            unregisterTRTCDelegateIfNeeded()
-        }
-        isTRTCExitOutstanding = shouldExitRoom || isTRTCExitPending
-        isRemoteViewStarted = false
-        hasEnteredRoom = false
-        isEnterRoomInFlight = false
-        connectionLostUptime = nil
-        reconnectAttemptCount = 0
-        warningLastLogUptimeByCode.removeAll(keepingCapacity: true)
-        #endif
+        peer?.close()
+        peer = nil
+        surface?.removeFromSuperview()
+        surface = nil
+        credentials = nil
         unreliableInputSequence = 0
         reliableInputSequence = 0
-        lastPointer = CGPoint(x: 0.5, y: 0.5)
         lastPointerSentAt = 0
         stopInputDiagnostics()
-        inputDiagnostics = RemoteInputDiagnosticAccumulator()
         lastPointerCaptureDiagnostic = nil
         quietInputWindows = 0
-        if hadActiveResources {
-            log(
-                level: .info,
-                category: "trtc",
-                event: isTRTCExitOutstanding
-                    ? "local-cleanup-issued"
-                    : "cleanup-finished"
-            )
-        }
     }
 
     private func transition(
@@ -1369,7 +1169,6 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
                         "render_bound": self.diagnosticBool(self.renderView != nil),
                         "video_size": "\(Int(self.remoteVideoSize.width))x\(Int(self.remoteVideoSize.height))",
                         "control_enabled": self.diagnosticBool(self.isControlEnabled),
-                        "exit_pending": self.diagnosticBool(self.isTRTCExitPendingForDiagnostics),
                     ]
                 )
             }
@@ -1571,194 +1370,9 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
         )
     }
 
-    private var hasEnteredRoomForDiagnostics: Bool {
-        #if canImport(TXLiteAVSDK_TRTC)
-        hasEnteredRoom
-        #else
-        false
-        #endif
-    }
-
-    private var isRemoteViewStartedForDiagnostics: Bool {
-        #if canImport(TXLiteAVSDK_TRTC)
-        isRemoteViewStarted
-        #else
-        false
-        #endif
-    }
-
-    private var isEnterRoomInFlightForDiagnostics: Bool {
-        #if canImport(TXLiteAVSDK_TRTC)
-        isEnterRoomInFlight
-        #else
-        false
-        #endif
-    }
-
-    private var isTRTCExitPendingForDiagnostics: Bool {
-        #if canImport(TXLiteAVSDK_TRTC)
-        isTRTCExitPending
-        #else
-        false
-        #endif
-    }
-
-    #if canImport(TXLiteAVSDK_TRTC)
-    private func logIgnoredTRTCCallbackDuringExit(
-        _ callback: String,
-        level: DiagnosticLogLevel = .debug,
-        additionalFields: [String: String] = [:]
-    ) {
-        guard let context = trtcExitContext else { return }
-        var fields = additionalFields
-        fields["callback"] = callback
-        fields["exit_generation"] = String(context.generation)
-        fields["elapsed_ms"] = elapsedMilliseconds(since: context.requestedAt)
-        fields["current_trace"] = diagnosticTraceID
-        log(
-            level: level,
-            category: "trtc",
-            event: "callback-ignored-during-exit",
-            fields: fields,
-            traceSource: context.sessionID,
-            peerSource: context.peerUserID,
-            roomSource: context.roomID
-        )
-    }
-
-    private func scheduleTRTCExitWatchdog(generation: UInt64) {
-        trtcExitWatchdogTask?.cancel()
-        trtcExitWatchdogTask = Task { [weak self] in
-            do {
-                try await Task.sleep(for: .seconds(5))
-            } catch {
-                return
-            }
-            guard let self,
-                  var context = self.trtcExitContext,
-                  context.generation == generation,
-                  !context.timedOut
-            else {
-                return
-            }
-            context.timedOut = true
-            self.trtcExitContext = context
-            self.pendingStartAfterExit = false
-            self.log(
-                level: .error,
-                category: "trtc",
-                event: "exit-room-timeout",
-                fields: [
-                    "exit_generation": String(context.generation),
-                    "elapsed_ms": self.elapsedMilliseconds(since: context.requestedAt),
-                    "current_trace": self.diagnosticTraceID,
-                ],
-                traceSource: context.sessionID,
-                peerSource: context.peerUserID,
-                roomSource: context.roomID
-            )
-            if self.state.isActive {
-                self.fail(
-                    "远程组件释放超时，请稍后重试或重新打开 App",
-                    cause: "previous-room-exit-timeout"
-                )
-            } else if self.state == .idle {
-                self.transition(
-                    to: .failed("远程组件释放超时，请稍后重试或重新打开 App"),
-                    cause: "previous-room-exit-timeout"
-                )
-            }
-        }
-    }
-
-    /// 监视远程视频子流是否在预期时间内恢复。
-    /// 超时仅处理当前会话，避免旧定时任务误伤新连接。
-    private func scheduleSubstreamRecoveryWatchdog() {
-        cancelSubstreamRecoveryWatchdog()
-        guard !sessionID.isEmpty else { return }
-        nextSubstreamRecoveryGeneration &+= 1
-        let context = SubstreamRecoveryContext(
-            generation: nextSubstreamRecoveryGeneration,
-            sessionID: sessionID,
-            peerUserID: peerUserID,
-            roomID: roomID,
-            startedAt: ProcessInfo.processInfo.systemUptime
-        )
-        substreamRecoveryContext = context
-        log(
-            level: .warning,
-            category: "trtc",
-            event: "substream-recovery-started",
-            fields: [
-                "generation": String(context.generation),
-                "timeout_seconds": "15",
-            ]
-        )
-        substreamRecoveryTask = Task { [weak self] in
-            do {
-                try await Task.sleep(for: .seconds(15))
-            } catch {
-                return
-            }
-            guard let self,
-                  let currentContext = self.substreamRecoveryContext,
-                  currentContext.generation == context.generation,
-                  self.sessionID == context.sessionID,
-                  self.peerUserID == context.peerUserID,
-                  self.roomID == context.roomID,
-                  self.state == .connecting,
-                  self.hasEnteredRoom,
-                  !self.isTRTCExitPending
-            else {
-                return
-            }
-            self.log(
-                level: .error,
-                category: "trtc",
-                event: "substream-recovery-timeout",
-                fields: [
-                    "generation": String(context.generation),
-                    "elapsed_ms": self.elapsedMilliseconds(since: context.startedAt),
-                ],
-                traceSource: context.sessionID,
-                peerSource: context.peerUserID,
-                roomSource: context.roomID
-            )
-            self.fail(
-                "远程画面恢复超时",
-                cause: "substream-recovery-timeout"
-            )
-        }
-    }
-
-    private func cancelSubstreamRecoveryWatchdog() {
-        substreamRecoveryTask?.cancel()
-        substreamRecoveryTask = nil
-        substreamRecoveryContext = nil
-    }
-
-    private func shouldLogTRTCWarning(code: Int, now: TimeInterval) -> Bool {
-        if let lastLoggedAt = warningLastLogUptimeByCode[code],
-           now - lastLoggedAt < 5
-        {
-            return false
-        }
-        warningLastLogUptimeByCode[code] = now
-        return true
-    }
-
-    private func registerTRTCDelegateIfNeeded() {
-        guard !hasRegisteredTRTCDelegate else { return }
-        cloud.addDelegate(self)
-        hasRegisteredTRTCDelegate = true
-    }
-
-    private func unregisterTRTCDelegateIfNeeded() {
-        guard hasRegisteredTRTCDelegate else { return }
-        cloud.removeDelegate(self)
-        hasRegisteredTRTCDelegate = false
-    }
-    #endif
+    private var hasEnteredRoomForDiagnostics: Bool { peer?.inputReady == true }
+    private var isRemoteViewStartedForDiagnostics: Bool { state == .viewing }
+    private var isEnterRoomInFlightForDiagnostics: Bool { state == .connecting }
 
     private static func traceTag(for sessionID: String) -> String {
         guard !sessionID.isEmpty else { return "none" }
@@ -1779,347 +1393,3 @@ final class RemoteDesktopSession: NSObject, ObservableObject {
         UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
     }
 }
-
-#if canImport(TXLiteAVSDK_TRTC)
-extension RemoteDesktopSession: TRTCCloudDelegate {
-    nonisolated func onEnterRoom(_ result: Int) {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            if self.isTRTCExitPending {
-                self.logIgnoredTRTCCallbackDuringExit("enter-room", level: .warning)
-                return
-            }
-            self.isEnterRoomInFlight = false
-            self.log(
-                level: result > 0 ? .info : .error,
-                category: "trtc",
-                event: "enter-room-callback",
-                fields: [
-                    "result": String(result),
-                    "expected_state": self.diagnosticBool(self.state == .connecting),
-                    "wait_ms": self.elapsedMilliseconds(since: self.enterRoomStartedUptime),
-                ]
-            )
-            guard self.state == .connecting else { return }
-            guard result > 0 else {
-                self.fail(
-                    "进入远程房间失败（\(result)）",
-                    cause: "enter-room-failed",
-                    code: result
-                )
-                return
-            }
-            self.hasEnteredRoom = true
-            self.cloud.muteAllRemoteAudio(true)
-            self.startRemoteScreenView()
-        }
-    }
-
-    /// 处理 TRTC 离房回调并同步会话终态。
-    /// 主动离开与异常退出分别记录，防止重复清理或错误重连。
-    nonisolated func onExitRoom(_ reason: Int) {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let exitContext = self.trtcExitContext
-            let wasExpected = exitContext != nil
-            var fields = [
-                "reason_code": String(reason),
-                "expected": self.diagnosticBool(wasExpected),
-            ]
-            if let exitContext {
-                fields["exit_generation"] = String(exitContext.generation)
-                fields["elapsed_ms"] = self.elapsedMilliseconds(since: exitContext.requestedAt)
-                fields["timed_out"] = self.diagnosticBool(exitContext.timedOut)
-                fields["current_trace"] = self.diagnosticTraceID
-            }
-            self.log(
-                level: reason == 0 ? .info : .warning,
-                category: "trtc",
-                event: "exit-room-callback",
-                fields: fields,
-                traceSource: exitContext?.sessionID,
-                peerSource: exitContext?.peerUserID,
-                roomSource: exitContext?.roomID
-            )
-            self.hasEnteredRoom = false
-            self.isEnterRoomInFlight = false
-            if let exitContext {
-                self.trtcExitWatchdogTask?.cancel()
-                self.trtcExitWatchdogTask = nil
-                self.trtcExitContext = nil
-                self.unregisterTRTCDelegateIfNeeded()
-                let shouldStartDeferredRoom = !exitContext.timedOut
-                    && self.pendingStartAfterExit
-                    && self.state == .connecting
-                self.pendingStartAfterExit = false
-                self.log(
-                    level: exitContext.timedOut ? .warning : .info,
-                    category: "trtc",
-                    event: "cleanup-finished",
-                    fields: [
-                        "exit_generation": String(exitContext.generation),
-                        "timed_out": self.diagnosticBool(exitContext.timedOut),
-                        "current_trace": self.diagnosticTraceID,
-                    ],
-                    traceSource: exitContext.sessionID,
-                    peerSource: exitContext.peerUserID,
-                    roomSource: exitContext.roomID
-                )
-                if shouldStartDeferredRoom {
-                    self.log(
-                        level: .info,
-                        category: "trtc",
-                        event: "deferred-enter-resumed"
-                    )
-                    self.startViewing()
-                }
-                return
-            }
-            self.unregisterTRTCDelegateIfNeeded()
-            if self.state.isActive {
-                self.fail(
-                    reason == 0 ? "远程连接已结束" : "远程房间异常退出（\(reason)）",
-                    cause: reason == 0 ? "room-ended" : "room-exit-error",
-                    code: reason
-                )
-            }
-        }
-    }
-
-    nonisolated func onUserSubStreamAvailable(_ userId: String, available: Bool) {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            if self.isTRTCExitPending {
-                self.logIgnoredTRTCCallbackDuringExit("substream-availability")
-                return
-            }
-            let matchesPeer = userId == self.peerMediaUserID
-            self.log(
-                level: .info,
-                category: "trtc",
-                event: "substream-availability",
-                fields: [
-                    "available": self.diagnosticBool(available),
-                    "peer_match": self.diagnosticBool(matchesPeer),
-                ]
-            )
-            guard matchesPeer else { return }
-            if available {
-                self.startRemoteScreenView()
-            } else if self.state == .viewing {
-                self.disableControl(sendRelease: true, cause: "substream-unavailable")
-                self.transition(to: .connecting, cause: "substream-unavailable")
-                self.scheduleSubstreamRecoveryWatchdog()
-            }
-        }
-    }
-
-    /// 在收到第一帧远程视频时确认画面真正可用。
-    /// 只有首帧到达后才结束加载状态，避免黑屏期间误报连接完成。
-    nonisolated func onFirstVideoFrame(
-        _ userId: String,
-        streamType: TRTCVideoStreamType,
-        width: Int32,
-        height: Int32
-    ) {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            if self.isTRTCExitPending {
-                self.logIgnoredTRTCCallbackDuringExit("first-video-frame")
-                return
-            }
-            let matchesPeer = userId == self.peerMediaUserID
-            let matchesStream = streamType == .sub
-            self.log(
-                level: .info,
-                category: "trtc",
-                event: "first-video-frame",
-                fields: [
-                    "peer_match": self.diagnosticBool(matchesPeer),
-                    "stream_match": self.diagnosticBool(matchesStream),
-                    "width": String(width),
-                    "height": String(height),
-                    "request_wait_ms": self.elapsedMilliseconds(since: self.requestStartedUptime),
-                ]
-            )
-            guard matchesPeer, matchesStream, self.state == .connecting else { return }
-            guard width > 0, height > 0 else {
-                self.log(
-                    level: .warning,
-                    category: "trtc",
-                    event: "first-video-frame-ignored",
-                    fields: ["reason": "invalid-size"]
-                )
-                return
-            }
-            self.remoteVideoSize = CGSize(width: Int(width), height: Int(height))
-            self.invitationTimeoutTask?.cancel()
-            self.invitationTimeoutTask = nil
-            if let recoveryContext = self.substreamRecoveryContext {
-                self.log(
-                    level: .info,
-                    category: "trtc",
-                    event: "substream-recovered",
-                    fields: [
-                        "generation": String(recoveryContext.generation),
-                        "elapsed_ms": self.elapsedMilliseconds(since: recoveryContext.startedAt),
-                        "width": String(width),
-                        "height": String(height),
-                    ],
-                    traceSource: recoveryContext.sessionID,
-                    peerSource: recoveryContext.peerUserID,
-                    roomSource: recoveryContext.roomID
-                )
-            }
-            self.cancelSubstreamRecoveryWatchdog()
-            self.transition(to: .viewing, cause: "first-video-frame")
-        }
-    }
-
-    nonisolated func onUserVideoSizeChanged(
-        _ userId: String,
-        streamType: TRTCVideoStreamType,
-        newWidth: Int32,
-        newHeight: Int32
-    ) {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            if self.isTRTCExitPending { return }
-            guard userId == self.peerMediaUserID,
-                  streamType == .sub,
-                  newWidth > 0,
-                  newHeight > 0
-            else {
-                return
-            }
-            let oldSize = self.remoteVideoSize
-            self.remoteVideoSize = CGSize(width: Int(newWidth), height: Int(newHeight))
-            if abs(oldSize.width - CGFloat(newWidth)) > 0.5
-                || abs(oldSize.height - CGFloat(newHeight)) > 0.5
-            {
-                self.log(
-                    level: .info,
-                    category: "trtc",
-                    event: "video-size-changed",
-                    fields: [
-                        "old": "\(Int(oldSize.width))x\(Int(oldSize.height))",
-                        "new": "\(newWidth)x\(newHeight)",
-                    ]
-                )
-            }
-        }
-    }
-
-    nonisolated func onError(
-        _ errCode: TXLiteAVError,
-        errMsg: String?,
-        extInfo: [AnyHashable: Any]?
-    ) {
-        let code = Int(errCode.rawValue)
-        let failureText = errMsg?.trimmingCharacters(in: .whitespacesAndNewlines)
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            if self.isTRTCExitPending {
-                self.logIgnoredTRTCCallbackDuringExit("error", level: .warning)
-                return
-            }
-            guard self.state.isActive else { return }
-            self.log(
-                level: .error,
-                category: "trtc",
-                event: "error",
-                fields: ["code": String(code)]
-            )
-            self.fail(
-                failureText?.isEmpty == false ? failureText! : "TRTC 连接失败（\(code)）",
-                cause: "trtc-error",
-                code: code
-            )
-        }
-    }
-
-    nonisolated func onWarning(
-        _ warningCode: TXLiteAVWarning,
-        warningMsg: String?,
-        extInfo: [AnyHashable: Any]?
-    ) {
-        let code = Int(warningCode.rawValue)
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            guard self.isTRTCExitPending || self.state.isActive else { return }
-            let now = ProcessInfo.processInfo.systemUptime
-            guard self.shouldLogTRTCWarning(code: code, now: now) else { return }
-            if self.isTRTCExitPending {
-                self.logIgnoredTRTCCallbackDuringExit(
-                    "warning",
-                    additionalFields: ["code": String(code)]
-                )
-                return
-            }
-            self.log(
-                level: .warning,
-                category: "trtc",
-                event: "warning",
-                fields: ["code": String(code)]
-            )
-        }
-    }
-
-    nonisolated func onConnectionLost() {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            if self.isTRTCExitPending {
-                self.logIgnoredTRTCCallbackDuringExit("connection-lost", level: .warning)
-                return
-            }
-            guard self.state.isActive else { return }
-            self.connectionLostUptime = ProcessInfo.processInfo.systemUptime
-            self.reconnectAttemptCount = 0
-            self.log(level: .warning, category: "trtc", event: "connection-lost")
-        }
-    }
-
-    nonisolated func onTryToReconnect() {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            if self.isTRTCExitPending {
-                self.logIgnoredTRTCCallbackDuringExit("reconnect-attempt")
-                return
-            }
-            guard self.state.isActive else { return }
-            self.reconnectAttemptCount += 1
-            guard self.reconnectAttemptCount == 1 || self.reconnectAttemptCount.isMultiple(of: 5) else {
-                return
-            }
-            self.log(
-                level: .info,
-                category: "trtc",
-                event: "reconnect-attempt",
-                fields: ["attempt": String(self.reconnectAttemptCount)]
-            )
-        }
-    }
-
-    nonisolated func onConnectionRecovery() {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            if self.isTRTCExitPending {
-                self.logIgnoredTRTCCallbackDuringExit("connection-recovered")
-                return
-            }
-            guard self.state.isActive else { return }
-            self.log(
-                level: .info,
-                category: "trtc",
-                event: "connection-recovered",
-                fields: [
-                    "outage_ms": self.elapsedMilliseconds(since: self.connectionLostUptime),
-                    "attempts": String(self.reconnectAttemptCount),
-                ]
-            )
-            self.connectionLostUptime = nil
-            self.reconnectAttemptCount = 0
-        }
-    }
-}
-#endif

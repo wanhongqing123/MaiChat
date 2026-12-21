@@ -25,6 +25,7 @@ QString requestOperation(const QString& path, const QByteArray& method) {
                              path == "session-sync/session.invoke" || path == "session-sync/session.resolve" ||
                              path == "session-sync/session.query" || path == "session-sync/session.control"))
         return path.section('/', -1);
+    if (method == "POST" && path == "session-sync/desktop.signal") return "desktop.signal";
     if (method == "POST" && path == "session-sync/friend-session") return "friend-session";
     if (method == "POST" && path == QStringLiteral("session-sync/presence")) return QStringLiteral("presence");
     if (method == "POST" && path == QStringLiteral("session-sync/send")) return QStringLiteral("send");
@@ -228,15 +229,17 @@ void DesktopSessionSyncChannel::request(const QString& path, const QByteArray& m
         return;
     }
     const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces).remove(QLatin1Char('-'));
+    QJsonObject content = body;
+    if (operation == "presence" && desktopHandler_) content.insert("remote_desktop", 1);
     const QJsonObject frame{
-        {QStringLiteral("id"), id}, {QStringLiteral("op"), operation}, {QStringLiteral("body"), body}};
+        {QStringLiteral("id"), id}, {QStringLiteral("op"), operation}, {QStringLiteral("body"), content}};
     const QByteArray bytes = QJsonDocument(frame).toJson(QJsonDocument::Compact);
     QList<QByteArray> packets;
     const auto rows = body["sessions"].toArray();
     if (operation == "presence" && (rows.size() > 200 || bytes.size() > 96 * 1024)) {
         // A directory replaces the previous snapshot only after the last
         // chunk arrives. Never send a truncated ordinary presence.
-        auto page = body;
+        auto page = content;
         page.remove("sessions");
         for (int first = 0; first < rows.size(); first += 80) {
             QJsonArray slice;
@@ -313,6 +316,10 @@ void DesktopSessionSyncChannel::consume(MaiSessionSyncSocket::Event event, const
             body.insert("sessions",rows);
             frame.insert("body",body);
         }
+    }
+    if (type == "desktop.signal") {
+        if (desktopHandler_) desktopHandler_(frame["from"].toString(), frame["signal"].toObject());
+        return;
     }
     if (type == QStringLiteral("catalog")) {
         if (catalogHandler_) catalogHandler_(frame.value(QStringLiteral("sessions")).toArray());

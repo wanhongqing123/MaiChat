@@ -117,6 +117,10 @@ public:
     using RemoteDesktopCredentialProvider =
         std::function<void(const QString &, RemoteDesktopCredentialCompletion)>;
     void setRemoteDesktopCredentialProvider(RemoteDesktopCredentialProvider provider);
+    // Desktop signaling is transient and must never enter the IM transcript.
+    using DesktopSignalSender = std::function<void(const QJsonObject&, std::function<void()>)>;
+    void setDesktopSignalSender(DesktopSignalSender sender) { desktopSignalSender_ = std::move(sender); }
+    void acceptDesktopSignal(const QString& from, const QJsonObject& signal);
     // 账号服务下发的 GLM/DeepSeek Key 只存在当前窗口进程内，切换账号时清空。
     void setAccountModelKeys(QHash<QString, QString> keys, const QString& error = {});
     void setAccountModelKeysResult(const DesktopAuthClient::AccountModelKeysResult& result);
@@ -525,6 +529,7 @@ private:
     DesktopSessionSyncCoordinator* sessionSync_ = nullptr;
     QJsonArray remoteAgentSessions_;
     QJsonArray remoteAgentDevices_;
+    DesktopSignalSender desktopSignalSender_;
     RemoteDesktopController* remoteDesktop_ = nullptr;
     bool remoteDesktopShutdown_ = false;
     bool remoteDesktopShutdownComplete_ = false;

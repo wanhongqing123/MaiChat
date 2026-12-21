@@ -35,33 +35,25 @@ set(CMAKE_AUTORCC ON)
 
 option(MAICHAT_LOCAL_PREVIEW "Use an isolated local-preview data/settings identity" OFF)
 option(MAICHAT_USE_FAKE_CLIENT "Use the fake IM client for desktop UI development" OFF)
-# 远程桌面依赖腾讯 TRTC C++ SDK（vendor/tencent-trtc）。
-option(MAICHAT_ENABLE_REMOTE_DESKTOP "Build remote desktop support (requires TRTC SDK)" ON)
+# Apple 端用固定版本的原生 WebRTC。Windows 保持独立。
+option(MAICHAT_ENABLE_REMOTE_DESKTOP "Build remote desktop support" ON)
 
 set(MAICHAT_TRTC_AVAILABLE OFF)
 if(MAICHAT_ENABLE_REMOTE_DESKTOP)
-  if(WIN32)
+  if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/WebRtcWindows.cmake")
+    include(cmake/WebRtcWindows.cmake)
+  elseif(WIN32)
     set(MAICHAT_TRTC_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/vendor/tencent-trtc/windows")
     if(EXISTS "${MAICHAT_TRTC_ROOT}/lib/x64/liteav.lib")
       set(MAICHAT_TRTC_AVAILABLE ON)
     endif()
   elseif(APPLE)
-    set(MAICHAT_TRTC_ROOT
-        "${CMAKE_CURRENT_SOURCE_DIR}/vendor/tencent-trtc/macos/TXLiteAVSDK_TRTC_Mac")
-    set(MAICHAT_TRTC_MAC_SLICE "macos-arm64_x86_64")
-    set(MAICHAT_TRTC_MAC_FRAMEWORKS
-        "${MAICHAT_TRTC_ROOT}/TXLiteAVSDK_TRTC_Mac.xcframework/${MAICHAT_TRTC_MAC_SLICE}/TXLiteAVSDK_TRTC_Mac.framework"
-        "${MAICHAT_TRTC_ROOT}/TXFFmpeg.xcframework/${MAICHAT_TRTC_MAC_SLICE}/TXFFmpeg.framework"
-        "${MAICHAT_TRTC_ROOT}/TXSoundTouch.xcframework/${MAICHAT_TRTC_MAC_SLICE}/TXSoundTouch.framework")
-    set(MAICHAT_TRTC_AVAILABLE ON)
-    foreach(framework ${MAICHAT_TRTC_MAC_FRAMEWORKS})
-      if(NOT EXISTS "${framework}")
-        set(MAICHAT_TRTC_AVAILABLE OFF)
-      endif()
-    endforeach()
+    execute_process(COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/../RemoteDesktop/fetch-apple.sh"
+                    COMMAND_ERROR_IS_FATAL ANY)
+    set(MAICHAT_WEBRTC "${CMAKE_CURRENT_SOURCE_DIR}/../../.cache/webrtc/159.0.0/WebRTC.xcframework/macos-x86_64_arm64/WebRTC.framework")
   endif()
 
-  if(NOT MAICHAT_TRTC_AVAILABLE AND (WIN32 OR APPLE))
+  if(NOT MAICHAT_TRTC_AVAILABLE AND WIN32 AND NOT COMMAND maichat_enable_windows_webrtc)
     message(WARNING "TRTC SDK not found under ${MAICHAT_TRTC_ROOT}; remote desktop will be disabled")
   endif()
 endif()
@@ -494,21 +486,22 @@ if(APPLE)
     "-framework ApplicationServices"
     "-framework IOKit")
 endif()
-if(MAICHAT_TRTC_AVAILABLE)
-  if(WIN32)
-    target_include_directories(remote_im_core PRIVATE
-      "${MAICHAT_TRTC_ROOT}/include"
-      "${MAICHAT_TRTC_ROOT}/include/TRTC")
-    target_link_libraries(remote_im_core PRIVATE "${MAICHAT_TRTC_ROOT}/lib/x64/liteav.lib")
-  elseif(APPLE)
-    set(MAICHAT_TRTC_MAC_HEADERS
-        "${MAICHAT_TRTC_ROOT}/TXLiteAVSDK_TRTC_Mac.xcframework/${MAICHAT_TRTC_MAC_SLICE}/TXLiteAVSDK_TRTC_Mac.framework/Headers")
-    target_include_directories(remote_im_core PRIVATE
-      "${MAICHAT_TRTC_MAC_HEADERS}"
-      "${MAICHAT_TRTC_MAC_HEADERS}/cpp_interface")
-    target_link_libraries(remote_im_core PRIVATE ${MAICHAT_TRTC_MAC_FRAMEWORKS})
-  endif()
+if(COMMAND maichat_enable_windows_webrtc)
+  maichat_enable_windows_webrtc(remote_im_core)
+  target_compile_definitions(remote_im_core PUBLIC MAICHAT_REMOTE_WEBRTC=1)
+elseif(MAICHAT_TRTC_AVAILABLE)
+  target_include_directories(remote_im_core PRIVATE
+    "${MAICHAT_TRTC_ROOT}/include"
+    "${MAICHAT_TRTC_ROOT}/include/TRTC")
+  target_link_libraries(remote_im_core PRIVATE "${MAICHAT_TRTC_ROOT}/lib/x64/liteav.lib")
   target_compile_definitions(remote_im_core PRIVATE MAICHAT_HAVE_TRTC=1)
+elseif(APPLE AND MAICHAT_ENABLE_REMOTE_DESKTOP)
+  target_sources(remote_im_core PRIVATE ../RemoteDesktop/MCRemotePeer.m src/remote/WebRtcEngineMac.mm)
+  set_source_files_properties(../RemoteDesktop/MCRemotePeer.m src/remote/WebRtcEngineMac.mm
+    PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  target_link_libraries(remote_im_core PRIVATE "${MAICHAT_WEBRTC}" "-framework ScreenCaptureKit"
+      "-framework CoreMedia" "-framework CoreVideo" "-framework AppKit")
+  target_compile_definitions(remote_im_core PUBLIC MAICHAT_REMOTE_WEBRTC=1)
 endif()
 
 if(WIN32)
@@ -866,21 +859,17 @@ if(APPLE)
     BUILD_RPATH "@executable_path/../Frameworks;${MAICHAT_QT_PREFIX}/lib"
     INSTALL_RPATH "@executable_path/../Frameworks"
   )
-  if(MAICHAT_TRTC_AVAILABLE)
+  if(MAICHAT_WEBRTC)
     add_custom_command(TARGET maichat POST_BUILD
-      COMMAND ${CMAKE_COMMAND} -E make_directory
-              "$<TARGET_BUNDLE_DIR:maichat>/Contents/Frameworks"
-      COMMAND /usr/bin/ditto
-              "${MAICHAT_TRTC_ROOT}/TXLiteAVSDK_TRTC_Mac.xcframework/${MAICHAT_TRTC_MAC_SLICE}/TXLiteAVSDK_TRTC_Mac.framework"
+      # Remove only obsolete remote SDK copies left by older incremental builds.
+      COMMAND "${CMAKE_COMMAND}" -E rm -rf
               "$<TARGET_BUNDLE_DIR:maichat>/Contents/Frameworks/TXLiteAVSDK_TRTC_Mac.framework"
-      COMMAND /usr/bin/ditto
-              "${MAICHAT_TRTC_ROOT}/TXFFmpeg.xcframework/${MAICHAT_TRTC_MAC_SLICE}/TXFFmpeg.framework"
               "$<TARGET_BUNDLE_DIR:maichat>/Contents/Frameworks/TXFFmpeg.framework"
-      COMMAND /usr/bin/ditto
-              "${MAICHAT_TRTC_ROOT}/TXSoundTouch.xcframework/${MAICHAT_TRTC_MAC_SLICE}/TXSoundTouch.framework"
               "$<TARGET_BUNDLE_DIR:maichat>/Contents/Frameworks/TXSoundTouch.framework"
-      COMMENT "Embedding macOS TRTC frameworks into MaiChat.app"
-    )
+      COMMAND /usr/bin/ditto "${MAICHAT_WEBRTC}" "$<TARGET_BUNDLE_DIR:maichat>/Contents/Frameworks/WebRTC.framework"
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${MAICHAT_WEBRTC}/../../LICENSE"
+              "$<TARGET_BUNDLE_DIR:maichat>/Contents/Resources/WebRTC-LICENSE"
+      COMMENT "Embedding native WebRTC for remote desktop")
   endif()
   if(TARGET maiagent_obs_metal)
     target_link_libraries(maichat PRIVATE maiagent_graphics)
@@ -1892,7 +1881,9 @@ endif()
 if(WIN32)
   # A raw build/bin/maichat.exe must be runnable before anyone starts a GUI
   # smoke test. Missing PE imports otherwise create a system dialog before main().
-  if(MAICHAT_TRTC_AVAILABLE)
+  if(COMMAND maichat_stage_windows_webrtc)
+    maichat_stage_windows_webrtc(maichat)
+  elseif(MAICHAT_TRTC_AVAILABLE)
     # TRTC 是加载期依赖；先旁挂 DLL，再运行下面的 PE 导入检查。
     # 干净构建不能依赖旧 bin 里碰巧残留的 liteav.dll。
     set(MAICHAT_TRTC_RUNTIME_DLLS)
@@ -2230,7 +2221,7 @@ target_link_libraries(remote_desktop_settings_test PRIVATE remote_im_core Qt6::T
 # 此集包含真实设备选择 QWidget 的定点回归，普通路由仍用同一记录型 IM/TRTC 夹具。
 add_executable(remote_desktop_controller_test tests/RemoteDesktopControllerTest.cpp
   src/ui/RemoteDesktopDeviceDialog.cpp)
-target_link_libraries(remote_desktop_controller_test PRIVATE remote_im_core Qt6::Widgets Qt6::Test)
+target_link_libraries(remote_desktop_controller_test PRIVATE remote_im_desktop_ui Qt6::Widgets Qt6::Test)
 
 add_executable(trtc_engine_test tests/TrtcEngineTest.cpp)
 target_link_libraries(trtc_engine_test PRIVATE remote_im_core Qt6::Test)

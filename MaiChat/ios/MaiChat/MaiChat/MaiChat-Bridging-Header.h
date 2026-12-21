@@ -26,3 +26,5 @@
 #include "../../../SessionIM/MaiRemoteToolEventsC.h"
 // 阿里 NUI 提供纯 Objective-C 接口；归档未提供 Swift module map，统一由桥接头公开。
 #import <nuisdk/NeoNui.h>
+
+#import "../../../RemoteDesktop/MCRemotePeer.h"

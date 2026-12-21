@@ -1,0 +1,33 @@
+[Unit]
+Description=MaiChat WebRTC authenticated TURN relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=maichat-turn
+Group=maichat-turn
+RuntimeDirectory=maichat-turn
+RuntimeDirectoryMode=0700
+WorkingDirectory=/run/maichat-turn
+Environment=LD_LIBRARY_PATH=/opt/maichat/rtc/4.19.2/lib
+ExecStart=/opt/maichat/rtc/4.19.2/turnserver -c /etc/maichat-turn/turnserver.conf
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+LimitCORE=0
+LimitNOFILE=8192
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

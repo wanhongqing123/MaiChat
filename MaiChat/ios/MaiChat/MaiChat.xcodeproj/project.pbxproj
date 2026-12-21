@@ -191,6 +191,7 @@
 		E7A82FA7EABE783674FD7D56 /* AIMobileCameraCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E15712F302EEB2AF10ECCF2 /* AIMobileCameraCapture.swift */; };
 		EA00C27B7280EF805853CF84 /* MaiChatCore.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 771AB137E6961E2B9187CFEB /* MaiChatCore.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		EC03ECE682F5464A72A9C9E9 /* AIAssistantTextDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = B01DEFD318C6FB127528D6F0 /* AIAssistantTextDecoder.swift */; };
+		CCC3684CDA4A415AA18E41BA /* MCRemotePeer.m in Sources */ = {isa = PBXBuildFile; fileRef = DDE8C53EA2774EF592B0F681 /* MCRemotePeer.m */; };
 		EC4CC462A846C4BBBB877005 /* RemoteDesktopSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34435FC46F139141F33B8DBF /* RemoteDesktopSession.swift */; };
 		ECFA3017473738D476B0EF28 /* AppTypographyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAC1BDC1E5B9CFCEB0211160 /* AppTypographyTests.swift */; };
 		EDA65553ACBB02C464075669 /* AppAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1435B66AEF9C0CE769E12FE7 /* AppAppearance.swift */; };
@@ -297,6 +298,7 @@
 		31ADCC02AABA0DDD6C858475 /* browser_server.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = browser_server.py; sourceTree = "<group>"; };
 		327ACCEAC5EE641B963C2E31 /* PlaybackControlsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackControlsUITests.swift; sourceTree = "<group>"; };
 		33CE1C2407A2ADDD0C141A9B /* PortraitUITestFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortraitUITestFixture.swift; sourceTree = "<group>"; };
+		DDE8C53EA2774EF592B0F681 /* MCRemotePeer.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = MCRemotePeer.m; path = ../../RemoteDesktop/MCRemotePeer.m; sourceTree = SOURCE_ROOT; };
 		34435FC46F139141F33B8DBF /* RemoteDesktopSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteDesktopSession.swift; sourceTree = "<group>"; };
 		358BE40BF9DC97A7658AF28B /* Pods-MaiChat.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-MaiChat.debug.xcconfig"; path = "Target Support Files/Pods-MaiChat/Pods-MaiChat.debug.xcconfig"; sourceTree = "<group>"; };
 		35C33E4A86A3C9C3DBBB7077 /* AIMobileScreenCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIMobileScreenCapture.swift; sourceTree = "<group>"; };
@@ -852,6 +854,7 @@
 		C8C335E3E130B1944757AE55 /* RemoteDesktop */ = {
 			isa = PBXGroup;
 			children = (
+				DDE8C53EA2774EF592B0F681 /* MCRemotePeer.m */,
 				34435FC46F139141F33B8DBF /* RemoteDesktopSession.swift */,
 				96C6084AAC26D9F252151972 /* RemoteDesktopView.swift */,
 			);
@@ -1348,6 +1351,7 @@
 				A0787EEE0051E9674B39C7C0 /* PhoneAccountLoginView.swift in Sources */,
 				79A4482AFDEB799184A64DEA /* PortraitUITestFixture.swift in Sources */,
 				48C110A36D979724793E1A7F /* RealtimeSpeechRecognizer.swift in Sources */,
+				CCC3684CDA4A415AA18E41BA /* MCRemotePeer.m in Sources */,
 				EC4CC462A846C4BBBB877005 /* RemoteDesktopSession.swift in Sources */,
 				FEA124404840D00F968F232A /* RemoteDesktopView.swift in Sources */,
 				A96F037E371DD412156D6280 /* RemoteDiagnosticsCoordinator.swift in Sources */,

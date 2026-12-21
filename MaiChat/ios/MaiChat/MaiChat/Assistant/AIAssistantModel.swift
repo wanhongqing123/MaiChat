@@ -817,6 +817,18 @@ private actor AIRemoteSessionTransport {
     private var connectionEventSequence = 0
     private var connectionHandler: (@Sendable (Bool, Int) -> Void)?
 
+    private var desktopHandler: (@Sendable (String, String) -> Void)?
+
+    func setDesktopHandler(_ handler: @escaping @Sendable (String, String) -> Void) {
+        desktopHandler = handler
+    }
+
+    func sendDesktopSignal(_ signal: RemoteDesktopSignal, to peer: String) async throws {
+        let json = try signal.encodedText().dropFirst(RemoteDesktopSignal.prefix.count)
+        let packet = try JSONSerialization.jsonObject(with: Data(json.utf8))
+        _ = try await request("desktop.signal", body: ["peer": peer, "signal": packet])
+    }
+
     func setConnectionHandler(_ handler: @escaping @Sendable (Bool, Int) -> Void) {
         connectionHandler = handler
         if connected { handler(true, connectionEventSequence) }
@@ -868,6 +880,12 @@ private actor AIRemoteSessionTransport {
         guard event == 3,
               let frame = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let type = frame["type"] as? String else { return }
+        if type == "desktop.signal", let from = frame["from"] as? String,
+           let packet = frame["signal"] as? [String: Any],
+           let encoded = try? JSONSerialization.data(withJSONObject: packet) {
+            desktopHandler?(from, RemoteDesktopSignal.prefix + String(decoding: encoded, as: UTF8.self))
+            return
+        }
         if type == "response", let id = frame["id"] as? String,
            let continuation = responses.removeValue(forKey: id) {
             let body = frame["body"] as? [String: Any] ?? [:]
@@ -1217,7 +1235,7 @@ private actor AIRemoteSessionTransport {
                     "busy": item.busy, "updated_at": updated - Int64(index)]
         }
         let body: [String: Any] = [
-            "device_id": deviceID, "name": name, "sessions": entries, "maiim_version": 1, "maiim_parts": 1, "maiim_controls": 1, "maiim_actions": 1
+            "remote_desktop": 1, "device_id": deviceID, "name": name, "sessions": entries, "maiim_version": 1, "maiim_parts": 1, "maiim_controls": 1, "maiim_actions": 1
         ]
         lastPresenceBody = body
         try await connect()
@@ -3617,7 +3635,13 @@ final class AIAssistantModel: ObservableObject {
         UIDevice.current.userInterfaceIdiom == .pad ? "tablet" : "ios_phone"
     }
 
-    private var syncDeviceID: String {
+    // One installation identity and one authenticated MaiIM connection for both features.
+    weak var remoteDesktopViewer: RemoteDesktopSession?
+    func sendDesktopSignal(_ signal: RemoteDesktopSignal, to peer: String) async throws {
+        try await remoteTransport.sendDesktopSignal(signal, to: peer)
+    }
+
+    var syncDeviceID: String {
         let key = "maichat-session-sync-device-id"
         if let saved = UserDefaults.standard.string(forKey: key),
            saved.count == 32, saved.allSatisfy({ $0.isHexDigit }) { return saved }
@@ -3722,6 +3746,14 @@ final class AIAssistantModel: ObservableObject {
         guard remotePoll == nil else { return }
         remotePoll = Task { [weak self] in
             guard let self else { return }
+            await self.remoteTransport.setDesktopHandler { [weak self] from, text in
+                Task { @MainActor [weak self] in
+                    guard let self, self === AIAssistantModel.shared, let viewer = self.remoteDesktopViewer else { return }
+                    _ = await viewer.handleIncomingText(from: from, text: text) { [weak self] in
+                        self === AIAssistantModel.shared && self?.remoteDesktopViewer === viewer
+                    }
+                }
+            }
             await self.remoteTransport.setConnectionHandler { [weak self] connected, sequence in
                 Task { @MainActor [weak self] in
                     await self?.remoteConfigurationConnectionChanged(connected: connected, sequence: sequence)

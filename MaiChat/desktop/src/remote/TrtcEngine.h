@@ -10,21 +10,17 @@
 
 #include "remote/CaptureGeometry.h"
 
-// TRTC 的薄封装。
-//
-// 存在的意义有两个：
-//  1. 把 SDK 细节挡在一层接口后面，controller 与状态机可以用 fake 完整单测，
-//     不需要真实网络/房间/摄像头；
-//  2. 未 vendoring SDK 的平台（当前是 macOS/Linux）编译时自动落到空实现，
-//     其余功能不受影响。
+// Existing engine interface shared by the platform adapters. The controller
+// supplies the peer identity only after verifying the accepted device pair.
 namespace RemoteDesktop {
 
-// 进房身份按账号+设备派生，并由服务端另签 UserSig；IM 继续使用原账号身份。
 struct TrtcRoomParams {
     int sdkAppId = 0;
     QString userId;
     QString userSig;
-    QString roomId;   // 字符串房间号，形如 mc-<发起方>-<随机>
+    QString roomId;
+    QString peerUserId;
+    QString iceServers;  // Ephemeral TURN configuration, never sent to the peer.
 };
 
 struct TrtcNetworkProxyConfig {
@@ -81,6 +77,11 @@ public:
 
     virtual ~ITrtcEngine() = default;
 
+    // SDP stays on the authenticated MaiIM stream.
+    virtual bool usesWebRtc() const { return false; }
+    virtual void setDescriptionHandler(std::function<void(const QString&)>) {}
+    virtual void receiveDescription(const QString&) {}
+
     virtual void setRemoteVideoCallback(RemoteVideoCallback callback) = 0;
     virtual void setErrorCallback(ErrorCallback callback) = 0;
     virtual void setCustomMessageCallback(CustomMessageCallback callback) = 0;
@@ -120,7 +121,7 @@ public:
     virtual bool isActive() const = 0;
 };
 
-// 是否编译进了真实 TRTC 实现。false 时 createTrtcEngine 返回空实现，
+// Whether a platform remote engine is available. With desktop support off,
 // UI 应据此隐藏或禁用远程桌面入口。
 bool isTrtcAvailable();
 

@@ -46,6 +46,14 @@ public:
 
 class FakeTrtcEngine final : public ITrtcEngine {
 public:
+    bool webRtc = false;
+    bool usesWebRtc() const override { return webRtc; }
+    std::function<void(const QString&)> publishDescription;
+    QString received;
+    void setDescriptionHandler(std::function<void(const QString&)> handler) override {
+        publishDescription = std::move(handler);
+    }
+    void receiveDescription(const QString& value) override { received = value; }
     struct SentMessage {
         int cmdId = 0;
         QByteArray payload;
@@ -247,6 +255,7 @@ private slots:
   void ignoresSiblingRejectionAndWrongAccount();
   void ignoresStopFromUnselectedDevice();
   void devicePickerRequiresExplicitSelection();
+  void webRtcOfferRequiresConsentAndMatchingDevices();
   void firstFrameEnablesInputSending();
   void handlesVideoCallbackDuringViewStart();
   void dropsRemoteInputWhenControlSwitchIsOff();
@@ -296,6 +305,37 @@ void startSharing(Harness& h) {
 }
 
 }  // namespace
+
+void RemoteDesktopControllerTest::webRtcOfferRequiresConsentAndMatchingDevices() {
+    Harness h(HostMode::Attended);
+    h.engine->webRtc = true;
+    Signal description;
+    description.type = Type::Notice;
+    description.sessionId = "owned-sdp";
+    description.noticeCode = "webrtc-offer";
+    description.sdp = "offer";
+    const auto text = encodePeerSignal(description);
+    h.controller->handleIncomingText(kPeerUser, h.inviteText(description.sessionId, "room"));
+    QCOMPARE(h.controller->hostState(), HostState::AwaitingConsent);
+    h.controller->handleIncomingText(kPeerUser, text);
+    QVERIFY(h.engine->received.isEmpty());
+    h.controller->resolveConsent(true);
+    QCOMPARE(h.controller->hostState(), HostState::Sharing);
+    h.controller->handleIncomingText("different", text);
+    description.sourceDeviceId = "other";
+    h.controller->handleIncomingText(kPeerUser, encodePeerSignal(description));
+    QVERIFY(h.engine->received.isEmpty());
+    h.controller->handleIncomingText(kPeerUser, text);
+    QCOMPARE(h.engine->received, QString("offer"));
+    h.engine->publishDescription("answer");
+    QCOMPARE(h.lastSent().sdp, QString("answer"));
+    QCOMPARE(h.lastSent().noticeCode, QString("webrtc-answer"));
+    QCOMPARE(h.lastSent().targetDeviceId, kPeerDevice);
+    h.controller->stopSession();
+    h.engine->received.clear();
+    h.controller->handleIncomingText(kPeerUser, text);
+    QVERIFY(h.engine->received.isEmpty());
+}
 
 void RemoteDesktopControllerTest::firstFrameEnablesInputSending() {
     Harness h(HostMode::Attended);

@@ -18,6 +18,7 @@ targets:
       - path: MaiChat
         excludes:
           - MaiChatTools/MaiMobilePhotoAlbumTool.cpp
+      - path: ../../RemoteDesktop/MCRemotePeer.m
       - path: ../../Presentation/fonts
         type: folder
         buildPhase: resources

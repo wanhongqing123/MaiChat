@@ -738,3 +738,46 @@ test('MaiIM live input commits while viewer is disconnected and can be queried a
   assert.equal((await back.request('s2','session.submit',input)).body.duplicate,true);
   assert.equal(db.prepare("SELECT COUNT(*) FROM sync_envelopes WHERE kind='session.input'").pluck().get(),1);
 });
+
+test('desktop signaling stays online, device addressed, friend checked and outside the durable mailbox', async () => {
+  const db = openSessionSyncStore(':memory:');
+  const identities = {
+    mac: {accountId:'a', imUserId:'im_a', slot:'mac', loginSessionId:'mac-one'},
+    phone: {accountId:'a', imUserId:'im_a', slot:'ios_phone', loginSessionId:'phone-one'},
+    friend: {accountId:'b', imUserId:'im_b', slot:'windows', loginSessionId:'win-one'}
+  };
+  const authorize = async h => identities[h.authorization.slice(7)];
+  let friends = true;
+  const friendAccess = async () => friends ? {account:'a',actor:'im_a',peer:'b'} : null;
+  const server = createServer(createSessionSyncService({ db, authorize }), authorize, { friendAccess });
+  server.listen(0,'127.0.0.1'); await once(server,'listening');
+  const url = 'ws://127.0.0.1:' + server.address().port + '/v1/session-sync/ws';
+  const clients = Object.keys(identities).map(name => connected(url, name));
+  const [mac, phone, friend] = clients;
+  const device = i => 'device_desktop_test_' + i;
+  const signal = {v:2, type:'invite', sessionId:'s1', sourceDeviceId:device(1), targetDeviceId:device(0)};
+  const request = (id, peer, changes) => phone.request(id, 'desktop.signal', {peer,signal:{...signal,...changes}});
+  try {
+    await Promise.all(clients.map(c => once(c.socket, 'open')));
+    for (const [i, c] of clients.entries()) {
+      const presence = await c.request('init', 'presence', {device_id:device(i), name:'desktop',
+        sessions:[], remote_desktop:1});
+      assert.equal(presence.body.remote_desktop, 1);
+    }
+    assert.equal((await request('spoof', 'im_a', {sourceDeviceId:device(2)})).status,400);
+    assert.equal((await request('unknown', 'im_a', {targetDeviceId:device(9)})).status,409);
+    assert.equal((await request('invite', 'im_a')).status,200);
+    assert.deepEqual(await mac.next(m => m.type === 'desktop.signal'),
+      {type:'desktop.signal', from:'im_a', signal});
+    assert.equal((await request('discover','im_b',{type:'discover',targetDeviceId:''})).status,200);
+    assert.equal((await friend.next(m=>m.type==='desktop.signal')).from,'im_a');
+    friends=false;
+    assert.equal((await request('revoked','im_b',{targetDeviceId:device(2)})).status,403);
+    identities.mac = null;
+    assert.equal((await request('expired','im_a')).status,409);
+    assert.ok(clients.every(c=>!c.received.some(m=>m.type==='inbox' || m.type==='desktop.signal')));
+  } finally {
+    for (const c of clients) c.socket.terminate();
+    await new Promise(resolve=>server.close(resolve)); await server.drainSessions(); db.close();
+  }
+});

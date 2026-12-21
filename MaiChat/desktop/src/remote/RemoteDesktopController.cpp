@@ -57,6 +57,16 @@ RemoteDesktopController::RemoteDesktopController(Config config,
         emit discoveryFinished();
     });
     if (engine_) {
+        engine_->setDescriptionHandler([this](const QString& sdp) {
+            const bool host = hostState_ == HostState::Sharing;
+            if (!host && viewerState_ != ViewerState::Connecting) return;
+            Signal notice;
+            notice.type = Type::Notice;
+            notice.sessionId = host ? hostSessionId_ : viewerSessionId_;
+            notice.noticeCode = host ? QStringLiteral("webrtc-answer") : QStringLiteral("webrtc-offer");
+            notice.sdp = sdp;
+            send(host ? hostPeerId_ : viewerPeerId_, notice);
+        });
         engine_->setCustomMessageCallback(
             [this](const QString& userId, int cmdId, const QByteArray& payload) {
                 handleCustomMessage(userId, cmdId, payload);
@@ -318,7 +328,10 @@ void RemoteDesktopController::setRemoteVideoSizeHandler(
 }
 
 void RemoteDesktopController::setErrorHandler(ITrtcEngine::ErrorCallback handler) {
-    if (engine_) engine_->setErrorCallback(std::move(handler));
+    if (engine_) engine_->setErrorCallback([this, handler = std::move(handler)](int code, const QString& text) {
+        if (engine_->usesWebRtc()) stopSession();
+        if (handler) handler(code, text);
+    });
 }
 
 void RemoteDesktopController::bindRemoteView(const QString& userId, void* renderWindow) {
@@ -366,13 +379,18 @@ void RemoteDesktopController::send(const QString& peerId,
     sendSignal_(peerId, text, std::move(completion));
 }
 
+bool RemoteDesktopController::mediaUnavailable() const {
+    const auto params = roomParams(QString());
+    return params.userSig.isEmpty() && params.iceServers.isEmpty();
+}
+
 TrtcRoomParams RemoteDesktopController::roomParams(const QString& roomId) const {
     TrtcRoomParams params;
     params.sdkAppId = config_.sdkAppId;
     params.userId = RemoteDesktopSignals::mediaUserId(config_.localUserId, config_.localDeviceId);
     params.roomId = roomId;
     if (mediaUserId_ == params.userId && mediaExpiresAt_ > QDateTime::currentSecsSinceEpoch())
-        params.userSig = mediaSignature_;
+        (engine_ && engine_->usesWebRtc() ? params.iceServers : params.userSig) = mediaSignature_;
 
     return params;
 }
@@ -402,7 +420,7 @@ bool RemoteDesktopController::handleIncomingText(const QString& fromUserId, cons
         device.deviceName = config_.localDeviceName;
         device.platform = config_.platform;
         device.canShareScreen = engine_ && engine_->initializationError().isEmpty();
-        device.available = device.canShareScreen && !roomParams(QString()).userSig.isEmpty() &&
+        device.available = device.canShareScreen && !mediaUnavailable() &&
                            settings_.effectiveMode() != HostMode::Disabled &&
                            hostState_ == HostState::Idle && canStartInvite(viewerState_);
         send(fromUserId, device);
@@ -451,8 +469,9 @@ bool RemoteDesktopController::handleIncomingText(const QString& fromUserId, cons
                 // 先通知 UI 创建原生渲染窗口。TRTC 的回调可能在 startViewing
                 // 内同步到达，晚切状态会让首帧落在 Inviting 并被永久忽略。
                 setViewerState(transition.nextState, transition.failureReason);
-                const auto params = roomParams(viewerRoomId_);
-                if (!engine_ || params.userSig.isEmpty() ||
+                auto params = roomParams(viewerRoomId_);
+                params.peerUserId = RemoteDesktopSignals::mediaUserId(viewerPeerId_, viewerPeerDeviceId_);
+                if (!engine_ || mediaUnavailable() ||
                     !engine_->startViewing(params, nullptr)) {
                     inputSender_.setCaptureGeometry(std::nullopt);
                     setViewerState(ViewerState::Failed, QStringLiteral("远程画面启动失败"));
@@ -465,6 +484,17 @@ bool RemoteDesktopController::handleIncomingText(const QString& fromUserId, cons
             return true;
         }
         case Type::Notice: {
+            // Session, account and both device identities were matched above.
+            // Receiving a description can never initiate sharing.
+            if (signal.noticeCode == QStringLiteral("webrtc-offer") ||
+                signal.noticeCode == QStringLiteral("webrtc-answer")) {
+                const bool offer = signal.noticeCode == QStringLiteral("webrtc-offer");
+                if (engine_ && engine_->usesWebRtc() && !signal.sdp.isEmpty() &&
+                    (offer ? hostState_ == HostState::Sharing && signal.sessionId == hostSessionId_
+                           : viewerState_ == ViewerState::Connecting && signal.sessionId == viewerSessionId_))
+                    engine_->receiveDescription(signal.sdp);
+                return true;
+            }
             // 只认当前会话的播报，忽略过期会话的迟到消息。
             if (signal.sessionId.isEmpty() || signal.sessionId != viewerSessionId_) return true;
             emit peerNoticeReceived(signal.noticeCode);
@@ -508,7 +538,7 @@ void RemoteDesktopController::handleInvite(const QString& fromUserId, const Sign
     if (!canStartInvite(viewerState_))
         input.currentState = HostState::Sharing;
     const HostDecision decision = decideOnInvite(input);
-    if (decision.action != HostAction::RejectInvite && roomParams(QString()).userSig.isEmpty()) {
+    if (decision.action != HostAction::RejectInvite && mediaUnavailable()) {
         Signal rejected;
         rejected.type = Type::Reject;
         rejected.sessionId = signal.sessionId;
@@ -567,8 +597,9 @@ void RemoteDesktopController::applyHostDecision(const HostDecision& decision,
             break;
         case HostAction::AcceptAndShare: {
             hostPeerId_ = peerId;
-            const auto params = roomParams(hostRoomId_);
-            const bool started = !params.userSig.isEmpty() && engine_->startScreenShare(params);
+            auto params = roomParams(hostRoomId_);
+            params.peerUserId = RemoteDesktopSignals::mediaUserId(hostPeerId_, hostPeerDeviceId_);
+            const bool started = !mediaUnavailable() && engine_->startScreenShare(params);
             if (!started) {
                 // 进房失败要如实回拒，不能让对方停在"连接中"。
                 hostState_ = HostState::Idle;
@@ -635,7 +666,7 @@ void RemoteDesktopController::requestView(const QString &peerId, const QString &
     if (!canStartInvite(viewerState_) || peerId.isEmpty() || targetDeviceId.isEmpty() ||
         config_.localDeviceId.isEmpty() || hostState_ != HostState::Idle)
         return;
-    if (roomParams(QString()).userSig.isEmpty()) {
+    if (mediaUnavailable()) {
         setViewerState(ViewerState::Failed, QStringLiteral("远控连接准备失败，请稍后重试"));
         return;
     }
@@ -662,6 +693,15 @@ void RemoteDesktopController::requestView(const QString &peerId, const QString &
     }
     setViewerState(ViewerState::Inviting);
     send(peerId, invite);
+    if (engine_ && engine_->usesWebRtc()) {
+        const auto id = viewerSessionId_;
+        QTimer::singleShot(30000, this, [this, id] {
+            if (viewerSessionId_ != id || (viewerState_ != ViewerState::Inviting &&
+                                          viewerState_ != ViewerState::Connecting)) return;
+            stopSession();
+            setViewerState(ViewerState::Failed, QStringLiteral("远程连接超时，请检查对方是否在线"));
+        });
+    }
 }
 
 void RemoteDesktopController::resolveConsent(bool accepted) {

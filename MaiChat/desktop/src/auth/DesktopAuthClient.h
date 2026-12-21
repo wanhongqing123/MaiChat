@@ -99,8 +99,14 @@ public:
     void decideFriendRequest(const QString& requestId, bool accept, Completion completion);
     void removeFriend(const QString& account, Completion completion);
     void fetchImCredential(Completion completion);
+    // Per-installation media access is never an IM login credential.
+    struct RemoteMediaCredential {
+        QString userId;
+        QString access;
+        QDateTime expiresAt;
+    };
     using RemoteDesktopCredentialCompletion =
-        std::function<void(const DesktopImCredential &, const QString &)>;
+        std::function<void(const RemoteMediaCredential &, const QString &)>;
     void fetchRemoteDesktopCredential(const QString &deviceId,
                                       RemoteDesktopCredentialCompletion completion);
     // 账号鉴权 GET：各供应商 Key 只交给调用方内存；可选 OpenRouter 缺省为空，不写本机存储。

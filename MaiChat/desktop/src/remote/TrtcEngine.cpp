@@ -507,8 +507,14 @@ private:
 
 }  // namespace
 
+#if defined(MAICHAT_REMOTE_WEBRTC) && defined(Q_OS_WIN)
+ITrtcEngine* createWebRtcEngineWindows(const TrtcNetworkProxyConfig&);
+#elif defined(MAICHAT_REMOTE_WEBRTC)
+ITrtcEngine* createWebRtcEngineMac(const TrtcNetworkProxyConfig&);
+#endif
+
 bool isTrtcAvailable() {
-#ifdef MAICHAT_HAVE_TRTC
+#if defined(MAICHAT_HAVE_TRTC) || defined(MAICHAT_REMOTE_WEBRTC)
     return true;
 #else
     return false;
@@ -518,6 +524,10 @@ bool isTrtcAvailable() {
 ITrtcEngine* createTrtcEngine(const TrtcNetworkProxyConfig& proxy) {
 #ifdef MAICHAT_HAVE_TRTC
     return new TrtcEngine(proxy);
+#elif defined(MAICHAT_REMOTE_WEBRTC) && defined(Q_OS_WIN)
+    return createWebRtcEngineWindows(proxy);
+#elif defined(MAICHAT_REMOTE_WEBRTC)
+    return createWebRtcEngineMac(proxy);
 #else
     Q_UNUSED(proxy);
     return new NullTrtcEngine();

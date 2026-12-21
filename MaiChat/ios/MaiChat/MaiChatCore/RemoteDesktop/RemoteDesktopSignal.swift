@@ -205,6 +205,7 @@ public struct RemoteDesktopSignal: Equatable, Sendable {
     public let authProof: String
     public let reason: String
     public let noticeCode: String
+    public var sdp: String = ""
     public let captureGeometryDisposition: CaptureGeometryDisposition
 
     public var captureGeometry: CaptureGeometry? {
@@ -253,6 +254,7 @@ public struct RemoteDesktopSignal: Equatable, Sendable {
             authProof: authProof.nilIfEmpty,
             reason: reason.nilIfEmpty,
             noticeCode: noticeCode.nilIfEmpty,
+            sdp: kind == .notice ? sdp.nilIfEmpty : nil,
             captureGeometry: captureGeometry,
             sourceDeviceID: sourceDeviceID.nilIfEmpty,
             targetDeviceID: targetDeviceID.nilIfEmpty,
@@ -292,6 +294,7 @@ public struct RemoteDesktopSignal: Equatable, Sendable {
             noticeCode: payload.noticeCode ?? "",
             captureGeometryDisposition: payload.captureGeometryDisposition
         )
+        if signal.kind == .notice { signal.sdp = payload.sdp ?? "" }
         signal.version = payload.version
         signal.sourceDeviceID = payload.sourceDeviceID ?? ""
         signal.targetDeviceID = payload.targetDeviceID ?? ""
@@ -316,6 +319,7 @@ public struct RemoteDesktopSignal: Equatable, Sendable {
         let authProof: String?
         let reason: String?
         let noticeCode: String?
+        let sdp: String?
         let captureGeometry: CaptureGeometry?
         let captureGeometryDisposition: CaptureGeometryDisposition
 
@@ -327,6 +331,7 @@ public struct RemoteDesktopSignal: Equatable, Sendable {
             authProof: String?,
             reason: String?,
             noticeCode: String?,
+            sdp: String?,
             captureGeometry: CaptureGeometry?,
             sourceDeviceID: String?,
             targetDeviceID: String?,
@@ -348,6 +353,7 @@ public struct RemoteDesktopSignal: Equatable, Sendable {
             self.authProof = authProof
             self.reason = reason
             self.noticeCode = noticeCode
+            self.sdp = sdp
             self.captureGeometry = captureGeometry
             self.captureGeometryDisposition = RemoteDesktopSignal.geometryDisposition(
                 for: captureGeometry
@@ -368,6 +374,7 @@ public struct RemoteDesktopSignal: Equatable, Sendable {
             roomID = try container.decodeIfPresent(String.self, forKey: .roomID)
             authProof = try container.decodeIfPresent(String.self, forKey: .authProof)
             reason = try container.decodeIfPresent(String.self, forKey: .reason)
+            sdp = try container.decodeIfPresent(String.self, forKey: .sdp)
             noticeCode = try container.decodeIfPresent(String.self, forKey: .noticeCode)
 
             if kind != .accept
@@ -407,6 +414,7 @@ public struct RemoteDesktopSignal: Equatable, Sendable {
             try container.encodeIfPresent(roomID, forKey: .roomID)
             try container.encodeIfPresent(authProof, forKey: .authProof)
             try container.encodeIfPresent(reason, forKey: .reason)
+            try container.encodeIfPresent(sdp, forKey: .sdp)
             try container.encodeIfPresent(noticeCode, forKey: .noticeCode)
             try container.encodeIfPresent(captureGeometry, forKey: .captureGeometry)
         }
@@ -421,7 +429,7 @@ public struct RemoteDesktopSignal: Equatable, Sendable {
             case roomID = "roomId"
             case authProof
             case reason
-            case noticeCode
+            case noticeCode, sdp
             case captureGeometry
         }
     }

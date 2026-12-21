@@ -2,6 +2,7 @@
 
 const http = require('node:http');
 const { openStore } = require('./store');
+const { readIceNodes } = require('./remote-desktop-credential');
 const { createAuthService } = require('./service');
 const { createAliyunSmsSender } = require('./sms');
 const { createArkCredentialIssuer } = require('./ark-credential');
@@ -233,6 +234,7 @@ function start(env = process.env) {
   const sms = createAliyunSmsSender(env);
   const cloudDriveOptions = cloudDriveFromEnv(env);
   const service = createAuthService({
+    remoteIceNodes: readIceNodes(env.MAICHAT_REMOTE_ICE_NODES),
     db, sms, secret: env.MAICHAT_AUTH_HMAC_KEY,
     imSecret: env.MAICHAT_IM_SECRET_KEY,
     videoCircle: videoCircleFromEnv(env),

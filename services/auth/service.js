@@ -6,7 +6,7 @@ const { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEq
   require('node:crypto');
 const { generatePngQrCode } = require('@juit/qrcode');
 const { createUserSig } = require('./usersig');
-const { remoteDesktopCredential } = require('./remote-desktop-credential');
+const { remoteDesktopCredential, remoteDesktopIce } = require('./remote-desktop-credential');
 const { PASSWORD_LENGTH_ERROR, hashPassword, validPassword, verifyPassword,
   validTestPassword, hashTestPassword } = require('./password');
 const { createFriendService } = require('./friends');
@@ -1020,7 +1020,7 @@ function createAuthService(options) {
         '/v1/safety/reports'].includes(path)) ||
       (method === 'POST' && ['/v1/auth/desktop/approve',
         '/v1/auth/desktop/deny', '/v1/auth/password/set', '/v1/auth/profile',
-        '/v1/auth/logout', '/v1/friend/resolve', '/v1/remote-desktop/credential',
+        '/v1/auth/logout', '/v1/friend/resolve', '/v1/remote-desktop/credential', '/v1/remote-desktop/ice',
         '/v1/auth/account/deletion/challenge',
         '/v1/auth/account/deletion', '/v1/safety/reports'].includes(path)) ||
       (method === 'GET' && ['/v1/auth/me', '/v1/im/credential',
@@ -1105,6 +1105,13 @@ function createAuthService(options) {
         .get(phone);
       if (!peer) return json(404, { error: 'MaiChat account not found' });
       return json(200, { user_id: peer.im_user_id });
+    }
+    if (method === 'POST' && path === '/v1/remote-desktop/ice') {
+      if (!session) return authenticationFailure(headers);
+      if (!options.remoteIceNodes?.length) return json(503, { error: 'Relay unavailable' });
+      const ice = remoteDesktopIce(session.im_user_id, body, options.remoteIceNodes, Math.floor(now() / 1000));
+      if (!ice) return json(400, { error: 'Invalid remote desktop device' });
+      return { ...json(200, ice), headers: { 'Cache-Control': 'no-store' } };
     }
     if (method === 'POST' && path === '/v1/remote-desktop/credential') {
       if (!session) return authenticationFailure(headers);
