@@ -14,7 +14,7 @@ class QTimer;
 
 // 控制端采集：把画面控件上的鼠标键盘事件翻译成归一化输入，喂给 sender。
 //
-// 独立成一个类是有意的：画面区是 TRTC 渲染的原生窗口，SDK 可能在上面盖了
+// 独立成一个类是有意的：画面区是 WebRTC 渲染的原生窗口，SDK 可能在上面盖了
 // 自己的子窗口把鼠标消息吃掉。真遇上了只需换掉这个类的采集方式（透明覆盖层
 // 或子类化 SDK 子窗口），控制器、协议、注入器一律不动。
 //
@@ -28,7 +28,7 @@ public:
 
     // 绑定画面控件。传 nullptr 解绑。可重复调用。
     void attachTo(QWidget* surface);
-    // TRTC 接收端回调给出的编码帧分辨率，用于算 surface 外层黑边；结合 Accept
+    // WebRTC 接收端回调给出的编码帧分辨率，用于算 surface 外层黑边；结合 Accept
     // 的 CaptureGeometry 后还会继续剥掉编码帧内部黑边。拿不到时不采集坐标。
     void setRemoteVideoSize(const QSize& size);
 

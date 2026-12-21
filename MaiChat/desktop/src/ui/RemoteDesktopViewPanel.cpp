@@ -228,8 +228,7 @@ RemoteDesktopSessionCard* RemoteDesktopViewPanel::soleCard() const {
 
 void RemoteDesktopViewPanel::setStreamActive(const QString& peerUserId, bool active) {
     auto* card = cardFor(peerUserId);
-    // TRTC 侧的 userId 理论上等于 IM userId；万一对不上而此刻只有一路，
-    // 就落到那一路上 —— 宁可画面照常出来，也不要退回黑屏。
+    // 媒体端点包含设备标识，只有一个已授权的卡片时允许使用它。
     if (card == nullptr) card = soleCard();
     if (card != nullptr) card->setStreamActive(active);
 }

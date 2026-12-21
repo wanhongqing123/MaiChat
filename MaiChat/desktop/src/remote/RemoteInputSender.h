@@ -15,21 +15,17 @@
 
 // 控制端输入发送：坐标换算 + 合帧 + 配额调度。
 //
-// 不碰 Qt 控件也不碰 TRTC，只吃归一化坐标与事件、吐出待发的包，便于单测。
-// 真正的 send 由调用方接到 ITrtcEngine 上。
+// 不碰 Qt 控件也不碰 WebRTC，只吃归一化坐标与事件、吐出待发的包，便于单测。
+// 真正的 send 由调用方接到 IWebRtcEngine 上。
 //
-// ⚠️ 调用方必须**固定在同一个线程**上调 sendCustomCmdMsg。SDK 的限流计数器
-// （trtc_message_sender.h:45 的 send_msg_count_ / send_msg_size_，以及那个
-// 懒创建的 Throtter）都是**裸成员，没有任何同步**，而限流检查跑在调用线程上
-// （只有真正的发送才 post 到主线程）。多线程调进去就是数据竞争，连 Throtter
-// 的 make_unique 都可能被并发执行。我们统一在 Qt 主线程的定时器里 flush。
+// 在 Qt 主线程统一排队发送，避免按键与移动事件并发更新。
 namespace RemoteInput {
 
 // Fit 模式下画面在控件里实际占的矩形（等比缩放 + 居中，短边留黑边）。
 // 坐标换算必须先减掉黑边，否则整体偏移。
 QRectF fitContentRect(const QSizeF& widgetSize, const QSizeF& videoSize);
 
-// 两层 Fit 的中间结果：TRTC 先可能把采集区域等比放进编码帧，接收端又把
+// 两层 Fit 的中间结果：WebRTC 先可能把采集区域等比放进编码帧，接收端又把
 // 编码帧等比放进 Qt surface。surfaceContentRect 是两层组合后真正对应远端
 // 采集内容的区域；几何未知时它等于旧逻辑的 surfaceVideoRect。
 struct CaptureCoordinateMapping {
@@ -85,10 +81,7 @@ public:
     // 按配额吐出这一刻该发的包。调用方定时驱动（建议 20~25Hz）。
     QVector<OutgoingPacket> flush(qint64 nowMs);
 
-    // 文档写 30 条/秒，SDK 源码实际按 40 放行（trtc_message_sender.cc:25）。
-    // 我们按 28 走，把差值留作安全垫，理由是那边的超限惩罚很重：被拒的消息
-    // 照样计数且不回退，所以只要瞬时抖动碰一次上限，整个 1 秒窗口就全废。
-    // 贴着 40 跑省下来的那点延迟，不值当去换这个风险。
+    // 应用层节流为手势突发和按键释放保留余量。
     static constexpr int kBudgetPerSecond = 28;
     // 任意 1 秒窗口里给按键留出的名额，移动不许占用。
     static constexpr int kMoveReserveForKeys = 6;

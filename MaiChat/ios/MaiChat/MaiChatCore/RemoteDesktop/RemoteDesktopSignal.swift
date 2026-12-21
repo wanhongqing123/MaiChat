@@ -233,7 +233,7 @@ public struct RemoteDesktopSignal: Equatable, Sendable {
             : .absent
     }
 
-    /// 只用作 TRTC 参与者 ID，签名由已登录账号服务按同一格式签发；IM 仍用原账号。
+    /// 每台设备使用独立的 WebRTC 中继身份，普通 IM 账号保持不变。
     public static func mediaUserID(ownerUserID: String, deviceID: String) -> String {
         guard !ownerUserID.isEmpty, !deviceID.isEmpty else { return "" }
         let bytes = Data(("maichat-remote-v2\0" + ownerUserID + "\0" + deviceID).utf8)

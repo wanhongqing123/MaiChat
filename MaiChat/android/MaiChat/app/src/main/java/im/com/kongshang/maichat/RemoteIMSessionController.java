@@ -275,11 +275,8 @@ public final class RemoteIMSessionController {
                     runOnMain(() -> completion.onError(code,message));
                 }
             }));
-        this.remoteDesktop = new RemoteDesktopController(
-            applicationContext,
-            client,
-            this::notifyStateChanged
-        );
+        // 没有 WebRTC 引擎的构建不通过聊天服务发起远控。
+        this.remoteDesktop = null;
         settings = RemoteIMSettings.empty();
         chatState = new ChatState(FALLBACK_OWNER_USER_ID);
         restoringAccount = true;
@@ -2709,8 +2706,8 @@ public final class RemoteIMSessionController {
             return;
         }
         if (requiresLogin() || !chatState.ownerUserId().equals(incoming.toUserId())) return;
-        if (incoming.text() != null && remoteDesktop != null
-                && remoteDesktop.handleIncomingText(incoming.fromUserId(), incoming.text())) return;
+        // 旧版控制帧不能进入会话或触发远控。
+        if (RemoteDesktopSignal.isSignal(incoming.text())) return;
         String owner = chatState.ownerUserId();
         int generation = accountGeneration;
         int peerEpoch = peerEpochs.getOrDefault(incoming.fromUserId(), 0);

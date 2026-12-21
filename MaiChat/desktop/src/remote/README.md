@@ -17,7 +17,7 @@
 └──▲───────────▲──────────────▲────────────▲───────────┘
    │           │              │            │
 ┌──┴────┐ ┌────┴──────┐ ┌─────┴─────┐ ┌────┴────────┐
-│Signal │ │  Session  │ │   Auth    │ │ TrtcEngine  │
+│Signal │ │  Session  │ │   Auth    │ │ WebRtcEngine  │
 │编解码 │ │  状态机   │ │ 密码校验  │ │  SDK 封装   │
 └───────┘ └───────────┘ └───────────┘ └─────────────┘
               ↑ 纯函数，无 Qt UI / 无网络 / 可完整单测
@@ -38,7 +38,7 @@ controller 不自己决定"要不要放行"，只把状态机的决策翻译成�
 | `RemoteDesktopAuth` | PBKDF2 密码哈希、HMAC proof 生成与校验 | 无 |
 | `RemoteDesktopSession` | 双端状态机与全部安全决策 | Signal, Auth |
 | `RemoteDesktopSettings` | 模式/密码凭据/控制权限/失败计数落盘 | Auth, Session |
-| `TrtcEngine` | 历史接口名。Mac 由 WebRtcEngineMac 接入原生 WebRTC，平台实现由工厂选择 | WebRTC |
+| `WebRtcEngine` | Mac 由 WebRtcEngineMac 接入原生 WebRTC，平台实现由工厂选择 | WebRTC |
 | `RemoteDesktopController` | 粘合与副作用执行 | 以上全部 |
 | `RemoteInputProtocol` | 输入事件编解码、可靠/不可靠通道与坐标归一化 | 无 |
 | `RemoteKeyMapping` | Qt 按键 ↔ 协议规范键码 ↔ macOS CGKeyCode | 无 |
@@ -71,5 +71,5 @@ macOS 被控端必须获得系统“辅助功能”权限，屏幕共享还需�
 
 ## 测试
 
-每个模块配一个测试目标，见 `tests/RemoteDesktop*Test.cpp` 与 `TrtcEngineTest.cpp`。
+每个模块配一个测试目标，见 `tests/RemoteDesktop*Test.cpp` 与 `WebRtcEngineTest.cpp`。
 controller 用 fake engine 断言"是否真的进房推流"，不联网。

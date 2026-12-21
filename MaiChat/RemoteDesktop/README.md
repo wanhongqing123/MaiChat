@@ -12,7 +12,7 @@ Apple 目标使用 [stasel/WebRTC 159.0.0](https://github.com/stasel/WebRTC/rele
 - 只有授权通过后才建立媒体。控制端发布仅接收的 offer，被控端返回仅发送的 answer。使用 Unified Plan 和一个视频轨道，无音频。双方各发送一次完整 SDP，使用 type 为 notice 的信令，noticeCode 分别为 webrtc-offer 和 webrtc-answer，sdp 字段承载原文。禁止记录 SDP 和凭据。
 - 两端强制 relay，只收发中继候选。中继不可用时失败，不使用设备直连。SCTP 数据通道由双方预协商，ID 2 的 motion 无序且重传次数为零，ID 3 的 input 可靠有序。二进制内容沿用 RemoteInputPacket。
 - 建连 30 秒仍未就绪或持续掉线 8 秒时结束。Darwin 的 TURN 写入遇到关闭的 TCP 连接可能触发 SIGPIPE。第一次初始化时仅将系统默认处理改为忽略，保留宿主已设置的处理器。该信号设置在进程内生效。
-- Windows 端提供 cmake/WebRtcWindows.cmake 后，由其 maichat_enable_windows_webrtc(remote_im_core) 注册引擎，按需提供 maichat_stage_windows_webrtc(maichat)。未接入该平台模块的旧构建仍使用旧协议，与新端不能互控。
+- Windows 端提供 cmake/WebRtcWindows.cmake 后，由其 maichat_enable_windows_webrtc(remote_im_core) 注册引擎，按需提供 maichat_stage_windows_webrtc(maichat)。平台模块提供 `createWebRtcEngineWindows()`。没有该模块的构建禁用远控，普通聊天不受影响。
 
 ## 隔离测试
 

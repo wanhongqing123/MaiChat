@@ -84,7 +84,6 @@ import androidx.core.content.FileProvider;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 
-import com.tencent.rtmp.ui.TXCloudVideoView;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -583,7 +582,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             finishGroupBack();
             return;
         }
-        if (activeTab == RemoteIMTab.REMOTE && session.remoteDesktop().isActive()) {
+        if (activeTab == RemoteIMTab.REMOTE && session.remoteDesktop() != null && session.remoteDesktop().isActive()) {
             session.remoteDesktop().stop();
             render();
             return;
@@ -1361,7 +1360,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         }
 
         boolean hideTabs = activeChatUserId != null || activeGroupId != null
-            || (activeTab == RemoteIMTab.REMOTE && session.remoteDesktop().isActive());
+            || (activeTab == RemoteIMTab.REMOTE && session.remoteDesktop() != null && session.remoteDesktop().isActive());
         if (!hideTabs) {
             renderedTabBar = bottomTabBar();
             if (activeTab == RemoteIMTab.ASSISTANT && aiAssistant != null) {
@@ -2978,6 +2977,11 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         header.addView(title, new LinearLayout.LayoutParams(0, dp(42), 1));
 
         String identity = session.passwordChangeIdentity();
+        if (session.remoteDesktop() == null) {
+            chatRemoteButton = null;
+            chatRemoteProgress = null;
+            return header;
+        }
         FrameLayout remoteAction = new FrameLayout(this);
         ImageButton remote = chatHeaderAction(R.drawable.ic_nav_remote, "查看远程桌面");
         chatRemoteButton = remote;
@@ -2985,15 +2989,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             if (!contact.userId().equals(activeChatUserId)
                 || !identity.equals(session.passwordChangeIdentity())) return;
             RemoteDesktopController controller = session.remoteDesktop();
-            if (!controller.isActive()) {
-                if (session.currentSdkAppId() <= 0 || session.currentUserSig().isEmpty()) {
-                    session.retryConnection();
-                    toast("IM 凭证正在更新，请稍后重试");
-                    return;
-                }
-                controller.requestView(contact.userId(), session.settings().loginUserId(),
-                    session.currentSdkAppId(), session.currentUserSig());
-            }
+            if (!controller.isActive()) controller.requestView(contact.userId());
             rememberDraft();
             hideKeyboard();
             activeChatUserId = null;
@@ -3027,11 +3023,11 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     private void updateChatRemoteAction() {
         if (chatRemoteButton == null || chatRemoteProgress == null) return;
         RemoteDesktopController controller = session.remoteDesktop();
+        if (controller == null) return;
         boolean connecting = controller.state() == RemoteDesktopController.State.INVITING
             || controller.state() == RemoteDesktopController.State.CONNECTING;
         boolean viewing = controller.state() == RemoteDesktopController.State.VIEWING;
-        boolean enabled = controller.isActive() || (session.connectionState() == TencentIMClient.ConnectionState.CONNECTED
-            && session.currentSdkAppId() > 0 && !session.currentUserSig().isEmpty());
+        boolean enabled = true;
         int color = connecting ? MaiChatTheme.DANGER
             : enabled ? MaiChatTheme.ACCENT : MaiChatTheme.SECONDARY;
         int background = connecting ? MaiChatTheme.DANGER_SOFT
@@ -4979,6 +4975,10 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     // 作用：根据远控会话状态展示画面、授权和操作入口。
     private void renderRemoteDesktop() {
         RemoteDesktopController controller = session.remoteDesktop();
+        if (controller == null) {
+            content.addView(emptyState("▣", "远程桌面暂不可用", "当前版本未包含 WebRTC 组件。"), matchMatch());
+            return;
+        }
         if (!controller.isActive()) {
             content.addView(remoteHeader(false), match(dp(44)));
             content.addView(
@@ -4994,13 +4994,12 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         FrameLayout stage = new FrameLayout(this);
         stage.setBackgroundColor(Color.BLACK);
         content.addView(stage, matchMatch());
-        TXCloudVideoView videoView = new TXCloudVideoView(this);
+        View videoView = controller.createRenderView(this);
         videoView.setBackgroundColor(Color.BLACK);
         stage.addView(videoView, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         ));
-        controller.bindRenderView(videoView);
         installRemoteGestures(videoView, controller);
 
         LinearLayout overlay = new LinearLayout(this);
@@ -5192,7 +5191,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
 
     @SuppressLint("ClickableViewAccessibility")
     // 作用：把触摸和缩放手势转换为远程桌面输入事件。
-    private void installRemoteGestures(TXCloudVideoView view, RemoteDesktopController controller) {
+    private void installRemoteGestures(View view, RemoteDesktopController controller) {
         final float[] scale = {1f};
         final double[][] lastPoint = {new double[]{0.5, 0.5}};
         final float[][] translation = {new float[]{0f, 0f}};

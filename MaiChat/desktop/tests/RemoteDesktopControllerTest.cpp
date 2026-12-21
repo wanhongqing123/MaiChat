@@ -44,10 +44,8 @@ public:
     void text(const QString& value) override { calls << QStringLiteral("text %1").arg(value); }
 };
 
-class FakeTrtcEngine final : public ITrtcEngine {
+class FakeWebRtcEngine final : public IWebRtcEngine {
 public:
-    bool webRtc = false;
-    bool usesWebRtc() const override { return webRtc; }
     std::function<void(const QString&)> publishDescription;
     QString received;
     void setDescriptionHandler(std::function<void(const QString&)> handler) override {
@@ -89,7 +87,7 @@ public:
 
     QString sdkVersion() const override { return QStringLiteral("0.0.0-fake"); }
 
-    bool startScreenShare(const TrtcRoomParams& params) override {
+    bool startScreenShare(const WebRtcSessionParams& params) override {
         if (failNextStart) return false;
         shareCalls += 1;
         lastRoomId = params.roomId;
@@ -102,7 +100,7 @@ public:
         return localGeometry;
     }
 
-    bool startViewing(const TrtcRoomParams& params, void*) override {
+    bool startViewing(const WebRtcSessionParams& params, void*) override {
         viewCalls += 1;
         lastRoomId = params.roomId;
         lastMediaUserId = params.userId;
@@ -165,13 +163,12 @@ public:
       }
 
       RemoteDesktopController::Config config;
-      config.sdkAppId = 1600148979;
       config.localUserId = kHostUser;
       config.localDeviceId = deviceId;
       config.localDeviceName = QStringLiteral("Owned computer");
       config.platform = QStringLiteral("macOS");
 
-      auto engineOwner = std::make_unique<FakeTrtcEngine>();
+      auto engineOwner = std::make_unique<FakeWebRtcEngine>();
       engine = engineOwner.get();
 
       controller = std::make_unique<RemoteDesktopController>(
@@ -233,7 +230,7 @@ public:
     Signal lastSent() const { return sent.isEmpty() ? Signal{} : sent.last().signal; }
 
     RemoteDesktopSettings settings;
-    FakeTrtcEngine* engine = nullptr;
+    FakeWebRtcEngine* engine = nullptr;
     RecordingInputSink* sink = nullptr;
     std::unique_ptr<RemoteDesktopController> controller;
     QVector<SentSignal> sent;
@@ -308,7 +305,6 @@ void startSharing(Harness& h) {
 
 void RemoteDesktopControllerTest::webRtcOfferRequiresConsentAndMatchingDevices() {
     Harness h(HostMode::Attended);
-    h.engine->webRtc = true;
     Signal description;
     description.type = Type::Notice;
     description.sessionId = "owned-sdp";

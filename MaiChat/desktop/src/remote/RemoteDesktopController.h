@@ -18,11 +18,11 @@
 #include "remote/RemoteInputInjector.h"
 #include "remote/RemoteInputSender.h"
 #include "remote/SecureDesktopMonitor.h"
-#include "remote/TrtcEngine.h"
+#include "remote/WebRtcEngine.h"
 
 class QTimer;
 
-// 把信令、状态机、TRTC 引擎与设置粘起来的一层。
+// 把信令、状态机、WebRTC 引擎与设置粘起来的一层。
 //
 // 只做三件事：翻译（IM 文本 ↔ 信令）、决策委派（交给状态机）、执行副作用
 // （进房/推流/回信令/通知 UI）。所有判断逻辑都在状态机里，这里不额外做安全决策，
@@ -40,9 +40,8 @@ public:
     using IdGenerator = std::function<QString()>;
 
     struct Config {
-        int sdkAppId = 0;
         QString localUserId;
-        // 每次安装的稳定端点身份；与 IM 账号分别比较，不改变 IM/TRTC 登录账号。
+        // 每次安装的稳定端点身份；与 IM 账号分别比较，不改变 IM/WebRTC 登录账号。
         QString localDeviceId;
         QString localDeviceName;
         QString platform;
@@ -50,7 +49,7 @@ public:
 
     RemoteDesktopController(Config config,
                             RemoteDesktopSettings settings,
-                            std::unique_ptr<RemoteDesktop::ITrtcEngine> engine,
+                            std::unique_ptr<RemoteDesktop::IWebRtcEngine> engine,
                             SendSignal sendSignal,
                             QObject* parent = nullptr);
     ~RemoteDesktopController() override;
@@ -63,7 +62,7 @@ public:
     // （对方是有人值守模式时无需密码）。
     void requestView(const QString &peerId, const QString &password, const QString &targetDeviceId);
     // 发现也走 IM；只收本轮 nonce、账号和目标端点均匹配的能力回复，最多64台。
-    // 取消或重试使旧回复失效；发现不创建 TRTC 会话、不触发共享授权。
+    // 取消或重试使旧回复失效；发现不创建 WebRTC 会话、不触发共享授权。
     void discoverDevices(const QString &peerId);
     void cancelDiscovery();
     QVector<RemoteDesktopSignals::Signal> discoveredDevices() const;
@@ -81,11 +80,11 @@ public:
     void stopSession(SignalSendCompletion completion = {});
 
     // 远端画面可用性 / 引擎错误的转发口。UI 据此绑定渲染窗口与提示。
-    void setRemoteVideoHandler(RemoteDesktop::ITrtcEngine::RemoteVideoCallback handler);
+    void setRemoteVideoHandler(RemoteDesktop::IWebRtcEngine::RemoteVideoCallback handler);
     // 接收端编码帧尺寸。控制端用它算 Qt surface 外层 Fit，再结合 Accept 的
     // CaptureGeometry 排除帧内补边；它本身不等于被控屏幕分辨率。
-    void setRemoteVideoSizeHandler(RemoteDesktop::ITrtcEngine::RemoteVideoSizeCallback handler);
-    void setErrorHandler(RemoteDesktop::ITrtcEngine::ErrorCallback handler);
+    void setRemoteVideoSizeHandler(RemoteDesktop::IWebRtcEngine::RemoteVideoSizeCallback handler);
+    void setErrorHandler(RemoteDesktop::IWebRtcEngine::ErrorCallback handler);
     void bindRemoteView(const QString& userId, void* renderWindow);
 
     RemoteDesktop::HostState hostState() const;
@@ -145,7 +144,7 @@ private:
                            SignalSendCompletion completion = {});
     void setViewerState(RemoteDesktop::ViewerState state, const QString& failureReason = QString());
     bool mediaUnavailable() const;
-    RemoteDesktop::TrtcRoomParams roomParams(const QString& roomId) const;
+    RemoteDesktop::WebRtcSessionParams roomParams(const QString& roomId) const;
     void handleCustomMessage(const QString& fromUserId, int cmdId, const QByteArray& payload);
     void startHostControlSide();
     void stopHostControlSide();
@@ -155,11 +154,11 @@ private:
 
     Config config_;
     RemoteDesktopSettings settings_;
-    std::unique_ptr<RemoteDesktop::ITrtcEngine> engine_;
+    std::unique_ptr<RemoteDesktop::IWebRtcEngine> engine_;
     SendSignal sendSignal_;
     IdGenerator idGenerator_;
     // UI 侧的远端画面回调。控制器要先截一道（首帧驱动状态机），再转交。
-    RemoteDesktop::ITrtcEngine::RemoteVideoCallback remoteVideoHandler_;
+    RemoteDesktop::IWebRtcEngine::RemoteVideoCallback remoteVideoHandler_;
 
     RemoteDesktop::HostState hostState_ = RemoteDesktop::HostState::Idle;
     RemoteDesktop::ViewerState viewerState_ = RemoteDesktop::ViewerState::Idle;

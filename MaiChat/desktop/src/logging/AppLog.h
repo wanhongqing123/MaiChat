@@ -7,7 +7,7 @@
 // 应用日志文件。默认开启，无需任何开关。
 //
 // 存在的理由：这个应用的问题大多发生在"用户那台机器上、装完的正式包里"——
-// 跨机远程桌面、IM 连接、TRTC 进房。而 Windows 上 exe 是 GUI 子系统
+// 跨机远程桌面、IM 连接、WebRTC 进房。而 Windows 上 exe 是 GUI 子系统
 // （/SUBSYSTEM:WINDOWS），双击启动时 stderr 没有去处，qWarning 写了等于没写；
 // macOS 双击 .app 同理。没有落盘的日志，排障就只能靠反复追问用户现象。
 //

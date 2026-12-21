@@ -8,8 +8,8 @@ settings:
     SWIFT_VERSION: "6.0"
     HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../Presentation/Markdown $(SRCROOT)/../../../MaiAgent/third_party/md4c
     # Match the checked-in Xcode settings; the mobile application embeds only MaiAgent.
-    MARKETING_VERSION: "7.1.3"
-    CURRENT_PROJECT_VERSION: "292"
+    MARKETING_VERSION: "7.1.4"
+    CURRENT_PROJECT_VERSION: "302"
 targets:
   MaiChat:
     type: application

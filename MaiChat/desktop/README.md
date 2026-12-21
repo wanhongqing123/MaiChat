@@ -99,9 +99,8 @@ The bundled SDK files come from the domestic Tencent download host `im.sdk.qclou
 
 ## Remote desktop
 
-Windows and macOS builds link the bundled Tencent TRTC SDK. Both platforms can view and
-share and control a desktop. The same remote-input protocol supports Windows-to-Windows,
-Windows-to-macOS, macOS-to-Windows, and macOS-to-macOS sessions.
+Desktop sharing requires a native WebRTC engine and authenticated TURN relays.
+The macOS build embeds WebRTC. Windows builds without the platform adapter disable remote desktop.
 
 The first screen-sharing attempt on macOS triggers the system Screen Recording permission.
 Accepting remote mouse or keyboard input also requires Accessibility permission. Grant both
@@ -203,7 +202,7 @@ MaiChat/desktop/scripts/package-macos.sh \
 
 - 使用 `macdeployqt` 旁挂 Qt framework；
 - 把原生 IM SDK framework 放进应用内置 vendor 目录；
-- 把 TRTC、TXFFmpeg、TXSoundTouch framework 放进 `Contents/Frameworks`；
+- 把 WebRTC.framework 放进 `Contents/Frameworks`；
 - 用系统 `hdiutil` 生成 DMG，写入固定 Finder 安装窗口和 `Applications` 拖拽入口；
 - 校验 `CFBundleVersion` 与 `CFBundleShortVersionString`，确保 Launchpad 可索引；
 - 对 `.app` 做 ad-hoc codesign，避免嵌入 framework 因未签名无法加载；

@@ -13,7 +13,7 @@ endif()
 
 # C 用于 MaiAgent/third_party/md4c（Markdown 解析，纯 C 实现）。
 # Desktop release version; mobile product metadata is maintained independently.
-project(MaiChatDesktop VERSION 7.1.3 LANGUAGES C CXX)
+project(MaiChatDesktop VERSION 7.1.4 LANGUAGES C CXX)
 if(MSVC AND MSVC_VERSION LESS 1930)
   message(FATAL_ERROR "The source Qt 6 desktop build requires MSVC 2022 or later")
 endif()
@@ -38,24 +38,15 @@ option(MAICHAT_USE_FAKE_CLIENT "Use the fake IM client for desktop UI developmen
 # Apple 端用固定版本的原生 WebRTC。Windows 保持独立。
 option(MAICHAT_ENABLE_REMOTE_DESKTOP "Build remote desktop support" ON)
 
-set(MAICHAT_TRTC_AVAILABLE OFF)
 if(MAICHAT_ENABLE_REMOTE_DESKTOP)
   if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/WebRtcWindows.cmake")
     include(cmake/WebRtcWindows.cmake)
-  elseif(WIN32)
-    set(MAICHAT_TRTC_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/vendor/tencent-trtc/windows")
-    if(EXISTS "${MAICHAT_TRTC_ROOT}/lib/x64/liteav.lib")
-      set(MAICHAT_TRTC_AVAILABLE ON)
-    endif()
   elseif(APPLE)
     execute_process(COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/../RemoteDesktop/fetch-apple.sh"
                     COMMAND_ERROR_IS_FATAL ANY)
     set(MAICHAT_WEBRTC "${CMAKE_CURRENT_SOURCE_DIR}/../../.cache/webrtc/159.0.0/WebRTC.xcframework/macos-x86_64_arm64/WebRTC.framework")
   endif()
 
-  if(NOT MAICHAT_TRTC_AVAILABLE AND WIN32 AND NOT COMMAND maichat_enable_windows_webrtc)
-    message(WARNING "TRTC SDK not found under ${MAICHAT_TRTC_ROOT}; remote desktop will be disabled")
-  endif()
 endif()
 
 # 所有桌面目标使用 desktop/qt 的同一份 UI 源码 SDK；网络和媒体使用普通 C++/原生后端。
@@ -121,8 +112,7 @@ set(CMAKE_AUTOMOC ${_maichat_automoc})
 set(CMAKE_AUTOUIC ${_maichat_autouic})
 set(CMAKE_AUTORCC ${_maichat_autorcc})
 
-# 官方 FFmpeg 源码生成通用软件库。腾讯 TRTC 的 txffmpeg 只供 SDK 内部使用，
-# 不能拿来编译 MaiChat 自己的滤镜；Windows 用 MSVC 兼容的静态库独立接入。
+# Windows 用 MSVC 兼容的 FFmpeg 静态库构建本地滤镜。
 if(WIN32)
   if(MAICHAT_ENABLE_FFMPEG)
     set(MAICHAT_FFMPEG_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../../MaiAgent/third_party/ffmpeg")
@@ -473,9 +463,8 @@ add_library(remote_im_core
   src/remote/RemoteDesktopSettings.cpp
   src/remote/RemoteDesktopController.h
   src/remote/RemoteDesktopController.cpp
-  src/remote/TrtcEngine.h
-  src/remote/TrtcEngine.cpp
-  src/remote/TrtcNetworkProxyApi.h
+  src/remote/WebRtcEngine.h
+  src/remote/WebRtcEngine.cpp
 )
 target_include_directories(remote_im_core PUBLIC src)
 target_link_libraries(remote_im_core PUBLIC Qt6::Core ZLIB::ZLIB
@@ -489,12 +478,6 @@ endif()
 if(COMMAND maichat_enable_windows_webrtc)
   maichat_enable_windows_webrtc(remote_im_core)
   target_compile_definitions(remote_im_core PUBLIC MAICHAT_REMOTE_WEBRTC=1)
-elseif(MAICHAT_TRTC_AVAILABLE)
-  target_include_directories(remote_im_core PRIVATE
-    "${MAICHAT_TRTC_ROOT}/include"
-    "${MAICHAT_TRTC_ROOT}/include/TRTC")
-  target_link_libraries(remote_im_core PRIVATE "${MAICHAT_TRTC_ROOT}/lib/x64/liteav.lib")
-  target_compile_definitions(remote_im_core PRIVATE MAICHAT_HAVE_TRTC=1)
 elseif(APPLE AND MAICHAT_ENABLE_REMOTE_DESKTOP)
   target_sources(remote_im_core PRIVATE ../RemoteDesktop/MCRemotePeer.m src/remote/WebRtcEngineMac.mm)
   set_source_files_properties(../RemoteDesktop/MCRemotePeer.m src/remote/WebRtcEngineMac.mm
@@ -612,8 +595,6 @@ add_library(remote_im_desktop_ui
   src/ui/RemoteDesktopDeviceDialog.cpp
   src/ui/RemoteDesktopDeviceDialog.h
   src/ui/RemoteDesktopConsentDialog.cpp
-  src/ui/RemoteDesktopProxyDialog.h
-  src/ui/RemoteDesktopProxyDialog.cpp
   src/ui/SharingIndicatorBar.h
   src/ui/SharingIndicatorBar.cpp
   src/ui/RemoteDesktopViewPanel.h
@@ -862,11 +843,6 @@ if(APPLE)
   )
   if(MAICHAT_WEBRTC)
     add_custom_command(TARGET maichat POST_BUILD
-      # Remove only obsolete remote SDK copies left by older incremental builds.
-      COMMAND "${CMAKE_COMMAND}" -E rm -rf
-              "$<TARGET_BUNDLE_DIR:maichat>/Contents/Frameworks/TXLiteAVSDK_TRTC_Mac.framework"
-              "$<TARGET_BUNDLE_DIR:maichat>/Contents/Frameworks/TXFFmpeg.framework"
-              "$<TARGET_BUNDLE_DIR:maichat>/Contents/Frameworks/TXSoundTouch.framework"
       COMMAND /usr/bin/ditto "${MAICHAT_WEBRTC}" "$<TARGET_BUNDLE_DIR:maichat>/Contents/Frameworks/WebRTC.framework"
       COMMAND ${CMAKE_COMMAND} -E copy_if_different "${MAICHAT_WEBRTC}/../../LICENSE"
               "$<TARGET_BUNDLE_DIR:maichat>/Contents/Resources/WebRTC-LICENSE"
@@ -1647,7 +1623,6 @@ add_executable(desktop_pdf_renderer_test tests/DesktopPdfRendererTest.cpp)
 target_link_libraries(desktop_pdf_renderer_test PRIVATE maichat_agent Qt6::Widgets Qt6::Test)
 
 set(ffplay_ffmpeg_source ${CMAKE_CURRENT_SOURCE_DIR}/../../MaiAgent/third_party/ffmpeg)
-# FFplay 的倍速音频从本仓库 SoundTouch 源码编译，不依赖 TRTC 内部二进制库。
 set(INTEGER_SAMPLES ON CACHE BOOL "Use SoundTouch 16-bit PCM samples" FORCE)
 set(SOUNDSTRETCH OFF CACHE BOOL "Do not build SoundTouch CLI" FORCE)
 add_subdirectory(../../MaiAgent/third_party/soundtouch
@@ -1893,22 +1868,6 @@ if(WIN32)
   # smoke test. Missing PE imports otherwise create a system dialog before main().
   if(COMMAND maichat_stage_windows_webrtc)
     maichat_stage_windows_webrtc(maichat)
-  elseif(MAICHAT_TRTC_AVAILABLE)
-    # TRTC 是加载期依赖；先旁挂 DLL，再运行下面的 PE 导入检查。
-    # 干净构建不能依赖旧 bin 里碰巧残留的 liteav.dll。
-    set(MAICHAT_TRTC_RUNTIME_DLLS)
-    foreach(runtime liteav.dll liteav_screen.dll txffmpeg.dll txsoundtouch.dll)
-      set(runtime_path "${MAICHAT_TRTC_ROOT}/lib/x64/${runtime}")
-      if(NOT EXISTS "${runtime_path}")
-        message(FATAL_ERROR "Windows TRTC runtime missing: ${runtime_path}")
-      endif()
-      list(APPEND MAICHAT_TRTC_RUNTIME_DLLS "${runtime_path}")
-    endforeach()
-    add_custom_command(TARGET maichat POST_BUILD
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        ${MAICHAT_TRTC_RUNTIME_DLLS} "$<TARGET_FILE_DIR:maichat>"
-      COMMENT "Copying MaiChat TRTC runtime before PE verification"
-      VERBATIM)
   endif()
   get_filename_component(maichat_qt_bin "${Qt6_DIR}/../../../bin" ABSOLUTE)
   set(maichat_windeployqt "${maichat_qt_bin}/windeployqt.exe")
@@ -2228,28 +2187,16 @@ target_link_libraries(remote_desktop_session_test PRIVATE remote_im_core Qt6::Te
 add_executable(remote_desktop_settings_test tests/RemoteDesktopSettingsTest.cpp)
 target_link_libraries(remote_desktop_settings_test PRIVATE remote_im_core Qt6::Test)
 
-# 此集包含真实设备选择 QWidget 的定点回归，普通路由仍用同一记录型 IM/TRTC 夹具。
 add_executable(remote_desktop_controller_test tests/RemoteDesktopControllerTest.cpp
   src/ui/RemoteDesktopDeviceDialog.cpp)
 target_link_libraries(remote_desktop_controller_test PRIVATE remote_im_desktop_ui Qt6::Widgets Qt6::Test)
 
-add_executable(trtc_engine_test tests/TrtcEngineTest.cpp)
-target_link_libraries(trtc_engine_test PRIVATE remote_im_core Qt6::Test)
 
 add_executable(video_file_metadata_test tests/VideoFileMetadataTest.cpp)
 target_link_libraries(video_file_metadata_test PRIVATE remote_im_core Qt6::Test)
 
 add_executable(video_cover_image_test tests/VideoCoverImageTest.cpp)
 target_link_libraries(video_cover_image_test PRIVATE remote_im_desktop_app remote_im_core Qt6::Gui Qt6::Test)
-
-if(MAICHAT_TRTC_AVAILABLE AND WIN32)
-  # 测试程序也需同一组运行库；maichat 的复制必须早于上面的 PE 验证。
-  add_custom_command(TARGET trtc_engine_test POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-      ${MAICHAT_TRTC_RUNTIME_DLLS} "$<TARGET_FILE_DIR:trtc_engine_test>"
-    COMMENT "Copying TRTC runtime DLLs next to trtc_engine_test"
-    VERBATIM)
-endif()
 
 add_executable(remote_input_capture_test tests/RemoteInputCaptureTest.cpp)
 target_link_libraries(remote_input_capture_test PRIVATE remote_im_desktop_ui remote_im_core Qt6::Widgets Qt6::Test)
@@ -2484,7 +2431,6 @@ add_test(NAME remote_desktop_auth_test COMMAND remote_desktop_auth_test)
 add_test(NAME remote_desktop_session_test COMMAND remote_desktop_session_test)
 add_test(NAME remote_desktop_settings_test COMMAND remote_desktop_settings_test)
 add_test(NAME remote_desktop_controller_test COMMAND remote_desktop_controller_test)
-add_test(NAME trtc_engine_test COMMAND trtc_engine_test)
 add_test(NAME video_file_metadata_test COMMAND video_file_metadata_test)
 add_test(NAME video_cover_image_test COMMAND video_cover_image_test)
 add_test(NAME remote_input_capture_test COMMAND remote_input_capture_test)

@@ -1382,11 +1382,7 @@ void DesktopAuthClient::fetchRemoteDesktopCredential(const QString &deviceId,
                                                      RemoteDesktopCredentialCompletion completion) {
     const QString owner = userId_;
     authorizedRequest(
-#ifdef MAICHAT_REMOTE_WEBRTC
         QStringLiteral("remote-desktop/ice"), "POST",
-#else
-        QStringLiteral("remote-desktop/credential"), "POST",
-#endif
         {{QStringLiteral("device_id"), deviceId}},
         [this, owner, deviceId, completion = std::move(completion)](const HttpResult &result) {
             RemoteMediaCredential credential;
@@ -1396,14 +1392,9 @@ void DesktopAuthClient::fetchRemoteDesktopCredential(const QString &deviceId,
                 return;
             }
             credential.userId = result.body.value(QStringLiteral("user_id")).toString();
-#ifdef MAICHAT_REMOTE_WEBRTC
             const auto nodes = result.body.value(QStringLiteral("ice_servers")).toArray();
             if (result.body.value(QStringLiteral("ice_transport_policy")) == QStringLiteral("relay") && !nodes.isEmpty())
                 credential.access = QString::fromUtf8(QJsonDocument(nodes).toJson(QJsonDocument::Compact));
-#else
-            if (result.body.value(QStringLiteral("sdk_app_id")).toInt() == imCredential_.sdkAppId)
-                credential.access = result.body.value(QStringLiteral("user_sig")).toString();
-#endif
             credential.expiresAt = QDateTime::fromSecsSinceEpoch(
                 result.body.value(QStringLiteral("expires_at")).toVariant().toLongLong(), Qt::UTC);
             if (credential.access.isEmpty() || credential.expiresAt <= QDateTime::currentDateTimeUtc() ||

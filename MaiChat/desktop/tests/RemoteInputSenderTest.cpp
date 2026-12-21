@@ -42,7 +42,7 @@ private slots:
     void batchesReliableEventsIntoOnePacket();
     void sumsWheelDeltasWithinOneTick();
     void prioritisesKeysOverMovesWhenBudgetIsTight();
-    void staysWithinTrtcMessageBudget();
+    void staysWithinInputMessageBudget();
     void neverExceedsBudgetInAnySlidingWindow();
     void dropsOversizedEventInsteadOfBlockingQueue();
     void queuesNothingWithoutActiveSession();
@@ -315,7 +315,7 @@ void RemoteInputSenderTest::prioritisesKeysOverMovesWhenBudgetIsTight() {
     QCOMPARE(countEvents(decodeAll(outgoing, Channel::Reliable)), 1);
 }
 
-void RemoteInputSenderTest::staysWithinTrtcMessageBudget() {
+void RemoteInputSenderTest::staysWithinInputMessageBudget() {
     RemoteInputSender sender;
     sender.beginSession(QStringLiteral("s1"));
 

@@ -359,7 +359,7 @@ private:
     // 居中黑色气泡提示。缩放百分比与「定位不到原消息」共用一个浮层：
     // 两者都是一句话、都自动消失，各建一个只会让它们互相盖住。
     void showToast(const QString& text, int fontPx, int durationMs);
-    // 远程桌面入口：可用性随会话选中状态与 TRTC 是否编译进来变化。
+    // 远程桌面入口：可用性随会话选中状态与 WebRTC 是否编译进来变化。
     void requestRemoteDesktop();
     void requestRemoteDiagnostics();
     void refreshDiagnosticsStatus();
@@ -375,7 +375,6 @@ private:
     QWidget* buildRemoteDesktopSettingsPanel(QWidget* parent);
     void refreshRemoteDesktopSettings();
     void editRemoteDesktopPassword();
-    void editRemoteDesktopProxy();
     void showConversationContextMenu(const QPoint& pos);
     void showContactContextMenu(QListWidget* list, const QPoint& pos);
     void deleteContactFromItem(QListWidgetItem* item);
@@ -499,7 +498,7 @@ private:
     // 进全屏前窗口是不是最大化的：退出时要还原成原样，不能一律 showNormal。
     bool remoteFullScreenWasMaximized_ = false;
     std::unique_ptr<RemoteInputCapture> remoteInputCapture_;
-    // TRTC 接收端编码帧尺寸。不能用 1920x1080 猜：source-aspect 策略生效后
+    // WebRTC 接收端编码帧尺寸。不能用 1920x1080 猜：source-aspect 策略生效后
     // 可能是 1728x1080；首帧回调前保持空，坐标采集也保持禁用。
     QSize remoteDesktopRemoteVideoSize_;
     QWidget* remotePage_ = nullptr;
@@ -542,7 +541,6 @@ private:
     QLabel* remoteDesktopPasswordValue_ = nullptr;
     QLabel* remoteDesktopControlValue_ = nullptr;
     QCheckBox* remoteDesktopControlToggle_ = nullptr;
-    QLabel* remoteDesktopProxyValue_ = nullptr;
     QPushButton* settingsNicknameButton_ = nullptr;
     QPushButton* settingsPasswordButton_ = nullptr;
     DesktopPasswordChangeRequests* passwordChangeRequests_ = nullptr;

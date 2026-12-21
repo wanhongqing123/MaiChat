@@ -79,7 +79,7 @@ class ComScope {
 public:
     ComScope() {
         const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        // RPC_E_CHANGED_MODE 表示本线程已经按别的模型初始化过（TRTC 等 SDK 会做），
+        // RPC_E_CHANGED_MODE 表示本线程已经按别的模型初始化过（WebRTC 等 SDK 会做），
         // 那种情况下 COM 可用但不该由我们来反初始化。
         initialized_ = SUCCEEDED(hr);
     }

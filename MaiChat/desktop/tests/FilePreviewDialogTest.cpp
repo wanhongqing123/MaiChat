@@ -194,7 +194,7 @@ void FilePreviewDialogTest::keepsEveryFileWhenTheDiffHasManyFiles() {
 
 void FilePreviewDialogTest::longFileNameIsElidedInsteadOfWideningWindow() {
     const QString longName =
-        QStringLiteral("trtc_qos_v1_delay_based_congestion_detection_and_trendline_filter_notes.md");
+        QStringLiteral("webrtc_qos_v1_delay_based_congestion_detection_and_trendline_filter_notes.md");
     FilePreviewDialog dialog(longName, QStringLiteral("<p>hi</p>"));
     dialog.resize(560, 420);
     dialog.show();

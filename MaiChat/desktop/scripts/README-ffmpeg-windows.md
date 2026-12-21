@@ -1,7 +1,7 @@
 # Windows FFmpeg 构建
 
 MaiChat Desktop 的通用 FFmpeg 库从 `MaiAgent/third_party/ffmpeg` 的官方 9.0.2 源码
-构建。腾讯 TRTC 自带的 `txffmpeg.dll` 仍只供 TRTC 使用；两套库互不替代。
+构建。远程桌面使用独立的 WebRTC 视频轨。
 
 构建机需要 MSVC 2019 x64 开发环境、LLVM 的 `clang-cl.exe`/`lld-link.exe`、
 Meson/Ninja，以及 MSYS2 的 `bash`、`make`、`diffutils`、`pkgconf`。MSYS2 安装后运行：

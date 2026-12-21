@@ -40,7 +40,7 @@ void logSignalGeometry(const QString& side,
 
 RemoteDesktopController::RemoteDesktopController(Config config,
                                                  RemoteDesktopSettings settings,
-                                                 std::unique_ptr<ITrtcEngine> engine,
+                                                 std::unique_ptr<IWebRtcEngine> engine,
                                                  SendSignal sendSignal,
                                                  QObject* parent)
     : QObject(parent),
@@ -177,9 +177,7 @@ void RemoteDesktopController::flushPendingInput(qint64 nowMs) {
     }
     for (const auto& packet : inputSender_.flush(nowMs)) {
         const bool reliable = packet.channel == RemoteInput::Channel::Reliable;
-        // SDK 的返回值以前是丢掉的。它为假意味着 TRTC 自己把包拒了（限频、
-        // 角色不对、没在房间里），和"发出去但对面没收到"是完全不同的两回事，
-        // 必须分开记。
+        // 区分本地数据通道拒发和发送后对端没有收到。
         if (engine_->sendCustomMessage(
                 reliable ? RemoteInput::kCmdIdReliable : RemoteInput::kCmdIdUnreliable,
                 packet.payload, reliable, reliable)) {
@@ -271,7 +269,7 @@ void RemoteDesktopController::handleCustomMessage(const QString& fromUserId, int
     if (injector_ == nullptr) return;
     if (cmdId != RemoteInput::kCmdIdReliable && cmdId != RemoteInput::kCmdIdUnreliable) return;
 
-    // 计数放在解包之前：能走到这里就说明 TRTC 的消息确实到岸了，
+    // 计数放在解包之前：能走到这里就说明 WebRTC 的消息确实到岸了，
     // 这正是"对面到底发没发过来"的分水岭。
     ++traceRecvPackets_;
 
@@ -305,12 +303,12 @@ void RemoteDesktopController::setIdGenerator(IdGenerator generator) {
     if (generator) idGenerator_ = std::move(generator);
 }
 
-void RemoteDesktopController::setRemoteVideoHandler(ITrtcEngine::RemoteVideoCallback handler) {
+void RemoteDesktopController::setRemoteVideoHandler(IWebRtcEngine::RemoteVideoCallback handler) {
     remoteVideoHandler_ = std::move(handler);
 }
 
 void RemoteDesktopController::setRemoteVideoSizeHandler(
-    ITrtcEngine::RemoteVideoSizeCallback handler) {
+    IWebRtcEngine::RemoteVideoSizeCallback handler) {
     if (!engine_) return;
     engine_->setRemoteVideoSizeCallback(
         [this, handler = std::move(handler)](const QString& userId, int width, int height) {
@@ -327,9 +325,9 @@ void RemoteDesktopController::setRemoteVideoSizeHandler(
         });
 }
 
-void RemoteDesktopController::setErrorHandler(ITrtcEngine::ErrorCallback handler) {
+void RemoteDesktopController::setErrorHandler(IWebRtcEngine::ErrorCallback handler) {
     if (engine_) engine_->setErrorCallback([this, handler = std::move(handler)](int code, const QString& text) {
-        if (engine_->usesWebRtc()) stopSession();
+        stopSession();
         if (handler) handler(code, text);
     });
 }
@@ -381,16 +379,15 @@ void RemoteDesktopController::send(const QString& peerId,
 
 bool RemoteDesktopController::mediaUnavailable() const {
     const auto params = roomParams(QString());
-    return params.userSig.isEmpty() && params.iceServers.isEmpty();
+    return params.iceServers.isEmpty();
 }
 
-TrtcRoomParams RemoteDesktopController::roomParams(const QString& roomId) const {
-    TrtcRoomParams params;
-    params.sdkAppId = config_.sdkAppId;
+WebRtcSessionParams RemoteDesktopController::roomParams(const QString& roomId) const {
+    WebRtcSessionParams params;
     params.userId = RemoteDesktopSignals::mediaUserId(config_.localUserId, config_.localDeviceId);
     params.roomId = roomId;
     if (mediaUserId_ == params.userId && mediaExpiresAt_ > QDateTime::currentSecsSinceEpoch())
-        (engine_ && engine_->usesWebRtc() ? params.iceServers : params.userSig) = mediaSignature_;
+        params.iceServers = mediaSignature_;
 
     return params;
 }
@@ -419,7 +416,7 @@ bool RemoteDesktopController::handleIncomingText(const QString& fromUserId, cons
         device.targetDeviceId = signal.sourceDeviceId;
         device.deviceName = config_.localDeviceName;
         device.platform = config_.platform;
-        device.canShareScreen = engine_ && engine_->initializationError().isEmpty();
+        device.canShareScreen = engine_ && engine_->canShareScreen();
         device.available = device.canShareScreen && !mediaUnavailable() &&
                            settings_.effectiveMode() != HostMode::Disabled &&
                            hostState_ == HostState::Idle && canStartInvite(viewerState_);
@@ -466,7 +463,7 @@ bool RemoteDesktopController::handleIncomingText(const QString& fromUserId, cons
                 inputSender_.setCaptureGeometry(signal.captureGeometry);
                 logSignalGeometry(QStringLiteral("viewer received"), signal.captureGeometry);
                 viewerRoomId_ = signal.roomId.isEmpty() ? viewerRoomId_ : signal.roomId;
-                // 先通知 UI 创建原生渲染窗口。TRTC 的回调可能在 startViewing
+                // 先通知 UI 创建原生渲染窗口。WebRTC 的回调可能在 startViewing
                 // 内同步到达，晚切状态会让首帧落在 Inviting 并被永久忽略。
                 setViewerState(transition.nextState, transition.failureReason);
                 auto params = roomParams(viewerRoomId_);
@@ -489,7 +486,7 @@ bool RemoteDesktopController::handleIncomingText(const QString& fromUserId, cons
             if (signal.noticeCode == QStringLiteral("webrtc-offer") ||
                 signal.noticeCode == QStringLiteral("webrtc-answer")) {
                 const bool offer = signal.noticeCode == QStringLiteral("webrtc-offer");
-                if (engine_ && engine_->usesWebRtc() && !signal.sdp.isEmpty() &&
+                if (engine_ && !signal.sdp.isEmpty() &&
                     (offer ? hostState_ == HostState::Sharing && signal.sessionId == hostSessionId_
                            : viewerState_ == ViewerState::Connecting && signal.sessionId == viewerSessionId_))
                     engine_->receiveDescription(signal.sdp);
@@ -644,7 +641,7 @@ void RemoteDesktopController::applyHostDecision(const HostDecision& decision,
             Signal stop;
             stop.type = Type::Stop;
             stop.sessionId = hostSessionId_;
-            // 先把结束命令交给 IM SDK，再退出 TRTC。应用关闭路径会等待这个
+            // 先把结束命令交给 IM SDK，再退出 WebRTC。应用关闭路径会等待这个
             // 发送回执，防止 SDK 尚未接收消息时进程就结束。
             send(peerId.isEmpty() ? hostPeerId_ : peerId, stop, std::move(completion));
             engine_->stop();
@@ -693,7 +690,7 @@ void RemoteDesktopController::requestView(const QString &peerId, const QString &
     }
     setViewerState(ViewerState::Inviting);
     send(peerId, invite);
-    if (engine_ && engine_->usesWebRtc()) {
+    if (engine_) {
         const auto id = viewerSessionId_;
         QTimer::singleShot(30000, this, [this, id] {
             if (viewerSessionId_ != id || (viewerState_ != ViewerState::Inviting &&

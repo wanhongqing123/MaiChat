@@ -8,7 +8,7 @@
 
 // 远程输入协议：控制端 → 被控端的鼠标/键盘事件编解码。
 //
-// 走 TRTC sendCustomCmdMsg，按可靠性分两条通道（cmdID 见 kCmdIdUnreliable /
+// 走 WebRTC 数据通道，按可靠性分两条通道（cmdID 见 kCmdIdUnreliable /
 // kCmdIdReliable）。本文件只做纯粹的编解码，不碰传输、不碰注入，便于单测。
 //
 // 坐标一律归一化到 [0,1]（相对被控端被采集的那块屏幕），不传像素：
@@ -19,31 +19,15 @@ constexpr int kProtocolVersion = 1;
 
 // 移动走不可靠不有序（丢了下一包就纠正回来）；按键/滚轮/文本走可靠有序
 // （丢一条会留下"按下没抬起"的悬空状态）。同一 cmdID 内 reliable/ordered
-// 必须前后一致，这是 TRTC 的硬约束（ITRTCCloud.h:1381），所以只能拆成两个 ID。
+// 由两端预协商相同的通道编号。
 constexpr int kCmdIdUnreliable = 2;
 constexpr int kCmdIdReliable = 3;
 
-// TRTC 单包上限 1KB（ITRTCCloud.h:1379）。超出的包会被中间路由丢弃，
-// 编码方必须自己拆分。
+// 客户端沿用跨端约定的 1 KiB 输入包上限。
 constexpr int kMaxPacketBytes = 1024;
 
-// 配额是**整个客户端**的总量，两个 cmdID 共享，还与 sendSEIMsg 共享——
-// 不是每个 cmdID 各一份。移动若按 30Hz 发就会吃光全部预算，按键一条都挤不
-// 出去，所以发送端必须用统一预算并让按键优先。
-//
-// 数字以头文件文档为准（ITRTCCloud.h:1378 写 30 条/秒）。SDK 源码
-// trtc_message_sender.cc:25 实际按 40 放行，比文档宽 —— 我们按 30 走，
-// 那 10 条的差值当安全垫，不去吃它。
-//
-// 两个源码里才看得到的行为，直接影响发送策略：
-//   1. 被拒的消息**照样计入**计数器（先自增再判断，拒了也不回退）。
-//      所以突发超限不只是丢掉多出来的那几条，而是把整个窗口都赔进去。
-//      令牌桶匀速发正是为了永远不触发这个惩罚。
-//   2. 窗口不是滑动的：Throtter 在"距上次重置超过 1 秒"的那次调用上把
-//      计数清零，即按调用时刻划分 1 秒的时段。匀速发天然安全。
+// 两条通道共用应用层发送预算，优先保证按键释放。
 constexpr int kMaxMessagesPerSecond = 30;
-// 另有 16KB/秒的总字节配额（ITRTCCloud.h:1380 / trtc_message_sender.cc:24），
-// 与条数共用同一个窗口，同样把被拒消息算进去。
 constexpr int kMaxBytesPerSecond = 16 * 1024;
 
 // 包从哪条通道走。两条通道的丢包语义完全不同（不可靠通道丢包是设计的一部分，
@@ -96,7 +80,7 @@ QByteArray encodePacket(const Packet& packet);
 // 来的字节，必须对畸形输入免疫：坏包一律丢弃，绝不半解析后驱动注入。
 bool decodePacket(const QByteArray& payload, Packet* out);
 
-// 编出来的包是否塞得进单个 TRTC 包。发送方据此决定是否拆分。
+// 编出来的包是否塞得进单个 WebRTC 包。发送方据此决定是否拆分。
 bool fitsInOnePacket(const Packet& packet);
 
 // 坐标钳到 [0,1]。编解码两侧都会调用：坏包不该把光标甩到屏幕外。

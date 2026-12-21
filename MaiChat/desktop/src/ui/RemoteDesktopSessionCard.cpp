@@ -111,7 +111,7 @@ void RemoteDesktopSessionCard::buildUi() {
 
     renderSurface_ = new QWidget(this);
     renderSurface_->setObjectName(QStringLiteral("remoteCardSurface"));
-    // 需要独立原生句柄交给 TRTC；关掉 Qt 自身背景绘制，避免与 SDK 渲染互相覆盖。
+    // 需要独立原生句柄交给 WebRTC；关掉 Qt 自身背景绘制，避免与 SDK 渲染互相覆盖。
     renderSurface_->setAttribute(Qt::WA_NativeWindow, true);
     renderSurface_->setAttribute(Qt::WA_DontCreateNativeAncestors, true);
     renderSurface_->setAttribute(Qt::WA_OpaquePaintEvent, true);

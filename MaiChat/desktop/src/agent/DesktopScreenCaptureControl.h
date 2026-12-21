@@ -12,7 +12,7 @@ class QTimer;
 
 // Construct, call and destroy this object on its GUI thread. State polling only
 // reads the native backend every 500ms; it never starts capture. Stops run off the GUI thread
-// and affect the process-wide screenshot backend, independently of TRTC sharing.
+// and affect the process-wide screenshot backend, independently of WebRTC sharing.
 // A later screenshot may restart capture; this is not a permission or input gate.
 class DesktopScreenCaptureControl final : public QObject {
     Q_OBJECT

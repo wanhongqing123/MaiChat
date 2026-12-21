@@ -32,7 +32,7 @@ public:
     void setStatusText(const QString& peerUserId, const QString& text);
     // 被控端播报的状态。空串撤下提示。
     void setNoticeText(const QString& peerUserId, const QString& text);
-    // 交给 TRTC 的渲染目标；未知 peer 返回 nullptr。
+    // 交给 WebRTC 的渲染目标；未知 peer 返回 nullptr。
     void* renderWindowHandle(const QString& peerUserId) const;
 
     // 单路便捷入口：作用于当前唯一一路会话，没有会话时是空操作。

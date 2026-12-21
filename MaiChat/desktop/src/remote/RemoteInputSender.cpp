@@ -47,7 +47,7 @@ CaptureCoordinateMapping calculateCaptureCoordinateMapping(
         encodedFrameSize, QSizeF(captureGeometry->captureRect.size()));
     if (mapping.encodedContentRect.isEmpty()) return mapping;
 
-    // 第二级：TRTC Fit 渲染把整个编码帧放进 Qt surface。按编码帧比例把 active
+    // 第二级：WebRTC Fit 渲染把整个编码帧放进 Qt surface。按编码帧比例把 active
     // rect 投影进去，得到真正能接收输入的最终矩形。
     const double scaleX = mapping.surfaceVideoRect.width() / encodedFrameSize.width();
     const double scaleY = mapping.surfaceVideoRect.height() / encodedFrameSize.height();

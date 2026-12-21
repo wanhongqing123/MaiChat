@@ -150,10 +150,9 @@
 #include <QSvgRenderer>
 #include <QSystemTrayIcon>
 
-#include "remote/TrtcEngine.h"
+#include "remote/WebRtcEngine.h"
 #include "ui/RemoteDesktopConsentDialog.h"
 #include "ui/RemoteDesktopDeviceDialog.h"
-#include "ui/RemoteDesktopProxyDialog.h"
 #include "ui/RemoteDesktopSessionCard.h"
 #include "ui/RemoteDesktopViewPanel.h"
 #include "ui/SharingIndicatorBar.h"
@@ -8356,7 +8355,7 @@ void MainWindow::updateRemoteDesktopButton() {
     return;
 
   const QString peerId = app_.chatState().selectedPeerId();
-  const bool trtcReady = RemoteDesktop::isTrtcAvailable();
+  const bool webRtcReady = RemoteDesktop::isWebRtcAvailable();
   const RemoteDesktop::ViewerState state =
       remoteDesktop_ ? remoteDesktop_->viewerState()
                      : RemoteDesktop::ViewerState::Idle;
@@ -8366,7 +8365,7 @@ void MainWindow::updateRemoteDesktopButton() {
   LineIconKind icon = LineIconKind::Screen;
   QColor color(QStringLiteral("#525252"));
   QString tooltip;
-  bool enabled = trtcReady && !peerId.isEmpty();
+  bool enabled = webRtcReady && !peerId.isEmpty();
 
   switch (state) {
   case RemoteDesktop::ViewerState::Inviting:
@@ -8385,7 +8384,7 @@ void MainWindow::updateRemoteDesktopButton() {
   case RemoteDesktop::ViewerState::Idle:
   case RemoteDesktop::ViewerState::Failed:
     // 不可用时用 tooltip 说清原因，避免用户对着灰按钮猜。
-    if (!trtcReady) {
+    if (!webRtcReady) {
       tooltip = QStringLiteral("当前版本未包含远程桌面组件");
     } else if (peerId.isEmpty()) {
       tooltip = QStringLiteral("请先选择一个会话");
@@ -8540,24 +8539,6 @@ QWidget *MainWindow::buildRemoteDesktopSettingsPanel(QWidget *parent) {
   }
   layout->addWidget(controlRow);
 
-#ifndef MAICHAT_REMOTE_WEBRTC
-  remoteDesktopProxyValue_ = new QLabel(panel);
-  remoteDesktopProxyValue_->setObjectName(QStringLiteral("settingsRowValue"));
-  remoteDesktopProxyValue_->setProperty("settingsRowValue", true);
-  auto *proxyRow = createSettingsRow(
-      QStringLiteral("网络代理"), remoteDesktopProxyValue_,
-      QStringLiteral("重启后生效"));
-  proxyRow->setToolTip(QStringLiteral("远程桌面独立 SOCKS5 代理，不影响消息连接。"));
-  auto *proxyButton = new QPushButton(QStringLiteral("配置"), proxyRow);
-  proxyButton->setObjectName(QStringLiteral("settingsRowButton"));
-  proxyButton->setCursor(Qt::PointingHandCursor);
-  connect(proxyButton, &QPushButton::clicked, this,
-          &MainWindow::editRemoteDesktopProxy);
-  if (auto *rowLayout = qobject_cast<QHBoxLayout *>(proxyRow->layout())) {
-    rowLayout->addWidget(proxyButton);
-  }
-  layout->addWidget(proxyRow);
-#endif
 
   return panel;
 }
@@ -8594,16 +8575,7 @@ void MainWindow::refreshRemoteDesktopSettings() {
     }
     remoteDesktopControlValue_->setText(status);
   }
-  if (remoteDesktopProxyValue_) {
-    remoteDesktopProxyValue_->setText(
-        settings.trtcProxyEnabled
-            ? QStringLiteral("%1:%2 · %3")
-                  .arg(settings.trtcProxyHost)
-                  .arg(settings.trtcProxyPort)
-                  .arg(settings.trtcProxyUdp ? QStringLiteral("TCP + UDP")
-                                             : QStringLiteral("仅 TCP"))
-            : QStringLiteral("直连"));
-  }
+
 }
 
 void MainWindow::editRemoteDesktopPassword() {
@@ -8631,37 +8603,6 @@ void MainWindow::editRemoteDesktopPassword() {
   refreshRemoteDesktopSettings();
 }
 
-void MainWindow::editRemoteDesktopProxy() {
-  const RemoteDesktopSettings current = remoteDesktop_->settings();
-  RemoteDesktopProxyDialog::Config dialogConfig;
-  dialogConfig.enabled = current.trtcProxyEnabled;
-  dialogConfig.host = current.trtcProxyHost;
-  dialogConfig.port = current.trtcProxyPort;
-  dialogConfig.supportUdp = current.trtcProxyUdp;
-  RemoteDesktopProxyDialog dialog(dialogConfig, this);
-  if (dialog.exec() != QDialog::Accepted)
-    return;
-  const RemoteDesktopProxyDialog::Config proxy = dialog.config();
-
-  RemoteDesktopSettings settings = current;
-  settings.trtcProxyEnabled = proxy.enabled;
-  settings.trtcProxyHost =
-      proxy.host.isEmpty() ? QStringLiteral("127.0.0.1") : proxy.host;
-  settings.trtcProxyPort = proxy.port;
-  settings.trtcProxyUdp = proxy.supportUdp;
-  if (!remoteDesktopSettingsStore_->save(settings)) {
-    AppMessageDialog::show(this, AppMessageDialog::Kind::Warning,
-                           QStringLiteral("保存失败"),
-                           QStringLiteral("无法保存 TRTC 网络代理设置。"));
-    return;
-  }
-  remoteDesktop_->updateSettings(settings);
-  refreshRemoteDesktopSettings();
-  AppMessageDialog::show(
-      this, AppMessageDialog::Kind::Info, QStringLiteral("代理设置已保存"),
-      QStringLiteral("重启 MaiChat 后，TRTC 将使用新的网络代理。"));
-}
-
 // 作用：初始化远程桌面控制器、画面和状态回调。
 // 页面状态变化和用户操作在这里衔接；退出或失败时维持已显示内容。
 void MainWindow::setupRemoteDesktop() {
@@ -8676,7 +8617,6 @@ void MainWindow::setupRemoteDesktop() {
                           QStringLiteral("/settings.json")));
 
   RemoteDesktopController::Config config;
-  config.sdkAppId = imSdkAppId_;
   config.localUserId = ownerId;
   // 与会话同步复用同一个安装身份；账号仅负责 IM 鉴权，设备用于端点定向。
   QSettings identity;
@@ -8701,19 +8641,10 @@ void MainWindow::setupRemoteDesktop() {
   RemoteDesktopSettings remoteSettings = remoteDesktopSettingsStore_->load();
   if (!RemoteInput::isInputInjectionSupported())
     remoteSettings.allowRemoteControl = false;
-  RemoteDesktop::TrtcNetworkProxyConfig proxyConfig;
-  proxyConfig.enabled = remoteSettings.trtcProxyEnabled;
-  proxyConfig.host = remoteSettings.trtcProxyHost;
-  proxyConfig.port = remoteSettings.trtcProxyPort;
-  proxyConfig.supportUdp = remoteSettings.trtcProxyUdp;
-  auto trtcEngine = std::unique_ptr<RemoteDesktop::ITrtcEngine>(
-      RemoteDesktop::createTrtcEngine(proxyConfig));
-  const QString trtcInitializationError = trtcEngine->initializationError();
   remoteDesktop_ = new RemoteDesktopController(
-      config, remoteSettings, std::move(trtcEngine),
+      config, remoteSettings, std::unique_ptr<RemoteDesktop::IWebRtcEngine>(RemoteDesktop::createWebRtcEngine()),
       [this](const QString &peerId, const QString &text,
              RemoteDesktopController::SignalSendCompletion completion) {
-#ifdef MAICHAT_REMOTE_WEBRTC
         if (desktopSignalSender_) {
           const auto packet = QJsonDocument::fromJson(
               text.mid(RemoteDesktopSignals::signalPrefix().size()).toUtf8()).object();
@@ -8721,33 +8652,8 @@ void MainWindow::setupRemoteDesktop() {
         } else if (completion) {
           completion();
         }
-#else
-// 远程桌面协议帧由程序生成，不是用户聊天输入；接收方不得通过 IM 自动回复。
-        app_.client().sendMachineText(
-            peerId, text,
-            [completion = std::move(completion)](
-                bool, const QString &, const RemoteIMSendReceipt &) mutable {
-              if (completion)
-                completion();
-            });
-#endif
       },
       this);
-  if (!trtcInitializationError.isEmpty()) {
-    QTimer::singleShot(0, this, [this, trtcInitializationError] {
-      AppMessageDialog::show(this, AppMessageDialog::Kind::Warning,
-                             QStringLiteral("远控组件初始化失败"),
-                             trtcInitializationError);
-    });
-  }
-
-#ifndef MAICHAT_REMOTE_WEBRTC
-  connect(&app_, &RemoteIMApplication::remoteDesktopSignalReceived, this,
-          [this](const QString &fromUserId, const QString &text) {
-            remoteDesktop_->handleIncomingText(fromUserId, text);
-          });
-#endif
-
   connect(remoteDesktop_, &RemoteDesktopController::consentRequested, this,
           [this](const QString &fromUserId) {
             handleRemoteDesktopConsent(fromUserId);
@@ -9028,7 +8934,7 @@ void MainWindow::toggleRemoteDesktopControl(const QString &peerUserId) {
 
 void MainWindow::applyRemoteDesktopFullScreen(bool fullScreen) {
   // 只收窗口外壳，不动卡片自身层级：画面渲染在原生子窗口上，
-  // 一旦重新 parent 就可能重建 HWND，TRTC 手里的句柄失效直接黑屏。
+  // 一旦重新 parent 就可能重建 HWND，WebRTC 手里的句柄失效直接黑屏。
   if (fullScreen) {
     remoteFullScreenWasMaximized_ = isMaximized();
     showRemotePage();

@@ -28,10 +28,9 @@ public:
     void text(const QString&) override {}
 };
 
-class SyntheticHost final : public ITrtcEngine {
+class SyntheticHost final : public IWebRtcEngine {
 public:
     ~SyntheticHost() override { stop(); }
-    bool usesWebRtc() const override { return true; }
     QString sdkVersion() const override { return "synthetic-frame"; }
     void setRemoteVideoCallback(RemoteVideoCallback) override {}
     void setRemoteVideoSizeCallback(RemoteVideoSizeCallback) override {}
@@ -40,13 +39,13 @@ public:
     void setDescriptionHandler(std::function<void(const QString&)> callback) override { send_ = std::move(callback); }
     void receiveDescription(const QString& sdp) override { [peer_ receiveDescription:sdp.toNSString()]; }
     bool sendCustomMessage(int, const QByteArray&, bool, bool) override { return false; }
-    bool startViewing(const TrtcRoomParams&, void*) override { return false; }
+    bool startViewing(const WebRtcSessionParams&, void*) override { return false; }
     void bindRemoteView(const QString&, void*) override {}
     bool isActive() const override { return peer_ != nil; }
     std::optional<CaptureGeometry> localCaptureGeometry() const override {
         return CaptureGeometry{QSize(640, 360), QRect(0, 0, 640, 360), CaptureContentMode::Fit, 1};
     }
-    bool startScreenShare(const TrtcRoomParams& params) override {
+    bool startScreenShare(const WebRtcSessionParams& params) override {
         id servers = [NSJSONSerialization JSONObjectWithData:params.iceServers.toUtf8().toNSData()
                                                        options:0 error:nullptr];
         peer_ = [[MCRemotePeer alloc] initWithServers:servers sharing:YES];
@@ -101,7 +100,7 @@ struct Endpoint {
         RemoteDesktopSettings settings;
         settings.mode = HostMode::Attended;
         settings.allowRemoteControl = sharing;
-        std::unique_ptr<ITrtcEngine> engine(sharing ? new SyntheticHost() : createTrtcEngine());
+        std::unique_ptr<IWebRtcEngine> engine(sharing ? new SyntheticHost() : createWebRtcEngine());
         if (sharing) capture = static_cast<SyntheticHost*>(engine.get());
         controller = std::make_unique<RemoteDesktopController>(config, settings, std::move(engine),
             [this](const QString& peer, const QString& text, RemoteDesktopController::SignalSendCompletion done) {

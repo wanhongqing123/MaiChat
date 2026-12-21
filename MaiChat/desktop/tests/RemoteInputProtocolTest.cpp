@@ -203,12 +203,9 @@ void RemoteInputProtocolTest::rejectsOutOfRangeKeyCode() {
 }
 
 void RemoteInputProtocolTest::reliableAndUnreliableUseDistinctCmdIds() {
-    // 同一 cmdID 内 reliable/ordered 必须前后一致（TRTC 硬约束），
-    // 两类事件混用同一个 ID 会被拒发，所以必须是两个不同的 ID。
-    QVERIFY(kCmdIdUnreliable != kCmdIdReliable);
-    // TRTC 只接受 1..10。
-    QVERIFY(kCmdIdUnreliable >= 1 && kCmdIdUnreliable <= 10);
-    QVERIFY(kCmdIdReliable >= 1 && kCmdIdReliable <= 10);
+    // 与原生 WebRTC 对端协商的 motion 和 input 通道编号保持一致。
+    QCOMPARE(kCmdIdUnreliable, 2);
+    QCOMPARE(kCmdIdReliable, 3);
 }
 
 void RemoteInputProtocolTest::detectsPacketsTooBigForOneSend() {

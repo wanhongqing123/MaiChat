@@ -3,7 +3,7 @@
 #import <AppKit/AppKit.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import "../../../RemoteDesktop/MCRemotePeer.h"
-#include "remote/TrtcEngine.h"
+#include "remote/WebRtcEngine.h"
 #include <algorithm>
 #include <cmath>
 
@@ -80,10 +80,9 @@
 @end
 
 namespace RemoteDesktop {
-class WebRtcEngineMac final : public ITrtcEngine {
+class WebRtcEngineMac final : public IWebRtcEngine {
 public:
     ~WebRtcEngineMac() override { stop(); }
-    bool usesWebRtc() const override { return true; }
     QString sdkVersion() const override { return QStringLiteral("Google WebRTC M159"); }
     void setCustomMessageCallback(CustomMessageCallback value) override { input_ = std::move(value); }
     void setRemoteVideoCallback(RemoteVideoCallback value) override { video_ = std::move(value); }
@@ -96,7 +95,7 @@ public:
         return [peer_ sendInput:bytes.toNSData() command:cmd];
     }
     std::optional<CaptureGeometry> localCaptureGeometry() const override { return geometry_; }
-    bool startScreenShare(const TrtcRoomParams& params) override {
+    bool startScreenShare(const WebRtcSessionParams& params) override {
         const auto display = CGMainDisplayID();
         const auto width = CGDisplayPixelsWide(display), height = CGDisplayPixelsHigh(display);
         if (!width || !height || (!CGPreflightScreenCaptureAccess() && !CGRequestScreenCaptureAccess())) return false;
@@ -111,7 +110,7 @@ public:
                                                 2 * std::round(height * scale / 2))];
         return true;
     }
-    bool startViewing(const TrtcRoomParams& params, void *window) override {
+    bool startViewing(const WebRtcSessionParams& params, void *window) override {
         if (!start(params, false)) return false;
         if (window) bindRemoteView(params.peerUserId, window);
         [peer_ startViewer];
@@ -144,7 +143,7 @@ private:
         stop();
         if (error_) error_(-1, reason);
     }
-    bool start(const TrtcRoomParams& params, bool sharing) {
+    bool start(const WebRtcSessionParams& params, bool sharing) {
         if (peer_ || params.peerUserId.isEmpty() || params.iceServers.isEmpty()) return false;
         id nodes = [NSJSONSerialization JSONObjectWithData:params.iceServers.toUtf8().toNSData() options:0 error:nullptr];
         if (![nodes isKindOfClass:NSArray.class]) return false;
@@ -182,5 +181,5 @@ private:
     RemoteVideoSizeCallback size_;
 };
 
-ITrtcEngine* createWebRtcEngineMac(const TrtcNetworkProxyConfig&) { return new WebRtcEngineMac(); }
+IWebRtcEngine* createWebRtcEngineMac() { return new WebRtcEngineMac(); }
 }  // namespace RemoteDesktop

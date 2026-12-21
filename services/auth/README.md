@@ -919,7 +919,7 @@ node --test account-model-keys.test.js service.test.js server.test.js
 
 新版远控沿用 MaiIM 的登录和长连接。客户端以 Bearer 调用 `POST /v1/remote-desktop/ice`，正文只接受 `{"device_id":"本机安装标识"}`。设备 ID 与 MaiIM presence 一致。账号服务返回 `owner_user_id`、`device_id`、`user_id`、`expires_at`（Unix 秒）、`ice_transport_policy`（固定为 `relay`）和 `ice_servers`。未登录返回 401，未配置中继返回 503。响应禁止缓存。临时密码有效一小时，禁止写入日志和客户端持久化存储。
 
-`user_id` 为 `rd_` 加 SHA256(`maichat-remote-v2` + NUL + 已认证 im_user_id + NUL + device_id) 的前 24 个十六进制小写字符。账号 `owned_account` 和设备 `0123456789abcdef0123456789abcdef` 对应 `rd_0f41444bc8e51e0eef0dba30`。旧端的 `/v1/remote-desktop/credential` 在迁移期间独立保留。新端不回退到旧协议。
+`user_id` 为 `rd_` 加 SHA256(`maichat-remote-v2` + NUL + 已认证 im_user_id + NUL + device_id) 的前 24 个十六进制小写字符。账号 `owned_account` 和设备 `0123456789abcdef0123456789abcdef` 对应 `rd_0f41444bc8e51e0eef0dba30`。远控仅签发临时中继凭据，发起端和共享端均须使用新版。
 
 ### 部署
 

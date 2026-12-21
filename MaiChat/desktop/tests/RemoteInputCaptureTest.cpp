@@ -113,7 +113,7 @@ void RemoteInputCaptureTest::removesEncodedFrameLetterboxUsingCaptureGeometry() 
     QVERIFY(qAbs(x - 0.5) < 1e-9);
     QVERIFY(qAbs(y - 0.5) < 1e-9);
 
-    // 新策略生效时编码帧直接跟随 16:10（1728x1080），TRTC 在 16:9 surface
+    // 新策略生效时编码帧直接跟随 16:10（1728x1080），WebRTC 在 16:9 surface
     // 外层留边。两种 SDK 行为组合出的最终 active rect 应完全一致。
     capture.setRemoteVideoSize(QSize(1728, 1080));
     const QRectF sourceAspectContent = sender.contentRect();

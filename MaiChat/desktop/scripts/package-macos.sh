@@ -184,11 +184,6 @@ done
 
 framework_dir="$staged_app/Contents/Frameworks"
 test -f "$framework_dir/WebRTC.framework/WebRTC" || { echo "Missing WebRTC framework" >&2; exit 1; }
-# Exclude stale vendor artifacts when staging an incremental build.
-for framework in TXLiteAVSDK_TRTC_Mac TXFFmpeg TXSoundTouch; do
-  rm -rf "$framework_dir/$framework.framework"
-done
-
 # Qt 仅承担 UI。macdeployqt 会扫描 bundle 内已有的每个 dylib，旧 generic/TUIO
 # 即使不在默认插件列表，也会重新带入 QtNetwork；这里只重建 staging 的 Qt 插件目录。
 # 源 SDK 不修改。显式种子仍交给 macdeployqt 重写 install_name/rpath 并补齐实际闭包。

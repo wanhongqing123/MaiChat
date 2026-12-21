@@ -10,7 +10,6 @@
 
 #include "markdown/TypographyTokens.h"
 #include "ui/RemoteDesktopConsentDialog.h"
-#include "ui/RemoteDesktopProxyDialog.h"
 #include "ui/RemoteDesktopSessionCard.h"
 #include "ui/RemoteDesktopViewPanel.h"
 #include "ui/SharingIndicatorBar.h"
@@ -23,7 +22,6 @@ private slots:
     void consentDialogDefaultsToReject();
     void consentDialogAutoRejectsWhenCountdownExpires();
     void consentDialogAcceptsOnAllow();
-    void proxyDialogUsesAppChromeAndValidatesAddress();
     void indicatorBarHiddenUntilSharing();
     void indicatorBarNamesPeerAndCountsTime();
     void indicatorBarEmitsStopRequest();
@@ -45,45 +43,6 @@ private slots:
     void escapeGoesToRemoteWhileControlling();
 };
 
-void RemoteDesktopUiTest::proxyDialogUsesAppChromeAndValidatesAddress() {
-    RemoteDesktopProxyDialog::Config config;
-    config.enabled = false;
-    RemoteDesktopProxyDialog dialog(config);
-
-    QVERIFY(dialog.windowFlags().testFlag(Qt::FramelessWindowHint));
-    QVERIFY(dialog.findChild<QFrame*>(QStringLiteral("remoteDesktopProxyPanel")) != nullptr);
-    auto* enabled = dialog.findChild<QCheckBox*>(QStringLiteral("trtcProxyEnabled"));
-    auto* host = dialog.findChild<QLineEdit*>(QStringLiteral("trtcProxyHost"));
-    auto* port = dialog.findChild<QSpinBox*>(QStringLiteral("trtcProxyPort"));
-    auto* udp = dialog.findChild<QCheckBox*>(QStringLiteral("trtcProxyUdp"));
-    auto* save = dialog.findChild<QPushButton*>(QStringLiteral("remoteDesktopProxySave"));
-    QVERIFY(enabled && host && port && udp && save);
-    QVERIFY(!host->isEnabled());
-    QVERIFY(!port->isEnabled());
-    QVERIFY(!udp->isEnabled());
-
-    enabled->click();
-    QVERIFY(host->isEnabled());
-    QVERIFY(port->isEnabled());
-    QVERIFY(udp->isEnabled());
-
-    QSignalSpy acceptedSpy(&dialog, &QDialog::accepted);
-    host->clear();
-    save->click();
-    QCOMPARE(acceptedSpy.count(), 0);
-    auto* error = dialog.findChild<QLabel*>(QStringLiteral("remoteDesktopProxyError"));
-    QVERIFY(error != nullptr);
-    QVERIFY(!error->isHidden());
-
-    host->setText(QStringLiteral("127.0.0.1"));
-    port->setValue(1082);
-    save->click();
-    QCOMPARE(acceptedSpy.count(), 1);
-    const RemoteDesktopProxyDialog::Config saved = dialog.config();
-    QVERIFY(saved.enabled);
-    QCOMPARE(saved.host, QStringLiteral("127.0.0.1"));
-    QCOMPARE(saved.port, static_cast<quint16>(1082));
-}
 
 void RemoteDesktopUiTest::controlButtonRequestsToggleAndReflectsState() {
     RemoteDesktopViewPanel panel;
@@ -95,7 +54,7 @@ void RemoteDesktopUiTest::controlButtonRequestsToggleAndReflectsState() {
     QVERIFY(button != nullptr);
     QVERIFY(!card->isControlActive());
 
-    // TRTC 尚未进房/远端画面尚未可用时，不能让用户进入一个无效的控制态。
+    // WebRTC 尚未进房/远端画面尚未可用时，不能让用户进入一个无效的控制态。
     // 按钮只发请求，不自己改状态：真正的开关在上层（要先确认对方允许控制）。
     QSignalSpy toggleSpy(&panel, &RemoteDesktopViewPanel::controlToggleRequested);
     QVERIFY(!button->isEnabled());
@@ -319,7 +278,7 @@ void RemoteDesktopUiTest::viewerHasNoDisconnectButtonAndClosesCleanly() {
 void RemoteDesktopUiTest::viewerExposesRenderHandle() {
     RemoteDesktopViewPanel panel;
     panel.beginSession(QStringLiteral("host-pc"));
-    // TRTC 需要一个真实的原生窗口句柄来渲染；拿不到句柄画面就出不来。
+    // WebRTC 需要一个真实的原生窗口句柄来渲染；拿不到句柄画面就出不来。
     QVERIFY(panel.renderWindowHandle() != nullptr);
     QVERIFY(panel.renderWindowHandle(QStringLiteral("host-pc")) != nullptr);
 }
@@ -367,7 +326,7 @@ void RemoteDesktopUiTest::viewerFallsBackToSoleCardOnUserIdMismatch() {
     RemoteDesktopViewPanel panel;
     panel.beginSession(QStringLiteral("host-pc"));
 
-    // TRTC 侧 userId 理论上等于 IM userId；万一对不上而此刻只有一路，
+    // 媒体端点 ID 和聊天 ID 可以不同；只有一路时，
     // 应落到那一路上——宁可画面照常出来，也不要退回黑屏（之前踩过）。
     panel.setStreamActive(QStringLiteral("someone-else"), true);
     QVERIFY(panel.cardFor(QStringLiteral("host-pc"))->isStreamActive());
@@ -427,7 +386,7 @@ void RemoteDesktopUiTest::viewerFullScreenHidesOtherCardsAndReportsState() {
     QTRY_COMPARE(focused->height(), panel.height());
 
     // 另一路只是藏起来，卡片和它的渲染句柄都还在——退出全屏画面要立刻回来，
-    // 不能因为销毁重建把 TRTC 手里的句柄弄失效。
+    // 不能因为销毁重建把 WebRTC 手里的句柄弄失效。
     QVERIFY(panel.cardFor(QStringLiteral("host-a")) != nullptr);
     QVERIFY(panel.renderWindowHandle(QStringLiteral("host-a")) != nullptr);
 
