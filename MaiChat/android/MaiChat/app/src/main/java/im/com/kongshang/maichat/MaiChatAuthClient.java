@@ -336,6 +336,14 @@ public final class MaiChatAuthClient {
         return access;
     }
 
+    synchronized JSONObject desktopIce(String account, long generation, String device) throws Exception {
+        requireAccountSession(account, generation);
+        JSONObject ice = authenticatedRequest("remote-desktop/ice", "POST",
+            new JSONObject().put("device_id", device), account);
+        requireAccountSession(account, generation);
+        return ice;
+    }
+
     private void requireAccountSession(String expectedAccountId, long expectedGeneration)
             throws IOException {
         requireAccountIdentity(expectedAccountId, expectedGeneration);

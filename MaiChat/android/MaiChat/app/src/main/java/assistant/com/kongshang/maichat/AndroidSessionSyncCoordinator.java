@@ -110,6 +110,40 @@ final class AndroidSessionSyncCoordinator {
     private volatile long lastPresence;
     private volatile String localLoginSessionId = "";
 
+    // A call belongs to one presence and login. Never replay an invitation
+    // after roster recovery, even if the next login uses the same account.
+    interface DesktopReceiver {
+        void receive(String from, JSONObject signal);
+        void disconnected();
+    }
+    private volatile DesktopReceiver desktop;
+    String desktopDevice() { return deviceId; }
+    String desktopLogin() {
+        return connected && !closed && presenceReady.isDone() && !presenceReady.isCompletedExceptionally()
+            ? localLoginSessionId : "";
+    }
+    void attachDesktop(DesktopReceiver listener) { desktop = listener; }
+    void detachDesktop(DesktopReceiver listener) { if (desktop == listener) desktop = null; }
+    private void endDesktop() {
+        DesktopReceiver receiver = desktop;
+        if (receiver != null) receiver.disconnected();
+    }
+    void sendDesktop(DesktopReceiver source, String login, String peer, JSONObject signal) {
+        CompletableFuture<Void> connection = presenceReady;
+        try {
+            outbound.execute(() -> {
+                try {
+                    boolean stop = "stop".equals(signal.optString("type"));
+                    if (desktop != source && !stop) return;
+                    if (connection != presenceReady || login.isEmpty() || !login.equals(desktopLogin()))
+                        throw new IOException("Desktop connection changed");
+                    request("desktop.signal", new JSONObject().put("peer", peer).put("signal", signal),
+                        8000, connection, login);
+                } catch (Exception failed) { source.disconnected(); }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException closed) { source.disconnected(); }
+    }
+
     private native long nativeCreate();
     private native void nativeSetNodes(long handle, String nodes);
     private native void nativeSetCache(long handle, String path);
@@ -146,6 +180,7 @@ final class AndroidSessionSyncCoordinator {
 
     void close() {
         closed = true;
+        endDesktop();
         presenceReady.completeExceptionally(new IOException("设备同步连接已关闭"));
         if (listener != null) listener.interrupt();
         outbound.shutdownNow();
@@ -190,6 +225,7 @@ final class AndroidSessionSyncCoordinator {
     private void onNativeSocketEvent(int event, byte[] bytes) {
         if (closed) return;
         if (event == 1) {
+            endDesktop();
             lastPresence = 0;
             localLoginSessionId = "";
             presenceReady = new CompletableFuture<>();
@@ -198,6 +234,7 @@ final class AndroidSessionSyncCoordinator {
         }
         if (event == 2 || event == 4) {
             connected = false;
+            endDesktop();
             recovering = true;
             lastPresence = 0;
             localLoginSessionId = "";
@@ -216,7 +253,11 @@ final class AndroidSessionSyncCoordinator {
         try {
             JSONObject frame = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
             String kind = frame.optString("type");
-            if (kind.equals("response")) {
+            if (kind.equals("desktop.signal")) {
+                DesktopReceiver receiver = desktop;
+                if (receiver != null && !desktopLogin().isEmpty())
+                    receiver.receive(frame.getString("from"), frame.getJSONObject("signal"));
+            } else if (kind.equals("response")) {
                 CompletableFuture<JSONObject> response = responses.remove(frame.optString("id"));
                 if (response != null) response.complete(frame);
             } else if (kind.equals("catalog")) {
@@ -257,6 +298,11 @@ final class AndroidSessionSyncCoordinator {
     }
 
     private JSONObject request(String operation, JSONObject body, int timeoutMs) throws Exception {
+        return request(operation, body, timeoutMs, null, "");
+    }
+
+    private JSONObject request(String operation, JSONObject body, int timeoutMs,
+            CompletableFuture<Void> pinned, String login) throws Exception {
         if (!connected) throw new IOException("所属设备同步连接尚未建立");
         if (!operation.equals("presence")) {
             try { presenceReady.get(timeoutMs, TimeUnit.MILLISECONDS); }
@@ -269,6 +315,7 @@ final class AndroidSessionSyncCoordinator {
             }
         }
         CompletableFuture<Void> connection = presenceReady;
+        if (pinned != null && pinned != connection) throw new IOException("Desktop connection changed");
         authorization.ensure(auth::sessionSyncBearerSnapshot, token -> {
             String routes = auth.sessionSyncRoutes(token);
             synchronized (socketLock) {
@@ -284,10 +331,15 @@ final class AndroidSessionSyncCoordinator {
                 throw new IOException("设备同步连接已变更");
         });
         if (!connected || connection != presenceReady) throw new IOException("设备同步连接已变更");
-        return exchange(operation, body, timeoutMs);
+        return exchange(operation, body, timeoutMs, pinned, login);
     }
 
     private JSONObject exchange(String operation, JSONObject body, int timeoutMs) throws Exception {
+        return exchange(operation, body, timeoutMs, null, "");
+    }
+
+    private JSONObject exchange(String operation, JSONObject body, int timeoutMs,
+            CompletableFuture<Void> pinned, String login) throws Exception {
         String id = newId();
         CompletableFuture<JSONObject> future = new CompletableFuture<>();
         responses.put(id, future);
@@ -296,7 +348,8 @@ final class AndroidSessionSyncCoordinator {
         byte[] bytes = frame.toString().getBytes(StandardCharsets.UTF_8);
         boolean sent;
         synchronized (socketLock) {
-            sent = socketHandle != 0 && nativeSend(socketHandle, bytes);
+            sent = (pinned == null || (pinned == presenceReady && login.equals(desktopLogin())))
+                && socketHandle != 0 && nativeSend(socketHandle, bytes);
         }
         if (!sent) {
             responses.remove(id);
@@ -391,6 +444,7 @@ final class AndroidSessionSyncCoordinator {
                     auth.sessionSyncAccessToken();
                     CompletableFuture<Void> current = presenceReady;
                     JSONObject presence = request("presence", AndroidMaiIM.advertise(new JSONObject().put("device_id", deviceId)
+                        .put("remote_desktop", 1)
                         .put("name", deviceName.isEmpty() ? "Android" : deviceName)
                         .put("sessions", entries)), 15000);
                     if (!connected || current != presenceReady) continue;
@@ -458,6 +512,7 @@ final class AndroidSessionSyncCoordinator {
             commits.clear();
             if (!receiptLogin.isEmpty() && !receiptLogin.equals(login)) failLifecycle("设备登录已更换");
         }
+        if (!localLoginSessionId.isEmpty() && !localLoginSessionId.equals(login)) endDesktop();
         localLoginSessionId = login;
         receiptLogin = presence.optInt("maiim_version") == 1 ? login : "";
         current.complete(null);

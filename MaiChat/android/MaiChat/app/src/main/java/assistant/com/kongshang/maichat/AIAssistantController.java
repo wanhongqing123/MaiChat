@@ -395,6 +395,12 @@ public final class AIAssistantController {
     private final MaiAndroidAccountTools accountToolEnvironment;
     private final long accountToolLoginGeneration;
     private final AndroidSessionSyncCoordinator sessionSync;
+
+    // Only the already logged-in MaiIM connection can carry desktop signaling.
+    static synchronized AndroidSessionSyncCoordinator desktopConnection(String owner, long generation) {
+        return shared != null && !shared.closed && shared.accountUserId.equals(owner)
+            && shared.accountToolLoginGeneration == generation ? shared.sessionSync : null;
+    }
     private final SessionReads sessionReads;
     private volatile Listener listener;
     private volatile HostToolHandler hostToolHandler;
