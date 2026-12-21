@@ -456,14 +456,25 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
                    state_->pendingHistory.empty() && state_->older->isHidden();
         }, [this] { readOlder(); });
     state_->controls = new QScrollArea(this);
+    state_->controls->setObjectName(QStringLiteral("approvalArea"));
     state_->controls->setWidgetResizable(true);
+    state_->controls->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    state_->controls->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
+    UiZoom::setStyle(state_->controls, QStringLiteral(
+        "QScrollArea#approvalArea{background:transparent;border:0;}"));
     state_->controls->setFrameShape(QFrame::NoFrame);
     state_->controls->setMaximumHeight(UiZoom::s(280));
     state_->controls->viewport()->installEventFilter(this);
     auto* controlsHost = new QWidget(state_->controls);
     state_->questions = new QVBoxLayout(controlsHost);
     state_->questions->setContentsMargins(UiZoom::s(12), 0, UiZoom::s(12), UiZoom::s(6));
+    state_->questions->setAlignment(Qt::AlignTop);
     state_->controls->setWidget(controlsHost);
+    // setWidget turns autofill on. Let the transcript background continue
+    // through the unused area, keeping only the actual message tinted.
+    controlsHost->setAutoFillBackground(false);
+    state_->controls->viewport()->setAutoFillBackground(false);
+    controlsHost->installEventFilter(this);
     state_->controls->hide();
     column->addWidget(state_->controls);
     state_->status = new QLabel(this);
@@ -560,6 +571,10 @@ bool ConversationSourceView::eventFilter(QObject* watched, QEvent* event) {
                 return true;
             }
         }
+    }
+    if (state_->controls && watched == state_->controls->widget() && event->type() == QEvent::LayoutRequest) {
+        // Recompute for a changed approval, font scale or wrapped recipient.
+        state_->controls->setMaximumHeight(qMin(UiZoom::s(280), state_->questions->sizeHint().height()));
     }
     // Standalone approvals live outside the timeline. A vertical scrollbar
     // can change their viewport width even when the parent did not resize.
@@ -1852,6 +1867,8 @@ void ConversationSourceView::closeApproval(const std::string& id) {
 }
 void ConversationSourceView::refreshLiveControls() {
     refreshComposer();
+    if (!state_->standaloneApprovals.isEmpty())
+        state_->controls->setMaximumHeight(qMin(UiZoom::s(280), state_->questions->sizeHint().height()));
     state_->controls->setVisible(!state_->standaloneApprovals.isEmpty());
 }
 void ConversationSourceView::showApproval(const MaiConversationApproval& approval) {

@@ -479,7 +479,8 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
                                  : QStringLiteral("#messageBubbleIncoming{background:transparent;border:0;}"));
 
     auto* bubbleLayout = new QVBoxLayout(bubble);
-    const int verticalPadding = UiZoom::s(8);
+    const bool standalone = hasPermission && !hasTool && presentation_.logicalMessageId.isEmpty();
+    const int verticalPadding = UiZoom::s(standalone ? 2 : 8);
     // The Markdown line box includes leading below the visible text. Share
     // that space between both sides of an ordinary outgoing text bubble.
     const int opticalInset = bubble->property("compactTextBubble").toBool()
@@ -1198,8 +1199,11 @@ void ConversationMessageView::rebuildPermissionControls() {
             // Leave enough space for wrapping without forcing a one-line
             // message to occupy the full height of a long approval request.
             const int lines = details->document()->blockCount();
-            if (lines < 4 && details->toPlainText().size() < 128)
-                details->setMaximumHeight(UiZoom::s(lines == 1 ? 62 : 96));
+            if (lines < 4 && details->toPlainText().size() < 128) {
+                const int textHeight = details->fontMetrics().lineSpacing() * lines + UiZoom::s(24);
+                details->setMaximumHeight(qBound(UiZoom::s(52), textHeight, UiZoom::s(120)));
+                details->setMinimumHeight(UiZoom::s(48));
+            }
         }
         column->addWidget(details);
     }
@@ -1221,11 +1225,12 @@ void ConversationMessageView::rebuildPermissionControls() {
                                                           : QStringLiteral("#737373")));
         column->addWidget(sentLabel);
     } else {
-        auto* divider = new QFrame(permissionHost_);
-        divider->setFrameShape(QFrame::HLine);
-        UiPalette::setStyleSheet(divider, QStringLiteral("color:#d4d4d4;background:#d4d4d4;max-height:1px;"));
-        column->addWidget(divider);
-
+        if (preview == SendPreview::Other) {
+            auto* divider = new QFrame(permissionHost_);
+            divider->setFrameShape(QFrame::HLine);
+            UiPalette::setStyleSheet(divider, QStringLiteral("color:#d4d4d4;background:#d4d4d4;max-height:1px;"));
+            column->addWidget(divider);
+        }
         auto* actions = new QHBoxLayout();
         actions->setContentsMargins(0, 0, 0, 0);
         actions->setSpacing(UiZoom::s(8));
