@@ -62,6 +62,14 @@ New-Item -ItemType Directory -Force $staging | Out-Null
 
 Copy-Item $exePath (Join-Path $staging 'maichat.exe')
 
+# Keep the native WebRTC engine and its notices together. A missing engine
+# must fail packaging instead of silently producing a non-functional build.
+if (Select-String -Path $cachePath -Pattern '^MAICHAT_ENABLE_REMOTE_DESKTOP:BOOL=(ON|TRUE|1)$' -Quiet) {
+    foreach ($file in 'maichat_webrtc.dll', 'WebRTC-NOTICE.txt') {
+        Copy-Item -LiteralPath (Join-Path $exeDir $file) -Destination $staging
+    }
+}
+
 # QLibrary loads the embedded engine explicitly, so neither windeployqt nor
 # maichat.exe's PE imports can discover this library or its executor helper.
 foreach ($nativeName in 'codex_maichat_agent.dll', 'maichat-codex-helper.exe') {
