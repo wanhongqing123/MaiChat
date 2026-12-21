@@ -11,6 +11,8 @@
 #include <QFrame>
 #include <QElapsedTimer>
 #include <QScopeGuard>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QMimeData>
 #include <QMouseEvent>
@@ -1102,6 +1104,65 @@ bool ConversationMessageView::isCurrent() const {
     return actions_.isCurrent && actions_.isCurrent();
 }
 
+namespace {
+// Send approvals show only the recipient and exact outgoing content. Never
+// offer blind approval of truncated or otherwise ambiguous arguments.
+enum class SendPreview { Other, Invalid, Ready };
+SendPreview addSendPreview(const QString& raw, QPlainTextEdit* body, QVBoxLayout* column, QWidget* parent) {
+    // The native Codex event has a localized approval heading on its own line.
+    QString payload = raw;
+    for (const auto& prefix : {QStringLiteral("工具审批\n"), QStringLiteral("Tool approval\n")}) {
+        if (payload.startsWith(prefix)) payload.remove(0, prefix.size());
+    }
+    const auto split = payload.indexOf('\n');
+    if (split < 0) return SendPreview::Other;
+    const QString tool = payload.left(split).trimmed();
+    const bool reply = tool == "maichat_reply_message";
+    const bool media = tool == "maichat_send_media";
+    if (!reply && !media && tool != "maichat_send_text") return SendPreview::Other;
+    const auto args = QJsonDocument::fromJson(payload.mid(split + 1).toUtf8()).object();
+    const auto peer = args["peer_id"].toString();
+    if (peer.isEmpty() || peer.contains(QRegularExpression(QStringLiteral("[\\p{C}\\s]")))) return SendPreview::Invalid;
+    QString preview;
+    if (media) {
+        if (args["file_path"].toString().isEmpty() || args["type"].toString().isEmpty() ||
+            (args.contains("caption") && !args["caption"].isString()) ||
+            args.size() != (args.contains("caption") ? 4 : 3)) return SendPreview::Invalid;
+        preview = args["type"].toString() + QStringLiteral("  ·  ") + args["file_path"].toString();
+        if (!args["caption"].toString().isEmpty()) preview += "\n" + args["caption"].toString();
+    } else {
+        if (!args["text"].isString() || args.size() != (reply ? 3 : 2) ||
+            (reply && args["message_id"].toString().isEmpty())) return SendPreview::Invalid;
+        if (reply) preview = QStringLiteral("回复消息 %1\n").arg(args["message_id"].toString());
+        preview += args["text"].toString();
+    }
+    auto* header = new QWidget(parent);
+    auto* row = new QHBoxLayout(header);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(UiZoom::s(10));
+    auto* title = new QLabel(media ? QStringLiteral("发送附件") :
+                             reply ? QStringLiteral("回复消息") : QStringLiteral("发送消息"), header);
+    UiZoom::setFont(title, UiZoom::TextRole::Body, title->font());
+    UiZoom::setStyle(title, QStringLiteral("font-weight:600;"));
+    auto* recipient = new QLabel(QStringLiteral("给  ") + peer, header);
+    recipient->setObjectName(QStringLiteral("approvalRecipient"));
+    recipient->setTextFormat(Qt::PlainText);
+    recipient->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    recipient->setWordWrap(true);
+    UiZoom::setFont(recipient, UiZoom::TextRole::Body, recipient->font());
+    UiZoom::setStyle(recipient, QStringLiteral("color:#1667bb;"));
+    row->addWidget(title);
+    row->addWidget(recipient, 1);
+    column->addWidget(header);
+    body->setPlainText(preview);
+    body->setFrameShape(QFrame::NoFrame);
+    body->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    body->document()->setDocumentMargin(UiZoom::s(10));
+    UiZoom::setStyle(body, QStringLiteral("QPlainTextEdit{background:#f5f6f8;color:#171717;border-radius:8px;}"));
+    return SendPreview::Ready;
+}
+}  // namespace
+
 void ConversationMessageView::rebuildPermissionControls() {
     if (!permissionHost_ || !presentation_.permission) return;
     auto* column = static_cast<QVBoxLayout*>(permissionHost_->layout());
@@ -1118,16 +1179,28 @@ void ConversationMessageView::rebuildPermissionControls() {
             delete item;
     }
     const ApprovalState approvalState = presentation_.permission->state;
+    SendPreview preview = SendPreview::Other;
     if (!presentation_.permission->description.isEmpty()) {
         auto* details = new QPlainTextEdit(permissionHost_);
         details->setObjectName(QStringLiteral("approvalDescription"));
         details->setReadOnly(true);
-        details->setPlainText(presentation_.permission->description);
+        const QString& raw = presentation_.permission->description;
+        preview = addSendPreview(raw, details, column, permissionHost_);
+        if (preview == SendPreview::Other) details->setPlainText(raw);
+        if (preview == SendPreview::Invalid)
+            details->setPlainText(QStringLiteral("无法完整显示收件人或内容，请拒绝并重新发送。"));
         // Standalone controls have their own bounded viewport. Keep the buttons
         // outside the scrolling description even at enlarged text sizes.
         details->setMaximumHeight(UiZoom::s(presentation_.logicalMessageId.isEmpty() ? 120 : 180));
         details->setMinimumHeight(UiZoom::s(60));
         UiZoom::setFont(details, UiZoom::TextRole::Body, details->font());
+        if (preview == SendPreview::Ready) {
+            // Leave enough space for wrapping without forcing a one-line
+            // message to occupy the full height of a long approval request.
+            const int lines = details->document()->blockCount();
+            if (lines < 4 && details->toPlainText().size() < 128)
+                details->setMaximumHeight(UiZoom::s(lines == 1 ? 62 : 96));
+        }
         column->addWidget(details);
     }
     if (approvalState != ApprovalState::Available) {
@@ -1158,8 +1231,9 @@ void ConversationMessageView::rebuildPermissionControls() {
         actions->setSpacing(UiZoom::s(8));
         for (const auto& choice : presentation_.permission->choices) {
             auto* button = new QPushButton(choice.title, permissionHost_);
-            button->setEnabled(!choice.key.isEmpty() && !choice.title.isEmpty());
             const bool reject = choice.kind == PermissionChoiceKind::Reject;
+            button->setEnabled(!choice.key.isEmpty() && !choice.title.isEmpty() &&
+                               (reject || preview != SendPreview::Invalid));
             const bool persistent = choice.kind == PermissionChoiceKind::Remember;
             button->setObjectName(choice.kind == PermissionChoiceKind::Approve
                                       ? QStringLiteral("approvalApproveOnceButton")

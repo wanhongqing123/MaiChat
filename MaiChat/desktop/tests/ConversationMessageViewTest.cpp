@@ -9,6 +9,7 @@
 #include <QFile>
 #include <QImage>
 #include <QLabel>
+#include <QPlainTextEdit>
 #include <QLayout>
 #include <QMimeData>
 #include <QPushButton>
@@ -74,6 +75,7 @@ private slots:
     void attachmentsKeepTimeInsideTheSameBubble_data();
     void attachmentsKeepTimeInsideTheSameBubble();
     void quoteAndToolDisclosureAreOwnedByTheRow();
+    void sendApprovalShowsReadableRecipientAndBody();
     void approvalsUseProjectedState_data();
     void approvalsUseProjectedState();
     void menuOrderAndOwnerLifetimeAreShared();
@@ -1629,6 +1631,40 @@ void ConversationMessageViewTest::quoteAndToolDisclosureAreOwnedByTheRow() {
     QCOMPARE(card->card(), updated);
     QVERIFY(card->isExpanded());
     QCOMPARE(expansions, 1);
+}
+
+void ConversationMessageViewTest::sendApprovalShowsReadableRecipientAndBody() {
+    auto value = textPresentation();
+    value.message.direction = RemoteIMMessageDirection::Incoming;
+    ConversationMessageView::Permission permission;
+    permission.targetId = "test-send";
+    permission.description = QStringLiteral("工具审批\nmaichat_send_text\n"
+        R"({"peer_id":"team-desktop","text":"请在新分支继续验证。\n第二行保留 <原文> 和路径 C:\\Test。"})");
+    permission.choices = {{ConversationMessageView::PermissionChoiceKind::Approve, "allow", "仅允许本次"},
+                          {ConversationMessageView::PermissionChoiceKind::Reject, "deny", "拒绝"}};
+    value.permission = permission;
+    ConversationMessageView row(std::move(value), {});
+    auto* body = row.findChild<QPlainTextEdit*>("approvalDescription");
+    QVERIFY(!row.findChild<QPushButton*>("approvalShowParameters"));
+    auto* recipient = row.findChild<QLabel*>("approvalRecipient");
+    QVERIFY(body && body->isReadOnly() && recipient);
+    QVERIFY(recipient->text().contains("team-desktop"));
+    QCOMPARE(body->toPlainText(), QStringLiteral("请在新分支继续验证。\n第二行保留 <原文> 和路径 C:\\Test。"));
+    QVERIFY(!body->toPlainText().contains("peer_id"));
+    if (const QString path = qEnvironmentVariable("MAICHAT_SEND_PREVIEW"); !path.isEmpty()) {
+        row.resize(760, 310);
+        row.show();
+        QCoreApplication::processEvents();
+        QVERIFY(row.grab().save(path));
+    }
+    auto invalid = textPresentation();
+    invalid.message.direction = RemoteIMMessageDirection::Incoming;
+    permission.description = QStringLiteral("maichat_send_text\n{\"peer_id\":\"team-desktop\",\"text\":");
+    invalid.permission = permission;
+    ConversationMessageView malformed(std::move(invalid), {});
+    QVERIFY(!malformed.findChild<QPlainTextEdit*>("approvalDescription")->toPlainText().contains("peer_id"));
+    QVERIFY(!malformed.findChild<QPushButton*>("approvalApproveOnceButton")->isEnabled());
+    QVERIFY(malformed.findChild<QPushButton*>("approvalRejectButton")->isEnabled());
 }
 
 void ConversationMessageViewTest::approvalsUseProjectedState_data() {

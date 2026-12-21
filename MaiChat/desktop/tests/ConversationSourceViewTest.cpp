@@ -125,6 +125,7 @@ private slots:
     void enterSubmitsOnlyAfterInputMethodCompositionAndFailurePreservesDraft();
     void delayedHistoryCannotRewindLiveTextOrRestoreRemovedContent();
     void displaySnapshotAndAnOlderOutcomeCannotAdmitANewDraft();
+    void sendApprovalShowsMessageAndNoWireArguments();
     void approvalControlUsesTheOriginalTargetAndDoesNotCreateAMessage();
     void switchingSourcesPermanentlyExpiresTheOldApprovalLease();
 };
@@ -1368,6 +1369,41 @@ void ConversationSourceViewTest::displaySnapshotAndAnOlderOutcomeCannotAdmitANew
     source->emitEvent(MaiConversationInputReceipt{request, "owned-new-core-input"});
     QTRY_VERIFY(editor->toPlainText().isEmpty());
 }
+void ConversationSourceViewTest::sendApprovalShowsMessageAndNoWireArguments() {
+    auto source = std::make_shared<OwnedSource>();
+    source->approvals = true;
+    ConversationSourceView view;
+    view.resize(810, 510);
+    view.setSource(source, {"owned", "account", "thread"});
+    view.show();
+    QCoreApplication::processEvents();
+    MaiConversationApproval approval;
+    approval.permissionId = "review-send";
+    approval.title = "工具审批";
+    approval.summary = "maichat_send_text\n"
+        R"({"peer_id":"测试电脑","text":"请在新分支继续验证，旧分支不用再更新。\n\n完成后把测试结果和代码链接发给我。如果遇到问题，请先告诉我。"})";
+    approval.choices.push_back({"allow", "仅允许本次", MaiConversationPermissionChoiceKind::Approve});
+    approval.choices.push_back({"deny", "拒绝", MaiConversationPermissionChoiceKind::Reject});
+    source->emitEvent(approval);
+    QTRY_VERIFY(view.findChild<QLabel*>("approvalRecipient"));
+    auto* body = view.findChild<QPlainTextEdit*>("approvalDescription");
+    QVERIFY(body && body->isVisible() && body->isReadOnly());
+    QCOMPARE(body->toPlainText(), QStringLiteral("请在新分支继续验证，旧分支不用再更新。\n\n"
+                                                "完成后把测试结果和代码链接发给我。如果遇到问题，请先告诉我。"));
+    QVERIFY(!view.findChild<QPushButton*>("approvalShowParameters"));
+    auto* refuse = view.findChild<QPushButton*>("approvalRejectButton");
+    QVERIFY(refuse && refuse->isVisible());
+    if (const QString path = qEnvironmentVariable("MAICHAT_SEND_PREVIEW"); !path.isEmpty()) {
+        QCoreApplication::processEvents();
+        QVERIFY(view.grab().save(path));
+    }
+    refuse->click();
+    QCOMPARE(source->commands.size(), std::size_t(1));
+    const auto& choice = std::get<MaiConversationPermissionDecision>(source->commands.back().body);
+    QCOMPARE(choice.permissionId, approval.permissionId);
+    QCOMPARE(choice.choiceKey, std::string("deny"));
+}
+
 void ConversationSourceViewTest::approvalControlUsesTheOriginalTargetAndDoesNotCreateAMessage() {
     auto source = std::make_shared<OwnedSource>();
     source->approvals = true;
