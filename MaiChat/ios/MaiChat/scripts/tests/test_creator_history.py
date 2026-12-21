@@ -54,3 +54,47 @@ precondition(rows[3].completed == 602 && rows[3].sourceMessageID(for: rows[3].pa
             main.write_text("\n".join(swift), encoding="utf-8")
             subprocess.run(["swiftc", "-O", main, "-o", executable], check=True)
             subprocess.run([executable], cwd=directory, check=True)
+
+    @unittest.skipUnless(shutil.which("swiftc"), "Swift compiler required")
+    def test_late_page_and_config_keep_latest_unread_count(self):
+        # The worker can deliver room.unread between request and response.
+        # Exercise both merge sites with a snapshot taken before the read.
+        source = MODEL.read_text(encoding="utf-8")
+        start = source.index("struct AIRemoteSession:")
+        session = source[start:source.index("\n}", start) + 2]
+        start = source.index("        var source =", source.index("private func applyRemotePage("))
+        history = source[start:source.index("        if let busy = page.busy", start)]
+        end = source.index("            current.model = model; current.reasoningEffort = effort;",
+                           source.index("latestModelCommandByRemote.removeValue(forKey: owner.id)"))
+        config = source[source.rindex("            var current =", 0, end):end]
+        swift = """
+import Foundation
+%s
+let owner = AIRemoteSession(sessionID: "room", title: "Room", updatedAt: nil, busy: false,
+    deviceSlot: "mac", deviceName: "Mac", deviceID: "device", loginSessionID: "login",
+    online: true, sessionEpoch: "one", unreadCount: 7)
+var other = owner
+other.sessionEpoch = "two"
+other.unreadCount = 9
+var remoteSessions = [other, owner]
+func page(_ source: AIRemoteSession) -> Int? {
+%s
+    source.busy = true
+    return source.unreadCount
+}
+func settings(_ owner: AIRemoteSession) -> Int? {
+%s
+    current.model = "test"
+    return current.unreadCount
+}
+for count in [0, 3, 0] {
+    remoteSessions[1].unreadCount = count
+    precondition(page(owner) == count && settings(owner) == count)
+    precondition(page(other) == 9 && settings(other) == 9)
+}
+""" % (session, history, config)
+        with tempfile.TemporaryDirectory() as directory:
+            main = Path(directory) / "main.swift"
+            main.write_text(swift, encoding="utf-8")
+            subprocess.run(["swiftc", main, "-o", main.with_suffix("")], check=True)
+            subprocess.run([main.with_suffix("")], cwd=directory, check=True)

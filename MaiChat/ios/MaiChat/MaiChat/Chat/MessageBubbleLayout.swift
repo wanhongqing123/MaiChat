@@ -103,15 +103,17 @@ private struct MessageBoundaryLine: View {
 
 struct MessageHistoryStack<Item: Identifiable, Row: View>: View {
     let items: [Item]
+    // 创作中心一条消息可能被问题分为多段，段标识与原始消息 ID 分开。
+    let identity: KeyPath<Item, Item.ID>
     let row: (Item) -> Row
-    init(items: [Item], @ViewBuilder row: @escaping (Item) -> Row) {
-        self.items = items; self.row = row
+    init(items: [Item], id: KeyPath<Item, Item.ID> = \.id, @ViewBuilder row: @escaping (Item) -> Row) {
+        self.items = items; self.identity = id; self.row = row
     }
     var body: some View {
         // 上层只传入当前已开放的历史窗口；直接排版该窗口，滚动高度才与实际消息一致。
         // 旧页读取完成后才追加到此容器，未加载历史不预留可滑入的空白区域。
         VStack(alignment: .leading, spacing: MessageBubbleMetrics.messageSpacing) {
-            ForEach(items) { item in row(item) }
+            ForEach(items, id: identity) { item in row(item) }
         }
     }
 }

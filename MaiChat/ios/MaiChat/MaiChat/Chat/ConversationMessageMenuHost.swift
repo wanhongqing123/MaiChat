@@ -18,19 +18,9 @@ struct ConversationMenuRequest: Identifiable {
     let frame: CGRect
 }
 
-private struct ConversationMenuPresenterKey: EnvironmentKey {
-    static let defaultValue: (@MainActor (ConversationMenuRequest) -> Void)? = nil
-}
-extension EnvironmentValues {
-    var presentConversationMenu: (@MainActor (ConversationMenuRequest) -> Void)? {
-        get { self[ConversationMenuPresenterKey.self] }
-        set { self[ConversationMenuPresenterKey.self] = newValue }
-    }
-}
-
 struct ConversationMessageMenuHost: ViewModifier {
     @EnvironmentObject private var appState: RemoteIMAppState
-    @State private var request: ConversationMenuRequest?
+    @Binding var request: ConversationMenuRequest?
     @State private var preparing: ConversationMenuRequest?
     @State private var forward: Forward?
     @State private var error: String?
@@ -44,10 +34,6 @@ struct ConversationMessageMenuHost: ViewModifier {
     func body(content: Content) -> some View {
         content
             .coordinateSpace(name: RemoteIMImagePreviewLayout.coordinateSpaceName)
-            .environment(\.presentConversationMenu, { next in
-                guard next.actions.isCurrent() else { return }
-                request = next
-            })
             .overlay {
                 if let request {
                     MessageActionDialog(sourceFrame: request.frame,

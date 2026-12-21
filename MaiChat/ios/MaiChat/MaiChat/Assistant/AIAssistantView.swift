@@ -104,6 +104,7 @@ struct AIAssistantView: View {
     @ObservedObject private var cloudDrive = MaiCloudDriveModel.shared
     @ObservedObject private var browser = AIMobileBrowserTools.shared
     @Environment(\.scenePhase) private var scenePhase
+    @State private var menuRequest: ConversationMenuRequest?
     @State private var showSessions = false
     @State private var showActions = false
     @State private var sessionTaskOwner: AISessionTaskOwner?
@@ -147,7 +148,7 @@ struct AIAssistantView: View {
         GeometryReader { viewport in
             content(viewportSize: viewport.size, safeAreaInsets: viewport.safeAreaInsets)
         }
-        .modifier(ConversationMessageMenuHost())
+        .modifier(ConversationMessageMenuHost(request: $menuRequest))
     }
 
     /// 根据横竖屏尺寸装配标题、消息列表、输入栏和弹层。
@@ -222,6 +223,14 @@ struct AIAssistantView: View {
                         }
                         AIAssistantMessageList(
                             model: model,
+                            modelID: ObjectIdentifier(model),
+                            appState: appState,
+                            accountID: appState.maiChatAccountID,
+                            canUploadVideo: cloudDrive.availability != .disabled,
+                            actionsAllowed: { isActive && !conversationActionsBlocked },
+                            presentMenu: { next in
+                                if next.actions.isCurrent() { menuRequest = next }
+                            },
                             focusController: composerFocusController,
                             isAttachmentPanelPresented: $isAttachmentPanelPresented,
                             isActive: isActive,
@@ -229,6 +238,7 @@ struct AIAssistantView: View {
                                 (showSessions || sessionActionsLocked ||
                                  sessionDrawerDrag.horizontal == true)
                         )
+                        .equatable()
                         .frame(maxWidth: 900)
                         .frame(maxWidth: .infinity)
                         // The transcript and composer share a white light surface.
@@ -518,7 +528,8 @@ struct AIAssistantView: View {
         }
         .onAppear {
             if isActive && model.historyLoaded { AppDiagnosticLog.shared.creatorContentReady() }
-            model.setMessagePresentationPageActive(isActive)
+            if usesStandaloneUITestFixture { model.setMessagePresentationPageActive(isActive) }
+            else { model.setPageActive(isActive && scenePhase == .active) }
             browser.setPageVisible(isActive)
             logAIHistoryEvent("page-appeared session=\(model.selected) active=\(isActive)")
             if isActive && !usesStandaloneUITestFixture {
@@ -622,7 +633,11 @@ struct AIAssistantView: View {
     /// 反向拖回与系统取消均使用同一进度，避免两层分别动画导致交界跳开。
     private func sessionDrawerGesture(wideLayout: Bool, width: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .named("ai-session-reveal"))
-            .updating($sessionDrawerGestureActive) { _, active, _ in active = true }
+            .updating($sessionDrawerGestureActive) { value, active, _ in
+                // 与方向判断使用同一热区。普通列表拖动不应激活会话目录或刷新整页。
+                guard !wideLayout, showSessions || value.startLocation.x <= 32 else { return }
+                if !active { active = true }
+            }
             .onChanged { value in
                 guard !wideLayout, showSessions || value.startLocation.x <= 32 else { return }
                 if sessionDrawerDrag.horizontal == nil {
@@ -1269,16 +1284,37 @@ private struct AICreatorExecutionLine: View {
 
 // 管理创作中心消息视口：数据刷新只提供稳定消息 ID，
 // 键盘尺寸变化和流式片段都不替换用户当前的阅读位置意图。
-private struct AIAssistantMessageList: View {
+private struct AIAssistantMessageList: View, Equatable {
+    // 与 IM 的 StableIMTextRow 一样只传普通引用。好友进度、其他会话未读、
+    // 云盘上传进度都不应成为每一条 Markdown 消息的刷新来源。
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.modelID == rhs.modelID && lhs.appState === rhs.appState &&
+            lhs.accountID == rhs.accountID && lhs.canUploadVideo == rhs.canUploadVideo &&
+            lhs.focusController === rhs.focusController && lhs.isActive == rhs.isActive &&
+            lhs.blocksVerticalScrolling == rhs.blocksVerticalScrolling
+    }
     @ObservedObject var model: AIAssistantModel
     @ObservedObject private var videoCircle = MaiVideoCircleModel.shared
     @ObservedObject private var browser = AIMobileBrowserTools.shared
+    let modelID: ObjectIdentifier
+    let appState: RemoteIMAppState
+    let accountID: String
+    let canUploadVideo: Bool
+    let actionsAllowed: @MainActor () -> Bool
+    let presentMenu: @MainActor (ConversationMenuRequest) -> Void
     let focusController: AIComposerFocusController
     @Binding var isAttachmentPanelPresented: Bool
     let isActive: Bool
     // 横向侧滑只移动外层页面，消息列表不能同时消费手指的纵向分量或产生惯性滚动。
     let blocksVerticalScrolling: Bool
-    @State private var followsLatest = true
+    @StateObject private var scrollIntent = MessageScrollIntent()
+    private var followsLatest: Bool {
+        get { !scrollIntent.userBrowsedHistory }
+        nonmutating set {
+            if newValue { scrollIntent.followLatest() }
+            else { scrollIntent.userDidScroll() }
+        }
+    }
     @State private var loadingEarlier = false
     @State private var historyRequestID: UUID?
     @StateObject private var historyAnchors = MessageHistoryAnchors()
@@ -1327,44 +1363,43 @@ private struct AIAssistantMessageList: View {
                             browserEntry
                         }
                         if !displayedMessages.isEmpty {
-                            // 只把已开放的一页交给视图，由真实行高决定可滚动范围。
-                            VStack(alignment: .leading, spacing: MessageBubbleMetrics.messageSpacing) {
-                                ForEach(displayedMessages, id: \.displayIdentity) { message in
-                                    let hasInlineBrowser = hasBrowserEntryInCurrentSession &&
-                                        browser.sourceMessageID == message.id && !browser.sourcePartID.isEmpty
-                                    VStack(alignment: .leading, spacing: 16) {
-                                        AIMessageRow(sourceModel: model, sourceBindingID: model.messagePresentationBindingID,
-                                                     detailSnapshots: model.toolDetailSnapshotsForPresentation(message), message: message,
-                                                     workspacePath: model.selectedRemote == nil ? model.workspacePath : "",
-                                                     remoteImageOwner: model.remoteImageOwner,
-                                                     remoteToolStates: model.remoteToolDetailStates(for: message),
-                                                     questionAnswerEchoes: model.questionAnswerEchoes(for: message),
-                                                     quote: {
-                                                         guard message.questionProjection != true else { return }
-                                                         model.quotedMessage = model.messages.first { $0.id == message.id } ?? message
-                                                         focusController.focus()
-                                                     },
-                                                     canPublishVideo:
-                                                        videoCircle.availability == .available &&
-                                                        videoCircle.canPublishFromThisBuild,
-                                                     imagePreviewSourceID: model.previewImage?.sourceID,
-                                                     browserSessionID: hasInlineBrowser ? model.selected : nil,
-                                                     browserPartID: hasInlineBrowser ? browser.sourcePartID : nil,
-                                                     browserNeedsConfirmation: hasInlineBrowser &&
-                                                        (!model.permissions.isEmpty || !model.questions.isEmpty),
-                                                     openBrowser: openBrowser)
-                                            .equatable()
-                                        if hasBrowserEntryInCurrentSession && browser.sourceMessageID == message.id &&
-                                            browser.sourcePartID.isEmpty && message.isLastDisplayFragment {
-                                            // 普通 App 调用没有工具片段，挂在调用当时的消息之后。
-                                            browserEntry
-                                        }
+                            MessageHistoryStack(items: displayedMessages, id: \.displayIdentity) { message in
+                                let hasInlineBrowser = hasBrowserEntryInCurrentSession &&
+                                    browser.sourceMessageID == message.id && !browser.sourcePartID.isEmpty
+                                VStack(alignment: .leading, spacing: 16) {
+                                    AIMessageRow(sourceModel: model, sourceBindingID: model.messagePresentationBindingID,
+                                                 detailSnapshots: model.toolDetailSnapshotsForPresentation(message),
+                                                 appState: appState, accountID: accountID, canUploadVideo: canUploadVideo,
+                                                 actionsAllowed: actionsAllowed, presentMenu: presentMenu, message: message,
+                                                 workspacePath: model.selectedRemote == nil ? model.workspacePath : "",
+                                                 remoteImageOwner: model.remoteImageOwner,
+                                                 remoteToolStates: model.remoteToolDetailStates(for: message),
+                                                 questionAnswerEchoes: model.questionAnswerEchoes(for: message),
+                                                 quote: {
+                                                     guard message.questionProjection != true else { return }
+                                                     model.quotedMessage = model.messages.first { $0.id == message.id } ?? message
+                                                     focusController.focus()
+                                                 },
+                                                 canPublishVideo:
+                                                    videoCircle.availability == .available &&
+                                                    videoCircle.canPublishFromThisBuild,
+                                                 imagePreviewSourceID: model.previewImage?.sourceID,
+                                                 browserSessionID: hasInlineBrowser ? model.selected : nil,
+                                                 browserPartID: hasInlineBrowser ? browser.sourcePartID : nil,
+                                                 browserNeedsConfirmation: hasInlineBrowser &&
+                                                    (!model.permissions.isEmpty || !model.questions.isEmpty),
+                                                 openBrowser: openBrowser)
+                                        .equatable()
+                                    if hasBrowserEntryInCurrentSession && browser.sourceMessageID == message.id &&
+                                        browser.sourcePartID.isEmpty && message.isLastDisplayFragment {
+                                        // 普通 App 调用没有工具片段，挂在调用当时的消息之后。
+                                        browserEntry
                                     }
-                                    // 先标正文位置。前插历史时原首条增加分隔线，定位仍跟随正文。
-                                    .background(MessageHistoryRowMarker(anchors: historyAnchors, keys: [message.displayIdentity]))
-                                    .messageDivider(visible: message.displayIdentity != displayedMessages.first?.displayIdentity)
-                                    .id(message.displayIdentity)
                                 }
+                                // 先标正文位置。前插历史时原首条增加分隔线，定位仍跟随正文。
+                                .background(MessageHistoryRowMarker(anchors: historyAnchors, keys: [message.displayIdentity]))
+                                .messageDivider(visible: message.displayIdentity != displayedMessages.first?.displayIdentity)
+                                .id(message.displayIdentity)
                             }
                         }
                         ForEach(outgoing) { row in
@@ -2030,10 +2065,11 @@ struct AIMessageRow: View, Equatable {
     var sourceModel: AIAssistantModel = .shared
     var sourceBindingID = ""
     var detailSnapshots: [String: AIRemoteToolDetailsState] = [:]
-    @Environment(\.aiConversationActionsAllowed) private var actionsAllowed
-    @Environment(\.presentConversationMenu) private var presentMenu
-    @EnvironmentObject private var appState: RemoteIMAppState
-    @ObservedObject private var cloudDrive = MaiCloudDriveModel.shared
+    var appState: RemoteIMAppState? = nil
+    var accountID = ""
+    var canUploadVideo = false
+    var actionsAllowed: @MainActor () -> Bool = { true }
+    var presentMenu: (@MainActor (ConversationMenuRequest) -> Void)? = nil
     let message: AIMessage
     let workspacePath: String
     var remoteImageOwner: AIRemoteImageOwner? = nil
@@ -2064,7 +2100,9 @@ struct AIMessageRow: View, Equatable {
     @State private var retryableDownloads: Set<String> = []
     @State private var downloadErrors: [String: String] = [:]
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.message == rhs.message && lhs.workspacePath == rhs.workspacePath &&
+        lhs.sourceModel === rhs.sourceModel && lhs.appState === rhs.appState &&
+            lhs.accountID == rhs.accountID && lhs.canUploadVideo == rhs.canUploadVideo &&
+            lhs.message == rhs.message && lhs.workspacePath == rhs.workspacePath &&
             lhs.sourceBindingID == rhs.sourceBindingID && lhs.detailSnapshots == rhs.detailSnapshots &&
             lhs.remoteImageOwner == rhs.remoteImageOwner &&
             lhs.remoteToolStates == rhs.remoteToolStates &&
@@ -2297,11 +2335,13 @@ struct AIMessageRow: View, Equatable {
                     if current() { MaiVideoCircleModel.shared.presentation = .publish(source) }
                 })
             }
-            if artifact.type == "video", !appState.maiChatAccountID.isEmpty, cloudDrive.availability != .disabled {
+            if artifact.type == "video", let appState, !accountID.isEmpty, canUploadVideo {
+                let cloudDrive = MaiCloudDriveModel.shared
                 actions.additional.append(.init(id: "ai-cloud-drive-save-" + artifact.id,
                     title: "保存到云盘", symbol: "icloud.and.arrow.up") {
                     guard current() else { return }
-                    let account = appState.maiChatAccountID
+                    guard appState.maiChatAccountID == accountID else { return }
+                    let account = accountID
                     cloudNoticeFragment = fragment.id
                     guard !account.isEmpty else { cloudUploadNotice = "请先登录 MaiChat"; return }
                     cloudDrive.activate(accountID: account)

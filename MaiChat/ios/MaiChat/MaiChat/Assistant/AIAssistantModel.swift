@@ -549,6 +549,12 @@ struct AIRemoteSession: Decodable, Identifiable, Sendable, Equatable {
     var id: String { "\(deviceSlot):\(deviceID):\(sessionID)" }
     var displayTitle: String { title == "New session" ? "新对话" : title }
 
+    // 目录和本机未读回执拥有未读数。历史与配置请求的旧副本不能回写它。
+    func sameRoom(as other: Self) -> Bool {
+        id == other.id && loginSessionID == other.loginSessionID &&
+            sessionEpoch == other.sessionEpoch && invokeEpoch == other.invokeEpoch
+    }
+
     // The room ID identifies the backend. Strip the owner's prefix only
     // inside the grouped drawer, preserving the full title for other clients.
     var isConnector: Bool { sessionID.hasPrefix("hcx_") }
@@ -3793,7 +3799,13 @@ final class AIAssistantModel: ObservableObject {
                           let index = self.remoteSessions.firstIndex(where: { $0.id == room.id &&
                               $0.loginSessionID == room.loginSessionID && $0.sessionEpoch == room.sessionEpoch &&
                               $0.invokeEpoch == room.invokeEpoch }) else { return }
-                    self.remoteSessions[index].unreadCount = room.unreadCount
+                    if self.remoteSessions[index].unreadCount != room.unreadCount {
+                        self.remoteSessions[index].unreadCount = room.unreadCount
+                    }
+                    if self.selectedRemote?.sameRoom(as: room) == true,
+                       self.selectedRemote?.unreadCount != room.unreadCount {
+                        self.selectedRemote?.unreadCount = room.unreadCount
+                    }
                     let total = self.remoteSessions.reduce(0) { $0 + ($1.unreadCount ?? 0) }
                     RemoteIMSystemNotificationCenter.shared.setSessionUnread(total, notify: notify)
                 }
@@ -3920,9 +3932,11 @@ final class AIAssistantModel: ObservableObject {
             showTransientError("这段会话已不在设备目录中")
             return
         }
-        if selectedRemote?.id == remote.id &&
-            selectedRemote?.loginSessionID == remote.loginSessionID {
+        if selectedRemote?.sameRoom(as: remote) == true {
+            // 从目录重新进入已保留的会话也要通知本地同步层已阅读。
             scrollRequest += 1
+            if pageActive { await remoteTransport.watch(remote, visible: true) }
+            guard selectedRemote?.sameRoom(as: remote) == true else { return }
             await requestRemoteConfiguration(remote)
             return
         }
@@ -4182,16 +4196,17 @@ final class AIAssistantModel: ObservableObject {
             let model = result["model"] as? String ?? ""
             let effort = result["reasoningEffort"] as? String ?? ""
             let wire = result["wire"] as? String ?? ""
-            var current = owner
+            // 请求发出后用户可能已读完消息，或收到新的未读消息。
+            var current = remoteSessions.first(where: { $0.sameRoom(as: owner) }) ?? owner
             current.model = model; current.reasoningEffort = effort; current.wire = wire
             current.supportedReasoningEfforts = result["supportedReasoningEfforts"] as? [String]
             current.defaultReasoningEffort = AIModelSettings.normalizedDefaultReasoningEffort(
                 result["defaultReasoningEffort"] as? String, for: model,
                 advertised: current.supportedReasoningEfforts)
-            if let index = remoteSessions.firstIndex(where: { $0.id == owner.id && $0.loginSessionID == owner.loginSessionID }) {
+            if let index = remoteSessions.firstIndex(where: { $0.sameRoom(as: owner) }) {
                 remoteSessions[index] = current
             }
-            if selectedRemote?.id == owner.id && selectedRemote?.loginSessionID == owner.loginSessionID {
+            if selectedRemote?.sameRoom(as: owner) == true {
                 selectedRemote = current
                 projectSessionConfiguration(model: model, effort: effort, wire: wire,
                     supported: current.supportedReasoningEfforts,
@@ -4299,15 +4314,8 @@ final class AIAssistantModel: ObservableObject {
             current.loginSessionID != source.loginSessionID {
             cancelAllToolDetailRequests()
         }
-        var source = source
-        // 旧页请求捕获的 discovery 对象可能早于一次模型 ACK；分页不能回退配置。
-        if let current = remoteSessions.first(where: { $0.id == source.id && $0.loginSessionID == source.loginSessionID }) {
-            source.model = current.model
-            source.reasoningEffort = current.reasoningEffort
-            source.supportedReasoningEfforts = current.supportedReasoningEfforts
-            source.defaultReasoningEffort = current.defaultReasoningEffort
-            source.wire = current.wire
-        }
+        // 首屏读取可能在 room.unread 清零之后返回，必须保留目录最新计数和配置。
+        var source = remoteSessions.first(where: { $0.sameRoom(as: source) }) ?? source
         if let busy = page.busy { source.busy = busy }
         if let turnId = page.turnId { source.turnId = turnId }
         if !older, page.session == source.sessionID,
@@ -4324,11 +4332,10 @@ final class AIAssistantModel: ObservableObject {
             source.defaultReasoningEffort = AIModelSettings.normalizedDefaultReasoningEffort(
                 page.defaultReasoningEffort, for: model, advertised: page.supportedReasoningEfforts)
         }
-        if let index = remoteSessions.firstIndex(where: {
-            $0.id == source.id && $0.loginSessionID == source.loginSessionID
-        }) { remoteSessions[index] = source }
-        if selectedRemote?.id == source.id || pendingRemoteSelection?.id == source.id {
-            if selectedRemote?.id == source.id { selectedRemote = source }
+        if let index = remoteSessions.firstIndex(where: { $0.sameRoom(as: source) }),
+           remoteSessions[index] != source { remoteSessions[index] = source }
+        if selectedRemote?.sameRoom(as: source) == true || pendingRemoteSelection?.sameRoom(as: source) == true {
+            if selectedRemote?.sameRoom(as: source) == true, selectedRemote != source { selectedRemote = source }
             if let model = source.model {
                 projectSessionConfiguration(model: model, effort: source.reasoningEffort, wire: source.wire,
                     supported: source.supportedReasoningEfforts, inherited: source.defaultReasoningEffort)
@@ -4336,7 +4343,7 @@ final class AIAssistantModel: ObservableObject {
         }
         guard let received = page.messages else { return }
         let displayMessages = received.map(remoteDisplayMessage)
-        if pendingRemoteSelection?.id == source.id {
+        if pendingRemoteSelection?.sameRoom(as: source) == true {
             var transaction = Transaction(animation: nil)
             transaction.disablesAnimations = true
             withTransaction(transaction) {
@@ -4354,7 +4361,7 @@ final class AIAssistantModel: ObservableObject {
                 hasOlderMessages = page.nextBefore.map { !$0.isEmpty } ?? (received.count == Self.remoteHistoryPageCount)
                 scrollRequest += 1
             }
-        } else if selectedRemote?.id == source.id {
+        } else if selectedRemote?.sameRoom(as: source) == true {
             mergeMessages(displayMessages)
             if let permissions = page.permissions { self.permissions = permissions }
             if let questions = page.questions { self.questions = questions }
