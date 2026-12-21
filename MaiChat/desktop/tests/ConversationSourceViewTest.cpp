@@ -1395,7 +1395,14 @@ void ConversationSourceViewTest::sendApprovalShowsMessageAndNoWireArguments() {
     QVERIFY(refuse && refuse->isVisible());
     auto* area = view.findChild<QScrollArea*>("approvalArea");
     QVERIFY(area);
+    auto* allow = view.findChild<QPushButton*>("approvalApproveOnceButton");
+    QVERIFY(allow && allow->isVisible());
     QTRY_VERIFY(area->height() <= area->widget()->sizeHint().height() + 1);
+    QVERIFY(allow->width() + refuse->width() < area->width() / 2);
+    QVERIFY(allow->height() < UiZoom::s(38));
+    QCOMPARE(allow->height(), refuse->height());
+    QVERIFY(allow->geometry().right() < refuse->geometry().left());
+    QVERIFY(refuse->mapTo(area, QPoint(refuse->width(), 0)).x() > area->width() - UiZoom::s(42));
     QTRY_VERIFY(area->parentWidget()->height() - area->geometry().bottom() <= 10);
     QVERIFY(area->height() - refuse->mapTo(area, QPoint(0, refuse->height())).y() < 18);
     if (const QString path = qEnvironmentVariable("MAICHAT_SEND_PREVIEW"); !path.isEmpty()) {

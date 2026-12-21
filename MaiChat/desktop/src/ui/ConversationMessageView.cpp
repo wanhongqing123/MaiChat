@@ -1234,6 +1234,10 @@ void ConversationMessageView::rebuildPermissionControls() {
         auto* actions = new QHBoxLayout();
         actions->setContentsMargins(0, 0, 0, 0);
         actions->setSpacing(UiZoom::s(8));
+        // Keep send decisions together at the trailing edge, sized by the
+        // localized labels. Other permission prompts keep their original layout.
+        const bool compactSend = preview != SendPreview::Other;
+        if (compactSend) actions->addStretch(1);
         for (const auto& choice : presentation_.permission->choices) {
             auto* button = new QPushButton(choice.title, permissionHost_);
             const bool reject = choice.kind == PermissionChoiceKind::Reject;
@@ -1245,21 +1249,33 @@ void ConversationMessageView::rebuildPermissionControls() {
                                   : persistent ? QStringLiteral("approvalApprovePrefixButton")
                                                : QStringLiteral("approvalRejectButton"));
             button->setCursor(Qt::PointingHandCursor);
-            button->setMinimumHeight(UiZoom::s(38));
-            button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-            UiZoom::setStyle(button,
-                             reject ? QStringLiteral("QPushButton{background:transparent;border:"
-                                                     "1px solid #c62828;"
-                                                     "border-radius:9px;color:#c62828;font-size:"
-                                                     "13px;font-weight:700;padding:7px 10px;}"
-                                                     "QPushButton:hover{background:#f5f5f5;}")
-                                    : QStringLiteral("QPushButton{background:%1;border:1px solid "
-                                                     "%1;border-radius:9px;"
-                                                     "color:white;font-size: @detail;font-weight:700;padding:"
-                                                     "7px 10px;}"
-                                                     "QPushButton:hover{background:%2;border-color:%2;}")
-                                          .arg(persistent ? QStringLiteral("#737373") : QStringLiteral("#171717"),
-                                               persistent ? QStringLiteral("#525252") : QStringLiteral("#171717")));
+            if (compactSend) {
+                button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+                button->setMinimumSize(UiZoom::s(68), UiZoom::s(30));
+                UiZoom::setStyle(button, QStringLiteral(
+                    "QPushButton{background:%1;color:%2;border:1px solid %3;border-radius:7px;"
+                    "font-size: @detail;font-weight:600;padding:3px 14px;}"
+                    "QPushButton:hover{background:%4;}"
+                    "QPushButton:disabled{background:#eeeeee;color:#999999;border-color:#dddddd;}")
+                    .arg(reject ? "transparent" : "#171717", reject ? "#c62828" : "white",
+                         reject ? "#c62828" : "#171717", reject ? "#fff3f3" : "#343434"));
+            } else {
+                button->setMinimumHeight(UiZoom::s(38));
+                button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+                UiZoom::setStyle(button,
+                                 reject ? QStringLiteral("QPushButton{background:transparent;border:"
+                                                         "1px solid #c62828;"
+                                                         "border-radius:9px;color:#c62828;font-size:"
+                                                         "13px;font-weight:700;padding:7px 10px;}"
+                                                         "QPushButton:hover{background:#f5f5f5;}")
+                                        : QStringLiteral("QPushButton{background:%1;border:1px solid "
+                                                         "%1;border-radius:9px;"
+                                                         "color:white;font-size: @detail;font-weight:700;padding:"
+                                                         "7px 10px;}"
+                                                         "QPushButton:hover{background:%2;border-color:%2;}")
+                                              .arg(persistent ? QStringLiteral("#737373") : QStringLiteral("#171717"),
+                                                   persistent ? QStringLiteral("#525252") : QStringLiteral("#171717")));
+            }
             const PermissionDecision decision{presentation_.permission->targetId, choice.key};
             const auto current = actionLease();
             const auto callback = actions_.decidePermission;
