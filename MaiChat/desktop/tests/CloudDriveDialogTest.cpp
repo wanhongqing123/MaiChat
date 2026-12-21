@@ -497,6 +497,10 @@ int main(int argc, char** argv) {
             "could not capture simplified cloud list");
     dialog.resize(540, 640);
     QApplication::processEvents();
+    // A wrapped QLabel can request less than one line of Chinese text at fractional DPI.
+    require(!hint->wordWrap() && hint->contentsRect().width() >=
+                hint->fontMetrics().horizontalAdvance(hint->text()),
+            "cloud upload guidance wrapped or clipped in the narrow window");
     require(dialog.grab().save(screenshots + QStringLiteral("/cloud-folders-narrow.png")),
             "could not capture narrow cloud list");
     dialog.resize(740, 640);
@@ -534,6 +538,8 @@ int main(int argc, char** argv) {
             window.findChild<QWidget*>(QStringLiteral("cloudDriveDialog")));
         require(stack && page && drive, "normal MainWindow cloud page is unavailable");
         stack->setCurrentWidget(page);
+        const auto* embeddedHint = drive->findChild<QLabel*>(QStringLiteral("cloudDriveUploadHint"));
+        require(embeddedHint && !embeddedHint->wordWrap(), "embedded guidance must stay on one line");
         drive->openDrive();
         require(waitForFolder(*drive, QStringLiteral("工作")), "main cloud folder did not load");
         folderRow(*drive, QStringLiteral("工作"))->findChild<QPushButton*>(

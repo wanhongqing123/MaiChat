@@ -310,14 +310,15 @@ CloudDriveDialog::CloudDriveDialog(AccessProvider access, AccountIdProvider acco
     auto* heading = new QLabel(QStringLiteral("我的云盘"), this);
     UiZoom::setStyle(heading, QStringLiteral("font-size: @title;font-weight:700;"));
     header->addWidget(heading);
-    header->addStretch();
     // 新增文件由创作中心发起，云盘仍负责浏览和管理已有传输。
     auto* hint = new QLabel(QStringLiteral("请通过创作中心上传文件"), this);
     hint->setObjectName(QStringLiteral("cloudDriveUploadHint"));
     hint->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    hint->setWordWrap(true);
+    // 让提示直接占用标题右侧的剩余宽度，避免分数缩放下按换行宽度分配后孤字落行。
+    hint->setWordWrap(false);
+    hint->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
     UiZoom::setStyle(hint, QStringLiteral("font-size: @detail;color:#737373;"));
-    header->addWidget(hint);
+    header->addWidget(hint, 1);
     auto* close = new QPushButton(QStringLiteral("关闭"), this);
     connect(close, &QPushButton::clicked, this, &QWidget::close);
     if (embedded_) close->hide();
