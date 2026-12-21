@@ -27,3 +27,16 @@ xcrun clang -fobjc-arc -F"$F" -I"$D" -framework WebRTC -framework CoreVideo -fra
 ```
 
 将测试客户端已认证获取的 ice_servers JSON 通过管道送入 `.cache/remote-peer-smoke`。期望屏幕帧、按键和移动均收到，关闭后拒绝继续输入。分别只保留 UDP URL 或 TCP URL 可分开验证两种接入。两种场景的服务器中继流量都使用 UDP。
+
+### 桌面控制器联调
+
+macOS 上另有按需构建的 `remote_desktop_relay_smoke`，复用 Qt 构建目录、已有 Node 服务依赖和支持 `req -addext` 的 OpenSSL。运行器在回环地址启动真实 MaiIM 服务和两次独立的合成登录。测试用单张静止图替代用户屏幕，以记录型输入接收器替代系统键鼠注入。
+
+```sh
+cmake --build "$BUILD" --target remote_desktop_relay_smoke
+node MaiChat/desktop/tests/run_remote_desktop_relay.cjs "$BUILD/bin/remote_desktop_relay_smoke" --no-relay
+```
+
+无中继用例使用回环地址上的丢弃端口，应拒绝直连并结束会话。正常联调时改为 `--static` 或 `--moving`，把测试用的短期 ice_servers 数组通过标准输入传入。测试依次检查设备发现、首次拒绝、重新邀请、同意后交换 SDP、首帧、指针归一化坐标、按键按下以及停止时按键释放。
+
+有可用 TURN 候选时额外等待 800 毫秒合并其他候选，收集先完成则立即发送，仍无候选时沿用 5 秒的等待上限。首次连接的前 1.8 秒允许短暂重发最近一帧，避免静止桌面没有后续变化而一直黑屏。关闭或断开后旧连接的定时操作失效。

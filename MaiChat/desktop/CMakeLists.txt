@@ -1280,6 +1280,15 @@ target_link_libraries(composer_text_edit_drop_test PRIVATE remote_im_desktop_ui 
 add_test(NAME composer_text_edit_drop_test COMMAND composer_text_edit_drop_test
   -o "${CMAKE_CURRENT_BINARY_DIR}/composer-text-edit-drop-results.txt,txt")
 
+# Opt-in integration exercise. Only the explicit runner supplies temporary
+# TURN credentials, so ordinary builds and CTest never use the public relays.
+if(APPLE AND MAICHAT_WEBRTC)
+  add_executable(remote_desktop_relay_smoke EXCLUDE_FROM_ALL tests/RemoteDesktopRelaySmoke.mm)
+  target_compile_options(remote_desktop_relay_smoke PRIVATE -fobjc-arc)
+  target_link_libraries(remote_desktop_relay_smoke PRIVATE maichat_agent remote_im_desktop_app
+    Qt6::Widgets Qt6::Test "${MAICHAT_WEBRTC}" "-framework CoreVideo")
+endif()
+
 add_executable(desktop_session_sync_channel_test
   tests/DesktopSessionSyncChannelTest.cpp)
 target_include_directories(desktop_session_sync_channel_test PRIVATE

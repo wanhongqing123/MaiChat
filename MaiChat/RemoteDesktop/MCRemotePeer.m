@@ -31,6 +31,8 @@ static BOOL relayDescription(NSString *sdp) {
     RTCDataChannel *_reliable;
     BOOL _sharing, _started, _received, _published, _closed, _localReady;
     RTCVideoFrame *_initialFrame;
+    BOOL _primingVideo, _gatheringGraceStarted;
+    int64_t _lastVideoTime;
     NSUInteger _connectionRevision;
 }
 
@@ -184,16 +186,46 @@ static BOOL relayDescription(NSString *sdp) {
     }];
 }
 
+- (void)sendScreenFrame:(RTCVideoFrame *)frame {
+    int64_t now = (int64_t)(NSProcessInfo.processInfo.systemUptime * 1e9);
+    _lastVideoTime = MAX(_lastVideoTime + 1, now);
+    RTCVideoFrame *sample = [[RTCVideoFrame alloc] initWithBuffer:frame.buffer
+        rotation:frame.rotation timeStampNs:_lastVideoTime];
+    [_video capturer:_capturer didCaptureVideoFrame:sample];
+}
+
 - (void)pushFrame:(RTCVideoFrame *)frame {
     if (!_sharing || _closed) return;
-    // ScreenCaptureKit can pause on an unchanged desktop. Keep one frame
-    // through signaling so a static screen is visible on first connection.
+    // ScreenCaptureKit may pause entirely on an unchanged desktop. Keep
+    // at most one sample until the encoder and receiver have both started.
     if (_connection.connectionState != RTCPeerConnectionStateConnected) {
         _initialFrame = frame;
         return;
     }
-    _initialFrame = nil;
-    [_video capturer:_capturer didCaptureVideoFrame:frame];
+    _initialFrame = _primingVideo ? frame : nil;
+    [self sendScreenFrame:frame];
+}
+
+- (void)primeScreenVideo:(NSUInteger)revision {
+    // ICE connected does not mean the first sample reached the decoder.
+    // Re-submit the latest image briefly with fresh capture timestamps.
+    // Stop immediately on close/reconnect and never loop on a stale frame.
+    _primingVideo = YES;
+    if (_initialFrame) [self sendScreenFrame:_initialFrame];
+    __weak MCRemotePeer *weak = self;
+    for (NSNumber *delay in @[@160, @400, @900, @1800]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay.longLongValue * NSEC_PER_MSEC),
+                       dispatch_get_main_queue(), ^{
+            MCRemotePeer *peer = weak;
+            if (!peer || peer->_closed || peer->_connectionRevision != revision) return;
+            if (peer->_initialFrame && peer->_connection.connectionState == RTCPeerConnectionStateConnected)
+                [peer sendScreenFrame:peer->_initialFrame];
+            if (delay.intValue == 1800) {
+                peer->_initialFrame = nil;
+                peer->_primingVideo = NO;
+            }
+        });
+    }
 }
 
 - (BOOL)inputReady {
@@ -231,8 +263,8 @@ static BOOL relayDescription(NSString *sdp) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (self->_closed) return;
         NSUInteger revision = ++self->_connectionRevision;
-        if (state == RTCPeerConnectionStateConnected && self->_initialFrame) {
-            [self pushFrame:self->_initialFrame];
+        if (state == RTCPeerConnectionStateConnected && self->_sharing) {
+            [self primeScreenVideo:revision];
         } else if (state == RTCPeerConnectionStateFailed || state == RTCPeerConnectionStateClosed) {
             [self fail:@"connection-lost"];
         } else if (state == RTCPeerConnectionStateDisconnected) {
@@ -271,7 +303,22 @@ static BOOL relayDescription(NSString *sdp) {
 - (void)peerConnection:(RTCPeerConnection *)pc didAddStream:(RTCMediaStream *)stream {}
 - (void)peerConnection:(RTCPeerConnection *)pc didRemoveStream:(RTCMediaStream *)stream {}
 - (void)peerConnectionShouldNegotiate:(RTCPeerConnection *)pc {}
-- (void)peerConnection:(RTCPeerConnection *)pc didGenerateIceCandidate:(RTCIceCandidate *)candidate {}
+- (void)peerConnection:(RTCPeerConnection *)pc didGenerateIceCandidate:(RTCIceCandidate *)candidate {
+    // A slow/unreachable second TURN node must not consume the full gathering
+    // timeout on both peers. Allow other relays a short window to join the
+    // same SDP. Keep the original deadline when there is no relay candidate.
+    if (![candidate.sdp containsString:@" typ relay"]) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self->_closed || self->_published || self->_gatheringGraceStarted) return;
+        self->_gatheringGraceStarted = YES;
+        __weak MCRemotePeer *weak = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            MCRemotePeer *peer = weak;
+            if (peer && !peer->_closed && !peer->_published && relayDescription(peer->_connection.localDescription.sdp))
+                [peer publish];
+        });
+    });
+}
 - (void)peerConnection:(RTCPeerConnection *)pc didRemoveIceCandidates:(NSArray<RTCIceCandidate *> *)candidates {}
 
 - (void)close {
