@@ -275,8 +275,9 @@ public final class RemoteIMSessionController {
                     runOnMain(() -> completion.onError(code,message));
                 }
             }));
-        // 没有 WebRTC 引擎的构建不通过聊天服务发起远控。
-        this.remoteDesktop = null;
+        // Ordinary chat never carries a desktop invitation or SDP.
+        this.remoteDesktop = new AndroidDesktopViewer(appContext, authClient,
+            () -> settings.loginUserId(), this::notifyStateChanged);
         settings = RemoteIMSettings.empty();
         chatState = new ChatState(FALLBACK_OWNER_USER_ID);
         restoringAccount = true;
@@ -353,6 +354,9 @@ public final class RemoteIMSessionController {
     }
 
     private void switchAccount(RemoteIMSettings next) {
+        // Revoke the old input path before replacing its owner, including
+        // direct account switches that never pass through the login page.
+        if (remoteDesktop != null && remoteDesktop.isActive()) remoteDesktop.stop();
         if (productionMode) AIAssistantController.configureAccount(next.loginUserId());
         resetActivities();
         int generation = ++accountGeneration;
@@ -397,7 +401,6 @@ public final class RemoteIMSessionController {
         restoringAccount = !next.requiresLogin();
         scheduleSessionValidation();
         if (next.requiresLogin()) {
-            if (remoteDesktop != null) remoteDesktop.stop();
             client.disconnect(new EmptyOperationCompletion());
             connectionState = TencentIMClient.ConnectionState.DISCONNECTED;
             connectionDetail = "未连接";
