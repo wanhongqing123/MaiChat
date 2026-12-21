@@ -229,6 +229,23 @@ MaiError MaiSessionStore::advanceContextCheckpoint(const std::string&, std::uint
     return {MaiErrorCode::NotSupported, "This session store does not persist context checkpoints."};
 }
 
+void MaiSessionStore::omitReasoningFromDisplay(MaiMessage& message) {
+    auto& parts = message.parts;
+    parts.erase(std::remove_if(parts.begin(), parts.end(),
+                               [](const MaiMessagePart& part) {
+                                   return std::holds_alternative<MaiReasoningPart>(part.body);
+                               }),
+                parts.end());
+}
+
+std::vector<MaiMessage> MaiSessionStore::listDisplayMessagesPage(const std::string& sessionId,
+                                                                 const std::string& beforeId,
+                                                                 std::size_t limit) const {
+    auto page = listMessagesPage(sessionId, beforeId, limit);
+    for (auto& message : page) omitReasoningFromDisplay(message);
+    return page;
+}
+
 bool MaiSessionStore::getInputMessage(const std::string& sessionId, const std::string& requestId,
                                       MaiMessage& out) const {
     if (requestId.empty()) return false;

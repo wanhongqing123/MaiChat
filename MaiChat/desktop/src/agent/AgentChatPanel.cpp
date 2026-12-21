@@ -1515,7 +1515,8 @@ void AgentChatPanel::prepareHistoryRead(AgentController* controller, MaiAgent& a
             };
             if (pageSize > 0) {
                 result->latestPage = before.isEmpty();
-                auto messages = agent.listMessagesPage(sessionId, toUtf8(before), pageSize);
+                // 页面只需要显示片段。保留底层消息游标，不读取隐藏的推理和续接内容。
+                auto messages = agent.listDisplayMessagesPage(sessionId, toUtf8(before), pageSize);
                 result->page.reserve(qsizetype(messages.size()));
                 for (auto& message : messages) result->page.append(std::move(message));
                 for (const auto& message : std::as_const(result->page))
@@ -1557,7 +1558,7 @@ void AgentChatPanel::prepareHistoryRead(AgentController* controller, MaiAgent& a
                 const QString id = fromUtf8(child.sessionId);
                 result->belongs.insert(id);
                 lineage(id);
-                const auto page = agent.listMessagesPage(child.sessionId, {}, 1);
+                const auto page = agent.listDisplayMessagesPage(child.sessionId, {}, 1);
                 if (!page.empty()) {
                     result->childLatest.insert(id, page.front());
                     result->messages.insert(id + QChar(0x1f) + fromUtf8(page.front().id),
@@ -4099,7 +4100,7 @@ void AgentChatPanel::prepareVideoPlayback(
             QString cursor;
             QStringList ordered;
             while (!canceled->load()) {
-                const auto page = agent.listMessagesPage(toUtf8(binding.owner), toUtf8(cursor), 40);
+                const auto page = agent.listDisplayMessagesPage(toUtf8(binding.owner), toUtf8(cursor), 40);
                 if (page.empty()) break;
                 QStringList batch;
                 for (auto message = page.crbegin(); message != page.crend(); ++message) {

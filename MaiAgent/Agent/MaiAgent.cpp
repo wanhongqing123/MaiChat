@@ -1735,6 +1735,13 @@ std::vector<MaiMessage> MaiAgent::listMessagesPage(const std::string& sessionId,
     return mRuntime->store->listMessagesPage(sessionId, beforeId, limit);
 }
 
+// 展示投影交给存储层，避免 UI 先读出完整模型上下文再丢弃。
+std::vector<MaiMessage> MaiAgent::listDisplayMessagesPage(const std::string& sessionId,
+                                                          const std::string& beforeId,
+                                                          std::size_t limit) const {
+    return mRuntime->store->listDisplayMessagesPage(sessionId, beforeId, limit);
+}
+
 std::vector<MaiPermissionRequest> MaiAgent::listPendingPermissions() const {
     return mRuntime->permissions->listPending();
 }

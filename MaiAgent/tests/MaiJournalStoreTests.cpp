@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <sqlite3.h>
@@ -229,6 +230,91 @@ void test_chat_text_survives_checkpoint_reopen_and_replay() {
               std::get<MaiTextPart>(page.front().parts.front().body).text == "original prompt");
         if (rebuild) {
             CHECK(opened.value()->clearMessages("ses_owned"));
+            CHECK(nativeCount(f, "SELECT count(*) FROM mai_chat_text") == 0);
+        }
+    }
+}
+// 同一页混合正文、媒体、引用和工具。移走会话文件后，展示页必须仍能完整读取。
+// 旧版已有正文缓存时只需补充新增字段，不能把推理或续接状态带入展示库。
+void test_mixed_chat_display_without_rollout_reads() {
+    OwnedFixture f;
+    auto message = makeOwnedMessage("visible");
+    message.role = MaiRole::Assistant;
+    message.parts.push_back({"prt_pic", MaiImagePart{"photo.png", "image/png"}});
+    message.parts.push_back({"prt_quote", MaiQuotePart{"msg_previous", "quoted text"}});
+    message.parts.push_back({"prt_video", MaiVideoPart{"clip.mp4", "video/mp4"}});
+    MaiToolPart tool;
+    tool.tool = "read";
+    tool.callId = "call_9";
+    tool.input = R"({"path":"sample"})";
+    tool.state = MaiToolState::Running;
+    tool.modelOutputVersion = 1;
+    message.parts.push_back({"prt_tool", tool});
+    message.parts.push_back(
+        {"prt_secret",
+         MaiReasoningPart{"hidden reasoning", MaiModelContinuationState{"test", "provider", "model",
+                                                                        "opaque continuation"}}});
+    {
+        auto store = makeMaiSqliteStore(f.db.toUtf8());
+        CHECK(store);
+        if (!store) return;
+        createOwnedSession(*store.value());
+        store.value()->putMessage("ses_owned", message);
+        CHECK(!store.value()->lastWriteError());
+        tool.state = MaiToolState::Error;
+        tool.output = std::string("output\0tail", 11);
+        tool.error = "fixture error";
+        message.parts[4].body = tool;
+        store.value()->putMessage("ses_owned", message);
+        CHECK(!store.value()->lastWriteError());
+    }
+    MaiFilePath source;
+    MaiFileSystem::walk(f.root.append(MaiFilePath::fromUtf8("sessions")),
+                        [&](const MaiFileEntry& e) {
+                            if (!e.isDirectory && e.nameUtf8.compare(0, 8, "rollout-") == 0)
+                                source = e.path;
+                            return MaiWalkAction::Continue;
+                        });
+    const auto held = f.root.append(MaiFilePath::fromUtf8("held.jsonl"));
+    for (int round = 0; round < 3; ++round) {
+        if (round == 1) {
+            sqlite3* db = nullptr;
+            CHECK(sqlite3_open(f.db.toUtf8().c_str(), &db) == SQLITE_OK);
+            CHECK(sqlite3_exec(db,
+                               "DELETE FROM mai_chat_text WHERE entry>=2 OR source_id<>'prt_owned' "
+                               "AND entry=0",
+                               nullptr, nullptr, nullptr) == SQLITE_OK);
+            sqlite3_close(db);
+        }
+        if (round == 2) CHECK(!MaiFileSystem::removeFile(f.db));
+        auto store = makeMaiSqliteStore(f.db.toUtf8());
+        CHECK(store);
+        if (!store) return;
+        if (round == 1)
+            CHECK(store.value()->listDisplayMessagesPage("ses_owned", "", 8).size() == 1);
+        CHECK(nativeCount(f,
+                          "SELECT count(*) FROM mai_chat_text WHERE source_id='prt_secret' OR body "
+                          "IN ('hidden reasoning','opaque continuation')") == 0);
+        CHECK(!source.isEmpty() && !MaiFileSystem::moveFile(source, held));
+        const auto page = store.value()->listDisplayMessagesPage("ses_owned", "", 8);
+        CHECK(!store.value()->lastReadError());
+        CHECK(!MaiFileSystem::moveFile(held, source));
+        CHECK(page.size() == 1 && page[0].parts.size() == 5);
+        if (page.size() == 1) {
+            for (const auto& part : page[0].parts) {
+                auto expected = std::find_if(message.parts.begin(), message.parts.end(),
+                                             [&](const auto& p) { return p.id == part.id; });
+                CHECK(expected != message.parts.end());
+                if (expected != message.parts.end())
+                    CHECK(MaiSessionRecordCodec::encodePart(*expected).value() ==
+                          MaiSessionRecordCodec::encodePart(part).value());
+            }
+        }
+        MaiMessage original;
+        CHECK(store.value()->getMessage("ses_owned", message.id, original));
+        CHECK(original.parts.size() == 6);
+        if (round == 2) {
+            CHECK(store.value()->removeSession("ses_owned"));
             CHECK(nativeCount(f, "SELECT count(*) FROM mai_chat_text") == 0);
         }
     }
@@ -992,6 +1078,7 @@ void test_current_factory_cannot_enable_legacy_import() {
 }  // namespace
 int main() {
     test_chat_text_survives_checkpoint_reopen_and_replay();
+    test_mixed_chat_display_without_rollout_reads();
     test_message_part_delta_replays_without_rewriting_history();
     test_verified_journal_prefix_and_damaged_tail();
     test_current_startup_uses_its_own_journal();

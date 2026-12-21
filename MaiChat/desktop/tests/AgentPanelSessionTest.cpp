@@ -6613,7 +6613,11 @@ struct OwnedRootPageProbe {
         return sqlite3_trace_v2(db, SQLITE_TRACE_STMT, [](unsigned, void*, void* raw, void*) {
             auto* statement = static_cast<sqlite3_stmt*>(raw);
             const QByteArray sql(sqlite3_sql(statement));
-            if (sql.contains("FROM messages WHERE session_id=") && sql.contains("ORDER BY id DESC LIMIT")) {
+            // 根会话分页现在同时读取本机轮次状态。保留游标、排序和实际页长检查，
+            // 排除子任务、导入快照及按 ID 查询单条消息的语句。
+            if (sql.contains("FROM messages m LEFT JOIN mai_chat_text") &&
+                sql.contains("context_import_id IS NULL AND m.id<?2") &&
+                sql.contains("ORDER BY m.id DESC LIMIT")) {
                 char* expanded = sqlite3_expanded_sql(statement);
                 if (expanded && QByteArray(expanded).endsWith("LIMIT 150")) ++pages;
                 sqlite3_free(expanded);

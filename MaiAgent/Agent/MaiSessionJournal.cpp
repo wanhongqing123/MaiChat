@@ -192,38 +192,52 @@ MaiError bindStep(sqlite3* db, const char* sql, const std::vector<std::string>& 
     sqlite3_finalize(s);
     return code == SQLITE_DONE ? MaiError{} : sqlError(db, "Cannot write journal metadata");
 }
-// 物化正式文本与分页需要的轮次元数据。捕获结束后、同一 SQLite 事务内更新，避免把大段原文
-// 再复制到元数据日志。重放和正常写入都从最终片段状态生成同一份正文。
-MaiError projectChatText(sqlite3* db, const std::vector<MaiSqliteProjectionMutation>& changes) {
+// 只选择界面需要的字段引用。entry 0 和 1 沿用已有索引，2 至 5 分别是
+// 输入、输出、错误和执行信息。媒体路径及引用目标在 text，类型和预览在 output。
+// 生成页和旧页补存复用这份映射，不把私有续接、推理、原始工具快照写进展示库。
+const char* chatSources = R"SQL(
+CREATE TEMP VIEW IF NOT EXISTS mai_chat_sources(entry,source_id,source_ref) AS
+SELECT 0,id,text_ref FROM main.parts WHERE (kind=0 AND state=0) OR kind IN (3,4,5)
+UNION ALL SELECT 1,id,turn_state_ref FROM main.messages WHERE turn_state_ref IS NOT NULL
+UNION ALL SELECT 2,id,input_ref FROM main.parts WHERE kind=2 AND input_ref<>''
+UNION ALL SELECT 3,id,output_ref FROM main.parts WHERE kind IN (2,3,4,5) AND output_ref<>''
+UNION ALL SELECT 4,id,error_ref FROM main.parts WHERE kind=2 AND error_ref<>''
+UNION ALL SELECT 5,id,execution_ref FROM main.parts WHERE kind=2 AND execution_ref<>''
+)SQL";
+
+// 捕获结束后在同一 SQLite 事务内更新，重放和正常写入都从最终状态生成展示字段。
+MaiError projectChatFields(sqlite3* db, const std::vector<MaiSqliteProjectionMutation>& changes) {
     std::set<std::pair<int, std::string>> ids;
     for (const auto& change : changes) {
         if (change.table != "parts" && change.table != "messages") continue;
-        const int entry = change.table == "parts" ? 0 : 1;
+        const int message = change.table == "messages" ? 1 : 0;
         // 两表的首个普通列都是 id，删除和改名也要移除旧主键。
-        if (!change.oldValues.empty()) ids.emplace(entry, change.oldValues.front().bytes);
-        if (!change.newValues.empty()) ids.emplace(entry, change.newValues.front().bytes);
+        if (!change.oldValues.empty()) ids.emplace(message, change.oldValues.front().bytes);
+        if (!change.newValues.empty()) ids.emplace(message, change.newValues.front().bytes);
     }
     if (ids.empty()) return {};
     sqlite3_stmt* remove = nullptr;
     sqlite3_stmt* put = nullptr;
+    // 显式列举主键第一列，清理单个片段不能退化为扫描整个历史表。
+    const char* erase =
+        "DELETE FROM mai_chat_text WHERE entry IN (0,1,2,3,4,5) "
+        "AND source_id=?1 AND (entry=1)=?2";
     const char* insert =
         "INSERT INTO mai_chat_text(entry,source_id,source_ref,body) "
-        "SELECT 0,id,text_ref,text FROM parts WHERE ?2=0 AND id=?1 AND kind=0 AND state=0 "
-        "UNION ALL SELECT 1,id,turn_state_ref,turn_state FROM messages "
-        "WHERE ?2=1 AND id=?1 AND turn_state_ref IS NOT NULL";
-    if (sqlite3_prepare_v2(db, "DELETE FROM mai_chat_text WHERE source_id=?1 AND entry=?2", -1,
-                           &remove, nullptr) != SQLITE_OK ||
+        "SELECT entry,source_id,source_ref,mai_body(source_ref) FROM temp.mai_chat_sources "
+        "WHERE source_id=?1 AND (entry=1)=?2";
+    if (sqlite3_prepare_v2(db, erase, -1, &remove, nullptr) != SQLITE_OK ||
         sqlite3_prepare_v2(db, insert, -1, &put, nullptr) != SQLITE_OK) {
         sqlite3_finalize(remove);
         sqlite3_finalize(put);
         return sqlError(db, "Cannot prepare chat text");
     }
     MaiError error;
-    for (const auto& [entry, id] : ids) {
+    for (const auto& [message, id] : ids) {
         for (auto* statement : {remove, put}) {
             if (sqlite3_bind_text64(statement, 1, id.data(), id.size(), SQLITE_TRANSIENT,
                                     SQLITE_UTF8) != SQLITE_OK ||
-                sqlite3_bind_int(statement, 2, entry) != SQLITE_OK ||
+                sqlite3_bind_int(statement, 2, message) != SQLITE_OK ||
                 sqlite3_step(statement) != SQLITE_DONE) {
                 error = sqlError(db, "Cannot update chat text");
                 break;
@@ -303,7 +317,7 @@ struct MaiSessionJournal::State {
             if (!maiDecodeSqliteProjectionMutations(v["mutations"].dump(), changes, &error) ||
                 !maiApplySqliteProjectionMutations(db, changes, options, &error))
                 return {MaiErrorCode::Internal, "Cannot replay committed projection: " + error};
-            return projectChatText(db, changes);
+            return projectChatFields(db, changes);
         });
         if (!end) return end.error();
         if (auto durable = metadata->confirmDurable()) return durable;
@@ -510,6 +524,7 @@ MaiResult<std::unique_ptr<MaiSessionJournal>> MaiSessionJournal::open(sqlite3* d
                       "body TEXT NOT NULL,PRIMARY KEY(entry,source_id))"
                       " WITHOUT ROWID"))
         return e;
+    if (auto e = exec(db, chatSources)) return e;
     journal->mState->options = mutationOptions(db);
     journal->mState->recorder =
         std::make_unique<MaiSqliteProjectionMutationRecorder>(db, journal->mState->options);
@@ -638,7 +653,7 @@ MaiError MaiSessionJournal::commit() {
     }
     s.dirtyLogs.clear();
     const auto& changes = s.recorder->capturedChanges();
-    auto chatError = projectChatText(s.db, changes);
+    auto chatError = projectChatFields(s.db, changes);
     s.provisionalBodies.clear();
     if (chatError) {
         exec(s.db, "ROLLBACK");

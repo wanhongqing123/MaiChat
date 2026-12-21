@@ -354,6 +354,12 @@ public:
     // 并发调用；返回值归调用方持有。只用于界面分页，不改变模型轮次读取完整历史。
     std::vector<MaiMessage> listMessagesPage(const std::string& sessionId,
                                              const std::string& beforeId, std::size_t limit) const;
+    // 仅供消息界面使用。与普通分页保持相同的原始消息 ID、顺序和游标，
+    // 不返回思考与模型续接片段。后台线程同步调用，可与会话执行并发。
+    // 结果归调用方持有。空页和错误沿用 listMessagesPage 约定。
+    std::vector<MaiMessage> listDisplayMessagesPage(const std::string& sessionId,
+                                                    const std::string& beforeId,
+                                                    std::size_t limit) const;
     // 精确读取所属会话的一条已落库消息。纯读、可与活动轮次并发；
     // 不存在、归属不符或读取失败返回 false 且 out 不动，成功结果由调用方持有。
     // 不改变模型上下文，也不生成操作、事件或新的模型请求。

@@ -212,6 +212,17 @@ public:
     // 可与普通读写并发，不从日志载荷授予执行权限。
     virtual MaiResult<std::string> readLatestSessionRecord(const std::string& sessionId,
                                                            const std::string& recordType) const;
+
+    // 界面分页沿用 listMessagesPage 的游标、归属、并发及空结果约定。
+    // 仅返回显示片段，排除推理、原始续接和内部响应边界，不能供模型恢复使用。
+    // 内建 SQLite 按页补存旧版展示字段。自定义后端默认过滤普通分页结果。
+    virtual std::vector<MaiMessage> listDisplayMessagesPage(const std::string& sessionId,
+                                                            const std::string& beforeId,
+                                                            std::size_t limit) const;
+
+protected:
+    // 只改调用者独占的页面副本，也覆盖未进入持久库的流式草稿。
+    static void omitReasoningFromDisplay(MaiMessage& message);
 };
 
 // 两个实现的工厂在各自的头里：MaiMemoryStore.h / MaiSqliteStore.h。

@@ -1508,7 +1508,7 @@ struct MaiMobileAgent {
             else if (limit == 0)
                 cachedMessages.clear();
             else
-                cachedMessages = agent->listMessagesPage(selected, "", limit);
+                cachedMessages = agent->listDisplayMessagesPage(selected, "", limit);
             cachedSession = selected;
             cachedLimit = limit;
         }
@@ -1956,7 +1956,8 @@ struct MaiMobileAgent {
             const int limit = r.value("limit", 30);
             if (limit < 1 || limit > 100) throw std::runtime_error("limit must be between 1 and 100.");
             const std::string before = r.value("before", "");
-            const auto page = agent->listMessagesPage(session, before, limit);
+            // 与首屏复用展示投影，翻页不加载供应商续接状态。
+            const auto page = agent->listDisplayMessagesPage(session, before, limit);
             return {{"ok", true},
                     {"messages", serializeMessages(page, before.empty() && agent->isBusy(session), session)}};
         }

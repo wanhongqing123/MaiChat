@@ -77,7 +77,8 @@ MaiQuestionTranscript captureMaiQuestionTranscript(MaiAgent& agent, const std::s
         owners.pop_back();
         if (!visited.insert(owner.first).second || owner.second >= 64) continue;
         ++historyOwners;
-        for (auto message : agent.listMessagesPage(owner.first, "", 8))
+        // 这里只筛选历史提问，复用主时间线的展示页，跳过子任务私有推理。
+        for (auto message : agent.listDisplayMessagesPage(owner.first, "", 8))
             appendQuestionMessage(owner.first, std::move(message));
         if (historyOwners < 64 && owner.second < 63) addChildren(owner.first, owner.second);
     }
