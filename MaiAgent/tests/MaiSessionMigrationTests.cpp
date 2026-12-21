@@ -1,7 +1,6 @@
 // 文件作用：用自有 WAL 数据库和各发布边界故障验证无覆盖迁移及精确恢复。
 #include "MaiSessionMigration.h"
 
-#include <chrono>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -18,6 +17,7 @@
 #endif
 
 #include "MaiFileSystem.h"
+#include "MaiIdGenerator.h"
 
 namespace {
 int failures = 0;
@@ -616,10 +616,12 @@ void testRestartRejectsChangedIdentitiesAndLinks(const MaiFilePath& parent) {
 }  // namespace
 
 int main() {
-    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    // 使用系统临时目录，不在启动测试的源码目录下留下数据库和故障现场。
+    const auto temp = MaiFileSystem::resolve(MaiFileSystem::temporaryDirectory());
+    if (temp.isEmpty()) return 1;
     const auto parent =
-        MaiFileSystem::resolve(MaiFilePath::fromUtf8("./fixtures-" + std::to_string(stamp)));
-    CHECK(!MaiFileSystem::createDirectories(parent));
+        temp.append(MaiFilePath::fromUtf8("mai-migration-" + MaiIdGenerator::newSessionId()));
+    if (MaiFileSystem::exists(parent) || MaiFileSystem::createDirectories(parent)) return 1;
     testEveryPublicationBoundary(parent);
 #ifdef __APPLE__
     testAppleReplayInterruptedAgain(parent);
@@ -634,6 +636,8 @@ int main() {
     testRestartBeforeReadyBoundaries(parent);
     testRestartRejectsUnownedStage(parent);
     testRestartRejectsChangedIdentitiesAndLinks(parent);
+    MaiFileSystem::removeRecursively(parent);
+    CHECK(!MaiFileSystem::exists(parent));
     std::printf("MaiSessionMigrationTests: %d failures\n", failures);
     return failures ? 1 : 0;
 }
