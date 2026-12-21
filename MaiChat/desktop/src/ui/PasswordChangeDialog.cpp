@@ -24,8 +24,10 @@ PasswordChangeDialog::PasswordChangeDialog(const QString& account, Submit submit
     setAttribute(Qt::WA_TranslucentBackground);
     setAttribute(Qt::WA_DeleteOnClose);
     setWindowModality(Qt::WindowModal);
-    setMinimumWidth(UiZoom::s(430));
+    const int contentWidth = UiZoom::s(360);
     auto* root = new QVBoxLayout(this);
+    // 错误行显隐时按内容重新计算高度，不能挤占账号说明的换行空间。
+    root->setSizeConstraint(QLayout::SetFixedSize);
     root->setContentsMargins(18, 18, 18, 18);
     auto* panel = new QFrame(this);
     panel->setObjectName(QStringLiteral("passwordChangePanel"));
@@ -35,12 +37,15 @@ PasswordChangeDialog::PasswordChangeDialog(const QString& account, Submit submit
     auto* layout = new QVBoxLayout(panel);
     layout->setContentsMargins(28, 26, 28, 24);
     layout->setSpacing(UiZoom::s(12));
+    layout->setSizeConstraint(QLayout::SetMinimumSize);
     auto* title = new QLabel(QStringLiteral("修改登录密码"), panel);
     title->setObjectName(QStringLiteral("passwordChangeTitle"));
     layout->addWidget(title);
-    auto* description = new QLabel(QStringLiteral("账号：%1\n密码须为 6–32 个字符。修改后其他设备会退出登录，此电脑保持登录。")
+    auto* description = new QLabel(QStringLiteral("账号：%1\n请在登录后 10 分钟内设置 6–32 位密码。\n修改后此电脑保持登录，其他设备需重新登录。")
                                        .arg(account), panel);
+    description->setTextFormat(Qt::PlainText);
     description->setWordWrap(true);
+    description->setFixedWidth(contentWidth);
     layout->addWidget(description);
     password_ = new QLineEdit(panel);
     confirmation_ = new QLineEdit(panel);
@@ -58,6 +63,7 @@ PasswordChangeDialog::PasswordChangeDialog(const QString& account, Submit submit
     error_ = new QLabel(panel);
     error_->setObjectName(QStringLiteral("passwordChangeError"));
     error_->setWordWrap(true);
+    error_->setFixedWidth(contentWidth);
     error_->hide();
     layout->addWidget(error_);
     auto* buttons = new QHBoxLayout;
@@ -108,7 +114,7 @@ void PasswordChangeDialog::setSubmitting(bool submitting) {
 }
 
 void PasswordChangeDialog::submit() {
-    if (submitting_ || finished_ || !submit_) return;
+    if (submitting_ || finished_ || !save_->isEnabled() || !submit_) return;
     QString password = password_->text();
     if (!DesktopAuthClient::validNewPassword(password)) {
         error_->setText(QStringLiteral("密码须为 6–32 个字符。"));
@@ -138,7 +144,7 @@ void PasswordChangeDialog::finish(const QString& code) {
     }
     QString message = QStringLiteral("密码修改失败，请稍后再试。密码未保留，请重新输入。");
     if (code == QStringLiteral("reauth_required"))
-        message = QStringLiteral("请重新登录后，在 10 分钟内修改密码。");
+        message = QStringLiteral("密码未修改。请到「我的」退出登录，\n重新登录同一账号后再修改。");
     else if (code == QStringLiteral("identity_changed"))
         message = QStringLiteral("账号已变化，请关闭后从原账号重新打开。");
     else if (code == QStringLiteral("invalid_input"))
@@ -147,8 +153,17 @@ void PasswordChangeDialog::finish(const QString& code) {
         message = QStringLiteral("网络请求未确认成功，请稍后重试。");
     error_->setText(message);
     error_->show();
-    if (code == QStringLiteral("identity_changed") || code == QStringLiteral("reauth_required"))
+    if (code == QStringLiteral("identity_changed") || code == QStringLiteral("reauth_required")) {
+        // 这份表单已绑定过期的登录身份，不能让用户继续输入或按回车重复提交。
+        password_->hide();
+        confirmation_->hide();
         save_->setEnabled(false);
+        save_->hide();
+        cancel_->setText(QStringLiteral("关闭"));
+        cancel_->setFocus();
+        error_->parentWidget()->layout()->activate();
+        layout()->activate();
+    }
 }
 
 void PasswordChangeDialog::reject() {

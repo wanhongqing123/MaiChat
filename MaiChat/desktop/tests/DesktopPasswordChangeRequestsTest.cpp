@@ -1,6 +1,7 @@
 // 文件作用：验证真实表单显示/取消、在途状态和原登录身份边界；不访问真实账号。
 #include <QtTest>
 #include <QApplication>
+#include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QWidget>
@@ -33,6 +34,7 @@ class DesktopPasswordChangeRequestsTest : public QObject {
     Q_OBJECT
 private slots:
     void actualShowAndCancelDoNotClaimAChange();
+    void reauthenticationKeepsEveryLineVisible();
     void submittingCannotBeCanceledAndLateResultChecksLoginIdentity();
 };
 
@@ -67,6 +69,35 @@ void DesktopPasswordChangeRequestsTest::actualShowAndCancelDoNotClaimAChange() {
     dialog->reject();
     QCOMPARE(requests.status(id).value(QStringLiteral("status")).toString(), QStringLiteral("canceled"));
     QVERIFY(!requests.status(id).value(QStringLiteral("changed")).toBool());
+}
+
+// 使用假的拒绝回执复现保存后出现错误行，避免触碰真实账号。
+void DesktopPasswordChangeRequestsTest::reauthenticationKeepsEveryLineVisible() {
+    auto* dialog = new PasswordChangeDialog(QStringLiteral("fixture-account"),
+        [](const QString&, PasswordChangeDialog::Completion reply) {
+            reply(QStringLiteral("reauth_required"));
+        }, {}, {});
+    dialog->show();
+    QTRY_VERIFY(dialog->isVisible());
+    for (auto* field : dialog->findChildren<QLineEdit*>())
+        field->setText(QStringLiteral("fixture-only"));
+    auto* save = dialog->findChild<QPushButton*>(QStringLiteral("passwordChangeSave"));
+    QVERIFY(save);
+    save->click();
+    auto* error = dialog->findChild<QLabel*>(QStringLiteral("passwordChangeError"));
+    QVERIFY(error && error->isVisible() && !save->isEnabled());
+    QVERIFY(error->text().contains(QStringLiteral("密码未修改")));
+    QVERIFY(!save->isVisible());
+    for (auto* field : dialog->findChildren<QLineEdit*>())
+        QVERIFY(!field->isVisible() && field->text().isEmpty());
+    QCoreApplication::processEvents();
+    const auto capture = qEnvironmentVariable("MAICHAT_PASSWORD_ERROR_CAPTURE");
+    if (!capture.isEmpty()) QVERIFY(dialog->grab().save(capture));
+    for (auto* label : dialog->findChildren<QLabel*>()) {
+        if (label->isVisible() && label->wordWrap())
+            QTRY_VERIFY_WITH_TIMEOUT(label->height() >= label->heightForWidth(label->width()), 1000);
+    }
+    dialog->reject();
 }
 
 void DesktopPasswordChangeRequestsTest::submittingCannotBeCanceledAndLateResultChecksLoginIdentity() {
