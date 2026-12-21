@@ -1410,10 +1410,13 @@ private struct AIAssistantMessageList: View {
                             historyHead: displayedMessages.first?.displayIdentity ?? "",
                             historyIsLoading: loadingEarlier,
                             canLoadEarlier: isActive && model.hasOlderVisibleMessages && !loadingEarlier,
+                            deferOffscreenPrepend: true,
+                            onUserInteractionBegan: { model.cancelOlderRead() },
                             onUserScroll: {
                                 logAIHistoryEvent("user-scroll session=\(model.selected)")
                                 followsLatest = false
                             },
+                            onPrepareEarlier: { model.prepareOlderMessages() },
                             onUserReachedTop: {
                                 requestOlderMessages()
                             },
@@ -1596,6 +1599,7 @@ private struct AIAssistantMessageList: View {
     private func requestOlderMessages() -> Bool {
         guard !loadingEarlier, model.hasOlderVisibleMessages else { return false }
         let requestID = UUID()
+        let owner = model.messagePresentationBindingID
         historyRequestID = requestID
         loadingEarlier = true
         Task {
@@ -1603,6 +1607,7 @@ private struct AIAssistantMessageList: View {
                 // A delayed old-room completion cannot end a fresh room's load.
                 if historyRequestID == requestID { historyRequestID = nil; loadingEarlier = false }
             }
+            guard historyRequestID == requestID, model.messagePresentationBindingID == owner else { return }
             await model.loadOlderMessages()
         }
         return true
@@ -2100,10 +2105,16 @@ struct AIMessageRow: View, Equatable {
     }
     var body: some View {
         let request = preparation
+        // Show the prepared page in its first layout, before per-row tasks run.
+        // Any live overrides require a fresh projection instead.
+        let initial = preparedScope != request.sourceScope && request.downloaded.isEmpty &&
+            request.answers.isEmpty && request.details.isEmpty && request.errors.isEmpty && request.states.isEmpty
+            ? sourceModel.preparedHistoryRows?.fragments(for: message, owner: request.owner, workspace: request.workspace)
+            : nil
         return VStack(alignment: .leading, spacing: 14) {
-            if preparedScope != request.sourceScope { ProgressView() }
+            if preparedScope != request.sourceScope && initial == nil { ProgressView() }
             else {
-                ForEach(fragments) { fragment in
+                ForEach(initial ?? fragments) { fragment in
                     if let group = fragment.group, group.firstID == fragment.id {
                         ConversationToolGroupHeader(id: group.id, title: group.summary,
                             expanded: expandedToolGroups.contains(group.id)) {
@@ -2120,6 +2131,11 @@ struct AIMessageRow: View, Equatable {
         .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: request) {
             guard sourceModel.messagePresentationPageIsActive else { return }
+            if let initial, !Task.isCancelled, sourceModel.messagePresentationBindingID == request.owner {
+                fragments = initial
+                preparedScope = request.sourceScope
+                return
+            }
             let values = try? await RemoteIMBackgroundWork.metadata {
                 AICreatorMessageProjection.prepare(request.message, workspace: request.workspace,
                     downloaded: request.downloaded, answers: request.answers, details: request.details,
@@ -2220,8 +2236,10 @@ struct AIMessageRow: View, Equatable {
             actions.reply = { if current() { quote() } }
         }
         actions.select = { if current() { selectingFragment = fragment.id } }
-        if !message.copyText.isEmpty {
-            actions.copyAll = { if current() { RemoteIMClipboard.writeText(message.copyText) } }
+        // Projection already joined the full source once on the metadata queue.
+        // Rejoining it per fragment makes a long reply quadratic to lay out.
+        if !fragment.value.originalText.isEmpty {
+            actions.copyAll = { if current() { RemoteIMClipboard.writeText(fragment.value.originalText) } }
             actions.copyRaw = { if current() { RemoteIMClipboard.writeText(fragment.value.originalText) } }
         }
         actions.showMenu = { frame in

@@ -2935,8 +2935,13 @@ final class AIAssistantModel: ObservableObject {
     private var hostStartup: Task<Void, Never>?
     private var appearingTask: Task<Void, Never>?
     private var pendingInitialPage: (session: String, newestID: String)?
-    private var loadingOlderMessages = false
-    private var selectionGeneration = 0 { didSet { cancelSessionTaskOperations() } }
+    private var loadingOlderOwner: String?
+    private var selectionGeneration = 0 {
+        didSet {
+            cancelSessionTaskOperations()
+            discardHistoryPreparation()
+        }
+    }
     private var submissionGeneration = 0 { didSet { cancelSessionTaskOperations() } }
     private struct RemoteSteeringConfirmation {
         let remote: AIRemoteSession
@@ -3036,18 +3041,18 @@ final class AIAssistantModel: ObservableObject {
 
     /// Assistant 消息会跨多个工具周期继续追加片段；按真实片段时刻合流，不能用它最初的消息时刻
     /// 把后续进展排到子任务提问之前。问题与其 answer 仍由同一个原片段渲染，始终相邻。
-    private static func coreIdTime(_ id: String) -> Int64? {
-        guard id.hasPrefix("prt_") || id.hasPrefix("msg_"), id.count >= 14 else { return nil }
-        let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+    nonisolated private static func coreIdTime(_ id: String) -> Int64? {
+        guard id.hasPrefix("prt_") || id.hasPrefix("msg_"), id.utf8.count >= 14 else { return nil }
+        let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ".utf8)
         var time: Int64 = 0
-        for character in id.dropFirst(4).prefix(10) {
+        for character in id.utf8.dropFirst(4).prefix(10) {
             guard let index = alphabet.firstIndex(of: character) else { return nil }
             time = time * 32 + Int64(index)
         }
         return time
     }
 
-    private static func questionDisplayTimeline(_ source: [AIMessage]) -> [AIMessage] {
+    nonisolated static func questionDisplayTimeline(_ source: [AIMessage]) -> [AIMessage] {
         struct Unit {
             let message: AIMessage
             let parts: [AIPart]
@@ -3064,43 +3069,57 @@ final class AIAssistantModel: ObservableObject {
             }
             var previous = message.created
             for (index, part) in parts.enumerated() {
-                let actual = part.created.flatMap { $0 > 0 ? $0 : nil } ?? coreIdTime(part.id) ?? message.created
+                let idTime = coreIdTime(part.id)
+                let actual = part.created.flatMap { $0 > 0 ? $0 : nil } ?? idTime ?? message.created
                 previous = max(previous, actual)
                 units.append(Unit(message: message, parts: [part], time: previous,
-                    order: coreIdTime(part.id) == nil ? message.id + String(format: ":%06d", index)
+                    order: idTime == nil ? message.id + String(format: ":%06d", index)
                                                   : String(part.id.dropFirst(4))))
             }
         }
         units.sort { $0.time == $1.time ? $0.order < $1.order : $0.time < $1.time }
         var displayed: [AIMessage] = []
         var counts: [String: Int] = [:]
-        for unit in units {
-            // Only coalesce consecutive independent tool messages in a known
-            // turn. Text, questions, and media retain their exact positions.
-            if let last = displayed.last, let turn = unit.message.turnId, !turn.isEmpty,
-               last.turnId == turn, last.sessionId == unit.message.sessionId,
-               last.role == "assistant", unit.message.role == "assistant",
-               last.questionProjection != true, unit.message.questionProjection != true,
-               unit.message.parts.count == 1, let part = unit.parts.first,
-               part.kind == "tool", part.questionText == nil, part.id == unit.message.id,
-               last.isAtomicToolRun || (last.parts.count == 1 && last.parts[0].id == last.id &&
-                   last.parts[0].kind == "tool" && last.parts[0].questionText == nil) {
-                displayed[displayed.count - 1] = AIMessage(id: last.id, role: last.role, created: last.created,
-                    completed: unit.message.completed, active: last.active || unit.message.active,
-                    parts: last.parts + unit.parts, sessionId: last.sessionId, turnId: turn, isAtomicToolRun: true)
-            } else if let last = displayed.last, last.id == unit.message.id, last.role != "user" {
-                let combined = AIMessage(id: last.id, role: last.role, created: last.created,
-                    completed: last.completed, active: last.active, parts: last.parts + unit.parts,
-                    sessionId: last.sessionId, questionProjection: last.questionProjection, turnId: last.turnId,
-                    sourceParts: last.sourceParts ?? unit.message.sourceParts)
-                displayed[displayed.count - 1] = combined
-            } else {
-                displayed.append(AIMessage(id: unit.message.id, role: unit.message.role, created: unit.message.created,
-                    completed: unit.message.completed, active: unit.message.active, parts: unit.parts,
-                    sessionId: unit.message.sessionId, questionProjection: unit.message.questionProjection, turnId: unit.message.turnId,
-                    sourceParts: unit.message.sourceParts))
-                counts[unit.message.id, default: 0] += 1
+        // 先排好所有片段，再一次性收集相邻的同源片段。长回复若每步都用
+        // last.parts + unit.parts，会在翻页重算整条时间线时反复复制整个前缀。
+        var cursor = 0
+        while cursor < units.count {
+            let first = units[cursor].message
+            var parts = units[cursor].parts
+            var completed = first.completed
+            var active = first.active
+            var atomic = false
+            var sourceParts = first.sourceParts
+            cursor += 1
+            while first.role != "user", cursor < units.count {
+                let next = units[cursor]
+                // Only adjacent standalone tools from the same turn may share
+                // a row. Keep their own IDs for receipts and detail requests.
+                if let turn = first.turnId, !turn.isEmpty, next.message.turnId == turn,
+                   first.sessionId == next.message.sessionId,
+                   first.role == "assistant", next.message.role == "assistant",
+                   first.questionProjection != true, next.message.questionProjection != true,
+                   next.message.parts.count == 1, let part = next.parts.first,
+                   part.kind == "tool", part.questionText == nil, part.id == next.message.id,
+                   atomic || (parts.count == 1 && parts[0].id == first.id &&
+                       parts[0].kind == "tool" && parts[0].questionText == nil) {
+                    completed = next.message.completed
+                    active = active || next.message.active
+                    atomic = true
+                    sourceParts = nil
+                } else if next.message.id == first.id {
+                    sourceParts = sourceParts ?? next.message.sourceParts
+                } else {
+                    break
+                }
+                parts.append(contentsOf: next.parts)
+                cursor += 1
             }
+            displayed.append(AIMessage(id: first.id, role: first.role, created: first.created,
+                completed: completed, active: active, parts: parts, sessionId: first.sessionId,
+                questionProjection: atomic ? nil : first.questionProjection, turnId: first.turnId,
+                isAtomicToolRun: atomic, sourceParts: sourceParts))
+            counts[first.id, default: 0] += 1
         }
         var remaining = counts
         var seen = Set<String>()
@@ -3433,6 +3452,7 @@ final class AIAssistantModel: ObservableObject {
         }
     }
     func disappear() {
+        discardHistoryPreparation()
         visible = false
         composerTyping = false
         poll?.cancel()
@@ -3602,6 +3622,7 @@ final class AIAssistantModel: ObservableObject {
     // the same activation state without forcing an isolated fixture to poll I/O.
     func setMessagePresentationPageActive(_ active: Bool) {
         guard pageActive != active else { return }
+        if !active { discardHistoryPreparation() }
         pageActive = active
         messagePresentationPageGeneration &+= 1
     }
@@ -4255,8 +4276,8 @@ final class AIAssistantModel: ObservableObject {
     }
 
     private func applyRemoteHistory(_ data: Data, source: AIRemoteSession,
-                                    older: Bool) {
-        guard let page = try? JSONDecoder().decode(AIResponse.self, from: data),
+                                    older: Bool, decoded: AIResponse? = nil) {
+        guard let page = decoded ?? (try? JSONDecoder().decode(AIResponse.self, from: data)),
               page.ok else { return }
         if selectedRemote?.id == source.id, selectedRemote?.sessionEpoch == source.sessionEpoch,
            let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -5755,38 +5776,97 @@ final class AIAssistantModel: ObservableObject {
         }
     }
 
-    func loadOlderMessages() async {
-        guard !loadingOlderMessages, hasOlderVisibleMessages,
-              let oldest = messages.first?.id, !selected.isEmpty else { return }
-        let pageCount = selectedRemote == nil ? Self.olderPageCount : Self.remoteHistoryPageCount
-        if messages.count > visibleMessageLimit {
-            visibleMessageLimit = min(messages.count,
-                                      visibleMessageLimit + pageCount)
-            return
-        }
-        loadingOlderMessages = true
-        defer { loadingOlderMessages = false }
+    // A speculative read never advances the cursor or publishes UI state.
+    // Buffer one local or in-memory page per gesture. Network reads stay on demand.
+    private struct OlderRead {
+        let owner: String
+        let before: String
+        let buffered: Bool
+        let workspace: String
+        let task: Task<([AIMessage], AICreatorHistoryRows), Error>
+    }
+    private var olderRead: OlderRead?
+    private(set) var preparedHistoryRows: AICreatorHistoryRows?
+
+    func cancelOlderRead() {
+        olderRead?.task.cancel()
+        olderRead = nil
+    }
+
+    private func discardHistoryPreparation() {
+        cancelOlderRead()
+        preparedHistoryRows = nil
+    }
+
+    func prepareOlderMessages() {
+        let buffered = messages.count > visibleMessageLimit
+        guard !selected.isEmpty, hasOlderVisibleMessages, buffered || selectedRemote == nil,
+              let before = messages.suffix(visibleMessageLimit).first?.id else { return }
+        let owner = messagePresentationBindingID
+        let workspace = selectedRemote == nil ? workspacePath : ""
+        if let read = olderRead, read.owner == owner, read.before == before,
+           read.buffered == buffered, read.workspace == workspace { return }
+        cancelOlderRead()
         let session = selected
-        if let remote = selectedRemote {
-            do {
-                let data = try await remoteTransport.history(ownerSlot: remote.deviceSlot,
-                    sessionID: remote.sessionID, before: oldest, limit: Self.remoteHistoryPageCount)
-                guard selectedRemote?.id == remote.id else { return }
-                applyRemoteHistory(data, source: remote, older: true)
-            } catch {
-                showTransientError(error.localizedDescription, duration: .seconds(8))
-            }
-            return
+        let count = selectedRemote == nil ? Self.olderPageCount : Self.remoteHistoryPageCount
+        // Use the same newest-first order as messagesPage. Capture only the
+        // newly exposed slice, never the whole history, across the await.
+        let slice = buffered ? Array(messages.dropLast(visibleMessageLimit).suffix(count).reversed()) : nil
+        olderRead = OlderRead(owner: owner, before: before, buffered: buffered, workspace: workspace,
+                              task: Task { [backend] in
+            try Task.checkCancellation()
+            let page: [AIMessage]
+            if let slice { page = slice }
+            else { page = try await backend.messagesPage(session: session, beforeId: before, limit: count) }
+            try Task.checkCancellation()
+            let rows = try await AICreatorHistoryRows.prepare(page.reversed(), owner: owner, workspace: workspace)
+            return (page, rows)
+        })
+    }
+
+    func loadOlderMessages() async {
+        let owner = messagePresentationBindingID
+        guard loadingOlderOwner != owner, hasOlderVisibleMessages, !selected.isEmpty,
+              let oldest = messages.suffix(visibleMessageLimit).first?.id else { return }
+        loadingOlderOwner = owner
+        defer { if loadingOlderOwner == owner { loadingOlderOwner = nil } }
+        let workspace = selectedRemote == nil ? workspacePath : ""
+        let epoch = selectedRemote?.sessionEpoch
+        func current() -> Bool {
+            !Task.isCancelled && owner == messagePresentationBindingID &&
+                epoch == selectedRemote?.sessionEpoch && messages.suffix(visibleMessageLimit).first?.id == oldest &&
+                workspace == (selectedRemote == nil ? workspacePath : "")
         }
         do {
-            let page = try await backend.messagesPage(session: session,
-                                                      beforeId: oldest,
-                                                      limit: Self.olderPageCount)
-            guard selected == session else { return }
-            mergeMessages(page)
-            visibleMessageLimit += page.count
-            hasOlderMessages = page.count == Self.olderPageCount
-        } catch { self.error = error.localizedDescription }
+            if messages.count <= visibleMessageLimit, let remote = selectedRemote {
+                let data = try await remoteTransport.history(ownerSlot: remote.deviceSlot,
+                    sessionID: remote.sessionID, before: oldest, limit: Self.remoteHistoryPageCount)
+                guard current() else { return }
+                let page = try await RemoteIMBackgroundWork.parse { try JSONDecoder().decode(AIResponse.self, from: data) }
+                guard current(), page.ok else { return }
+                let display = (page.messages ?? []).reversed().map(remoteDisplayMessage)
+                let rows = try await AICreatorHistoryRows.prepare(display, owner: owner, workspace: "")
+                guard current() else { return }
+                preparedHistoryRows = rows
+                applyRemoteHistory(data, source: remote, older: true, decoded: page)
+            } else {
+                prepareOlderMessages()
+                guard let read = olderRead else { return }
+                olderRead = nil
+                let (page, rows) = try await read.task.value
+                guard current() else { return }
+                preparedHistoryRows = rows
+                if !read.buffered {
+                    mergeMessages(page)
+                    hasOlderMessages = page.count == Self.olderPageCount
+                }
+                visibleMessageLimit += page.count
+            }
+        } catch {
+            guard current(), !(error is CancellationError) else { return }
+            if selectedRemote != nil { showTransientError(error.localizedDescription, duration: .seconds(8)) }
+            else { self.error = error.localizedDescription }
+        }
     }
 
     func messagesForMediaPlaylist(in session: String) async -> [AIMessage] {

@@ -398,6 +398,7 @@ struct MessageScrollPositionReader: UIViewRepresentable {
     var onViewportResizeNeedsBottom: (() -> Void)? = nil
     var onUserInteractionBegan: (() -> Void)? = nil
     var onUserScroll: (() -> Void)? = nil
+    var onPrepareEarlier: (() -> Void)? = nil
     var onUserReachedTop: (() -> Bool)? = nil
     var onViewportMeasured: ((CGFloat, CGFloat, CGFloat, CGFloat, Bool) -> Void)? = nil
     let onNearBottomChanged: (Bool) -> Void
@@ -415,6 +416,7 @@ struct MessageScrollPositionReader: UIViewRepresentable {
         coordinator.onUserScroll = onUserScroll
         coordinator.deferOffscreenPrepend = deferOffscreenPrepend
         coordinator.fillsFoldedHistory = fillsFoldedHistory
+        coordinator.onPrepareEarlier = onPrepareEarlier
         coordinator.onUserReachedTop = onUserReachedTop
         coordinator.configureHistory(anchors: historyAnchors, scope: historyScope, head: historyHead,
                                      loading: historyIsLoading, canLoad: canLoadEarlier)
@@ -434,6 +436,7 @@ struct MessageScrollPositionReader: UIViewRepresentable {
         context.coordinator.onUserScroll = onUserScroll
         context.coordinator.deferOffscreenPrepend = deferOffscreenPrepend
         context.coordinator.fillsFoldedHistory = fillsFoldedHistory
+        context.coordinator.onPrepareEarlier = onPrepareEarlier
         context.coordinator.onUserReachedTop = onUserReachedTop
         context.coordinator.configureHistory(anchors: historyAnchors, scope: historyScope, head: historyHead,
                                              loading: historyIsLoading, canLoad: canLoadEarlier)
@@ -471,6 +474,7 @@ struct MessageScrollPositionReader: UIViewRepresentable {
         var onViewportResizeNeedsBottom: (() -> Void)?
         var onUserInteractionBegan: (() -> Void)?
         var onUserScroll: (() -> Void)?
+        var onPrepareEarlier: (() -> Void)?
         var onUserReachedTop: (() -> Bool)?
         var onViewportMeasured: ((CGFloat, CGFloat, CGFloat, CGFloat, Bool) -> Void)?
         var userScrollAwayThreshold: CGFloat = 0
@@ -609,10 +613,11 @@ struct MessageScrollPositionReader: UIViewRepresentable {
             pendingPrepend = nil
         }
 
-        // IM 在后台已独立准备旧页。尚有空间时等手指或惯性移动放缓，
-        // 再提交整页并从当时的实际位置取锚点，避免排版占用连续拖动帧。
+        // IM 已有历史储备。创作中心在首次接近边界时后台准备一页，不改变视口。
+        // 滑动放缓后再提交整页并从当时的实际位置取锚点，避免排版占用连续拖动帧。
         private func schedulePrepend(in scroll: UIScrollView) {
             guard pendingPrepend == nil else { return }
+            onPrepareEarlier?()
             let y = scroll.contentOffset.y
             let work = DispatchWorkItem { [weak self, weak scroll] in
                 guard let self else { return }

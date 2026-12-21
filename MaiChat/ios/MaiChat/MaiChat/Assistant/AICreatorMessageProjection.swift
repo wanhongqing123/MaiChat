@@ -400,3 +400,33 @@ enum AICreatorMessageProjection {
     }
 
 }
+
+// Only seed the first layout of an older row. A later live update, downloaded
+// file or answer still goes through the ordinary per-row preparation path.
+struct AICreatorHistoryRows: Sendable {
+    let owner: String
+    let workspace: String
+    private let rows: [String: (AIMessage, [AICreatorDisplayFragment])]
+
+    func fragments(for message: AIMessage, owner: String, workspace: String) -> [AICreatorDisplayFragment]? {
+        guard owner == self.owner, workspace == self.workspace,
+              let row = rows[message.displayIdentity], row.0 == message else { return nil }
+        return row.1
+    }
+
+    static func prepare(_ messages: [AIMessage], owner: String, workspace: String) async throws -> Self {
+        let batch = try await RemoteIMBackgroundWork.metadata {
+            var rows: [String: (AIMessage, [AICreatorDisplayFragment])] = [:]
+            let timeline = AIAssistantModel.questionDisplayTimeline(messages)
+            for message in timeline {
+                let fragments = AICreatorMessageProjection.prepare(message, workspace: workspace, downloaded: [:])
+                rows[message.displayIdentity] = (message, fragments)
+            }
+            return Self(owner: owner, workspace: workspace, rows: rows)
+        }
+        // Prime the same cache that MarkdownLikeText consults on its first pass.
+        let texts = batch.rows.values.flatMap { $0.1.map(\.value.text) }.filter { !$0.isEmpty }
+        if !texts.isEmpty { try await MarkdownPreparation.prepare(texts) }
+        return batch
+    }
+}
