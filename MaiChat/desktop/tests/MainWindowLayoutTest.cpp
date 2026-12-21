@@ -3021,6 +3021,20 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
     QVERIFY(mark && mark->isVisible() && !mark->pixmap().isNull());
     QVERIFY(!mark->accessibleName().isEmpty());
     QCOMPARE(mark->width(), mark->height());
+    // The chosen mark has a transparent center and a single ink color.
+    // An app tile or a failed SVG load must not satisfy this check.
+    const QImage logo = mark->pixmap().toImage().convertToFormat(QImage::Format_ARGB32);
+    QVERIFY(logo.pixelColor(logo.width() / 2, logo.height() / 2).alpha() == 0);
+    int ink = 0;
+    for (int y = 0; y < logo.height(); ++y) {
+        for (int x = 0; x < logo.width(); ++x) {
+            const auto pixel = logo.pixelColor(x, y);
+            if (pixel.alpha() < 240) continue;
+            QVERIFY(pixel.red() == pixel.green() && pixel.green() == pixel.blue());
+            ++ink;
+        }
+    }
+    QVERIFY(ink > logo.width() * logo.height() / 5);
     const auto centerOf = [panel](QWidget* widget) {
         return widget->mapTo(panel, widget->rect().center());
     };

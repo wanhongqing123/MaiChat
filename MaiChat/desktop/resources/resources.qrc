@@ -42,7 +42,7 @@
     <file alias="message-circle.svg">icons/tabler/message-circle.svg</file>
     <file alias="cloud.svg">icons/cloud.svg</file>
     <file alias="cloud-filled.svg">icons/cloud-filled.svg</file>
-    <file alias="codex.png">icons/codex.png</file>
+    <file alias="openai-blossom.svg">icons/openai-blossom.svg</file>
     <file alias="connector.svg">icons/connector.svg</file>
     <file alias="connector-filled.svg">icons/connector-filled.svg</file>
     <file alias="creative-studio.svg">icons/creative-studio.svg</file>

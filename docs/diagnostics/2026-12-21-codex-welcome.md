@@ -7,3 +7,9 @@
 图标来自 [Codex 桌面应用下载包](https://persistent.oaistatic.com/codex-app-prod/Codex.dmg) 中 `com.openai.codex` 26.1215.41732 的 `Contents/Resources/icon-codex-light.png`，未经修改，仅作为对应连接器图标。磁盘映像与应用签名验证通过。资源 SHA-256 为 `de7d43f3386105ab20952958c2c25beb0d903e2aeb6e1aef57c49a648c0d1c07`。
 
 使用 MainWindowLayoutTest 正式组件和隔离数据，100% 和 150% 缩放均通过，检查了默认和展开模式截图。跨设备分组、连接器模拟握手、会话目录、命令和回复边界通过。复用 mac-local-history-20261209 构建，隔离 --smoke 进程 63021 退出 0，主程序 SHA-256 为 `66215cb806f3079f2c260689228a1954fb68be2f880c3641bab1be84bfc1be5f`。未使用真实账号或浏览器登录，未运行 Windows 构建，未安装、替换运行中应用或发布。
+
+## 按用户选定的 F 款更新
+
+2026-12-21，基线 `9a2e51218`。用户在连接按钮对照图中圈选了无底板、无文字的黑色 OpenAI 结形图标。替换上版蓝紫图标，移除旧 PNG。SVG 来自 [ChatGPT 网页图标资源](https://chatgpt.com/cdn/assets/startup-v2/optimized/assets/icons-74183f0391c817c3.svg) 中的 `codex-icon-openai-logo-regular-lg-regular-32`，保留原始路径和 viewBox，页面使用 Qt SVG 本地渲染。只改连接器欢迎页标识，保留 MaiChat 自身应用图标。
+
+旧版未通过新增的中心透明检查。修改后核对 100% 和 150% 缩放下的隔离主窗口，确认颜色、透明区域、无文字及图标和主操作居中；手动核对默认和设置展开截图。跨设备分组与连接器握手、命令、回复边界等测试通过。macOS arm64 Qt 6.12.0，复用原构建目录，隔离启动 PID 55553，退出 0，主程序 SHA-256 为 `9150cac275f094a62b4ece8866a5d050edbcf9333f194b2a04584758237be255`。未做 Windows 实机验证，未安装、发布或更改用户的登录状态。

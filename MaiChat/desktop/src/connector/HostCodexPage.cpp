@@ -20,6 +20,7 @@
 #include <QPushButton>
 #include <QSplitter>
 #include <QStackedWidget>
+#include <QSvgRenderer>
 #include <QVBoxLayout>
 #include <utility>
 
@@ -279,15 +280,23 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     auto* form = new QVBoxLayout(card);
     form->setContentsMargins(0, 0, 0, 0);
     form->setSpacing(UiZoom::s(12));
-    // Use the bundled Codex artwork even before local CLI discovery or login.
+    // Use the standalone OpenAI mark without an app tile or wordmark.
+    // Render at device-independent size with headroom for Retina displays.
     auto* mark = new QLabel(card);
     mark->setObjectName("hostCodexMark");
     mark->setAccessibleName(tr("Codex"));
-    mark->setFixedSize(UiZoom::s(100), UiZoom::s(100));
-    mark->setPixmap(QPixmap(QStringLiteral(":/maichat/icons/codex.png")));
-    mark->setScaledContents(true);
+    const int markSize = UiZoom::s(168);
+    QPixmap logo(markSize * 3, markSize * 3);
+    logo.fill(Qt::transparent);
+    QSvgRenderer renderer(QStringLiteral(":/maichat/icons/openai-blossom.svg"));
+    QPainter painter(&logo);
+    renderer.render(&painter);
+    painter.end();
+    logo.setDevicePixelRatio(3);
+    mark->setFixedSize(markSize, markSize);
+    mark->setPixmap(logo);
     form->addWidget(mark, 0, Qt::AlignHCenter);
-    form->addSpacing(UiZoom::s(8));
+    form->addSpacing(UiZoom::s(32));
 
     // Resolve on each connection attempt. Both modes use the platform
     // installation and the CLI's own default socket, never a user path.
