@@ -2993,8 +2993,9 @@ void MainWindow::buildUi() {
       [this](std::shared_ptr<MaiCloudVod> source, const QString& name) {
         const QString display = QFileInfo(name).fileName().isEmpty() ?
             QStringLiteral("云盘视频.mp4") : QFileInfo(name).fileName();
-        if (!openCloudVideo(display, std::move(source)))
-          showToast(QStringLiteral("视频无法播放"), 13, 3000);
+        auto* player = openCloudVideo(display, std::move(source));
+        if (!player) showToast(QStringLiteral("视频无法播放"), 13, 3000);
+        return player;
       }, cloudDrivePage_, {}, true);
   cloudDriveDialog_->setErrorHandler([this](const QString& error) {
     showToast(error, 13, 4000);
@@ -7415,9 +7416,9 @@ bool MainWindow::openVideoWindow(const QString& path, const QStringList& playlis
 #endif
 }
 
-bool MainWindow::openCloudVideo(const QString& name, std::shared_ptr<MaiCloudVod> source) {
+QDialog* MainWindow::openCloudVideo(const QString& name, std::shared_ptr<MaiCloudVod> source) {
 #if defined(MAICHAT_HAS_FFPLAY)
-  if (!source || !maiChatAccountIdProvider_ || maiChatAccountIdProvider_().isEmpty()) return false;
+  if (!source || !maiChatAccountIdProvider_ || maiChatAccountIdProvider_().isEmpty()) return nullptr;
   if (auto active = MaiFfplayVideoDialog::activeDialog()) active->close();
   // 播放器绘制统一标题栏，Window 类型保留非模态独立窗口；不登记到
   // videoDialog_ 或 dock，播放、拖动和全屏不改变云盘列表的布局与滚动位置。
@@ -7432,13 +7433,13 @@ bool MainWindow::openCloudVideo(const QString& name, std::shared_ptr<MaiCloudVod
     if (!maiChatAccountIdProvider_ || maiChatAccountIdProvider_() != owner) dialog->close();
   });
   guard->start();
-  if (dialog->prepareAndShow()) return true;
+  if (dialog->prepareAndShow()) return dialog;
   dialog->close();
-  return false;
+  return nullptr;
 #else
   Q_UNUSED(name);
   Q_UNUSED(source);
-  return false;
+  return nullptr;
 #endif
 }
 

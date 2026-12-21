@@ -3,6 +3,7 @@
 #include "auth/DesktopVideoCircleAccess.h"
 
 #include <QWidget>
+#include <QPointer>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
@@ -10,6 +11,7 @@
 #include <memory>
 
 class QCloseEvent;
+class QDialog;
 class QLabel;
 class QPushButton;
 class QProgressBar;
@@ -27,7 +29,8 @@ class CloudDriveDialog final : public QWidget {
 public:
     using AccessProvider = std::function<DesktopVideoCircleAccess()>;
     using AccountIdProvider = std::function<QString()>;
-    using PlayCallback = std::function<void(std::shared_ptr<MaiCloudVod>, const QString&)>;
+    // Return the opened player so folder navigation is scoped to that window only.
+    using PlayCallback = std::function<QDialog*(std::shared_ptr<MaiCloudVod>, const QString&)>;
     using RelocateSelector = std::function<QString(const QString&)>;
 
     CloudDriveDialog(AccessProvider access, AccountIdProvider accountId,
@@ -48,24 +51,24 @@ protected:
 private:
     struct Reply;
     struct ImageReply;
-    void refresh(bool append = false);
+    void refresh(bool append = false, QDialog* advanceFrom = nullptr);
     void refreshCheckpoints();
     void renderVideos(const QJsonArray& videos, bool append);
     void renderFolders();
     void updateFolderNavigation();
     void navigateToFolder(const QString& folderId);
     QString folderPath(const QString& folderId) const;
-    void createFolder();
     void deleteFolder(const QString& folderId, const QString& name);
-    void mutateFolder(int action, const QJsonObject& payload);
     void renderCheckpoints(const QJsonArray& uploads);
     void loadThumbnail(const QString& mediaId, QLabel* target);
     void resetThumbnails();
     void startUpload(const QString& sourcePath, const QString& checkpointPath = {},
                      const QString& originalName = {});
-    void startPlayback(const QString& videoId, const QString& name);
+    void startPlayback(const QString& videoId, const QString& name, QDialog* previous = nullptr);
     void saveVideo(const QString& videoId, const QString& name);
-    void startImagePreview(const QString& mediaId);
+    void startImagePreview(const QString& mediaId, QDialog* previous = nullptr);
+    void bindPreview(QDialog* preview, const QString& mediaId);
+    void navigatePreview(QDialog* preview, int step, bool allowPaging = true);
     void deleteVideo(const QString& videoId, const QString& name);
     void discardUpload(const QString& checkpointPath, const QString& name);
     void setBusy(bool busy, const QString& message = {});
@@ -90,8 +93,6 @@ private:
     QLabel* quota_ = nullptr;
     QProgressBar* quotaBar_ = nullptr;
     QScrollArea* uploadScroll_ = nullptr;
-    QPushButton* uploadButton_ = nullptr;
-    QPushButton* newFolderButton_ = nullptr;
     QPushButton* parentFolderButton_ = nullptr;
     QPushButton* rootFolderButton_ = nullptr;
     QPushButton* refreshButton_ = nullptr;

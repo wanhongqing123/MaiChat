@@ -18,7 +18,7 @@
 #include <QImage>
 #include <QJsonDocument>
 #include <QLabel>
-#include <QLineEdit>
+#include "MaiCloudDriveClient.h"
 #include <QFrame>
 #include <QPushButton>
 #include <QProgressBar>
@@ -124,28 +124,27 @@ bool waitForFolder(QWidget& parent, const QString& name) {
     return false;
 }
 
-void nameFolder(QWidget& parent, QPushButton* action, const QString& name) {
-    require(action != nullptr, "folder name action is unavailable");
-    QTimer fill;
-    fill.setInterval(20);
-    QObject::connect(&fill, &QTimer::timeout, [&] {
-        QWidget* modal = QApplication::activeModalWidget();
-        if (!modal) return;
-        auto* input = modal->findChild<QLineEdit*>(QStringLiteral("appTextInput"));
-        auto* confirm = modal->findChild<QPushButton*>(QStringLiteral("appTextInputConfirm"));
-        if (!input || !confirm) return;
-        fill.stop();
-        input->setText(name);
-        confirm->click();
-    });
-    fill.start();
-    action->click();
-    if (!waitForFolder(parent, name)) {
-        auto* state = parent.findChild<QLabel*>(QStringLiteral("cloudDriveStatus"));
-        std::cerr << "folder '" << name.toStdString() << "' status: "
-                  << (state ? state->text().toStdString() : "missing") << '\n';
-        require(false, "created/renamed folder was not listed");
-    }
+// 新建目录由创作中心提供。用同一云盘 API 在隔离账号准备已有目录。
+QString seedFolder(const DesktopVideoCircleAccess& access, const QString& name,
+                   const QString& parent = {}) {
+    const auto base = access.authBaseUrl.toUtf8();
+    const auto token = access.accountToken.toUtf8();
+    const auto json = QJsonDocument(QJsonObject{{QStringLiteral("name"), name},
+        {QStringLiteral("parent_id"), parent}}).toJson(QJsonDocument::Compact);
+    MaiCloudDriveOptions options{};
+    options.auth_base_url_utf8 = base.constData();
+    options.account_token_utf8 = token.constData();
+    options.ca_pem = access.caPem.constData();
+    options.ca_pem_length = size_t(access.caPem.size());
+    options.proxy_url_utf8 = "";
+    options.signed_upload_host_suffix_utf8 = "localhost";
+    MaiCloudDriveResult result{};
+    mai_cloud_drive_request(&options, MAI_CLOUD_DRIVE_CREATE_FOLDER, json.constData(), nullptr, &result);
+    const auto id = QJsonDocument::fromJson(QByteArray(result.response_json_utf8,
+        int(result.response_bytes))).object().value(QStringLiteral("id")).toString();
+    mai_cloud_drive_result_free(&result);
+    require(!id.isEmpty(), "could not seed cloud folder");
+    return id;
 }
 
 // 以可见媒体行和真实双击事件验证入口，不依赖已移除的操作按钮。
@@ -423,7 +422,9 @@ int main(int argc, char** argv) {
                                   const QString& name) {
             playedVod = std::move(source);
             playedName = name;
+            return nullptr;
         });
+    dialog.setErrorHandler([](const QString& error) { qWarning() << "Cloud fixture:" << error; });
     dialog.openDrive();
     // The page stays concise; size policy is reported only for an attempted
     // upload, rather than left in persistent labels or an obsolete tooltip.
@@ -433,10 +434,12 @@ int main(int argc, char** argv) {
                     !label->text().contains(QStringLiteral("20 MB")),
                 "persistent cloud privacy or old file-size hint remains");
     }
-    const auto* uploadAction =
-        dialog.findChild<QPushButton*>(QStringLiteral("cloudDriveUpload"));
-    require(uploadAction && uploadAction->toolTip() == QStringLiteral("上传图片或视频"),
-            "cloud upload tooltip retains obsolete file-size policy");
+    auto* hint = dialog.findChild<QLabel*>(QStringLiteral("cloudDriveUploadHint"));
+    require(hint && hint->isVisible() && hint->text() == QStringLiteral("请通过创作中心上传文件"),
+            "missing Creator upload guidance");
+    require(!dialog.findChild<QPushButton*>(QStringLiteral("cloudDriveUpload")) &&
+            !dialog.findChild<QPushButton*>(QStringLiteral("cloudDriveNewFolder")),
+            "manual upload or folder creation is still in the cloud header");
     require(!dialog.findChild<QProgressBar*>(QStringLiteral("cloudDriveProgress")) &&
             !dialog.findChild<QLabel*>(QStringLiteral("cloudDriveStatus")) &&
             !dialog.findChild<QPushButton*>(QStringLiteral("cloudDrivePause")),
@@ -458,16 +461,16 @@ int main(int argc, char** argv) {
                                   QStringLiteral("cloudDriveViewImage"),
                                   QStringLiteral("cloudDrivePlay")})
         require(dialog.findChildren<QPushButton*>(removed).isEmpty(), "removed action remains");
-    nameFolder(dialog, visibleButton(dialog, QStringLiteral("cloudDriveNewFolder")),
-               QStringLiteral("工作"));
+    const auto work = seedFolder(access, QStringLiteral("工作"));
+    seedFolder(access, QStringLiteral("文档"), work);
+    visibleButton(dialog, QStringLiteral("cloudDriveRefresh"))->click();
+    require(waitForFolder(dialog, QStringLiteral("工作")), "root folder did not load");
     folderRow(dialog, QStringLiteral("工作"))->findChild<QPushButton*>(
         QStringLiteral("cloudDriveFolderOpen"))->click();
-    require(waitForButton(dialog, QStringLiteral("cloudDriveNewFolder")), "folder did not load");
-    nameFolder(dialog, visibleButton(dialog, QStringLiteral("cloudDriveNewFolder")),
-               QStringLiteral("文档"));
+    require(waitForFolder(dialog, QStringLiteral("文档")), "nested folder did not load");
     folderRow(dialog, QStringLiteral("文档"))->findChild<QPushButton*>(
         QStringLiteral("cloudDriveFolderOpen"))->click();
-    require(waitForButton(dialog, QStringLiteral("cloudDriveNewFolder")), "nested folder did not load");
+    require(waitForButton(dialog, QStringLiteral("cloudDriveRefresh")), "nested folder did not load");
     require(waitForLabel(dialog, QStringLiteral("cloudDriveFolderPath"),
         QStringLiteral("我的云盘 / 工作 / 文档")), "nested path was incorrect");
 
@@ -520,7 +523,9 @@ int main(int argc, char** argv) {
         QString owner = QStringLiteral("author");
         MainWindow window(fakeApp);
         window.setMaiChatAccountIdProvider([&] { return owner; });
-        window.setVideoCircleAccessProvider([access] { return access; });
+        auto gallery = access;
+        gallery.authBaseUrl = base + QStringLiteral("/gallery");
+        window.setVideoCircleAccessProvider([gallery] { return gallery; });
         window.resize(1280, 820);
         window.show();
         auto* stack = window.findChild<QStackedWidget*>(QStringLiteral("contentStack"));
@@ -605,8 +610,48 @@ int main(int argc, char** argv) {
         // 此截图仅供检查 Qt 控件布局；真实原生视频合成由独立播放器录屏验收。
         require(player->grab().save(screenshots + QStringLiteral("/cloud-independent-player.png")),
                 "could not capture independent player controls");
+        // 键盘跨越真实播放窗口和分页边界，首尾不循环，连续图片复用同一画布。
+        const auto step = [&](QDialog* from, Qt::Key key, int target) {
+            require(from && from->isVisible(), "navigation lost the current preview");
+            from->activateWindow();
+            QTest::qWait(80);
+            QTest::keyClick(from, key);
+            const auto id = QStringLiteral("123e4567-e89b-42d3-a456-42661417400%1").arg(target);
+            QElapsedTimer elapsed;
+            elapsed.start();
+            while (elapsed.elapsed() < 5000) {
+                QTest::qWait(25);
+                for (auto* view : window.findChildren<QDialog*>()) {
+                    if (view->isVisible() && view->property("cloudMediaId").toString() == id)
+                        return view;
+                }
+            }
+            std::cerr << "missing gallery item " << target << std::endl;
+            require(false, "cloud navigation did not reach the expected media");
+            return static_cast<QDialog*>(nullptr);
+        };
+        auto* nextVideo = step(player, Qt::Key_Right, 4);
+        require(nextVideo == MaiFfplayVideoDialog::activeDialog(), "page boundary skipped a video");
+        auto* last = step(nextVideo, Qt::Key_Right, 3);
+        require(qobject_cast<ImagePreviewDialog*>(last), "page boundary did not open image");
+        require(step(last, Qt::Key_Right, 3) == last, "right boundary wrapped");
+        auto* video = step(last, Qt::Key_Left, 4);
+        video = step(video, Qt::Key_Left, 0);
+        require(video == MaiFfplayVideoDialog::activeDialog(), "left skipped a video");
+        auto* second = step(video, Qt::Key_Left, 2);
+        auto* first = step(second, Qt::Key_Left, 1);
+        require(first == second && step(first, Qt::Key_Left, 1) == first, "image window changed or wrapped");
+        require(step(first, Qt::Key_Right, 2) == first, "right did not reuse the image");
+        step(first, Qt::Key_Right, 0);
+        player = MaiFfplayVideoDialog::activeDialog();
+        require(player && player->isVisible(), "right skipped a video");
+        player->activateWindow();
+        QTest::qWait(80);
+        QTest::keyClick(player.data(), Qt::Key_Left);
         player->close();
+        require(waitForButton(*drive, QStringLiteral("cloudDriveRefresh")), "pending image request blocked list");
         QTest::qWait(100);
+        require(!waitForImagePreview(*drive, 150), "late response reopened a closed preview");
         require(!MaiFfplayVideoDialog::activeDialog() && mediaRow(*drive, QStringLiteral("video")),
                 "closing playback lost the cloud list");
         openMedia(*drive, QStringLiteral("video"));
@@ -630,7 +675,7 @@ int main(int argc, char** argv) {
     confirmation.start();
     folderRow(dialog, QStringLiteral("文档"))->findChild<QPushButton*>(
         QStringLiteral("cloudDriveFolderDelete"))->click();
-    require(waitForButton(dialog, QStringLiteral("cloudDriveNewFolder")), "folder delete did not finish");
+    require(waitForButton(dialog, QStringLiteral("cloudDriveRefresh")), "folder delete did not finish");
     require(!folderRow(dialog, QStringLiteral("文档")), "empty folder remained visible");
     visibleButton(dialog, QStringLiteral("cloudDriveRootFolder"))->click();
     require(waitForFolder(dialog, QStringLiteral("工作")), "root folder did not load");
@@ -639,7 +684,7 @@ int main(int argc, char** argv) {
     confirmation.start();
     folderRow(dialog, QStringLiteral("工作"))->findChild<QPushButton*>(
         QStringLiteral("cloudDriveFolderDelete"))->click();
-    require(waitForButton(dialog, QStringLiteral("cloudDriveNewFolder")), "root cleanup did not finish");
+    require(waitForButton(dialog, QStringLiteral("cloudDriveRefresh")), "root cleanup did not finish");
 
     confirmation.start();
     dialog.openDrive(imageSource);
@@ -676,7 +721,7 @@ int main(int argc, char** argv) {
     mutableAccess.accountId = authorId;
     CloudDriveDialog switching([&] { return mutableAccess; },
         [&] { return currentAccount; },
-        [](std::shared_ptr<MaiCloudVod>, const QString&) {});
+        {});
     confirmation.start();
     switching.openDrive(largeFile);
     const QString key = QString::fromLatin1(QCryptographicHash::hash(
@@ -723,7 +768,7 @@ int main(int argc, char** argv) {
     restored.accountId = authorId;
     CloudDriveDialog resumed([restored] { return restored; },
         [authorId] { return authorId; },
-        [](std::shared_ptr<MaiCloudVod>, const QString&) {}, nullptr,
+        {}, nullptr,
         [&movedFile](const QString&) { return movedFile; });
     resumed.openDrive();
     require(waitForButton(resumed, QStringLiteral("cloudDriveResume")),

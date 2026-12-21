@@ -22,6 +22,8 @@ class ImagePreviewDialog final : public QDialog {
 public:
     explicit ImagePreviewDialog(const QString& imagePath, QWidget* parent = nullptr);
     explicit ImagePreviewDialog(const QPixmap& image, QWidget* parent = nullptr);
+    // 切换云盘图片时保留窗口和画布，按新图重新计算衬底、缩放及居中位置。
+    void replaceImage(const QPixmap& image);
     void setCloseHandler(std::function<bool()> handler);
     const QPixmap& sourceImage() const {
         return image_;

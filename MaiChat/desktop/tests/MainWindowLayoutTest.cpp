@@ -1911,10 +1911,10 @@ void MainWindowLayoutTest::windowsCaptionStaysInTitleBarAbovePageActions() {
     if (!capture.isEmpty()) QVERIFY(window.grab().save(QString::fromUtf8(capture)));
 
     window.findChild<QPushButton*>(QStringLiteral("cloudNavButton"))->click();
-    auto* upload = window.findChild<QPushButton*>(QStringLiteral("cloudDriveUpload"));
-    QVERIFY(upload);
-    QTRY_VERIFY(upload->isVisible());
-    QTRY_VERIFY(mapped(upload).top() > mapped(titleBar).bottom());
+    auto* hint = window.findChild<QLabel*>(QStringLiteral("cloudDriveUploadHint"));
+    QVERIFY(hint);
+    QTRY_VERIFY(hint->isVisible());
+    QTRY_VERIFY(mapped(hint).top() > mapped(titleBar).bottom());
     window.findChild<QPushButton*>(QStringLiteral("contactsNavButton"))->click();
     auto* directory = window.findChild<QListWidget*>(QStringLiteral("contactsList"));
     QVERIFY(directory);

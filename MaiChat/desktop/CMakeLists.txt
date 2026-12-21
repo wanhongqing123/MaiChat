@@ -1739,6 +1739,8 @@ if(APPLE AND TARGET maiagent_obs_metal)
       ${CMAKE_CURRENT_BINARY_DIR}/maiagent/Graphics/data/video_conversion.effect
     DEPENDS maiagent_graphics_data)
   add_dependencies(MaiFfplayVideoDialogTest maiagent_obs_metal maichat_media_effects)
+  # 在 Cocoa 下云盘用例同样通过原生播放器渲染真实视频帧。
+  add_dependencies(cloud_drive_dialog_test maiagent_obs_metal maichat_media_effects)
   enable_language(OBJC)
   add_executable(MaiGraphicsPresenterMacTests
     ../Media/tests/MaiGraphicsPresenterMacTests.m)

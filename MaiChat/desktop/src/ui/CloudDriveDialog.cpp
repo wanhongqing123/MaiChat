@@ -9,7 +9,6 @@
 #include "MaiCloudVod.h"
 #include "MaiCurlDownload.h"
 #include "ui/AppMessageDialog.h"
-#include "ui/AppTextInputDialog.h"
 #include "ui/ImagePreviewDialog.h"
 #include "ui/DesktopCloudVod.h"
 
@@ -37,6 +36,7 @@
 #include <QResource>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QShortcut>
 #include <QSet>
 #include <QStandardPaths>
 #include <QStyle>
@@ -311,19 +311,13 @@ CloudDriveDialog::CloudDriveDialog(AccessProvider access, AccountIdProvider acco
     UiZoom::setStyle(heading, QStringLiteral("font-size: @title;font-weight:700;"));
     header->addWidget(heading);
     header->addStretch();
-    newFolderButton_ = new QPushButton(QStringLiteral("新建文件夹"), this);
-    newFolderButton_->setObjectName(QStringLiteral("cloudDriveNewFolder"));
-    connect(newFolderButton_, &QPushButton::clicked, this, &CloudDriveDialog::createFolder);
-    header->addWidget(newFolderButton_);
-    uploadButton_ = new QPushButton(QStringLiteral("上传"), this);
-    uploadButton_->setToolTip(QStringLiteral("上传图片或视频"));
-    uploadButton_->setObjectName(QStringLiteral("cloudDriveUpload"));
-    connect(uploadButton_, &QPushButton::clicked, this, [this] {
-        const QString file = QFileDialog::getOpenFileName(this, QStringLiteral("选择图片或视频"), {},
-            QStringLiteral("图片和视频 (*.jpg *.jpeg *.png *.webp *.heic *.mp4 *.mov *.m4v)"));
-        if (!file.isEmpty()) startUpload(file);
-    });
-    header->addWidget(uploadButton_);
+    // 新增文件由创作中心发起，云盘仍负责浏览和管理已有传输。
+    auto* hint = new QLabel(QStringLiteral("请通过创作中心上传文件"), this);
+    hint->setObjectName(QStringLiteral("cloudDriveUploadHint"));
+    hint->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    hint->setWordWrap(true);
+    UiZoom::setStyle(hint, QStringLiteral("font-size: @detail;color:#737373;"));
+    header->addWidget(hint);
     auto* close = new QPushButton(QStringLiteral("关闭"), this);
     connect(close, &QPushButton::clicked, this, &QWidget::close);
     if (embedded_) close->hide();
@@ -497,8 +491,6 @@ void CloudDriveDialog::setStatus(const QString& message, bool error) {
 
 void CloudDriveDialog::setBusy(bool busy, const QString& message) {
     busy_ = busy;
-    uploadButton_->setEnabled(!busy);
-    newFolderButton_->setEnabled(!busy && sameAccount());
     refreshButton_->setEnabled(!busy && sameAccount());
     rootFolderButton_->setEnabled(!busy && !currentFolderId_.isEmpty());
     parentFolderButton_->setEnabled(!busy && !currentFolderId_.isEmpty());
@@ -575,7 +567,7 @@ void CloudDriveDialog::renderCheckpoints(const QJsonArray& uploads) {
     }
 }
 
-void CloudDriveDialog::refresh(bool append) {
+void CloudDriveDialog::refresh(bool append, QDialog* advanceFrom) {
     if (busy_ || !sameAccount()) return;
     if (append && nextCursor_.isEmpty()) return;
     if (!append) resetThumbnails();
@@ -590,7 +582,8 @@ void CloudDriveDialog::refresh(bool append) {
     setBusy(true, QStringLiteral("正在读取云盘…"));
     auto* watcher = new QFutureWatcher<Reply>(this);
     connect(watcher, &QFutureWatcher<Reply>::finished, this,
-            [this, watcher, generation, account, append] {
+            [this, watcher, generation, account, append, priorCursor = cursor,
+             origin = QPointer<QDialog>(advanceFrom)] {
         const Reply reply = watcher->result();
         watcher->deleteLater();
         if (generation != generation_) return;
@@ -620,6 +613,9 @@ void CloudDriveDialog::refresh(bool append) {
         moreButton_->setEnabled(!nextCursor_.isEmpty());
         setStatus(refreshNotice_, !refreshNotice_.isEmpty());
         refreshNotice_.clear();
+        // 翻到列表末尾时复用正常分页。关闭预览或服务端重复游标时不继续请求。
+        if (origin && origin->isVisible() && priorCursor != nextCursor_)
+            navigatePreview(origin, 1, false);
     });
     watcher->setFuture(QtConcurrent::run([access, cursor, folderId, append, cancel] {
         QJsonArray folders;
@@ -681,30 +677,12 @@ void CloudDriveDialog::navigateToFolder(const QString& folderId) {
     refresh();
 }
 
-void CloudDriveDialog::createFolder() {
-    if (busy_ || !sameAccount()) return;
-    AppTextInputDialog::Options options;
-    options.title = QStringLiteral("新建文件夹");
-    options.description = QStringLiteral("创建位置：%1").arg(folderPath(currentFolderId_));
-    options.placeholder = QStringLiteral("文件夹名称");
-    options.confirmText = QStringLiteral("创建");
-    bool accepted = false;
-    const QString name = AppTextInputDialog::getText(this, options, &accepted).trimmed();
-    if (!accepted) return;
-    if (name.isEmpty()) { setStatus(QStringLiteral("请输入文件夹名称。"), true); return; }
-    mutateFolder(MAI_CLOUD_DRIVE_CREATE_FOLDER,
-        {{QStringLiteral("name"), name}, {QStringLiteral("parent_id"), currentFolderId_}});
-}
-
 void CloudDriveDialog::deleteFolder(const QString& folderId, const QString& name) {
     if (busy_ || !sameAccount()) return;
     if (!AppMessageDialog::confirm(this, QStringLiteral("删除文件夹"),
         QStringLiteral("删除“%1”？只能删除空文件夹，其中的文件不会被删除。")
             .arg(name), QStringLiteral("删除"), true)) return;
-    mutateFolder(MAI_CLOUD_DRIVE_DELETE_FOLDER, {{QStringLiteral("folder_id"), folderId}});
-}
-
-void CloudDriveDialog::mutateFolder(int action, const QJsonObject& payload) {
+    // 弹窗期间可能切换账号，确认后再次核对当前归属。
     if (busy_ || !sameAccount()) return;
     const DesktopVideoCircleAccess access = accessProvider_();
     const auto cancel = std::shared_ptr<MaiCloudDriveCancel>(
@@ -723,8 +701,9 @@ void CloudDriveDialog::mutateFolder(int action, const QJsonObject& payload) {
         if (!reply.ok()) { setStatus(reply.error, true); return; }
         refresh();
     });
-    watcher->setFuture(QtConcurrent::run([access, action, payload, cancel] {
-        return request(access, action, payload, cancel.get());
+    watcher->setFuture(QtConcurrent::run([access, folderId, cancel] {
+        return request(access, MAI_CLOUD_DRIVE_DELETE_FOLDER,
+                       {{QStringLiteral("folder_id"), folderId}}, cancel.get());
     }));
 }
 
@@ -1014,7 +993,45 @@ void CloudDriveDialog::startUpload(const QString& sourcePath,
     }));
 }
 
-void CloudDriveDialog::startPlayback(const QString& videoId, const QString& name) {
+// 快捷键跟着预览窗口释放。其他来源的播放器保留方向键快进和快退。
+void CloudDriveDialog::bindPreview(QDialog* preview, const QString& mediaId) {
+    preview->setProperty("cloudMediaId", mediaId);
+    const auto account = openedAccountId_;
+    const auto folder = currentFolderId_;
+    for (int step : {-1, 1}) {
+        auto* key = new QShortcut(QKeySequence(step < 0 ? Qt::Key_Left : Qt::Key_Right), preview);
+        key->setAutoRepeat(false);
+        connect(key, &QShortcut::activated, this, [this, preview, account, folder, step] {
+            if (openedAccountId_ == account && currentFolderId_ == folder)
+                navigatePreview(preview, step);
+        });
+    }
+}
+
+void CloudDriveDialog::navigatePreview(QDialog* preview, int step, bool allowPaging) {
+    if (busy_ || !isVisible() || !preview->isVisible() || !sameAccount()) return;
+    const auto current = preview->property("cloudMediaId").toString();
+    // 以页面实际顺序为准。文件夹和空白占位不参与，图片和视频不分组。
+    bool found = false;
+    for (int i = step > 0 ? 0 : videoRows_->count() - 1;
+         i >= 0 && i < videoRows_->count(); i += step) {
+        QWidget* row = videoRows_->itemAt(i)->widget();
+        if (!row) continue;
+        const auto id = row->property("mediaId").toString();
+        if (id.isEmpty()) continue;
+        if (id == current) { found = true; continue; }
+        if (!found) continue;
+        if (row->property("mediaType").toString() == QStringLiteral("image"))
+            startImagePreview(id, preview);
+        else
+            startPlayback(id, row->accessibleName(), preview);
+        return;
+    }
+    if (found && step > 0 && allowPaging && !nextCursor_.isEmpty())
+        refresh(true, preview);
+}
+
+void CloudDriveDialog::startPlayback(const QString& videoId, const QString& name, QDialog* previous) {
     if (busy_ || !sameAccount()) return;
     const DesktopVideoCircleAccess access = accessProvider_();
     const auto cancel = std::shared_ptr<MaiCloudDriveCancel>(
@@ -1031,21 +1048,27 @@ void CloudDriveDialog::startPlayback(const QString& videoId, const QString& name
     setBusy(true, QStringLiteral("正在连接视频，获取开头片段…"));
     auto* watcher = new QFutureWatcher<Reply>(this);
     connect(watcher, &QFutureWatcher<Reply>::finished, this,
-            [this, watcher, generation, name] {
+            [this, watcher, generation, name, videoId, switching = previous != nullptr,
+             origin = QPointer<QDialog>(previous)] {
         const Reply reply = watcher->result();
         watcher->deleteLater();
         if (generation != generation_) return;
         requestCancel_.reset();
         vodCancel_.reset();
         setBusy(false);
-        if (!sameAccount() || !isVisible()) return;
+        if (!sameAccount() || !isVisible() || (switching && (!origin || !origin->isVisible()))) return;
         if (!reply.ok() || !reply.vod) {
             setStatus(reply.error.isEmpty() ? QStringLiteral("无法打开云盘视频，请重试。") :
                 reply.error, true);
             return;
         }
         setStatus(QString());
-        if (play_) play_(reply.vod, name);
+        if (auto* player = play_ ? play_(reply.vod, name) : nullptr) {
+            if (origin && origin != player && origin->isVisible()) origin->close();
+            bindPreview(player, videoId);
+            player->raise();
+            player->activateWindow();
+        }
     });
     watcher->setFuture(QtConcurrent::run([access, videoId, cancel, vodCancel] {
         Reply reply;
@@ -1124,7 +1147,7 @@ void CloudDriveDialog::saveVideo(const QString& videoId, const QString& name) {
     }));
 }
 
-void CloudDriveDialog::startImagePreview(const QString& mediaId) {
+void CloudDriveDialog::startImagePreview(const QString& mediaId, QDialog* previous) {
     if (busy_ || !sameAccount()) return;
     const QString cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
     if (cache.isEmpty() || !QDir().mkpath(cache)) {
@@ -1149,23 +1172,33 @@ void CloudDriveDialog::startImagePreview(const QString& mediaId) {
     setBusy(true, QStringLiteral("正在打开图片…"));
     auto* watcher = new QFutureWatcher<ImageReply>(this);
     connect(watcher, &QFutureWatcher<ImageReply>::finished, this,
-            [this, watcher, generation] {
+            [this, watcher, generation, mediaId, switching = previous != nullptr,
+             origin = QPointer<QDialog>(previous)] {
         const ImageReply image = watcher->result();
         watcher->deleteLater();
         if (generation != generation_) return;
         requestCancel_.reset();
         downloadCancel_.reset();
         setBusy(false);
-        if (!sameAccount() || !isVisible()) return;
+        if (!sameAccount() || !isVisible() || (switching && (!origin || !origin->isVisible()))) return;
         if (!image.reply.ok()) { setStatus(image.reply.error, true); return; }
         if (image.image.isNull()) {
             setStatus(QStringLiteral("图片无法解码，请检查文件格式。"), true);
             return;
         }
         setStatus(QString());
-        auto* preview = new ImagePreviewDialog(QPixmap::fromImage(image.image), this);
+        const QPixmap pixels = QPixmap::fromImage(image.image);
+        if (pixels.isNull()) { setStatus(QStringLiteral("图片无法显示，请稍后重试。"), true); return; }
+        if (auto* current = qobject_cast<ImagePreviewDialog*>(origin.data())) {
+            current->replaceImage(pixels);
+            current->setProperty("cloudMediaId", mediaId);
+            return;
+        }
+        auto* preview = new ImagePreviewDialog(pixels, this);
         preview->setObjectName(QStringLiteral("cloudDriveImagePreview"));
         preview->setAttribute(Qt::WA_DeleteOnClose);
+        bindPreview(preview, mediaId);
+        if (origin) origin->close();
         preview->show();
     });
     watcher->setFuture(QtConcurrent::run([access, mediaId, target, temporary,

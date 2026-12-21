@@ -390,6 +390,7 @@ int main(int argc, char** argv) {
             [&] { return credentials.accountId; },
             [&](std::shared_ptr<MaiCloudVod> source, const QString&) {
                 playedSource = std::move(source);
+                return nullptr;
             });
         dialog.openDrive();
         if (!waitFor([&] { return visibleText(dialog,

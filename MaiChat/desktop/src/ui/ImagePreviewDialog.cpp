@@ -56,6 +56,8 @@ class ImagePreviewCanvas final : public QLabel {
 public:
     ImagePreviewCanvas(const QPixmap& image, QWidget* parent) : QLabel(parent), image_(image) {}
 
+    void setImage(const QPixmap& image) { image_ = image; }
+
     void setImageRect(const QRectF& rect) {
         imageRect_ = rect;
         update();
@@ -118,23 +120,10 @@ ImagePreviewDialog::ImagePreviewDialog(const QPixmap& image, QWidget* parent) : 
     setWindowFlag(Qt::FramelessWindowHint);
     setModal(true);
     setSizeGripEnabled(true);
-    // 只改变显示衬底，原图和其透明像素保持不变；不透明图片继续使用原暗色画布。
-    const bool transparent = hasTransparentPixels(image_);
-    // 纯白衬底会让白底透明图与背景融合；改用浅灰保证任何图片都有轮廓。
-    canvasColor_ = transparent ? QColor(QStringLiteral("#ededed")) : QColor(10, 10, 10);
     setObjectName(QStringLiteral("imagePreviewDialog"));
-    // The media canvas reaches the window edge, including transparent artwork.
     setProperty("maichatFixedDark", true);
-    UiPalette::setStyleSheet(this, QStringLiteral("QDialog#imagePreviewDialog {background:%1;border:0;} QLabel {color:%2;}")
-                      .arg(canvasColor_.name(), transparent ? QStringLiteral("#171717") : QStringLiteral("#ffffff")));
-
     imageLabel_ = new ImagePreviewCanvas(image_, this);
     imageLabel_->setObjectName(QStringLiteral("imagePreviewCanvas"));
-    // The custom paint path draws source pixels only; QWidget fills the same
-    // opaque/alpha backing before that paint, without recoloring the image.
-    QPalette canvasPalette = imageLabel_->palette();
-    canvasPalette.setColor(QPalette::Window, canvasColor_);
-    imageLabel_->setPalette(canvasPalette);
     imageLabel_->setAutoFillBackground(true);
     imageLabel_->setAlignment(Qt::AlignCenter);
     imageLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
@@ -161,7 +150,22 @@ ImagePreviewDialog::ImagePreviewDialog(const QPixmap& image, QWidget* parent) : 
     } else {
         resize(320, 240);
     }
-    updateImage();
+    replaceImage(image);
+}
+
+void ImagePreviewDialog::replaceImage(const QPixmap& image) {
+    image_ = image;
+    const bool transparent = hasTransparentPixels(image_);
+    canvasColor_ = transparent ? QColor(QStringLiteral("#ededed")) : QColor(10, 10, 10);
+    UiPalette::setStyleSheet(this, QStringLiteral("QDialog#imagePreviewDialog {background:%1;border:0;} QLabel {color:%2;}")
+        .arg(canvasColor_.name(), transparent ? QStringLiteral("#171717") : QStringLiteral("#ffffff")));
+    QPalette palette = imageLabel_->palette();
+    palette.setColor(QPalette::Window, canvasColor_);
+    imageLabel_->setPalette(palette);
+    static_cast<ImagePreviewCanvas*>(imageLabel_)->setImage(image_);
+    mousePressed_ = pressWasZoomed_ = dragging_ = false;
+    previousViewport_ = {};
+    resetImageView();
 }
 
 void ImagePreviewDialog::setCloseHandler(std::function<bool()> handler) {
