@@ -332,6 +332,7 @@ private slots:
     void peerSwitchKeepsTheLatestMessageStableDuringDeferredHistoryFill();
     void attachmentTimestampsStayInsideAndLocalVideoRepairsAnOldPlaceholder();
     void remoteImToolCardUpdatesInPlaceAndRetainsDisclosure();
+    void remoteImExternalToolsPreserveShellCount();
     void remoteImToolCommandsGroupAndCollapseByDefault();
     void remoteImSingleToolSummaryAndThreeDetailFields();
     void remoteImToolGroupRetainsDisclosureAcrossIncrementalUpdates();
@@ -3147,20 +3148,10 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
             QVERIFY(status->isVisible() && start->isEnabled());
             if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".missing.png"));
         }
-        // Exercise one-click discovery with a disposable executable name.
-        // Never let the test fall through to a real installation.
-        QTemporaryDir bin;
-        QVERIFY(bin.isValid());
-        QVERIFY(QFile::link(fixture, bin.filePath("codex")));
-        const auto oldPath = qgetenv("PATH");
-        const auto restorePath = qScopeGuard([oldPath] { qputenv("PATH", oldPath); });
-        qputenv("PATH", bin.path().toUtf8() + ":" + oldPath);
-        QVERIFY(QFileInfo(HostCodexTransport::locate()) == QFileInfo(fixture));
-#else
-        // Run from an isolated staging folder with the fixture placed in
-        // the same relative location as the production CLI.
-        QCOMPARE(QFileInfo(HostCodexTransport::locate()), QFileInfo(fixture));
+        // The macOS fixture is staged under the isolated test process's
+        // connector directory, exactly like the packaged Windows fixture.
 #endif
+        QCOMPARE(QFileInfo(HostCodexTransport::locate()), QFileInfo(fixture));
         // The first page contains only external threads. The connector
         // must still reach the second page before displaying or syncing it.
         const auto previousPage = qgetenv("MAICHAT_TEST_EXTERNAL_PAGE");
@@ -8727,6 +8718,46 @@ void MainWindowLayoutTest::remoteImSingleToolSummaryAndThreeDetailFields() {
     QCOMPARE(AgentToolDetailRow::workingDirectoryText("shell", input,
         QStringLiteral("{\"initial_working_directory\":\"/owned/actual\"}")), QStringLiteral("/owned/actual"));
     QCOMPARE(AgentToolDetailRow::parametersText("shell", input + " trailing error"), input + " trailing error");
+}
+
+void MainWindowLayoutTest::remoteImExternalToolsPreserveShellCount() {
+    ScopedNotificationSettings settings;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app("owner", std::move(client),
+        std::make_unique<LocalMessageDatabase>(directory.filePath("external-tools.db")));
+    app.connectToService(123456, "owned-test-signature");
+    QTRY_VERIFY(app.connectionReady());
+    app.addContact("peer", QStringLiteral("测试电脑"));
+    app.selectPeer("peer");
+    MainWindow window(app);
+    window.resize(1050, 660);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    for (int i = 0; i < 8; ++i) {
+        const QString id = QStringLiteral("call-%1").arg(i);
+        for (int phase = 0; phase <= 1; ++phase) {
+            auto event = imToolGroupFixtureEvent(phase ? "tool_completed" : "tool_started", id, phase);
+            if (i < 2) {
+                event["toolType"] = "webSearch";
+                event["item"] = QJsonObject{{"id", id}, {"type", "webSearch"}, {"query", "Codex"}};
+            } else if (i == 7 && phase) {
+                auto item = event["item"].toObject();
+                item["exitCode"] = 1;
+                item["status"] = "failed";
+                event["item"] = item;
+            }
+            deliverImToolGroupFixture(fake, event, id + QString::number(phase));
+        }
+    }
+    QTRY_COMPARE(currentImToolGroupSummaries(window).size(), 1);
+    auto* summary = currentImToolGroupSummaries(window).first();
+    QTRY_COMPARE(summary->property("toolGroupCount").toInt(), 8);
+    QVERIFY2(summary->text().contains("工具调用 2 次 · Shell 执行 6 次 · 有失败"), qPrintable(summary->text()));
+    QVERIFY(!summary->text().contains("内置"));
+    QVERIFY(captureImToolGroupFixture(window, QStringLiteral("external-tools")));
 }
 
 void MainWindowLayoutTest::remoteImToolCommandsGroupAndCollapseByDefault() {

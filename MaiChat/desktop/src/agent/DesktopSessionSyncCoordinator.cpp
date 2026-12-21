@@ -769,7 +769,8 @@ void DesktopSessionSyncCoordinator::clearConnectorHistory(const QString& room, C
 }
 
 void DesktopSessionSyncCoordinator::setConnectorCreateHandler(ConnectorCreate handler, ConnectorCommand commands,
-                                                              ConnectorWorkspace workspace) {
+                                                              ConnectorWorkspace workspace, QString defaultDirectory) {
+    connectorDefaultDirectory_ = std::move(defaultDirectory);
     connectorWorkspace_ = std::move(workspace);
     connectorCommand_ = std::move(commands);
     connectorCreate_ = std::move(handler);

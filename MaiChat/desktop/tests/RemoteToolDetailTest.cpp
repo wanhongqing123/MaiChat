@@ -216,6 +216,17 @@ void deliver(RemoteAgentPanel& panel, const Read& read, const QJsonObject& resul
 class RemoteToolDetailTest final : public QObject {
     Q_OBJECT
 private slots:
+    void externalToolsNeverClaimBuiltinOrigin() {
+        const auto origin = AgentToolOrigin::External;
+        QCOMPARE(agentToolGroupTitle({"completed","completed"}, {"webSearch","webSearch"}, origin),
+                 QStringLiteral("工具调用 2 次 · 已完成"));
+        QCOMPARE(agentToolGroupTitle({"completed","error","completed"}, {"webSearch","commandExecution","dynamicToolCall"}, origin),
+                 QStringLiteral("工具调用 2 次 · Shell 执行 1 次 · 有失败"));
+        QCOMPARE(agentToolGroupTitle({"running"}, {"exec_command"}, origin),
+                 QStringLiteral("Shell 执行 1 次 · 运行中"));
+        QCOMPARE(agentToolGroupTitle({"completed"}, {"file_read"}, AgentToolOrigin::NativeAgent),
+                 QStringLiteral("内置工具调用 1 次 · 已完成"));
+    }
     void replyUsesClickedMessageAndPersistsOwnerCommand();
     void replyCancelAndOwnerChangeKeepDraftWithoutLeakingReference_data();
     void replyCancelAndOwnerChangeKeepDraftWithoutLeakingReference();

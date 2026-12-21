@@ -422,6 +422,7 @@ private slots:
     void remoteQuestionPartsInterleaveWithLaterParentProgress();
     void remoteOldOwnerUpdatesStayOutsideRootHistoryCursor();
     void remoteNativeToolRunKeepsEachSource();
+    void remoteConnectorUsesExternalToolLabels();
     void remoteToolGroupsKeepMetadataOutsideOrdinaryText();
     void remoteToolGroupsRetainExpandedObjectsDuringUpdatesAndPrepend();
     void remoteLegacyToolSnapshotsSplitAtQuestionsAndMediaWithoutLeakingDetails();
@@ -5497,6 +5498,29 @@ void DesktopSessionSyncHostTest::remoteOldOwnerUpdatesStayOutsideRootHistoryCurs
     QCOMPARE(view->selectedText().count(QStringLiteral("Older half stays paged out")), 1);
 }
 
+void DesktopSessionSyncHostTest::remoteConnectorUsesExternalToolLabels() {
+    QTemporaryDir spool;
+    QVERIFY(spool.isValid());
+    RemoteAgentPanel panel(nullptr, spool.filePath("external.json"));
+    panel.resize(940, 780);
+    const auto owner = modelOwner("hcx_owned_connector");
+    panel.show();
+    panel.openSession(owner);
+    const auto message = [](QString id, QString tool, int created) {
+        const QJsonObject item{{"id",id},{"kind","tool"},{"tool",tool},{"state","completed"}};
+        return QJsonObject{{"id",id},{"role","assistant"},{"turnId","turn"},{"created",created},
+                           {"parts",QJsonArray{item}}};
+    };
+    QJsonArray rows{message("search", "webSearch", 1000), message("cmd", "commandExecution", 1001)};
+    panel.receivePayload(owner, "history_page", {{"ok", true}, {"messages", rows}});
+    QTRY_COMPARE(panel.findChildren<QFrame*>("remoteIMToolCard").size(), 1);
+    auto* card = panel.findChild<QFrame*>("remoteIMToolCard");
+    auto* summary = card->findChild<QPushButton*>("agentToolGroupDisclosure");
+    QVERIFY(summary);
+    QVERIFY2(summary->text().contains("工具调用 1 次 · Shell 执行 1 次 · 已完成"), qPrintable(summary->text()));
+    QVERIFY(!summary->text().contains("内置"));
+}
+
 void DesktopSessionSyncHostTest::remoteNativeToolRunKeepsEachSource() {
     QTemporaryDir spool;
     RemoteAgentPanel panel(nullptr, spool.filePath("outbox.json"));
@@ -5587,6 +5611,19 @@ void DesktopSessionSyncHostTest::remoteNativeToolRunKeepsEachSource() {
     }
 }
 
+// The timeline hosts independent text controls. Reading its own selection
+// skips them, so check the mounted Markdown bodies in their actual order.
+static QString selectedToolTranscriptText(MarkdownView* view, bool select) {
+    QStringList pieces;
+    for (auto* row : view->orderedWidgets()) {
+        for (auto* body : row->findChildren<MarkdownLabel*>("messageMarkdownView")) {
+            if (select) body->selectAll();
+            pieces.append(body->selectedText());
+        }
+    }
+    return pieces.join(QLatin1Char('\n'));
+}
+
 void DesktopSessionSyncHostTest::remoteToolGroupsKeepMetadataOutsideOrdinaryText() {
     // Exercise the real remote transcript renderer using only an owner snapshot;
     // tools have no locally available arguments/results and must stay separate
@@ -5633,25 +5670,26 @@ void DesktopSessionSyncHostTest::remoteToolGroupsKeepMetadataOutsideOrdinaryText
     panel.receivePayload(owner, QStringLiteral("history_page"),
                          {{QStringLiteral("ok"), true}, {QStringLiteral("messages"), QJsonArray{message}}});
     panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
     auto* view = panel.findChild<MarkdownView*>();
     QVERIFY(view);
-    const auto groups = panel.findChildren<QFrame*>(QStringLiteral("remoteAgentToolGroup"));
+    const auto groups = panel.findChildren<QFrame*>(QStringLiteral("remoteIMToolCard"));
     QCOMPARE(groups.size(), 2);
-    QVERIFY(view->contains(QStringLiteral("remote-tool-group:part_style_shell")));
-    QVERIFY(view->contains(QStringLiteral("remote-tool-group:part_style_last")));
-    auto* first = groups.first()->findChild<QAbstractButton*>(QStringLiteral("remoteAgentToolGroupDisclosure"));
-    auto* second = groups.last()->findChild<QAbstractButton*>(QStringLiteral("remoteAgentToolGroupDisclosure"));
+    QVERIFY(view->contains(QStringLiteral("remote-tool:msg_remote_tool_style") + QChar(0x1f) + QStringLiteral("part_style_shell")));
+    QVERIFY(view->contains(QStringLiteral("remote-tool:msg_remote_tool_style") + QChar(0x1f) + QStringLiteral("part_style_last")));
+    auto* first = groups.first()->findChild<QAbstractButton*>(QStringLiteral("agentToolGroupDisclosure"));
+    auto* second = groups.last()->findChild<QAbstractButton*>(QStringLiteral("agentToolGroupDisclosure"));
     QVERIFY(first && second);
     // Remote snapshots use the same built-in/shell counts as local groups;
     // classification changes metadata only, not the selectable answer text.
-    QCOMPARE(first->text(), QStringLiteral("⌘  内置工具调用 1 次 · shell 调用 1 次 · 运行中"));
-    QCOMPARE(second->text(), QStringLiteral("⌘  shell 调用 1 次 · 已完成"));
+    QCOMPARE(first->text(), QStringLiteral("⌘  内置工具调用 1 次 · Shell 执行 1 次 · 运行中"));
+    QCOMPARE(second->text(), QStringLiteral("⌘  Shell 执行 1 次 · 已完成"));
     QCOMPARE(first->font().pixelSize(), UiZoom::textPixels(UiZoom::TextRole::Metadata));
     QVERIFY(first->font().pixelSize() < UiZoom::textPixels(UiZoom::TextRole::Body));
     QTRY_VERIFY(first->palette().color(QPalette::ButtonText).lightness() > 100);
-    const auto details = groups.first()->findChildren<QLabel*>(QStringLiteral("remoteAgentToolDetail"));
-    QCOMPARE(details.size(), 2);
-    for (QLabel* detail : details) QVERIFY(!detail->isVisibleTo(groups.first()));
+    // Run members are created lazily and carry identity on their own disclosures.
+    for (auto* button : groups.first()->findChildren<QPushButton*>("remoteAgentToolDisclosure"))
+        QVERIFY(!button->isVisibleTo(groups.first()));
     const QString capture = qEnvironmentVariable("MAICHAT_REMOTE_TOOLS_CAPTURE_DIR");
     if (!capture.isEmpty()) {
         QCoreApplication::processEvents();
@@ -5659,20 +5697,21 @@ void DesktopSessionSyncHostTest::remoteToolGroupsKeepMetadataOutsideOrdinaryText
         QVERIFY(panel.grab().save(QDir(capture).filePath(QStringLiteral("remote-tool-groups-collapsed.png"))));
     }
     first->click();
-    for (QLabel* detail : details) QVERIFY(detail->isVisibleTo(groups.first()));
-    QVERIFY(details.first()->text().contains(QStringLiteral("shell")));
+    const auto details = groups.first()->findChildren<QPushButton*>("remoteAgentToolDisclosure");
+    QCOMPARE(details.size(), 2);
+    for (auto* detail : details) QTRY_VERIFY(detail->isVisibleTo(groups.first()));
+    QVERIFY(details.first()->text().contains(QStringLiteral("Shell")));
     QVERIFY(details.last()->text().contains(QStringLiteral("file_grep")));
     const QStringList rows{QStringLiteral("msg_remote_tool_style"),
-                           QStringLiteral("remote-tool-group:part_style_shell"),
+                           QStringLiteral("remote-tool:msg_remote_tool_style") + QChar(0x1f) + QStringLiteral("part_style_shell"),
                            QStringLiteral("msg_remote_tool_style:segment:part_style_b"),
-                           QStringLiteral("remote-tool-group:part_style_last"),
+                           QStringLiteral("remote-tool:msg_remote_tool_style") + QChar(0x1f) + QStringLiteral("part_style_last"),
                            QStringLiteral("msg_remote_tool_style:segment:part_style_c")};
     for (int index = 0; index < rows.size(); ++index) {
         QVERIFY2(view->contains(rows[index]), qPrintable(rows[index]));
         if (index > 0) QVERIFY(view->itemRect(rows[index - 1]).bottom() <= view->itemRect(rows[index]).top());
     }
-    view->selectAll();
-    const QString ordinaryText = view->selectedText();
+    const QString ordinaryText = selectedToolTranscriptText(view, true);
     const int firstText = ordinaryText.indexOf(QStringLiteral("开始检查工作区。"));
     const int secondText = ordinaryText.indexOf(QStringLiteral("工作区干净，继续核对分支。"));
     const int finalText = ordinaryText.indexOf(QStringLiteral("分支已核对完成。"));
@@ -5720,30 +5759,31 @@ void DesktopSessionSyncHostTest::remoteToolGroupsRetainExpandedObjectsDuringUpda
     panel.receivePayload(owner, QStringLiteral("history_page"),
                          {{QStringLiteral("ok"), true}, {QStringLiteral("messages"), QJsonArray{message}}});
     panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
     auto* view = panel.findChild<MarkdownView*>();
     QVERIFY(view);
-    const auto groups = panel.findChildren<QFrame*>(QStringLiteral("remoteAgentToolGroup"));
+    const auto groups = panel.findChildren<QFrame*>(QStringLiteral("remoteIMToolCard"));
     QCOMPARE(groups.size(), 1);
     QFrame* group = groups.first();
-    auto* disclosure = group->findChild<QAbstractButton*>(QStringLiteral("remoteAgentToolGroupDisclosure"));
+    auto* disclosure = group->findChild<QAbstractButton*>(QStringLiteral("agentToolGroupDisclosure"));
     QVERIFY(disclosure);
     disclosure->click();
-    auto* detail = group->findChild<QLabel*>(QStringLiteral("remoteAgentToolDetail"));
+    auto* detail = group->findChild<QPushButton*>(QStringLiteral("remoteAgentToolDisclosure"));
     QVERIFY(detail && detail->isVisibleTo(group));
     tool.insert(QStringLiteral("state"), QStringLiteral("completed"));
     message.insert(QStringLiteral("parts"), QJsonArray{before, tool, after});
     const QJsonObject update{{QStringLiteral("ok"), true}, {QStringLiteral("messages"), QJsonArray{message}}};
     panel.receivePayload(owner, QStringLiteral("event"), update);
-    QCOMPARE(panel.findChildren<QFrame*>(QStringLiteral("remoteAgentToolGroup")), groups);
-    QCOMPARE(group->findChild<QAbstractButton*>(QStringLiteral("remoteAgentToolGroupDisclosure")), disclosure);
+    QCOMPARE(panel.findChildren<QFrame*>(QStringLiteral("remoteIMToolCard")), groups);
+    QCOMPARE(group->findChild<QAbstractButton*>(QStringLiteral("agentToolGroupDisclosure")), disclosure);
     QVERIFY(disclosure->text().contains(QStringLiteral("已完成")));
     QVERIFY(detail->isVisibleTo(group));
     // Replayed state is a no-op for the selected answer and embedded widgets.
-    view->selectAll();
-    const QString selected = view->selectedText();
+    const QString selected = selectedToolTranscriptText(view, true);
+    QVERIFY(!selected.isEmpty());
     panel.receivePayload(owner, QStringLiteral("event"), update);
-    QCOMPARE(view->selectedText(), selected);
-    QCOMPARE(panel.findChildren<QFrame*>(QStringLiteral("remoteAgentToolGroup")), groups);
+    QCOMPARE(selectedToolTranscriptText(view, false), selected);
+    QCOMPARE(panel.findChildren<QFrame*>(QStringLiteral("remoteIMToolCard")), groups);
     const QJsonObject older{{QStringLiteral("id"), QStringLiteral("msg_older_tool_history")},
                             {QStringLiteral("role"), QStringLiteral("assistant")},
                             {QStringLiteral("created"), 500},
@@ -5752,19 +5792,19 @@ void DesktopSessionSyncHostTest::remoteToolGroupsRetainExpandedObjectsDuringUpda
                                                     {QStringLiteral("text"), QStringLiteral("这是更早的会话记录。")}}}}};
     panel.receivePayload(owner, QStringLiteral("history_page"),
                          {{QStringLiteral("ok"), true}, {QStringLiteral("messages"), QJsonArray{older}}});
-    QCOMPARE(panel.findChildren<QFrame*>(QStringLiteral("remoteAgentToolGroup")), groups);
-    QCOMPARE(group->findChild<QAbstractButton*>(QStringLiteral("remoteAgentToolGroupDisclosure")), disclosure);
+    QCOMPARE(panel.findChildren<QFrame*>(QStringLiteral("remoteIMToolCard")), groups);
+    QCOMPARE(group->findChild<QAbstractButton*>(QStringLiteral("agentToolGroupDisclosure")), disclosure);
     QVERIFY(detail->isVisibleTo(group));
     const QStringList rows{QStringLiteral("msg_older_tool_history"), QStringLiteral("msg_stable_tool"),
-                           QStringLiteral("remote-tool-group:part_stable_tool"),
+                           QStringLiteral("remote-tool:msg_stable_tool") + QChar(0x1f) + QStringLiteral("part_stable_tool"),
                            QStringLiteral("msg_stable_tool:segment:part_stable_after")};
     for (int index = 0; index < rows.size(); ++index) {
         QVERIFY(view->contains(rows[index]));
         if (index > 0) QVERIFY(view->itemRect(rows[index - 1]).bottom() <= view->itemRect(rows[index]).top());
     }
-    view->selectAll();
-    QCOMPARE(view->selectedText().count(QStringLiteral("准备检查工作区。")), 1);
-    QCOMPARE(view->selectedText().count(QStringLiteral("工作区检查完成。")), 1);
+    const auto afterPrepend = selectedToolTranscriptText(view, true);
+    QCOMPARE(afterPrepend.count(QStringLiteral("准备检查工作区。")), 1);
+    QCOMPARE(afterPrepend.count(QStringLiteral("工作区检查完成。")), 1);
     view->clearSelection();
     QCoreApplication::processEvents();
     const QString capture = qEnvironmentVariable("MAICHAT_REMOTE_TOOLS_CAPTURE_DIR");
@@ -5784,18 +5824,18 @@ void DesktopSessionSyncHostTest::remoteToolGroupsRetainExpandedObjectsDuringUpda
     message.insert(QStringLiteral("parts"), QJsonArray{before, tool, after, lastTool, lastText});
     panel.receivePayload(owner, QStringLiteral("event"),
                          {{QStringLiteral("ok"), true}, {QStringLiteral("messages"), QJsonArray{message}}});
-    const auto splitGroups = panel.findChildren<QFrame*>(QStringLiteral("remoteAgentToolGroup"));
+    const auto splitGroups = panel.findChildren<QFrame*>(QStringLiteral("remoteIMToolCard"));
     QCOMPARE(splitGroups.size(), 2);
     QFrame* obsoleteGroup = splitGroups.last();
     QVERIFY(obsoleteGroup != group);
-    QVERIFY(!obsoleteGroup->isHidden());
+    QTRY_VERIFY(obsoleteGroup->isVisible());
     message.insert(QStringLiteral("parts"), QJsonArray{before, tool, lastTool, lastText});
     panel.receivePayload(owner, QStringLiteral("event"),
                          {{QStringLiteral("ok"), true}, {QStringLiteral("messages"), QJsonArray{message}}});
-    QVERIFY(obsoleteGroup->isHidden());  // Deliberately no processEvents after the merge.
-    QVERIFY(!view->contains(QStringLiteral("remote-tool-group:part_merge_tool")));
-    QVERIFY(view->contains(QStringLiteral("remote-tool-group:part_stable_tool")));
-    QCOMPARE(group->findChild<QAbstractButton*>(QStringLiteral("remoteAgentToolGroupDisclosure")), disclosure);
+    QVERIFY(!obsoleteGroup->isVisible());  // Deliberately no processEvents after the merge.
+    QVERIFY(!view->contains(QStringLiteral("remote-tool:msg_stable_tool") + QChar(0x1f) + QStringLiteral("part_merge_tool")));
+    QVERIFY(view->contains(QStringLiteral("remote-tool:msg_stable_tool") + QChar(0x1f) + QStringLiteral("part_stable_tool")));
+    QCOMPARE(group->findChild<QAbstractButton*>(QStringLiteral("agentToolGroupDisclosure")), disclosure);
     QVERIFY(detail->isVisibleTo(group));
 }
 

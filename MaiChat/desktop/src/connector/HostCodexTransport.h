@@ -4,15 +4,15 @@
 #include <QProcess>
 #include <memory>
 
-// A client of the user's external Codex installation. No embedded SDK or
-// MaiChat credential service participates in this optional desktop connection.
+// External Codex is a packaged CLI, independent of the embedded native agent.
 class HostCodexTransport final : public QObject {
     Q_OBJECT
   public:
     explicit HostCodexTransport(QObject* parent = nullptr);
     ~HostCodexTransport() override;
     static QString locate();
-    void start(const QString& executable, bool attach, const QString& socketPath = {});
+    static QString defaultWorkspace(const QString& account);
+    void start(const QString& executable, bool attach, const QString& socketPath, const QString& account);
     bool send(const QJsonObject& message);
     void stop();
 

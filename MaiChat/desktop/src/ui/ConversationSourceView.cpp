@@ -89,6 +89,20 @@ QString rowKey(const std::string& message, const std::string& part) {
     // so two messages may safely use the same part ID without sharing a row.
     return QString::number(message.size()) + QLatin1Char(':') + text(message) + text(part);
 }
+// Host tools without paged fields must not render the four blank Shell sections.
+// The search item carries a short display value, never the raw result payload.
+void setHostToolPreview(ConversationToolPresentation& tool, const MaiConversationPart& part) {
+    for (auto field : {ConversationToolField::Input, ConversationToolField::WorkingDirectory,
+                       ConversationToolField::Output, ConversationToolField::Error})
+        tool.fields[field].visible = false;
+    if (tool.toolName == "webSearch") {
+        tool.displayName = QObject::tr("网页搜索");
+        tool.note = part.text.empty() ? QObject::tr("宿主未提供搜索内容") : text(part.text);
+    } else {
+        tool.note = QObject::tr("宿主未提供此工具的详细信息");
+    }
+}
+
 ConversationToolPresentation toolPresentation(const MaiConversationMessage& message, const MaiConversationPart& part) {
     ConversationToolPresentation tool;
     tool.messageId = text(message.id);
@@ -222,6 +236,7 @@ struct ConversationSourceView::State {
     HistoryBatch history;
     std::vector<MaiConversationMessage> remainder;
     QString pendingDraft;
+    QString connectorPreviewKey;
     bool draftMode = false;
     QString firstText, firstModel;
     bool composing = false;
@@ -992,6 +1007,7 @@ void ConversationSourceView::detachSource() {
     state_->pages.clear();  // Explicit owner detach releases inactive account pages.
 }
 void ConversationSourceView::closeBinding() {
+    clearConnectorPreview();
     ++state_->composerGeneration;
     // Invalidate list replies before switching owners or closing a task editor.
     state_->tasks->forgetTasks();
@@ -1302,6 +1318,48 @@ std::string ConversationSourceView::dispatch(MaiConversationCommandBody body) {
     state_->source->dispatch({state_->scope, request, std::move(body)});
     return request;
 }
+// Local display only. Do not publish this provisional row to history, the
+// session synchronizer or other viewers. Only the host owns message identity.
+void ConversationSourceView::showConnectorPreview() {
+    if (state_->scope.identity.backendId != "host-codex") return;
+    MaiConversationMessage message;
+    message.id = "sending/" + state_->pendingInput;
+    message.role = MaiConversationRole::User;
+    message.direction = MaiConversationDirection::Outgoing;
+    message.delivery = MaiConversationDelivery::Sending;
+    QString preview = state_->pendingDraft;
+    if (!state_->sentImages.isEmpty())
+        preview.prepend(tr("[图片 × %1] ").arg(state_->sentImages.size()));
+    message.parts.push_back({"preview", MaiConversationPartKind::Text, bytes(preview)});
+    auto presentation = conversationProtocolPresentation(message, &message.parts.front(), {}, tr("发送中"));
+    presentation.availableWidth =
+        qMax(1, state_->timeline->viewport()->width() - 2 * ConversationMessageView::timelineHorizontalInset());
+    auto* row = new ConversationMessageView(std::move(presentation), {}, state_->timeline->viewport());
+    state_->connectorPreviewKey = rowKey(message.id, "preview");
+    state_->rows.insert(state_->connectorPreviewKey, row);
+    state_->timeline->addWidget(state_->connectorPreviewKey, row);
+    if (state_->turnNotice)
+        state_->timeline->moveItemBefore(state_->connectorPreviewKey, "creator-turn-notice");
+    state_->timeline->scrollToBottom();
+    // The submitted text remains recoverable in pendingDraft, while the
+    // composer is immediately available for the next, independent draft.
+    state_->editor->clear();
+}
+
+void ConversationSourceView::clearConnectorPreview(bool confirmed) {
+    if (state_->connectorPreviewKey.isEmpty()) return;
+    if (!confirmed && !state_->pendingDraft.isEmpty()) {
+        if (state_->prompts.isEmpty()) {
+            if (state_->editor->toPlainText().isEmpty()) state_->editor->setPlainText(state_->pendingDraft);
+        } else if (state_->savedDraft.isEmpty()) {
+            state_->savedDraft = state_->pendingDraft;
+        }
+    }
+    const auto key = std::exchange(state_->connectorPreviewKey, {});
+    if (auto row = state_->rows.take(key)) row->hide();
+    state_->timeline->removeItem(key);
+}
+
 void ConversationSourceView::sendText() {
     if (!state_->clearingThread.isEmpty() && state_->clearingThread == text(state_->scope.identity.conversationId))
         return;
@@ -1342,11 +1400,12 @@ void ConversationSourceView::sendText() {
     state_->modelFailure.clear();
     if (state_->welcome) state_->welcome->hide();
     updateTurnNotice();
-    // Submission uses the existing button/draft state. A transient global
-    // sending label would flash before the original Core input receipt.
+    // Preserve the existing receipt-based draft and attachment ownership.
+    // The connector's local preview is independent from the running indicator.
     state_->status->clear();
     state_->status->hide();
     refreshComposer();
+    showConnectorPreview();
     // Images travel separately. Neither the model nor persisted user text
     // should receive a UI-generated image count or a private filename.
     MaiConversationCommand command{state_->scope,state_->pendingInput,MaiConversationSend{bytes(value),{}, {}}};
@@ -1364,6 +1423,7 @@ void ConversationSourceView::sendText() {
                 state_->pendingInput != command.requestId) return;
             auto images = watcher->future().takeResult();
             if (images.empty()) {
+                clearConnectorPreview();
                 state_->pendingInput.clear();
                 refreshComposer();
                 updateTurnNotice();
@@ -1431,7 +1491,7 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
                         tool.fields.insert(field, value);
                     }
                 }
-                if (host && !shell) tool.note = tr("宿主未提供此工具的详细信息");
+                if (host && !shell) setHostToolPreview(tool, part);
                 state_->tools.insert(key, {tool, {}, {}, part.toolState});
                 presentation.tool = std::move(tool);
                 if (deferTool) {
@@ -1499,6 +1559,11 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
                     field.canLoad = true;
                     field.button = tr("读取");
                 }
+            }
+            if (state_->scope.identity.backendId == "host-codex" && updated.toolName != "commandExecution") {
+                setHostToolPreview(updated, part);
+                if (part.text.empty() && updated.toolName == "webSearch" && !stored.presentation.note.isEmpty())
+                    updated.note = stored.presentation.note;
             }
             stored.status = part.toolState;
             stored.presentation = std::move(updated);
@@ -1759,7 +1824,9 @@ void ConversationSourceView::refreshToolGroups() {
                 });
             }
             group.members = members;
-            group.header->setTitle(agentToolGroupTitle(states, tools));
+            const auto origin = state_->scope.identity.backendId == "host-codex"
+                                    ? AgentToolOrigin::External : AgentToolOrigin::NativeAgent;
+            group.header->setTitle(agentToolGroupTitle(states, tools, origin));
             const bool open = std::any_of(members.cbegin(), members.cend(),
                 [&](const QString& member) { return expanded.contains(member); });
             state_->groups.insert(key, group);
@@ -2261,6 +2328,7 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
             bound->turnId.empty() || !state_->pendingInputTurn.empty()) return;
         state_->pendingInputTurn = bound->turnId;
         if (bound->turnId == state_->terminalBeforeBinding) {
+            clearConnectorPreview();
             state_->pendingInput.clear();
             if (state_->turnNotice && state_->turnNotice->objectName() == "agentThinkingCard")
                 updateTurnNotice();
@@ -2269,7 +2337,10 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         return;
     } else if (const auto* receipt = std::get_if<MaiConversationInputReceipt>(&event.body)) {
         if (!state_->pendingInput.empty() && receipt->requestId == state_->pendingInput) {
-            if (state_->prompts.isEmpty()) {
+            if (!state_->connectorPreviewKey.isEmpty()) {
+                // Even an identical string typed again is a new draft.
+                clearConnectorPreview(true);
+            } else if (state_->prompts.isEmpty()) {
                 if (state_->editor->toPlainText() == state_->pendingDraft) state_->editor->clear();
             } else if (state_->savedDraft == state_->pendingDraft) state_->savedDraft.clear();
             // A new paste while waiting for the receipt belongs to the next
@@ -2302,8 +2373,10 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         // A terminal event without a user item releases only its own submission.
         // Leave the editor untouched: there is no receipt proving it was stored.
         if (!state_->pendingInput.empty() && !outcome->turnId.empty()) {
-            if (state_->pendingInputTurn == outcome->turnId) state_->pendingInput.clear();
-            else if (state_->pendingInputTurn.empty()) state_->terminalBeforeBinding = outcome->turnId;
+            if (state_->pendingInputTurn == outcome->turnId) {
+                clearConnectorPreview();
+                state_->pendingInput.clear();
+            } else if (state_->pendingInputTurn.empty()) state_->terminalBeforeBinding = outcome->turnId;
         }
         if (!state_->activeTurn.empty() && state_->activeTurn != outcome->turnId) {
             refreshComposer();
@@ -2384,6 +2457,7 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
             refreshComposer();
         }
         if (failure->code == "source_resync_required") {
+            clearConnectorPreview();
             state_->pendingInput.clear();
             state_->capabilities.send = false;
             refreshComposer();
@@ -2396,6 +2470,7 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         const bool inputFailed = !request.empty() && request == state_->pendingInput;
         if (inputFailed) {
             state_->awaitingPromptRow = false;
+            clearConnectorPreview();
             state_->pendingInput.clear();
             refreshComposer();
         }

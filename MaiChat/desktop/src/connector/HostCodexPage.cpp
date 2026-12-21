@@ -224,7 +224,7 @@ void HostCodexPage::bindCreation() {
         if (!owner || !owner->sync_ || !owner->shares_.contains(id)) return QString();
         const auto source = owner->connection_->source(id);
         return source ? source->workspace() : QString();
-    });
+    }, connection_->defaultWorkspace());
 }
 
 void HostCodexPage::runCommand(const QString& id, const QString& name, const QString& arg,
@@ -299,7 +299,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     form->addSpacing(UiZoom::s(32));
 
     // Resolve on each connection attempt. Both modes use the platform
-    // installation and the CLI's own default socket, never a user path.
+    // package and the CLI's own default socket, never a user path.
     auto* attach = new QCheckBox(tr("连接已运行的后台"), card);
     attach->setObjectName("hostCodexMode");
     attach->hide();
@@ -453,8 +453,8 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
         if (account.isEmpty()) return showStatus(tr("请先登录 MaiChat"));
         const auto path = HostCodexTransport::locate();
         if (path.isEmpty()) {
-#ifdef Q_OS_WIN
-            showStatus(tr("缺少内置 Codex，请重新安装完整的 MaiChat"));
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+            showStatus(tr("缺少 Codex 连接器，请重新安装完整的 MaiChat"));
 #else
             showStatus(tr("未找到 Codex，请安装后重试"));
 #endif
@@ -616,7 +616,9 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
             });
     connect(tree_, &AgentSessionList::newSessionRequested, this, [=] {
         if (!connection->ready()) return showLocal();
-        auto dir = QFileDialog::getExistingDirectory(this, tr("选择工作目录"), QDir::homePath());
+        const auto initial = connection->defaultWorkspace();
+        auto dir = QFileDialog::getExistingDirectory(this, tr("选择工作目录"),
+                                                     initial.isEmpty() ? QDir::homePath() : initial);
         if (!dir.isEmpty()) connection->createThread(dir);
     });
     connect(tree_, &AgentSessionList::codexSelected, connection, &HostCodexConnection::selectThread);

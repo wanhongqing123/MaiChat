@@ -15,7 +15,9 @@ QString agentToolStateText(const QString& state);
 QString agentToolDisplayName(const QString& tool);
 // Names correspond to the same group as states. Older snapshots without names
 // keep their status-only summary rather than guessing an execution category.
-QString agentToolGroupTitle(const QStringList& states, const QStringList& tools = {});
+enum class AgentToolOrigin { NativeAgent, External };
+QString agentToolGroupTitle(const QStringList& states, const QStringList& tools = {},
+                            AgentToolOrigin origin = AgentToolOrigin::NativeAgent);
 
 // Captured IM cards and every Creator run member share exactly one hit
 // target, label and geometric chevron. Source callbacks own expansion.

@@ -1313,6 +1313,7 @@ ConversationToolPresentation RemoteAgentPanel::sharedToolPresentation(
     const auto source = toolDetailPresentation(tool);
     const auto detail = runtime_->toolDetails.value(toolDetailKey(tool));
     ConversationToolPresentation value;
+    value.externalConnector = runtime_->session["id"].toString().startsWith("hcx_");
     value.messageId = tool.value(QStringLiteral("messageId")).toString();
     value.partId = tool.value(QStringLiteral("id")).toString();
     value.toolName = tool.value(QStringLiteral("tool")).toString();

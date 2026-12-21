@@ -105,6 +105,8 @@ private slots:
     void retainedPageKeepsBodyAndScrollButExpiresOldActionLeases();
     void retainedPageMergesMissingTailAfterToolsBeforeLiveReply();
     void toolDetailsReadOnlyOnRequestAndRejectLateOrWrongTargets();
+    void connectorEchoesBeforeReceipt();
+    void connectorSearchHasNoEmptyShellFields();
     void receiptOwnsDraftClearingAndBackendOwnsMessageIdentity();
     void switchRejectsOldEventsAndRestoresItsOwnDraft();
     void queuedWorkerDeliveryCannotUseADeletedView();
@@ -774,6 +776,116 @@ void ConversationSourceViewTest::toolDetailsReadOnlyOnRequestAndRejectLateOrWron
     QCoreApplication::processEvents();
     QTRY_COMPARE(sourceRows(view).size(), qsizetype(0));
 }
+void ConversationSourceViewTest::connectorSearchHasNoEmptyShellFields() {
+    auto source = std::make_shared<OwnedSource>();
+    source->toolDetails = true;
+    ConversationSourceView view;
+    view.resize(800, 600);
+    view.show();
+    view.setSource(source, {"host-codex", "local-owner", "thread"});
+    for (int i = 0; i < 2; ++i) {
+        MaiConversationMessage m;
+        m.id = "search-" + std::to_string(i);
+        m.turnId = "turn";
+        MaiConversationPart part;
+        part.id = m.id;
+        part.kind = MaiConversationPartKind::Tool;
+        part.toolName = "webSearch";
+        part.toolState = MaiConversationToolState::Running;
+        part.text = i == 0 ? "Codex Automations" : "Codex 定时任务";
+        m.parts.push_back(part);
+        source->emitEvent(m);
+        m.parts.front().toolState = MaiConversationToolState::Completed;
+        source->emitEvent(m);
+    }
+    QTRY_COMPARE(sourceRows(view).size(), 2);
+    auto* group = view.findChild<QFrame*>("conversationToolRun");
+    QVERIFY(group);
+    auto* toggle = group->findChild<QPushButton*>("agentToolGroupDisclosure");
+    QVERIFY(toggle);
+    QVERIFY(!toggle->text().contains("内置"));
+    QVERIFY(toggle->text().contains("工具调用 2 次"));
+    toggle->click();
+    for (auto* row : sourceRows(view)) {
+        auto* card = row->findChild<RemoteIMToolCardWidget*>();
+        QVERIFY(card);
+        QTRY_VERIFY(card->disclosureButton()->isVisible());
+        card->disclosureButton()->click();
+        QTRY_VERIFY(card->isExpanded());
+        for (auto* field : card->findChildren<QLabel*>("remoteAgentToolFieldText"))
+            QVERIFY(!field->isVisible());
+        bool found = false;
+        for (auto* label : card->findChildren<QLabel*>())
+            if (label->isVisible() && label->text().startsWith("Codex ")) found = true;
+        QVERIFY(found);
+    }
+    QVERIFY(source->commands.empty());
+    if (const auto capture = qEnvironmentVariable("MAICHAT_CAPTURE_CONNECTOR"); !capture.isEmpty()) {
+        QCoreApplication::processEvents();
+        QVERIFY(view.grab().save(capture + "/search.png"));
+    }
+}
+
+void ConversationSourceViewTest::connectorEchoesBeforeReceipt() {
+    auto source = std::make_shared<OwnedSource>();
+    ConversationSourceView view;
+    view.resize(800, 540);
+    view.show();
+    view.setSource(source, {"host-codex", "local-owner", "thread"});
+    auto* editor = view.findChild<ComposerTextEdit*>("conversationSourceComposer");
+    auto* send = view.findChild<QPushButton*>("conversationSourceSend");
+    QVERIFY(editor && send);
+    editor->setPlainText("当前工作目录是？");
+    QTRY_VERIFY(send->isEnabled());
+    QTest::keyClick(editor, Qt::Key_Return);
+    QCOMPARE(source->commands.size(), std::size_t(1));
+    const auto request = source->commands.front().requestId;
+    QVERIFY(editor->toPlainText().isEmpty());
+    QCOMPARE(sourceRows(view).size(), qsizetype(1));
+    // No host event of any kind has been received yet.
+    if (const auto capture = qEnvironmentVariable("MAICHAT_CAPTURE_CONNECTOR"); !capture.isEmpty()) {
+        QCoreApplication::processEvents();
+        QVERIFY(view.grab().save(capture + "/sending.png"));
+    }
+    QVERIFY(!send->isEnabled());
+    editor->setPlainText("next draft");
+    source->emitEvent(MaiConversationInputTurn{request, "turn"});
+    source->emitEvent(MaiConversationInputReceipt{"unrelated", "wrong"});
+    QCoreApplication::processEvents();
+    QCOMPARE(sourceRows(view).size(), qsizetype(1));
+    MaiConversationMessage prompt;
+    prompt.id = "turn/user";
+    prompt.turnId = "turn";
+    prompt.role = MaiConversationRole::User;
+    prompt.direction = MaiConversationDirection::Outgoing;
+    prompt.delivery = MaiConversationDelivery::Sent;
+    prompt.parts.push_back({"user", MaiConversationPartKind::Text, "当前工作目录是？"});
+    source->emitEvent(prompt);
+    source->emitEvent(MaiConversationInputReceipt{request, prompt.id});
+    source->emitEvent(prompt);
+    QTRY_COMPARE(sourceRows(view).front()->logicalMessageId(), QString("turn/user"));
+    QCOMPARE(sourceRows(view).size(), qsizetype(1));
+    QCOMPARE(editor->toPlainText(), QString("next draft"));
+    source->emitEvent(MaiConversationTurnOutcome{"turn", MaiConversationTurnState::Completed});
+    QTRY_VERIFY(send->isEnabled());
+    send->click();
+    QCOMPARE(sourceRows(view).size(), qsizetype(2));
+    source->emitEvent(MaiConversationFailure{source->commands.back().requestId, "send_failed", {}});
+    QTRY_COMPARE(sourceRows(view).size(), qsizetype(1));
+    QCOMPARE(editor->toPlainText(), QString("next draft"));
+    // Switching away must not retain the provisional row or dispatch it again.
+    QTRY_VERIFY(send->isEnabled());
+    send->click();
+    QCOMPARE(sourceRows(view).size(), qsizetype(2));
+    const auto count = source->commands.size();
+    view.setSource(std::make_shared<OwnedSource>(), {"host-codex", "local-owner", "other"});
+    QVERIFY(sourceRows(view).empty());
+    view.setSource(source, {"host-codex", "local-owner", "thread"});
+    QTRY_COMPARE(sourceRows(view).size(), qsizetype(1));
+    QCOMPARE(editor->toPlainText(), QString("next draft"));
+    QCOMPARE(source->commands.size(), count);
+}
+
 void ConversationSourceViewTest::receiptOwnsDraftClearingAndBackendOwnsMessageIdentity() {
     auto source = std::make_shared<OwnedSource>();
     ConversationSourceView view;

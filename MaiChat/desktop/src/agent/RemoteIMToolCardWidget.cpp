@@ -102,7 +102,8 @@ bool RemoteIMToolCardWidget::setPresentations(const QVector<ConversationToolPres
     presentation_ = values.first();
     QStringList names, states;
     for (const auto& value : values) { names.append(value.toolName); states.append(value.state); }
-    fullTitle_ = agentToolGroupTitle(states, names);
+    const auto origin = values.first().externalConnector ? AgentToolOrigin::External : AgentToolOrigin::NativeAgent;
+    fullTitle_ = agentToolGroupTitle(states, names, origin);
     refreshSummary();
     for (auto it = runDetails_.begin(); it != runDetails_.end();) {
         if (!parts.contains(it.key())) {

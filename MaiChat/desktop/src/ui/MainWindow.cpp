@@ -6533,7 +6533,7 @@ void MainWindow::reconcileImToolGroups(const QList<RemoteIMMessage> &messages) {
       }
       retainedHeaders.insert(group.header.data());
       group.header->setProperty("toolGroupKey", group.key);
-      QString title = agentToolGroupTitle(value.states, value.tools);
+      QString title = agentToolGroupTitle(value.states, value.tools, AgentToolOrigin::External);
       // Execution completion is distinct from message delivery. Keep an outer
       // send failure visible even while its original receipt row is folded.
       if (value.deliveryFailed) title += QStringLiteral(" · 发送失败");

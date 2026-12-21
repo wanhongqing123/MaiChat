@@ -6,6 +6,7 @@
 #include <QRegularExpression>
 #include <QJsonDocument>
 #include <QUuid>
+#include <QUrl>
 #include <algorithm>
 #include <utility>
 
@@ -20,6 +21,31 @@ QString title(const QJsonObject& row) {
     const auto name = value(row, "name").trimmed();
     return (name.isEmpty() ? value(row, "preview") : name).simplified().left(96);
 }
+// The host protocol exposes a query or a structured search action. Do not
+// copy opaque results, URL credentials or query strings into tool previews.
+QString searchPreview(const QJsonObject& item) {
+    const auto action = item["action"].toObject();
+    const auto type = value(action, "type");
+    if (type == "openPage" || type == "findInPage") {
+        const QUrl url(value(action, "url"));
+        const auto site = url.host().left(256);
+        const auto pattern = value(action, "pattern").simplified().left(256);
+        if (type == "findInPage" && !pattern.isEmpty())
+            return QObject::tr("页内查找 %1").arg(pattern) + (site.isEmpty() ? QString() : " · " + site);
+        if (!site.isEmpty()) return QObject::tr("打开网页 %1").arg(site);
+        return {};
+    }
+    QStringList queries;
+    for (auto query : action["queries"].toArray()) {
+        const auto line = query.toString().simplified();
+        if (!line.isEmpty()) queries << line.left(512);
+        if (queries.size() == 5) break;
+    }
+    if (!queries.isEmpty()) return queries.join('\n');
+    const auto single = value(action, "query").simplified();
+    return (single.isEmpty() ? value(item, "query").simplified() : single).left(512);
+}
+
 // Display only. Raw RPC payloads, reasoning, tool arguments, file contents
 // and provider error bodies are not conversation messages.
 std::optional<MaiConversationMessage> project(const QJsonObject& item, const QString& turn, qint64 when, bool done,
@@ -55,10 +81,13 @@ std::optional<MaiConversationMessage> project(const QJsonObject& item, const QSt
             part.toolName = "commandExecution";
             part.text = bytes(value(item,"command").simplified().left(180));
         }
+        if (kind == "webSearch") part.text = bytes(searchPreview(item));
         const auto status = value(item, "status");
         using State = MaiConversationToolState;
         part.toolState = status == "failed" || status == "declined" ? State::Failed
                          : status == "completed"                    ? State::Completed
+                         // WebSearchItem has no status; item/completed is its terminal event.
+                         : kind == "webSearch" && status.isEmpty() && done ? State::Completed
                          : done                                     ? State::Unknown
                                                                     : State::Running;
         if (status == "interrupted" || status == "cancelled" || status == "canceled") part.toolState = State::Canceled;
@@ -196,7 +225,7 @@ void HostCodexConnection::connectHost(const QString& program, bool attach, const
     if (ready_ || connecting_ || account_.isEmpty()) return;
     connecting_ = true;
     const auto token = ++generation_;
-    transport_.start(program, attach, socket);
+    transport_.start(program, attach, socket, account_);
     QTimer::singleShot(15000, this, [this, token] {
         if (connecting_ && !awaitingLogin() && generation_ == token) reset(tr("连接超时，请检查 Codex 后台或改用本机模式"));
     });
@@ -628,7 +657,12 @@ void HostCodexSource::history(const MaiConversationCommand& command, const MaiCo
                     if (running && turn_ == turn) itemOrder_.insert(itemId, offset);
                     // History can contain a draft even after interruption.
                     if (item.toObject()["type"] == "agentMessage") continue;
-                    auto m = project(item.toObject(), turn, start + offset, !running, end);
+                    auto object = item.toObject();
+                    // An interrupted history page is not proof of search completion.
+                    if (object["type"] == "webSearch" && !object.contains("status") && !running &&
+                        t["status"] != "completed")
+                        object.insert("status", "unknown");
+                    auto m = project(object, turn, start + offset, !running, end);
                     if (m) {
                         rememberShell(item.toObject(), *m, true);
                         page.messages.push_back(std::move(*m));

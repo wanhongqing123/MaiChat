@@ -5,12 +5,12 @@ if(NOT WIN32)
 endif()
 find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
 set(_connector_cache "${CMAKE_BINARY_DIR}/cx")
-set(_connector_script "${CMAKE_CURRENT_SOURCE_DIR}/scripts/build-windows-connector.py")
+set(_connector_script "${CMAKE_CURRENT_SOURCE_DIR}/scripts/stage-codex-connector.py")
 set(_connector_pin "${CMAKE_CURRENT_SOURCE_DIR}/scripts/windows-connector-release.json")
 # Check the deployed inventory even on incremental builds. A missing DLL
 # or license must not be hidden by a still-present entrypoint or stamp.
 add_custom_target(maichat_windows_connector
-  COMMAND "${Python3_EXECUTABLE}" "${_connector_script}" --cache "${_connector_cache}"
+  COMMAND "${Python3_EXECUTABLE}" "${_connector_script}" --platform windows --cache "${_connector_cache}"
           --output "$<TARGET_FILE_DIR:maichat>/connector"
   DEPENDS "${_connector_script}" "${_connector_pin}"
   COMMENT "Verifying the complete official OpenAI Codex Windows package"

@@ -631,7 +631,10 @@ void DesktopCodexSyncHost::handle(const QJsonObject& envelope, Receipt receipt) 
         }
     }
     if (connectorCreate) {
-        const auto dir = path.isEmpty() ? sync_.defaultWorkspaceDirectory_ : path;
+        // A connector with its own profile must not borrow the Agent workspace.
+        const auto& fallback = sync_.connectorDefaultDirectory_.isEmpty()
+            ? sync_.defaultWorkspaceDirectory_ : sync_.connectorDefaultDirectory_;
+        const auto dir = path.isEmpty() ? fallback : path;
         if (!QDir::isAbsolutePath(dir) || QDir(dir).isRoot() ||
             (path.isEmpty() && !QDir().mkpath(dir)) || !QFileInfo(dir).isDir())
             return reject(tr("请选择所属电脑上已有的工作目录"));

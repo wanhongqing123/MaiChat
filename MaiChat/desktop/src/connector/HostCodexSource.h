@@ -23,6 +23,7 @@ class HostCodexConnection final : public QObject {
     std::function<void(MaiConversationUsage&)> formatUsage;
     void connectHost(const QString& program, bool attach, const QString& socket = {});
     void disconnectHost();
+    QString defaultWorkspace() const { return HostCodexTransport::defaultWorkspace(account_); }
     // Only the local UI opens the official CLI's short-lived authorization URL.
     std::function<bool(const QUrl&)> openLoginUrl;
     bool awaitingLogin() const { return !loginId_.isEmpty(); }

@@ -82,7 +82,7 @@ QString agentToolStateText(const QString& state) {
     return QStringLiteral("状态未知");
 }
 
-QString agentToolGroupTitle(const QStringList& states, const QStringList& tools) {
+QString agentToolGroupTitle(const QStringList& states, const QStringList& tools, AgentToolOrigin origin) {
     bool running = false;
     bool pending = false;
     bool failed = false;
@@ -114,7 +114,15 @@ QString agentToolGroupTitle(const QStringList& states, const QStringList& tools)
         if (tool.trimmed().isEmpty()) return title;
         shell += isShellProcessTool(tool) ? 1 : 0;
     }
-    const int builtin = tools.size() - shell;
+    // An external Codex or IM peer can report many non-shell operations.
+    // The name alone cannot establish that a tool belongs to MaiChat.
+    const int other = tools.size() - shell;
+    if (origin == AgentToolOrigin::External) {
+        if (!shell) return title;
+        if (!other) return QStringLiteral("Shell 执行 %1 次 · %2").arg(shell).arg(state);
+        return QStringLiteral("工具调用 %1 次 · Shell 执行 %2 次 · %3").arg(other).arg(shell).arg(state);
+    }
+    const int builtin = other;
     if (!shell) return QStringLiteral("内置工具调用 %1 次 · %2").arg(builtin).arg(state);
     if (!builtin) return QStringLiteral("Shell 执行 %1 次 · %2").arg(shell).arg(state);
     return QStringLiteral("内置工具调用 %1 次 · Shell 执行 %2 次 · %3").arg(builtin).arg(shell).arg(state);

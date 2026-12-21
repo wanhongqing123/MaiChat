@@ -8,9 +8,7 @@
 #include <QStandardPaths>
 #include <QScopeGuard>
 #include <QUrl>
-#ifdef Q_OS_WIN
 #include <QDir>
-#endif
 #include <QTemporaryDir>
 #include <QJsonDocument>
 #include <QSignalSpy>
@@ -165,6 +163,18 @@ int fixture() {
             notify("item/started", {{"item", ai}});
             notify("item/agentMessage/delta", {{"itemId", "assistant"}, {"delta", other ? "stream B" : "stream"}});
             const auto prompt = p["input"].toArray().at(0).toObject()["text"].toString();
+            if (prompt == "search-fixture") {
+                QJsonObject search{{"type", "webSearch"}, {"id", "web"}, {"query", "Codex Automations"}};
+                notify("item/started", {{"item", search}});
+                notify("item/completed", {{"item", search}});
+                QJsonObject failed{{"type", "webSearch"}, {"id", "failed"}, {"status", "failed"}};
+                notify("item/completed", {{"item", failed}});
+                snapshot = running;
+                snapshot["status"] = "completed";
+                snapshot["items"] = QJsonArray{user, search, failed};
+                notify("turn/completed", {{"turn", snapshot}});
+                continue;
+            }
             if (prompt.startsWith("boundary-")) {
                 QJsonObject first{{"type","agentMessage"},{"id","assistant"},{"text","progress"}};
                 QJsonObject tool{{"type","commandExecution"},{"id","cmd"},{"status","completed"},{"command","pwd"}};
@@ -254,6 +264,53 @@ class HostCodexConnectorTest final : public QObject {
         const auto restore = qScopeGuard([oldPath] { qputenv("PATH", oldPath); });
         QVERIFY(qputenv("PATH", bin.path().toUtf8()));
         QCOMPARE(HostCodexTransport::locate(), QFileInfo(expected).isExecutable() ? expected : QString());
+    }
+#endif
+#ifdef Q_OS_MACOS
+    void packagedMacDiscoveryIgnoresPath() {
+        QTemporaryDir wrong;
+        QVERIFY(wrong.isValid());
+        QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), wrong.filePath("codex")));
+        const auto path = qgetenv("PATH");
+        const auto restore = qScopeGuard([path] { qputenv("PATH", path); });
+        qputenv("PATH", wrong.path().toUtf8());
+        const auto app = QCoreApplication::applicationDirPath();
+        const auto relative = QDir(app).dirName() == "MacOS" ? "../Resources/connector/bin/codex" : "connector/bin/codex";
+        const auto expected = QDir::cleanPath(QDir(app).filePath(relative));
+        QCOMPARE(HostCodexTransport::locate(), QFileInfo(expected).isExecutable() ? expected : QString());
+    }
+    void packagedMacUsesSeparateProfile() {
+        const QString program = qEnvironmentVariable("MAICHAT_EXPECT_HOST_CLI");
+        if (program.isEmpty()) QSKIP("Requires an isolated packaged Codex");
+        QCOMPARE(HostCodexTransport::locate(), program);
+        const QString workspace = HostCodexTransport::defaultWorkspace("test");
+        QVERIFY(!workspace.isEmpty());
+        QVERIFY(workspace != HostCodexTransport::defaultWorkspace("test-2"));
+        const QString profile = QFileInfo(workspace).absolutePath() + "/home";
+        // Never run the real CLI without a clean, disposable profile.
+        QVERIFY(QFile::exists(profile + "/maichat-loopback-only"));
+        HostCodexTransport transport;
+        QSignalSpy messages(&transport, &HostCodexTransport::message);
+        connect(&transport, &HostCodexTransport::connected, this, [&] {
+            QVERIFY(transport.send({{"id", "probe"}, {"method", "initialize"},
+                {"params", QJsonObject{{"clientInfo", QJsonObject{{"name","maichat_connector"},{"version","1"}}}}}}));
+        });
+        transport.start(program, false, {}, "test");
+        auto* child = transport.findChild<QProcess*>();
+        QVERIFY(child);
+        QCOMPARE(child->program(), program);
+        QCOMPARE(child->workingDirectory(), workspace);
+        QCOMPARE(child->processEnvironment().value("CODEX_HOME"), profile);
+        QCOMPARE(child->processEnvironment().value("CODEX_SQLITE_HOME"), profile);
+        QVERIFY(!child->processEnvironment().contains("CODEX_THREAD_ID"));
+        QVERIFY(!child->processEnvironment().contains("OPENAI_API_KEY"));
+        QTRY_VERIFY_WITH_TIMEOUT(!messages.isEmpty(), 12000);
+        const auto result = messages.first().first().toJsonObject()["result"].toObject();
+        QCOMPARE(QFileInfo(result["codexHome"].toString()).canonicalFilePath(), QFileInfo(profile).canonicalFilePath());
+        QVERIFY(result["userAgent"].toString().contains("0.177.4"));
+        QVERIFY(child->processId() > 0);
+        qInfo() << "Packaged connector PID" << child->processId() << "profile and cwd verified";
+        transport.stop();
     }
 #endif
     void missingProgram() {
@@ -444,6 +501,36 @@ class HostCodexConnectorTest final : public QObject {
         host.disconnectHost();
     }
 
+    void webSearchLifecycle() {
+        HostCodexConnection host("owner");
+        QSignalSpy rows(&host, &HostCodexConnection::catalogPage), selected(&host, &HostCodexConnection::selected);
+        host.connectHost(QCoreApplication::applicationFilePath(), false);
+        QTRY_COMPARE(rows.size(), 1);
+        host.selectThread("host-thread");
+        QTRY_COMPARE(selected.size(), 1);
+        auto src = host.source("host-thread");
+        MaiConversationScope scope{{"host-codex", "owner", "host-thread"}, 3};
+        std::vector<MaiConversationPart> tools;
+        std::optional<MaiConversationHistoryResult> page;
+        src->open(scope, [&](const MaiConversationEvent& e) {
+            if (auto* m = std::get_if<MaiConversationMessage>(&e.body)) {
+                if (m->parts.front().kind == MaiConversationPartKind::Tool) tools.push_back(m->parts.front());
+            }
+            if (auto* h = std::get_if<MaiConversationHistoryResult>(&e.body)) page = *h;
+        });
+        src->dispatch({scope,"search",MaiConversationSend{"search-fixture"}});
+        QTRY_COMPARE(tools.size(), std::size_t(3));
+        QCOMPARE(tools[0].toolState, MaiConversationToolState::Running);
+        QCOMPARE(tools[1].toolState, MaiConversationToolState::Completed);
+        QCOMPARE(tools[1].text, std::string("Codex Automations"));
+        QCOMPARE(tools[2].toolState, MaiConversationToolState::Failed);
+        src->dispatch({scope,"read",MaiConversationHistoryRead{}});
+        QTRY_VERIFY(page.has_value());
+        QCOMPARE(page->messages.size(), std::size_t(3));
+        QCOMPARE(page->messages[1].parts.front().toolState, MaiConversationToolState::Completed);
+        QCOMPARE(page->messages[2].parts.front().toolState, MaiConversationToolState::Failed);
+        host.disconnectHost();
+    }
     void replyBoundary_data() {
         QTest::addColumn<QString>("status");
         for (auto status : {"completed", "snapshot", "failed", "interrupted", "inProgress"})

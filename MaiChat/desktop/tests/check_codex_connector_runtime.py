@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
 import subprocess
 import threading
@@ -11,7 +12,8 @@ from run_host_codex_loopback import loopback_directory
 
 
 def check(codex):
-    pin = Path(__file__).resolve().parents[1] / "scripts/windows-connector-release.json"
+    platform = "macos" if sys.platform == "darwin" else "windows"
+    pin = Path(__file__).resolve().parents[1] / f"scripts/{platform}-connector-release.json"
     version = json.loads(pin.read_text(encoding="utf-8"))["version"]
     with loopback_directory() as root:
         home = root / "codex"
@@ -35,9 +37,9 @@ def check(codex):
         reported = subprocess.check_output([codex, "--version"], timeout=30, **settings).strip()
         if reported != f"codex-cli {version}":
             raise RuntimeError("Unexpected CLI version")
-        if os.name == "nt":
+        if os.name == "nt" or sys.platform == "darwin":
             # Resolve ripgrep relative to the tested CLI, never from PATH.
-            rg = codex.parent.parent / "codex-path" / "rg.exe"
+            rg = codex.parent.parent / "codex-path" / ("rg.exe" if os.name == "nt" else "rg")
             search = subprocess.check_output([rg, "--version"], timeout=30, **settings)
             if not search.startswith("ripgrep "):
                 raise RuntimeError("Missing packaged ripgrep")

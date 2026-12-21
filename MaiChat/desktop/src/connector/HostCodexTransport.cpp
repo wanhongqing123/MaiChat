@@ -2,6 +2,8 @@
 #include <websocketpp/config/core_client.hpp>
 #include "connector/HostCodexTransport.h"
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QFileInfo>
 #include <QDir>
 #include <QJsonDocument>
 #include <QStandardPaths>
@@ -46,39 +48,57 @@ class HostCodexTransport::Socket {
 HostCodexTransport::HostCodexTransport(QObject* parent) : QObject(parent) {}
 HostCodexTransport::~HostCodexTransport() { stop(); }
 
-QString HostCodexTransport::locate() {
-    QStringList candidates;
-#ifdef Q_OS_WIN
-    // Use only the packaged build. Never run a PATH shim, a Store alias
-    // or a different copy of Codex from the current working directory.
-    candidates << QDir(QCoreApplication::applicationDirPath()).filePath("connector/bin/codex.exe");
-#else
-    candidates << QStandardPaths::findExecutable("codex") << "/opt/homebrew/bin/codex" << "/usr/local/bin/codex"
-               << "/Applications/Codex.app/Contents/Resources/codex" << QDir::homePath() + "/.local/bin/codex";
 #ifdef Q_OS_MACOS
-    // Finder does not source shell profiles. Check user installations without
-    // executing startup scripts or walking the user's entire home directory.
-    const auto home = QDir::homePath();
-    candidates << home + "/Applications/Codex.app/Contents/Resources/codex" << home + "/.npm-global/bin/codex"
-               << home + "/.volta/bin/codex" << home + "/.real/.bin/node/bin/codex" << home + "/bin/codex";
-    const auto addVersions = [&](const QString& base, const QString& suffix) {
-        const QDir versions(home + base);
-        const auto entries = versions.entryList({"v[0-9]*"}, QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time);
-        for (const auto& entry : entries) candidates << versions.filePath(entry) + suffix;
-    };
-    addVersions("/.nvm/versions/node", "/bin/codex");
-    addVersions("/Library/Application Support/fnm/node-versions", "/installation/bin/codex");
-#endif
-#endif
-    for (const auto& candidate : candidates) {
-        QFileInfo f(candidate);
-        if (f.isAbsolute() && f.isFile() && f.isExecutable()) return f.absoluteFilePath();
-    }
+namespace {
+// Keep this tree separate from ~/.codex and the embedded backend's account
+// storage. Only an opaque account partition is used as a path component.
+QString connectorRoot(const QString& account) {
+    if (account.isEmpty()) return {};
+    const auto digest = QCryptographicHash::hash(account.toUtf8(), QCryptographicHash::Sha256).toHex().left(24);
+    return QDir::home().filePath(QStringLiteral("Library/Application Support/MaiChat/Connector/") +
+                                 QString::fromLatin1(digest));
+}
 
+bool prepareProfile(const QString& root) {
+    if (root.isEmpty()) return false;
+    const QDir dir(root);
+    for (const auto& path : {QFileInfo(root).absolutePath(), root, dir.filePath("home"), dir.filePath("workspace")}) {
+        if (QFileInfo(path).isSymLink() || !QDir().mkpath(path,
+                QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner)) return false;
+    }
+    return true;
+}
+}  // namespace
+#endif
+
+QString HostCodexTransport::defaultWorkspace(const QString& account) {
+#ifdef Q_OS_MACOS
+    const auto root = connectorRoot(account);
+    if (!root.isEmpty()) return QDir(root).filePath("workspace");
+#else
+    Q_UNUSED(account);
+#endif
     return {};
 }
 
-void HostCodexTransport::start(const QString& executable, bool attach, const QString& socketPath) {
+QString HostCodexTransport::locate() {
+    QDir bin(QCoreApplication::applicationDirPath());
+#if defined(Q_OS_MACOS)
+    // Never search Homebrew, npm, PATH or the separate Codex.app.
+    const QString relative = bin.dirName() == "MacOS"
+        ? QStringLiteral("../Resources/connector/bin/codex") : QStringLiteral("connector/bin/codex");
+    const QFileInfo file(QDir::cleanPath(bin.filePath(relative)));
+#elif defined(Q_OS_WIN)
+    const QFileInfo file(bin.filePath("connector/bin/codex.exe"));
+#else
+    const QFileInfo file(QStandardPaths::findExecutable("codex"));
+#endif
+    return file.isAbsolute() && file.isFile() && file.isExecutable() && !file.isSymLink()
+        ? file.absoluteFilePath() : QString();
+}
+
+void HostCodexTransport::start(const QString& executable, bool attach, const QString& socketPath,
+                               const QString& account) {
     stop();
     socket_.reset();
     QFileInfo f(executable);
@@ -94,18 +114,35 @@ void HostCodexTransport::start(const QString& executable, bool attach, const QSt
         emit closed(tr("请输入本机套接字的绝对路径"));
         return;
     }
-    auto* p = process_ = new QProcess(this);
-    p->setWorkingDirectory(QDir::homePath());
     auto env = QProcessEnvironment::systemEnvironment();
-    // Do not pass the embedded engine's branding overrides to the official CLI.
-    for (auto k :
-         {"CODEX_ORIGINATOR", "CODEX_SEND_CODEX_HEADERS", "CODEX_USER_AGENT", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE"})
-        env.remove(k);
+    QString workspace = QDir::homePath();
     auto path = f.absolutePath() + QDir::listSeparator() + env.value("PATH");
 #ifdef Q_OS_MACOS
-    // npm launchers use /usr/bin/env node. Keep the chosen installation first.
-    path += ":/opt/homebrew/bin:/usr/local/bin";
+    const auto root = connectorRoot(account);
+    if (!prepareProfile(root)) {
+        emit closed(tr("无法创建独立的 Codex 连接器目录"));
+        return;
+    }
+    // Scope all overrides to this child. A launching terminal may already
+    // point at an unrelated profile, state database, thread or credentials.
+    for (const QString& key : env.keys())
+        if (key.startsWith("CODEX_")) env.remove(key);
+    env.remove("OPENAI_API_KEY");
+    const auto home = QDir(root).filePath("home");
+    workspace = defaultWorkspace(account);
+    env.insert("CODEX_HOME", home);
+    env.insert("CODEX_SQLITE_HOME", home);
+    env.insert("PWD", workspace);
+    const auto toolsPath = QDir::cleanPath(f.dir().filePath("../codex-path"));
+    path = f.absolutePath() + ":" + toolsPath + ":" + env.value("PATH");
+#else
+    Q_UNUSED(account);
+    for (auto k : {"CODEX_ORIGINATOR", "CODEX_SEND_CODEX_HEADERS", "CODEX_USER_AGENT",
+                   "CODEX_INTERNAL_ORIGINATOR_OVERRIDE"})
+        env.remove(k);
 #endif
+    auto* p = process_ = new QProcess(this);
+    p->setWorkingDirectory(workspace);
     env.insert("PATH", path);
     p->setProcessEnvironment(env);
     p->setStandardErrorFile(QProcess::nullDevice());

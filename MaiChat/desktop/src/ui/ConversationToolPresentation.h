@@ -29,6 +29,7 @@ struct ConversationToolPresentation {
     QString note;
     QMap<ConversationToolField, ConversationToolFieldPresentation> fields;
     bool expanded = false; // Per-member detail, separate from the outer run disclosure.
+    bool externalConnector = false; // Remote host Codex tools are not native Agent tools.
 };
 
 struct ConversationToolFieldRequest {

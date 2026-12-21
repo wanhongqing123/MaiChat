@@ -1,6 +1,8 @@
 """Exercise the installed CLI with a disposable home and a local Responses fixture."""
 
 import argparse
+import hashlib
+import sys
 from contextlib import contextmanager
 import http.server
 import json
@@ -37,7 +39,10 @@ def loopback_directory():
 def run(test, codex, attach, parallel):
     with loopback_directory() as root:
         home = root / "host"
-        home.mkdir()
+        if sys.platform == "darwin":
+            partition = hashlib.sha256(b"test").hexdigest()[:24]
+            home = root / "Library/Application Support/MaiChat/Connector" / partition / "home"
+        home.mkdir(parents=True)
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -85,7 +90,8 @@ def run(test, codex, attach, parallel):
             threading.Thread(target=server.serve_forever, daemon=True).start()
             (home / "maichat-loopback-only").touch()
             (home / "config.toml").write_text(
-                'model="gpt-5.4"\nmodel_provider="fixture"\n[model_providers.fixture]\n'
+                # Do not let the default plugin catalog fetch leave this local fixture.
+                'model="gpt-5.4"\nmodel_provider="fixture"\n[features]\nplugins=false\n[model_providers.fixture]\n'
                 f'name="fixture"\nbase_url="http://127.0.0.1:{server.server_port}/v1"\nwire_api="responses"\n',
                 encoding="utf-8",
             )
@@ -93,6 +99,8 @@ def run(test, codex, attach, parallel):
             env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "WINDIR") if k in os.environ}
             env.update(HOME=str(root), USERPROFILE=str(root), USER="fixture", TMPDIR=str(root),
                        TEMP=str(root), TMP=str(root), CODEX_HOME=str(home), MAICHAT_ISOLATED_HOST_CLI=str(codex))
+            if sys.platform == "darwin":
+                env["CFFIXED_USER_HOME"] = str(root)
             if parallel:
                 env["MAICHAT_ISOLATED_PARALLEL"] = "1"
             host = None

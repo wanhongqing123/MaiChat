@@ -232,14 +232,33 @@ gh release create "$release_tag" "$release_dmg" "$release_checksums" \
 
 ## Standalone Codex connector
 
-macOS discovers an installed Codex CLI when the user connects. Windows
-launches `connector/bin/codex.exe` directly. Neither platform prompts for a
-program path or socket path. Attach mode uses the default local socket.
-
-The Windows x64 build ships the complete, unmodified
+The macOS arm64 and Windows x64 builds ship the complete, unmodified
 [OpenAI Codex 0.177.4 package](https://github.com/openai/codex/releases/tag/rust-v0.177.4).
-The separate in-process CodexAgent still uses its own pinned sources.
-The connector requires Python 3.11+ and curl at build time. CMake downloads
+The standalone CLI is independent of the in-process CodexAgent and its Cargo build.
+The connector requires Python 3.11+ and curl at build time. The platform release
+manifests under `scripts/` pin the archive and each file by SHA-256.
+
+### macOS arm64
+
+The app runs `Contents/Resources/connector/bin/codex`. It does not search PATH,
+npm or Codex.app. CMake caches the official tarball in
+`~/Library/Caches/MaiChat/HostConnector/rust-v0.177.4/`. For an offline build,
+place `codex-package-aarch64-apple-darwin.tar.gz` there. The build verifies all
+42 files and checks the OpenAI code signatures on the CLI and companion tools.
+Packaging stages the original distribution after Qt deployment and nested ad hoc
+signing, seals the outer app and verifies all connector files again.
+
+Each MaiChat account gets its own partition under
+`~/Library/Application Support/MaiChat/Connector/<account-hash>/`. The connector
+uses `home/` for CODEX_HOME and CODEX_SQLITE_HOME and starts in `workspace/`.
+New threads created remotely without a path use this workspace. Explicit project
+paths are honored. The application does not migrate login data, chat history or
+settings from ~/.codex. Sign in separately the first time. Attach mode requires
+a background instance using the same connector profile.
+
+### Windows x64
+
+The CLI starts at `connector/bin/codex.exe` beside the app. CMake downloads
 the archive to `<build>/cx/rust-v0.177.4/` once. Offline builders can place
 `codex-package-x86_64-pc-windows-msvc.tar.gz` there before running the target.
 
@@ -247,7 +266,7 @@ From this directory, run the following to stage and verify an isolated copy
 without compiling MaiChat or executing a downloaded binary.
 
 ```sh
-python3 scripts/build-windows-connector.py --cache build/cx
+python3 scripts/stage-codex-connector.py --platform windows --cache build/cx
 python3 -B tests/test_windows_connector_release.py
 ```
 

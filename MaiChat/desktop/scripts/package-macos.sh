@@ -149,6 +149,14 @@ rm -rf "$staging"
 mkdir -p "$staging"
 
 ditto "$source_app" "$staged_app"
+# macdeployqt and deep ad-hoc signing may rewrite Mach-O binaries. Keep the
+# verified OpenAI package out of both steps and seal the final bundle last.
+connector="$staged_app/Contents/Resources/connector"
+verify_connector() {
+  "$python" -B "$project_root/scripts/stage-codex-connector.py" --platform macos --verify-only --output "$connector"
+}
+verify_connector
+mv "$connector" "$staging/connector"
 
 # The font itself is in Qt resources; distribute the original OFL/copyright as
 # a readable file in the application bundle, just as Android and iOS do.
@@ -301,8 +309,13 @@ ln -s /Applications "$staging/Applications"
 # 临时签名保证内嵌 Framework 可加载，不要求 Developer ID。
 if command -v codesign >/dev/null 2>&1; then
   codesign --force --deep --sign - "$staged_app"
+fi
+mv "$staging/connector" "$connector"
+if command -v codesign >/dev/null 2>&1; then
+  codesign --force --sign - "$staged_app"
   codesign --verify --deep --strict "$staged_app"
 fi
+verify_connector
 
 bundle_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$staged_app/Contents/Info.plist" 2>/dev/null || true)"
 short_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$staged_app/Contents/Info.plist" 2>/dev/null || true)"
