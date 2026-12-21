@@ -8,6 +8,7 @@
 #include <QSignalSpy>
 #include <QSpinBox>
 
+#include "markdown/TypographyTokens.h"
 #include "ui/RemoteDesktopConsentDialog.h"
 #include "ui/RemoteDesktopProxyDialog.h"
 #include "ui/RemoteDesktopSessionCard.h"
@@ -272,10 +273,11 @@ void RemoteDesktopUiTest::indicatorBarActuallyPaintsRedBackground() {
     QVERIFY(!painted.isNull());
 
     const QColor corner = painted.pixelColor(4, 4);
-    QCOMPARE(corner, QColor(QStringLiteral("#b42318")));
+    // 检查共享期间实际渲染的警示色，沿用跨端统一的危险色定义。
+    const QColor danger(QString::fromLatin1(TypographyTokens::kDangerColor));
+    QCOMPARE(corner, danger);
     // 中部同样是红底（而不是只有边缘被画到）。
-    QCOMPARE(painted.pixelColor(painted.width() / 2, painted.height() / 2),
-             QColor(QStringLiteral("#b42318")));
+    QCOMPARE(painted.pixelColor(painted.width() / 2, painted.height() / 2), danger);
 }
 
 void RemoteDesktopUiTest::viewerShowsPlaceholderUntilStreamArrives() {
