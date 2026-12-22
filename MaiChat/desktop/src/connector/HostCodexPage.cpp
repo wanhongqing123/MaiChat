@@ -281,11 +281,11 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     form->setContentsMargins(0, 0, 0, 0);
     form->setSpacing(UiZoom::s(12));
     // Use the standalone OpenAI mark without an app tile or wordmark.
-    // Render at device-independent size with headroom for Retina displays.
     auto* mark = new QLabel(card);
     mark->setObjectName("hostCodexMark");
     mark->setAccessibleName(tr("Codex"));
-    const int markSize = UiZoom::s(168);
+    // Keep the mark near one quarter of the button width. Render at 3x for high-DPI displays.
+    const int markSize = UiZoom::s(84);
     QPixmap logo(markSize * 3, markSize * 3);
     logo.fill(Qt::transparent);
     QSvgRenderer renderer(QStringLiteral(":/maichat/icons/openai-blossom.svg"));
@@ -296,7 +296,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     mark->setFixedSize(markSize, markSize);
     mark->setPixmap(logo);
     form->addWidget(mark, 0, Qt::AlignHCenter);
-    form->addSpacing(UiZoom::s(32));
+    form->addSpacing(UiZoom::s(12));
 
     // Resolve on each connection attempt. Both modes use the platform
     // package and the CLI's own default socket, never a user path.

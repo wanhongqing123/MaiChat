@@ -3025,7 +3025,9 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
     auto* mark = panel->findChild<QLabel*>("hostCodexMark");
     QVERIFY(mark && mark->isVisible() && !mark->pixmap().isNull());
     QVERIFY(!mark->accessibleName().isEmpty());
-    QCOMPARE(mark->width(), mark->height());
+    // The logical mark size follows UI zoom, independent of the screen's pixel density.
+    QCOMPARE(mark->size(), QSize(UiZoom::s(84), UiZoom::s(84)));
+    QCOMPARE(mark->pixmap().deviceIndependentSize(), QSizeF(mark->size()));
     // The chosen mark has a transparent center and a single ink color.
     // An app tile or a failed SVG load must not satisfy this check.
     const QImage logo = mark->pixmap().toImage().convertToFormat(QImage::Format_ARGB32);
