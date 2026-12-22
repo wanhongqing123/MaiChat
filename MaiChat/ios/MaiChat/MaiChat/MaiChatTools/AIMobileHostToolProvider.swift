@@ -52,6 +52,32 @@ final class AIMobileHostToolProvider {
     func execute(name: String, argumentsJSON: String,
         messageQueryDeadline: UInt64? = nil,
         messageQueryAdmission: LocalChatMessageQueryAdmission.Lease? = nil) async -> AIMaiChatHostToolExecution {
+        if name.hasPrefix("maichat_cloud_drive_") {
+            guard let owner = appState, !owner.maiChatAccountID.isEmpty else {
+                return .failure(code: "not_configured", message: "Sign in to use the private cloud drive.")
+            }
+            let account = owner.maiChatAccountID
+            let version = await MaiChatAuthClient.shared.cloudLoginVersion
+            guard appState === owner, owner.maiChatAccountID == account, !Task.isCancelled else {
+                return .failure(code: "canceled", message: "The original cloud drive login changed.")
+            }
+            let result = await MaiChatAuthClient.$cloudToolLogin.withValue(version) {
+                await executeBound(name: name, argumentsJSON: argumentsJSON,
+                    messageQueryDeadline: messageQueryDeadline, messageQueryAdmission: messageQueryAdmission)
+            }
+            guard await MaiChatAuthClient.shared.cloudLoginVersion == version,
+                  appState === owner, owner.maiChatAccountID == account,
+                  AIMobileInvocationContext.current?.canUseCurrentAccount != false, !Task.isCancelled else {
+                return .failure(code: "canceled", message: "The original cloud drive login changed.")
+            }
+            return result
+        }
+        return await executeBound(name: name, argumentsJSON: argumentsJSON,
+            messageQueryDeadline: messageQueryDeadline, messageQueryAdmission: messageQueryAdmission)
+    }
+
+    private func executeBound(name: String, argumentsJSON: String, messageQueryDeadline: UInt64?,
+                              messageQueryAdmission: LocalChatMessageQueryAdmission.Lease?) async -> AIMaiChatHostToolExecution {
         if let lease = AIMobileInvocationContext.current, !lease.canUseCurrentAccount {
             return .failure(code: "canceled", message: "The original native account or invocation is no longer current.")
         }

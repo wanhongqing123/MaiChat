@@ -139,10 +139,23 @@ public final class MaiCloudDriveAgentTools {
         throws Exception {
         if (Looper.myLooper() == Looper.getMainLooper())
             throw new Failure("internal", "cloud drive Agent tools require a worker thread");
-        final String account = MaiChatAuthClient.shared(activity).accountId();
-        if (account.isEmpty())
+        final MaiChatAuthClient auth = MaiChatAuthClient.shared(activity);
+        final long login = auth.accountSessionGeneration();
+        final String account = auth.accountId();
+        requireCurrent();
+        if (account.isEmpty() || login != auth.accountSessionGeneration())
             throw new Failure("not_configured", "MaiChat account login is required");
         MaiCloudDrive client = new MaiCloudDrive(activity);
+        client.bindToolOwner(account, login);
+        JSONObject output = executeForOwner(activity, tool, arguments, account, client);
+        requireCurrent();
+        if (login != auth.accountSessionGeneration() || !account.equals(auth.accountId()))
+            throw new Failure("canceled", "original cloud drive login changed");
+        return output;
+    }
+
+    private static JSONObject executeForOwner(Context activity, String tool, JSONObject arguments,
+                                              String account, MaiCloudDrive client) throws Exception {
         switch (tool) {
         case "maichat_cloud_drive_list_media":
             return list(activity, client, account, arguments);

@@ -494,27 +494,35 @@ void registerDesktopCloudDriveTools(MaiToolRegistry& registry, std::function<Des
                                     std::function<bool(const QString&, bool isImage,
                                                        std::shared_ptr<MaiCloudVod>)> openMedia,
                                     std::function<DesktopSessionRoom(const QString&)> roomProvider) {
+    // Pin this registry to its creating account, including custom providers
+    // supplied by a host. A stale tool must not adopt a future login.
+    const auto owner = accessProvider ? accessProvider().accountId : QString();
+    const auto provider = [owner, lookup = std::move(accessProvider)] {
+        if (owner.isEmpty() || !lookup) return DesktopVideoCircleAccess{};
+        const auto current = lookup();
+        if (!current.isValid() || current.accountId != owner) return DesktopVideoCircleAccess{};
+        return current;
+    };
     QPointer<QObject> target(presenter);
     auto transfers = std::make_shared<ActiveTransfers>();
     if (presenter) {
         auto* monitor = new QTimer(presenter);
         monitor->setInterval(100);
         QObject::connect(monitor, &QTimer::timeout, presenter,
-                         [provider = accessProvider, transfers] {
-            const DesktopVideoCircleAccess current = provider ? provider() : DesktopVideoCircleAccess{};
+                         [provider, transfers] {
+            const DesktopVideoCircleAccess current = provider();
             transfers->cancelAccountsExcept(current.accountId);
         });
         QObject::connect(presenter, &QObject::destroyed,
                          [transfers] { transfers->cancelAll(); });
         monitor->start();
     }
-    registerMaiCloudDriveTools(
-        registry,
-        [provider = std::move(accessProvider), target, open = std::move(openMedia),
+    const auto perform =
+        [provider, target, open = std::move(openMedia),
          roomProvider = std::move(roomProvider), transfers](
             const std::string& name, const std::string& argumentsJson, const MaiToolContext& context) -> MaiToolResult {
-            const DesktopVideoCircleAccess access = provider ? provider() : DesktopVideoCircleAccess{};
-            if (!access.isValid() || target.isNull())
+            const DesktopVideoCircleAccess access = provider();
+            if (!access.isValid() || target.isNull() || context.isCanceled())
                 return failure(MaiErrorCode::NotConfigured, "sign in to MaiChat to use the private cloud drive");
             if (name == "maichat_session_attachment_open") {
                 const QJsonObject args = parseObject(argumentsJson);
@@ -727,7 +735,8 @@ void registerDesktopCloudDriveTools(MaiToolRegistry& registry, std::function<Des
                     bool opened = false;
                     const QString displayName = QStringLiteral("云盘视频.") + suffix;
                     const auto show = [&] {
-                        if (!target.isNull() && open) opened = open(displayName, false, vod);
+                        if (!target.isNull() && open && !context.isCanceled() && provider().accountId == access.accountId)
+                            opened = open(displayName, false, vod);
                     };
                     if (QThread::currentThread() == target->thread()) show();
                     else QMetaObject::invokeMethod(target.data(), show,
@@ -770,7 +779,8 @@ void registerDesktopCloudDriveTools(MaiToolRegistry& registry, std::function<Des
                 }
                 bool opened = false;
                 const auto show = [&] {
-                    if (!target.isNull() && open) opened = open(path, true, {});
+                    if (!target.isNull() && open && !context.isCanceled() && provider().accountId == access.accountId)
+                        opened = open(path, true, {});
                 };
                 if (QThread::currentThread() == target->thread())
                     show();
@@ -786,5 +796,14 @@ void registerDesktopCloudDriveTools(MaiToolRegistry& registry, std::function<Des
                     .toJson(QJsonDocument::Compact).toStdString());
             }
             return failure(MaiErrorCode::InvalidInput, "unknown cloud drive operation");
-        });
+        };
+    // Also guard delivery. A reply may arrive after the user signs out,
+    // including a read that completed before the cancellation watcher ran.
+    registerMaiCloudDriveTools(registry, [perform, provider, target](
+        const std::string& name, const std::string& args, const MaiToolContext& context) {
+        auto result = perform(name, args, context);
+        if (target.isNull() || context.isCanceled() || !provider().isValid())
+            return failure(MaiErrorCode::NotConfigured, "Original cloud drive account unavailable");
+        return result;
+    });
 }

@@ -901,8 +901,15 @@ actor MaiChatAuthClient {
                                         accountToken: media.accountToken)
     }
 
+    // A tool may suspend while waiting for a page, a file, or refreshed
+    // credentials. Never let its next request pick up another login.
+    @TaskLocal static var cloudToolLogin: UInt64?
+    var cloudLoginVersion: UInt64 { sessionVersion }
+
     func cloudDriveAccessIfAvailable() async throws -> MaiChatCloudDriveAccess? {
-        guard let media = try await mediaServiceAccessIfAvailable(),
+        let version = sessionVersion
+        if let owner = Self.cloudToolLogin, owner != version { throw MaiChatAuthError.sessionExpired }
+        guard let media = try await mediaServiceAccessIfAvailable(), sessionVersion == version,
               var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
         else { return nil }
         #if DEBUG && targetEnvironment(simulator)

@@ -90,6 +90,23 @@ int main(int argc, char** argv) {
                 "HTTP 413 still reports obsolete file size or account quota");
     }
     if (qEnvironmentVariableIsSet("MAICHAT_CLOUD_413_ONLY")) return 0;
+    // A registry belongs to the login that created it. Replacing the
+    // provider's account must retire every operation before any network I/O.
+    {
+        auto current = access;
+        QObject ownerPresenter;
+        MaiToolRegistry original;
+        registerDesktopCloudDriveTools(original, [&current] { return current; }, &ownerPresenter, {});
+        current.accountId = QStringLiteral("another-fixture-account");
+        const auto stopped = original.findForModel("maichat_cloud_drive_list_media")->execute("{}", context);
+        require(stopped.hasError() && stopped.error().code() == MaiErrorCode::NotConfigured,
+                "a tool registered for the previous login should not read the next account");
+        const auto noFolders = original.findForModel("maichat_cloud_drive_list_folders")->execute("{}", context);
+        require(noFolders.hasError() && noFolders.error().code() == MaiErrorCode::NotConfigured,
+                "a stale registry must not list folders");
+        require(original.findForModel("maichat_cloud_drive_list_pending_uploads")->execute("{}", context).hasError(),
+                "a stale registry must not list local checkpoints");
+    }
     const QJsonObject first = output(registry.findForModel("maichat_cloud_drive_list_media")->execute("{}", context));
     require(first.value(QStringLiteral("media")).toArray().isEmpty(), "private cloud fixture was not initially empty");
 

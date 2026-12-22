@@ -238,6 +238,7 @@ private:
     QByteArray sessionSyncNodes_;
     struct AccountAccessCache {
         QMutex mutex;
+        quint64 generation = 0;
         QString token;
         QString accountId;
         qint64 expiresAt = 0;

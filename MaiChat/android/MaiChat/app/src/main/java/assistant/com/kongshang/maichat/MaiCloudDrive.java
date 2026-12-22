@@ -158,6 +158,23 @@ final class MaiCloudDrive {
 
     private final Context context;
     private final MaiChatAuthClient auth;
+    // Agent calls bind before the first asynchronous step. UI clients keep
+    // their existing per-operation lifecycle.
+    private String toolAccount;
+    private long toolLogin;
+
+    void bindToolOwner(String owner, long login) {
+        toolAccount = owner;
+        toolLogin = login;
+    }
+
+    private MaiChatAuthClient.CloudDriveAccess accessForOwner() throws Exception {
+        synchronized (auth) {
+            if (toolAccount != null && (toolLogin != auth.accountSessionGeneration()
+                || !toolAccount.equals(auth.accountId()))) return null;
+            return auth.cloudDriveAccess();
+        }
+    }
     private final SerialExecutor worker = new SerialExecutor();
     private final Object lock = new Object();
     private long activeCancel;
@@ -440,7 +457,7 @@ final class MaiCloudDrive {
             long handle = 0;
             try {
                 NativeLibrary.ensureLoaded();
-                MaiChatAuthClient.CloudDriveAccess access = auth.cloudDriveAccess();
+                MaiChatAuthClient.CloudDriveAccess access = accessForOwner();
                 if (access == null) result = new Result(1, 401, 0, null);
                 else {
                     handle = nativeCreateCancel();
@@ -568,7 +585,7 @@ final class MaiCloudDrive {
                 if (!checkpoint.getCanonicalFile().getParentFile().equals(
                         accountDirectory().getCanonicalFile()))
                     throw new IOException("上传记录目录不属于当前账号");
-                MaiChatAuthClient.CloudDriveAccess access = auth.cloudDriveAccess();
+                MaiChatAuthClient.CloudDriveAccess access = accessForOwner();
                 if (access == null) result = new Result(1, 401, 0, null);
                 else {
                     handle = nativeCreateCancel();
@@ -716,7 +733,7 @@ final class MaiCloudDrive {
                         accountDirectory().getCanonicalFile()))
                     throw new IOException("Upload checkpoint is outside this account");
                 NativeLibrary.ensureLoaded();
-                MaiChatAuthClient.CloudDriveAccess access = auth.cloudDriveAccess();
+                MaiChatAuthClient.CloudDriveAccess access = accessForOwner();
                 if (access == null) result = new Result(1, 401, 0, null);
                 else {
                     handle = nativeCreateCancel();
@@ -743,7 +760,7 @@ final class MaiCloudDrive {
 
     MaiCloudVod.Session openVodBlocking(String mediaID, String extension,
                                        MaiCloudVod.Opening opening) throws Exception {
-        MaiChatAuthClient.CloudDriveAccess access = auth.cloudDriveAccess();
+        MaiChatAuthClient.CloudDriveAccess access = accessForOwner();
         if (access == null || auth.accountId().isEmpty())
             throw new IOException("请先登录 MaiChat");
         return MaiCloudVod.openBlocking(

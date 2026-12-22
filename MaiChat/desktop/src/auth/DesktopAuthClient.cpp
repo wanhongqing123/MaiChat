@@ -330,9 +330,14 @@ std::function<DesktopVideoCircleAccess()> DesktopAuthClient::videoCircleAccessPr
     const QString authBase = bases.first;
     const QString mediaBase = bases.second;
     const auto cache = accountAccess_;
-    return [authBase, mediaBase, cache] {
+    // A provider may outlive its window through a transfer or model tool.
+    // Refreshes retain the login generation; logout and re-login never do.
+    const auto owner = accountId_;
+    const auto generation = accountGeneration_;
+    return [authBase, mediaBase, cache, owner, generation] {
         QMutexLocker lock(&cache->mutex);
-        if (cache->expiresAt <= QDateTime::currentSecsSinceEpoch() + 30)
+        if (owner.isEmpty() || owner != cache->accountId || generation != cache->generation ||
+            cache->expiresAt <= QDateTime::currentSecsSinceEpoch() + 30)
             return DesktopVideoCircleAccess{};
         DesktopVideoCircleAccess access;
         access.authBaseUrl = authBase;
@@ -1012,6 +1017,10 @@ void DesktopAuthClient::fetchAccountModelKeys(AccountModelKeysCompletion complet
 
 void DesktopAuthClient::advanceAccountGeneration() {
     ++accountGeneration_;
+    {
+        QMutexLocker lock(&accountAccess_->mutex);
+        accountAccess_->generation = accountGeneration_;
+    }
     {
         QMutexLocker lock(&modelKeyDispatch_->mutex);
         modelKeyDispatch_->generation = accountGeneration_;
