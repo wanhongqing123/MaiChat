@@ -145,6 +145,8 @@ HostCodexConnection::HostCodexConnection(QString account, QObject* parent)
         rpc("initialize", {{"clientInfo", QJsonObject{{"name", kConnectorName}, {"version", "1.0.0"}}},
                            {"capabilities", QJsonObject{{"experimentalApi",true}}}},
             [this](const QJsonObject& hello, bool ok) {
+                if (ok && !transport_.matchesProfile(hello["codexHome"].toString()))
+                    return reset(tr("Codex 后台使用了其他目录，请使用当前账号的连接器重新连接"));
                 if (!ok || !transport_.send({{"method", "initialized"}}))
                     return reset(tr("Codex 初始化失败，请检查版本"));
                 // The handshake reports the running CLI. thread.cliVersion

@@ -445,13 +445,14 @@ void sharedConnectorOverWss() {
     // The connector start callback must publish the new room before success.
     QTemporaryDir workspace;
     QVERIFY(workspace.isValid());
-    sync.setDefaultWorkspaceDirectory(workspace.path());
+    sync.setDefaultWorkspaceDirectory(workspace.filePath("embedded-agent"));
+    const auto connectorWorkspace = workspace.filePath("connector/workspace");
     sync.setConnectorCreateHandler([&](const QString& path, std::function<void(QString)> done) {
-        QCOMPARE(path, workspace.path());
+        QCOMPARE(path, connectorWorkspace);
         host.createThread(path, [&, done = std::move(done)](const QString& native) {
             done(sync.shareConversation(host.session(native), "From phone"));
         });
-    });
+    }, {}, {}, connectorWorkspace);
     QTRY_VERIFY(!viewer.remoteDevices().isEmpty());
     QJsonObject created;
     QString createError;

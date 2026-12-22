@@ -31,7 +31,7 @@ int fixture() {
     const QJsonObject turn{{"id", "real-turn"}, {"status", "inProgress"}, {"startedAt", 1700000000}};
     const bool localReport = qEnvironmentVariableIsSet("MAICHAT_TEST_STATUS_ACCOUNT");
     const QString authMode = qEnvironmentVariable("MAICHAT_CONNECTOR_LOGIN_TEST");
-    bool signedIn = authMode.isEmpty();
+    bool signedIn = authMode.isEmpty() || authMode == "wrong-home";
     int catalogs = 0;
     QJsonObject snapshot;
     QSet<QString> loaded;
@@ -50,7 +50,8 @@ int fixture() {
             send({{"method", method}, {"params", args}});
         };
         if (method == "initialize")
-            reply({{"userAgent", "maichat_connector/0.177.4 (test; owned fixture)"}});
+            reply({{"userAgent", "maichat_connector/0.177.4 (test; owned fixture)"},
+                   {"codexHome", authMode == "wrong-home" ? QDir::tempPath() : qEnvironmentVariable("CODEX_HOME")}});
         else if (method == "account/read" && p["refreshToken"] == false) {
             if (signedIn)
                 reply({{"account", QJsonObject{{"type","chatgpt"},{"email","fixture@example.invalid"},{"planType","pro"}}}});
@@ -254,6 +255,28 @@ class HostCodexConnectorTest final : public QObject {
         QVERIFY(QFileInfo(HostCodexTransport::locate()) == QFileInfo(expected));
     }
 #ifdef Q_OS_WIN
+    void windowsProfileRequiresLocalAppData() {
+        const auto original = qgetenv("LOCALAPPDATA");
+        const auto restore = qScopeGuard([&] { qputenv("LOCALAPPDATA", original); });
+        QTemporaryDir local;
+        QVERIFY(local.isValid());
+        for (const auto& base : {QByteArray("relative"), QByteArray()}) {
+            qputenv("LOCALAPPDATA", base);
+            QVERIFY(HostCodexTransport::defaultWorkspace("test").isEmpty());
+        }
+        qputenv("LOCALAPPDATA", local.path().toUtf8());
+        QCOMPARE(HostCodexTransport::defaultWorkspace("test"),
+                 local.filePath("MaiChat/Connector/9f86d081884c7d659a2feaa0/workspace"));
+        // A failed profile creation must never launch a child under the system home.
+        QFile blocker(local.filePath("MaiChat"));
+        QVERIFY(blocker.open(QIODevice::WriteOnly));
+        blocker.close();
+        HostCodexTransport transport;
+        QSignalSpy error(&transport, &HostCodexTransport::closed);
+        transport.start(QCoreApplication::applicationFilePath(), false, {}, "test");
+        QCOMPARE(error.size(), 1);
+        QVERIFY(!transport.findChild<QProcess*>());
+    }
     void windowsPackagedDiscovery() {
         // An executable on PATH must not override the packaged connector.
         const auto expected = QDir(QCoreApplication::applicationDirPath()).filePath("connector/bin/codex.exe");
@@ -279,7 +302,64 @@ class HostCodexConnectorTest final : public QObject {
         const auto expected = QDir::cleanPath(QDir(app).filePath(relative));
         QCOMPARE(HostCodexTransport::locate(), QFileInfo(expected).isExecutable() ? expected : QString());
     }
+#endif
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+    void rejectForeignConnectorHome() {
+        qputenv("MAICHAT_CONNECTOR_LOGIN_TEST", "wrong-home");
+        const auto restore = qScopeGuard([] { qunsetenv("MAICHAT_CONNECTOR_LOGIN_TEST"); });
+        HostCodexConnection host("test");
+        QSignalSpy state(&host, &HostCodexConnection::connectedChanged);
+        QSignalSpy catalog(&host, &HostCodexConnection::catalogPage);
+        host.connectHost(QCoreApplication::applicationFilePath(), false);
+        QTRY_VERIFY(!state.isEmpty());
+        QVERIFY(!state.first().first().toBool());
+        QVERIFY(!host.ready());
+        QVERIFY(catalog.isEmpty());
+    }
+
+    void separateConnectorAccounts() {
+        QTemporaryDir parent;
+        QVERIFY(parent.isValid());
+        const auto saved = QProcessEnvironment::systemEnvironment();
+        const auto restore = qScopeGuard([&] {
+            for (const auto& key : {"CODEX_HOME", "CODEX_SQLITE_HOME", "CODEX_THREAD_ID", "OPENAI_API_KEY"})
+                if (saved.contains(key)) qputenv(key, saved.value(key).toUtf8());
+                else qunsetenv(key);
+        });
+        qputenv("CODEX_HOME", parent.filePath(".codex").toUtf8());
+        qputenv("CODEX_SQLITE_HOME", parent.filePath("CodexAgent").toUtf8());
+        qputenv("CODEX_THREAD_ID", "other-thread");
+        qputenv("OPENAI_API_KEY", "fixture");
+        QVERIFY(HostCodexTransport::defaultWorkspace({}).isEmpty());
+        QStringList homes;
+        for (const auto& account : {"fixture-a", "fixture-b", "fixture-a"}) {
+            HostCodexTransport transport;
+            transport.start(QCoreApplication::applicationFilePath(), false, {}, account);
+            auto* child = transport.findChild<QProcess*>();
+            QVERIFY(child && child->waitForStarted(5000));
+            const auto env = child->processEnvironment();
+            const auto workspace = HostCodexTransport::defaultWorkspace(account);
+            const auto home = QFileInfo(workspace).absolutePath() + "/home";
+            QVERIFY(QDir(workspace).exists() && QDir(home).exists());
+            QCOMPARE(child->workingDirectory(), workspace);
+            QCOMPARE(env.value("CODEX_HOME"), home);
+            QCOMPARE(env.value("CODEX_SQLITE_HOME"), home);
+            QCOMPARE(env.value("PWD"), workspace);
+            QVERIFY(!env.contains("CODEX_THREAD_ID") && !env.contains("OPENAI_API_KEY"));
+            QVERIFY(home != qEnvironmentVariable("CODEX_HOME") && home != qEnvironmentVariable("CODEX_SQLITE_HOME"));
+            homes << home;
+            transport.stop();
+        }
+        QVERIFY(homes[0] != homes[1]);
+        QCOMPARE(homes[0], homes[2]);
+        QVERIFY(!QFileInfo::exists(parent.filePath(".codex")));
+        QVERIFY(!QFileInfo::exists(parent.filePath("CodexAgent")));
+    }
+#ifdef Q_OS_MACOS
     void packagedMacUsesSeparateProfile() {
+#else
+    void packagedWindowsUsesSeparateProfile() {
+#endif
         const QString program = qEnvironmentVariable("MAICHAT_EXPECT_HOST_CLI");
         if (program.isEmpty()) QSKIP("Requires an isolated packaged Codex");
         QCOMPARE(HostCodexTransport::locate(), program);
@@ -723,7 +803,7 @@ class HostCodexConnectorTest final : public QObject {
         QVERIFY(!root.isEmpty() && QFileInfo::exists(root + "/maichat-loopback-only"));
         QVERIFY(config.open(QIODevice::ReadOnly));
         QVERIFY(config.readAll().contains("base_url=\"http://127.0.0.1:"));
-        HostCodexConnection owner("fixture");
+        HostCodexConnection owner("test");
         if (attach) {
             // Run a separate client first and hold its supplier response
             // until the connector has observed the in-progress turn.
@@ -733,7 +813,7 @@ class HostCodexConnectorTest final : public QObject {
             QTRY_COMPARE_WITH_TIMEOUT(catalog.size(), 1, 16000);
             owner.createThread(home.path());
             QTRY_COMPARE_WITH_TIMEOUT(selected.size(), 1, 12000);
-            MaiConversationScope other{{"host-codex", "fixture", selected.front().front().toString().toStdString()},
+            MaiConversationScope other{{"host-codex", "test", selected.front().front().toString().toStdString()},
                                        44};
             auto own = owner.source(QString::fromStdString(other.identity.conversationId));
             QVERIFY(own);
@@ -961,6 +1041,15 @@ class HostCodexConnectorTest final : public QObject {
 };
 int main(int argc, char** argv) {
     if (argc > 1 && std::string(argv[1]) == "app-server") return fixture();
+#ifdef Q_OS_WIN
+    // The real CLI probes provide their own marked profile. Normal fake-host tests
+    // must not leave account trees under the signed-in Windows user's AppData.
+    QTemporaryDir local;
+    if (!local.isValid()) return 1;
+    if (!qEnvironmentVariableIsSet("MAICHAT_EXPECT_HOST_CLI") &&
+        !qEnvironmentVariableIsSet("MAICHAT_ISOLATED_HOST_CLI"))
+        qputenv("LOCALAPPDATA", local.path().toUtf8());
+#endif
     QCoreApplication app(argc, argv);
     HostCodexConnectorTest t;
     return QTest::qExec(&t, argc, argv);

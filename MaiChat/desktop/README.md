@@ -257,7 +257,20 @@ a background instance using the same connector profile.
 
 ### Windows x64
 
-The CLI starts at `connector/bin/codex.exe` beside the app. CMake downloads
+The CLI starts at `connector/bin/codex.exe` beside the app.
+Each MaiChat account has a separate directory under
+`%LOCALAPPDATA%\MaiChat\Connector\<account-hash>`. The hash is the first
+24 lowercase hexadecimal characters of SHA-256 of the UTF-8 account identifier.
+The child uses `home` for both `CODEX_HOME` and `CODEX_SQLITE_HOME`. Its
+initial directory and the default for remote creation are `workspace` under
+the same account. Selecting a project explicitly still uses that directory.
+
+The connector does not import login data or history from the system Codex
+profile or the embedded CodexAgent. Sign in separately on first use. A missing
+or invalid local app data path, a redirected profile directory or a server
+reporting a different home stops the connection before account access.
+
+CMake downloads
 the archive to `<build>/cx/rust-v0.177.4/` once. Offline builders can place
 `codex-package-x86_64-pc-windows-msvc.tar.gz` there before running the target.
 

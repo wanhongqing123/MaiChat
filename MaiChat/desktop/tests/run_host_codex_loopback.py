@@ -39,9 +39,10 @@ def loopback_directory():
 def run(test, codex, attach, parallel):
     with loopback_directory() as root:
         home = root / "host"
-        if sys.platform == "darwin":
+        if sys.platform in ("darwin", "win32"):
             partition = hashlib.sha256(b"test").hexdigest()[:24]
-            home = root / "Library/Application Support/MaiChat/Connector" / partition / "home"
+            base = root / ("Library/Application Support" if sys.platform == "darwin" else "Local")
+            home = base / "MaiChat/Connector" / partition / "home"
         home.mkdir(parents=True)
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -101,6 +102,11 @@ def run(test, codex, attach, parallel):
                        TEMP=str(root), TMP=str(root), CODEX_HOME=str(home), MAICHAT_ISOLATED_HOST_CLI=str(codex))
             if sys.platform == "darwin":
                 env["CFFIXED_USER_HOME"] = str(root)
+            elif sys.platform == "win32":
+                # Keep helpers' TEMP outside the profile, and never use the actual user's AppData.
+                temp = root / "Temp"
+                temp.mkdir()
+                env.update(LOCALAPPDATA=str(base), APPDATA=str(root), TMP=str(temp), TEMP=str(temp), TMPDIR=str(temp))
             if parallel:
                 env["MAICHAT_ISOLATED_PARALLEL"] = "1"
             host = None

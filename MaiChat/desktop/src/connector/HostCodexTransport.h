@@ -13,6 +13,7 @@ class HostCodexTransport final : public QObject {
     static QString locate();
     static QString defaultWorkspace(const QString& account);
     void start(const QString& executable, bool attach, const QString& socketPath, const QString& account);
+    bool matchesProfile(const QString& reportedHome) const;
     bool send(const QJsonObject& message);
     void stop();
 

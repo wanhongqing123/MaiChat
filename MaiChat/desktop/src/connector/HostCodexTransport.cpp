@@ -48,22 +48,32 @@ class HostCodexTransport::Socket {
 HostCodexTransport::HostCodexTransport(QObject* parent) : QObject(parent) {}
 HostCodexTransport::~HostCodexTransport() { stop(); }
 
-#ifdef Q_OS_MACOS
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
 namespace {
 // Keep this tree separate from ~/.codex and the embedded backend's account
 // storage. Only an opaque account partition is used as a path component.
 QString connectorRoot(const QString& account) {
-    if (account.isEmpty()) return {};
+    if (account.trimmed().isEmpty()) return {};
+#ifdef Q_OS_WIN
+    // Local AppData is per Windows user and independent of the CLI and embedded Agent.
+    const auto base = QDir::fromNativeSeparators(qEnvironmentVariable("LOCALAPPDATA"));
+    if (base.isEmpty() || !QDir::isAbsolutePath(base) || !QFileInfo(base).isDir()) return {};
+#else
+    const auto base = QDir::home().filePath("Library/Application Support");
+#endif
     const auto digest = QCryptographicHash::hash(account.toUtf8(), QCryptographicHash::Sha256).toHex().left(24);
-    return QDir::home().filePath(QStringLiteral("Library/Application Support/MaiChat/Connector/") +
-                                 QString::fromLatin1(digest));
+    return QDir(base).filePath(QStringLiteral("MaiChat/Connector/") + QString::fromLatin1(digest));
 }
 
 bool prepareProfile(const QString& root) {
     if (root.isEmpty()) return false;
     const QDir dir(root);
-    for (const auto& path : {QFileInfo(root).absolutePath(), root, dir.filePath("home"), dir.filePath("workspace")}) {
-        if (QFileInfo(path).isSymLink() || !QDir().mkpath(path,
+    // Do not follow a redirected component into .codex or another account.
+    const auto container = QFileInfo(root).absolutePath();
+    for (const auto& path : {QFileInfo(container).absolutePath(), container, root,
+                             dir.filePath("home"), dir.filePath("workspace")}) {
+        const QFileInfo info(path);
+        if (info.isSymLink() || info.isJunction() || !QDir().mkpath(path,
                 QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner)) return false;
     }
     return true;
@@ -72,13 +82,28 @@ bool prepareProfile(const QString& root) {
 #endif
 
 QString HostCodexTransport::defaultWorkspace(const QString& account) {
-#ifdef Q_OS_MACOS
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
     const auto root = connectorRoot(account);
     if (!root.isEmpty()) return QDir(root).filePath("workspace");
 #else
     Q_UNUSED(account);
 #endif
     return {};
+}
+
+bool HostCodexTransport::matchesProfile(const QString& reportedHome) const {
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+    // A proxy can attach to an already running server with a different profile.
+    // Check the handshake before reading any account, login or thread data.
+    if (!process_ || reportedHome.isEmpty()) return false;
+    const QFileInfo expected(process_->processEnvironment().value("CODEX_HOME"));
+    const QFileInfo actual(reportedHome);
+    return actual.isAbsolute() && actual.isDir() && expected.isDir() &&
+           !expected.isSymLink() && !expected.isJunction() && actual == expected;
+#else
+    Q_UNUSED(reportedHome);
+    return true;
+#endif
 }
 
 QString HostCodexTransport::locate() {
@@ -117,7 +142,7 @@ void HostCodexTransport::start(const QString& executable, bool attach, const QSt
     auto env = QProcessEnvironment::systemEnvironment();
     QString workspace = QDir::homePath();
     auto path = f.absolutePath() + QDir::listSeparator() + env.value("PATH");
-#ifdef Q_OS_MACOS
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
     const auto root = connectorRoot(account);
     if (!prepareProfile(root)) {
         emit closed(tr("无法创建独立的 Codex 连接器目录"));
@@ -126,15 +151,15 @@ void HostCodexTransport::start(const QString& executable, bool attach, const QSt
     // Scope all overrides to this child. A launching terminal may already
     // point at an unrelated profile, state database, thread or credentials.
     for (const QString& key : env.keys())
-        if (key.startsWith("CODEX_")) env.remove(key);
+        if (key.startsWith("CODEX_", Qt::CaseInsensitive)) env.remove(key);
     env.remove("OPENAI_API_KEY");
     const auto home = QDir(root).filePath("home");
-    workspace = defaultWorkspace(account);
+    workspace = QDir(root).filePath("workspace");
     env.insert("CODEX_HOME", home);
     env.insert("CODEX_SQLITE_HOME", home);
     env.insert("PWD", workspace);
     const auto toolsPath = QDir::cleanPath(f.dir().filePath("../codex-path"));
-    path = f.absolutePath() + ":" + toolsPath + ":" + env.value("PATH");
+    path = f.absolutePath() + QDir::listSeparator() + toolsPath + QDir::listSeparator() + env.value("PATH");
 #else
     Q_UNUSED(account);
     for (auto k : {"CODEX_ORIGINATOR", "CODEX_SEND_CODEX_HEADERS", "CODEX_USER_AGENT",
