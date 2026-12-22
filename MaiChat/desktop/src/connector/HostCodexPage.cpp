@@ -13,7 +13,6 @@
 #include <QRegularExpression>
 #include "ui/UiPalette.h"
 #include "ui/UiZoom.h"
-#include <QCheckBox>
 #include <QDir>
 #include <QDesktopServices>
 #include <QFileDialog>
@@ -166,8 +165,6 @@ void HostCodexPage::setToolService(std::shared_ptr<MaiSharedToolService> service
     tools_ = new HostCodexTools(connection_, std::move(service), std::move(current), this);
     tools_->groupName = std::move(groupName);
     tools_->setSync(sync_);
-    enableTools_->setChecked(tools_->enabled());
-    connect(enableTools_, &QCheckBox::toggled, tools_, &HostCodexTools::setEnabled);
 }
 
 void HostCodexPage::showEvent(QShowEvent* event) {
@@ -332,22 +329,6 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     form->addWidget(mark, 0, Qt::AlignHCenter);
     form->addSpacing(UiZoom::s(12));
 
-    // Resolve on each connection attempt. Both modes use the platform
-    // package and the CLI's own default socket, never a user path.
-    auto* attach = new QCheckBox(tr("连接已运行的后台"), card);
-    attach->setObjectName("hostCodexMode");
-    attach->hide();
-    form->addWidget(attach, 0, Qt::AlignHCenter);
-    // Consent applies to this account's managed CLI only.
-    enableTools_ = new QCheckBox(tr("允许新会话使用 MaiChat 工具"), card);
-    enableTools_->setObjectName("hostCodexEnableTools");
-    auto* privacy = new QLabel(tr("联系人、群名和工具结果可能发给当前模型。仅本人可操作这些会话，发送消息需逐次确认。"),card);
-    privacy->setWordWrap(true);
-    UiZoom::setStyle(privacy, QStringLiteral("color:#737373;font-size: @detail;"));
-    enableTools_->hide();
-    privacy->hide();
-    form->addWidget(enableTools_, 0, Qt::AlignHCenter);
-    form->addWidget(privacy);
     auto* status = new QLabel(card);
     status->setObjectName("hostCodexStatus");
     status->setAlignment(Qt::AlignCenter);
@@ -357,49 +338,29 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     form->addWidget(status);
     auto* start = new QPushButton(card);
     start->setObjectName("hostCodexConnect");
-    start->setAccessibleDescription(tr("连接本机 Codex。启用 MaiChat 工具的新会话只允许本人操作。"));
+    const auto description = tr("连接内置 Codex。新会话可使用 MaiChat 工具，联系人、群名和工具结果可能发给模型，发送消息需逐次确认。");
+    start->setAccessibleDescription(description);
+    start->setToolTip(description);
     start->setCursor(Qt::PointingHandCursor);
     form->addWidget(start);
-    // Keep the alternate connection mode available outside the primary action.
-    auto* advanced = new QPushButton(welcome);
-    advanced->setObjectName("hostCodexAdvanced");
-    advanced->setProperty("connectorAction", true);
-    advanced->setIcon(QIcon(QStringLiteral(":/maichat/icons/settings.svg")));
-    advanced->setIconSize(QSize(UiZoom::s(19), UiZoom::s(19)));
-    advanced->setFixedSize(UiZoom::s(32), UiZoom::s(32));
-    advanced->setCheckable(true);
-    advanced->setToolTip(tr("高级设置"));
-    advanced->setAccessibleName(advanced->toolTip());
-    advanced->setCursor(Qt::PointingHandCursor);
-    connect(advanced, &QPushButton::toggled, attach, &QCheckBox::setVisible);
-    const auto showTools = [=] {
-        const bool available = tools_ && advanced->isChecked() && !attach->isChecked();
-        enableTools_->setVisible(available);
-        privacy->setVisible(available);
-    };
-    connect(advanced, &QPushButton::toggled, this, showTools);
-    connect(attach, &QCheckBox::toggled, this, showTools);
     const auto showStatus = [status](const QString& message) {
         status->setText(message);
         status->setVisible(!message.isEmpty());
     };
     const auto resetAction = [=] {
         showStatus({});
-        start->setText(attach->isChecked() ? tr("连接后台") : tr("连接"));
+        start->setText(tr("连接"));
     };
     resetAction();
-    connect(attach, &QCheckBox::toggled, this, resetAction);
     auto* centered = new QHBoxLayout;
     centered->addStretch(1);
     centered->addWidget(card, 6);
     centered->addStretch(1);
     // Equal top and bottom space keeps the mark and button vertically centered.
     center->setSpacing(0);
-    center->addWidget(advanced, 0, Qt::AlignRight);
     center->addStretch();
     center->addLayout(centered);
     center->addStretch();
-    center->addSpacing(advanced->height());
     auto* split = new QSplitter(Qt::Horizontal, this);
     split->setChildrenCollapsible(false);
     split->setHandleWidth(1);
@@ -527,9 +488,6 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     connection->openLoginUrl = [](const QUrl& url) { return QDesktopServices::openUrl(url); };
     connect(connection, &HostCodexConnection::loginPending, this, [=] {
         card->setEnabled(true);
-        advanced->setEnabled(false);
-        attach->setEnabled(false);
-        enableTools_->setEnabled(false);
         showStatus(tr("请在浏览器中完成 Codex 登录，成功后会自动连接。"));
         start->setText(tr("取消登录"));
     });
@@ -548,9 +506,9 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
         }
         showStatus({});
         card->setEnabled(false);
-        advanced->setEnabled(false);
         start->setText(tr("正在连接…"));
-        connection->connectHost(path, attach->isChecked());
+        // Always launch the managed process in the current account's profile.
+        connection->connectHost(path, false);
     });
     connect(end, &QPushButton::clicked, this, [=] {
         connection->disconnectHost();
@@ -559,9 +517,6 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     connect(connection, &HostCodexConnection::connectedChanged, this, [=](bool ready, const QString& reason) {
         revokeShares();
         card->setEnabled(true);
-        advanced->setEnabled(true);
-        attach->setEnabled(true);
-        enableTools_->setEnabled(true);
         resetAction();
         if (!ready) showStatus(reason);
         notice->hide();
@@ -608,7 +563,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
         }
     });
     const auto updateDisconnect = [=] {
-        end->setEnabled(tree_->isEnabled() && (attach->isChecked() || !connection->hasActiveThreads()));
+        end->setEnabled(tree_->isEnabled() && !connection->hasActiveThreads());
     };
     // Only serialize native create/resume requests. Generating an answer,
     // steering and deciding approvals never block selection in another row.
@@ -768,7 +723,6 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     });
     UiZoom::setStyle(card, QStringLiteral(R"(
         #hostCodexStatus { color:#b54708; font-size:14px; }
-        #hostCodexMode { font-size:14px; spacing:7px; }
         #hostCodexConnect { border:none; border-radius:11px; padding:12px; background:#1677df; color:white; font-size:16px; font-weight:600; }
         #hostCodexConnect:hover { background:#1467c7; }
         #hostCodexConnect:pressed { background:#115cb5; }
@@ -779,7 +733,6 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
         #hostCodexSidebar { background:#fafafa; }
         #connectorHint { color:#707070; font-size:14px; }
         #hostCodexNotice { color:#b54708; padding:6px; }
-        #hostCodexAdvanced:checked { background:#eaeaea; }
         QPushButton[connectorAction="true"] { border:none; border-radius:7px; background:transparent; padding:0; }
         QPushButton[connectorAction="true"]:hover, QPushButton[connectorAction="true"]:focus { background:#eaeaea; }
         QPushButton[connectorAction="true"]:pressed { background:#dedede; }

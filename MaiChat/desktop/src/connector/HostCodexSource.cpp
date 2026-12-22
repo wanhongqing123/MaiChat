@@ -146,7 +146,7 @@ HostCodexConnection::HostCodexConnection(QString account, QObject* parent)
                            {"capabilities", QJsonObject{{"experimentalApi",true}}}},
             [this](const QJsonObject& hello, bool ok) {
                 if (ok && !transport_.matchesProfile(hello["codexHome"].toString()))
-                    return reset(tr("Codex 后台使用了其他目录，请使用当前账号的连接器重新连接"));
+                    return reset(tr("Codex 工作目录与当前账号不符，请重新连接"));
                 if (!ok || !transport_.send({{"method", "initialized"}}))
                     return reset(tr("Codex 初始化失败，请检查版本"));
                 // The handshake reports the running CLI. thread.cliVersion
@@ -230,7 +230,7 @@ void HostCodexConnection::connectHost(const QString& program, bool attach, const
     const auto token = ++generation_;
     transport_.start(program, attach, socket, account_);
     QTimer::singleShot(15000, this, [this, token] {
-        if (connecting_ && !awaitingLogin() && generation_ == token) reset(tr("连接超时，请检查 Codex 后台或改用本机模式"));
+        if (connecting_ && !awaitingLogin() && generation_ == token) reset(tr("连接 Codex 超时，请重试"));
     });
 }
 void HostCodexConnection::disconnectHost() {
@@ -350,7 +350,7 @@ void HostCodexConnection::begin(QString method, const QJsonObject& params, Creat
         const auto id = value(row, "id");
         if (!ok || id.isEmpty() || (params.contains("threadId") && params["threadId"] != id)) {
             if (remote) return remote({});
-            return emit notice(tr("未能打开该会话。若其他 Codex 正在使用它，请连接对应后台。"));
+            return emit notice(tr("未能打开该会话，请稍后重试。"));
         }
         // A successful local start is authoritative even before its first
         // turn persists. An arbitrary resume must never confer ownership.

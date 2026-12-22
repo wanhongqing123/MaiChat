@@ -97,6 +97,12 @@ int fixture() {
                 reply({{"data", QJsonArray{foreign,thread,similar,legacy,second}}});
         }
         else if (method == "thread/start" && qEnvironmentVariableIsSet("MAICHAT_PHONE_CREATE")) {
+            // The main-window fixture requests a managed thread without
+            // ever changing a tool preference.
+            if (p["dynamicTools"].toArray().size() != 20) {
+                send({{"id", j["id"]}, {"error", QJsonObject{{"code", -32602}}}});
+                continue;
+            }
             auto created = second;
             created["id"] = "phone-thread";
             created["name"] = "Phone";

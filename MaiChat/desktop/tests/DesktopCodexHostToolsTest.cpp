@@ -495,6 +495,10 @@ void DesktopCodexHostToolsTest::connectorPhaseOne() {
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, root.absolutePath());
     Fixture fixture;
+    // Upgrades from 7.1.8 can have a saved false flag. Neither that value
+    // nor a missing preference should suppress a managed thread's catalog.
+    const auto account = QCryptographicHash::hash("test", QCryptographicHash::Sha256).toHex();
+    QSettings().setValue("connectorTools/v1/" + QString::fromLatin1(account) + "/enabled", false);
     HostCodexConnection host("test");
     HostCodexTools tools(&host, fixture.tools, [] { return true; }, nullptr);
     bool created = false, forwarded = false;
@@ -559,8 +563,6 @@ void DesktopCodexHostToolsTest::connectorPhaseOne() {
     remote["invoke_epoch"] = "fixture-epoch";
     sync.acceptCatalog({remote});
     tools.setSync(&sync);
-    QVERIFY(!tools.enabled());
-    tools.setEnabled(true);
     QSignalSpy catalog(&host, &HostCodexConnection::catalogPage);
     QSignalSpy selected(&host, &HostCodexConnection::selected);
     host.connectHost(program, false);
@@ -662,7 +664,6 @@ void DesktopCodexHostToolsTest::connectorPhaseOne() {
     QCOMPARE(fixture.fake->lastText(), QString("owned-approved"));
     monitor->close();
     host.disconnectHost();
-    tools.setEnabled(false);
     QTRY_VERIFY_WITH_TIMEOUT(QCoreApplication::instance()->findChildren<QProcess*>().isEmpty(), 5000);
 }
 

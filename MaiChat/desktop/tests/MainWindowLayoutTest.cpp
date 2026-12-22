@@ -2916,9 +2916,10 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
     auto* attach = panel->findChild<QCheckBox*>("hostCodexMode");
     auto* socket = panel->findChild<QLineEdit*>("hostCodexSocket");
     auto* status = panel->findChild<QLabel*>("hostCodexStatus");
-    QVERIFY(advanced && !program && attach && !socket && status);
-    // Keep the empty state compact. The connection mode stays available
-    // through a keyboard-accessible icon outside the main action.
+    QVERIFY(!advanced && !program && !attach && !socket && status);
+    // The bundled connector has one entry point, with no setup switches.
+    QVERIFY(!panel->findChild<QCheckBox*>("hostCodexEnableTools"));
+    QVERIFY(start->accessibleDescription().contains("MaiChat"));
     auto* mark = panel->findChild<QLabel*>("hostCodexMark");
     QVERIFY(mark && mark->isVisible() && !mark->pixmap().isNull());
     QVERIFY(!mark->accessibleName().isEmpty());
@@ -2945,33 +2946,15 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
     QVERIFY(qAbs(centerOf(mark).x() - centerOf(start).x()) <= 1);
     QVERIFY(centerOf(mark).y() < centerOf(start).y());
     QCOMPARE(start->text(), QStringLiteral("连接"));
-    QVERIFY(advanced->text().isEmpty() && !advanced->icon().pixmap(24, 24).isNull());
-    QVERIFY(!advanced->accessibleName().isEmpty());
-    QVERIFY(centerOf(advanced).y() < centerOf(mark).y());
     for (auto* label : panel->findChildren<QLabel*>()) {
         if (!label->isVisible()) continue;
         QVERIFY(label->text() != QStringLiteral("本机 Codex"));
         QVERIFY(!label->text().contains(QStringLiteral("你的其他设备和好友")));
     }
-    QVERIFY(advanced->isVisible() && !attach->isVisible());
-    QVERIFY(!attach->isChecked() && !status->isVisible());
+    QVERIFY(!status->isVisible());
     QVERIFY(start->width() <= UiZoom::s(332));
     const auto shot = qEnvironmentVariable("MAICHAT_CONNECTOR_SHOT");
     if (!shot.isEmpty()) QVERIFY(window.grab().save(shot));
-    auto* tools = panel->findChild<QCheckBox*>("hostCodexEnableTools");
-    QVERIFY(tools && !tools->isVisible());
-    advanced->click();
-    QVERIFY(tools->isVisible() && tools->isEnabled());
-    const auto prior = tools->isChecked();
-    tools->setChecked(true);
-    QCoreApplication::processEvents();
-    if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".tools.png"));
-    attach->setChecked(true);
-    QVERIFY(!tools->isVisible());
-    attach->setChecked(false);
-    QVERIFY(tools->isVisible());
-    tools->setChecked(prior);
-    advanced->click();
     // Run the offline fixture against the actual view when built beside this test.
     const auto fixture = qEnvironmentVariable("MAICHAT_CONNECTOR_TEST_FIXTURE");
     if (!fixture.isEmpty()) {
@@ -3482,17 +3465,7 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         QTRY_VERIFY_WITH_TIMEOUT(QCoreApplication::instance()->findChildren<QProcess*>().empty(),5000);
         return;
     }
-    advanced->click();
-    QTRY_VERIFY(attach->isVisible());
-    attach->click();
-    QCOMPARE(start->text(),QString("连接后台"));
-    if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".settings.png"));
-    advanced->click();
-    QVERIFY(!attach->isVisible());
-    advanced->click();
-    QVERIFY(attach->isChecked());
-    attach->click();
-    QCOMPARE(start->text(),QString("连接"));
+    QCOMPARE(start->text(), QString("连接"));
     contacts->click();
     QVERIFY(!connector->property("selected").toBool());
     QVERIFY(!panel->isVisible());

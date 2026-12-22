@@ -173,10 +173,15 @@ HostCodexTools::HostCodexTools(HostCodexConnection* host, std::shared_ptr<MaiSha
     host->toolCall_ = [this](auto* source, const auto& msg) { start(msg, source); };
     host->cancelTools_ = [this](auto* source, const auto& id) { cancel(source, id); };
     connect(host, &HostCodexConnection::connectedChanged, this, [this](bool ready) {
-        if (!ready)
+        // Poll only while the managed connector is online. Each dispatch
+        // still rechecks the original account and the thread registration.
+        if (!ready || host_->attached_) {
+            timer_.stop();
             reset();
-        else
-            poll();
+            return;
+        }
+        timer_.start();
+        poll();
     });
     scheduler_.setMaxThreadCount(1);
     connect(host, &HostCodexConnection::catalogPage, this, [this](const QJsonArray&, const QString& cursor, bool) {
@@ -185,7 +190,6 @@ HostCodexTools::HostCodexTools(HostCodexConnection* host, std::shared_ptr<MaiSha
     });
     timer_.setInterval(5000);
     connect(&timer_, &QTimer::timeout, this, &HostCodexTools::poll);
-    setEnabled(QSettings().value(settingsKey_ + "enabled", false).toBool());
 }
 
 HostCodexTools::~HostCodexTools() {
@@ -199,18 +203,8 @@ HostCodexTools::~HostCodexTools() {
         host_->cancelTools_ = {};
     }
 }
-void HostCodexTools::setEnabled(bool enabled) {
-    enabled_ = enabled;
-    QSettings().setValue(settingsKey_ + "enabled", enabled);
-    if (enabled)
-        timer_.start();
-    else {
-        timer_.stop();
-        reset();
-    }
-}
 bool HostCodexTools::active() const {
-    return enabled_ && host_ && host_->ready() && !host_->attached_ && current_ && current_() && service_->isActive();
+    return host_ && host_->ready() && !host_->attached_ && current_ && current_() && service_->isActive();
 }
 bool HostCodexTools::privateRoom(const QString& thread) const {
     return !thread.isEmpty() && QSettings().value(settingsKey_ + "threads/" + digest(thread.toUtf8()), false).toBool();

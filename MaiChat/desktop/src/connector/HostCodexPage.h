@@ -9,7 +9,6 @@
 class DesktopSessionSyncCoordinator;
 #include <QStringList>
 
-class QCheckBox;
 class MaiSharedToolService;
 class HostCodexTools;
 class QLabel;
@@ -56,7 +55,6 @@ class HostCodexPage final : public QWidget {
     void bindCreation();
     void runCommand(const QString& id, const QString& name, const QString& arg, std::function<void(QJsonObject)> reply);
     HostCodexTools* tools_ = nullptr;
-    QCheckBox* enableTools_ = nullptr;
     HostCodexConnection* connection_ = nullptr;
     QLabel* notice_ = nullptr;
     QStackedWidget* pages_ = nullptr;

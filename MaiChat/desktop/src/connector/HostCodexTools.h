@@ -28,8 +28,6 @@ class HostCodexTools final : public QObject {
                    QObject* parent);
     ~HostCodexTools() override;
     std::function<QString(const QString&)> groupName;
-    bool enabled() const { return enabled_; }
-    void setEnabled(bool enabled);
     void setSync(DesktopSessionSyncCoordinator* sync);
     void receiveResult(const QJsonObject& session, const QJsonObject& payload);
 
@@ -43,7 +41,6 @@ class HostCodexTools final : public QObject {
     std::shared_ptr<MaiToolRegistry> accountTools_;
     Current current_;
     QString settingsKey_;
-    bool enabled_ = false;
     QJsonArray specs_;
     QHash<QString, QJsonObject> schemas_;
     QHash<QString, Job> jobs_;
