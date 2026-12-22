@@ -22,6 +22,7 @@ class HostCodexPage final : public QWidget {
     ~HostCodexPage() override;
     void setSessionSync(DesktopSessionSyncCoordinator* sync);
     void setRemoteDevices(const QJsonArray& devices);
+    void receiveRenameResult(const QJsonObject& session, const QJsonObject& payload);
     void setRemoteSessions(const QJsonArray& rows);
     void openRemoteSession(const QJsonObject& row);
     RemoteAgentPanel* remotePanel() const { return remote_; }
@@ -36,6 +37,7 @@ class HostCodexPage final : public QWidget {
     QHash<QString, QString> directories_;
     QSet<QString> cursors_;
     QJsonArray pendingRows_;
+    QHash<QString, QJsonObject> pendingRenames_;
     bool hasRemoteDevices_ = false, hasRemoteRows_ = false;
     void projectCatalog();
     std::function<void()> refreshSidebar_;

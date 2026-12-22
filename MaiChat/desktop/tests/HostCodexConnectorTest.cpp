@@ -20,7 +20,7 @@ int fixture() {
     const auto send = [](const QJsonObject& o) {
         std::cout << QJsonDocument(o).toJson(QJsonDocument::Compact).toStdString() << std::endl;
     };
-    const QJsonObject thread{{"id", "host-thread"}, {"name", "Fixture"}, {"originator", "maichat_connector"}};
+    QJsonObject thread{{"id", "host-thread"}, {"name", "Fixture"}, {"originator", "maichat_connector"}};
     const QJsonObject second{{"id", "second-thread"}, {"name", "Second"}, {"originator", "maichat_connector"},
                              {"modelProvider", "openai"}, {"model", "fixture"}};
     // Same display name and source as an owned thread. Neither is evidence
@@ -78,6 +78,14 @@ int fixture() {
             reply({{"rateLimits", QJsonObject{
                 {"primary", QJsonObject{{"windowDurationMins", 300}}},
                 {"secondary", QJsonObject{{"usedPercent",64},{"windowDurationMins",10080},{"resetsAt",1800000000}}}}}});
+        } else if (method == "thread/name/set") {
+            if (p["threadId"] != "host-thread" || p["name"] == "decline" || p["name"].toString().isEmpty()) {
+                send({{"id", j["id"]}, {"error", QJsonObject{{"code", -32602}}}});
+            } else {
+                thread["name"] = p["name"];
+                notify("thread/name/updated", {{"threadName", p["name"]}});
+                reply({});
+            }
         } else if (method == "thread/list") {
             if (!p.contains("cursor")) ++catalogs;
             // Fail the second page once after the user returns to the tab.
@@ -433,6 +441,40 @@ class HostCodexConnectorTest final : public QObject {
         QCOMPARE(host.ready(), expected);
         if (expected) QTRY_COMPARE_WITH_TIMEOUT(catalog.size(), 1, 5000);
         else QVERIFY(catalog.empty());
+        host.disconnectHost();
+    }
+    void renameUsesOwnedThreadWithoutSelectingOrSending() {
+        HostCodexConnection host("owner");
+        QSignalSpy catalog(&host, &HostCodexConnection::catalogPage);
+        QSignalSpy changed(&host, &HostCodexConnection::titleChanged);
+        QSignalSpy selected(&host, &HostCodexConnection::selected);
+        host.connectHost(QCoreApplication::applicationFilePath(), false);
+        QTRY_COMPARE(catalog.size(), 1);
+        host.registerThread(catalog.first().first().toJsonArray().first().toObject());
+        auto src = host.source("host-thread");
+        QVERIFY(src);
+        const auto check = [&](const QString& title, HostCodexSource::Audience audience, bool expected) {
+            QJsonObject result;
+            src->runCommand("rename", title, [&](auto r) { result = r; }, audience);
+            QTRY_VERIFY(!result.isEmpty());
+            QCOMPARE(result["ok"].toBool(), expected);
+        };
+        using Audience = HostCodexSource::Audience;
+        check("blocked", Audience::Shared, false);
+        check("  ", Audience::Owner, false);
+        check(QString(97, 'x'), Audience::Owner, false);
+        check("decline", Audience::Owner, false);
+        QCOMPARE(changed.size(), 0);
+        check("  Project notes  ", Audience::Owner, true);
+        QCOMPARE(changed.size(), 1);
+        QCOMPARE(changed.first().at(0).toString(), QString("host-thread"));
+        QCOMPARE(changed.first().at(1).toString(), QString("Project notes"));
+        host.refresh();
+        QTRY_COMPARE(catalog.size(), 2);
+        const auto rows = catalog.last().first().toJsonArray();
+        QCOMPARE(rows.first().toObject()["name"].toString(), QString("Project notes"));
+        QCOMPARE(rows.last().toObject()["name"].toString(), QString("Second"));
+        QCOMPARE(selected.size(), 0);
         host.disconnectHost();
     }
     void onlyMaiChatThreadsReachCatalog() {
@@ -1034,6 +1076,9 @@ class HostCodexConnectorTest final : public QObject {
             QTRY_VERIFY_WITH_TIMEOUT(terminal && answer, 15000);
             QCOMPARE(selection.size(), 1);
             QVERIFY(!failed);
+            QJsonObject renamed;
+            s.source(nativeId)->runCommand("rename", "Loopback notes", [&](auto r) { renamed = r; }, HostCodexSource::Audience::Owner);
+            QTRY_VERIFY_WITH_TIMEOUT(renamed["ok"].toBool(), 10000);
         }
         s.disconnectHost();
         // The creator must survive a new catalog lookup with no in-memory
@@ -1046,10 +1091,15 @@ class HostCodexConnectorTest final : public QObject {
         QCOMPARE(restored.first().toObject()["id"].toString(), nativeId);
         QCOMPARE(restored.first().toObject()["originator"].toString(), QString("maichat_connector"));
         if (!attach) {
+            QCOMPARE(restored.first().toObject()["name"].toString(), QString("Loopback notes"));
             // A phone can query the restored room before anyone opens it on
             // the computer. This must load only that thread, without a turn.
             selection.clear();
             s.registerThread(restored.first().toObject());
+            QJsonObject renameResult;
+            s.source(nativeId)->runCommand("rename", "Catalog notes", [&](auto r) { renameResult = r; },
+                                           HostCodexSource::Audience::Owner);
+            QTRY_VERIFY_WITH_TIMEOUT(renameResult["ok"].toBool(), 10000);
             auto relay = s.session(nativeId)->port(MaiConversationSession::Access::OwnerRelay);
             ++scope.generation;
             relay->open(scope, [](auto) {});
@@ -1060,6 +1110,7 @@ class HostCodexConnectorTest final : public QObject {
             QVERIFY(report["ok"].toBool());
             const auto body = report["text"].toString();
             QVERIFY(body.contains("**Session:** " + nativeId));
+            QVERIFY(body.contains("**Thread name:** Catalog notes"));
             QVERIFY(body.contains("**Collaboration mode:** Default"));
             QVERIFY(!body.contains("**Account:**") && !body.contains("### Limits"));
             QVERIFY(selection.isEmpty());

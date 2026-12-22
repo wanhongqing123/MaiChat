@@ -13,7 +13,29 @@ QJsonObject failed(const QString& error) { return {{"ok", false}, {"error", erro
 } // namespace
 
 void HostCodexSource::runCommand(const QString& name, const QString& argument, CommandReply reply, Audience audience) {
-    if (!connection_ || !connection_->ready() || !handler_) return reply(failed(tr("Codex 未连接")));
+    if (!connection_ || !connection_->ready()) return reply(failed(tr("Codex 未连接")));
+    // A catalog-only thread has no open view. Rename its native record without
+    // resuming it, changing selection or submitting a turn.
+    if (name == "rename") {
+        if (audience != Audience::Owner || connection_->source(thread_).get() != this)
+            return reply(failed(tr("仅会话所有者可以重命名")));
+        const auto title = argument.simplified();
+        if (title.isEmpty() || title.size() > 96 || title.contains(QChar::Null))
+            return reply(failed(tr("对话名称不能为空或超过 96 个字符")));
+        if (clearing_ || renaming_ || resuming_) return reply(failed(tr("会话正在更新，请稍后重试")));
+        renaming_ = true;
+        // The request belongs to the connection, not to a view's lifetime.
+        connection_->rpc("thread/name/set", {{"threadId", thread_}, {"name", title}},
+            [self = QPointer<HostCodexSource>(this), title, reply](const QJsonObject&, bool ok) {
+                if (!self || !self->connection_) return reply(failed(tr("会话已断开")));
+                self->renaming_ = false;
+                if (!ok) return reply(failed(tr("Codex 未确认改名，请刷新会话后重试")));
+                self->applyThreadName(title);
+                reply(success(tr("对话已重命名")));
+            });
+        return;
+    }
+    if (!handler_) return reply(failed(tr("Codex 未连接")));
     const auto arg = argument.trimmed();
     if (arg.toUtf8().size() > 8192 || arg.contains(QChar::Null)) return reply(failed(tr("命令参数无效或过长")));
     // A catalog row is sufficient for history, but the CLI resolves quotas

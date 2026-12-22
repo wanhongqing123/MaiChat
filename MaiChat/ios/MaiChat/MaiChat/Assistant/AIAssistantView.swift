@@ -503,9 +503,12 @@ struct AIAssistantView: View {
                     if directory { _ = await model.setRemoteSessionWorkspace(target, workspacePath: value) }
                     else { await model.renameRemoteSession(target, title: value) }
                 }
-            }.disabled(remoteEditText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }.disabled(remoteEditText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                       (!editingWorkspace && remoteEditText.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count >
+                        (editRemoteTarget?.isConnector == true ? 96 : 120)))
         } message: {
             if editingWorkspace { Text("请输入所属电脑上的现有目录。之后的对话和定时任务将在新目录执行。") }
+            else if editRemoteTarget?.isConnector == true { Text("名称最多 96 个字符，将同步到所属电脑。") }
         }
         .alert("删除远端对话", isPresented: $confirmRemoteDelete) {
             Button("取消", role: .cancel) { remoteDeleteTarget = nil }
@@ -976,18 +979,20 @@ struct AIAssistantView: View {
             .buttonStyle(.plain)
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityIdentifier("ai-remote-conversation-\(session.id)")
-            // Native rename, workspace and delete commands cannot target
-            // a host connector room. Keep its owner-provided title.
-            if !session.isConnector {
-                Menu {
-                    if ["mac", "windows"].contains(session.deviceSlot) {
-                        Button {
-                            guard !sessionActionsBlocked else { return }
-                            editRemoteTarget = session
-                            editingWorkspace = false
-                            remoteEditText = session.title
-                            showRemoteEdit = true
-                        } label: { Label("重命名对话", systemImage: "pencil") }
+            // Connector rooms only support the owner's native thread rename.
+            Menu {
+                let desktop = ["mac", "windows"].contains(session.deviceSlot)
+                if desktop {
+                    Button {
+                        guard !sessionActionsBlocked else { return }
+                        editRemoteTarget = session
+                        editingWorkspace = false
+                        remoteEditText = session.isConnector ? session.drawerTitle : session.title
+                        showRemoteEdit = true
+                    } label: { Label("重命名对话", systemImage: "pencil") }
+                }
+                if !session.isConnector {
+                    if desktop {
                         Button {
                             guard !sessionActionsBlocked else { return }
                             editRemoteTarget = session
@@ -1003,19 +1008,19 @@ struct AIAssistantView: View {
                     } label: {
                         Label("删除对话", systemImage: "trash")
                     }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(AppTypography.symbol(size: 15, weight: .medium))
-                        .foregroundStyle(AppAppearance.secondary)
-                        .frame(width: 36, height: 44)
                 }
-                .disabled(!session.online || session.busy || model.remoteSessionMutationInProgress)
-                .accessibilityLabel("更多操作：\(session.displayTitle)")
-                .accessibilityIdentifier("ai-remote-delete-\(session.id)")
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(AppTypography.symbol(size: 15, weight: .medium))
+                    .foregroundStyle(AppAppearance.secondary)
+                    .frame(width: 36, height: 44)
             }
+            .disabled(!session.online || (!session.isConnector && session.busy) || model.remoteSessionMutationInProgress)
+            .accessibilityLabel("更多操作：\(session.drawerTitle)")
+            .accessibilityIdentifier(session.isConnector ? "connector-rename-\(session.id)" : "ai-remote-delete-\(session.id)")
         }
         .foregroundStyle(AppAppearance.text)
-        .padding(.leading, 34).padding(.trailing, session.isConnector ? 12 : 4)
+        .padding(.leading, 34).padding(.trailing, 4)
         .background(selected ? AppAppearance.accentSoft : Color.clear,
                     in: RoundedRectangle(cornerRadius: 10))
         .opacity(session.online ? 1 : 0.8)

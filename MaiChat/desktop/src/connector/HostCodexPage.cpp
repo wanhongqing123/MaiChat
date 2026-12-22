@@ -5,6 +5,7 @@
 #include "agent/AgentSessionList.h"
 #include "agent/AgentContextUsagePresentation.h"
 #include <QTimer>
+#include <QUuid>
 #include "ui/ConversationSourceView.h"
 #include "ui/AppTextInputDialog.h"
 #include <QRadioButton>
@@ -187,6 +188,22 @@ void HostCodexPage::setRemoteDevices(const QJsonArray& devices) {
     refreshSidebar_();
 }
 
+// The list can rename a room that has never opened a RemoteAgentPanel.
+void HostCodexPage::receiveRenameResult(const QJsonObject& session, const QJsonObject& payload) {
+    if (payload["type"] != "command_result") return;
+    const auto id = payload["command_id"].toString();
+    const auto target = pendingRenames_.value(id);
+    if (target.isEmpty()) return;
+    for (const auto key : {"id", "device_slot", "login_session_id", "invoke_epoch"})
+        if (session[key] != target[key]) return;
+    pendingRenames_.remove(id);
+    const auto result = payload["result"].toObject();
+    if (!result["ok"].toBool()) {
+        notice_->setText(result["error"].toString(tr("所属电脑未确认改名")));
+        notice_->show();
+    }
+}
+
 void HostCodexPage::setRemoteSessions(const QJsonArray& rows) {
     updateRemoteRows_(rows);
 }
@@ -233,7 +250,7 @@ void HostCodexPage::runCommand(const QString& id, const QString& name, const QSt
     if (!source) return reply({{"ok", false}, {"error", tr("会话已断开")}});
     // Both callers are owner-only. DesktopCodexSyncHost verifies the login
     // and room and excludes friend commands before entering bindCreation().
-    if (name == "status")
+    if (name == "status" || name == "rename")
         return source->runCommand(name, arg, std::move(reply), HostCodexSource::Audience::Owner);
     source->runCommand(name, arg, [owner = QPointer<HostCodexPage>(this), id, reply = std::move(reply)](QJsonObject result) {
         if (!owner) return;
@@ -259,6 +276,7 @@ void HostCodexPage::setSessionSync(DesktopSessionSyncCoordinator* sync) {
     if (sync_ == sync) return;
     if (sync_) sync_->setConnectorCreateHandler({});
     revokeShares();
+    pendingRenames_.clear();
     sync_ = sync;
     bindCreation();
     setRemoteDevices(sync_ ? sync_->remoteDevices() : QJsonArray{});
@@ -370,6 +388,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     auto* body = new QVBoxLayout(detail);
     body->setContentsMargins(0, 0, 0, 0);
     auto* notice = notice_ = new QLabel(detail);
+    notice->setTextFormat(Qt::PlainText);
     notice->setWordWrap(true);
     notice->setObjectName("hostCodexNotice");
     notice->hide();
@@ -432,6 +451,38 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
         }
         refreshSidebar_();
     };
+    connect(tree_, &AgentSessionList::connectorRenameRequested, this,
+            [=](QString id, QJsonObject remote) {
+        const auto source = connection->source(id);
+        const auto coordinator = sync_;
+        if (id.isEmpty() ? !coordinator : !source) return;
+        AppTextInputDialog::Options options;
+        options.title = tr("重命名对话");
+        options.placeholder = tr("对话名称");
+        options.initialText = id.isEmpty() ? remote["title"].toString() : titles_.value(id);
+        QPointer<HostCodexPage> owner(this);
+        bool accepted = false;
+        const auto title = AppTextInputDialog::getText(this, options, &accepted).simplified();
+        if (!owner || !accepted || title == options.initialText) return;
+        if (title.isEmpty() || title.size() > 96) return showNotice(tr("请输入 1 至 96 个字符的对话名称"));
+        if (!id.isEmpty()) {
+            if (connection->source(id) != source) return showNotice(tr("会话已更换，请刷新后重试"));
+            return runCommand(id, "rename", title, [owner, showNotice](const QJsonObject& result) {
+                if (owner) showNotice(result["error"].toString());
+            });
+        }
+        if (!coordinator || coordinator != sync_) return;
+        const auto request = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        pendingRenames_.insert(request, remote);
+        QTimer::singleShot(35000, this, [this, request, showNotice] {
+            if (pendingRenames_.remove(request)) showNotice(tr("所属电脑未确认改名，请刷新会话后重试"));
+        });
+        coordinator->sendRemoteCommand(remote, {{"action", "connector_command"}, {"requestId", request},
+                                               {"name", "rename"}, {"argument", title}},
+            [owner, request, showNotice](const QJsonObject&, const QString& error) {
+                if (owner && !error.isEmpty() && owner->pendingRenames_.remove(request)) showNotice(error);
+            });
+    });
     connect(tree_, &AgentSessionList::remoteSelected, this, &HostCodexPage::openRemoteSession);
     connect(tree_, &AgentSessionList::remoteCreateRequested, this, [this](const QJsonObject& device) {
         if (!sync_ || !device["online"].toBool() ||
@@ -507,6 +558,14 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     connect(connection, &HostCodexConnection::notice, this, showNotice);
     connect(connection, &HostCodexConnection::titleChanged, this, [=](const QString& id, const QString& title) {
         if (titles_.contains(id)) {
+            // An earlier page of an in-flight refresh may still carry the old name.
+            for (qsizetype i = 0; i < pendingRows_.size(); ++i) {
+                auto row = pendingRows_[i].toObject();
+                if (row["id"] == id) {
+                    row["name"] = title;
+                    pendingRows_[i] = row;
+                }
+            }
             titles_[id] = title;
             projectCatalog();
             if (sync_ && shares_.contains(id))

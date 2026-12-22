@@ -358,23 +358,7 @@ AgentSessionList::AgentSessionList(QWidget* parent)
     connect(runtime_->list->verticalScrollBar(), &QScrollBar::rangeChanged, this,
             [this] { updateLocalCreateButton(); });
     connect(runtime_->list->viewport(), &QWidget::customContextMenuRequested, this,
-            [this](const QPoint& position) {
-                QListWidgetItem* item = runtime_->list->itemAt(position);
-                if (!item || runtime_->connector) return;
-                const QString sessionId = item->data(Qt::UserRole).toString();
-                const auto thread = item->data(Qt::UserRole + 10).toString();
-                if (!thread.isEmpty())
-                    showCodexSessionMenu(thread, item->text(), runtime_->list->viewport()->mapToGlobal(position));
-                else if (!sessionId.isEmpty())
-                    showLocalSessionMenu(sessionId,
-                        runtime_->list->viewport()->mapToGlobal(position));
-                else if (item->data(Qt::UserRole + 1).toBool())
-                    showRemoteSessionMenu(item->data(Qt::UserRole + 2).toJsonObject(),
-                        runtime_->list->viewport()->mapToGlobal(position));
-                else if (item->data(Qt::UserRole + 7).toBool())
-                    showRemoteDeviceMenu(item->data(Qt::UserRole + 9).toJsonObject(),
-                        runtime_->list->viewport()->mapToGlobal(position));
-            });
+            &AgentSessionList::showSessionMenu);
     connect(runtime_->list, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
         const QString group = item->data(Qt::UserRole + 3).toString();
         if (!group.isEmpty()) {
@@ -435,20 +419,12 @@ bool AgentSessionList::eventFilter(QObject* watched, QEvent* event) {
         if (mouse->button() == Qt::LeftButton) {
             QListWidgetItem* item = runtime_->list->itemAt(mouse->pos());
             if (item) {
-                const QString sessionId = item->data(Qt::UserRole).toString();
-                const bool remote = item->data(Qt::UserRole + 1).toBool();
-                const auto thread = item->data(Qt::UserRole + 10).toString();
-                if (!runtime_->connector && (!sessionId.isEmpty() || remote || !thread.isEmpty()) &&
+                const bool session = !item->data(Qt::UserRole).toString().isEmpty() ||
+                                     item->data(Qt::UserRole + 1).toBool() ||
+                                     !item->data(Qt::UserRole + 10).toString().isEmpty();
+                if (session && !item->data(Qt::UserRole + 12).toBool() &&
                     sessionMenuRect(runtime_->list->visualItemRect(item)).contains(mouse->pos())) {
-                    if (event->type() == QEvent::MouseButtonRelease) {
-                        const QPoint position = runtime_->list->viewport()->mapToGlobal(mouse->pos());
-                        if (!thread.isEmpty())
-                            showCodexSessionMenu(thread, item->text(), position);
-                        else if (remote)
-                            showRemoteSessionMenu(item->data(Qt::UserRole + 2).toJsonObject(), position);
-                        else
-                            showLocalSessionMenu(sessionId, position);
-                    }
+                    if (event->type() == QEvent::MouseButtonRelease) showSessionMenu(mouse->pos());
                     return true;
                 }
                 if (item->data(Qt::UserRole + 7).toBool() &&
@@ -462,6 +438,31 @@ bool AgentSessionList::eventFilter(QObject* watched, QEvent* event) {
         }
     }
     return QWidget::eventFilter(watched, event);
+}
+
+// Right-click and the row's ellipsis must expose the same actions.
+void AgentSessionList::showSessionMenu(const QPoint& position) {
+    const auto* item = runtime_->list->itemAt(position);
+    if (!item || item->data(Qt::UserRole + 12).toBool()) return;
+    const auto global = runtime_->list->viewport()->mapToGlobal(position);
+    const auto thread = item->data(Qt::UserRole + 10).toString();
+    const auto remote = item->data(Qt::UserRole + 2).toJsonObject();
+    if (runtime_->connector) {
+        // Capture identities before exec(): presence can rebuild the list.
+        if (thread.isEmpty() && (!remote["id"].toString().startsWith("hcx_") || !remote["online"].toBool())) return;
+        QPointer<AgentSessionList> guard(this);
+        ActionPopup popup(this);
+        MessageContextMenu::applyStyle(popup);
+        auto* rename = popup.addAction(tr("重命名对话"));
+        if (popup.exec(global) == rename && guard) emit connectorRenameRequested(thread, remote);
+        return;
+    }
+    const auto session = item->data(Qt::UserRole).toString();
+    if (!thread.isEmpty()) showCodexSessionMenu(thread, item->text(), global);
+    else if (!session.isEmpty()) showLocalSessionMenu(session, global);
+    else if (item->data(Qt::UserRole + 1).toBool()) showRemoteSessionMenu(remote, global);
+    else if (item->data(Qt::UserRole + 7).toBool())
+        showRemoteDeviceMenu(item->data(Qt::UserRole + 9).toJsonObject(), global);
 }
 
 void AgentSessionList::showRemoteSessionMenu(const QJsonObject& session, const QPoint& position) {
@@ -621,7 +622,6 @@ void AgentSessionList::refresh() {
                 const auto id = fromUtf8(session.id);
                 auto* item = new QListWidgetItem(session.title.empty() ? QStringLiteral("新对话") : fromUtf8(session.title));
                 item->setData(Qt::UserRole + 10, id);
-                item->setData(Qt::UserRole + 12, runtime_->connector);
                 item->setToolTip(fromUtf8(session.model));
                 item->setSizeHint(QSize(0, UiZoom::s(42)));
                 runtime_->list->addItem(item);
@@ -684,7 +684,8 @@ void AgentSessionList::refresh() {
             auto* item = new QListWidgetItem(title);
             item->setData(Qt::UserRole + 1, true);
             item->setData(Qt::UserRole + 2, session);
-            item->setData(Qt::UserRole + 12, runtime_->connector);
+            // Offline connector rooms have no available actions.
+            item->setData(Qt::UserRole + 12, runtime_->connector && !session["online"].toBool());
             item->setToolTip(label);
             item->setSizeHint(QSize(0, UiZoom::s(42)));
             runtime_->list->addItem(item);

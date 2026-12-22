@@ -62,6 +62,7 @@ signals:
     void remoteSelected(const QJsonObject& session);
     void deleteSessionRequested(const QString& sessionId);
     void remoteCreateRequested(const QJsonObject& device);
+    void connectorRenameRequested(const QString& thread, const QJsonObject& remote);
     void remoteEditRequested(const QJsonObject& session, bool workspace);
     void remoteDeleteRequested(const QJsonObject& session);
     // 用户按了本机设备标题中的 +。**这里不建会话**——建在哪个目录是面板的事，
@@ -74,6 +75,7 @@ signals:
 private:
     bool eventFilter(QObject* watched, QEvent* event) override;
     void updateLocalCreateButton();
+    void showSessionMenu(const QPoint& position);
     void showCodexSessionMenu(const QString& thread, const QString& title, const QPoint& position);
     void showLocalSessionMenu(const QString& sessionId, const QPoint& position);
     void showRemoteSessionMenu(const QJsonObject& session, const QPoint& position);

@@ -114,7 +114,8 @@ class HostCodexSource final : public QObject, public MaiConversationSource {
     };
     std::optional<DeferredInput> deferred_;
     void cancelDeferredInput();
-    bool resumed_ = false, resuming_ = false, clearing_ = false;
+    void applyThreadName(const QString& title);
+    bool resumed_ = false, resuming_ = false, clearing_ = false, renaming_ = false;
     using Policy = MaiConversationPermissionPolicy;
     std::optional<Policy> policy_;
     std::string policyRequest_;

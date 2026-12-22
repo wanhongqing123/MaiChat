@@ -4960,9 +4960,10 @@ void MainWindow::setSessionSyncCoordinator(DesktopSessionSyncCoordinator* coordi
       return;
     }
     if (guard && guard->agentRemotePanel_) guard->agentRemotePanel_->receivePayload(session, kind, payload);
-    if (guard && guard->connectorPage_ && guard->connectorPage_->remotePanel() &&
-        session["id"].toString().startsWith("hcx_"))
-      guard->connectorPage_->remotePanel()->receivePayload(session, kind, payload);
+    if (guard && guard->connectorPage_ && session["id"].toString().startsWith("hcx_")) {
+      guard->connectorPage_->receiveRenameResult(session, payload);
+      if (auto* panel = guard->connectorPage_->remotePanel()) panel->receivePayload(session, kind, payload);
+    }
   });
   wireRemoteAgentPanel();
 }

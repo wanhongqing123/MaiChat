@@ -6123,12 +6123,17 @@ final class AIAssistantModel: ObservableObject {
 
     func renameRemoteSession(_ session: AIRemoteSession, title: String) async {
         let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty, clean.utf16.count <= 120, remoteIsOnline(session) else {
+        guard !clean.isEmpty, clean.utf16.count <= (session.isConnector ? 96 : 120),
+              remoteSessions.contains(where: { $0.sameRoom(as: session) && $0.online }) else {
             showTransientError("请检查对话名称和设备连接")
             return
         }
         do {
-            let id = try await enqueueRemoteCommand(to: session, payload: ["action": "rename", "title": clean])
+            // The remote owner resolves the opaque connector room to a native Codex thread.
+            let payload = session.isConnector
+                ? ["action": "connector_command", "name": "rename", "argument": clean]
+                : ["action": "rename", "title": clean]
+            let id = try await enqueueRemoteCommand(to: session, payload: payload)
             remoteResultByCommandID.removeValue(forKey: id)
         } catch {
             showTransientError("未确认重命名，请检查设备目录后重试")
@@ -6244,7 +6249,15 @@ final class AIAssistantModel: ObservableObject {
             UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         remoteRetryIDByFingerprint[fingerprint] = id
         pendingRemoteCommands[id] = Date()
-        if payload["action"] as? String == "rename" { pendingRenameOwners[id] = remote }
+        // Hash the user operation before adding the retry-specific wire identity.
+        var wire = payload
+        let connectorRename = payload["action"] as? String == "connector_command" && payload["name"] as? String == "rename"
+        if connectorRename {
+            wire["requestId"] = id
+            pendingRenameOwners[id] = remote
+        } else if payload["action"] as? String == "rename" {
+            pendingRenameOwners[id] = remote
+        }
         if let action = payload["action"] as? String, ["set_model", "get_session"].contains(action) {
             latestModelCommandByRemote[remote.id] = id
             pendingModelOwners[id] = PendingModelChoice(owner: remote, action: action, model: payload["model"] as? String,
@@ -6262,12 +6275,13 @@ final class AIAssistantModel: ObservableObject {
             if let optimisticID { remoteOptimisticByCommandID[id] = optimisticID }
         }
         do {
+            let data = connectorRename ? try JSONSerialization.data(withJSONObject: wire) : encoded
             #if DEBUG && targetEnvironment(simulator)
             if ProcessInfo.processInfo.arguments.contains("--ai-remote-session-model-ui-test"),
-               let handler = uiTestSupport.sessionModelCommandHandler { try await handler(remote, id, payload) }
-            else { try await remoteTransport.sendCommand(to: remote, encodedPayload: encoded, messageID: id) }
+               let handler = uiTestSupport.sessionModelCommandHandler { try await handler(remote, id, wire) }
+            else { try await remoteTransport.sendCommand(to: remote, encodedPayload: data, messageID: id) }
             #else
-            try await remoteTransport.sendCommand(to: remote, encodedPayload: encoded, messageID: id)
+            try await remoteTransport.sendCommand(to: remote, encodedPayload: data, messageID: id)
             #endif
         } catch {
             if remoteResultByCommandID[id] == nil { throw error }

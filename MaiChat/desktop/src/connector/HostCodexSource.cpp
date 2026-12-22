@@ -434,7 +434,7 @@ void HostCodexSource::rpc(const QString& method, QJsonObject params, HostCodexCo
                          if (self && self->connection_ && self->generation_ == token) reply(r, ok);
                      });
 }
-bool HostCodexSource::busy() const { return clearing_ || resuming_ || deferred_ || !policyRequest_.empty() || !turn_.isEmpty() || !pendingInput_.isEmpty() || !approvals_.isEmpty(); }
+bool HostCodexSource::busy() const { return clearing_ || renaming_ || resuming_ || deferred_ || !policyRequest_.empty() || !turn_.isEmpty() || !pendingInput_.isEmpty() || !approvals_.isEmpty(); }
 QString HostCodexSource::statusText() const {
     if (!questions_.isEmpty()) return tr("等待回答");
     if (!approvals_.isEmpty()) return tr("等待审批");
@@ -898,6 +898,15 @@ void HostCodexSource::approval(const QJsonObject& msg) {
     publish(std::move(a));
 }
 
+void HostCodexSource::applyThreadName(const QString& title) {
+    // The CLI can notify before or after acknowledging thread/name/set.
+    if (threadName_ == title && !needsTitle_) return;
+    threadName_ = title;
+    if (title.isEmpty()) return;
+    needsTitle_ = false;
+    emit connection_->titleChanged(thread_, title);
+}
+
 void HostCodexSource::receive(const QJsonObject& msg) {
     const auto p = msg["params"].toObject();
     if (value(p, "threadId") != thread_ || thread_.isEmpty()) return;
@@ -990,12 +999,7 @@ void HostCodexSource::receive(const QJsonObject& msg) {
         // Do not reset the foreground catalog or its pagination when a
         // background turn ends. Name changes arrive on this same subscription.
     } else if (method == "thread/name/updated") {
-        const auto name = value(p, "threadName").simplified().left(120);
-        threadName_ = name;
-        if (!name.isEmpty()) {
-            needsTitle_ = false;
-            emit connection_->titleChanged(thread_, name);
-        }
+        applyThreadName(value(p, "threadName").simplified().left(120));
     } else if (method == "serverRequest/resolved") {
         const auto ticket = approvals_.key(p["requestId"]);
         if (!ticket.isEmpty()) {

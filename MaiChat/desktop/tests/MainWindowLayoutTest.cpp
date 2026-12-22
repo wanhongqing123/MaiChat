@@ -3065,7 +3065,7 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
     const auto fixture = qEnvironmentVariable("MAICHAT_CONNECTOR_TEST_FIXTURE");
     if (!fixture.isEmpty()) {
         // A connector can share without launching the embedded engine.
-        QJsonObject createResult, outgoingCreate;
+        QJsonObject createResult, outgoingCreate, outgoingRename;
         QHash<QString, QJsonObject> connectorResults;
         QStringList clearedRooms;
         QTemporaryDir workspace;
@@ -3086,6 +3086,8 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
                     if (packet["type"] == "command_result")
                         connectorResults.insert(packet["command_id"].toString(), packet["result"].toObject());
                 }
+                if (path == "session-sync/session.invoke" && body["session_id"] == "hcx_pc")
+                    outgoingRename = body;
                 if (path == "session-sync/send" && body["session_id"] == "session_lifecycle") {
                     if (body["kind"] == "command") outgoingCreate = body;
                     else createResult = body["payload"].toObject()["result"].toObject();
@@ -3108,6 +3110,39 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         const auto clickRow = [list](int row) {
             QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(row)).center());
         };
+        // The popup must offer only rename, without opening or selecting the row.
+        const auto editName = [&](int index, const QString& before, const QString& after) {
+            bool edited = false;
+            QObject lifetime;
+            QTimer::singleShot(60, &lifetime, [&] {
+                auto* popup = QApplication::activePopupWidget();
+                if (!popup) return;
+                const auto buttons = popup->findChildren<QToolButton*>();
+                if (buttons.size() != 1 || !buttons.front()->text().contains("重命名")) return popup->hide();
+                buttons.front()->click();
+                QTimer::singleShot(60, &lifetime, [&] {
+                    auto* dialog = QApplication::activeModalWidget();
+                    if (!dialog) return;
+                    auto* input = dialog->findChild<QLineEdit*>("appTextInput");
+                    if (!input || input->text() != before) return void(dialog->close());
+                    input->setText(after);
+                    edited = shot.isEmpty() || dialog->grab().save(shot + ".rename.png");
+                    QTest::keyClick(input, after.isEmpty() ? Qt::Key_Escape : Qt::Key_Return);
+                });
+            });
+            QTimer::singleShot(3000, &lifetime, [] {
+                if (auto* popup = QApplication::activePopupWidget()) popup->close();
+                if (auto* dialog = QApplication::activeModalWidget()) dialog->close();
+            });
+            const auto rect = list->visualItemRect(list->item(index));
+            if (index == 1) {
+                QTest::mouseClick(list->viewport(), Qt::LeftButton, {},
+                                  QPoint(rect.right() - UiZoom::s(26), rect.center().y()));
+            } else {
+                list->viewport()->customContextMenuRequested(rect.center());
+            }
+            return edited;
+        };
         // Creating the first connector room must target the selected desktop,
         // even if it has no rooms yet. Mobile viewers are not CLI hosts.
         sync.acceptDevices({remote, QJsonObject{{"device_slot","ios_phone"},{"device_id","viewer"}}});
@@ -3129,10 +3164,28 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         QTRY_VERIFY(!panel->findChild<QDialog*>("remoteCodexDialog"));
         QCOMPARE(outgoingCreate["payload"].toObject()["backend"].toString(), QString("host-codex"));
         QCOMPARE(outgoingCreate["payload"].toObject()["action"].toString(), QString("session_create"));
-        sync.acceptCatalog({remote, QJsonObject{{"id","ordinary"}}});
+        auto connectorRoom = remote;
+        connectorRoom["invoke_epoch"] = "pc-invocation";
+        sync.acceptCatalog({connectorRoom, QJsonObject{{"id","ordinary"}}});
         QTRY_VERIFY(list->isVisible() && list->count() == 3);
         QCOMPARE(list->item(1)->data(Qt::UserRole + 5).toInt(), 1);
         QCOMPARE(list->item(2)->text(), QString("Project"));
+        QVERIFY(editName(2, "Project", {}));
+        QVERIFY(outgoingRename.isEmpty());
+        QVERIFY(editName(2, "Project", "Phone project"));
+        const auto operation = outgoingRename["operation"].toObject();
+        QCOMPARE(operation["action"].toString(), QString("connector_command"));
+        QCOMPARE(operation["requestId"], outgoingRename["callback_id"]);
+        QCOMPARE(operation["requestId"], outgoingRename["request_id"]);
+        QCOMPARE(operation["name"].toString(), QString("rename"));
+        QCOMPARE(operation["argument"].toString(), QString("Phone project"));
+        QCOMPARE(outgoingRename["to_login_session_id"].toString(), QString("pc-login"));
+        QCOMPARE(list->item(2)->text(), QString("Project"));
+        sync.acceptInbox({QJsonObject{{"invoke_epoch","pc-invocation"}, {"kind", "event"}, {"session_id", "hcx_pc"},
+            {"from_slot","windows"}, {"from_login_session_id","pc-login"},
+            {"payload", QJsonObject{{"type","command_result"}, {"command_id", operation["requestId"]},
+                                    {"result",QJsonObject{{"ok",false},{"error","Rename declined"}}}}}}});
+        QTRY_COMPARE(panel->findChild<QLabel*>("hostCodexNotice")->text(), QString("Rename declined"));
         clickRow(2);
         QTRY_VERIFY(!start->isVisible());
         auto* leftLine = panel->findChild<QWidget*>("agentSessionHeaderDivider");
@@ -3187,6 +3240,9 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
             QCOMPARE(action->width(), action->height());
         }
         if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".catalog.png"));
+        QVERIFY(editName(1, "Fixture", "Fixture notes"));
+        QTRY_VERIFY(list->item(1)->text().contains("Fixture notes"));
+        QVERIFY(!panel->findChild<ConversationSourceView*>());
         QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(1)).center());
         QTRY_VERIFY(panel->findChild<ConversationSourceView*>());
         auto* view = panel->findChild<ConversationSourceView*>();
@@ -3451,12 +3507,12 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         // A same-account Windows viewer addresses the opaque grant. The
         // owner must reset the bound CLI history without recreating the room.
         sync.acceptDevices({remote});
-        const auto command = [&](const QString& name, int serial, const QString& login) {
+        const auto command = [&](const QString& name, int serial, const QString& login, QString argument = {}) {
             const auto request = QUuid::createUuid().toString(QUuid::WithoutBraces);
             sync.acceptInbox({QJsonObject{{"kind","command"}, {"session_id",room}, {"id",serial},
                 {"from_slot","windows"}, {"from_login_session_id",login}, {"client_message_id",request},
                 {"payload", QJsonObject{{"action","connector_command"}, {"name",name},
-                                        {"argument",""}, {"requestId",request}}}}});
+                                        {"argument",argument}, {"requestId",request}}}}});
             return request;
         };
         // Replace the requesting login while the first quota request is in
@@ -3487,7 +3543,13 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
             QCOMPARE(sample.write(bytes), bytes.size());
             QVERIFY(sample.commit());
         }
-        const auto clear = command("clear", 22, "new-pc-login");
+        const auto rename = command("rename", 22, "new-pc-login", "Remote notes");
+        QTRY_VERIFY(connectorResults.contains(rename));
+        QVERIFY(connectorResults[rename]["ok"].toBool());
+        QTRY_VERIFY(QString::fromUtf8(QJsonDocument(sharedCatalog).toJson()).contains("Codex · Remote notes"));
+        QVERIFY(sync.isShared(room));
+        QCOMPARE(editor->toPlainText(), QString("A draft"));
+        const auto clear = command("clear", 23, "new-pc-login");
         QTRY_VERIFY(connectorResults.contains(clear));
         QVERIFY(connectorResults[clear]["cleared"].toBool());
         QCOMPARE(clearedRooms.count(room), 1);
