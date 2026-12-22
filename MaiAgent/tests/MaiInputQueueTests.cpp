@@ -57,7 +57,7 @@ public:
             entered.store(true);
             const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
             // 网络失败剧本必须等测试放行，保证三条后续输入已入队。
-            // 新输入取消采样不能提前把这次明确错误变成普通的取消收尾。
+            // 追加消息不能把原请求的网络错误掩盖为取消。
             while (!release.load() && (failingFirstRequest || !cancel.load()) &&
                    std::chrono::steady_clock::now() < limit)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -215,8 +215,7 @@ static bool waitForInputStep(Predicate predicate) {
     return predicate();
 }
 
-// 真正等待请求级 cancel；超时只负责让失败用例退出，不能替代 steering 的取消证据。
-// 每次重采样都停在闸门，避免测试线程尚未送完补充时工作线程已经正常结束。
+// 在正文中间暂停。只有测试放行后才生成尾段，便于区分自然完成与收到新输入后取消。
 class SamplingInputModel final : public MaiModelClient {
 public:
     std::atomic<int> entered{0}, canceled{0};
@@ -246,8 +245,6 @@ public:
             if (sink.onTextItemStarted) sink.onTextItemStarted(draft);
             if (sink.onTextItemDelta) sink.onTextItemDelta(draft, "Unfinished answer");
             if (sink.onReasoning) sink.onReasoning("Unfinished reasoning");
-            // 即使自定义客户端过早给出旧调用，取消响应也不能执行它。
-            if (sink.onToolCall) sink.onToolCall({"stale_call", "input_step", R"({"step":1})"});
         }
         entered.fetch_add(1);
         const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -264,7 +261,13 @@ public:
             timedOut.store(true);
             return {MaiErrorCode::Internal, "Fixture sampling barrier timed out"};
         }
-        if (sink.onText) sink.onText("Steered task completed");
+        if (index == 0) {
+            const MaiModelTextItem draft{"native_draft", MaiModelTextPhase::FinalAnswer, 1};
+            if (sink.onTextItemDelta) sink.onTextItemDelta(draft, " with a complete tail");
+            if (sink.onTextItemCompleted) sink.onTextItemCompleted(draft);
+        } else if (sink.onText) {
+            sink.onText("Steered task completed");
+        }
         return {};
     }
     MaiWireApi wireApi() const override {
@@ -287,8 +290,8 @@ public:
     }
 };
 
-static void newInputCancelsOnlySampling(bool steer) {
-    std::printf("Sampling cancellation: steer=%d\n", steer);
+static void newInputWaitsForCompleteResponse(bool steer) {
+    std::printf("Sampling boundary: steer=%d\n", steer);
     auto model = std::make_unique<SamplingInputModel>();
     auto* observed = model.get();
     auto tool = std::make_unique<InputStepTool>();
@@ -328,22 +331,15 @@ static void newInputCancelsOnlySampling(bool steer) {
         const auto id = "sampling_update_" + std::to_string(index);
         CHECK(steer ? agent.submit(MaiSteerPrompt{session, turn, id, text})
                     : enqueue(agent, session, id, text));
-        const bool canceled = waitForInputStep([&] { return observed->canceled.load() > index; });
-        CHECK(canceled);
-        if (!canceled) {
-            // 失败清理才用 Stop；上面的取消断言没有手动释放旧采样。
-            agent.submit(MaiInterrupt{session});
-            agent.waitIdle();
-            agent.eventBus().unsubscribe(subscription);
-            return;
-        }
-        CHECK(waitForInputStep([&] { return observed->entered.load() >= index + 2; }));
+        CHECK(observed->entered.load() == 1);
+        CHECK(observed->canceled.load() == 0);
         CHECK(agent.activeTurnId(session) == turn);
     }
     observed->release.store(true);
     agent.waitIdle();
     CHECK(!observed->timedOut.load());
-    CHECK(observed->canceled.load() == 2);
+    CHECK(observed->canceled.load() == 0);
+    CHECK(observed->entered.load() == 2);
     CHECK(started.load() == 1);
     CHECK(errors.load() == 0);
     CHECK(outcomeEvents.load() == 1);
@@ -359,21 +355,15 @@ static void newInputCancelsOnlySampling(bool steer) {
     CHECK(outcome && outcome.value().status == MaiTurnStatus::Completed);
     const auto request = observed->lastRequest();
     std::vector<std::string> users;
-    bool completed = false;
+    std::vector<std::string> replies;
     for (const auto& message : request.messages) {
         if (message.role == MaiModelRole::User) users.push_back(message.content);
-        if (message.role == MaiModelRole::Assistant && message.content == "Completed observation")
-            completed = true;
-        CHECK(message.content.find("Unfinished answer") == std::string::npos);
-        CHECK(message.reasoning.find("Unfinished reasoning") == std::string::npos);
-        if (message.continuation) {
-            const auto& payload = message.continuation->payload;
-            CHECK(payload.find("native_draft") == std::string::npos);
-            CHECK(payload.find("stale_call") == std::string::npos);
-        }
+        if (message.role == MaiModelRole::Assistant) replies.push_back(message.content);
     }
-    CHECK(completed);
-    // 完成的原生 item 是日志事实；取消尾部不能制造整响应 continuation，也不能撤销该事实。
+    // 同一助手分段的两个完整文本条目会在模型上下文中按行合并。
+    CHECK(replies == std::vector<std::string>{
+                         "Completed observation\nUnfinished answer with a complete tail"});
+    // 前面已完成的原生条目必须只记一次，不产生中止事件。
     nlohmann::json retained;
     int nativeItems = 0, ownedRollouts = 0, aborted = 0;
     MaiFileSystem::walk(
@@ -419,17 +409,17 @@ static void newInputCancelsOnlySampling(bool steer) {
     CHECK(users == (std::vector<std::string>{"Original user body\nKeep exact spacing  ",
                                              "Steering body 0", "Steering body 1"}));
     for (const auto& executions : probe->executions) CHECK(executions.load() == 0);
-    bool draft = false;
+    bool committedTail = false;
     for (const auto& message : agent.listMessages(session)) {
         CHECK(!message.pendingInput);
         for (const auto& part : message.parts)
             if (const auto* text = std::get_if<MaiTextPart>(&part.body))
-                if (text->text == "Unfinished answer") {
-                    draft = true;
-                    CHECK(part.modelDraft);
+                if (text->text == "Unfinished answer with a complete tail") {
+                    committedTail = true;
+                    CHECK(!part.modelDraft);
                 }
     }
-    CHECK(draft);
+    CHECK(committedTail);
     agent.eventBus().unsubscribe(subscription);
 }
 
@@ -448,7 +438,7 @@ static void stopSamplingKeepsNewInputPaused(bool queueInput) {
         const auto received = enqueue(agent, session, "paused", "Keep this pending input");
         CHECK(received);
         if (received) queued = received.value();
-        CHECK(waitForInputStep([&] { return observed->canceled.load() == 1; }));
+        CHECK(observed->canceled.load() == 0);
     }
     CHECK(agent.submit(MaiInterrupt{session}));
     CHECK(waitForInputStep([&] { return observed->canceled.load() == 1; }));
@@ -536,7 +526,7 @@ static void newInputsReplanAfterOneTool(bool failedFirst, bool steer) {
     CHECK(probe->executions[0] == 1);
     CHECK(probe->executions[1] == 0);
     CHECK(probe->executions[2] == 0);
-    // 工具已重新轮询自己的取消位，证明新输入只抢占采样，没有中断所属工具。
+    // 工具已重新轮询自己的取消位，证明新输入没有中断所属工具。
     const auto polls = probe->polls.load();
     CHECK(waitForInputStep([&] { return probe->polls.load() > polls || probe->canceled.load(); }));
     CHECK(probe->canceled.load() == 0);
@@ -616,15 +606,30 @@ static void inputDuringModelReplySkipsAllUnstartedTools() {
     CHECK(observed->requests.size() == 2);
     CHECK(observed->lastUsers() ==
           (std::vector<std::string>{"Run three steps", "Reconsider every step"}));
+    // 完整响应中尚未执行的调用应保留配对回执，避免把它当成被截断的草稿。
     const auto observations = observed->lastToolObservations();
-    // 该响应没有完成 item 或成功终态；过早交付的调用不应成为已接受的旧计划。
-    CHECK(observations.empty());
+    CHECK(observations.size() == 1);
+    if (observations.size() == 1) {
+        CHECK(observations[0].at("type") == "tool_execution_observation");
+        CHECK(observations[0].at("executions").size() == 3);
+        const auto calls = inputSteps();
+        if (observations[0].at("executions").size() == 3)
+            for (std::size_t index = 0; index < calls.size(); ++index) {
+                const auto& execution = observations[0].at("executions")[index];
+                CHECK(execution.at("call_id") == calls[index].id);
+                CHECK(execution.at("tool") == "input_step");
+                CHECK(execution.at("execution").at("canceled") == true);
+            }
+    }
     if (observed->requests.size() >= 2) {
         const auto& request = observed->requests[1];
-        for (const auto& message : request.messages) {
-            CHECK(message.role != MaiModelRole::ToolResult);
-            CHECK(message.invocations.empty());
-        }
+        std::size_t results = 0;
+        for (const auto& message : request.messages)
+            if (message.role == MaiModelRole::ToolResult) {
+                ++results;
+                CHECK(message.content.find("not executed") != std::string::npos);
+            }
+        CHECK(results == 3);
     }
 }
 
@@ -766,7 +771,7 @@ static void busyInputsArePersistedAndConsumedInOrder() {
         if (started.fetch_add(1) == 0) CHECK(!observed->entered.load());
     });
     CHECK(enqueue(agent, session, "first", "First task"));
-    // 大批输入在真实所属工具内排队，模型抢占不会让批量测试提前结束或分成新轮次。
+    // 大批输入在真实所属工具内排队，直到工具完成才在同一轮分批消费。
     CHECK(waitForInputStep([&] { return probe->entered.load(); }));
     CHECK(started.load() == 1);
     std::vector<std::string> expected{"First task"};
@@ -1021,8 +1026,8 @@ static void clearingHistoryDoesNotRestorePausedInputs() {
 }
 
 int main() {
-    newInputCancelsOnlySampling(false);
-    newInputCancelsOnlySampling(true);
+    newInputWaitsForCompleteResponse(false);
+    newInputWaitsForCompleteResponse(true);
     stopSamplingKeepsNewInputPaused(false);
     stopSamplingKeepsNewInputPaused(true);
     newInputsReplanAfterOneTool(false, false);

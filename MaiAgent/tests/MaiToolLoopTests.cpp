@@ -1005,16 +1005,16 @@ void test_iteration_cap_provides_a_final_status() {
     for (const auto& event : recorder.all()) CHECK(event.type != MaiEventType::SessionError);
 }
 
-void test_distinct_tool_calls_continue_past_twelve_rounds() {
+void test_distinct_tool_calls_continue_past_sixty_four_rounds() {
     Workspace workspace;
     std::vector<MaiFakeModelClient::Turn> script;
-    for (int i = 0; i < 15; ++i) {
+    for (int i = 0; i < 70; ++i) {
         const std::string path = "src/step" + std::to_string(i) + ".txt";
         CHECK(!MaiFileSystem::writeFile(MaiFilePath::fromUtf8(workspace.utf8Root() + "/" + path),
                                         "step " + std::to_string(i)));
         script.push_back(callTurn("file_read", "{\"path\":\"" + path + "\"}"));
     }
-    script.push_back(sayTurn("All fifteen files have been inspected."));
+    script.push_back(sayTurn("All seventy files have been inspected."));
     auto underTest = makeAgent(std::move(script));
     Recorder recorder;
     recorder.attach(*underTest.agent);
@@ -1023,33 +1023,35 @@ void test_distinct_tool_calls_continue_past_twelve_rounds() {
     underTest.agent->submit(MaiSendPrompt{sessionId, "inspect the files"});
     underTest.agent->waitIdle();
 
-    CHECK(underTest.model->requestCount() == 16);
+    CHECK(underTest.model->requestCount() == 71);
+    if (underTest.model->requestCount() == 71) CHECK(!underTest.model->request(70).tools.empty());
     bool hasAnswer = false;
     for (const auto& message : underTest.agent->listMessages(sessionId))
         for (const auto& part : message.parts)
             if (const auto* text = std::get_if<MaiTextPart>(&part.body))
-                hasAnswer |= text->text.find("fifteen files") != std::string::npos;
+                hasAnswer |= text->text.find("seventy files") != std::string::npos;
     CHECK(hasAnswer);
     for (const auto& event : recorder.all()) CHECK(event.type != MaiEventType::SessionError);
 }
 
-void test_repeated_tool_results_stop_before_hard_limit() {
+void test_repeated_tool_results_do_not_end_an_unbounded_turn() {
     Workspace workspace;
     std::vector<MaiFakeModelClient::Turn> script;
-    for (int i = 0; i < 40; ++i)
+    for (int i = 0; i < 6; ++i)
         script.push_back(callTurn("file_read", R"({"path":"src/hello.txt"})"));
+    script.push_back(sayTurn("Finished polling"));
     auto underTest = makeAgent(std::move(script));
     Recorder recorder;
     recorder.attach(*underTest.agent);
     const std::string sessionId =
         underTest.agent->submit(MaiCreateSession{workspace.utf8Root(), "", ""}).value();
-    underTest.agent->submit(MaiSendPrompt{sessionId, "loop forever"});
+    underTest.agent->submit(MaiSendPrompt{sessionId, "poll while waiting"});
     underTest.agent->waitIdle();
 
-    CHECK(underTest.model->requestCount() == 4);
-    CHECK(underTest.model->request(3).tools.empty());
-    CHECK(underTest.model->request(3).messages.back().content.find("identical results") !=
-          std::string::npos);
+    CHECK(underTest.model->requestCount() == 7);
+    if (underTest.model->requestCount() == 7) CHECK(!underTest.model->request(6).tools.empty());
+    CHECK(underTest.agent->listMessages(sessionId).back().text() == "Finished polling");
+    for (const auto& event : recorder.all()) CHECK(event.type != MaiEventType::SessionError);
 }
 
 void test_no_tools_means_no_tool_field() {
@@ -1510,7 +1512,7 @@ void test_stream_recovery_exhaustion_keeps_drafts_without_commit_receipts() {
     for (const auto& part : messages.back().parts) CHECK(part.modelDraft);
 }
 
-void test_steering_during_recovery_resets_old_tool_repetition_guard() {
+void test_steering_during_recovery_keeps_tools_available() {
     Workspace workspace;
     auto model = std::make_unique<RecoveryModel>();
     auto* observed = model.get();
@@ -1975,8 +1977,7 @@ void test_steer_during_final_text_is_consumed_before_turn_completion() {
                 requests.push_back(request);
             }
             if (requests.size() == 1) {
-                // 本用例验证已完成发言在后续采样中保留；单纯 onText 是未确认草稿，
-                // 收到补充而取消响应时不能把草稿当作有效历史。
+                // 当前响应先完成，下一次请求应保留原回复和期间收到的补充。
                 const MaiModelTextItem item{"completed_original", MaiModelTextPhase::FinalAnswer,
                                             0};
                 if (sink.onTextItemStarted) sink.onTextItemStarted(item);
@@ -2035,9 +2036,9 @@ void test_steer_during_final_text_is_consumed_before_turn_completion() {
     CHECK(closedAtIdle.load());
     CHECK(gate->requests.size() == 2);
     if (gate->requests.size() == 2) {
-        // 采样抢占在同一普通请求循环内继续，不消耗最后一次迭代或附加收尾提示。
-        CHECK(gate->requests[1].messages.size() == 3);
-        if (gate->requests[1].messages.size() == 3) {
+        // 仅此用例显式限制为一次。自然完成后，补充输入和预算收尾提示都要送达。
+        CHECK(gate->requests[1].messages.size() == 4);
+        if (gate->requests[1].messages.size() == 4) {
             CHECK(gate->requests[1].messages[0].role == MaiModelRole::User);
             CHECK(gate->requests[1].messages[0].content == "Start");
             CHECK(gate->requests[1].messages[1].role == MaiModelRole::Assistant);
@@ -2654,7 +2655,7 @@ int main(int argc, char** argv) {
     test_stream_recovery_preserves_completed_tools_and_discards_failed_calls();
     test_stream_recovery_exhaustion_keeps_drafts_without_commit_receipts();
     test_stream_recovery_wait_accepts_steering_and_cancel();
-    test_steering_during_recovery_resets_old_tool_repetition_guard();
+    test_steering_during_recovery_keeps_tools_available();
     test_tool_loop_closes();
     test_screenshot_stop_without_workspace_keeps_file_tools_blocked();
     test_balance_error_routes_back_to_main_model();
@@ -2673,8 +2674,8 @@ int main(int argc, char** argv) {
     test_path_escape_through_model();
     test_iteration_cap();
     test_iteration_cap_provides_a_final_status();
-    test_distinct_tool_calls_continue_past_twelve_rounds();
-    test_repeated_tool_results_stop_before_hard_limit();
+    test_distinct_tool_calls_continue_past_sixty_four_rounds();
+    test_repeated_tool_results_do_not_end_an_unbounded_turn();
     test_no_tools_means_no_tool_field();
     test_model_exception_becomes_a_session_error();
     test_steering_image_group_backpressure_keeps_rejected_input_retryable();

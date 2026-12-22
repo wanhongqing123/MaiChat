@@ -34,7 +34,7 @@ namespace {
 // 拒绝之后回灌给模型的话。
 //
 // "不要重试"这句是必须的：不写的话模型会拿一模一样的参数再调一次，
-// 把 maxIterations 那 12 圈全烧在同一个被拒的操作上，用户看到的是 agent 卡住了。
+// 让用户反复确认已经拒绝的操作。
 constexpr const char* kDeniedHint =
     "The user denied this tool call. Do not retry the same operation. "
     "Try a different approach, or ask the user how they want to proceed.";
@@ -53,16 +53,11 @@ constexpr const char* kFinalAnswerHint =
     "available "
     "for this response. Do not return only reasoning or a description of the steps you took.";
 
-// 工具预算耗尽和重复调用不是“成功”；分别说明已完成与未完成的工作。
+// 宿主显式指定的预算耗尽不代表成功；分别说明已完成与未完成的工作。
 constexpr const char* kToolLimitFinalHint =
     "The tool-call budget for this turn is exhausted. You cannot call any more tools. "
     "Tell the user what you completed, what remains unfinished, and what the tool results "
     "actually show. Do not claim the task is complete unless those results prove it.";
-
-constexpr const char* kRepeatedToolFinalHint =
-    "The same tool calls have returned identical results three times in this turn. "
-    "You cannot call more tools in this turn. Explain what you learned and what remains "
-    "unfinished. Do not claim progress that the tool results do not show.";
 
 MaiToolExecution notStartedExecution() {
     MaiToolExecution execution;
@@ -146,9 +141,6 @@ std::optional<MaiToolExecution> acceptedTaskExecution(const MaiToolInvocation& c
     }
     return {};
 }
-
-using MaiObservedToolCall = std::tuple<std::string, std::string, MaiToolState, std::string>;
-using MaiObservedToolBatch = std::vector<MaiObservedToolCall>;
 
 using Json = nlohmann::json;
 
@@ -649,17 +641,6 @@ void validateContextCaptures(MaiSessionStore& store, const std::string& sessionI
     }
 }
 
-MaiObservedToolBatch observeToolBatch(const std::vector<MaiMessagePart>& parts,
-                                      std::size_t firstPart) {
-    MaiObservedToolBatch batch;
-    for (std::size_t index = firstPart; index < parts.size(); ++index) {
-        const auto* tool = std::get_if<MaiToolPart>(&parts[index].body);
-        if (!tool) continue;
-        batch.emplace_back(tool->tool, tool->input, tool->state, tool->output);
-    }
-    return batch;
-}
-
 }  // namespace
 
 MaiTurnRunner::MaiTurnRunner(Dependencies dependencies, std::string sessionId, MaiMessage assistant)
@@ -931,7 +912,6 @@ void MaiTurnRunner::runUnchecked(const std::atomic<bool>& cancel) {
     // 每一圈都重新组装上下文，因为上一圈的工具结果已经作为 part 落在 mAssistant 上了，
     // MaiContextBuilder 会把它展开成模型认得的形状。
     bool hasToolResults = false;
-    std::map<MaiObservedToolBatch, int> observedBatches;
     const auto requestFinalAnswer = [&](const char* hint, const std::string& failure) {
         // 无工具收尾仍在生成，不提前封闭用户补充。直到一次同步响应结束后，
         // 才与接受方原子判断“继续本轮”或“关闭接收”，避免忙时输入无端另起任务。
@@ -953,17 +933,15 @@ void MaiTurnRunner::runUnchecked(const std::atomic<bool>& cancel) {
             return;
         }
     };
-    for (int iteration = 0; iteration < mDependencies.maxIterations; ++iteration) {
+    // 默认持续至模型自然结束、用户停止或发生错误。相同结果也可能是正常轮询。
+    // 只递减显式预算，长期运行的任务不需要累加计数或缓存每批工具的输入输出。
+    int remaining = mDependencies.maxIterations;
+    for (;;) {
         if (cancel.load(std::memory_order_relaxed)) break;
-        if (advanceSteering(false)) {
-            observedBatches.clear();
-        }
+        advanceSteering(false);
         if (mError) break;
-
-        const auto inputsBeforeRequest = mCurrentUserMessageIds;
+        const bool reachedHardLimit = remaining > 0 && --remaining == 0;
         const auto calls = requestWithRecovery(true, cancel);
-        // 恢复等待内部也会消费补充；新指令不能继承旧计划的“重复无进展”计数。
-        if (inputsBeforeRequest != mCurrentUserMessageIds) observedBatches.clear();
         const bool producedVisibleText = mResponseHasVisibleText;
         commitStreamedParts();
         announceCommittedTextParts(cancel);
@@ -973,10 +951,7 @@ void MaiTurnRunner::runUnchecked(const std::atomic<bool>& cancel) {
             // 有可见回答才尝试关闭；空响应还要发收尾请求，期间继续接收补充。
             // 与接收方共用闸门，原子判断结束或继续，不能把忙时输入提前留到下一轮。
             if (advanceSteering(producedVisibleText)) {
-                if (iteration + 1 < mDependencies.maxIterations) {
-                    observedBatches.clear();
-                    continue;
-                }
+                if (!reachedHardLimit) continue;
                 requestFinalAnswer(kToolLimitFinalHint,
                                    "The model did not answer the accepted steering input.");
                 break;
@@ -996,24 +971,14 @@ void MaiTurnRunner::runUnchecked(const std::atomic<bool>& cancel) {
         if (cancel.load(std::memory_order_relaxed) &&
             !hasResponseContinuation(mAssistant, mResponseFirstPart))
             break;
-        const std::size_t firstToolPart = mAssistant.parts.size();
         executeTools(calls, cancel);
         hasToolResults = true;
-        const MaiObservedToolBatch batch = observeToolBatch(mAssistant.parts, firstToolPart);
-        const bool repeatedWithoutProgress = !batch.empty() && ++observedBatches[batch] >= 3;
-        const bool reachedHardLimit = iteration + 1 >= mDependencies.maxIterations;
-
-        // 相同调用拿到相同结果三次就是原地绕圈；正常的连续工具工作可以超过旧的
-        // 12 圈，但最终仍有硬上限。两种情况都要把结果交回模型作不带工具的收尾。
-        if (repeatedWithoutProgress || reachedHardLimit) {
-            if (!cancel.load(std::memory_order_relaxed)) {
-                requestFinalAnswer(reachedHardLimit ? kToolLimitFinalHint : kRepeatedToolFinalHint,
-                                   reachedHardLimit
-                                       ? "Stopped after reaching the tool-call limit of " +
-                                             std::to_string(mDependencies.maxIterations) +
-                                             " iterations without a final status from the model."
-                                       : "Stopped after repeated tool calls without a final "
-                                         "status from the model.");
+        if (reachedHardLimit) {
+            if (!mError && !cancel.load(std::memory_order_relaxed)) {
+                requestFinalAnswer(kToolLimitFinalHint,
+                                   "Stopped after reaching the tool-call limit of " +
+                                       std::to_string(mDependencies.maxIterations) +
+                                       " iterations without a final status from the model.");
             }
             break;
         }
@@ -1471,14 +1436,6 @@ std::vector<MaiToolInvocation> MaiTurnRunner::requestWithRecovery(bool includeTo
             }
             calls = requestCompletion(fit.request, cancel);
         }
-        if (mSamplingInterrupted && mError.code() == MaiErrorCode::Canceled &&
-            !cancel.load(std::memory_order_relaxed)) {
-            // 旧 stream 已同步退出，完成 item/实际 usage 已保存；下一圈重新消费输入。
-            // 不占用故障重试或工具迭代额度，也不把补充输入发布成任务中止。
-            mSamplingInterrupted = false;
-            mError = {};
-            continue;
-        }
         if (!mError) return calls;
         if (built && mError.code() == MaiErrorCode::RequestBodyTooLarge) {
             // 上限未知时 fit 未测量；此时补测一次实际被拒的副本。
@@ -1572,7 +1529,6 @@ std::vector<MaiToolInvocation> MaiTurnRunner::requestCompletion(const MaiModelRe
     mResponseFirstPart = mAssistant.parts.size();
     mLastPersistedStreamBytes = 0;
     mResponseHasVisibleText = false;
-    mSamplingInterrupted = false;
     // 续接载体排在本次响应的所有投影之前，压缩器才能只在完整 response 之间切分。
     // 直到收到成功快照才插入/落库；失败的流不会产生可重放状态。
     const std::string continuationPartId = MaiIdGenerator::newPartId();
@@ -1732,45 +1688,20 @@ std::vector<MaiToolInvocation> MaiTurnRunner::requestCompletion(const MaiModelRe
         }
     };
 
-    const bool hasSamplingLease =
-        bool(mDependencies.beginSampling) && bool(mDependencies.endSampling);
-    if (bool(mDependencies.beginSampling) != bool(mDependencies.endSampling)) {
-        mError = {MaiErrorCode::Internal, "Incomplete sampling cancellation registration."};
-        return {};
-    }
-    auto samplingCancel =
-        std::make_shared<std::atomic_bool>(cancel.load(std::memory_order_relaxed));
-    if (hasSamplingLease) mDependencies.beginSampling(samplingCancel);
-    const std::atomic_bool& samplingSignal = hasSamplingLease ? *samplingCancel : cancel;
-    MaiError streamError;
-    bool samplingCanceled = false;
-    try {
-        mDependencies.emitter->emitTurnPhase(mContext.sessionId, mContext.turnId,
-                                             MaiTurnPhase::Sampling);
-        streamError = samplingSignal.load(std::memory_order_relaxed)
-                          ? MaiError{MaiErrorCode::Canceled, "Sampling canceled before request."}
-                          : mDependencies.model->stream(request, sink, samplingSignal);
-    } catch (...) {
-        if (hasSamplingLease) mDependencies.endSampling(samplingCancel);
-        throw;
-    }
-    if (hasSamplingLease) samplingCanceled = mDependencies.endSampling(samplingCancel);
+    // 只有任务取消可以结束在途的模型流。补充输入先排队，保留本次完整的正文与工具结果。
+    mDependencies.emitter->emitTurnPhase(mContext.sessionId, mContext.turnId,
+                                         MaiTurnPhase::Sampling);
+    const auto streamError =
+        cancel.load(std::memory_order_relaxed)
+            ? MaiError{MaiErrorCode::Canceled, "Sampling canceled before request."}
+            : mDependencies.model->stream(request, sink, cancel);
     mError = continuationError ? continuationError : streamError;
-    if (samplingCanceled && !continuationError && !cancel.load(std::memory_order_relaxed) &&
-        (!mError || mError.code() == MaiErrorCode::Canceled)) {
-        // 即使供应商在取消竞态中返回成功，也不能晋升未完成尾部或执行旧调用。
-        // 协议/持久化错误保持原样，不借补充输入掩盖失败。
-        mSamplingInterrupted = true;
-        mError = {MaiErrorCode::Canceled, "Sampling interrupted by accepted input."};
-        calls.clear();
-    }
     // 先核对整批身份，避免同一 callId 的两个操作已经执行后才发现无法配对结果。
     if (!mError) mError = MaiToolCallValidation::validateBatch(calls);
     // 未完成尾部仍是草稿；真实 item.done 已独立提交，不因后续失败撤回。
     commitStreamedParts();
     // 持久化失败不是模型网络故障，不能沿用断流恢复建议而继续采样。
     if (const auto error = mDependencies.store->lastWriteError()) {
-        mSamplingInterrupted = false;
         mError = error;
     }
     if (!mError && !cancel.load(std::memory_order_relaxed)) {
@@ -1781,7 +1712,6 @@ std::vector<MaiToolInvocation> MaiTurnRunner::requestCompletion(const MaiModelRe
         }
         mDependencies.store->putMessage(mContext.sessionId, mAssistant);
         if (const auto error = mDependencies.store->lastWriteError()) {
-            mSamplingInterrupted = false;
             mError = error;
             for (const auto index : promoted) mAssistant.parts[index].modelDraft = true;
         }
@@ -1796,7 +1726,6 @@ std::vector<MaiToolInvocation> MaiTurnRunner::requestCompletion(const MaiModelRe
                                mAssistant.parts.end());
         mDependencies.store->putMessage(mContext.sessionId, mAssistant);
         if (const auto writeError = mDependencies.store->lastWriteError()) {
-            mSamplingInterrupted = false;
             mError = writeError;
         } else
             mDependencies.emitter->emitMessage(MaiEventType::MessageUpdated, mContext.sessionId,

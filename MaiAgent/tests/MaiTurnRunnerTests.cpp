@@ -1257,7 +1257,7 @@ void test_steering_does_not_retry_canceled_completed_item_persistence() {
         MaiError stream(const MaiModelRequest&, const MaiStreamSink& sink,
                         const std::atomic<bool>& cancel) override {
             if (++requests == 1) {
-                // 完成项写入期间接受新输入，复现取消与持久化错误同时出现的竞态。
+                // 完成项写入期间接受新输入；供应商主动取消时仍须保留持久化错误。
                 sink.onOutputItemCompleted(
                     {0, "owned_canceled_item", "message",
                      R"({"id":"owned_canceled_item","type":"message","role":"assistant","content":[]})"});
@@ -1300,7 +1300,7 @@ void test_steering_does_not_retry_canceled_completed_item_persistence() {
     agent.waitIdle();
     CHECK(!acceptedInputId.empty());
     CHECK(observedStore->rejectedOutputRecords == 1);
-    CHECK(observedModel->samplingCanceled);
+    CHECK(!observedModel->samplingCanceled);
     CHECK(observedModel->requests == 1);
     MaiMessage original;
     CHECK(observedStore->getMessage(sessionId, originalTurnId, original));
@@ -1316,6 +1316,7 @@ void test_empty_response_final_answer_keeps_same_turn_input_open() {
             std::condition_variable changed;
             std::atomic<int> requests{0};
             std::atomic<bool> fallbackEntered{false};
+            std::atomic<bool> release{false};
             std::atomic<bool> samplingCanceled{false};
             bool latestInputSeen = false;
             MaiError stream(const MaiModelRequest& request, const MaiStreamSink& sink,
@@ -1325,17 +1326,19 @@ void test_empty_response_final_answer_keeps_same_turn_input_open() {
                 if (number == 2) {
                     fallbackEntered.store(true);
                     changed.notify_all();
-                    // 收尾请求只能由真实取消退出；测试没有提前放行旧流的后门。
+                    // 收尾也必须等响应自然完成，补充不能触发取消。
                     const auto deadline =
                         std::chrono::steady_clock::now() + std::chrono::seconds(10);
                     std::unique_lock<std::mutex> lock(mutex);
-                    while (!cancel.load() && std::chrono::steady_clock::now() < deadline)
+                    while (!release.load() && !cancel.load() &&
+                           std::chrono::steady_clock::now() < deadline)
                         changed.wait_for(lock, std::chrono::milliseconds(10));
                     samplingCanceled.store(cancel.load());
-                    changed.notify_all();
-                    return cancel.load()
-                               ? MaiError{MaiErrorCode::Canceled, "Owned fallback canceled."}
-                               : MaiError{MaiErrorCode::Internal, "Owned fallback wait expired."};
+                    if (cancel.load()) return {MaiErrorCode::Canceled, "Owned fallback canceled."};
+                    if (!release.load())
+                        return {MaiErrorCode::Internal, "Owned fallback wait expired."};
+                    sink.onText("Completed initial reply.");
+                    return {};
                 }
                 for (const auto& message : request.messages)
                     if (message.role == MaiModelRole::User &&
@@ -1380,17 +1383,11 @@ void test_empty_response_final_answer_keeps_same_turn_input_open() {
                                                "Revise the unfinished answer."});
         }();
         CHECK(accepted.isOk());
-        bool interruptedSampling = false;
-        {
-            std::unique_lock<std::mutex> lock(observedModel->mutex);
-            interruptedSampling = observedModel->changed.wait_for(
-                lock, std::chrono::seconds(2),
-                [&] { return observedModel->samplingCanceled.load(); });
-        }
-        CHECK(interruptedSampling);
-        // 失败路径显式 Stop 清理，不能用手动放行伪造输入已经抢占采样。
-        if (!interruptedSampling) agent.interruptTurn(sessionId, originalTurnId);
+        CHECK(observedModel->requests.load() == 2);
+        observedModel->release.store(true);
+        observedModel->changed.notify_all();
         agent.waitIdle();
+        CHECK(!observedModel->samplingCanceled.load());
         CHECK(observedModel->requests.load() == 3);
         CHECK(observedModel->latestInputSeen);
         CHECK(recorder.count(MaiEventType::SessionStatus) == 1);
