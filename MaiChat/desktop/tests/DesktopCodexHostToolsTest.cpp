@@ -501,18 +501,22 @@ void DesktopCodexHostToolsTest::connectorPhaseOne() {
     QJsonObject remote{{"device_slot", "windows"}, {"device_id", "owned-pc"}, {"login_session_id", "fixture-login"},
                        {"id", "hcx_fixture"},      {"online", true},          {"device_name", "Test PC"},
                        {"title", "Fixture"}};
+    // MSVC rejects capturing sync in its own initializer. Bind the fake
+    // inbox after construction and before starting the coordinator.
+    DesktopSessionSyncCoordinator* inbox = nullptr;
     DesktopSessionSyncCoordinator sync(
         [&](const QString& path, const QByteArray&, const QJsonObject& body,
             DesktopSessionSyncCoordinator::Completion done) {
             done({{"login_session_id", "owned-login"}}, {});
             const bool invoke = path == "session-sync/session.invoke";
             if (!invoke && (path != "session-sync/send" || body["kind"] != "command")) return;
+            QVERIFY(inbox);
             const auto target = body["session_id"].toString();
             const auto action = body[invoke ? "operation" : "payload"].toObject();
             if (target == "session_lifecycle") {
                 QVERIFY(action["action"] == "session_create" && action["backend"] == "host-codex");
                 created = true;
-                sync.acceptInbox({QJsonObject{
+                inbox->acceptInbox({QJsonObject{
                     {"id", 301},
                     {"kind", "event"},
                     {"session_id", target},
@@ -532,7 +536,7 @@ void DesktopCodexHostToolsTest::connectorPhaseOne() {
                                      {"request_id", action["requestId"]},
                                      {"result", QJsonObject{{"ok", true}, {"user_message_id", "stale-result"}}}});
                 QVERIFY(invoke);
-                sync.acceptInbox({QJsonObject{
+                inbox->acceptInbox({QJsonObject{
                     {"kind", "event"},
                     {"session_id", target},
                     {"invoke_epoch", "fixture-epoch"},
@@ -545,6 +549,7 @@ void DesktopCodexHostToolsTest::connectorPhaseOne() {
             }
         },
         [] { return nullptr; }, nullptr, "isolate", "Test Mac");
+    inbox = &sync;
     sync.setConversationOwner({"test", "owned-owner"}, [] { return true; });
     sync.setPayloadHandler(
         [&tools](const auto& owner, const auto&, const auto& payload) { tools.receiveResult(owner, payload); });
