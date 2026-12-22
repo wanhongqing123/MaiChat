@@ -250,6 +250,7 @@ void DesktopCodexSyncHost::relayCommand(const QString& id) {
     const auto pending = pending_.value(id);
     const auto channel = shared_.value(pending.room);
     if (!channel || channel->session.expired()) return finish(id, failure(tr("共享已失效")));
+    if (pending.friendReceipt) return finish(id, failure(tr("好友会话已停用")));
     const auto op = pending.operation;
     const auto kind = op["command"].toString();
     auto request = id;
@@ -454,7 +455,7 @@ void DesktopCodexSyncHost::publishPresence() {
     const auto epoch = sync_.publishEpoch_;
     QPointer<DesktopCodexSyncHost> guard(this);
     sync_.requester_("session-sync/presence", "POST",
-        {{"device_id", sync_.deviceId_}, {"name", sync_.deviceName_}, {"sessions", sessions}, {"maiim_version",1}, {"maiim_parts",1}, {"maiim_controls",1}, {"maiim_actions",1}, {"friend_transport","websocket"}, {"friend_controls","codex"}},
+        {{"device_id", sync_.deviceId_}, {"name", sync_.deviceName_}, {"sessions", sessions}, {"maiim_version",1}, {"maiim_parts",1}, {"maiim_controls",1}, {"maiim_actions",1}},
         [guard, ids, sessions, epoch](const QJsonObject& response, const QString& error) {
             if (!guard || guard->sync_.publishEpoch_ != epoch) return;
             auto& self = *guard;
@@ -464,8 +465,6 @@ void DesktopCodexSyncHost::publishPresence() {
             if (error.isEmpty() && validId(login)) {
                 self.sync_.localLoginSession_ = login;
                 self.sync_.resumeSessionReceipts(response);
-                self.sync_.friendSessionsAvailable_ = response["friend_wss"].toBool();
-                self.sync_.prefetchFriendCatalogs();
                 self.listed_ = ids;
                 for (const auto& item : sessions) {
                     const auto id = item.toObject().value("id").toString();
@@ -544,9 +543,10 @@ void DesktopCodexSyncHost::flush() {
 // A successful friend claim supplies a one-shot receipt callback. No field
 // from the network can select this path. Both senders use the same live room.
 void DesktopCodexSyncHost::handle(const QJsonObject& envelope, Receipt receipt) {
+    if (receipt) return receipt(failure(tr("好友会话已停用")));
+    if (envelope["from_slot"] == "friend") return;
     const auto respond = [&](const QJsonObject& result) {
-        if (receipt) receipt(detailResult(envelope, result));
-        else sync_.respondToCommand(envelope, detailResult(envelope, result));
+        sync_.respondToCommand(envelope, detailResult(envelope, result));
     };
     const auto reject = [&](const QString& why) { respond(failure(why)); };
     // Never send a response through a revoked or replaced owner's mailbox.

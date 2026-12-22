@@ -119,10 +119,6 @@ void DesktopSessionSyncCoordinator::connectionLost() {
     // after reconnect, or consume its in-flight live-tool protection.
     latestRemoteHistoryRequests_.clear();
     localLoginSession_.clear();
-    friendSessionsAvailable_ = false;
-    recentCatalogs_.clear();
-    newPeers_.clear();
-    ++friendsRevision_;
     pendingAttachmentCleanupRooms_.clear();
     initiallyPublishedSessions_.clear();
     publishedMessageDigests_.clear();
@@ -133,9 +129,6 @@ void DesktopSessionSyncCoordinator::connectionLost() {
     messagePublishRevisions_.clear();
     roomStateRestoresPending_.clear();
     roomStateRestoresInFlight_.clear();
-    const auto friends = std::exchange(friendCommands_, {});
-    for (const auto& command : friends)
-        command.done({}, tr("设备连接中断，操作状态未知，请先查看会话记录"));
     // Keep typed callbacks through a transient disconnect. The shared
     // worker queries by request ID, never replays a create/delete.
     for (const auto& id : pendingLifecycle_.keys()) {
@@ -273,146 +266,13 @@ QJsonObject DesktopSessionSyncCoordinator::matchingDevice(const QJsonObject& dev
     return {};
 }
 
-void DesktopSessionSyncCoordinator::updateAcceptedFriends(const QSet<QString>& peers) {
-    if (acceptedPeers_ == peers) return;
-    ++friendsRevision_;
-    recentCatalogs_.clear();
-    newPeers_.intersect(peers);
-    if (acceptedPeers_) newPeers_.unite(peers - *acceptedPeers_);
-    acceptedPeers_ = peers;
-    prefetchFriendCatalogs();
+// Keep legacy callers fail-closed even against an older server advertising
+// friend_wss. No authorization, catalog or command request leaves this client.
+void DesktopSessionSyncCoordinator::friendRequest(const QString&, QJsonObject, Completion done) {
+    done({}, tr("好友会话已停用"));
 }
-
-void DesktopSessionSyncCoordinator::prefetchFriendCatalogs() {
-    if (!friendSessionsAvailable_ || newPeers_.isEmpty()) return;
-    // Do not let a bulk address book refresh exhaust the device channel.
-    // A cache miss always loads directly when the user opens the dialog.
-    const auto peers = std::exchange(newPeers_, {});
-    const auto revision = friendsRevision_;
-    int count = 0;
-    for (const auto& peer : peers) {
-        if (++count > 8) break;
-        friendRequest(peer, {{"action", "catalog"}}, [this, peer, revision, guard = QPointer(this)](
-                const QJsonObject& result, const QString& error) {
-            if (!guard || !error.isEmpty() || revision != friendsRevision_) return;
-            recentCatalogs_.insert(peer, result);
-            QTimer::singleShot(10000, this, [this, peer, revision] {
-                if (revision == friendsRevision_) recentCatalogs_.remove(peer);
-            });
-        });
-    }
-}
-
-void DesktopSessionSyncCoordinator::friendRequest(const QString& peer, QJsonObject body, Completion done) {
-    // Do not send an unknown operation to an older Sync server: it would close
-    // the entire device channel. A new login must advertise support again.
-    if (!started_ || !connected_ || !friendSessionsAvailable_ || localLoginSession_.isEmpty() ||
-        peer.isEmpty() || peer == conversationOwner_.imUserId || !conversationCurrent_ || !conversationCurrent_())
-        return done({}, tr("当前设备的好友会话服务尚未就绪"));
-    if (body["action"] == "catalog" && recentCatalogs_.contains(peer))
-        return done(recentCatalogs_.take(peer), {});
-    body.insert("peer_im_id", peer);
-    const auto epoch = publishEpoch_;
-    const auto login = localLoginSession_;
-    const auto owner = conversationOwner_.cloudAccountId;
-    QPointer<DesktopSessionSyncCoordinator> guard(this);
-    requester_("session-sync/friend-session", "POST", body,
-               [guard, epoch, login, owner, done = std::move(done)](const QJsonObject& value, const QString& error) {
-        if (!guard || epoch != guard->publishEpoch_ || login != guard->localLoginSession_ ||
-            owner != guard->conversationOwner_.cloudAccountId || !guard->conversationCurrent_ || !guard->conversationCurrent_())
-            return done({}, tr("账号或连接已变化"));
-        done(value, error);
-    });
-}
-
-// The service resolves the opaque room and notifies the exact owner login
-// over the same Session Sync inbox used by ordinary remote conversations.
-void DesktopSessionSyncCoordinator::sendFriendCommand(const QString& peer, const QString& room,
-                                                      const QJsonObject& operation, Completion done) {
-    const auto request = newId();
-    friendCommands_.insert(request, {peer, room, localLoginSession_, std::move(done)});
-    QPointer<DesktopSessionSyncCoordinator> guard(this);
-    QTimer::singleShot(60000, this, [this, request] {
-        if (auto command = friendCommands_.take(request); command.done)
-            command.done({}, tr("未取得回执，请先核对会话记录"));
-    });
-    friendRequest(peer, {{"action","send"},{"room",room},{"request_id",request},{"operation",operation}},
-        [guard, request](const QJsonObject& result, const QString& error) {
-            if (!guard || (error.isEmpty() && !result["ticket"].toString().isEmpty())) return;
-            if (auto command = guard->friendCommands_.take(request); command.done)
-                command.done({}, error.isEmpty() ? tr("会话不可用") : error);
-        });
-}
-
-void DesktopSessionSyncCoordinator::receiveFriendResult(const QJsonObject& notice) {
-    const auto request = notice["request_id"].toString();
-    const auto command = friendCommands_.value(request);
-    if (!command.done || command.room != notice["room"] || command.login != localLoginSession_) return;
-    // Fetch once on the push. The server revalidates the friendship before
-    // returning settings, so no sensitive fields are stored in the inbox.
-    friendRequest(command.peer, {{"action","result"},{"room",command.room},{"ticket",notice["ticket"]}},
-        [guard = QPointer(this), request](const QJsonObject& result, const QString& error) {
-            if (!guard) return;
-            if (auto pending = guard->friendCommands_.take(request); pending.done)
-                pending.done(result,error);
-        });
-}
-
-void DesktopSessionSyncCoordinator::receiveFriendCommand(const QJsonObject& notice) {
-    const auto peer = notice["peer_im_id"].toString();
-    const auto ticket = notice["ticket"].toString();
-    const auto room = notice["room"].toString();
-    static const QRegularExpression roomFormat(QStringLiteral("^[0-9a-f]{64}$"));
-    if (peer.isEmpty() || !roomFormat.match(room).hasMatch() ||
-        ticket.size() != 36 || QUuid(ticket).isNull()) return;
-    const QPointer<DesktopSessionSyncCoordinator> guard(this);
-    const QPointer<DesktopCodexSyncHost> backend(codex_.get());
-    const QPointer<AgentController> owner(agent_);
-    friendRequest(peer, {{"action","claim"},{"ticket",ticket},{"room",room}},
-        [guard,backend,owner,peer,room,ticket](const QJsonObject& result, const QString& error) {
-            const auto id = result["session_id"].toString();
-            if (!guard || !error.isEmpty() || id.isEmpty() || id == "session_lifecycle") return;
-            auto payload = result["operation"].toObject();
-            const auto action = payload["action"].toString();
-            const auto reply = [guard,peer,room,ticket,action](const QJsonObject& response) {
-                if (!guard) return;
-                const bool accepted = response["ok"].toBool();
-                QJsonObject receipt{{"action","receipt"},{"room",room},{"ticket",ticket},{"accepted",accepted}};
-                if (accepted && action == "get_session") {
-                    QJsonObject settings;
-                    for (auto key : {"model","reasoningEffort","models","policy"})
-                        if (response.contains(key)) settings.insert(key,response[key]);
-                    receipt.insert("settings", settings);
-                }
-                guard->friendRequest(peer, receipt, [](const auto&, const auto&) {});
-            };
-            // Only claim supplies the operation. Neither the notification
-            // nor an ordinary message may select a native thread or file.
-            static const QSet<QString> actions{"prompt","steer","stop","permission","answer","get_session",
-                "set_model","set_permission","rename","session_set_workspace","session_delete"};
-            static const QSet<QString> fields{"action","text","turnId","id","decision","model","reasoningEffort",
-                "policy","title","workspace_path","choice"};
-            if (!actions.contains(action)) return reply({});
-            for (auto it = payload.begin(); it != payload.end(); ++it)
-                if (!fields.contains(it.key()) || !it.value().isString()) return reply({});
-            payload.insert("requestId", ticket);
-            const bool lifecycle = action == "session_delete" || action == "session_set_workspace";
-            if (lifecycle) payload.insert("target_session_id", id);
-            const auto target = lifecycle ? QStringLiteral("session_lifecycle") : id;
-            if (backend && backend == guard->codex_.get())
-                return backend->handle({{"session_id",target},{"payload",payload},{"client_message_id",ticket},
-                                        {"from_slot","friend"},{"from_login_session_id",ticket}}, reply);
-            if (guard->codex_ || !owner || owner != guard->agentProvider_()) return reply({});
-            auto* host = guard->host();
-            if (!host) return reply({});
-            const auto response = host->applyCommand(target,payload);
-            if (response["ok"].toBool()) {
-                if (action == "stop") guard->cancelQueuedInputs(id,tr("任务已停止"));
-                if (lifecycle || action == "rename") guard->publishPresence();
-                else guard->scheduleSnapshot(id);
-            }
-            reply(response);
-        });
+void DesktopSessionSyncCoordinator::sendFriendCommand(const QString&, const QString&, const QJsonObject&, Completion done) {
+    done({}, tr("好友会话已停用"));
 }
 
 void DesktopSessionSyncCoordinator::setWatchVisible(QJsonObject room, bool visible) {
@@ -733,12 +593,6 @@ DesktopVideoCircleAccess DesktopSessionSyncCoordinator::conversationAttachmentAc
 void DesktopSessionSyncCoordinator::setConversationOwner(ConversationOwner owner, std::function<bool()> current) {
     const bool changedAccount = owner.cloudAccountId != conversationOwner_.cloudAccountId;
     if (changedAccount && codex_) codex_->revokeShares();
-    if (changedAccount || owner.imUserId != conversationOwner_.imUserId) {
-        acceptedPeers_.reset();
-        newPeers_.clear();
-        recentCatalogs_.clear();
-        ++friendsRevision_;
-    }
     conversationOwner_ = std::move(owner);
     conversationCurrent_ = std::move(current);
 }
@@ -819,13 +673,11 @@ void DesktopSessionSyncCoordinator::publishPresence() {
     requester_(QStringLiteral("session-sync/presence"), "POST",
                {{QStringLiteral("device_id"), deviceId_},
                 {QStringLiteral("name"), deviceName_},
-                {QStringLiteral("sessions"), sessions}, {"maiim_version",1}, {"maiim_parts",1}, {"maiim_controls",1}, {"maiim_actions",1}, {"friend_transport","websocket"}, {"friend_controls","mai"}},
+                {QStringLiteral("sessions"), sessions}, {"maiim_version",1}, {"maiim_parts",1}, {"maiim_controls",1}, {"maiim_actions",1}},
                [this, sessions](const QJsonObject& response, const QString& error) {
                    if (!error.isEmpty()) return;
                    localLoginSession_ = response.value(QStringLiteral("login_session_id")).toString();
                    resumeSessionReceipts(response);
-                   friendSessionsAvailable_ = response["friend_wss"].toBool();
-                   prefetchFriendCatalogs();
                    QSet<QString> currentIds;
                    for (const QJsonValue& value : sessions) {
                        const QString id = value.toObject().value(QStringLiteral("id")).toString();
@@ -1044,14 +896,10 @@ void DesktopSessionSyncCoordinator::handleEnvelope(const QJsonObject& received) 
         acknowledge(id);
         return;
     }
-    if (kind == "friend_command" || kind == "friend_result") {
-        const auto notice = envelope["payload"].toObject();
-        if (fromSlot == "friend" && fromLogin == notice["ticket"] && session == notice["room"] &&
-            started_ && connected_ && friendSessionsAvailable_) {
-            if (kind == "friend_command") receiveFriendCommand(notice);
-            else receiveFriendResult(notice);
-        }
-        acknowledge(id);
+    // Discard obsolete cross-account deliveries; never resolve a ticket or
+    // let a legacy friend envelope enter the same-account command handler.
+    if (fromSlot == "friend" || kind == "friend_command" || kind == "friend_result") {
+        if (id > 0) acknowledge(id);
         return;
     }
     DesktopSessionSyncHost* current = host();

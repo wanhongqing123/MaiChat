@@ -1,9 +1,14 @@
 #include "agent/AgentController.h"
 #include "connector/HostCodexSource.h"
+#include "connector/HostCodexTools.h"
+#include "MaiSessionSchedule.h"
+#include <QSettings>
+#include <QTimer>
 #include "agent/DesktopSessionSyncChannel.h"
 #include "agent/DesktopSessionAttachments.h"
 #include "agent/DesktopSessionSyncCoordinator.h"
 #include "agent/DesktopCodexBackend.h"
+#include "agent/DesktopCodexSyncHost.h"
 #include "MaiChatTools/DesktopRemoteSessionTools.h"
 #include "ui/ConversationSourceView.h"
 #include "ui/ConversationMessageView.h"
@@ -337,8 +342,7 @@ void sharedConnectorOverWss() {
         QTRY_VERIFY_WITH_TIMEOUT(QCoreApplication::instance()->findChildren<QProcess*>().isEmpty(), 5000);
         return;
     }
-    // The friend has a separate account and can only address the opaque
-    // published room through the authenticated device socket.
+    // A separate account may connect to MaiIM, but has no session access.
     DesktopSessionSyncChannel visitor(url, [&] { return config["visitor"].toString(); }, nullptr, ca);
     bool online = false;
     visitor.setConnectedHandler([&] {
@@ -348,98 +352,13 @@ void sharedConnectorOverWss() {
     });
     visitor.start();
     QTRY_VERIFY_WITH_TIMEOUT(online, 10000);
-    host.selectThread("second-thread");
-    QTRY_VERIFY(host.session("second-thread"));
-    auto second = host.session("second-thread");
-    auto secondPort = second->port(MaiConversationSession::Access::Local);
-    int friendInputs = 0, decisions = 0, stopped = 0;
-    std::optional<MaiConversationPermissionPolicy> policy;
-    MaiConversationBinding secondBinding;
-    secondPort->open(secondBinding.activate(second->identity()), [&](const MaiConversationEvent& event) {
-        if (auto* msg = std::get_if<MaiConversationMessage>(&event.body))
-            friendInputs += msg->role == MaiConversationRole::User;
-        if (auto* update = std::get_if<MaiConversationPermissionState>(&event.body)) policy = update->policy;
-        decisions += std::holds_alternative<MaiConversationApprovalRemoved>(event.body);
-        stopped += std::holds_alternative<MaiConversationTurnOutcome>(event.body);
-    });
-    const auto otherRoom = sync.shareConversation(second, "Friend project");
-    QTRY_COMPARE_WITH_TIMEOUT(viewer.remoteSessions().size(), 1, 10000);
-    QJsonObject panel;
-    auto query = [&](QJsonObject data) {
-        panel = {};
-        data.insert("peer_im_id", "owner-im");
-        visitor.request("session-sync/friend-session","POST",data,[&](const QJsonObject& r,const QString& error) {
-            QVERIFY2(error.isEmpty(), qPrintable(error));
-            panel = r;
+    // Even a legacy visitor on a valid socket cannot read the owner's rooms.
+    bool rejectedCatalog = false;
+    visitor.request("session-sync/friend-session","POST",{{"action","catalog"},{"peer_im_id","owner-im"}},
+        [&](const QJsonObject& data,const QString& error) {
+            rejectedCatalog = !error.isEmpty() && data["sessions"].toArray().isEmpty();
         });
-    };
-    query({{"action","catalog"}});
-    QTRY_COMPARE(panel["sessions"].toArray().size(), 1);
-    const auto selected = panel["sessions"].toArray().first().toObject();
-    QVERIFY(selected["writable"].toBool() && selected["room"].toString() != otherRoom);
-    // No IM client is constructed. Both the command and receipt must
-    // traverse the authenticated WebSocket inbox for these exact logins.
-    AgentController friendController(AgentController::ModelConfig{}, {});
-    DesktopSessionSyncCoordinator friendViewer(request(visitor), [&] { return &friendController; }, nullptr,
-                                                "visitor","Visitor");
-    friendViewer.setConversationOwner({"visitor", "visitor-im"}, [] { return true; });
-    visitor.setInboxHandler([&](const QJsonArray& inbox) { friendViewer.acceptInbox(inbox); });
-    friendViewer.start();
-    friendViewer.connectionReady();
-    QTRY_VERIFY(!friendViewer.localRoom("test").login.isEmpty());
-    auto control = [&](QJsonObject op, bool accepted = true) {
-        panel = {};
-        friendViewer.sendFriendCommand("owner-im", selected["room"].toString(), op,
-            [&](const auto& result,const QString& error) {
-                QVERIFY2(error.isEmpty(), qPrintable(error));
-                panel = result;
-            });
-        QTRY_COMPARE_WITH_TIMEOUT(panel["state"].toString(),accepted ? QString("accepted") : QString("rejected"),10000);
-    };
-    control({{"action","prompt"},{"text","friend input"}});
-    QCOMPARE(friendInputs,1);
-    QCOMPARE(inputs,1);
-    // An admission receipt can now arrive before the coalesced snapshot.
-    // As in the UI, re-read until the owner has published the approval.
-    for (int attempt = 0; attempt < 24; ++attempt) {
-        query({{"action","history"},{"room",selected["room"]}});
-        QTRY_VERIFY(panel.contains("busy"));
-        if (panel["busy"].toBool() && !panel["permissions"].toArray().isEmpty()) break;
-        QTest::qWait(100);
-    }
-    QVERIFY(panel["busy"].toBool());
-    QCOMPARE(panel["controls"].toString(),QString("codex"));
-    const auto turn = panel["turnId"].toString();
-    const auto approvals = panel["permissions"].toArray();
-    QVERIFY(!turn.isEmpty() && !approvals.isEmpty());
-    const auto promptKey = approvals.first().toObject()["id"];
-    control({{"action","stop"},{"turnId","stale"}},false);
-    control({{"action","permission"},{"id","wrong-room"},{"choice","accept"}},false);
-    control({{"action","permission"},{"id",promptKey},{"choice","decline"}});
-    QCOMPARE(decisions,1);
-    control({{"action","stop"},{"turnId",turn}});
-    QCOMPARE(stopped,1);
-    control({{"action","set_permission"},{"policy","assisted"}});
-    QVERIFY(policy == MaiConversationPermissionPolicy::Assisted);
-    control({{"action","set_model"},{"model","fixture"}});
-    control({{"action","get_session"}});
-    QCOMPARE(panel["settings"].toObject()["model"].toString(),QString("fixture"));
-    QCOMPARE(panel["settings"].toObject()["policy"].toString(),QString("assisted"));
-    QCOMPARE(friendInputs,1);
-    // Exercise multi-frame presence and the full remote catalog without
-    // launching a writer for any of these dormant rooms.
-    QJsonArray many;
-    for (int index=0; index<230; ++index)
-        many.append(QJsonObject{{"id",QString("session-%1").arg(index)},{"title","Recent"},{"updated_at",index}});
-    bool full = false;
-    visitor.request("session-sync/presence","POST",{{"device_id","visitor"},{"name","Visitor"},{"sessions",many}},
-                    [&](const auto&,const QString& error) { full = error.isEmpty(); });
-    QTRY_VERIFY(full);
-    QJsonObject info;
-    sync.friendRequest("visitor-im",{{"action","catalog"}},[&](const auto& data,const QString&) { info=data; });
-    QTRY_COMPARE(info["sessions"].toArray().size(),230);
-    sync.unshareConversation(otherRoom);
-    secondPort->close();
+    QTRY_VERIFY_WITH_TIMEOUT(rejectedCatalog,10000);
 
     // Same-account phone lifecycle messages travel through the real service.
     // The connector start callback must publish the new room before success.
@@ -453,10 +372,20 @@ void sharedConnectorOverWss() {
             done(sync.shareConversation(host.session(native), "From phone"));
         });
     }, {}, {}, connectorWorkspace);
-    QTRY_VERIFY(!viewer.remoteDevices().isEmpty());
     QJsonObject created;
     QString createError;
-    viewer.sendRemoteLifecycle(room,
+    // Create binds to the live device epoch, not the revoked room above.
+    const auto findHost = [&] {
+        for (const auto& value : viewer.remoteDevices()) {
+            const auto device = value.toObject();
+            if (device["device_id"] == room["device_id"] && device["online"].toBool()) return device;
+        }
+        return QJsonObject{};
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(!findHost().isEmpty(), 10000);
+    const auto currentHost = findHost();
+    QCOMPARE(currentHost["device_id"], room["device_id"]);
+    viewer.sendRemoteLifecycle(currentHost,
         {{"action","session_create"},{"backend","host-codex"}},
         [&](const QJsonObject& result, const QString& error) { created = result; createError = error; });
     QTRY_VERIFY_WITH_TIMEOUT(!created.isEmpty() || !createError.isEmpty(), 10000);
@@ -478,6 +407,7 @@ private slots:
     void initTestCase() {
         QStandardPaths::setTestModeEnabled(true);
     }
+    void connectorPhaseOne();
     void sharedDirectoryAndAdmission();
     void queuedWriteChecksCancellationOnApplicationThread_data();
     void queuedWriteChecksCancellationOnApplicationThread();
@@ -551,6 +481,184 @@ void DesktopCodexHostToolsTest::queuedWriteChecksCancellationOnApplicationThread
         QVERIFY(completed.hasError());
         QCOMPARE(completed.error().code(), MaiErrorCode::Canceled);
     }
+}
+
+// Run only under run_connector_host_tools.py. The supplier and IM transport
+// are owned fakes; the app-server, message service and scheduler are real.
+void DesktopCodexHostToolsTest::connectorPhaseOne() {
+    const auto program = qEnvironmentVariable("MAICHAT_ISOLATED_HOST_CLI");
+    if (program.isEmpty()) QSKIP("Use the isolated connector tools harness");
+    const auto root = QFileInfo(HostCodexTransport::defaultWorkspace("test")).dir();
+    QFile config(root.filePath("home/config.toml"));
+    QVERIFY(QFile::exists(root.filePath("home/maichat-loopback-only")));
+    QVERIFY(config.open(QIODevice::ReadOnly) && config.readAll().contains("http://127.0.0.1:"));
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, root.absolutePath());
+    Fixture fixture;
+    HostCodexConnection host("test");
+    HostCodexTools tools(&host, fixture.tools, [] { return true; }, nullptr);
+    bool created = false, forwarded = false;
+    QJsonObject remote{{"device_slot", "windows"}, {"device_id", "owned-pc"}, {"login_session_id", "fixture-login"},
+                       {"id", "hcx_fixture"},      {"online", true},          {"device_name", "Test PC"},
+                       {"title", "Fixture"}};
+    DesktopSessionSyncCoordinator sync(
+        [&](const QString& path, const QByteArray&, const QJsonObject& body,
+            DesktopSessionSyncCoordinator::Completion done) {
+            done({{"login_session_id", "owned-login"}}, {});
+            const bool invoke = path == "session-sync/session.invoke";
+            if (!invoke && (path != "session-sync/send" || body["kind"] != "command")) return;
+            const auto target = body["session_id"].toString();
+            const auto action = body[invoke ? "operation" : "payload"].toObject();
+            if (target == "session_lifecycle") {
+                QVERIFY(action["action"] == "session_create" && action["backend"] == "host-codex");
+                created = true;
+                sync.acceptInbox({QJsonObject{
+                    {"id", 301},
+                    {"kind", "event"},
+                    {"session_id", target},
+                    {"from_slot", "windows"},
+                    {"from_login_session_id", "fixture-login"},
+                    {"payload", QJsonObject{{"type", "command_result"},
+                                            {"command_id", body["client_message_id"]},
+                                            {"result", QJsonObject{{"ok", true}, {"session_id", "hcx_fixture"}}}}}}});
+            } else {
+                QVERIFY(!forwarded && target == "hcx_fixture" && action["action"] == "prompt" &&
+                        action["text"] == "remote task");
+                forwarded = true;
+                auto stale = remote;
+                stale["login_session_id"] = "stale";
+                tools.receiveResult(stale,
+                                    {{"type", "command_result"},
+                                     {"request_id", action["requestId"]},
+                                     {"result", QJsonObject{{"ok", true}, {"user_message_id", "stale-result"}}}});
+                QVERIFY(invoke);
+                sync.acceptInbox({QJsonObject{
+                    {"kind", "event"},
+                    {"session_id", target},
+                    {"invoke_epoch", "fixture-epoch"},
+                    {"from_slot", "windows"},
+                    {"from_login_session_id", "fixture-login"},
+                    {"payload",
+                     QJsonObject{{"type", "command_result"},
+                                 {"command_id", body["callback_id"]},
+                                 {"result", QJsonObject{{"ok", true}, {"user_message_id", "accepted-by-pc"}}}}}}});
+            }
+        },
+        [] { return nullptr; }, nullptr, "isolate", "Test Mac");
+    sync.setConversationOwner({"test", "owned-owner"}, [] { return true; });
+    sync.setPayloadHandler(
+        [&tools](const auto& owner, const auto&, const auto& payload) { tools.receiveResult(owner, payload); });
+    sync.start();
+    sync.connectionReady();
+    sync.acceptDevices({remote});
+    remote["invoke_epoch"] = "fixture-epoch";
+    sync.acceptCatalog({remote});
+    tools.setSync(&sync);
+    QVERIFY(!tools.enabled());
+    tools.setEnabled(true);
+    QSignalSpy catalog(&host, &HostCodexConnection::catalogPage);
+    QSignalSpy selected(&host, &HostCodexConnection::selected);
+    host.connectHost(program, false);
+    QTRY_VERIFY_WITH_TIMEOUT(!catalog.isEmpty(), 20000);
+    host.createThread(fixture.workspace.path());
+    QTRY_COMPARE_WITH_TIMEOUT(selected.size(), 1, 32000);
+    const auto id = selected.front().front().toString();
+    const auto session = host.session(id);
+    QVERIFY(session);
+    {
+        DesktopCodexSyncHost relay(sync);
+        const auto room = relay.share(session, "Private");
+        QVERIFY(!room.isEmpty());
+        relay.publishPresence();
+        QJsonObject denied;
+        relay.handle(
+            {{"session_id", room},
+             {"from_slot", "windows"},
+             {"from_login_session_id", "fixture-login"},
+             {"client_message_id", "foreign-message"},
+             {"payload",
+              QJsonObject{{"action", "prompt"}, {"requestId", "foreign-message"}, {"text", "must not execute"}}}},
+            [&](const QJsonObject& result) { denied = result; });
+        QVERIFY(!denied["ok"].toBool() && denied["error"].toString().contains("停用"));
+    }
+    const auto port = session->port(MaiConversationSession::Access::Local);
+    const MaiConversationScope scope{session->identity(), 1};
+    int approvals = 0, completed = 0;
+    QString failure;
+    port->open(scope, [&](const MaiConversationEvent& event) {
+        if (const auto* a = std::get_if<MaiConversationApproval>(&event.body)) {
+            ++approvals;
+            const bool accept = a->summary.find("owned-approved") != std::string::npos;
+            if (accept) QVERIFY(fixture.fake->lastText().isEmpty());
+            QTimer::singleShot(0, &host, [&, ticket = a->permissionId, accept] {
+                port->dispatch({scope, "choice-" + ticket,
+                                MaiConversationPermissionDecision{ticket, accept ? "accept" : "decline"}});
+            });
+        }
+        if (const auto* f = std::get_if<MaiConversationFailure>(&event.body))
+            failure = QString::fromStdString(f->message);
+        if (const auto* end = std::get_if<MaiConversationTurnOutcome>(&event.body)) {
+            QVERIFY(end->state == MaiConversationTurnState::Completed);
+            ++completed;
+        }
+    });
+    port->dispatch({scope, "start", MaiConversationSend{"phase-one-fixture"}});
+    QTRY_VERIFY_WITH_TIMEOUT(completed >= 1 || !failure.isEmpty(), 90000);
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QCOMPARE(approvals, 6);
+    QCOMPARE(fixture.fake->lastText(), QString("owned-approved"));
+    QCOMPARE(fixture.fake->lastTextPeerId(), QString("owned-peer"));
+    QVERIFY(created && forwarded);
+    QCOMPARE(fixture.cloudCalls.load(), 0u);
+    // Disconnect the CLI before the due date. A new room must rebind the
+    // task to the original persisted native thread, without selecting it.
+    port->close();
+    host.disconnectHost();
+    QTRY_VERIFY_WITH_TIMEOUT(QCoreApplication::instance()->findChildren<QProcess*>().isEmpty(), 5000);
+    catalog.clear();
+    host.connectHost(program, false);
+    QTRY_VERIFY_WITH_TIMEOUT(!catalog.isEmpty(), 20000);
+    for (const auto& value : catalog.last().first().toJsonArray())
+        host.registerThread(value.toObject());
+    const auto restored = host.session(id);
+    QVERIFY(restored);
+    const auto monitor = restored->port(MaiConversationSession::Access::Local);
+    const MaiConversationScope next{restored->identity(), 2};
+    std::string canceledTicket;
+    bool withdrawn = false, interrupted = false;
+    monitor->open(next, [&](const MaiConversationEvent& event) {
+        if (const auto* end = std::get_if<MaiConversationTurnOutcome>(&event.body)) {
+            if (end->state == MaiConversationTurnState::Canceled)
+                interrupted = true;
+            else if (end->state == MaiConversationTurnState::Completed)
+                ++completed;
+        }
+        if (const auto* a = std::get_if<MaiConversationApproval>(&event.body)) canceledTicket = a->permissionId;
+        if (const auto* removed = std::get_if<MaiConversationApprovalRemoved>(&event.body))
+            withdrawn |= removed->permissionId == canceledTicket;
+    });
+    QTRY_VERIFY_WITH_TIMEOUT(completed == 2, 55000);
+    QCOMPARE(selected.size(), 1);
+    const auto db = MaiSessionScheduleStore::open(root.filePath("scheduled-tasks.sqlite").toStdString());
+    QVERIFY(db);
+    const auto finished = [&] {
+        const auto list = db.value()->list(id.toStdString());
+        if (!list) return false;
+        for (const auto& task : list.value())
+            if (task.title == "Soon") return task.status == "completed" && !task.messageId.empty();
+        return false;
+    };
+    QTRY_VERIFY(finished());
+    monitor->dispatch({next, "cancel-test", MaiConversationSend{"abort fixture"}});
+    QTRY_VERIFY_WITH_TIMEOUT(!canceledTicket.empty(), 15000);
+    monitor->dispatch({next, "stop", MaiConversationInterrupt{}});
+    QTRY_VERIFY_WITH_TIMEOUT(withdrawn && interrupted, 15000);
+    monitor->dispatch({next, "late", MaiConversationPermissionDecision{canceledTicket, "accept"}});
+    QCOMPARE(fixture.fake->lastText(), QString("owned-approved"));
+    monitor->close();
+    host.disconnectHost();
+    tools.setEnabled(false);
+    QTRY_VERIFY_WITH_TIMEOUT(QCoreApplication::instance()->findChildren<QProcess*>().isEmpty(), 5000);
 }
 
 void DesktopCodexHostToolsTest::sharedDirectoryAndAdmission() {
@@ -1276,8 +1384,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             sync.acceptInbox({QJsonObject{{"kind","friend_command"},{"from_slot","friend"},{"id",101},
                 {"from_login_session_id",ticket},{"session_id",room},
                 {"payload",QJsonObject{{"ticket",ticket},{"room",room},{"peer_im_id","visitor"}}}}});
-            QTRY_VERIFY_WITH_TIMEOUT(friendResponse["accepted"].toBool(), 10000);
-            QVERIFY(!friendResponse["settings"].toObject()["model"].toString().isEmpty());
+            QVERIFY(friendResponse.isEmpty());
             QTemporaryDir next;
             QVERIFY(next.isValid());
             const auto directory = issue("session_lifecycle", {{"action", "session_set_workspace"},

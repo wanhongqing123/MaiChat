@@ -1150,12 +1150,34 @@ SendPreview addSendPreview(const QString& raw, QPlainTextEdit* body, QVBoxLayout
     const QString tool = payload.left(split).trimmed();
     const bool reply = tool == "maichat_reply_message";
     const bool media = tool == "maichat_send_media";
-    if (!reply && !media && tool != "maichat_send_text") return SendPreview::Other;
+    const bool group = tool == "maichat_send_group_text";
+    const bool broadcast = tool == "maichat_broadcast_text";
+    if (!reply && !media && !group && !broadcast && tool != "maichat_send_text") return SendPreview::Other;
     const auto args = QJsonDocument::fromJson(payload.mid(split + 1).toUtf8()).object();
-    const auto peer = args["peer_id"].toString();
-    if (peer.isEmpty() || peer.contains(QRegularExpression(QStringLiteral("[\\p{C}\\s]")))) return SendPreview::Invalid;
+    const auto invalidId = [](const QString& id) {
+        return id.isEmpty() || id.contains(QRegularExpression(QStringLiteral("[\\p{C}\\s]")));
+    };
+    auto peer = args[group ? "group_id" : "peer_id"].toString();
     QString preview;
-    if (media) {
+    if (broadcast) {
+        // Keep the complete recipient list in the scrollable area, never
+        // elide recipients or let a long list push the buttons out of reach.
+        QStringList recipients;
+        for (const auto& value : args["peer_ids"].toArray()) {
+            if (invalidId(value.toString())) return SendPreview::Invalid;
+            recipients << value.toString();
+        }
+        if (recipients.isEmpty() || args.size()!=2 || !args["text"].isString()) return SendPreview::Invalid;
+        peer = QStringLiteral("%1 位好友").arg(recipients.size());
+        preview = recipients.join(QStringLiteral("、")) + QStringLiteral("\n\n") + args["text"].toString();
+    } else if (invalidId(peer)) {
+        return SendPreview::Invalid;
+    } else if (group) {
+        const auto name = args["group_name"].toString().simplified();
+        if (args.size() != (name.isEmpty() ? 2 : 3) || !args["text"].isString()) return SendPreview::Invalid;
+        if (!name.isEmpty()) peer = QStringLiteral("%1（%2）").arg(name, peer);
+        preview = args["text"].toString();
+    } else if (media) {
         if (args["file_path"].toString().isEmpty() || args["type"].toString().isEmpty() ||
             (args.contains("caption") && !args["caption"].isString()) ||
             args.size() != (args.contains("caption") ? 4 : 3)) return SendPreview::Invalid;
@@ -1171,7 +1193,8 @@ SendPreview addSendPreview(const QString& raw, QPlainTextEdit* body, QVBoxLayout
     auto* row = new QHBoxLayout(header);
     row->setContentsMargins(0, 0, 0, 0);
     row->setSpacing(UiZoom::s(10));
-    auto* title = new QLabel(media ? QStringLiteral("发送附件") :
+    auto* title = new QLabel(broadcast ? QStringLiteral("群发消息") : group ? QStringLiteral("发送群消息") :
+                             media ? QStringLiteral("发送附件") :
                              reply ? QStringLiteral("回复消息") : QStringLiteral("发送消息"), header);
     UiZoom::setFont(title, UiZoom::TextRole::Body, title->font());
     UiZoom::setStyle(title, QStringLiteral("font-weight:600;"));

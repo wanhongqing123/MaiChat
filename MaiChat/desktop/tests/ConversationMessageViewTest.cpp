@@ -1657,6 +1657,20 @@ void ConversationMessageViewTest::sendApprovalShowsReadableRecipientAndBody() {
         QCoreApplication::processEvents();
         QVERIFY(row.grab().save(path));
     }
+    for (const bool group : {false,true}) {
+        auto preview = textPresentation();
+        preview.message.direction = RemoteIMMessageDirection::Incoming;
+        permission.description = group
+            ? QStringLiteral("工具审批\nmaichat_send_group_text\n{\"group_id\":\"dev\",\"text\":\"report\"}")
+            : QStringLiteral("工具审批\nmaichat_broadcast_text\n{\"peer_ids\":[\"alpha\",\"beta\"],\"text\":\"report\"}");
+        preview.permission = permission;
+        ConversationMessageView item(std::move(preview), {});
+        const auto* label = item.findChild<QLabel*>("approvalRecipient");
+        const auto* details = item.findChild<QPlainTextEdit*>("approvalDescription");
+        QVERIFY(label && details && details->toPlainText().contains("report"));
+        if (group) QVERIFY(label->text().contains("dev"));
+        else QVERIFY(details->toPlainText().contains("alpha、beta"));
+    }
     auto invalid = textPresentation();
     invalid.message.direction = RemoteIMMessageDirection::Incoming;
     permission.description = QStringLiteral("maichat_send_text\n{\"peer_id\":\"team-desktop\",\"text\":");

@@ -108,6 +108,9 @@ void setHostToolPreview(ConversationToolPresentation& tool, const MaiConversatio
     if (tool.toolName == "webSearch") {
         tool.displayName = QObject::tr("网页搜索");
         tool.note = part.text.empty() ? QObject::tr("宿主未提供搜索内容") : text(part.text);
+    } else if (!part.text.empty() && tool.toolName != "commandExecution") {
+        tool.displayName = text(part.text) + QStringLiteral(" · ") + tool.toolName;
+        tool.note = QObject::tr("调用参数和结果已隐藏");
     } else {
         tool.note = QObject::tr("宿主未提供此工具的详细信息");
     }

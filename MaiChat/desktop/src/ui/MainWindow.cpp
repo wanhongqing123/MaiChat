@@ -4,7 +4,6 @@
 #include "ui/UiPalette.h"
 #include "connector/HostCodexPage.h"
 #include "ui/MainWindow.h"
-#include "ui/FriendSessionsDialog.h"
 #include "MaiCodexCredentialBridge.h"
 #include "ui/MessageContextMenu.h"
 #include "ui/ConversationHistoryTrigger.h"
@@ -1530,10 +1529,6 @@ MainWindow::MainWindow(
           updatePerformanceContext);
   connect(&app_, &RemoteIMApplication::connectionChanged, this,
           updatePerformanceContext);
-  connect(&app_, &RemoteIMApplication::acceptedFriendsChanged, this, [this] {
-    if (sessionSync_ && app_.acceptedFriendsReady() && !accountDisconnectPending_)
-      sessionSync_->updateAcceptedFriends(app_.acceptedFriendIds());
-  });
   auto *performanceTimer = new QTimer(this);
   performanceTimer->setInterval(250);
   auto clock = std::make_shared<QElapsedTimer>();
@@ -1845,23 +1840,7 @@ void MainWindow::setLogoutHandler(std::function<void()> handler) {
 }
 
 bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
-  if (watched == titleLabel_ &&
-      ((event->type() == QEvent::MouseButtonRelease &&
-        static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton &&
-        titleLabel_->rect().contains(static_cast<QMouseEvent*>(event)->position().toPoint())) ||
-       (event->type() == QEvent::KeyPress &&
-        (static_cast<QKeyEvent*>(event)->key() == Qt::Key_Return ||
-         static_cast<QKeyEvent*>(event)->key() == Qt::Key_Space)))) {
-    const auto peer = app_.chatState().selectedPeerId();
-    if (peer.isEmpty()) return false;
-    if (!sessionSync_ || accountDisconnectPending_ ||
-        !app_.acceptedFriendsReady() || !app_.isAcceptedFriend(peer)) {
-      showToast(tr("请先连接账号并确认好友关系"), 13, 2500);
-      return true;
-    }
-    showFriendSessions(this, app_, *sessionSync_, peer, contactName(peer));
-    return true;
-  }
+
 #ifdef Q_OS_WIN
   if (windowCaptionControls_ && (event->type() == QEvent::Resize ||
       event->type() == QEvent::Move || event->type() == QEvent::LayoutRequest ||
@@ -2284,10 +2263,6 @@ void MainWindow::buildUi() {
   headerLayout->setColumnStretch(1, 1);
   titleLabel_ = new ChatTitleLabel(header);
   titleLabel_->setObjectName(QStringLiteral("chatTitle"));
-  titleLabel_->setToolTip(tr("好友会话"));
-  titleLabel_->setCursor(Qt::PointingHandCursor);
-  titleLabel_->setFocusPolicy(Qt::StrongFocus);
-  titleLabel_->installEventFilter(this);
   headerLayout->addWidget(titleLabel_, 0, 1);
   auto *headerActions = new QHBoxLayout;
   headerActions->setSpacing(UiZoom::s(12));
@@ -3761,6 +3736,17 @@ void MainWindow::bindSignals() {
     if (accountDisconnectPending_) return;
     if (!connectorPage_) {
       connectorPage_ = new HostCodexPage(maiChatAccountIdProvider_ ? maiChatAccountIdProvider_() : QString(), contentStack_);
+      const auto owner = app_.chatState().ownerUserId();
+      const auto account = maiChatAccountIdProvider_ ? maiChatAccountIdProvider_() : QString();
+      connectorPage_->setToolService(sharedToolService(), [window=QPointer<MainWindow>(this),owner,account] {
+        return window && !window->accountDisconnectPending_ && !account.isEmpty() &&
+               window->maiChatAccountIdProvider_ && window->maiChatAccountIdProvider_() == account &&
+               window->app_.chatState().ownerUserId() == owner;
+      }, [this](const QString& id) {
+        for (const auto& group : app_.groups())
+          if (group.groupId == id) return group.name;
+        return QString();
+      });
       connectorPage_->makeRemotePanel = [this](QWidget* parent) {
         auto* panel = new RemoteAgentPanel(parent, QDir(accountAgentDirectory(app_.chatState().ownerUserId()))
             .filePath(QStringLiteral("remote-connector-outbox.json")));
@@ -4911,7 +4897,6 @@ void MainWindow::setSessionSyncCoordinator(DesktopSessionSyncCoordinator* coordi
     return window && !window->accountDisconnectPending_ && !account.isEmpty() &&
         window->maiChatAccountIdProvider_ && window->maiChatAccountIdProvider_() == account;
   });
-  if (app_.acceptedFriendsReady()) sessionSync_->updateAcceptedFriends(app_.acceptedFriendIds());
   const QString accountRoot = accountAgentDirectory(owner);
   sessionSync_->setDefaultWorkspaceDirectory(
       accountRoot.isEmpty() ? QString() :
@@ -4964,7 +4949,7 @@ void MainWindow::setSessionSyncCoordinator(DesktopSessionSyncCoordinator* coordi
     }
     if (guard && guard->agentRemotePanel_) guard->agentRemotePanel_->receivePayload(session, kind, payload);
     if (guard && guard->connectorPage_ && session["id"].toString().startsWith("hcx_")) {
-      guard->connectorPage_->receiveRenameResult(session, payload);
+      guard->connectorPage_->receiveCommandResult(session, payload);
       if (auto* panel = guard->connectorPage_->remotePanel()) panel->receivePayload(session, kind, payload);
     }
   });
@@ -5448,10 +5433,13 @@ std::shared_ptr<MaiSharedToolService> MainWindow::sharedToolService() {
     auto registry = std::make_unique<MaiToolRegistry>();
     registerMaiChatHostTools(*registry, app_);
     QPointer<MainWindow> cloudPresenter(this);
+    const auto cloudOwner = maiChatAccountIdProvider_ ? maiChatAccountIdProvider_() : QString();
     registerDesktopCloudDriveTools(
         *registry,
-        [cloudPresenter, provider = videoCircleAccessProvider_] {
-            return cloudPresenter && provider ? provider() : DesktopVideoCircleAccess{};
+        [cloudPresenter, cloudOwner, provider = videoCircleAccessProvider_] {
+            if (!cloudPresenter || !provider) return DesktopVideoCircleAccess{};
+            const auto access = provider();
+            return !cloudOwner.isEmpty() && access.accountId != cloudOwner ? DesktopVideoCircleAccess{} : access;
         },
         host.get(),
         [cloudPresenter](const QString& path, bool isImage, std::shared_ptr<MaiCloudVod> cloudSource) {
@@ -7153,7 +7141,7 @@ void MainWindow::openFriendRequestsDialog() {
       return;
     }
     status->setWordWrap(true);
-    status->setText(QStringLiteral("成为好友后，双方都能查看和操作彼此的已同步会话，包括审批、修改权限和删除会话。"));
+    status->setText(QStringLiteral("成为好友后可以互发消息。创作中心和连接器会话仅限本人访问。"));
     for (const RemoteIMFriendRequest& request : requests) {
       auto* row = new QFrame(target);
       auto* rowLayout = new QHBoxLayout(row);

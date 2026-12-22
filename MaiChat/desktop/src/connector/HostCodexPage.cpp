@@ -1,5 +1,6 @@
 #include "connector/HostCodexPage.h"
 #include "connector/HostCodexSource.h"
+#include "connector/HostCodexTools.h"
 #include "agent/DesktopSessionSyncCoordinator.h"
 #include "agent/RemoteAgentPanel.h"
 #include "agent/AgentSessionList.h"
@@ -154,7 +155,20 @@ private:
 };
 } // namespace
 
-HostCodexPage::~HostCodexPage() { setSessionSync(nullptr); }
+HostCodexPage::~HostCodexPage() {
+    setSessionSync(nullptr);
+    delete tools_;
+}
+
+void HostCodexPage::setToolService(std::shared_ptr<MaiSharedToolService> service, std::function<bool()> current,
+                                   std::function<QString(const QString&)> groupName) {
+    if (tools_ || !service) return;
+    tools_ = new HostCodexTools(connection_, std::move(service), std::move(current), this);
+    tools_->groupName = std::move(groupName);
+    tools_->setSync(sync_);
+    enableTools_->setChecked(tools_->enabled());
+    connect(enableTools_, &QCheckBox::toggled, tools_, &HostCodexTools::setEnabled);
+}
 
 void HostCodexPage::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
@@ -189,7 +203,8 @@ void HostCodexPage::setRemoteDevices(const QJsonArray& devices) {
 }
 
 // The list can rename a room that has never opened a RemoteAgentPanel.
-void HostCodexPage::receiveRenameResult(const QJsonObject& session, const QJsonObject& payload) {
+void HostCodexPage::receiveCommandResult(const QJsonObject& session, const QJsonObject& payload) {
+    if (tools_) tools_->receiveResult(session, payload);
     if (payload["type"] != "command_result") return;
     const auto id = payload["command_id"].toString();
     const auto target = pendingRenames_.value(id);
@@ -278,6 +293,7 @@ void HostCodexPage::setSessionSync(DesktopSessionSyncCoordinator* sync) {
     revokeShares();
     pendingRenames_.clear();
     sync_ = sync;
+    if (tools_) tools_->setSync(sync);
     bindCreation();
     setRemoteDevices(sync_ ? sync_->remoteDevices() : QJsonArray{});
     setRemoteSessions(sync_ ? sync_->remoteSessions() : QJsonArray{});
@@ -322,6 +338,16 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     attach->setObjectName("hostCodexMode");
     attach->hide();
     form->addWidget(attach, 0, Qt::AlignHCenter);
+    // Consent applies to this account's managed CLI only.
+    enableTools_ = new QCheckBox(tr("允许新会话使用 MaiChat 工具"), card);
+    enableTools_->setObjectName("hostCodexEnableTools");
+    auto* privacy = new QLabel(tr("联系人、群名和工具结果可能发给当前模型。仅本人可操作这些会话，发送消息需逐次确认。"),card);
+    privacy->setWordWrap(true);
+    UiZoom::setStyle(privacy, QStringLiteral("color:#737373;font-size: @detail;"));
+    enableTools_->hide();
+    privacy->hide();
+    form->addWidget(enableTools_, 0, Qt::AlignHCenter);
+    form->addWidget(privacy);
     auto* status = new QLabel(card);
     status->setObjectName("hostCodexStatus");
     status->setAlignment(Qt::AlignCenter);
@@ -331,7 +357,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     form->addWidget(status);
     auto* start = new QPushButton(card);
     start->setObjectName("hostCodexConnect");
-    start->setAccessibleDescription(tr("连接本机 Codex。你的其他设备和好友可查看和操作在这里创建的会话。"));
+    start->setAccessibleDescription(tr("连接本机 Codex。启用 MaiChat 工具的新会话只允许本人操作。"));
     start->setCursor(Qt::PointingHandCursor);
     form->addWidget(start);
     // Keep the alternate connection mode available outside the primary action.
@@ -346,6 +372,13 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     advanced->setAccessibleName(advanced->toolTip());
     advanced->setCursor(Qt::PointingHandCursor);
     connect(advanced, &QPushButton::toggled, attach, &QCheckBox::setVisible);
+    const auto showTools = [=] {
+        const bool available = tools_ && advanced->isChecked() && !attach->isChecked();
+        enableTools_->setVisible(available);
+        privacy->setVisible(available);
+    };
+    connect(advanced, &QPushButton::toggled, this, showTools);
+    connect(attach, &QCheckBox::toggled, this, showTools);
     const auto showStatus = [status](const QString& message) {
         status->setText(message);
         status->setVisible(!message.isEmpty());
@@ -496,6 +529,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
         card->setEnabled(true);
         advanced->setEnabled(false);
         attach->setEnabled(false);
+        enableTools_->setEnabled(false);
         showStatus(tr("请在浏览器中完成 Codex 登录，成功后会自动连接。"));
         start->setText(tr("取消登录"));
     });
@@ -527,6 +561,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
         card->setEnabled(true);
         advanced->setEnabled(true);
         attach->setEnabled(true);
+        enableTools_->setEnabled(true);
         resetAction();
         if (!ready) showStatus(reason);
         notice->hide();

@@ -3,11 +3,15 @@
 #include <QSet>
 #include <QJsonArray>
 #include <functional>
+#include <memory>
 #include <QHash>
 #include <QPointer>
 class DesktopSessionSyncCoordinator;
 #include <QStringList>
 
+class QCheckBox;
+class MaiSharedToolService;
+class HostCodexTools;
 class QLabel;
 class QStackedWidget;
 class AgentSessionList;
@@ -20,9 +24,11 @@ class HostCodexPage final : public QWidget {
   public:
     explicit HostCodexPage(const QString& account, QWidget* parent = nullptr);
     ~HostCodexPage() override;
+    void setToolService(std::shared_ptr<MaiSharedToolService> service, std::function<bool()> current,
+                        std::function<QString(const QString&)> groupName);
     void setSessionSync(DesktopSessionSyncCoordinator* sync);
     void setRemoteDevices(const QJsonArray& devices);
-    void receiveRenameResult(const QJsonObject& session, const QJsonObject& payload);
+    void receiveCommandResult(const QJsonObject& session, const QJsonObject& payload);
     void setRemoteSessions(const QJsonArray& rows);
     void openRemoteSession(const QJsonObject& row);
     RemoteAgentPanel* remotePanel() const { return remote_; }
@@ -49,6 +55,8 @@ class HostCodexPage final : public QWidget {
     void revokeShares();
     void bindCreation();
     void runCommand(const QString& id, const QString& name, const QString& arg, std::function<void(QJsonObject)> reply);
+    HostCodexTools* tools_ = nullptr;
+    QCheckBox* enableTools_ = nullptr;
     HostCodexConnection* connection_ = nullptr;
     QLabel* notice_ = nullptr;
     QStackedWidget* pages_ = nullptr;

@@ -74,9 +74,6 @@ public:
     void setDeviceHandler(DeviceHandler handler);
     void setPayloadHandler(PayloadHandler handler);
     void setAttachmentAccessProvider(AttachmentAccessProvider provider);
-    // Dedicated operation. Friend requests never enter the same-account mailbox.
-    // Warm only newly accepted peers. The initial login never scans all friends.
-    void updateAcceptedFriends(const QSet<QString>& peers);
     void friendRequest(const QString& peer, QJsonObject body, Completion completion);
     void sendFriendCommand(const QString& peer, const QString& room, const QJsonObject& operation, Completion done);
     void setWatchVisible(QJsonObject room, bool visible);
@@ -174,16 +171,6 @@ private:
     QString deviceId_;
     QString deviceName_;
     QString localLoginSession_;
-    bool friendSessionsAvailable_ = false;
-    struct FriendCommand { QString peer, room, login; Completion done; };
-    QHash<QString, FriendCommand> friendCommands_;
-    void receiveFriendCommand(const QJsonObject& notice);
-    void receiveFriendResult(const QJsonObject& notice);
-    std::optional<QSet<QString>> acceptedPeers_;
-    QSet<QString> newPeers_;
-    QHash<QString, QJsonObject> recentCatalogs_;
-    quint64 friendsRevision_ = 0;
-    void prefetchFriendCatalogs();
     QSet<QString> pendingSnapshotSessions_;
     // 已接收事件的原消息可能被 steer 挤出最新页；每次最多点取二十条，不全量重扫。
     QHash<QString, QSet<QString>> pendingMessageUpdates_;

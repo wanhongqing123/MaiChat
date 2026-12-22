@@ -51,6 +51,14 @@ class HostCodexConnection final : public QObject {
 
   private:
     friend class HostCodexSource;
+    friend class HostCodexTools;
+    // The transport only owns framing. A signed-in host supplies the catalog
+    // and the dispatcher; external attached servers never get this authority.
+    std::function<QJsonArray()> toolCatalog_;
+    std::function<bool(const QString&, const QString&)> isHostTool_;
+    std::function<void(const QString&)> toolThreadCreated_;
+    std::function<void(HostCodexSource*, const QJsonObject&)> toolCall_;
+    std::function<void(HostCodexSource*, const QJsonValue&)> cancelTools_;
     using Reply = std::function<void(const QJsonObject&, bool)>;
     HostCodexTransport transport_;
     QString account_, cliVersion_, loginId_;
@@ -100,10 +108,15 @@ class HostCodexSource final : public QObject, public MaiConversationSource {
 
   private:
     friend class HostCodexConnection;
+    friend class HostCodexTools;
+    QHash<QString, std::function<void(bool)>> toolDecisions_;
+    QSet<QString> dispatchedTools_;
+    bool interrupting_ = false;
+    void cancelHostTools(const QJsonValue& request = {});
     HostCodexSource(HostCodexConnection* connection, QString thread, const QJsonObject& settings, bool fresh);
     QPointer<HostCodexConnection> connection_;
     const QString thread_;
-    QString workspace_, collaborationMode_, provider_, threadName_, instructions_, summaries_;
+    QString workspace_, collaborationMode_, provider_, threadName_, catalogTitle_, instructions_, summaries_;
     QString turn_, pendingInput_, model_, effort_, notice_, outcome_;
     bool fresh_, needsTitle_;
     // A previously loaded thread on an external server can ignore resume overrides.

@@ -571,6 +571,8 @@ add_library(remote_im_desktop_ui
   src/ui/FriendSessionsDialog.h
   src/connector/HostCodexPage.h
   src/connector/HostCodexPage.cpp
+  src/connector/HostCodexTools.cpp
+  src/connector/HostCodexTools.h
   src/MaiChatTools/DesktopRemoteSessionTools.h
   src/MaiChatTools/DesktopRemoteSessionTools.cpp
   src/MaiChatTools/DesktopCloudDriveTools.h

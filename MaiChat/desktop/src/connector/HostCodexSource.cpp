@@ -301,8 +301,13 @@ void HostCodexConnection::refresh(const QString& cursor) {
 
 void HostCodexConnection::registerThread(const QJsonObject& entry) {
     const auto id = value(entry, "id");
-    if (!ready_ || !catalogIds_.contains(id) || sessions_.contains(id)) return;
+    if (!ready_ || !catalogIds_.contains(id)) return;
+    if (auto existing = source(id)) {
+        existing->catalogTitle_ = title(entry);
+        return;
+    }
     auto src = std::shared_ptr<HostCodexSource>(new HostCodexSource(this, id, entry, false));
+    src->catalogTitle_ = title(entry);
     sources_.insert(id, src);
     MaiConversationIdentity identity{"host-codex", bytes(account_), bytes(id)};
     sessions_.insert(id, std::make_shared<MaiConversationSession>(identity, src));
@@ -322,7 +327,12 @@ void HostCodexConnection::createThread(const QString& dir, Created remote) {
         if (remote) remote({});
         return;
     }
-    begin("thread/start", {{"cwd", dir}}, std::move(remote));
+    QJsonObject params{{"cwd", dir}};
+    if (!attached_ && toolCatalog_) {
+        const auto catalog = toolCatalog_();
+        if (!catalog.isEmpty()) params["dynamicTools"] = catalog;
+    }
+    begin("thread/start", params, std::move(remote));
 }
 
 void HostCodexConnection::begin(QString method, const QJsonObject& params, Created remote) {
@@ -344,7 +354,10 @@ void HostCodexConnection::begin(QString method, const QJsonObject& params, Creat
         }
         // A successful local start is authoritative even before its first
         // turn persists. An arbitrary resume must never confer ownership.
-        if (!params.contains("threadId")) catalogIds_.insert(id);
+        if (!params.contains("threadId")) {
+            catalogIds_.insert(id);
+            if (params.contains("dynamicTools") && toolThreadCreated_) toolThreadCreated_(id);
+        }
         registerThread(row);
         auto src = source(id);
         if (!src) { if (remote) remote({}); return; }
@@ -491,9 +504,14 @@ void HostCodexSource::open(const MaiConversationScope& scope, EventHandler handl
     handler_ = std::move(handler);
     publishSettings();
 }
+void HostCodexSource::cancelHostTools(const QJsonValue& request) {
+    if (connection_ && connection_->cancelTools_) connection_->cancelTools_(this, request);
+}
 void HostCodexSource::close() {
+    cancelHostTools();
     ++generation_;
     handler_ = {};
+    toolDecisions_.clear();
     approvals_.clear();
     questions_.clear();
     replyItems_.clear();
@@ -516,6 +534,9 @@ void HostCodexSource::failure(const std::string& request, const QString& message
 void HostCodexSource::updateTurn(const QString& id, qint64 started) {
     if (turn_ == id) return; // Reattachment may repeat the start notification.
     if (deferred_ && deferred_->turn != id) cancelDeferredInput();
+    cancelHostTools();
+    dispatchedTools_.clear();
+    interrupting_ = false;
     ++turnRevision_;
     replyItems_.clear();
     outcome_.clear();
@@ -582,6 +603,13 @@ std::string HostCodexSource::Shell::revision() const {
 // Shared history may be read before the local user selects this thread.
 // Cache command records without resuming or changing the active turn.
 void HostCodexSource::rememberShell(const QJsonObject& item, MaiConversationMessage& message, bool history) {
+    if (item["type"] == "dynamicToolCall" && connection_->isHostTool_ &&
+        connection_->isHostTool_(thread_, item["tool"].toString())) {
+        // Label only the registered tools in this managed account. Do not
+        // expose arguments, local paths or the tool's result in the timeline.
+        message.parts.front().text = bytes(tr("MaiChat 工具"));
+        return;
+    }
     if (item["type"] != "commandExecution") return;
     auto& part = message.parts.front();
     const auto key = text(message.id);
@@ -793,8 +821,13 @@ void HostCodexSource::dispatch(MaiConversationCommand cmd) {
         if (turn_.isEmpty() || (!stop->turnId.empty() && text(stop->turnId) != turn_))
             return failure(request, tr("当前任务已变化"));
         cancelDeferredInput();
+        interrupting_ = true;
+        cancelHostTools();
         rpc("turn/interrupt", {{"threadId", thread_}, {"turnId", turn_}}, [this, request](auto, bool ok) {
-            if (!ok) failure(request, tr("无法停止该任务"));
+            if (!ok) {
+                interrupting_ = false;
+                failure(request, tr("无法停止该任务"));
+            }
         });
         return;
     }
@@ -828,6 +861,13 @@ void HostCodexSource::dispatch(MaiConversationCommand cmd) {
         if (questions_.contains(ticket) || !approvals_.contains(ticket) ||
             (answer->choiceKey != "accept" && answer->choiceKey != "decline"))
             return failure(request, tr("审批已过期"));
+        if (auto decision = toolDecisions_.take(ticket)) {
+            approvals_.remove(ticket);
+            publish(MaiConversationApprovalRemoved{answer->permissionId});
+            changed();
+            decision(answer->choiceKey == "accept");
+            return;
+        }
         if (!connection_->transport_.send(
                 {{"id", approvals_[ticket]}, {"result", QJsonObject{{"decision", text(answer->choiceKey)}}}}))
             return failure(request, tr("审批发送失败"));
@@ -842,6 +882,16 @@ void HostCodexSource::dispatch(MaiConversationCommand cmd) {
 void HostCodexSource::approval(const QJsonObject& msg) {
     const auto p = msg["params"].toObject();
     const auto method = value(msg, "method");
+    if (method == "item/tool/call") {
+        // Only a live server request on the bound turn may run business code.
+        // Transcript items, including replayed dynamicToolCall rows, are inert.
+        if (handler_ && !connection_->attached_ && connection_->toolCall_ && !interrupting_ &&
+            !turn_.isEmpty() && value(p,"threadId") == thread_ && value(p,"turnId") == turn_)
+            return connection_->toolCall_(this, msg);
+        connection_->transport_.send({{"id", msg["id"]},
+            {"error", QJsonObject{{"code",-32600},{"message","No active MaiChat tool host"}}}});
+        return;
+    }
     const bool command = method == "item/commandExecution/requestApproval";
     const bool file = method == "item/fileChange/requestApproval";
     const auto fields = p["questions"].toArray();
@@ -964,6 +1014,7 @@ void HostCodexSource::receive(const QJsonObject& msg) {
         updateTurn(value(t, "id"), t["startedAt"].toInteger() * 1000);
     } else if (method == "turn/completed" && !turn_.isEmpty() && t["id"] == turn_) {
         ++turnRevision_;
+        cancelHostTools();
         const auto finished = std::exchange(turn_, {});
         auto reply = turnReply(t, turnStarted_, QDateTime::currentMSecsSinceEpoch(),
                                std::exchange(itemOrder_, {}), std::exchange(replyItems_, {}));
@@ -1001,6 +1052,7 @@ void HostCodexSource::receive(const QJsonObject& msg) {
     } else if (method == "thread/name/updated") {
         applyThreadName(value(p, "threadName").simplified().left(120));
     } else if (method == "serverRequest/resolved") {
+        if (!p["requestId"].isUndefined() && !p["requestId"].isNull()) cancelHostTools(p["requestId"]);
         const auto ticket = approvals_.key(p["requestId"]);
         if (!ticket.isEmpty()) {
             approvals_.remove(ticket);
@@ -1037,7 +1089,10 @@ void HostCodexSource::receive(const QJsonObject& msg) {
                 // Give simultaneous new threads distinct labels as soon as
                 // their first user items are confirmed by the host.
                 const auto preview = text(row->parts.front().text).simplified().left(96);
-                if (!preview.isEmpty()) emit connection_->titleChanged(thread_, preview);
+                if (!preview.isEmpty()) {
+                    catalogTitle_ = preview;
+                    emit connection_->titleChanged(thread_, preview);
+                }
                 needsTitle_ = false;
             }
             auto receipt = MaiConversationInputReceipt{bytes(std::exchange(pendingInput_, {})), row->id};

@@ -343,7 +343,7 @@ private slots:
     void temporaryImageLocalTlsCachesAcrossExpiryAndOwnerOffline();
     void assistantToolImagePublishesPendingWhileTheTurnIsStillRunning();
     void appliesRemotePromptToTheExistingLocalSession();
-    void friendUsesOwnerSession();
+    void legacyFriendCommandsAreIgnored();
     void remoteHostReadsAndPersistsOnlyTheTargetSessionModel();
     void remoteTaskManagementUsesOrdinaryAsyncOwnerStore();
     void coordinatorTaskCommandAcknowledgesOnlyFinalOwnerResult();
@@ -2567,7 +2567,7 @@ void DesktopSessionSyncHostTest::malformedImportedHistorySnapshotFailsToSafePlac
     QVERIFY(!QJsonDocument(shown).toJson(QJsonDocument::Compact).contains("INTERNAL-UNAVAILABLE-WRAPPER"));
 }
 
-void DesktopSessionSyncHostTest::friendUsesOwnerSession() {
+void DesktopSessionSyncHostTest::legacyFriendCommandsAreIgnored() {
     AgentController controller(AgentController::ModelConfig{}, {});
     const auto id = controller.createSession({}, "Original");
     QVERIFY(!id.isEmpty());
@@ -2577,7 +2577,7 @@ void DesktopSessionSyncHostTest::friendUsesOwnerSession() {
         [&](const QString& path, const QByteArray&, const QJsonObject& body,
             DesktopSessionSyncCoordinator::Completion done) {
             if (path == "session-sync/presence") {
-                QCOMPARE(body["friend_controls"].toString(), QString("mai"));
+                QVERIFY(!body.contains("friend_controls") && !body.contains("friend_transport"));
                 return done({{"login_session_id","test-owner"},{"friend_wss",true}}, {});
             }
             if (body["action"] == "claim") {
@@ -2599,15 +2599,13 @@ void DesktopSessionSyncHostTest::friendUsesOwnerSession() {
             {"payload",QJsonObject{{"ticket",ticket},{"room",room},{"peer_im_id","peer"}}}}});
     };
     issue({{"action","session_delete"},{"target_session_id","different"}});
-    QCOMPARE(claimed,1);
-    QCOMPARE(accepted,0);
     issue({{"action","rename"},{"title","Updated"}});
-    QCOMPARE(accepted,1);
-    DesktopSessionSyncHost view(controller);
-    QCOMPARE(view.rootSessions().first().toObject()["title"].toString(),QString("Updated"));
     issue({{"action","prompt"},{"text","test input"}});
-    QCOMPARE(accepted,2);
-    QVERIFY(QJsonDocument(view.historyPage(id,{},20)).toJson().contains("test input"));
+    QCOMPARE(claimed,0);
+    QCOMPARE(accepted,0);
+    DesktopSessionSyncHost view(controller);
+    QCOMPARE(view.rootSessions().first().toObject()["title"].toString(),QString("Original"));
+    QVERIFY(!QJsonDocument(view.historyPage(id,{},20)).toJson().contains("test input"));
 }
 
 void DesktopSessionSyncHostTest::appliesRemotePromptToTheExistingLocalSession() {
