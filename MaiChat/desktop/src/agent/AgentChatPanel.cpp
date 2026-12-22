@@ -2474,7 +2474,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
             return;
         ++runtime_->turnGeneration;
         // 绑定/调度等入口不经过 onSend；由实际受理轮次开启同一等待 UI。
-        // 用户行异步读库时先启用停止按钮，等行挂上时间线后再展示执行状态。
+        // 本机发送等待用户行挂上时间线，再显示停止按钮和执行状态。
         refreshCompactionNotice(nullptr);
         setRunning(true);
         refreshTurnFailureNotice();
@@ -3803,6 +3803,10 @@ void AgentChatPanel::appendStoredUserMessage(const MaiMessage& message, const Ma
     }
     if (runtime_->awaitingPromptRow && !runtime_->messageItems.value(messageId).isEmpty()) {
         runtime_->awaitingPromptRow = false;
+        if (runtime_->running) {
+            runtime_->stop->show();
+            runtime_->editor->positionCornerAction();
+        }
         if (runtime_->running && runtime_->pendingQuestionId.isEmpty()) {
             runtime_->hint->setText(QStringLiteral("正在执行"));
             if (!refreshModelRetryProgress()) startPendingThinking();
@@ -5889,7 +5893,7 @@ void AgentChatPanel::setRunning(bool running) {
     if (!running) runtime_->awaitingPromptRow = false;
     runtime_->running = running;
     CreatorSurface::send(runtime_->send);
-    runtime_->stop->setVisible(running);
+    runtime_->stop->setVisible(running && !runtime_->awaitingPromptRow);
     runtime_->editor->positionCornerAction();
     runtime_->hint->setEnabled(!running);
     runtime_->modelChip->setEnabled(!running && runtime_->modelConfigured);

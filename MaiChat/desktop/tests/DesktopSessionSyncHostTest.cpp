@@ -362,6 +362,7 @@ private slots:
     void remoteModelFailureSurvivesNormalHistory();
     void remoteSteeringBindsToTheOriginalOwnerTurn();
     void remotePromptQueuesWhileOwnerIsBusy();
+    void remoteStopFollowsMountedTurnAcrossRoomSwitch();
     void remotePanelSendsMoreBeforePriorReceiptAndStopsSeparately();
     void remotePromptCreatesScheduledTaskOnItsOwner();
     void resolvedSessionFileStaysInsideItsOwnerWorkspace();
@@ -2685,6 +2686,29 @@ void DesktopSessionSyncHostTest::remotePromptCreatesScheduledTaskOnItsOwner() {
     QCOMPARE(QString::fromStdString(tasks.value().front().instruction), QStringLiteral("检查桌面构建并总结"));
 }
 
+void DesktopSessionSyncHostTest::remoteStopFollowsMountedTurnAcrossRoomSwitch() {
+    QTemporaryDir spool;
+    RemoteAgentPanel panel(nullptr, spool.filePath("outbox.json"));
+    QJsonObject owner{{"id", "ses_owner"}, {"device_slot", "windows"}, {"login_session_id", "owner-login"},
+                      {"online", true}, {"busy", true}, {"turnId", "msg_job"}};
+    panel.openSession(owner);
+    panel.show();
+    auto* stop = panel.findChild<QPushButton*>("remoteAgentStopButton");
+    QVERIFY(stop && !stop->isVisible() && !stop->isEnabled());
+    const QJsonObject empty{{"id", "msg_job"}, {"role", "assistant"}, {"turnId", "msg_job"},
+                            {"active", true}, {"parts", QJsonArray{}}};
+    panel.receivePayload(owner, "event", {{"ok", true}, {"messages", QJsonArray{empty}}});
+    QVERIFY(!stop->isVisible() && !stop->isEnabled());
+    const QJsonObject prompt{{"id", "msg_input"}, {"role", "user"}, {"turnId", "msg_job"},
+                             {"parts", QJsonArray{QJsonObject{{"id", "part"}, {"kind", "text"}, {"text", "hello"}}}}};
+    panel.receivePayload(owner, "event", {{"ok", true}, {"messages", QJsonArray{prompt}}});
+    QTRY_VERIFY(stop->isVisible() && stop->isEnabled());
+    owner["id"] = "ses_next";
+    owner["turnId"] = "msg_other";
+    panel.openSession(owner);
+    QVERIFY(!stop->isVisible() && !stop->isEnabled());
+}
+
 void DesktopSessionSyncHostTest::remotePanelSendsMoreBeforePriorReceiptAndStopsSeparately() {
     QTemporaryDir panelSpool;
     RemoteAgentPanel panel(nullptr, panelSpool.filePath(QStringLiteral("outbox.json")));
@@ -2708,7 +2732,7 @@ void DesktopSessionSyncHostTest::remotePanelSendsMoreBeforePriorReceiptAndStopsS
     auto* editor = panel.findChild<QTextEdit*>(QStringLiteral("remoteAgentComposer"));
     auto* send = panel.findChild<QPushButton*>(QStringLiteral("remoteAgentSendButton"));
     auto* stop = panel.findChild<QPushButton*>(QStringLiteral("remoteAgentStopButton"));
-    QVERIFY(editor && send && stop && stop->isVisible());
+    QVERIFY(editor && send && stop && !stop->isVisible() && !stop->isEnabled());
     for (const auto& text :
          {QStringLiteral("Same message"), QStringLiteral("Same message"), QStringLiteral("Third message")}) {
         editor->setPlainText(text);
@@ -2726,6 +2750,7 @@ void DesktopSessionSyncHostTest::remotePanelSendsMoreBeforePriorReceiptAndStopsS
     QJsonObject stoppable = remote;
     stoppable.insert(QStringLiteral("turnId"), QStringLiteral("msg_known_task"));
     panel.updateSession(stoppable);
+    QVERIFY(stop->isVisible() && stop->isEnabled());
     QTest::mouseClick(stop, Qt::LeftButton);
     QCOMPARE(commands.last().value(QStringLiteral("action")).toString(), QStringLiteral("stop"));
     editor->setPlainText(QStringLiteral("A fresh draft"));
@@ -4948,7 +4973,9 @@ void DesktopSessionSyncHostTest::remotePanelReconcilesAfterReconnect() {
                              {QStringLiteral("login_session_id"), QStringLiteral("phone_login")},
                              {QStringLiteral("online"), true}};
     QList<int> limits;
-    panel.setHistoryHandler([&](const QJsonObject&, const QString&, int limit,
+    // Return the exact requested owner, including its local history generation.
+    // Reusing the original catalog entry simulates a stale page after reconnect.
+    panel.setHistoryHandler([&](const QJsonObject& requestOwner, const QString&, int limit,
                                 RemoteAgentPanel::Completion completion) {
         limits.append(limit);
         QJsonArray messages;
@@ -4964,7 +4991,7 @@ void DesktopSessionSyncHostTest::remotePanelReconcilesAfterReconnect() {
                 {QStringLiteral("parts"), QJsonArray{QJsonObject{{QStringLiteral("kind"), QStringLiteral("text")},
                                                                  {QStringLiteral("text"), QStringLiteral("你好")}}}}});
         }
-        panel.receivePayload(remote, QStringLiteral("history_page"),
+        panel.receivePayload(requestOwner, QStringLiteral("history_page"),
                              {{QStringLiteral("ok"), true}, {QStringLiteral("messages"), messages}});
         completion({});
     });

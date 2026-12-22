@@ -683,10 +683,6 @@ void ConversationSourceView::refreshComposer() {
     }
     state_->more->setEnabled(state_->model->isEnabled() || state_->policy->isEnabled() || state_->clear->isEnabled());
     if (!state_->more->isEnabled()) state_->panel->hide();
-    const bool stopping =
-        state_->source && state_->capabilities.interrupt && (state_->running || !state_->pendingInput.empty());
-    state_->stop->setEnabled(stopping);
-    state_->stop->setVisible(stopping);
 }
 void ConversationSourceView::showUsage(const MaiConversationUsage& usage) {
     state_->usageBar->setVisible(usage.usedPercent >= 0);
@@ -705,8 +701,8 @@ void ConversationSourceView::showUsage(const MaiConversationUsage& usage) {
 
 // A transient row follows the actual transcript. It never enters stored or retained history.
 void ConversationSourceView::updateTurnNotice(const QString& failure) {
-    // Keep Stop and input admission independent from the transcript footer.
-    // A running event may arrive before either the receipt or the actual row.
+    // Busy, admission and the user row arrive on independent paths. A
+    // pending request by itself must never expose a premature Stop action.
     if (state_->awaitingPromptRow && !state_->promptRowId.empty()) {
         const auto prompt = state_->messages.find(state_->promptRowId);
         if (prompt != state_->messages.end()) {
@@ -730,6 +726,15 @@ void ConversationSourceView::updateTurnNotice(const QString& failure) {
                     (part.kind != MaiConversationPartKind::Text || !part.text.empty())) return true;
             return false;
         });
+    // A local preview counts for Stop once execution is confirmed, even if
+    // the canonical row trails its receipt. Keep the footer on stored rows.
+    const auto preview = state_->inputPreviewKey.isEmpty()
+        ? state_->receivedPreviews.value(text(state_->promptRowId)) : state_->inputPreviewKey;
+    const bool stopping = state_->source && state_->capabilities.interrupt && state_->running &&
+        (hasBody || (!preview.isEmpty() && state_->rows.value(preview)) ||
+         !state_->prompts.isEmpty() || !state_->approvalRows.isEmpty());
+    state_->stop->setEnabled(stopping);
+    state_->stop->setVisible(stopping);
     const bool executing = failure.isEmpty() && hasBody &&
         state_->prompts.isEmpty() && state_->approvalRows.isEmpty();
     // Several tools can run concurrently. Keep the tool activity until
@@ -1440,13 +1445,13 @@ void ConversationSourceView::sendText() {
     }
     state_->modelFailure.clear();
     if (state_->welcome) state_->welcome->hide();
-    updateTurnNotice();
-    // Preserve the existing receipt-based draft and attachment ownership.
-    // Mount the local row before dispatch, including when steering a running task.
     state_->status->clear();
     state_->status->hide();
-    refreshComposer();
+    // Publish and scroll the user row before any composer state change or
+    // synchronous response. Steering keeps the existing task interruptible.
     showInputPreview();
+    refreshComposer();
+    updateTurnNotice();
     // Images travel separately. Neither the model nor persisted user text
     // should receive a UI-generated image count or a private filename.
     MaiConversationCommand command{state_->scope,state_->pendingInput,MaiConversationSend{bytes(value),{}, {}}};
@@ -2261,6 +2266,8 @@ bool ConversationSourceView::acceptHistory(MaiConversationHistoryResult page) {
     }
     batch.reset();
     state_->restoringHistory = false;
+    // A resumed turn can publish activity before its first visible history page.
+    if (state_->running) updateTurnNotice();
     return true;
 }
 
@@ -2270,6 +2277,7 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         const bool first = !state_->capabilities.history && caps->history;
         state_->capabilities = *caps;
         refreshComposer();
+        if (state_->running) updateTurnNotice();
         if (first) dispatch(MaiConversationHistoryRead{{}, kHistorySlots});
     } else if (const auto* usage = std::get_if<MaiConversationUsage>(&event.body)) {
         showUsage(*usage);
@@ -2329,6 +2337,7 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
                 break;
             }
         upsert(found->second);
+        if (state_->running && !state_->turnNotice && !state_->stop->isEnabled()) updateTurnNotice();
     } else if (const auto* page = std::get_if<MaiConversationHistoryResult>(&event.body)) {
         if (state_->pendingHistory.empty() || page->requestId != state_->pendingHistory) return;
         state_->pendingHistory.clear();

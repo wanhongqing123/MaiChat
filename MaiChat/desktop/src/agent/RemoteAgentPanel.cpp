@@ -870,6 +870,8 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     runtime_->commands = new ConnectorCommandButton(runtime_->editor, runtime_->view);
     runtime_->stop = new QPushButton(runtime_->editor);
     runtime_->stop->setObjectName(QStringLiteral("remoteAgentStopButton"));
+    runtime_->stop->setEnabled(false);
+    runtime_->stop->hide();
     runtime_->stop->setFixedSize(UiZoom::s(36), UiZoom::s(36));
     runtime_->stop->setIconSize(QSize(UiZoom::s(18), UiZoom::s(18)));
     runtime_->stop->setIcon(actionIcon(true, UiPalette::resolveColor(QColor(QStringLiteral("#c62828")))));
@@ -1931,6 +1933,9 @@ void RemoteAgentPanel::bindSession(const QJsonObject& remote, bool cleared) {
     if ((previous != next || cleared) && !runtime_->outbox.isEmpty()) renderMessages();
     dispatchQueued();
     updateControls();
+    // A switch to a room without a cached page must retire the old Stop
+    // immediately, even if the owner's history request never returns.
+    updateThinking();
     refreshTaskEntry();
     if (previous == next && !runtime_->messages.isEmpty()) {
         requestSessionModel();
@@ -3902,6 +3907,18 @@ void RemoteAgentPanel::updateThinking() {
             break;
         }
     }
+    // Presence may lead the message stream. Only offer a real, addressable
+    // turn after its row (or the retained local echo) is in the transcript.
+    const bool restoredAnswer = !promptVisible && assistantActive && !turn.isEmpty() &&
+        (last["turnId"] == turn || last["id"] == turn) &&
+        std::any_of(runtime_->messageRows.cbegin(), runtime_->messageRows.cend(), [&](const auto& mounted) {
+            return mounted.row && mounted.messageId == last["id"].toString();
+        });
+    const bool stop = running && runtime_->session["busy"].toBool() && !turn.isEmpty() &&
+        (promptVisible || restoredAnswer || !runtime_->questions.isEmpty() || !runtime_->permissionRows.isEmpty());
+    runtime_->stop->setEnabled(stop);
+    runtime_->stop->setVisible(stop);
+    runtime_->editor->positionCornerAction();
     const bool show = running && promptVisible && runtime_->questions.isEmpty() && runtime_->permissionRows.isEmpty();
     if (show && !runtime_->thinking) {
         const bool followedLatest = runtime_->view->isAtBottom();
@@ -4027,7 +4044,6 @@ void RemoteAgentPanel::updateControls() {
     updateSessionModelControls();
     runtime_->tasks->setEnabled(sessionTasksAvailable());
     const bool online = runtime_->session.value(QStringLiteral("online")).toBool();
-    const bool busy = runtime_->session.value(QStringLiteral("busy")).toBool();
     runtime_->send->setText({});
     runtime_->send->setIcon(actionIcon(false, QColor(Qt::white)));
     runtime_->send->setToolTip(QStringLiteral("\u53d1\u9001\u5230\u6240\u5c5e\u8bbe\u5907"));
@@ -4039,8 +4055,6 @@ void RemoteAgentPanel::updateControls() {
     runtime_->send->setEnabled(
         online && (!runtime_->editor->toPlainText().trimmed().isEmpty() || !runtime_->attachments.isEmpty()));
     runtime_->commands->setEnabled(online);
-    runtime_->stop->setVisible(online && busy);
-    runtime_->stop->setEnabled(online && busy);
     runtime_->editor->positionCornerAction();
     bool recovery = false;
     runtime_->pendingCommand = false;

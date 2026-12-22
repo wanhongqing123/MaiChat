@@ -90,6 +90,25 @@ public final class AIAssistantActivityTailTest {
         assertFalse(AIAssistantMessagePresentation.hasTurnPrompt(rows, "later"));
     }
 
+    @Test public void stopWaitsForCommittedPromptAndClearsWithTheTurn() throws Exception {
+        // The fixture already rendered TURN. Only a new turn may own this Stop.
+        String next = "msg_005";
+        JSONObject busy = snapshot(SESSION, true, next, JSONObject.NULL, false, false);
+        busy.put("messages", new JSONArray().put(message(SESSION, TURN, DONE, 10, false)));
+        local(busy, true);
+        ImageButton action = ReflectionHelpers.getField(panel, "attachmentOrStopButton");
+        assertFalse("停止".equals(description(action)));
+        assertTrue(tails().isEmpty());
+        busy.getJSONArray("messages").put(message(SESSION, "msg_004", "hello", 20, false)
+            .put("role", "user").put("turnId", next));
+        local(busy, true);
+        body("hello");
+        assertEquals("停止", description(action));
+        assertTrue(action.isEnabled());
+        local(snapshot(SESSION, false, "", JSONObject.NULL, false, false), true);
+        assertFalse("停止".equals(description(action)));
+    }
+
     @Test public void busyRootSteeringAndChildShareOneNeutralTailAfterRealBodyRows() throws Exception {
         JSONObject active = snapshot(SESSION, true, TURN, JSONObject.NULL, true, true);
         active.getJSONArray("messages").getJSONObject(1).put("created", System.currentTimeMillis() - 67000);

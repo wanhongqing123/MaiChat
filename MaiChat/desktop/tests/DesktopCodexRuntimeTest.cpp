@@ -1440,7 +1440,8 @@ void DesktopCodexRuntimeTest::exerciseOwnedStream(bool overload, bool advice, in
         QPushButton* stop = nullptr;
         for (auto* button : view.findChildren<QPushButton*>())
             if (button->accessibleName() == QStringLiteral("停止当前任务")) stop = button;
-        QVERIFY(stop && stop->isEnabled() && !stop->isHidden());
+        // The dispatch slot alone is not evidence of an interruptible turn.
+        QVERIFY(stop && stop->isHidden());
         editor->setPlainText("Owned next draft");
         allow(3);
         QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 15000);

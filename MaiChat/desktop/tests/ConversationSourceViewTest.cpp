@@ -106,6 +106,8 @@ private slots:
     void retainedPageMergesMissingTailAfterToolsBeforeLiveReply();
     void toolDetailsReadOnlyOnRequestAndRejectLateOrWrongTargets();
     void connectorEchoesBeforeReceipt();
+    void stopWaitsForPrompt_data();
+    void stopWaitsForPrompt();
     void runningInputEcho_data();
     void runningInputEcho();
     void connectorSearchHasNoEmptyShellFields();
@@ -829,6 +831,81 @@ void ConversationSourceViewTest::connectorSearchHasNoEmptyShellFields() {
     }
 }
 
+void ConversationSourceViewTest::stopWaitsForPrompt_data() {
+    runningInputEcho_data();
+}
+
+void ConversationSourceViewTest::stopWaitsForPrompt() {
+    QFETCH(QString, backend);
+    auto source = std::make_shared<OwnedSource>();
+    ConversationSourceView view;
+    view.resize(820, 560);
+    view.show();
+    view.setSource(source, {backend.toStdString(), "owner", "thread"});
+    auto* editor = view.findChild<ComposerTextEdit*>("conversationSourceComposer");
+    auto* timeline = view.findChild<MarkdownView*>();
+    QPushButton* stop = nullptr;
+    for (auto* button : view.findChildren<QPushButton*>())
+        if (button->accessibleName() == QStringLiteral("停止当前任务")) stop = button;
+    QVERIFY(editor && timeline && stop);
+    for (int i = 0; i < 14; ++i) {
+        MaiConversationMessage previous;
+        previous.id = "previous-" + std::to_string(i);
+        previous.turnId = "previous";
+        previous.parts.push_back({"text", MaiConversationPartKind::Text, "Earlier answer"});
+        source->emitEvent(previous);
+    }
+    QTRY_COMPARE(sourceRows(view).size(), 14);
+    timeline->verticalScrollBar()->setValue(0);
+    QVERIFY(!timeline->isAtBottom());
+    // Assert at the Show event, not just in a grab after the input handler
+    // returns: the latter can hide a premature toolbar update.
+    struct StopObserver final : QObject {
+        MarkdownView* timeline = nullptr;
+        bool mountedAtShow = false;
+        bool eventFilter(QObject*, QEvent* event) override {
+            if (event->type() == QEvent::Show) {
+                const auto rows = sourceRows(*timeline->parentWidget());
+                mountedAtShow = rows.size() == 15 && rows.last()->isVisible() && timeline->isAtBottom();
+            }
+            return false;
+        }
+    } observer;
+    observer.timeline = timeline;
+    stop->installEventFilter(&observer);
+    const auto prompt = QStringLiteral("请检查最新一条消息。");
+    editor->setPlainText(prompt);
+    QTest::keyClick(editor, Qt::Key_Return);
+    QCOMPARE(source->commands.size(), std::size_t(1));
+    QCOMPARE(sourceRows(view).size(), 15);
+    QVERIFY(timeline->isAtBottom());
+    const auto capture = qEnvironmentVariable("MAICHAT_ECHO_CAPTURE");
+    if (!capture.isEmpty()) QVERIFY(view.grab().save(capture + "/pending-" + backend + ".png"));
+    // Pending dispatch is not a running task. Delay both admission and body.
+    QVERIFY(stop->isHidden() && !stop->isEnabled());
+    const auto request = source->commands.back().requestId;
+    source->emitEvent(MaiConversationActivity{"current", true});
+    source->emitEvent(MaiConversationInputReceipt{request, "user"});
+    QTRY_VERIFY(stop->isVisible() && stop->isEnabled());
+    QVERIFY(observer.mountedAtShow);
+    QVERIFY(timeline->isAtBottom());
+    auto* preview = sourceRows(view).last();
+    QVERIFY(preview->isVisible() && timeline->viewport()->rect().intersects(preview->geometry()));
+    if (!capture.isEmpty()) QVERIFY(view.grab().save(capture + "/running-" + backend + ".png"));
+    MaiConversationMessage message;
+    message.id = "user";
+    message.turnId = "current";
+    message.role = MaiConversationRole::User;
+    message.direction = MaiConversationDirection::Outgoing;
+    message.parts.push_back({"text", MaiConversationPartKind::Text, prompt.toStdString()});
+    source->emitEvent(message);
+    QTRY_VERIFY(timeline->contains("creator-turn-notice"));
+    QCOMPARE(sourceRows(view).size(), 15);
+    QVERIFY(stop->isVisible());
+    source->emitEvent(MaiConversationTurnOutcome{"current", MaiConversationTurnState::Completed});
+    QTRY_VERIFY(stop->isHidden() && !stop->isEnabled());
+}
+
 void ConversationSourceViewTest::runningInputEcho_data() {
     QTest::addColumn<QString>("backend");
     QTest::newRow("creator") << QString("codex");
@@ -1460,6 +1537,7 @@ void ConversationSourceViewTest::failedTurnRestoresComposerWithoutEndingAnotherT
     source->emitEvent(MaiConversationInputReceipt{source->commands.back().requestId, "real-user-id"});
     QTRY_VERIFY(editor->toPlainText().isEmpty());
     QVERIFY(!view.findChild<QLabel*>("agentThinkingCard"));
+    QVERIFY(stop->isHidden() && !stop->isEnabled());
     MaiConversationMessage prompt;
     prompt.id = "real-user-id";
     prompt.turnId = "turn-a";
@@ -1482,7 +1560,11 @@ void ConversationSourceViewTest::failedTurnRestoresComposerWithoutEndingAnotherT
     source->emitEvent(MaiConversationTurnOutcome{"turn-a", MaiConversationTurnState::Failed});
     QTRY_VERIFY(editor->toPlainText().isEmpty());
     QCoreApplication::processEvents();
-    QVERIFY(stop->isEnabled() && !stop->isHidden());
+    QVERIFY(stop->isHidden() && !stop->isEnabled());
+    prompt.id = "second-id";
+    prompt.turnId = "turn-b";
+    source->emitEvent(prompt);
+    QTRY_VERIFY(stop->isEnabled() && !stop->isHidden());
 }
 
 void ConversationSourceViewTest::enterSubmitsOnlyAfterInputMethodCompositionAndFailurePreservesDraft() {

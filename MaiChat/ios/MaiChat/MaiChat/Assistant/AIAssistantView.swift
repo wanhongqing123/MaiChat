@@ -356,7 +356,7 @@ struct AIAssistantView: View {
                                 !model.busy && !model.isSubmitting && !model.changingModelSource,
                             canClear: model.selectedRemote == nil && !model.busy &&
                                 !model.selected.isEmpty,
-                            stopRemote: model.stoppableRemote.map { target in
+                            stopRemote: visibleStoppableRemote.map { target in
                                 {
                                     showActions = false
                                     Task { await model.stopRemoteTurn(target) }
@@ -584,6 +584,14 @@ struct AIAssistantView: View {
     }
 
     private static let drawerSettleDuration: Double = 0.24
+
+    // The remote menu and the transcript can receive presence before
+    // messages. Keep authorization and the final turn check in the model.
+    private var visibleStoppableRemote: AIRemoteSession? {
+        guard let target = model.stoppableRemote else { return nil }
+        return !model.visibleOutgoingRows.isEmpty || !model.permissions.isEmpty || !model.questions.isEmpty ||
+            AIAssistantMessageList.hasTurnPrompt(model.visibleMessages, turn: target.turnId) ? target : nil
+    }
 
     private var sessionActionsBlocked: Bool {
         sessionActionsLocked || sessionDrawerGestureActive || sessionDrawerDrag.horizontal == true
@@ -1328,7 +1336,7 @@ private struct AIAssistantMessageList: View, Equatable {
     @State private var keyboardTransitionOpening: Bool?
     @State private var bottomCorrectionRequest = 0
 
-    private static func hasTurnPrompt(_ messages: [AIMessage], turn: String?) -> Bool {
+    static func hasTurnPrompt(_ messages: [AIMessage], turn: String?) -> Bool {
         let target = turn ?? ""
         var matching = target.isEmpty
         for message in messages.reversed() {
@@ -1338,7 +1346,11 @@ private struct AIAssistantMessageList: View, Equatable {
                 // turn marker, or the latest user bubble is still at the tail.
                 return matching || messages.last?.id == message.id
             }
-            if message.turnId == target || message.id == target { matching = true }
+            if !target.isEmpty && (message.turnId == target || message.id == target) {
+                matching = true
+                // A restored page can begin inside an active answer.
+                if message.parts.contains(where: { $0.kind == "text" && $0.text?.isEmpty == false }) { return true }
+            }
         }
         return false
     }
@@ -1351,9 +1363,9 @@ private struct AIAssistantMessageList: View, Equatable {
         // the current root history page has not arrived yet.
         let displayedMessages = model.visibleMessages
         let outgoing = model.visibleOutgoingRows
-        let turn = model.selectedRemote?.turnId ?? model.sessions.first { $0.id == model.selected }?.turnId
-        // Busy can precede the user row on a different channel. Only the
-        // presentation waits; the stop button still sees the real turn state.
+        let turn = model.stoppableRemote?.turnId ?? model.selectedRemote?.turnId ??
+            model.sessions.first { $0.id == model.selected }?.turnId
+        // Use the same turn and message projection as the remote menu.
         let promptVisible = !outgoing.isEmpty || Self.hasTurnPrompt(displayedMessages, turn: turn)
         let showWelcome = displayedMessages.isEmpty && outgoing.isEmpty && model.historyLoaded && !model.busy
         GeometryReader { geometry in

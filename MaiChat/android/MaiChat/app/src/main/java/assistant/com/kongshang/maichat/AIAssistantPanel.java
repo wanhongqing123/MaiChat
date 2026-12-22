@@ -503,7 +503,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
 
         attachmentOrStopButton = circularIcon(R.drawable.ic_ai_add, "展开更多功能", false,
             v -> {
-                if (state != null && state.busy()) {
+                if (showStop()) {
                     voiceResultGuard.submitted();
                     if (transcriptionOverlay != null) invalidateVoiceTranscription();
                     controller.action("stop", value("session", selected), null);
@@ -736,13 +736,13 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         updateSessionDrawerStatus();
         error.setText(next.error);
         error.setVisibility(next.error.isEmpty() ? GONE : VISIBLE);
-        updateSend();
         updateAttachments();
         updateQuote();
         updateMessages();
         // Retry-only snapshots keep the same message fingerprint, rows and
         // reading anchor. Update only mounted metadata, before another layout.
         updateVisibleMessageTimes();
+        updateSend();
         refreshVisibleRemoteImages();
         updatePending();
         refreshSessionDrawer();
@@ -874,6 +874,8 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         // the footer with the prepared rows in the same adapter transaction.
         activityTail = visibleActivity();
         adapter.notifyDataSetChanged();
+        // Async Markdown preparation may finish after the original onState.
+        updateSend();
         if (!anchor.isEmpty()) list.restoreHistory(anchor, top, owner);
         applyingMessages = false;
         finishOlderPresentation();
@@ -1001,9 +1003,16 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             });
         }
     }
+    // The same button opens attachments when idle. Its click and icon must
+    // follow the adapter's committed turn, not an earlier catalog busy bit.
+    private boolean showStop() {
+        return activityTail != null && state != null && state.busy()
+            && renderedMessagesSession.equals(messageOwner(state))
+            && activityTail.turnId.equals(state.runtime(state.selected).optString("turnId"));
+    }
     private void updateSend() {
         if (send == null) return;
-        boolean busy = state != null && state.busy();
+        boolean busy = showStop();
         boolean hasText = !composer.getText().toString().trim().isEmpty();
         boolean hasDraft = hasText || !currentAttachments().isEmpty();
         JSONArray pendingQuestions = state == null ? null : state.data.optJSONArray("questions");
