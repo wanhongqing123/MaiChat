@@ -41,7 +41,7 @@ final class DesktopVideoPeer implements PeerConnection.Observer {
     private VideoTrack track;
     private EglBase egl;
     private SurfaceViewRenderer surface;
-    private boolean grace, sent, answered, closed;
+    private boolean hasRelay, sent, answered, closed;
     private int surfaceGeneration;
 
     DesktopVideoPeer(Listener listener) { this.listener = listener; }
@@ -203,11 +203,18 @@ final class DesktopVideoPeer implements PeerConnection.Observer {
     public void onIceCandidate(IceCandidate c) {
         later(() -> {
             if (!DesktopRelayPolicy.relay(c.sdp)) { listener.failure(); return; }
-            if (!grace) { grace = true; later(this::publish, 800); }
+            if (!hasRelay) {
+                hasRelay = true;
+                later(this::publish, 800);
+            }
         }, 0);
     }
     public void onIceGatheringChange(PeerConnection.IceGatheringState state) {
-        if (state == PeerConnection.IceGatheringState.COMPLETE) later(this::publish, 0);
+        // Android can complete an empty round before NetworkMonitor reports
+        // the first interface. Leave the original five-second deadline armed.
+        if (state == PeerConnection.IceGatheringState.COMPLETE) {
+            later(() -> { if (hasRelay) publish(); }, 0);
+        }
     }
     public void onIceConnectionChange(PeerConnection.IceConnectionState state) {
         if (state == PeerConnection.IceConnectionState.FAILED ||
