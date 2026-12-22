@@ -45,6 +45,34 @@ function fixture(t) {
   return { db,owner,other,service,call,create,media,advance:() => { time++; } };
 }
 
+test('private drive binds the active database owner and storage account as one identity', async t => {
+  const f = fixture(t);
+  const folder = await f.create('Personal');
+  const id = f.media('ready',folder.id);
+  for (const principal of [
+    { user_id:f.owner.user_id, account_id:f.other.account_id },
+    { user_id:f.other.user_id, account_id:f.owner.account_id },
+    { user_id:f.owner.user_id }, { account_id:f.owner.account_id }
+  ]) {
+    for (const [method,route,body] of [
+      ['GET',FOLDERS], ['GET',VIDEOS], ['GET',VIDEOS+'/'+id+'/play-link'],
+      ['GET',VIDEOS+'/'+id+'/thumbnail-link'], ['POST',FOLDERS,{name:'Other'}],
+      ['PATCH',VIDEOS+'/'+id,{name:'Other.mp4'}], ['DELETE',VIDEOS+'/'+id],
+      ['DELETE',FOLDERS+'/'+folder.id]
+    ]) {
+      const reply = await f.call(method,route,body,principal);
+      assert.equal(reply.statusCode,401);
+      assert.deepEqual(reply.body,{error:'Authentication required'});
+    }
+  }
+  const original = (await f.call('GET',VIDEOS)).body.videos;
+  assert.equal(original.length,1);
+  assert.equal(original[0].name,'clip.mp4');
+  assert.equal((await f.call('GET',VIDEOS,{},f.other)).body.videos.length,0);
+  f.db.prepare('UPDATE users SET disabled_at=? WHERE id=?').run(TIME,f.owner.user_id);
+  assert.equal((await f.call('GET',VIDEOS)).statusCode,401);
+});
+
 test('folders support nested creation, rename, move, root and owner isolation', async t => {
   const f = fixture(t);
   assert.equal((await f.call('GET',FOLDERS,{},null)).statusCode,401);

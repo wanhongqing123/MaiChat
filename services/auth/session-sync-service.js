@@ -2,7 +2,6 @@
 
 const { createHash, randomUUID } = require('node:crypto');
 const nodePath = require('node:path');
-const { friendSessions } = require('./friend-sessions');
 const { sessionReceipts } = require('./maiim-session');
 
 const DEVICE_SLOTS = new Set(['ios_phone', 'android_phone', 'tablet', 'mac', 'windows']);
@@ -126,7 +125,7 @@ function validQuestionMessages(value) {
       (part.error === undefined || typeof part.error === 'string')));
 }
 
-function createSessionSyncService({ db, authorize, friendAccess, now = Date.now, shortPoll=false, onRoomChange }) {
+function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=false, onRoomChange }) {
   if (!db || typeof authorize !== 'function') throw new Error('Sync service needs a store and auth');
   const waiters = new Map();
   const mailboxes = new Map();
@@ -180,25 +179,9 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now,
       if (!catalogListeners.size) catalogs.delete(principal.accountId);
     };
   }
-  // Only the service may enqueue these kinds. Ordinary send accepts command
-  // and event only. Do not persist cross-account command bodies or settings.
-  const enqueueFriend = db.prepare(`INSERT INTO sync_envelopes(account_id,to_slot,
-    to_login_session_id,from_slot,from_login_session_id,client_message_id,session_id,
-    kind,payload,created_at,expires_at) VALUES(?,?,?,'friend',?,?,?,?,?,?,?)`);
-  const friendPending = db.prepare(`SELECT COUNT(*) AS count FROM sync_envelopes
-    WHERE account_id=? AND to_slot=? AND to_login_session_id=? AND acked_at IS NULL AND publication NOT IN (2,3)`);
-  function notifyFriend(target, kind, payload, until) {
-    const login = [target.accountId, target.slot, target.loginSessionId];
-    if (friendPending.get(...login).count >= MAX_PENDING) return false;
-    enqueueFriend.run(...login, payload.ticket, payload.ticket, payload.room,
-      kind, JSON.stringify(payload), now(), until);
-    wake(...login);
-    return true;
-  }
-  const friends = friendSessions({db, access:friendAccess, now, current:isCurrent,
-    onlineMs:ONLINE_TIMEOUT_MS, notify:notifyFriend});
+  // No cross-account room grants, directory cache or command tickets.
+  // Desktop discovery uses its own friend check in the signaling service.
   function markDisconnected(principal) {
-    friends.presence(principal, false);
     db.prepare(`UPDATE sync_envelopes SET delivered_at=NULL
       WHERE account_id=? AND to_slot=? AND to_login_session_id=?
         AND kind IN ('event','session.receipt','session.result') AND acked_at IS NULL`).run(
@@ -250,7 +233,6 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now,
     });
   });
   function cleanup() {
-    friends.cleanup();
     mailbox.cleanup();
     db.prepare('DELETE FROM sync_envelopes WHERE expires_at<=? OR acked_at<=?')
       .run(now(), now() - 60_000);
@@ -649,7 +631,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now,
       return image.state === 'ready' ? reply(200,{ok:true}) : reply(404,{error:'Session image not found'});
     }
     if (method === 'POST' && url.pathname === '/v1/session-sync/friend-session')
-      return friends.handle(principal, headers, body);
+      return reply(404, {error:'Friend sessions are disabled'});
     if (method==='POST' && url.pathname==='/v1/session-sync/room.sync') {
       if (!isCurrent(principal)) return reply(409,{error:'Device login was replaced'});
       return history.read(principal,body);
@@ -679,15 +661,10 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now,
       const previousLogin = updatePresence(principal, body);
       if (previousLogin && previousLogin !== principal.loginSessionId)
         wake(principal.accountId, principal.slot, previousLogin);
-      if (previousLogin && previousLogin !== principal.loginSessionId)
-        friends.presence({...principal,loginSessionId:previousLogin}, false);
-      friends.presence(principal, body.friend_transport === 'websocket',
-        ['mai','codex'].includes(body.friend_controls) ? body.friend_controls : '');
       publishCatalog(principal.accountId);
       return reply(200, { online: true, login_session_id: principal.loginSessionId,
         ...(body.maiim_version === 1 ? {maiim_version:1} : {}),
-        ...(body.maiim_actions===1 && body.maiim_version===1 ? {maiim_actions:1}:{}),
-        ...(friendAccess ? {friend_sessions:true,friend_wss:true} : {}) });
+        ...(body.maiim_actions===1 && body.maiim_version===1 ? {maiim_actions:1}:{}) });
     }
     if (method === 'GET' && url.pathname === '/v1/session-sync/sessions') {
       const devices = db.prepare(`SELECT slot AS device_slot,name AS device_name,

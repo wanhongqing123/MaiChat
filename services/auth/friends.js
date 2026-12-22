@@ -111,38 +111,9 @@ function createFriendService({ db, now, normalizePhone, lookupTimes }) {
     })();
   }
 
-  // Resolve both directions from the authenticated account and the canonical
-  // friendship. A nickname, IM mirror or a client-supplied owner is never authority.
-  const sessionAccess = db.transaction((session, body) => {
-    const peerId = body.peer_im_id;
-    if (body.action !== 'status' ||
-        typeof peerId !== 'string' || !peerId || peerId.length > 128 ||
-        Object.keys(body).some(k => !['action', 'peer_im_id'].includes(k)))
-      return json(400, { error: 'Invalid friend session request' });
-    const owner = session.user_id;
-    const peer = db.prepare('SELECT id, account_id FROM users WHERE im_user_id=? AND disabled_at IS NULL').get(peerId);
-    if (!peer || peer.id === owner) return json(404, { error: 'Friend unavailable' });
-    const [left, right] = pair(owner, peer.id);
-    if (!db.prepare('SELECT 1 FROM friendships WHERE left_user_id=? AND right_user_id=?').get(left, right))
-      return json(404, { error: 'Friend unavailable' });
-    // Create lazily so existing friends work without re-adding each other.
-    // The relationship itself, not a second approval, authorizes both peers.
-    const read = db.prepare('SELECT epoch FROM friend_session_epochs WHERE left_user_id=? AND right_user_id=?');
-    let friendship = read.get(left, right)?.epoch;
-    if (!friendship) {
-      friendship = randomUUID();
-      db.prepare('INSERT INTO friend_session_epochs(left_user_id,right_user_id,epoch) VALUES(?,?,?)')
-        .run(left, right, friendship);
-    }
-    // The owner must be able to re-check this exact sender without trusting
-    // a name or account supplied by the sending device.
-    const actor = db.prepare('SELECT im_user_id FROM users WHERE id=? AND disabled_at IS NULL').get(owner);
-    if (!actor?.im_user_id) return json(404, { error: 'Friend unavailable' });
-    return json(200, { account: session.account_id, actor: actor.im_user_id, peer: peer.account_id, friendship });
-  });
-
   function handle(method, path, body, session) {
-    if (method === 'POST' && path === '/v1/friends/session-access') return sessionAccess.immediate(session, body);
+    // Disable the grant at the authority too, including requests from older sync nodes.
+    if (method === 'POST' && path === '/v1/friends/session-access') return json(404, {error:'Friend sessions are disabled'});
     if (method === 'GET' && path === '/v1/friends') return listFriends(session.user_id);
     if (method === 'GET' && path === '/v1/friends/requests')
       return listRequests(session.user_id);

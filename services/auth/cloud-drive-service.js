@@ -1064,6 +1064,17 @@ function createCloudDriveService({ db, now = Date.now, startUpload, signPart,
 
   async function handle(method,path,body,principal,query,headers = {}) {
     if (!principal) return result(401,{ error:'Authentication required' });
+    // SQL ownership uses the internal user ID while storage signing uses the
+    // public account ID. Admit the pair from one active login or neither.
+    // Session attachments have their own room authorization and lifecycle.
+    if (mode === 'drive') {
+      const { user_id,account_id } = principal;
+      if (typeof user_id !== 'string' || !user_id || typeof account_id !== 'string' || !account_id ||
+          !db.prepare('SELECT 1 FROM users WHERE id=? AND account_id=? AND disabled_at IS NULL')
+            .get(user_id,account_id)) return result(401,{ error:'Authentication required' });
+      // Snapshot identity before any multipart or signing callback awaits.
+      principal = { ...principal,user_id,account_id };
+    }
     if (allowedAccountIds && !allowedAccountIds.has(principal.account_id))
       return result(404,{ error:'Not found' });
     if (mode === 'drive' && path === '/v1/cloud-drive/folders') {

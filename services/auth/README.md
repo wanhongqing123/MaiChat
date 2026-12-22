@@ -932,14 +932,10 @@ node --test account-model-keys.test.js service.test.js server.test.js
 
 升级客户端在 presence 中携带 `remote_desktop: 1`。在同一连接上发送 `desktop.signal`，body 为 `{peer,signal}`，peer 是目标账号的 im_user_id。下发为 `{type:"desktop.signal",from,signal}`。来源来自已认证账号，安装标识来自 presence。跨账号每次验证好友关系，单独重验对端登录。仅 discover 允许省略目标设备，其余动作必须明确一个在线目标设备。断开后不补发。具体媒体协商见 [Apple 原生远控](../../MaiChat/RemoteDesktop/README.md)。
 
-### 好友会话
+### 好友会话已停用
 
-先更新账号服务，再部署 Session Sync（含 `friend-sessions.js`），最后更新双方桌面端。新版桌面仅在 presence 回执声明 `friend_wss` 后使用好友会话。旧客户端未声明 WebSocket 接收能力时只读。普通 IM 消息和旧自定义帧均不能执行会话操作。
+好友关系只用于普通好友功能和原有的远程电脑查找。账号服务不签发好友会话授权。Session Sync 不再声明好友会话能力，不提供跨账号目录、历史、命令和回执，旧客户端的 `friend-session` 操作返回 404。同账号设备同步和独立的远控授权流程保留。
 
-- 账号服务的 `POST /v1/friends/session-access` 用登录账号和 `peer_im_id` 核对正式好友关系，仅支持 `action=status`。申请通过后双方自动互访，已有好友也适用，无需额外共享。待处理、被拒绝、仅存在于 IM 镜像或本地通讯录的关系没有访问权。删好友时关联编号级联失效，重新加好友时生成新编号，旧房间和未使用票据均失效。
-- 好友可查看并操作对方已同步的会话。双方共用原会话的权限和额度。在线桌面可处理发送、运行中补充、停止、审批、回答和切换模型。Codex 支持切换操作权限。内置会话还支持改名、更换工作目录和删除。更改影响原会话。旧客户端和移动端未声明接收能力时只显示已同步历史。上线前需向既有用户说明双向访问范围。
-- WSS 的 `friend-session` 每次请求都重新核实好友关系。`catalog` 给出标题、设备、状态和不透明房间号。`history` 按 `before` 每次扫描 8 条，返回用户、助手文字和在线主机的活动任务、审批和单项非密问题，不下发账号凭据、附件地址或原始工具输出。主机通过 `friend_transport=websocket` 声明接收能力，`friend_controls` 区分 `mai` 与 `codex`。外部 Codex 连接期间自动登记，断开后撤销。
-- 大目录的 `presence` 使用相同请求编号，按 `page` 行偏移传递 `rows`，最后一帧标记 `final=true`。只在整批校验后替换旧目录，按设备上限 4096 条。单帧仍限 96 KiB。超过 1 MiB 的目录响应先发带偏移的 `directory` 分段，最终响应的 `directorySize` 用于校验总数。
-- 发送方通过 `friend-session` 的 `send` 提交房间号、稳定的 `request_id` 和结构化 `operation`。服务向会话所属登录的 Session Sync 收件箱投递 `friend_command` 通知。通知仅携带房间、账号服务核实的发件人标识和一次性票据。接收方通过 `claim` 核对双方登录、好友关系和房间后取得本机目标和操作。当前会话处理器校验任务和审批编号，文字中的 JSON 只按文字处理。
-- 目标设备通过 `receipt` 回传处理状态。服务向原登录推送 `friend_result`，查看端收到后通过 `result` 取回回执和可选的会话设置。命令正文及设置不写入收件箱。票据仅在同步进程内有效 60 秒，删除会话后仍可回读本次结果，删除好友、登录变化、服务重启后失效。断连时不自动重发。
-- 用 `node --test account-friends.test.js session-sync*.test.js` 检查授权与协议。桌面 `tests/run_connector_session_sync.cjs` 使用本地 WSS、临时登录和隔离连接器，覆盖同账号和跨账号登录。
+私人云盘每次操作均以已验证登录中的内部用户 ID 和公开账号 ID 配对校验归属，禁用账号或身份不一致时停止操作。媒体字节仍由客户端与私有 OSS 交互。工具调用不应向模型返回临时签名链接。
+
+使用 `node --test account-friends.test.js session-sync-websocket.test.js cloud-drive-*.test.js` 在隔离环境核验账号、好友和同账号同步边界。

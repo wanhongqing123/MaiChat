@@ -260,7 +260,7 @@ test('manual test ID is not bound if an unrelated Tencent IM account already exi
   setup.db.close();
 });
 
-test('accepted friends immediately share a session epoch; requests and nonfriends have none', async () => {
+test('accepting and re-adding a friend never issues a conversation grant', async () => {
   const setup = fixture();
   try {
     const alice = await phoneAccount(setup,'13900000001');
@@ -276,17 +276,11 @@ test('accepted friends immediately share a session epoch; requests and nonfriend
         bob.access_token)).statusCode,200);
     };
     await connect();
-    assert.equal((await access(alice,bob,{owner:bob.user.id})).statusCode,400);
-    assert.equal((await access(alice,bob,{action:'grant'})).statusCode,400);
-    const relation = (await access(alice,bob)).body;
-    assert.equal(relation.account,alice.user.id);
-    assert.equal(relation.actor,alice.user.im_user_id);
-    assert.equal(relation.peer,bob.user.id);
-    assert.ok(relation.friendship);
-    assert.equal((await access(bob,alice)).body.friendship,relation.friendship);
-    assert.equal((await setup.call('POST','/v1/friends/remove',{account:bob.user.id},alice.access_token)).statusCode,200);
+    assert.equal((await access(alice,bob)).statusCode,404);
     assert.equal((await access(bob,alice)).statusCode,404);
+    assert.equal((await setup.call('POST','/v1/friends/remove',{account:bob.user.id},alice.access_token)).statusCode,200);
     await connect();
-    assert.notEqual((await access(alice,bob)).body.friendship,relation.friendship);
+    assert.equal((await access(alice,bob)).statusCode,404);
+    assert.equal(setup.db.prepare('SELECT COUNT(*) AS n FROM friend_session_epochs').get().n,0);
   } finally { setup.db.close(); }
 });
