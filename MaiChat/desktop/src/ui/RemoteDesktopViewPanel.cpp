@@ -4,6 +4,8 @@
 #include "ui/RemoteDesktopViewPanel.h"
 
 #include <QGridLayout>
+#include <QCloseEvent>
+#include <QWindowStateChangeEvent>
 #include <QKeyEvent>
 #include <QVBoxLayout>
 #include <QtMath>
@@ -13,6 +15,7 @@
 
 RemoteDesktopViewPanel::RemoteDesktopViewPanel(QWidget* parent) : QWidget(parent) {
     setObjectName(QStringLiteral("remoteDesktopViewPanel"));
+    setAttribute(Qt::WA_StyledBackground, true);
     // 需要能接键盘焦点，Esc 才退得出全屏。
     setFocusPolicy(Qt::StrongFocus);
     buildUi();
@@ -44,7 +47,7 @@ void RemoteDesktopViewPanel::buildUi() {
     idleLayout->addWidget(idleHint);
     stack_->addWidget(idlePage_);
 
-    // 画面页：卡片网格。断开入口统一在聊天顶栏的三态按钮，这里不放按钮。
+    // 关闭系统窗口即可断开，仍保留聊天顶栏的断开入口。
     gridPage_ = new QWidget(stack_);
     gridLayout_ = new QGridLayout(gridPage_);
     gridLayout_->setContentsMargins(UiZoom::s(12), UiZoom::s(12), UiZoom::s(12), UiZoom::s(12));
@@ -55,7 +58,7 @@ void RemoteDesktopViewPanel::buildUi() {
 void RemoteDesktopViewPanel::applyStyle() {
     UiZoom::setStyle(this, QStringLiteral(R"(
         #remoteDesktopViewPanel {
-            background: #ffffff;
+            background: #000000;
         }
         #remoteIdleTitle {
             color: #171717;
@@ -73,6 +76,7 @@ void RemoteDesktopViewPanel::showIdle() {
     exitFullScreen();
     for (auto* card : cards_) {
         gridLayout_->removeWidget(card);
+        card->hide();
         card->deleteLater();
     }
     cards_.clear();
@@ -114,7 +118,7 @@ void RemoteDesktopViewPanel::enterFullScreen(const QString& peerUserId) {
     fullScreenPeerId_ = peerUserId;
     relayoutCards();
     // 全屏后键盘焦点要落在面板上，Esc 才退得出去。
-    setFocus(Qt::OtherFocusReason);
+    if (!isControlActive(peerUserId)) setFocus(Qt::OtherFocusReason);
     emit fullScreenChanged(true);
 }
 
@@ -157,6 +161,21 @@ bool RemoteDesktopViewPanel::isAnyControlActive() const {
     return false;
 }
 
+void RemoteDesktopViewPanel::closeEvent(QCloseEvent* event) {
+    if (isSessionVisible()) emit disconnectRequested();
+    event->accept();
+}
+
+void RemoteDesktopViewPanel::changeEvent(QEvent* event) {
+    QWidget::changeEvent(event);
+    // 系统全屏按钮和系统快捷键也要同步卡片图标，最小化不改变会话。
+    if (event->type() != QEvent::WindowStateChange || order_.isEmpty()) return;
+    const auto old = static_cast<QWindowStateChangeEvent*>(event)->oldState();
+    if (old.testFlag(Qt::WindowFullScreen) == QWidget::isFullScreen()) return;
+    if (QWidget::isFullScreen()) enterFullScreen(order_.first());
+    else exitFullScreen();
+}
+
 void RemoteDesktopViewPanel::keyPressEvent(QKeyEvent* event) {
     // 控制态下 Esc 属于远端——远程那头也要用它。此时本地退出全屏改走
     // Ctrl+Alt+Shift+Q，否则两边抢同一个键，按 Esc 永远退的是本地全屏。
@@ -193,7 +212,7 @@ void RemoteDesktopViewPanel::relayoutCards() {
     const bool fullScreen = isFullScreen();
     const QVector<QString> visible =
         fullScreen ? QVector<QString>{fullScreenPeerId_} : order_;
-    const int margin = fullScreen ? 0 : UiZoom::s(12);
+    const int margin = visible.size() <= 1 ? 0 : UiZoom::s(12);
     gridLayout_->setContentsMargins(margin, margin, margin, margin);
     gridLayout_->setSpacing(margin);
     for (const auto& peerId : order_) {

@@ -287,7 +287,7 @@ void RemoteDesktopUiTest::viewerShowsPlaceholderUntilStreamArrives() {
 void RemoteDesktopUiTest::viewerHasNoDisconnectButtonAndClosesCleanly() {
     RemoteDesktopViewPanel panel;
 
-    // 页面内不放断开按钮：出口收敛到聊天顶栏的三态按钮。
+    // 系统窗口的关闭按钮和聊天顶栏均可断开，无需在画面中堆叠按钮。
     QVERIFY(panel.findChild<QPushButton*>(QStringLiteral("viewerDisconnect")) == nullptr);
 
     // 无会话时是空态；发起后切到画面区；结束后必须切回空态，

@@ -23,7 +23,7 @@ QPixmap fullScreenIcon(bool collapse, int logicalSize, const QColor& color, qrea
 
     QPainter painter(&pixmap);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.scale(ratio, ratio);
+    // QPixmap 已设置 DPR，QPainter 使用逻辑坐标；再次缩放会截掉另外三个角。
     QPen pen(color);
     pen.setWidthF(qMax(1.2, logicalSize / 11.0));
     pen.setCapStyle(Qt::RoundCap);
@@ -111,10 +111,9 @@ void RemoteDesktopSessionCard::buildUi() {
 
     renderSurface_ = new QWidget(this);
     renderSurface_->setObjectName(QStringLiteral("remoteCardSurface"));
-    // 需要独立原生句柄交给 WebRTC；关掉 Qt 自身背景绘制，避免与 SDK 渲染互相覆盖。
+    // 保留独立原生句柄。未被视频覆盖的区域必须由 Qt 绘制黑底。
     renderSurface_->setAttribute(Qt::WA_NativeWindow, true);
     renderSurface_->setAttribute(Qt::WA_DontCreateNativeAncestors, true);
-    renderSurface_->setAttribute(Qt::WA_OpaquePaintEvent, true);
     renderSurface_->setAttribute(Qt::WA_StyledBackground, true);
     renderSurface_->setMinimumSize(UiZoom::s(320), UiZoom::s(180));
 
@@ -303,6 +302,7 @@ void RemoteDesktopSessionCard::setStreamActive(bool active) {
 
 void RemoteDesktopSessionCard::setStatusText(const QString& text) {
     statusLabel_->setText(text);
+    if (!streamActive_) placeholderLabel_->setText(text);
 }
 
 void* RemoteDesktopSessionCard::renderWindowHandle() const {

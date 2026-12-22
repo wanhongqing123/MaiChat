@@ -13,6 +13,8 @@
 #include "ui/UiPalette.h"
 #include "ui/ConversationSourceView.h"
 #include "ui/ComposerTextEdit.h"
+#include "ui/RemoteDesktopViewPanel.h"
+#include "ui/RemoteDesktopSessionCard.h"
 
 #include <QAbstractButton>
 #include <QBuffer>
@@ -448,6 +450,7 @@ private slots:
     void addContactButtonRemainsVisibleWithoutSearch();
     void conversationHeaderNamesActions();
     void remoteComputerButtonsKeepAccountScope();
+    void remoteViewerIsIndependentWindow();
     void conversationAddMenuKeepsActionsAndAnchorsToButton();
     void codexFriendOpensOnlyCurrentDeviceRoom();
     void selfAvatarOpensProfileSettings();
@@ -5839,7 +5842,8 @@ void MainWindowLayoutTest::navigationUsesSelectedBlueGradientAndInactiveGray() {
     auto* page = window.findChild<QWidget*>(pageName);
     QVERIFY(stack && button && page);
     // 通过真实页面切换驱动同一导航同步，避免为图标检查创建模型会话。
-    stack->setCurrentWidget(window.findChild<QWidget*>(QStringLiteral("remotePage")));
+    stack->setCurrentWidget(window.findChild<QWidget*>(pageName == "messagesPage"
+        ? QStringLiteral("settingsPage") : QStringLiteral("messagesPage")));
     const QImage hollow = button->icon().pixmap(QSize(48, 48)).toImage().convertToFormat(QImage::Format_ARGB32);
     stack->setCurrentWidget(page);
     QVERIFY(button->property("selected").toBool());
@@ -6385,6 +6389,103 @@ void MainWindowLayoutTest::addContactButtonRemainsVisibleWithoutSearch() {
     QCOMPARE(addButtons.first()->parentWidget(), conversations->parentWidget());
     QVERIFY(search->isHidden());
     QVERIFY(contactsSearch->isHidden());
+}
+
+void MainWindowLayoutTest::remoteViewerIsIndependentWindow() {
+    const QString owner = QStringLiteral("fixture-owner");
+    const QString peer = QStringLiteral("fixture-peer");
+    RemoteIMApplication app(owner, std::make_unique<FakeRemoteIMClient>());
+    app.addContact(peer, QStringLiteral("测试好友"));
+    app.selectPeer(peer);
+    QStringList sent;
+    QString session;
+    MainWindow window(app);
+    // 拦截所有信令，只测试邀请到取消的窗口生命周期，不接入真实电脑。
+    window.setDesktopSignalSender([&](const QJsonObject& body, auto done) {
+        const auto signal = body["signal"].toObject();
+        sent << signal["type"].toString();
+        session = signal["sessionId"].toString();
+        if (done) done();
+    });
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* controller = window.findChild<RemoteDesktopController*>();
+    auto* stack = window.findChild<QStackedWidget*>("contentStack");
+    auto* back = window.findChild<QPushButton*>("remoteViewerReturnButton");
+    QVERIFY(controller && stack && back);
+    auto* original = stack->currentWidget();
+    const auto originalState = window.windowState();
+    controller->setMediaCredential(RemoteDesktopSignals::mediaUserId(owner, controller->localDeviceId()),
+                                   "test-only", QDateTime::currentSecsSinceEpoch() + 300);
+    controller->requestView(peer, {}, "owned-device");
+    QCOMPARE(sent, QStringList{"invite"});
+    RemoteDesktopViewPanel* viewer = nullptr;
+    for (auto* top : QApplication::topLevelWidgets()) {
+        if (auto* panel = qobject_cast<RemoteDesktopViewPanel*>(top); panel && panel->isVisible())
+            viewer = panel;
+    }
+    QVERIFY(viewer && viewer->isWindow() && !viewer->parentWidget());
+    QVERIFY(QTest::qWaitForWindowExposed(viewer));
+    QCOMPARE(stack->currentWidget(), original);
+    QVERIFY(!viewer->isModal() && !viewer->testAttribute(Qt::WA_TranslucentBackground));
+    auto* card = viewer->cardFor(peer);
+    QVERIFY(card);
+    void* handle = viewer->renderWindowHandle();
+    QVERIFY(handle);
+    viewer->resize(800, 560);
+    QTRY_COMPARE(card->size(), viewer->size());
+    // 模拟宽屏内容，确认上下留边均为不透明黑色。测试不连接真实的媒体端。
+    viewer->setStreamActive(true);
+    auto* surface = card->renderSurface();
+    auto* frame = new QWidget(surface);
+    frame->setStyleSheet("background:#3673aa;");
+    const QSize fit = QSize(1920, 1080).scaled(surface->size(), Qt::KeepAspectRatio);
+    frame->resize(fit);
+    frame->move(surface->rect().center() - frame->rect().center());
+    frame->show();
+    QCoreApplication::processEvents();
+    const auto grab = surface->grab().toImage();
+    QVERIFY(!grab.isNull());
+    QCOMPARE(grab.pixelColor(grab.width()/2, 3), QColor(Qt::black));
+    QCOMPARE(grab.pixelColor(grab.width()/2, grab.height()-4), QColor(Qt::black));
+    QCOMPARE(grab.pixelColor(grab.rect().center()), QColor("#3673aa"));
+    const auto capture = qEnvironmentVariable("MAICHAT_VIEWER_WINDOW_CAPTURE");
+    if (!capture.isEmpty()) QVERIFY(viewer->grab().save(capture));
+    delete frame;
+    viewer->showMinimized();
+    QTRY_VERIFY(viewer->isMinimized());
+    back->click();
+    QTRY_VERIFY(!viewer->isMinimized() && viewer->isVisible());
+    QCOMPARE(viewer->renderWindowHandle(), handle);
+    QCOMPARE(viewer->sessionCount(), 1);
+    QCOMPARE(sent.size(), 1);
+    viewer->enterFullScreen(peer);
+    QTRY_VERIFY(viewer->windowState().testFlag(Qt::WindowFullScreen));
+    QVERIFY(!window.isFullScreen());
+    QCOMPARE(stack->currentWidget(), original);
+    QTest::keyClick(viewer, Qt::Key_Escape);
+    QTRY_VERIFY(!viewer->windowState().testFlag(Qt::WindowFullScreen));
+    QCOMPARE(viewer->renderWindowHandle(), handle);
+    QVERIFY(viewer->close());
+    QTRY_COMPARE(controller->viewerState(), RemoteDesktop::ViewerState::Idle);
+    QCOMPARE(sent, QStringList({"invite", "stop"}));
+    QVERIFY(!viewer->isVisible() && !viewer->isSessionVisible());
+    QCOMPARE(stack->currentWidget(), original);
+    QCOMPARE(app.chatState().selectedPeerId(), peer);
+    QCOMPARE(window.windowState() & ~Qt::WindowActive, originalState & ~Qt::WindowActive);
+    QVERIFY(window.isVisible());
+    // 同账号复用同一窗口，远端停止时不应回送第二次停止。
+    controller->requestView(owner, {}, "own-other-device");
+    QTRY_VERIFY(viewer->isVisible() && viewer->cardFor(owner));
+    RemoteDesktopSignals::Signal stop;
+    stop.type = RemoteDesktopSignals::Type::Stop;
+    stop.sessionId = session;
+    stop.sourceDeviceId = "own-other-device";
+    stop.targetDeviceId = controller->localDeviceId();
+    QVERIFY(controller->handleIncomingText(owner, RemoteDesktopSignals::encodeSignal(stop)));
+    QTRY_VERIFY(!viewer->isVisible());
+    QCOMPARE(sent, QStringList({"invite", "stop", "invite"}));
+    QCOMPARE(stack->currentWidget(), original);
 }
 
 void MainWindowLayoutTest::remoteComputerButtonsKeepAccountScope() {

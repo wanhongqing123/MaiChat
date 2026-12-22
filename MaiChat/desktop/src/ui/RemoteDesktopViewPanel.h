@@ -12,7 +12,7 @@
 class QGridLayout;
 class RemoteDesktopSessionCard;
 
-// 远程桌面预览页：画面在应用内成页展示，不弹独立窗口。
+// 远程桌面观看窗：使用独立的系统窗口，主窗口负责连接和断开。
 //
 // 每一路会话是一张 RemoteDesktopSessionCard，按 peerUserId 索引。只有一路时
 // 卡片铺满整页（观感等同单会话全屏），多路时自动平铺 —— 将来接多路只需照常
@@ -61,11 +61,14 @@ public:
     bool isAnyControlActive() const;
 
 signals:
-    // 交给 MainWindow 收起侧栏、切窗口全屏；面板自己不碰窗口状态。
+    // 用户关闭窗口需停止会话，远端结束时只隐藏窗口。
+    void disconnectRequested();
     void fullScreenChanged(bool fullScreen);
     void controlToggleRequested(const QString& peerUserId);
 
 protected:
+    void closeEvent(QCloseEvent* event) override;
+    void changeEvent(QEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
 
 private:

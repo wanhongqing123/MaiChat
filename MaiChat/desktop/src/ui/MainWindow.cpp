@@ -109,6 +109,7 @@
 #include <QThread>
 #include <QTimer>
 #include <QUrl>
+#include <QScreen>
 #include <QVariant>
 #include <QtMath>
 #include <algorithm>
@@ -1798,6 +1799,10 @@ void MainWindow::closeEvent(QCloseEvent *event) {
 }
 
 MainWindow::~MainWindow() {
+  // 原生视频句柄归独立窗口所有，先停止接收回调，再释放其渲染表面。
+  remoteInputCapture_.reset();
+  delete remoteDesktop_;
+  remoteDesktop_ = nullptr;
   if (sharedTools_) sharedTools_->revoke();
   if (codexPanel_) codexPanel_->detachSource();
   delete codexBackend_;
@@ -2300,7 +2305,7 @@ void MainWindow::buildUi() {
       QStringLiteral("remoteViewerReturnButton"));
   remoteViewerReturnButton_->hide();
   connect(remoteViewerReturnButton_, &QPushButton::clicked, this,
-          &MainWindow::showRemotePage);
+          &MainWindow::raiseRemoteDesktopViewer);
   headerActions->addWidget(remoteViewerReturnButton_);
   // The removed peer-diagnostics action was the only More item. Local log
   // troubleshooting now belongs to Creation; retain the independent remote desktop action.
@@ -3012,18 +3017,18 @@ void MainWindow::buildUi() {
   });
   cloudDriveLayout->addWidget(cloudDriveDialog_);
 
-  // 远程桌面页：画面在应用内展示，不弹独立窗口。
-  remotePage_ = new QWidget(contentStack_);
-  remotePage_->setObjectName(QStringLiteral("remotePage"));
-  auto *remoteLayout = new QVBoxLayout(remotePage_);
-  remoteLayout->setContentsMargins(0, 0, 0, 0);
-  remoteLayout->setSpacing(0);
-  remoteDesktopView_ = new RemoteDesktopViewPanel(remotePage_);
-  remoteLayout->addWidget(remoteDesktopView_);
-  connect(remoteDesktopView_, &RemoteDesktopViewPanel::fullScreenChanged, this,
-          &MainWindow::applyRemoteDesktopFullScreen);
-  connect(remoteDesktopView_, &RemoteDesktopViewPanel::controlToggleRequested,
+  // 远控与主窗口并列，切换聊天或最小化主窗口不会重建视频句柄。
+  remoteDesktopView_ = std::make_unique<RemoteDesktopViewPanel>();
+  remoteDesktopView_->setAttribute(Qt::WA_QuitOnClose, false);
+  connect(remoteDesktopView_.get(), &RemoteDesktopViewPanel::fullScreenChanged,
+          this, &MainWindow::applyRemoteDesktopFullScreen);
+  connect(remoteDesktopView_.get(), &RemoteDesktopViewPanel::controlToggleRequested,
           this, &MainWindow::toggleRemoteDesktopControl);
+  connect(remoteDesktopView_.get(), &RemoteDesktopViewPanel::disconnectRequested,
+          this, [this] {
+            if (remoteDesktop_ && !remoteDesktopShutdown_)
+              remoteDesktop_->stopSession();
+          });
 
   // 采集状态属于本机进程，放在创作中心公共层：左右会话列表和任意
   // 本地/远端会话面板都在它下方，重建会话面板也不能销毁停止入口。
@@ -3056,7 +3061,6 @@ void MainWindow::buildUi() {
   contentStack_->addWidget(messagesPage_);
   contentStack_->addWidget(cloudDrivePage_);
   contentStack_->addWidget(contactsPage_);
-  contentStack_->addWidget(remotePage_);
   contentStack_->addWidget(profilePage_);
   contentStack_->addWidget(settingsPage_);
   // **排在最后**。QStackedWidget 默认显示第 0 个，插在 messagesPage_ 前面会让
@@ -5851,11 +5855,6 @@ void MainWindow::showCloudDrivePage() {
   openCloudDrive();
 }
 
-void MainWindow::showRemotePage() {
-  contentStack_->setCurrentWidget(remotePage_);
-  syncNavigationSelection();
-}
-
 void MainWindow::showAgentPage() {
   if (agentPanelStack_ && agentPanelStack_->currentWidget() == codexPanel_ &&
       codexPanel_->identity().conversationId.empty() && !codexPanel_->isDraft()) showCodexDraft();
@@ -5890,10 +5889,6 @@ void MainWindow::syncNavigationSelection() {
   }
   if (contentStack_->currentWidget() == contactsPage_) {
     updateNavigationSelection(contactsNavButton_);
-    return;
-  }
-  if (contentStack_->currentWidget() == remotePage_) {
-    updateNavigationSelection(nullptr);
     return;
   }
   if (contentStack_->currentWidget() == profilePage_) {
@@ -8745,16 +8740,17 @@ void MainWindow::setupRemoteDesktop() {
         updateRemoteDesktopButton();
         switch (state) {
         case RemoteDesktop::ViewerState::Connecting:
-          // 对方已同意：先把观看窗开出来，渲染句柄要在窗口显示后才有效。
+          // 复用等待确认时的窗口，已最小化的远控窗不抢焦点。
           {
             const QString peerUserId = remoteDesktop_->viewerPeerId();
             openRemoteDesktopViewer(peerUserId);
+            remoteDesktopView_->setStatusText(QStringLiteral("正在连接…"));
             // 已知对端 userId 时无需等待辅流通知。下一轮事件循环
             // 再绑定，确保 startViewing 已发起且 NSView/HWND 已创建。
             QTimer::singleShot(0, this, [this, peerUserId] {
               if (!remoteDesktop_ || !remoteDesktopView_ ||
-                  peerUserId.isEmpty() ||
-                  !remoteDesktopView_->isSessionVisible()) {
+                  peerUserId.isEmpty() || remoteDesktop_->viewerPeerId() != peerUserId ||
+                  !remoteDesktopView_->cardFor(peerUserId)) {
                 return;
               }
               const auto state = remoteDesktop_->viewerState();
@@ -8782,6 +8778,8 @@ void MainWindow::setupRemoteDesktop() {
           closeRemoteDesktopViewer();
           break;
         case RemoteDesktop::ViewerState::Inviting:
+          openRemoteDesktopViewer(remoteDesktop_->viewerPeerId());
+          remoteDesktopView_->setStatusText(QStringLiteral("等待对方确认…"));
           // 新会话不能沿用上一场的编码帧尺寸。首帧/尺寸回调前宁可
           // 暂停坐标输入，也不能拿固定 1920x1080 短暂映射错。
           remoteDesktopRemoteVideoSize_ = QSize();
@@ -8891,16 +8889,37 @@ void MainWindow::promptRemoteDesktopPassword(const QString &peerUserId) {
 }
 
 void MainWindow::openRemoteDesktopViewer(const QString &peerUserId) {
-  if (!remoteDesktopView_)
+  if (remoteDesktopShutdown_ || peerUserId.isEmpty() ||
+      remoteDesktopView_->cardFor(peerUserId))
     return;
+  remoteDesktopView_->setWindowTitle(tr("远程桌面 · %1").arg(peerUserId));
   remoteDesktopView_->beginSession(peerUserId);
-  // 自动切到远程页：用户刚点了发起，画面理应立刻可见，不必再手动找。
-  showRemotePage();
+  // 首次显示放在主窗所在屏幕，后续连接保留用户调整过的位置和大小。
+  if (!remoteDesktopView_->testAttribute(Qt::WA_Resized)) {
+    const QRect area = screen()->availableGeometry();
+    const QSize size = QSize(1100, 700).boundedTo(area.size() * 0.85);
+    remoteDesktopView_->resize(size);
+    remoteDesktopView_->move(area.center() - remoteDesktopView_->rect().center());
+  }
+  raiseRemoteDesktopViewer();
+}
+
+void MainWindow::raiseRemoteDesktopViewer() {
+  if (!remoteDesktopView_->isSessionVisible()) return;
+  if (remoteDesktopView_->isMinimized())
+    remoteDesktopView_->setWindowState(remoteDesktopView_->windowState() & ~Qt::WindowMinimized);
+  remoteDesktopView_->show();
+  remoteDesktopView_->raise();
+  remoteDesktopView_->activateWindow();
 }
 
 void MainWindow::closeRemoteDesktopViewer() {
-  if (!remoteDesktopView_)
-    return;
+  if (remoteInputCapture_) {
+    remoteInputCapture_->setEnabled(false);
+    remoteInputCapture_->attachTo(nullptr);
+  }
+  // 状态回调只隐藏窗口。调用 close() 会重复发送停止信令。
+  remoteDesktopView_->hide();
   remoteDesktopView_->showIdle();
 }
 
@@ -8990,23 +9009,10 @@ void MainWindow::toggleRemoteDesktopControl(const QString &peerUserId) {
 }
 
 void MainWindow::applyRemoteDesktopFullScreen(bool fullScreen) {
-  // 只收窗口外壳，不动卡片自身层级：画面渲染在原生子窗口上，
-  // 一旦重新 parent 就可能重建 HWND，WebRTC 手里的句柄失效直接黑屏。
-  if (fullScreen) {
-    remoteFullScreenWasMaximized_ = isMaximized();
-    showRemotePage();
-    if (navRail_)
-      navRail_->hide();
-    showFullScreen();
-  } else {
-    if (navRail_)
-      navRail_->show();
-    if (remoteFullScreenWasMaximized_) {
-      showMaximized();
-    } else {
-      showNormal();
-    }
-  }
+  // 仅切换观看窗的全屏标志，保留最大化状态及原生子窗口句柄。
+  auto state = remoteDesktopView_->windowState();
+  if (state.testFlag(Qt::WindowFullScreen) == fullScreen) return;
+  remoteDesktopView_->setWindowState(state.setFlag(Qt::WindowFullScreen, fullScreen));
 }
 
 void MainWindow::handleRemoteDesktopConsent(const QString &fromUserId) {

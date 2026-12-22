@@ -247,7 +247,7 @@ private:
     void showContactsPage();
     void showProfilePage();
     void showSettingsPage();
-    void showRemotePage();
+    void raiseRemoteDesktopViewer();
     void showCloudDrivePage();
     void showAgentPage();
     void rebuildAgentPage();
@@ -496,14 +496,12 @@ private:
     QPushButton* remoteDesktopButton_ = nullptr;
     QPushButton* remoteViewerReturnButton_ = nullptr;
     SharingIndicatorBar* sharingIndicator_ = nullptr;
-    RemoteDesktopViewPanel* remoteDesktopView_ = nullptr;
-    // 进全屏前窗口是不是最大化的：退出时要还原成原样，不能一律 showNormal。
-    bool remoteFullScreenWasMaximized_ = false;
+    // 无 QWidget 父窗口，允许独立最小化和全屏。生命周期由主窗口管理。
+    std::unique_ptr<RemoteDesktopViewPanel> remoteDesktopView_;
     std::unique_ptr<RemoteInputCapture> remoteInputCapture_;
     // WebRTC 接收端编码帧尺寸。不能用 1920x1080 猜：source-aspect 策略生效后
     // 可能是 1728x1080；首帧回调前保持空，坐标采集也保持禁用。
     QSize remoteDesktopRemoteVideoSize_;
-    QWidget* remotePage_ = nullptr;
 
     // ---- AI 助手 ----
     // The local Codex source and remote viewer share one Creator page.
