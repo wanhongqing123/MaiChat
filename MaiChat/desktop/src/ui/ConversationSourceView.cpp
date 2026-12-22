@@ -236,7 +236,10 @@ struct ConversationSourceView::State {
     HistoryBatch history;
     std::vector<MaiConversationMessage> remainder;
     QString pendingDraft;
-    QString connectorPreviewKey;
+    QString inputPreviewKey;
+    // A receipt can unlock the next send before the matching message is rendered.
+    // Keep these rows scoped to the open page, outside history and sync.
+    QHash<QString, QString> receivedPreviews;
     bool draftMode = false;
     QString firstText, firstModel;
     bool composing = false;
@@ -809,6 +812,7 @@ void ConversationSourceView::applyActivity(const MaiConversationActivity& activi
 }
 void ConversationSourceView::removeMessage(const std::string& id) {
     state_->liveMessages.insert(id);
+    if (!state_->receivedPreviews.isEmpty()) removePreviewRow(state_->receivedPreviews.take(text(id)));
     const auto found = state_->messages.find(id);
     if (found == state_->messages.end()) return;
     for (const auto& part : found->second.parts) {
@@ -1007,7 +1011,9 @@ void ConversationSourceView::detachSource() {
     state_->pages.clear();  // Explicit owner detach releases inactive account pages.
 }
 void ConversationSourceView::closeBinding() {
-    clearConnectorPreview();
+    clearInputPreview();
+    for (const auto& key : std::as_const(state_->receivedPreviews)) removePreviewRow(key);
+    state_->receivedPreviews.clear();
     ++state_->composerGeneration;
     // Invalidate list replies before switching owners or closing a task editor.
     state_->tasks->forgetTasks();
@@ -1320,8 +1326,9 @@ std::string ConversationSourceView::dispatch(MaiConversationCommandBody body) {
 }
 // Local display only. Do not publish this provisional row to history, the
 // session synchronizer or other viewers. Only the host owns message identity.
-void ConversationSourceView::showConnectorPreview() {
-    if (state_->scope.identity.backendId != "host-codex") return;
+void ConversationSourceView::showInputPreview() {
+    const auto& backend = state_->scope.identity.backendId;
+    if (backend != "codex" && backend != "host-codex") return;
     MaiConversationMessage message;
     message.id = "sending/" + state_->pendingInput;
     message.role = MaiConversationRole::User;
@@ -1331,31 +1338,48 @@ void ConversationSourceView::showConnectorPreview() {
     if (!state_->sentImages.isEmpty())
         preview.prepend(tr("[图片 × %1] ").arg(state_->sentImages.size()));
     message.parts.push_back({"preview", MaiConversationPartKind::Text, bytes(preview)});
-    auto presentation = conversationProtocolPresentation(message, &message.parts.front(), {}, tr("发送中"));
+    // Use the normal timestamp while delivery is tracked internally. The
+    // confirmed row will supply its own time and message identity.
+    auto presentation = conversationProtocolPresentation(message, &message.parts.front(), {},
+        QDateTime::currentDateTime().toString(QStringLiteral("HH:mm")));
     presentation.availableWidth =
         qMax(1, state_->timeline->viewport()->width() - 2 * ConversationMessageView::timelineHorizontalInset());
     auto* row = new ConversationMessageView(std::move(presentation), {}, state_->timeline->viewport());
-    state_->connectorPreviewKey = rowKey(message.id, "preview");
-    state_->rows.insert(state_->connectorPreviewKey, row);
-    state_->timeline->addWidget(state_->connectorPreviewKey, row);
+    state_->inputPreviewKey = rowKey(message.id, "preview");
+    state_->rows.insert(state_->inputPreviewKey, row);
+    state_->timeline->addWidget(state_->inputPreviewKey, row);
     if (state_->turnNotice)
-        state_->timeline->moveItemBefore(state_->connectorPreviewKey, "creator-turn-notice");
+        state_->timeline->moveItemBefore(state_->inputPreviewKey, "creator-turn-notice");
     state_->timeline->scrollToBottom();
     // The submitted text remains recoverable in pendingDraft, while the
     // composer is immediately available for the next, independent draft.
     state_->editor->clear();
 }
 
-void ConversationSourceView::clearConnectorPreview(bool confirmed) {
-    if (state_->connectorPreviewKey.isEmpty()) return;
-    if (!confirmed && !state_->pendingDraft.isEmpty()) {
+void ConversationSourceView::clearInputPreview(const std::string& confirmedId) {
+    if (state_->inputPreviewKey.isEmpty()) return;
+    const auto key = std::exchange(state_->inputPreviewKey, {});
+    if (!confirmedId.empty()) {
+        // Embedded Codex sends the receipt first. The connector usually sends
+        // the body first. Never deduplicate by text or by the running turn.
+        const auto id = text(confirmedId);
+        removePreviewRow(state_->receivedPreviews.take(id));
+        if (!state_->messages.count(confirmedId) && !state_->liveMessages.count(confirmedId)) {
+            state_->receivedPreviews.insert(id, key);
+            return;
+        }
+    } else if (!state_->pendingDraft.isEmpty()) {
         if (state_->prompts.isEmpty()) {
             if (state_->editor->toPlainText().isEmpty()) state_->editor->setPlainText(state_->pendingDraft);
         } else if (state_->savedDraft.isEmpty()) {
             state_->savedDraft = state_->pendingDraft;
         }
     }
-    const auto key = std::exchange(state_->connectorPreviewKey, {});
+    removePreviewRow(key);
+}
+
+void ConversationSourceView::removePreviewRow(const QString& key) {
+    if (key.isEmpty()) return;
     if (auto row = state_->rows.take(key)) row->hide();
     state_->timeline->removeItem(key);
 }
@@ -1378,9 +1402,16 @@ void ConversationSourceView::sendText() {
         return;
     }
     state_->firstText.clear();
-    if (!state_->source || !state_->capabilities.send || !state_->pendingInput.empty() ||
+    if (!state_->source || !state_->capabilities.send ||
         !state_->pendingModel.empty() || !state_->pendingPolicy.empty()) return;
     const auto value = state_->editor->toPlainText();
+    // There is one outstanding input slot. Never drop or replay a second
+    // draft silently while the preceding message is still awaiting a receipt.
+    if (!state_->pendingInput.empty()) {
+        if (!value.trimmed().isEmpty())
+            inputNotice(tr("本条消息暂未提交，草稿已保留，请稍后再发。"));
+        return;
+    }
     if (value.trimmed().isEmpty() && state_->images.isEmpty()) return;
     auto* receiver = dynamic_cast<ConversationImageInput*>(state_->source.get());
     if (!state_->images.isEmpty() && !receiver && !state_->inlineImages) return inputNotice(tr("此会话暂不支持图片"));
@@ -1401,11 +1432,11 @@ void ConversationSourceView::sendText() {
     if (state_->welcome) state_->welcome->hide();
     updateTurnNotice();
     // Preserve the existing receipt-based draft and attachment ownership.
-    // The connector's local preview is independent from the running indicator.
+    // Mount the local row before dispatch, including when steering a running task.
     state_->status->clear();
     state_->status->hide();
     refreshComposer();
-    showConnectorPreview();
+    showInputPreview();
     // Images travel separately. Neither the model nor persisted user text
     // should receive a UI-generated image count or a private filename.
     MaiConversationCommand command{state_->scope,state_->pendingInput,MaiConversationSend{bytes(value),{}, {}}};
@@ -1423,7 +1454,7 @@ void ConversationSourceView::sendText() {
                 state_->pendingInput != command.requestId) return;
             auto images = watcher->future().takeResult();
             if (images.empty()) {
-                clearConnectorPreview();
+                clearInputPreview();
                 state_->pendingInput.clear();
                 refreshComposer();
                 updateTurnNotice();
@@ -1522,6 +1553,8 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
             state_->rows.insert(key, row);
             if (!deferred) state_->order.push_back(key);
             state_->timeline->addWidget(key, row);
+            if (!state_->receivedPreviews.isEmpty())
+                removePreviewRow(state_->receivedPreviews.take(text(message.id)));
             // Keep one running row after streamed text and tool groups. Do
             // not recreate the spinner or force the user back to the bottom.
             if (state_->turnNotice)
@@ -2328,7 +2361,7 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
             bound->turnId.empty() || !state_->pendingInputTurn.empty()) return;
         state_->pendingInputTurn = bound->turnId;
         if (bound->turnId == state_->terminalBeforeBinding) {
-            clearConnectorPreview();
+            clearInputPreview();
             state_->pendingInput.clear();
             if (state_->turnNotice && state_->turnNotice->objectName() == "agentThinkingCard")
                 updateTurnNotice();
@@ -2337,9 +2370,9 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         return;
     } else if (const auto* receipt = std::get_if<MaiConversationInputReceipt>(&event.body)) {
         if (!state_->pendingInput.empty() && receipt->requestId == state_->pendingInput) {
-            if (!state_->connectorPreviewKey.isEmpty()) {
+            if (!state_->inputPreviewKey.isEmpty()) {
                 // Even an identical string typed again is a new draft.
-                clearConnectorPreview(true);
+                clearInputPreview(receipt->messageId);
             } else if (state_->prompts.isEmpty()) {
                 if (state_->editor->toPlainText() == state_->pendingDraft) state_->editor->clear();
             } else if (state_->savedDraft == state_->pendingDraft) state_->savedDraft.clear();
@@ -2374,7 +2407,7 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         // Leave the editor untouched: there is no receipt proving it was stored.
         if (!state_->pendingInput.empty() && !outcome->turnId.empty()) {
             if (state_->pendingInputTurn == outcome->turnId) {
-                clearConnectorPreview();
+                clearInputPreview();
                 state_->pendingInput.clear();
             } else if (state_->pendingInputTurn.empty()) state_->terminalBeforeBinding = outcome->turnId;
         }
@@ -2457,7 +2490,7 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
             refreshComposer();
         }
         if (failure->code == "source_resync_required") {
-            clearConnectorPreview();
+            clearInputPreview();
             state_->pendingInput.clear();
             state_->capabilities.send = false;
             refreshComposer();
@@ -2470,7 +2503,7 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         const bool inputFailed = !request.empty() && request == state_->pendingInput;
         if (inputFailed) {
             state_->awaitingPromptRow = false;
-            clearConnectorPreview();
+            clearInputPreview();
             state_->pendingInput.clear();
             refreshComposer();
         }

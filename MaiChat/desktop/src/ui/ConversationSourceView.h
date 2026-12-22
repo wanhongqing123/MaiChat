@@ -61,8 +61,9 @@ private:
     std::unique_ptr<State> state_;
     void receive(MaiConversationEvent event);
     void sendText();
-    void showConnectorPreview();
-    void clearConnectorPreview(bool confirmed = false);
+    void showInputPreview();
+    void clearInputPreview(const std::string& confirmedId = {});
+    void removePreviewRow(const QString& key);
     void appendImage(const QImage& image);
     void refreshImages();
     void inputNotice(const QString& message);

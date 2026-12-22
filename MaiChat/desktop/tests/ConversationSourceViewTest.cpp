@@ -106,6 +106,8 @@ private slots:
     void retainedPageMergesMissingTailAfterToolsBeforeLiveReply();
     void toolDetailsReadOnlyOnRequestAndRejectLateOrWrongTargets();
     void connectorEchoesBeforeReceipt();
+    void runningInputEcho_data();
+    void runningInputEcho();
     void connectorSearchHasNoEmptyShellFields();
     void receiptOwnsDraftClearingAndBackendOwnsMessageIdentity();
     void switchRejectsOldEventsAndRestoresItsOwnDraft();
@@ -824,6 +826,85 @@ void ConversationSourceViewTest::connectorSearchHasNoEmptyShellFields() {
         QCoreApplication::processEvents();
         QVERIFY(view.grab().save(capture + "/search.png"));
     }
+}
+
+void ConversationSourceViewTest::runningInputEcho_data() {
+    QTest::addColumn<QString>("backend");
+    QTest::newRow("creator") << QString("codex");
+    QTest::newRow("connector") << QString("host-codex");
+}
+
+void ConversationSourceViewTest::runningInputEcho() {
+    QFETCH(QString, backend);
+    auto source = std::make_shared<OwnedSource>();
+    ConversationSourceView view;
+    view.resize(820, 560);
+    view.show();
+    view.setSource(source, {backend.toStdString(), "owner", "thread"});
+    auto* editor = view.findChild<ComposerTextEdit*>("conversationSourceComposer");
+    auto* send = view.findChild<QPushButton*>("conversationSourceSend");
+    QVERIFY(editor && send);
+    MaiConversationMessage body;
+    body.id = "progress";
+    body.turnId = "ongoing";
+    body.parts.push_back({"text", MaiConversationPartKind::Text, "正在检查代码。"});
+    source->emitEvent(body);
+    source->emitEvent(MaiConversationActivity{"ongoing",true});
+    QTRY_VERIFY(view.findChild<QLabel*>("agentThinkingCard"));
+    const auto prompt = QStringLiteral("请同时检查连接器。");
+    editor->setPlainText(prompt);
+    QTRY_VERIFY(send->isEnabled());
+    for (int i = 0; i < 3; ++i) QTest::keyClick(editor, Qt::Key_Return);
+    QCOMPARE(source->commands.size(), std::size_t(1));
+    const auto request = source->commands.front().requestId;
+    // No source response yet. The footer must remain after the new user row.
+    QCOMPARE(sourceRows(view).size(), qsizetype(2));
+    QVERIFY(editor->toPlainText().isEmpty());
+    const auto timeline = view.findChild<MarkdownView*>();
+    QVERIFY(timeline);
+    QCOMPARE(timeline->orderedWidgets().last()->objectName(), QString("agentThinkingCard"));
+    auto* preview = sourceRows(view).last()->findChild<MarkdownLabel*>("messageMarkdownView");
+    QVERIFY(preview);
+    QCOMPARE(preview->markdown(), prompt);
+    const auto timestamp = preview->property("messageTimestamp").toString();
+    QVERIFY(QTime::fromString(timestamp, "HH:mm").isValid());
+    const auto capture = qEnvironmentVariable("MAICHAT_ECHO_CAPTURE");
+    if (!capture.isEmpty()) {
+        QCoreApplication::processEvents();
+        QVERIFY(view.grab().save(capture + "/" + backend + ".png"));
+    }
+    // Admission can precede the user item. A repeated draft is still new input.
+    editor->setPlainText(prompt);
+    QTest::keyClick(editor, Qt::Key_Return);
+    QCOMPARE(source->commands.size(), std::size_t(1));
+    QCOMPARE(editor->toPlainText(), prompt);
+    auto* notice = view.findChild<QLabel*>("conversationSourceStatus");
+    QVERIFY(notice && notice->isVisible());
+    source->emitEvent(MaiConversationInputTurn{request,"ongoing"});
+    source->emitEvent(MaiConversationInputReceipt{request,"actual"});
+    QTRY_VERIFY(send->isEnabled());
+    QVERIFY(notice->isHidden());
+    QCOMPARE(sourceRows(view).size(), qsizetype(2));
+    QCOMPARE(preview->property("messageTimestamp").toString(), timestamp);
+    QCOMPARE(editor->toPlainText(), prompt);
+    MaiConversationMessage confirmed;
+    confirmed.id = "actual";
+    confirmed.turnId = "ongoing";
+    confirmed.role = MaiConversationRole::User;
+    confirmed.direction = MaiConversationDirection::Outgoing;
+    confirmed.delivery = MaiConversationDelivery::Sent;
+    confirmed.parts.push_back({"user", MaiConversationPartKind::Text, prompt.toStdString()});
+    source->emitEvent(confirmed);
+    source->emitEvent(confirmed);
+    QTRY_COMPARE(sourceRows(view).last()->logicalMessageId(), QString("actual"));
+    QCOMPARE(sourceRows(view).size(), qsizetype(2));
+    QCOMPARE(timeline->orderedWidgets().last()->objectName(), QString("agentThinkingCard"));
+    QTest::keyClick(editor, Qt::Key_Return);
+    QCOMPARE(source->commands.size(), std::size_t(2));
+    QCOMPARE(sourceRows(view).size(), qsizetype(3));
+    source->emitEvent(MaiConversationFailure{source->commands.back().requestId,"send_failed",{}});
+    QTRY_COMPARE(sourceRows(view).size(), qsizetype(2));
+    QCOMPARE(editor->toPlainText(), prompt);
 }
 
 void ConversationSourceViewTest::connectorEchoesBeforeReceipt() {

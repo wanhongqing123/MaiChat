@@ -430,7 +430,8 @@ QString HostCodexSource::statusText() const {
     if (!questions_.isEmpty()) return tr("等待回答");
     if (!approvals_.isEmpty()) return tr("等待审批");
     if (!turn_.isEmpty()) return tr("执行中");
-    if (!pendingInput_.isEmpty()) return tr("发送中");
+    // Keep admission internal. A pending message must not display a stale turn result.
+    if (!pendingInput_.isEmpty()) return {};
     return outcome_;
 }
 void HostCodexSource::changed() {
