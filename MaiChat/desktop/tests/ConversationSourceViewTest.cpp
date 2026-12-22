@@ -129,6 +129,7 @@ private slots:
     void enterSubmitsOnlyAfterInputMethodCompositionAndFailurePreservesDraft();
     void delayedHistoryCannotRewindLiveTextOrRestoreRemovedContent();
     void displaySnapshotAndAnOlderOutcomeCannotAdmitANewDraft();
+    void permissionChoicesAdaptWithoutChangingScope();
     void sendApprovalShowsMessageAndNoWireArguments();
     void approvalControlUsesTheOriginalTargetAndDoesNotCreateAMessage();
     void switchingSourcesPermanentlyExpiresTheOldApprovalLease();
@@ -1562,6 +1563,53 @@ void ConversationSourceViewTest::displaySnapshotAndAnOlderOutcomeCannotAdmitANew
     source->emitEvent(MaiConversationInputReceipt{request, "owned-new-core-input"});
     QTRY_VERIFY(editor->toPlainText().isEmpty());
 }
+void ConversationSourceViewTest::permissionChoicesAdaptWithoutChangingScope() {
+    auto source = std::make_shared<OwnedSource>();
+    source->approvals = true;
+    ConversationSourceView view;
+    view.setSource(source, {"owned", "account", "thread"});
+    view.resize(820, 560);
+    view.show();
+    QCoreApplication::processEvents();
+    MaiConversationApproval approval;
+    approval.permissionId = "write-scope";
+    approval.title = "修改文件";
+    approval.summary = "docs/README.md\n更新项目的运行说明";
+    approval.choices = {{"once", "允许一次", MaiConversationPermissionChoiceKind::Approve},
+                        {"session", "本会话允许此操作", MaiConversationPermissionChoiceKind::Remember},
+                        {"deny", "拒绝", MaiConversationPermissionChoiceKind::Reject}};
+    source->emitEvent(approval);
+    QTRY_VERIFY(view.findChild<QPushButton*>("approvalApproveOnceButton"));
+    auto* once = view.findChild<QPushButton*>("approvalApproveOnceButton");
+    auto* session = view.findChild<QPushButton*>("approvalApprovePrefixButton");
+    auto* deny = view.findChild<QPushButton*>("approvalRejectButton");
+    auto* area = view.findChild<QScrollArea*>("approvalArea");
+    QVERIFY(once && session && deny && area);
+    QTRY_VERIFY(once->isVisible() && once->y() == deny->y() && once->width() < 180);
+    auto* body = view.findChild<QPlainTextEdit*>("approvalDescription");
+    QVERIFY(body);
+    QCoreApplication::processEvents();
+    QTRY_COMPARE(body->verticalScrollBar()->maximum(), 0);
+    QTRY_VERIFY(area->height() <= area->widget()->sizeHint().height() + 1);
+    QTRY_VERIFY(area->height() - deny->mapTo(area, QPoint(0, deny->height())).y() < 18);
+    QTRY_VERIFY(area->parentWidget()->height() - area->geometry().bottom() <= 10);
+    const auto path = qEnvironmentVariable("MAICHAT_SCOPE_PREVIEW");
+    if (!path.isEmpty()) QVERIFY(view.grab().save(path + ".wide.png"));
+    view.resize(320, 560);
+    QTRY_VERIFY(once->geometry().bottom() < session->y() && session->geometry().bottom() < deny->y());
+    QTRY_COMPARE(once->width(), session->width());
+    QTRY_COMPARE(area->verticalScrollBar()->maximum(), 0);
+    for (auto* button : {once, session, deny}) {
+        QTRY_VERIFY(area->viewport()->rect().contains(QRect(button->mapTo(area->viewport(), QPoint()), button->size())));
+    }
+    if (!path.isEmpty()) QVERIFY(view.grab().save(path + ".narrow.png"));
+    view.resize(820, 560);
+    QTRY_COMPARE(once->y(), deny->y());
+    session->click();
+    QCOMPARE(source->commands.size(), std::size_t(1));
+    QCOMPARE(std::get<MaiConversationPermissionDecision>(source->commands.back().body).choiceKey, std::string("session"));
+}
+
 void ConversationSourceViewTest::sendApprovalShowsMessageAndNoWireArguments() {
     auto source = std::make_shared<OwnedSource>();
     source->approvals = true;

@@ -336,16 +336,59 @@ struct ConversationMessageView: View {
         }
     }
 
+    private func permissionButton(_ choice: ConversationMessagePresentation.Permission.Choice,
+                                  for permission: ConversationMessagePresentation.Permission,
+                                  expanded: Bool = false) -> some View {
+        let primary = choice.kind == .approve
+        let foreground = primary ? AppAppearance.onAccent : choice.kind == .reject ? AppAppearance.text : AppAppearance.accent
+        let background = primary ? AppAppearance.accent : choice.kind == .reject ? AppAppearance.page : AppAppearance.accentSoft
+        return Button {
+            guard actions.isCurrent(), permissionPending == nil, let decide = actions.decidePermission else { return }
+            permissionPending = choice.id
+            let generation = bindingGeneration
+            Task { @MainActor in
+                let sent = await decide(permission.targetID, choice.id)
+                guard generation == bindingGeneration, actions.isCurrent() else { return }
+                permissionPending = nil
+                permissionSent = sent
+            }
+        } label: {
+            HStack(spacing: 6) {
+                if permissionPending == choice.id { ProgressView().tint(foreground) }
+                Text(verbatim: choice.title).font(AppTypography.detail.weight(.semibold))
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .frame(minWidth: 64, maxWidth: expanded ? .infinity : nil, minHeight: 44)
+            .foregroundStyle(foreground)
+            .background(background, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(permissionPending != nil || actions.decidePermission == nil)
+    }
+
     @ViewBuilder private func permissionView(_ permission: ConversationMessagePresentation.Permission,
                                              timestamp: String? = nil) -> some View {
         let state = permission.state == .available && permissionSent ? .sent : permission.state
         VStack(alignment: .leading, spacing: 9) {
-            if !permission.title.isEmpty { Text(permission.title).font(AppTypography.heading) }
+            HStack(spacing: 7) {
+                Image(systemName: "shield").foregroundStyle(AppAppearance.secondary).accessibilityHidden(true)
+                Text(verbatim: permission.title.isEmpty ? "操作审批" : permission.title)
+                    .font(AppTypography.body.weight(.semibold))
+            }
             if !permission.summary.isEmpty { Text(permission.summary).font(AppTypography.detail).foregroundStyle(AppAppearance.secondary) }
             if !permission.request.isEmpty {
-                ScrollView { Text(verbatim: permission.request).font(AppTypography.body).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading) }
-                    .frame(maxHeight: 220).padding(12).background(AppAppearance.page, in: RoundedRectangle(cornerRadius: 10))
+                // A short request should use its own height, without leaving a
+                // blank scroll viewport above the decision buttons.
+                let request = Text(verbatim: permission.request).font(AppTypography.body).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                ViewThatFits(in: .vertical) {
+                    request.fixedSize(horizontal: false, vertical: true)
+                    ScrollView { request }
+                }
+                .frame(maxHeight: 220).padding(12)
+                .background(AppAppearance.page, in: RoundedRectangle(cornerRadius: 10))
             }
             if !permission.details.isEmpty { Text(permission.details).font(AppTypography.detail).foregroundStyle(AppAppearance.secondary) }
             if !permission.rawInput.isEmpty {
@@ -355,27 +398,20 @@ struct ConversationMessageView: View {
                 }
             }
             if state == .available {
-                ForEach(permission.choices) { choice in
-                    Button {
-                        guard actions.isCurrent(), permissionPending == nil, let decide = actions.decidePermission else { return }
-                        permissionPending = choice.id
-                        let generation = bindingGeneration
-                        Task { @MainActor in
-                            let sent = await decide(permission.targetID, choice.id)
-                            guard generation == bindingGeneration, actions.isCurrent() else { return }
-                            permissionPending = nil; permissionSent = sent
+                // Compact actions where they fit. Large type and longer labels
+                // keep the full scope visible in a vertical layout.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(permission.choices) { choice in
+                            permissionButton(choice, for: permission).fixedSize(horizontal: true, vertical: false)
                         }
-                    } label: {
-                        HStack {
-                            if permissionPending == choice.id { ProgressView() }
-                            Text(choice.title).font(AppTypography.detail.weight(.semibold)); Spacer()
-                        }.padding(.horizontal, 12).frame(minHeight: 44)
-                            .foregroundStyle(choice.kind == .reject ? AppAppearance.danger : AppAppearance.onAccent)
-                            .background(choice.kind == .reject ? Color.clear : choice.kind == .remember ? AppAppearance.success : AppAppearance.accent,
-                                        in: RoundedRectangle(cornerRadius: 9))
-                            .overlay(RoundedRectangle(cornerRadius: 9).stroke(choice.kind == .reject ? AppAppearance.danger : .clear, lineWidth: 1))
-                    }.buttonStyle(.plain).disabled(permissionPending != nil || actions.decidePermission == nil)
-                }
+                    }
+                    VStack(spacing: 8) {
+                        ForEach(permission.choices) { choice in
+                            permissionButton(choice, for: permission, expanded: true)
+                        }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .trailing)
             }
             if state != .available || timestamp != nil {
                 HStack(alignment: .lastTextBaseline, spacing: 8) {
@@ -392,7 +428,11 @@ struct ConversationMessageView: View {
                     }
                 }
             }
-        }.font(AppTypography.metadata)
+        }
+        .font(AppTypography.metadata)
+        .padding(12)
+        .background(AppAppearance.panel, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(AppAppearance.border, lineWidth: 1))
     }
 }
 

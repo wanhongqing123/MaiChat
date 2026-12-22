@@ -43,6 +43,37 @@
 
 using namespace ConversationMessageFile;
 namespace {
+QWidget* makePermissionCard(QWidget* parent) {
+    auto* card = new QFrame(parent);
+    card->setObjectName("permissionCard");
+    card->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
+    UiZoom::setStyle(card, QStringLiteral(
+        "QFrame#permissionCard{background:#ffffff;border:1px solid #dedede;border-radius:14px;}"));
+    auto* column = new QVBoxLayout(card);
+    column->setContentsMargins(UiZoom::s(14), UiZoom::s(10), UiZoom::s(14), UiZoom::s(8));
+    column->setSpacing(UiZoom::s(9));
+    return card;
+}
+
+// Keep every scope visible even when localized choices cannot share one row.
+// Changing direction preserves the controls, focus and decision leases.
+void fitPermissionActions(QWidget* card, int width) {
+    if (!card || width <= 0) return;
+    auto* actions = card->findChild<QBoxLayout*>("permissionActions");
+    if (!actions) return;
+    int needed = 0, widest = 0;
+    for (int i = 0; i < actions->count(); ++i) {
+        auto* button = actions->itemAt(i)->widget();
+        const int natural = qMax(UiZoom::s(68), button->sizeHint().width());
+        needed += natural + actions->spacing();
+        widest = qMax(widest, natural);
+    }
+    const bool stack = needed > width - UiZoom::s(60);
+    actions->setDirection(stack ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    for (int i = 0; i < actions->count(); ++i)
+        actions->itemAt(i)->widget()->setMinimumWidth(stack ? widest : UiZoom::s(68));
+}
+
 QString deliveryStatusIndicator(RemoteIMMessageStatus status) {
     switch (status) {
         case RemoteIMMessageStatus::Pending:
@@ -480,7 +511,7 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
 
     auto* bubbleLayout = new QVBoxLayout(bubble);
     const bool standalone = hasPermission && !hasTool && presentation_.logicalMessageId.isEmpty();
-    const int verticalPadding = UiZoom::s(standalone ? 2 : 8);
+    const int verticalPadding = UiZoom::s(standalone ? 1 : 8);
     // The Markdown line box includes leading below the visible text. Share
     // that space between both sides of an ordinary outgoing text bubble.
     const int opticalInset = bubble->property("compactTextBubble").toBool()
@@ -809,10 +840,7 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
     bubbleLayout->addLayout(contentRow);
 
     if (!outgoing && hasPermission) {
-        permissionHost_ = new QWidget(bubble);
-        auto* controls = new QVBoxLayout(permissionHost_);
-        controls->setContentsMargins(0, 0, 0, 0);
-        controls->setSpacing(7);
+        permissionHost_ = makePermissionCard(bubble);
         bubbleLayout->addWidget(permissionHost_);
         rebuildPermissionControls();
     }
@@ -1015,6 +1043,7 @@ void ConversationMessageView::restoreTextBody(QWidget* pool) {
 
 void ConversationMessageView::setAvailableWidth(int width) {
     presentation_.availableWidth = width;
+    fitPermissionActions(permissionHost_, width);
     applyBubbleWidth(bubble_, width, bubble_->property("expandedTextBubble").toBool());
 }
 void ConversationMessageView::beginReplyTo(const RemoteIMMessage&) {
@@ -1156,10 +1185,6 @@ SendPreview addSendPreview(const QString& raw, QPlainTextEdit* body, QVBoxLayout
     row->addWidget(recipient, 1);
     column->addWidget(header);
     body->setPlainText(preview);
-    body->setFrameShape(QFrame::NoFrame);
-    body->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
-    body->document()->setDocumentMargin(UiZoom::s(10));
-    UiZoom::setStyle(body, QStringLiteral("QPlainTextEdit{background:#f5f6f8;color:#171717;border-radius:8px;}"));
     return SendPreview::Ready;
 }
 }  // namespace
@@ -1187,24 +1212,40 @@ void ConversationMessageView::rebuildPermissionControls() {
         details->setReadOnly(true);
         const QString& raw = presentation_.permission->description;
         preview = addSendPreview(raw, details, column, permissionHost_);
-        if (preview == SendPreview::Other) details->setPlainText(raw);
+        if (preview == SendPreview::Other) {
+            // The adapters put the operation on line one. Never interpret
+            // commands or user-supplied labels as rich text.
+            const auto split = raw.indexOf('\n');
+            const bool titled = split > 0 && split <= 80 && split + 1 < raw.size();
+            auto* heading = new QLabel(titled ? raw.left(split) : tr("操作审批"), permissionHost_);
+            heading->setObjectName("approvalTitle");
+            heading->setTextFormat(Qt::PlainText);
+            heading->setWordWrap(true);
+            heading->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+            UiZoom::setFont(heading, UiZoom::TextRole::Body, heading->font());
+            UiZoom::setStyle(heading, QStringLiteral("color:#171717;font-weight:600;"));
+            column->addWidget(heading);
+            auto content = titled ? raw.mid(split + 1) : raw;
+            // A connector can omit cwd or reason. Preserve command indentation.
+            if (content.startsWith('\n')) content.remove(0, 1);
+            if (content.endsWith('\n')) content.chop(1);
+            details->setPlainText(content);
+        }
         if (preview == SendPreview::Invalid)
             details->setPlainText(QStringLiteral("无法完整显示收件人或内容，请拒绝并重新发送。"));
-        // Standalone controls have their own bounded viewport. Keep the buttons
-        // outside the scrolling description even at enlarged text sizes.
-        details->setMaximumHeight(UiZoom::s(presentation_.logicalMessageId.isEmpty() ? 120 : 180));
-        details->setMinimumHeight(UiZoom::s(60));
+        details->setFrameShape(QFrame::NoFrame);
+        details->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        details->document()->setDocumentMargin(UiZoom::s(8));
         UiZoom::setFont(details, UiZoom::TextRole::Body, details->font());
-        if (preview == SendPreview::Ready) {
-            // Leave enough space for wrapping without forcing a one-line
-            // message to occupy the full height of a long approval request.
-            const int lines = details->document()->blockCount();
-            if (lines < 4 && details->toPlainText().size() < 128) {
-                const int textHeight = details->fontMetrics().lineSpacing() * lines + UiZoom::s(24);
-                details->setMaximumHeight(qBound(UiZoom::s(52), textHeight, UiZoom::s(120)));
-                details->setMinimumHeight(UiZoom::s(48));
-            }
-        }
+        UiZoom::setStyle(details, QStringLiteral(
+            "QPlainTextEdit{background:#f5f6f8;color:#171717;border:none;border-radius:9px;}"));
+        // Long arguments remain selectable and scroll independently of the choices.
+        const auto lines = details->document()->blockCount();
+        const int limit = UiZoom::s(presentation_.logicalMessageId.isEmpty() ? 120 : 180);
+        const int compact = details->fontMetrics().height() * lines + UiZoom::s(28);
+        details->setMinimumHeight(UiZoom::s(44));
+        details->setMaximumHeight(lines < 4 && details->toPlainText().size() < 96
+            ? qBound(UiZoom::s(46), compact, limit) : limit);
         column->addWidget(details);
     }
     if (approvalState != ApprovalState::Available) {
@@ -1217,27 +1258,15 @@ void ConversationMessageView::rebuildPermissionControls() {
                                                   : QStringLiteral("审批选择正在发送…"),
                                      permissionHost_);
         sentLabel->setObjectName(QStringLiteral("approvalSentLabel"));
-        UiZoom::setStyle(sentLabel, QStringLiteral("QLabel#approvalSentLabel{color:%1;font-size: @detail;"
-                                                   "font-weight:700;"
-                                                   "padding:7px 2px;background:transparent;}")
-                                        .arg(autoDeclined ? QStringLiteral("#737373")
-                                             : resolved   ? QStringLiteral("#737373")
-                                                          : QStringLiteral("#737373")));
-        column->addWidget(sentLabel);
+        UiZoom::setStyle(sentLabel, QStringLiteral(
+            "QLabel#approvalSentLabel{color:#656565;font-size: @detail;padding:3px 0;background:transparent;}"));
+        column->addWidget(sentLabel, 0, Qt::AlignRight);
     } else {
-        if (preview == SendPreview::Other) {
-            auto* divider = new QFrame(permissionHost_);
-            divider->setFrameShape(QFrame::HLine);
-            UiPalette::setStyleSheet(divider, QStringLiteral("color:#d4d4d4;background:#d4d4d4;max-height:1px;"));
-            column->addWidget(divider);
-        }
         auto* actions = new QHBoxLayout();
+        actions->setObjectName("permissionActions");
         actions->setContentsMargins(0, 0, 0, 0);
         actions->setSpacing(UiZoom::s(8));
-        // Keep send decisions together at the trailing edge, sized by the
-        // localized labels. Other permission prompts keep their original layout.
-        const bool compactSend = preview != SendPreview::Other;
-        if (compactSend) actions->addStretch(1);
+        actions->setAlignment(Qt::AlignRight);
         for (const auto& choice : presentation_.permission->choices) {
             auto* button = new QPushButton(choice.title, permissionHost_);
             const bool reject = choice.kind == PermissionChoiceKind::Reject;
@@ -1249,33 +1278,22 @@ void ConversationMessageView::rebuildPermissionControls() {
                                   : persistent ? QStringLiteral("approvalApprovePrefixButton")
                                                : QStringLiteral("approvalRejectButton"));
             button->setCursor(Qt::PointingHandCursor);
-            if (compactSend) {
-                button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-                button->setMinimumSize(UiZoom::s(68), UiZoom::s(30));
-                UiZoom::setStyle(button, QStringLiteral(
-                    "QPushButton{background:%1;color:%2;border:1px solid %3;border-radius:7px;"
-                    "font-size: @detail;font-weight:600;padding:3px 14px;}"
-                    "QPushButton:hover{background:%4;}"
-                    "QPushButton:disabled{background:#eeeeee;color:#999999;border-color:#dddddd;}")
-                    .arg(reject ? "transparent" : "#171717", reject ? "#c62828" : "white",
-                         reject ? "#c62828" : "#171717", reject ? "#fff3f3" : "#343434"));
-            } else {
-                button->setMinimumHeight(UiZoom::s(38));
-                button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-                UiZoom::setStyle(button,
-                                 reject ? QStringLiteral("QPushButton{background:transparent;border:"
-                                                         "1px solid #c62828;"
-                                                         "border-radius:9px;color:#c62828;font-size:"
-                                                         "13px;font-weight:700;padding:7px 10px;}"
-                                                         "QPushButton:hover{background:#f5f5f5;}")
-                                        : QStringLiteral("QPushButton{background:%1;border:1px solid "
-                                                         "%1;border-radius:9px;"
-                                                         "color:white;font-size: @detail;font-weight:700;padding:"
-                                                         "7px 10px;}"
-                                                         "QPushButton:hover{background:%2;border-color:%2;}")
-                                              .arg(persistent ? QStringLiteral("#737373") : QStringLiteral("#171717"),
-                                                   persistent ? QStringLiteral("#525252") : QStringLiteral("#171717")));
-            }
+            // Only the one-off action gets a solid fill. Lasting grants stay
+            // separate and never become the keyboard default.
+            button->setAutoDefault(false);
+            button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+            button->setMinimumSize(UiZoom::s(68), UiZoom::s(32));
+            const bool once = !reject && !persistent;
+            UiZoom::setStyle(button, QStringLiteral(
+                "QPushButton{background:%1;color:%2;border:1px solid %3;border-radius:9px;"
+                "font-size: @detail;font-weight:600;padding:5px 15px;}"
+                "QPushButton:hover{background:%4;}"
+                "QPushButton:focus{border-color:#007aff;}"
+                "QPushButton:pressed{background:%5;}"
+                "QPushButton:disabled{background:#f4f4f4;color:#999999;border-color:#eeeeee;}")
+                .arg(once ? "#171717" : persistent ? "#ededed" : "#ffffff",
+                     once ? "#ffffff" : "#303030", once ? "#171717" : persistent ? "#ededed" : "#dedede",
+                     once ? "#343434" : "#e7e7e7", once ? "#000000" : "#dcdcdc"));
             const PermissionDecision decision{presentation_.permission->targetId, choice.key};
             const auto current = actionLease();
             const auto callback = actions_.decidePermission;
@@ -1283,9 +1301,10 @@ void ConversationMessageView::rebuildPermissionControls() {
                 if (current() && presentation_.permission->state == ApprovalState::Available && callback)
                     callback(decision);
             });
-            actions->addWidget(button);
+            actions->addWidget(button, 0, Qt::AlignRight);
         }
         column->addLayout(actions);
+        fitPermissionActions(permissionHost_, presentation_.availableWidth);
     }
 }
 
@@ -1593,7 +1612,8 @@ void ConversationMessageView::updatePermission(std::optional<Permission> permiss
     bool same = bool(permission) == bool(presentation_.permission);
     if (same && permission) {
         const auto& old = *presentation_.permission;
-        same = old.targetId == permission->targetId && old.choices.size() == permission->choices.size();
+        same = old.targetId == permission->targetId && old.description == permission->description &&
+               old.choices.size() == permission->choices.size();
         for (int index = 0; same && index < old.choices.size(); ++index)
             same = old.choices[index].kind == permission->choices[index].kind &&
                    old.choices[index].key == permission->choices[index].key &&
@@ -1610,10 +1630,7 @@ void ConversationMessageView::updatePermission(std::optional<Permission> permiss
     const bool hasPermission = presentation_.permission.has_value();
     auto* column = static_cast<QVBoxLayout*>(bubble_->layout());
     if (hasPermission && !outgoing && !permissionHost_) {
-        permissionHost_ = new QWidget(bubble_);
-        auto* controls = new QVBoxLayout(permissionHost_);
-        controls->setContentsMargins(0, 0, 0, 0);
-        controls->setSpacing(7);
+        permissionHost_ = makePermissionCard(bubble_);
         int position = time_ ? column->indexOf(time_) : column->count();
         if (text_ && (message.hasImage || message.hasFile) && !message.captionAbove) position = column->indexOf(text_);
         column->insertWidget(qMax(0, position), permissionHost_);

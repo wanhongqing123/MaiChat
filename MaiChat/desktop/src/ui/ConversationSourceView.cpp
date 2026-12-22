@@ -57,6 +57,16 @@
 #include <optional>
 
 namespace {
+// QScrollArea caches the initial child size. The approval row grows when
+// decisions stack, so follow the live height cap instead of the first layout.
+class ApprovalScrollArea final : public QScrollArea {
+  public:
+    using QScrollArea::QScrollArea;
+    QSize sizeHint() const override {
+        return {QScrollArea::sizeHint().width(), maximumHeight()};
+    }
+};
+
 constexpr unsigned kHistorySlots = 40;
 
 // Only contiguous tool-only messages with a real turn share a slot. Mixed
@@ -473,7 +483,7 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
             return state_->source && state_->hasMore && state_->capabilities.history &&
                    state_->pendingHistory.empty() && state_->older->isHidden();
         }, [this] { readOlder(); });
-    state_->controls = new QScrollArea(this);
+    state_->controls = new ApprovalScrollArea(this);
     state_->controls->setObjectName(QStringLiteral("approvalArea"));
     state_->controls->setWidgetResizable(true);
     state_->controls->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -2023,7 +2033,11 @@ void ConversationSourceView::showApproval(const MaiConversationApproval& approva
         presentation.message.direction = RemoteIMMessageDirection::Incoming;
         presentation.permission = std::move(permission);
         const auto margins = state_->questions->contentsMargins();
-        presentation.availableWidth = qMax(1, state_->controls->viewport()->width() - margins.left() - margins.right());
+        // Until first show the hidden viewport still has Qt's placeholder
+        // width. Measure against the transcript to avoid a spurious tall first frame.
+        const int width = state_->controls->isHidden() ? state_->controls->parentWidget()->width()
+                                                       : state_->controls->viewport()->width();
+        presentation.availableWidth = qMax(1, width - margins.left() - margins.right());
         row = new ConversationMessageView(std::move(presentation), std::move(actions));
         state_->standaloneApprovals.insert(id);
         state_->questions->addWidget(row);
