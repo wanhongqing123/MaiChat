@@ -49,6 +49,10 @@ int fixture() {
             args["turnId"] = turnId;
             send({{"method", method}, {"params", args}});
         };
+        // Newly opened and restored threads must never use the default interrupting policy.
+        if ((method == "thread/start" || method == "thread/resume") &&
+            p["config"].toObject()["features.instant_interrupt"] != QJsonValue(false))
+            return 12;
         if (method == "initialize")
             reply({{"userAgent", "maichat_connector/0.177.4 (test; owned fixture)"},
                    {"codexHome", authMode == "wrong-home" ? QDir::tempPath() : qEnvironmentVariable("CODEX_HOME")}});
@@ -839,6 +843,44 @@ class HostCodexConnectorTest final : public QObject {
         const auto session = s.session(nativeId);
         QVERIFY(session);
         auto src = session->port(MaiConversationSession::Access::Local);
+        if (qEnvironmentVariableIsSet("MAICHAT_ISOLATED_QUEUED")) {
+            // The fixture emits a partial answer, then waits for our release.
+            // A steer must neither truncate that answer nor get lost at the boundary.
+            int receipts = 0;
+            bool live = false, failed = false, canceled = false;
+            src->open(scope, [&](const MaiConversationEvent& event) {
+                if (auto* active = std::get_if<MaiConversationActivity>(&event.body))
+                    live = active->running;
+                if (auto* r = std::get_if<MaiConversationInputReceipt>(&event.body);
+                    r && r->requestId == "follow") ++receipts;
+                if (auto* result = std::get_if<MaiConversationTurnOutcome>(&event.body))
+                    canceled = result->state == MaiConversationTurnState::Canceled;
+                failed |= std::holds_alternative<MaiConversationFailure>(event.body);
+            });
+            if (attach) src->dispatch({scope, "history", MaiConversationHistoryRead{}});
+            else src->dispatch({scope, "initial", MaiConversationSend{"owned-start"}});
+            QTRY_VERIFY_WITH_TIMEOUT(live && QFileInfo::exists(root + "/started"), 15000);
+            src->dispatch({scope, "follow", MaiConversationSend{"owned-supplement"}});
+            QTest::qWait(900);
+            QVERIFY(!failed && live && !QFileInfo::exists(root + "/premature"));
+            if (qEnvironmentVariableIsSet("MAICHAT_ISOLATED_STOP_QUEUED")) {
+                src->dispatch({scope, "stop", MaiConversationInterrupt{}});
+                QTRY_VERIFY_WITH_TIMEOUT(canceled && !live, 10000);
+                QCOMPARE(receipts, 0);
+                QVERIFY(!QFileInfo::exists(root + "/premature"));
+                QVERIFY(!QFileInfo::exists(root + "/followed"));
+                s.disconnectHost();
+                return;
+            }
+            QFile release(root + "/release");
+            QVERIFY(release.open(QIODevice::WriteOnly));
+            release.close();
+            QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(root + "/followed"), 15000);
+            QTRY_VERIFY_WITH_TIMEOUT(receipts == 1 && !live, 10000);
+            QVERIFY(!failed && !QFileInfo::exists(root + "/premature"));
+            s.disconnectHost();
+            return;
+        }
         if (qEnvironmentVariableIsSet("MAICHAT_ISOLATED_PARALLEL")) {
             // One real server, two native threads. The fixture holds A's
             // response until B has finished; sequential dispatch cannot pass.

@@ -36,7 +36,7 @@ def loopback_directory():
                 time.sleep(min(0.5, remaining))
 
 
-def run(test, codex, attach, parallel):
+def run(test, codex, attach, parallel, queued=False, stop_queued=False):
     with loopback_directory() as root:
         home = root / "host"
         if sys.platform in ("darwin", "win32"):
@@ -53,13 +53,21 @@ def run(test, codex, attach, parallel):
                 if self.path != "/v1/responses":
                     return self.send_error(404)
                 body = self.rfile.read(int(self.headers.get("content-length", "0")))
-                if not attach and not parallel:
+                if queued:
+                    # Hold a live response open across a second submission. A
+                    # new request must contain both the tail and the supplement.
+                    second = b"owned-supplement" in body
+                    if second and (b"owned-final-tail" not in body or not (home / "released").exists()):
+                        (home / "premature").touch()
+                        return self.send_error(400, "Truncated reply")
+                elif not attach and not parallel:
                     if b"post-clear-marker" in body:
                         if b"input_image" in body or b"side-question" in body:
                             return self.send_error(400, "Leaked pre-clear conversation")
                     elif b"input_image" not in body or b"data:image/" not in body:
                         return self.send_error(400, "Missing image input")
-                second = parallel and b"owned-concurrent-B" in body
+                if not queued:
+                    second = parallel and b"owned-concurrent-B" in body
                 if parallel and ((b"owned-concurrent-A" in body) == second):
                     return self.send_error(400)  # Mixed or missing thread input
                 self.send_response(200)
@@ -71,21 +79,35 @@ def run(test, codex, attach, parallel):
                     self.wfile.write(f"event: {kind}\ndata: {body}\n\n".encode())
                     self.wfile.flush()
 
-                emit("response.created", response={"id": "owned"})
+                response_id = "owned-2" if queued and second else "owned"
+                emit("response.created", response={"id": response_id})
+                item = dict(id="reply-2" if queued and second else "reply", type="message", role="assistant", content=[])
+                if queued and not second:
+                    emit("response.output_item.added", item=item, output_index=0)
+                    emit("response.output_text.delta", item_id=item["id"], delta="head ", output_index=0, content_index=0)
                 (home / "started").touch()
-                if attach or (parallel and not second):
+                if (attach or parallel or queued) and not second:
                     for _ in range(400):
                         if (home / "release").exists():
                             break
                         time.sleep(0.05)
-                item = dict(id="reply", type="message", role="assistant", content=[])
-                emit("response.output_item.added", item=item, output_index=0)
-                answer = ("Answer B" if second else "Answer A") if parallel else "The loopback answer"
-                emit("response.output_text.delta", item_id="reply", delta=answer, output_index=0, content_index=0)
-                item["content"] = [dict(type="output_text", text=answer)]
+                if stop_queued and not second:
+                    # The explicit stop already closed the client's HTTP stream.
+                    return
+                if queued and not second:
+                    (home / "released").touch()
+                    answer = "owned-final-tail"
+                else:
+                    emit("response.output_item.added", item=item, output_index=0)
+                    answer = ("Answer B" if second else "Answer A") if parallel else "The loopback answer"
+                emit("response.output_text.delta", item_id=item["id"], delta=answer, output_index=0, content_index=0)
+                text = "head " + answer if queued and not second else answer
+                item["content"] = [dict(type="output_text", text=text)]
                 emit("response.output_item.done", item=item, output_index=0)
                 usage = dict(input_tokens=10, output_tokens=4, total_tokens=14)
-                emit("response.completed", response=dict(id="owned", usage=usage))
+                emit("response.completed", response=dict(id=response_id, usage=usage))
+                if queued and second:
+                    (home / "followed").touch()
 
         with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -107,6 +129,10 @@ def run(test, codex, attach, parallel):
                 temp = root / "Temp"
                 temp.mkdir()
                 env.update(LOCALAPPDATA=str(base), APPDATA=str(root), TMP=str(temp), TEMP=str(temp), TMPDIR=str(temp))
+            if queued:
+                env["MAICHAT_ISOLATED_QUEUED"] = "1"
+            if stop_queued:
+                env["MAICHAT_ISOLATED_STOP_QUEUED"] = "1"
             if parallel:
                 env["MAICHAT_ISOLATED_PARALLEL"] = "1"
             host = None
@@ -138,5 +164,11 @@ if __name__ == "__main__":
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--attach", action="store_true")
     modes.add_argument("--parallel", action="store_true")
+    parser.add_argument("--queued", action="store_true")
+    parser.add_argument("--stop-queued", action="store_true")
     args = parser.parse_args()
-    run(args.test.absolute(), args.codex.absolute(), args.attach, args.parallel)
+    if args.stop_queued:
+        args.queued = True
+    if args.parallel and args.queued:
+        parser.error("Use --queued and --parallel separately")
+    run(args.test.absolute(), args.codex.absolute(), args.attach, args.parallel, args.queued, args.stop_queued)

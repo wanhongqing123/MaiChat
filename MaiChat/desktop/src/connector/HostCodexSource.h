@@ -55,6 +55,7 @@ class HostCodexConnection final : public QObject {
     HostCodexTransport transport_;
     QString account_, cliVersion_, loginId_;
     bool connecting_ = false;
+    bool attached_ = false;
     void checkAccount(bool canStartLogin);
     void finishConnection();
     void cancelLogin();
@@ -105,6 +106,14 @@ class HostCodexSource final : public QObject, public MaiConversationSource {
     QString workspace_, collaborationMode_, provider_, threadName_, instructions_, summaries_;
     QString turn_, pendingInput_, model_, effort_, notice_, outcome_;
     bool fresh_, needsTitle_;
+    // A previously loaded thread on an external server can ignore resume overrides.
+    bool createdHere_ = false;
+    struct DeferredInput {
+        QString turn;
+        MaiConversationCommand command;
+    };
+    std::optional<DeferredInput> deferred_;
+    void cancelDeferredInput();
     bool resumed_ = false, resuming_ = false, clearing_ = false;
     using Policy = MaiConversationPermissionPolicy;
     std::optional<Policy> policy_;

@@ -226,6 +226,7 @@ void HostCodexConnection::finishConnection() {
 void HostCodexConnection::connectHost(const QString& program, bool attach, const QString& socket) {
     if (ready_ || connecting_ || account_.isEmpty()) return;
     connecting_ = true;
+    attached_ = attach;
     const auto token = ++generation_;
     transport_.start(program, attach, socket, account_);
     QTimer::singleShot(15000, this, [this, token] {
@@ -257,6 +258,13 @@ void HostCodexConnection::reset(const QString& reason) {
 }
 
 void HostCodexConnection::rpc(const QString& method, QJsonObject params, Reply reply) {
+    // Both UI and remote creation/resume use the same per-thread option.
+    // Keep steering in Core's pending queue until the current response finishes.
+    if (method == "thread/start" || method == "thread/resume") {
+        auto config = params.value("config").toObject();
+        config.insert("features.instant_interrupt", false);
+        params.insert("config", config);
+    }
     const auto id = QString::number(++serial_);
     if (requests_.size() >= 64 || !transport_.send({{"id", id}, {"method", method}, {"params", params}}))
         return reply({}, false);
@@ -341,6 +349,7 @@ void HostCodexConnection::begin(QString method, const QJsonObject& params, Creat
         auto src = source(id);
         if (!src) { if (remote) remote({}); return; }
         src->fresh_ = !params.contains("threadId");
+        if (src->fresh_) src->createdHere_ = true;
         src->needsTitle_ = src->fresh_ && title(row).isEmpty();
         src->resumed_ = true;
         src->settings(r);
@@ -425,7 +434,7 @@ void HostCodexSource::rpc(const QString& method, QJsonObject params, HostCodexCo
                          if (self && self->connection_ && self->generation_ == token) reply(r, ok);
                      });
 }
-bool HostCodexSource::busy() const { return clearing_ || resuming_ || !policyRequest_.empty() || !turn_.isEmpty() || !pendingInput_.isEmpty() || !approvals_.isEmpty(); }
+bool HostCodexSource::busy() const { return clearing_ || resuming_ || deferred_ || !policyRequest_.empty() || !turn_.isEmpty() || !pendingInput_.isEmpty() || !approvals_.isEmpty(); }
 QString HostCodexSource::statusText() const {
     if (!questions_.isEmpty()) return tr("等待回答");
     if (!approvals_.isEmpty()) return tr("等待审批");
@@ -493,6 +502,11 @@ void HostCodexSource::close() {
     requestedPolicy_.reset();
     turn_.clear();
     pendingInput_.clear();
+    deferred_.reset();
+}
+void HostCodexSource::cancelDeferredInput() {
+    if (auto input = std::exchange(deferred_, std::nullopt))
+        failure(input->command.requestId, tr("任务已停止或变更，补充消息未提交"));
 }
 void HostCodexSource::failure(const std::string& request, const QString& message) {
     publish(MaiConversationFailure{request, "host_codex_failed", bytes(message)});
@@ -501,6 +515,7 @@ void HostCodexSource::failure(const std::string& request, const QString& message
 }
 void HostCodexSource::updateTurn(const QString& id, qint64 started) {
     if (turn_ == id) return; // Reattachment may repeat the start notification.
+    if (deferred_ && deferred_->turn != id) cancelDeferredInput();
     ++turnRevision_;
     replyItems_.clear();
     outcome_.clear();
@@ -730,7 +745,7 @@ void HostCodexSource::dispatch(MaiConversationCommand cmd) {
     }
     if (auto* send = std::get_if<MaiConversationSend>(&cmd.body)) {
         if (!policyRequest_.empty()) return failure(request, tr("正在切换权限"));
-        if (!pendingInput_.isEmpty() || (send->text.empty() && send->attachmentIds.empty()) ||
+        if (deferred_ || !pendingInput_.isEmpty() || (send->text.empty() && send->attachmentIds.empty()) ||
             !send->quotedMessageId.empty())
             return failure(request, tr("当前会话暂时无法发送"));
         // Use the same typed input for start and steer. Never forward a
@@ -744,6 +759,12 @@ void HostCodexSource::dispatch(MaiConversationCommand cmd) {
         }
         if (!send->text.empty()) input.append(QJsonObject{{"type", "text"}, {"text", text(send->text)}});
         const bool steer = !turn_.isEmpty();
+        if (steer && connection_->attached_ && !createdHere_) {
+            // We cannot change a live external server's sampling policy. Hold
+            // this exact input until a successful, matching turn completion.
+            deferred_ = DeferredInput{turn_, std::move(cmd)};
+            return;
+        }
         pendingInput_ = text(request);
         notice_.clear();
         changed();
@@ -771,6 +792,7 @@ void HostCodexSource::dispatch(MaiConversationCommand cmd) {
     if (auto* stop = std::get_if<MaiConversationInterrupt>(&cmd.body)) {
         if (turn_.isEmpty() || (!stop->turnId.empty() && text(stop->turnId) != turn_))
             return failure(request, tr("当前任务已变化"));
+        cancelDeferredInput();
         rpc("turn/interrupt", {{"threadId", thread_}, {"turnId", turn_}}, [this, request](auto, bool ok) {
             if (!ok) failure(request, tr("无法停止该任务"));
         });
@@ -957,6 +979,14 @@ void HostCodexSource::receive(const QJsonObject& msg) {
                    : state == MaiConversationTurnState::Canceled ? tr("已停止")
                                                                  : tr("失败");
         changed();
+        if (deferred_) {
+            if (state == MaiConversationTurnState::Completed && deferred_->turn == finished && turn_.isEmpty()) {
+                auto input = std::exchange(deferred_, std::nullopt);
+                dispatch(std::move(input->command));
+            } else {
+                cancelDeferredInput();
+            }
+        }
         // Do not reset the foreground catalog or its pagination when a
         // background turn ends. Name changes arrive on this same subscription.
     } else if (method == "thread/name/updated") {
