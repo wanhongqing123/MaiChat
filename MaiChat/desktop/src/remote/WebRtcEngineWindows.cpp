@@ -170,8 +170,10 @@ private:
         if (old && pixels) {
             SetStretchBltMode(dc, HALFTONE);
             SetBrushOrgEx(dc, 0, 0, nullptr);
+            // Avoid forcing a layered-window pass on every tick. CAPTUREBLT can
+            // make the local pointer blink even when the viewer sends no input.
             ok = StretchBlt(dc, 0, 0, output_.width(), output_.height(), desktop,
-                            0, 0, size.width(), size.height(), SRCCOPY | CAPTUREBLT);
+                            0, 0, size.width(), size.height(), SRCCOPY);
             GdiFlush();
             if (ok) mcFrame(peer_, static_cast<unsigned char*>(pixels), output_.width(), output_.height());
             SelectObject(dc, old);
