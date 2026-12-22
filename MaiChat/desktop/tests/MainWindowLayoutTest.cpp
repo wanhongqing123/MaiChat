@@ -323,6 +323,8 @@ class MainWindowLayoutTest : public QObject {
 
 private slots:
     void ordinaryImDividersUseTheCommonRowPolicy();
+    void imAttachmentDividerSpacing_data();
+    void imAttachmentDividerSpacing();
     void sparseConversationOpensAtTheLatestEdge();
     void scrollingNearHistoryPrefetchesWithoutMovingTheReadingAnchorAndCancelsOnSwitch();
     void continuousScrollPreservesWheelStepsAcrossPrepend();
@@ -4425,7 +4427,8 @@ void MainWindowLayoutTest::ordinaryImDividersUseTheCommonRowPolicy() {
     QCOMPARE(rows.size(), 2);
     QVERIFY(!rows[0]->property("showMessageDivider").toBool());
     QVERIFY(rows[1]->property("showMessageDivider").toBool());
-    QCOMPARE(rows[1]->layout()->contentsMargins().top(), UiZoom::s(10));
+    const int lineGap = rows[1]->y() - rows[0]->geometry().bottom() - 1;
+    QCOMPARE(rows[1]->layout()->contentsMargins().top() - UiZoom::s(1), lineGap);
     const QImage pixels = rows[1]->grab().toImage();
     int line = 0;
     for (int x = 8; x < pixels.width() - 8; ++x) {
@@ -4438,6 +4441,77 @@ void MainWindowLayoutTest::ordinaryImDividersUseTheCommonRowPolicy() {
         QVERIFY(QDir().mkpath(capture));
         QVERIFY(window.grab().save(capture + "/ordinary-im.png"));
     }
+}
+
+void MainWindowLayoutTest::imAttachmentDividerSpacing_data() {
+    QTest::addColumn<int>("percent");
+    for (int percent : {100, 125, 150})
+        QTest::newRow(qPrintable(QString::number(percent))) << percent;
+}
+
+void MainWindowLayoutTest::imAttachmentDividerSpacing() {
+    QFETCH(int, percent);
+    const auto previous = UiZoom::factor();
+    const auto reset = qScopeGuard([previous] { UiZoom::setFactor(previous); });
+    UiZoom::setFactor(percent / 100.0);
+    ScopedNotificationSettings settings;
+    ScopedMessageHeaderFont fonts;
+    RemoteIMApplication app("owner", std::make_unique<FakeRemoteIMClient>());
+    app.addContact("peer", "消息间距");
+    RemoteIMMessage message;
+    message.fromUserId = "peer";
+    message.toUserId = "owner";
+    message.text = "我把会议记录整理好了。";
+    app.chatState().appendMessageForRestore(message);
+    auto file = message;
+    file.id = "captioned-file";
+    file.createdAtMillis++;
+    file.fromUserId = "owner";
+    file.toUserId = "peer";
+    file.direction = RemoteIMMessageDirection::Outgoing;
+    file.status = RemoteIMMessageStatus::Sent;
+    file.hasFile = true;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    file.file.fileName = "meeting-notes.md";
+    file.file.localPath = directory.filePath(file.file.fileName);
+    QFile attachment(file.file.localPath);
+    QVERIFY(attachment.open(QIODevice::WriteOnly));
+    QVERIFY(attachment.write("# Notes") > 0);
+    attachment.close();
+    file.file.mimeType = "text/markdown";
+    file.file.sizeBytes = attachment.size();
+    file.text = "这是本周的会议记录。请根据附件整理一下进度，列出已经完成的工作和后续安排。";
+    app.chatState().appendMessageForRestore(file);
+    message.id = "reply";
+    message.createdAtMillis += 2;
+    message.text = "好的，我会按这份记录核对并整理。";
+    app.chatState().appendMessageForRestore(message);
+    message.id = "tail";
+    message.createdAtMillis++;
+    message.text = "还有两项待确认。";
+    app.chatState().appendMessageForRestore(message);
+    MainWindow window(app);
+    window.resize(UiZoom::s(1150), UiZoom::s(740));
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* bubble = window.findChild<QWidget*>("messageBubbleOutgoing");
+    QVERIFY(bubble);
+    auto* row = bubble->parentWidget();
+    auto* list = row->parentWidget()->layout();
+    const auto index = list->indexOf(row);
+    QVERIFY(index > 0 && index + 1 < list->count());
+    auto* next = list->itemAt(index + 1)->widget();
+    QVERIFY(next);
+    QCoreApplication::processEvents();
+    const auto capture = qEnvironmentVariable("MAICHAT_DIVIDER_CAPTURE_DIR");
+    if (!capture.isEmpty()) QVERIFY(window.grab().save(capture + "/file-" + QString::number(percent) + ".png"));
+    const int above = bubble->y() - UiZoom::s(1);
+    const int below = next->y() - row->y() - bubble->geometry().bottom() - 1;
+    qInfo() << "im-spacing" << percent << above << below << row->geometry() << bubble->geometry();
+    QCOMPARE(above, below);
+    QCOMPARE(row->x(), next->x());
+    QCOMPARE(row->width(), next->width());
 }
 
 void MainWindowLayoutTest::sparseConversationOpensAtTheLatestEdge() {

@@ -497,8 +497,9 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
     bubble->setProperty("expandedTextBubble", expandedTextBubble);
     // 普通发送正文按真实排版收窄；字数和换行并不代表它一定需要占满整行。
     // 带引用或交互卡片的气泡继续由其完整子布局决定尺寸。
-    bubble->setProperty("compactTextBubble", outgoing && !hasTool && !hasQuote && !hasPermission && !message.hasImage &&
-                                                 !message.hasFile && !message.hasVideo && !message.hasVoice);
+    const bool plainBody = !hasTool && !hasQuote && !hasPermission && !message.hasImage &&
+                           !message.hasFile && !message.hasVideo && !message.hasVoice;
+    bubble->setProperty("compactTextBubble", outgoing && plainBody);
     applyBubbleWidth(bubble, presentation_.availableWidth, expandedTextBubble);
     // A wrapped tool can be taller than its natural hint. Fixed would cap
     // the bubble at that hint and center it inside the taller measured row.
@@ -513,8 +514,8 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
     const bool standalone = hasPermission && !hasTool && presentation_.logicalMessageId.isEmpty();
     const int verticalPadding = UiZoom::s(standalone ? 1 : 8);
     // The Markdown line box includes leading below the visible text. Share
-    // that space between both sides of an ordinary outgoing text bubble.
-    const int opticalInset = bubble->property("compactTextBubble").toBool()
+    // that space above and below both incoming and outgoing text.
+    const int opticalInset = plainBody
                                  ? qMin(verticalPadding, qRound(UiZoom::textPixels(UiZoom::TextRole::Body) *
                                                                 TypographyTokens::kLineGapRatio / 2))
                                  : 0;
@@ -1390,10 +1391,11 @@ std::function<bool()> ConversationMessageView::actionLease() const {
     const auto current = actions_.isCurrent;
     return [owner, epoch, current] { return owner && owner->actionsEpoch_ == epoch && current && current(); };
 }
-void ConversationMessageView::setDividerVisible(bool visible) {
+void ConversationMessageView::setDividerVisible(bool visible, int topInset) {
+    // Zoom can change the spacing while the same row remains a boundary.
+    layout()->setContentsMargins(0, visible ? topInset : 0, 0, 0);
     if (property("showMessageDivider").isValid() && property("showMessageDivider").toBool() == visible) return;
     setProperty("showMessageDivider", visible);
-    layout()->setContentsMargins(0, visible ? UiZoom::s(10) : 0, 0, 0);
     style()->unpolish(this);
     style()->polish(this);
     updateGeometry();
@@ -1437,7 +1439,8 @@ void ConversationMessageView::bindTimelineDividers(MarkdownView& view) {
             if (!row) continue;
             const bool divided = previous && previous->logicalMessageId() != row->logicalMessageId();
             changed += !row->property("showMessageDivider").isValid() || row->property("showMessageDivider").toBool() != divided;
-            row->setDividerVisible(divided);
+            // Markdown timelines own their inter-item spacing separately from IM.
+            row->setDividerVisible(divided, UiZoom::s(10));
             previous = row;
         }
         if (profile.isValid()) qInfo("conversation_prepare phase=boundaries widgets=%d changed=%d us=%lld",

@@ -127,7 +127,7 @@ public:
     void setTimestamp(const QString& timestamp);
     // One line/inset implementation for IM and both Creator adapters. A
     // logical source message may have several rows; only its first is divided.
-    void setDividerVisible(bool visible);
+    void setDividerVisible(bool visible, int topInset);
     // Only the first rendered member receives the summary. The host owns
     // scrolling and uses the return value to include or omit this whole row.
     bool presentToolGroup(AgentToolGroupWidget* summary, int count, bool expanded);

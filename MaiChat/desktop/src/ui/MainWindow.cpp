@@ -229,9 +229,12 @@ constexpr int kNavIconPixels = 20;
 constexpr int kNavRailIconPixels = 24;
 constexpr int RemoteDesktopStopSendTimeoutMs = 800;
 
-// 分隔线保留在现有行内，避免改变分页边界和消息索引。
+// 列表负责线前留白。线画在下一行内部，行内上边距还要计入线宽。
+int imMessageGap() { return UiZoom::s(12); }
+
 void setMessageRowDivider(QWidget *row, bool visible) {
-  if (auto* message = dynamic_cast<ConversationMessageView*>(row)) message->setDividerVisible(visible);
+  if (auto* message = dynamic_cast<ConversationMessageView*>(row))
+    message->setDividerVisible(visible, imMessageGap() + UiZoom::s(1));
 }
 
 QString imToolGroupMemberKey(const QString &owner, const QString &peer,
@@ -2326,7 +2329,7 @@ void MainWindow::buildUi() {
   messageLayout_->setObjectName(QStringLiteral("messageLayout"));
   const int messageInset = ConversationMessageView::timelineHorizontalInset();
   messageLayout_->setContentsMargins(messageInset, 22, messageInset, 22);
-  messageLayout_->setSpacing(14);
+  messageLayout_->setSpacing(imMessageGap());
   messageScroll_->setWidget(messageContainer_);
   textPool_ = new QWidget(messageScroll_);
   textPool_->hide();
@@ -8231,6 +8234,7 @@ void MainWindow::applyUiZoom(bool showToastPopup) {
 
 // 作用：按当前缩放比例同步固定尺寸控件的几何位置。
 void MainWindow::applyScaledFixedGeometry() {
+  if (messageLayout_) messageLayout_->setSpacing(imMessageGap());
   setMinimumSize(UiZoom::s(980), UiZoom::s(640));
   if (auto *header = findChild<QWidget *>(QStringLiteral("chatHeader"))) {
     header->setFixedHeight(UiZoom::s(44));
