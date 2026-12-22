@@ -360,7 +360,7 @@ private:
     // 两者都是一句话、都自动消失，各建一个只会让它们互相盖住。
     void showToast(const QString& text, int fontPx, int durationMs);
     // 远程桌面入口：可用性随会话选中状态与 WebRTC 是否编译进来变化。
-    void requestRemoteDesktop();
+    void requestRemoteDesktop(QString peerId);
     void requestRemoteDiagnostics();
     void refreshDiagnosticsStatus();
     void updateRemoteDesktopButton();
@@ -492,6 +492,7 @@ private:
     QListWidget* contactsList_ = nullptr;
     QLabel* titleLabel_ = nullptr;
     QLabel* statusLabel_ = nullptr;
+    QPushButton* myComputerButton_ = nullptr;
     QPushButton* remoteDesktopButton_ = nullptr;
     QPushButton* remoteViewerReturnButton_ = nullptr;
     SharingIndicatorBar* sharingIndicator_ = nullptr;

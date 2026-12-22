@@ -247,7 +247,7 @@ class RemoteDesktopControllerTest : public QObject {
 
 private slots:
     void rejectsMissingOrMismatchedMediaCredentialBeforeInviting();
-    void devicePickerSwitchesToOwnAccountAndDiscardsOldReplies();
+    void devicePickerKeepsAccountAndDiscardsOldReplies();
   void sameAccountDevicesUseDistinctMediaParticipants();
   void discoversComputersViaIMWithoutOpeningRoom();
   void targetsOnlyTheSelectedComputer();
@@ -1024,20 +1024,28 @@ void RemoteDesktopControllerTest::sameAccountDevicesUseDistinctMediaParticipants
 }
 
 
-void RemoteDesktopControllerTest::devicePickerSwitchesToOwnAccountAndDiscardsOldReplies() {
+void RemoteDesktopControllerTest::devicePickerKeepsAccountAndDiscardsOldReplies() {
     Harness viewer(HostMode::Attended, false);
     int sequence = 0;
     viewer.controller->setIdGenerator([&sequence] { return QString::number(++sequence); });
-    RemoteDesktopDeviceDialog picker(*viewer.controller, kPeerUser);
+    QString oldQuery;
+    {
+        RemoteDesktopDeviceDialog other(*viewer.controller, kPeerUser);
+        other.show();
+        QTRY_COMPARE(viewer.lastSent().type, Type::Discover);
+        QCOMPARE(viewer.sent.last().peerId, kPeerUser);
+        QCOMPARE(other.windowTitle(), QStringLiteral("对方的电脑"));
+        QVERIFY(!other.findChild<QComboBox*>());
+        oldQuery = viewer.lastSent().sessionId;
+    }
+    RemoteDesktopDeviceDialog picker(*viewer.controller, kHostUser);
     picker.show();
-    auto* scope = picker.findChild<QComboBox*>(QStringLiteral("remoteDeviceAccountScope"));
+    QCOMPARE(picker.windowTitle(), QStringLiteral("我的电脑"));
+    QVERIFY(!picker.findChild<QComboBox*>());
     auto* list = picker.findChild<QListWidget*>(QStringLiteral("remoteDeviceList"));
     auto* button = picker.findChild<QPushButton*>(QStringLiteral("remoteDeviceConnect"));
-    QVERIFY(scope && list && button);
-    QTRY_COMPARE(viewer.lastSent().type, Type::Discover);
-    const QString oldQuery = viewer.lastSent().sessionId;
-    QCOMPARE(scope->count(), 2);
-    scope->setCurrentIndex(1);
+    QVERIFY(list && button);
+    QTRY_COMPARE(viewer.sent.last().peerId, kHostUser);
     QCOMPARE(picker.selectedPeerId(), kHostUser);
     QCOMPARE(viewer.sent.last().peerId, kHostUser);
     QVERIFY(viewer.lastSent().sessionId != oldQuery);

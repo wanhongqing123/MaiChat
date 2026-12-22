@@ -2231,8 +2231,16 @@ void MainWindow::buildUi() {
   addContactButton_->setAccessibleDescription(
       QStringLiteral("发起群聊、添加朋友、连接 Codex 好友或处理好友申请"));
   addContactButton_->setCursor(Qt::PointingHandCursor);
-  // 消息顶栏只保留一个加号，好友申请在同一菜单中处理，避免重复占用标题空间。
+  // 列表入口始终查当前账号，未选择好友或打开群聊时也能使用。
+  myComputerButton_ = makeHeaderIconButton(
+      LineIconKind::Screen, QStringLiteral("我的电脑"), conversationToolbar);
+  myComputerButton_->setObjectName(QStringLiteral("myComputerButton"));
+  myComputerButton_->setAccessibleName(QStringLiteral("我的电脑"));
+  connect(myComputerButton_, &QPushButton::clicked, this, [this] {
+    requestRemoteDesktop(app_.chatState().ownerUserId());
+  });
   conversationHeader->addStretch(1);
+  conversationHeader->addWidget(myComputerButton_, 0);
   conversationHeader->addWidget(addContactButton_, 0);
 
   conversationList_ = new QListWidget(conversationPane);
@@ -2277,12 +2285,14 @@ void MainWindow::buildUi() {
   headerActions->setSpacing(UiZoom::s(12));
   headerActions->addStretch();
   headerLayout->addLayout(headerActions, 0, 2);
-  // 远程桌面入口：跟着当前会话走——正在跟谁聊天就远程谁，无需另选设备。
+  // 私聊入口固定查对方的电脑，不与消息列表的账号范围混用。
   remoteDesktopButton_ = makeHeaderIconButton(
       LineIconKind::Screen, QStringLiteral("远程桌面"), header);
   remoteDesktopButton_->setObjectName(QStringLiteral("remoteDesktopButton"));
-  connect(remoteDesktopButton_, &QPushButton::clicked, this,
-          &MainWindow::requestRemoteDesktop);
+  remoteDesktopButton_->setAccessibleName(QStringLiteral("对方的电脑"));
+  connect(remoteDesktopButton_, &QPushButton::clicked, this, [this] {
+    requestRemoteDesktop(app_.chatState().selectedPeerId());
+  });
   headerActions->addWidget(remoteDesktopButton_);
   remoteViewerReturnButton_ = makeHeaderIconButton(
       LineIconKind::Screen, QStringLiteral("查看远程画面"), header);
@@ -8395,6 +8405,23 @@ void MainWindow::updateRemoteDesktopButton() {
     break;
   }
 
+  // 只让发起这次连接的入口承担取消或断开操作，避免误断另一个账号的会话。
+  const bool active = state != RemoteDesktop::ViewerState::Idle &&
+                      state != RemoteDesktop::ViewerState::Failed;
+  const QString owner = app_.chatState().ownerUserId();
+  const bool ownActive = active && remoteDesktop_->viewerPeerId() == owner;
+  const QString busy = QStringLiteral("请先结束当前远程连接");
+  myComputerButton_->setEnabled(ownActive || (!active && webRtcReady && !owner.isEmpty()));
+  myComputerButton_->setIcon(makeLineIcon(ownActive ? icon : LineIconKind::Screen,
+      ownActive ? color : UiPalette::resolveColor(QColor(QStringLiteral("#525252")))));
+  myComputerButton_->setToolTip(ownActive || !webRtcReady ? tooltip
+      : active ? busy : QStringLiteral("我的电脑"));
+  if (active && (ownActive || remoteDesktop_->viewerPeerId() != peerId)) {
+    enabled = false;
+    tooltip = busy;
+    icon = LineIconKind::Screen;
+    color = UiPalette::resolveColor(QColor(QStringLiteral("#525252")));
+  }
   remoteDesktopButton_->setIcon(makeLineIcon(icon, color));
   remoteDesktopButton_->setToolTip(tooltip);
   remoteDesktopButton_->setEnabled(enabled);
@@ -9058,22 +9085,21 @@ void MainWindow::refreshDiagnosticsStatus() {
   }
 }
 
-void MainWindow::requestRemoteDesktop() {
-  if (!remoteDesktop_)
+void MainWindow::requestRemoteDesktop(QString peerId) {
+  if (!remoteDesktop_ || peerId.isEmpty())
     return;
 
-  // 会话进行中时同一个按钮就是断开入口（连接中点击则取消）。
   if (remoteDesktop_->viewerState() != RemoteDesktop::ViewerState::Idle &&
       remoteDesktop_->viewerState() != RemoteDesktop::ViewerState::Failed) {
-    remoteDesktop_->stopSession();
+    if (remoteDesktop_->viewerPeerId() == peerId)
+      remoteDesktop_->stopSession();
     return;
   }
 
-  const QString peerId = app_.chatState().selectedPeerId();
-  if (peerId.isEmpty())
+  // 弹窗期间可能切换账号或会话。邀请必须发给发现时的账号及明确选择的设备。
+  const QString owner = app_.chatState().ownerUserId();
+  if (owner.isEmpty() || owner != remoteDesktop_->localUserId())
     return;
-
-  // 先通过 IM 发现并明确选择电脑；对方的其他登录端不参与这次邀请。
   QPointer<MainWindow> self(this);
   QPointer<RemoteDesktopDeviceDialog> chooser =
       new RemoteDesktopDeviceDialog(*remoteDesktop_, peerId, this);
@@ -9081,13 +9107,13 @@ void MainWindow::requestRemoteDesktop() {
   if (!self || !chooser)
     return;
   const QString deviceId = chooser->selectedDeviceId();
-  const QString targetPeer = chooser->selectedPeerId();
   chooser->deleteLater();
   if (result != QDialog::Accepted || deviceId.isEmpty() ||
-      app_.chatState().selectedPeerId() != peerId)
+      app_.chatState().ownerUserId() != owner ||
+      (peerId != owner && app_.chatState().selectedPeerId() != peerId))
     return;
   remoteDesktop_->requestView(
-      targetPeer, remoteDesktopPasswords_.value(targetPeer + QLatin1Char('/') + deviceId),
+      peerId, remoteDesktopPasswords_.value(peerId + QLatin1Char('/') + deviceId),
       deviceId);
 }
 

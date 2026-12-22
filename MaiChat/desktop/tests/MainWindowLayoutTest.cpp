@@ -447,6 +447,7 @@ private slots:
     void copiesOriginalMarkdownFromMessageContextMenu();
     void addContactButtonRemainsVisibleWithoutSearch();
     void conversationHeaderNamesActions();
+    void remoteComputerButtonsKeepAccountScope();
     void conversationAddMenuKeepsActionsAndAnchorsToButton();
     void codexFriendOpensOnlyCurrentDeviceRoom();
     void selfAvatarOpensProfileSettings();
@@ -6384,6 +6385,53 @@ void MainWindowLayoutTest::addContactButtonRemainsVisibleWithoutSearch() {
     QCOMPARE(addButtons.first()->parentWidget(), conversations->parentWidget());
     QVERIFY(search->isHidden());
     QVERIFY(contactsSearch->isHidden());
+}
+
+void MainWindowLayoutTest::remoteComputerButtonsKeepAccountScope() {
+    // 使用本地假信令，验证无好友时的入口和选中好友后的两个独立目标。
+    for (bool withFriend : {false, true}) {
+        const QString owner = QStringLiteral("desktop-owner");
+        const QString peer = QStringLiteral("desktop-peer");
+        RemoteIMApplication app(owner, std::make_unique<FakeRemoteIMClient>());
+        if (withFriend) {
+            app.addContact(peer, QStringLiteral("测试好友"));
+            app.selectPeer(peer);
+        }
+        MainWindow window(app);
+        QStringList queries;
+        window.setDesktopSignalSender([&](const QJsonObject& body, std::function<void()> done) {
+            queries << body.value("peer").toString();
+            if (done) done();
+        });
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto* mine = window.findChild<QPushButton*>("myComputerButton");
+        auto* other = window.findChild<QPushButton*>("remoteDesktopButton");
+        auto* add = window.findChild<QPushButton*>("addConversationButton");
+        QVERIFY(mine && other && add && mine->isVisible() && !mine->icon().isNull());
+        QVERIFY(mine->geometry().right() < add->geometry().left());
+        const auto capture = qEnvironmentVariable("MAICHAT_REMOTE_HEADER_CAPTURE");
+        if (withFriend && !capture.isEmpty())
+            QVERIFY(window.grab(QRect(0, 0, window.width(), 140)).save(capture));
+        for (auto* entry : {mine, other}) {
+            if (entry == other && !withFriend) continue;
+            QVERIFY(entry->isEnabled());
+            QString title;
+            QTimer closer; closer.setSingleShot(true);
+            connect(&closer, &QTimer::timeout, &window, [&] {
+                if (auto* dialog = window.findChild<QDialog*>("remoteDesktopDeviceDialog")) {
+                    title = dialog->windowTitle();
+                    dialog->reject();
+                }
+            });
+            closer.start(120);
+            entry->click();
+            QCOMPARE(title, entry == mine ? QStringLiteral("我的电脑") : QStringLiteral("对方的电脑"));
+            QCOMPARE(queries, QStringList{entry == mine ? owner : peer});
+            queries.clear();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        }
+    }
 }
 
 void MainWindowLayoutTest::conversationHeaderNamesActions() {

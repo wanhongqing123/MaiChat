@@ -2,7 +2,6 @@
 // 发现与刷新均由远控控制器通过 IM 完成；选择器只管理本次选择，不修改共享权限。
 #include "ui/RemoteDesktopDeviceDialog.h"
 
-#include <QComboBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
@@ -19,24 +18,19 @@ RemoteDesktopDeviceDialog::RemoteDesktopDeviceDialog(RemoteDesktopController &co
     setProperty("maichatPopupSurface", true);
     setProperty("maichatPopupRole", QStringLiteral("dialog"));
     UiZoom::setStyle(this, QStringLiteral("QWidget#remoteDesktopDeviceDialog{background:#ffffff;}"));
-    setWindowTitle(QStringLiteral("选择远程电脑"));
+    const bool mine = peerId_ == controller_->localUserId();
+    setWindowTitle(mine ? QStringLiteral("我的电脑") : QStringLiteral("对方的电脑"));
     setModal(true);
     resize(440, 360);
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(24, 20, 24, 20);
     layout->setSpacing(12);
-    auto *title = new QLabel(QStringLiteral("选择要连接的电脑"), this);
+    // 入口决定账号，刷新只更新这个账号下的在线设备。
+    auto *title = new QLabel(windowTitle(), this);
+    auto font = title->font();
+    font.setBold(true);
+    title->setFont(font);
     layout->addWidget(title);
-    auto *scope = new QComboBox(this);
-    scope->setObjectName(QStringLiteral("remoteDeviceAccountScope"));
-    scope->addItem(QStringLiteral("对方的电脑"), peerId_);
-    if (peerId_ != controller_->localUserId())
-        scope->addItem(QStringLiteral("我的电脑"), controller_->localUserId());
-    layout->addWidget(scope);
-    connect(scope, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, scope](int) {
-        peerId_ = scope->currentData().toString();
-        refresh();
-    });
     status_ = new QLabel(this);
     status_->setWordWrap(true);
     status_->setObjectName(QStringLiteral("remoteDeviceStatus"));
@@ -119,7 +113,9 @@ void RemoteDesktopDeviceDialog::renderDevices() {
     status_->setText(
         searching_ ? QStringLiteral("正在查找在线的电脑…")
         : devices_->count() == 0
-            ? QStringLiteral("未找到支持的电脑。请确认电脑在线并已更新 MaiChat，再刷新。")
+            ? (peerId_ == controller_->localUserId()
+                ? QStringLiteral("未发现其他在线电脑。请在另一台电脑上用同一账号登录 MaiChat，再刷新。")
+                : QStringLiteral("未发现对方的电脑。请确认对方已在电脑上登录 MaiChat，再刷新。"))
             : QStringLiteral("选择一台可用电脑，连接后仍按该电脑的授权设置确认。"));
 }
 

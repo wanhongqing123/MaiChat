@@ -22,7 +22,7 @@ class RemoteDesktopDeviceDialog final : public QDialog {
     void refresh();
     void renderDevices();
     QPointer<RemoteDesktopController> controller_;
-    QString peerId_;
+    const QString peerId_;
     QLabel *status_ = nullptr;
     QListWidget *devices_ = nullptr;
     QPushButton *connect_ = nullptr;
