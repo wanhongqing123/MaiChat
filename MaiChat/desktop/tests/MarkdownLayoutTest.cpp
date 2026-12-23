@@ -51,6 +51,7 @@ private slots:
     void quoteIsTallerThanItsContent();
     void linkHitTestingFindsHref();
     void selectionReadsBackTheText();
+    void tableShortColumnsSurviveLongValues();
     void tableSelectionReachesEveryColumn_data();
     void tableSelectionReachesEveryColumn();
     void codeFontUsesCompatibleLatinCjkAndBoxAdvances();
@@ -473,6 +474,26 @@ void MarkdownLayoutTest::selectionReadsBackTheText() {
     // 越界的位置要被夹住，不能崩。
     layout.setSelection(-100, 100000);
     QCOMPARE(layout.selectedText(), all);
+}
+
+void MarkdownLayoutTest::tableShortColumnsSurviveLongValues() {
+    const auto table = QStringLiteral("| 序号 | 平台 | 版本 | 函数 | 分类 | 风险 |\n"
+                                      "|---|---|---|---|---|---|\n"
+                                      "| 245 | Mac | 7.1.0 | %1 | 历史版本待确认 | 低 |").arg(QString(440, 'X'));
+    auto layout = laidOut(table, 820);
+    const auto text = layout.selectableText();
+    const int first = text.indexOf("245");
+    QVERIFY(first >= 0);
+    bool sameLine = false;
+    for (int y = 0; !sameLine && y < layout.height(); ++y) {
+        bool left = false;
+        for (int x = 0; x < 120; ++x) {
+            const auto pos = layout.positionAt({qreal(x), qreal(y)});
+            if (pos == first) left = true;
+            if (left && pos == first + 3) { sameLine = true; break; }
+        }
+    }
+    QVERIFY(sameLine);
 }
 
 void MarkdownLayoutTest::tableSelectionReachesEveryColumn_data() {

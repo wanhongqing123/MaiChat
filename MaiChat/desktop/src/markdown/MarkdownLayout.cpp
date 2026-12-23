@@ -682,37 +682,35 @@ private:
         QFont font = bodyFont();
         font.setPixelSize(theme_.tablePixelSize);
 
-        // 先量每列的自然宽度，再按可用宽度等比缩——直接平分的话，
-        // 一列两个字、一列一整句时会难看到没法读。
+        // 按实际字重测量表头。长函数名不能挤掉短列的正文空间：
+        // 先保留内边距和短列所需的宽度，只有剩下的部分按比例分配。
+        const qreal average = avail / columns;
+        const qreal padX = qMin<qreal>(theme_.tableCellPaddingH, average / 6);
+        const qreal padY = theme_.tableCellPaddingV;
         QVector<qreal> natural(columns, 0);
-        for (const QVector<QVector<MarkdownSpan>>& row : block.rows) {
+        QFont headerFont = font;
+        headerFont.setWeight(QFont::DemiBold);
+        for (int index = 0; index < block.rows.size(); ++index) {
+            const auto& row = block.rows[index];
             for (int column = 0; column < row.size(); ++column) {
-                natural[column] = qMax(natural[column], measureSpans(row[column], font));
+                const auto measured = measureSpans(row[column], index ? font : headerFont);
+                natural[column] = qMax(natural[column], qreal(qCeil(measured)) + 2 * padX);
             }
         }
-
-        const qreal padX = theme_.tableCellPaddingH;
-        const qreal padY = theme_.tableCellPaddingV;
-        qreal total = 0;
-        for (int column = 0; column < columns; ++column) total += natural[column] + 2 * padX;
-
-        QVector<qreal> widths(columns, 0);
-        const qreal minimum = qMin<qreal>(avail / columns, theme_.tablePixelSize * 4);
-        if (total <= avail || total <= 0) {
-            const qreal extra = (avail - total) / columns;
-            for (int column = 0; column < columns; ++column) {
-                widths[column] = natural[column] + 2 * padX + qMax<qreal>(extra, 0);
-            }
-        } else {
-            const qreal scale = avail / total;
-            for (int column = 0; column < columns; ++column) {
-                widths[column] = qMax(minimum, (natural[column] + 2 * padX) * scale);
-            }
-            qreal scaled = 0;
-            for (qreal value : widths) scaled += value;
-            if (scaled > avail) {
-                for (int column = 0; column < columns; ++column) widths[column] *= avail / scaled;
-            }
+        const auto minimum = qMin<qreal>(average, theme_.tablePixelSize * 7 + 2 * padX);
+        QVector<qreal> widths(columns);
+        qreal free = avail;
+        qreal demand = 0;
+        for (int column = 0; column < columns; ++column) {
+            widths[column] = qMin(natural[column], minimum);
+            free -= widths[column];
+            demand += natural[column] - widths[column];
+        }
+        for (int column = 0; column < columns; ++column) {
+            if (demand <= 0 || demand <= free)
+                widths[column] = natural[column] + (free - demand) / columns;
+            else
+                widths[column] += (natural[column] - widths[column]) * qMax<qreal>(free, 0) / demand;
         }
 
         qreal tableWidth = 0;
@@ -734,10 +732,8 @@ private:
             for (int column = 0; column < columns; ++column) {
                 const qreal cellWidth = widths[column];
                 if (column < row.size()) {
-                    QFont cellFont = font;
-                    if (header) cellFont.setWeight(QFont::DemiBold);
                     const RunMetrics metrics =
-                        addSpans(row[column], cellFont,
+                        addSpans(row[column], header ? headerFont : font,
                                  header ? theme_.tableHeaderText : theme_.text, cellX + padX,
                                  y + padY, qMax<qreal>(cellWidth - 2 * padX, 1));
                     rowHeight = qMax(rowHeight, metrics.height);

@@ -46,6 +46,7 @@ private slots:
     void keepsSourceForCopying();
     void plainTextIsOneLine();
     void parsesTables();
+    void tablesAfterCaptionsAndNumberedReports();
     void nestsQuotesByDepth();
     void recognizesCallouts();
     void previewPrefixPreservesParsedStylesAndReferences();
@@ -502,6 +503,42 @@ void MarkdownDocumentTest::parsesTables() {
     QCOMPARE(textOf(block.rows[2][1]), QStringLiteral("2"));
     // 单元格里的行内样式要保住。
     QVERIFY(block.rows[1][1][0].styles.testFlag(MarkdownStyle::Bold));
+}
+
+void MarkdownDocumentTest::tablesAfterCaptionsAndNumberedReports() {
+    const QString caption = QStringLiteral("统计如下：\r\n| 场景 | 值 |\r\n| :--- | ---: |\r\n| A | **1** |\r\n\r\n下文");
+    auto doc = MarkdownDocument::parse(caption);
+    QCOMPARE(doc.source(), caption);
+    QCOMPARE(doc.blocks().size(), 3);
+    QCOMPARE(doc.blocks()[1].kind, MarkdownBlockKind::Table);
+    QCOMPARE(doc.blocks()[1].rows.size(), 2);
+    QVERIFY(doc.blocks()[1].rows[1][1].first().styles.testFlag(MarkdownStyle::Bold));
+
+    const QString report = QStringLiteral("格式：平台 | 版本 | 分类\n1. Mac | 7 | **低**\n2. Win | 8 | 中\n\n结束");
+    doc = MarkdownDocument::parse(report);
+    QCOMPARE(doc.source(), report);
+    QCOMPARE(doc.blocks().size(), 2);
+    const auto& table = doc.blocks().front();
+    QCOMPARE(table.kind, MarkdownBlockKind::Table);
+    QCOMPARE(table.rows.size(), 3);
+    QCOMPARE(table.rows[0].size(), 4);
+    QCOMPARE(textOf(table.rows[1][0]), QString("1"));
+    QCOMPARE(textOf(table.rows[2][1]), QString("Win"));
+    QVERIFY(table.rows[1][3].first().styles.testFlag(MarkdownStyle::Bold));
+    QString longReport = QStringLiteral("格式：平台 | 标识 | 函数\n");
+    for (int i = 1; i <= 245; ++i)
+        longReport += QStringLiteral("%1. Win | %2 | %3\n").arg(i).arg(i).arg(QString(320, 'x'));
+    const auto large = MarkdownDocument::parse(longReport);
+    QCOMPARE(large.blocks().size(), 1);
+    QCOMPARE(large.blocks().first().rows.size(), 246);
+    QCOMPARE(textOf(large.blocks().first().rows.last().first()), QString("245"));
+    for (const auto& source : {QStringLiteral("~~~\n") + caption + "\n" + report + "\n~~~",
+                               QStringLiteral("普通列表\n1. a | b | c\n2. d | e | f"),
+                               QStringLiteral("格式：a | b | c\n1. d | e | f\n2. 不完整"),
+                               QStringLiteral("说明\n| a | b |\n|---|文字|\n| c | d |")}) {
+        const auto literal = MarkdownDocument::parse(source);
+        for (const auto& block : literal.blocks()) QVERIFY(block.kind != MarkdownBlockKind::Table);
+    }
 }
 
 void MarkdownDocumentTest::nestsQuotesByDepth() {
