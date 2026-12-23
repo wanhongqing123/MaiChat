@@ -486,6 +486,27 @@ RemoteIMSendReceipt sentMessageReceipt(const QString& jsonPayload) {
     return receipt;
 }
 
+// SDK error 7005 concerns the sent element. The larger download/cache
+// budgets above are not upload limits. Let the SDK decide what it accepts.
+// https://cloud.tencent.com/document/product/269/1671
+TimSdkCompletion mediaSendCompletion(int element, RemoteIMSendCompletion completion) {
+    return [element, completion = std::move(completion)](int code, const QString& description, const QString& payload) {
+        if (!completion) return;
+        if (code == 0) return completion(true, {}, sentMessageReceipt(payload));
+        qWarning().noquote() << QStringLiteral("[im] send failed: code=%1 element=%2").arg(code).arg(element);
+        QString error = description.isEmpty() ? QStringLiteral("IM SDK 操作失败：%1").arg(code) : description;
+        if (code == 7005) {
+            if (element == kElemImage)
+                error = QStringLiteral("图片发送失败，腾讯 IM 单张图片上限为 28 MB。请压缩图片或改用文件发送。（7005）");
+            else if (element == kElemVideo)
+                error = QStringLiteral("视频发送失败，腾讯 IM 单个视频上限为 100 MB。请压缩或分段后重试。（7005）");
+            else
+                error = QStringLiteral("文件发送失败，腾讯 IM 单个文件上限为 100 MB。请压缩或分卷后重试。（7005）");
+        }
+        completion(false, error, {});
+    };
+}
+
 }  // namespace
 
 struct TimSdkRemoteIMClient::MetadataIngress {
@@ -1341,20 +1362,8 @@ void TimSdkRemoteIMClient::sendImageWithOrigin(const QString& peerId, const QStr
     message[QStringLiteral("message_elem_array")] = elems;
     setMessageMetadata(message, origin, QJsonObject(), captionAbove,
                        (hasQuote && !quote.digest.isEmpty()) ? quoteObject(quote) : QJsonObject());
-    api_->sendMessage(
-        cleanPeerId, kConversationTypeC2C, compactJson(message),
-        [completion = std::move(completion)](int code, const QString& description, const QString& jsonPayload) mutable {
-            if (!completion) return;
-            const bool ok = code == 0;
-            if (!ok) {
-                qWarning().noquote() << QStringLiteral("[im] send failed: code=%1 %2").arg(code).arg(description);
-            }
-            RemoteIMSendReceipt receipt = ok ? sentMessageReceipt(jsonPayload) : RemoteIMSendReceipt{};
-            completion(ok,
-                       ok ? QString()
-                          : (description.isEmpty() ? QStringLiteral("IM SDK 操作失败：%1").arg(code) : description),
-                       receipt);
-        });
+    api_->sendMessage(cleanPeerId, kConversationTypeC2C, compactJson(message),
+                      mediaSendCompletion(kElemImage, std::move(completion)));
 }
 
 void TimSdkRemoteIMClient::sendFileWithText(const QString& peerId, const QString& localPath, const QString& fileName,
@@ -1403,20 +1412,8 @@ void TimSdkRemoteIMClient::sendFileWithOrigin(const QString& peerId, const QStri
     message[QStringLiteral("message_elem_array")] = elems;
     setMessageMetadata(message, origin, QJsonObject(), captionAbove,
                        (hasQuote && !quote.digest.isEmpty()) ? quoteObject(quote) : QJsonObject());
-    api_->sendMessage(
-        cleanPeerId, kConversationTypeC2C, compactJson(message),
-        [completion = std::move(completion)](int code, const QString& description, const QString& jsonPayload) mutable {
-            if (!completion) return;
-            const bool ok = code == 0;
-            if (!ok) {
-                qWarning().noquote() << QStringLiteral("[im] send failed: code=%1 %2").arg(code).arg(description);
-            }
-            RemoteIMSendReceipt receipt = ok ? sentMessageReceipt(jsonPayload) : RemoteIMSendReceipt{};
-            completion(ok,
-                       ok ? QString()
-                          : (description.isEmpty() ? QStringLiteral("IM SDK 操作失败：%1").arg(code) : description),
-                       receipt);
-        });
+    api_->sendMessage(cleanPeerId, kConversationTypeC2C, compactJson(message),
+                      mediaSendCompletion(kElemFile, std::move(completion)));
 }
 
 namespace {
@@ -1491,20 +1488,8 @@ void TimSdkRemoteIMClient::sendVideoWithOrigin(const QString& peerId, const Remo
     message[QStringLiteral("message_elem_array")] = elems;
     setMessageMetadata(message, origin, QJsonObject(), captionAbove,
                        (hasQuote && !quote.digest.isEmpty()) ? quoteObject(quote) : QJsonObject());
-    api_->sendMessage(
-        cleanPeerId, kConversationTypeC2C, compactJson(message),
-        [completion = std::move(completion)](int code, const QString& description, const QString& jsonPayload) mutable {
-            if (!completion) return;
-            const bool ok = code == 0;
-            if (!ok) {
-                qWarning().noquote() << QStringLiteral("[im] send failed: code=%1 %2").arg(code).arg(description);
-            }
-            RemoteIMSendReceipt receipt = ok ? sentMessageReceipt(jsonPayload) : RemoteIMSendReceipt{};
-            completion(ok,
-                       ok ? QString()
-                          : (description.isEmpty() ? QStringLiteral("IM SDK 操作失败：%1").arg(code) : description),
-                       receipt);
-        });
+    api_->sendMessage(cleanPeerId, kConversationTypeC2C, compactJson(message),
+                      mediaSendCompletion(kElemVideo, std::move(completion)));
 }
 
 void TimSdkRemoteIMClient::sendVoice(const QString&, const QString&, int, RemoteIMCompletion completion) {

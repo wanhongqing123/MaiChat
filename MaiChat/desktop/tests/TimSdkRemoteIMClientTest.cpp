@@ -298,6 +298,7 @@ private slots:
     void sendsMachineApprovalRequestAndResolutionAsV2CloudInteractions();
     void refusesInvalidMachineApprovalBeforeSdkDispatch();
     void sendsImageWithTextAsSingleMultiElemMessage();
+    void explainsTencentMediaSizeErrors();
     void sendsVideoWithEverySdkRequiredField();
     void sendsVideoWithTextAsSingleMultiElemMessage();
     void machineQuotedTextUsesExistingMetadataEnvelope();
@@ -845,6 +846,28 @@ RemoteIMVideoPayload samplePayload() {
 }
 
 }  // namespace
+
+void TimSdkRemoteIMClientTest::explainsTencentMediaSizeErrors() {
+    auto api = std::make_unique<FakeTimSdkApi>();
+    auto* fake = api.get();
+    TimSdkRemoteIMClient client(std::move(api));
+    client.connectToService(123456, "desktop-user", "sig-value", nullptr);
+    fake->sendCode = 7005;
+    QString error;
+    const auto failed = [&](bool ok, const QString& detail, const RemoteIMSendReceipt&) {
+        QVERIFY(!ok);
+        error = detail;
+    };
+    client.sendFile("peer", "/tmp/owned.txt", "owned.txt", failed);
+    QVERIFY(error.contains("文件") && error.contains("100 MB") && error.contains("7005"));
+    client.sendImage("peer", "/tmp/owned.png", failed);
+    QVERIFY(error.contains("图片") && error.contains("28 MB"));
+    client.sendVideo("peer", samplePayload(), failed);
+    QVERIFY(error.contains("视频") && error.contains("100 MB"));
+    fake->sendCode = 7006;
+    client.sendFile("peer", "/tmp/owned.txt", "owned.txt", failed);
+    QCOMPARE(error, QString("send failed"));
+}
 
 void TimSdkRemoteIMClientTest::sendsVideoWithEverySdkRequiredField() {
     auto api = std::make_unique<FakeTimSdkApi>();
