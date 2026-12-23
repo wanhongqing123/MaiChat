@@ -78,6 +78,12 @@ int fixture() {
             reply({{"rateLimits", QJsonObject{
                 {"primary", QJsonObject{{"windowDurationMins", 300}}},
                 {"secondary", QJsonObject{{"usedPercent",64},{"windowDurationMins",10080},{"resetsAt",1800000000}}}}}});
+        } else if (method == "thread/delete") {
+            if (p["threadId"] != "host-thread") send({{"id", j["id"]}, {"error", QJsonObject{{"code", -32602}}}});
+            else {
+                notify("thread/deleted", {});
+                reply({});
+            }
         } else if (method == "thread/name/set") {
             if (p["threadId"] != "host-thread" || p["name"] == "decline" || p["name"].toString().isEmpty()) {
                 send({{"id", j["id"]}, {"error", QJsonObject{{"code", -32602}}}});
@@ -486,6 +492,30 @@ class HostCodexConnectorTest final : public QObject {
         QCOMPARE(rows.first().toObject()["name"].toString(), QString("Project notes"));
         QCOMPARE(rows.last().toObject()["name"].toString(), QString("Second"));
         QCOMPARE(selected.size(), 0);
+        host.disconnectHost();
+    }
+    void deleteRequiresOwnedThreadAndNativeAcknowledgement() {
+        HostCodexConnection host("owner");
+        QSignalSpy catalog(&host, &HostCodexConnection::catalogPage);
+        QSignalSpy deleted(&host, &HostCodexConnection::threadDeleted);
+        QSignalSpy notice(&host, &HostCodexConnection::notice);
+        host.connectHost(QCoreApplication::applicationFilePath(), false);
+        QTRY_COMPARE(catalog.size(), 1);
+        for (const auto& row : catalog.first().first().toJsonArray()) host.registerThread(row.toObject());
+        host.deleteThread("external");
+        QVERIFY(!notice.isEmpty());
+        notice.clear();
+        host.deleteThread("second-thread");
+        QTRY_VERIFY(!notice.isEmpty());
+        QVERIFY(host.source("second-thread") && !host.source("second-thread")->busy());
+        QVERIFY(deleted.isEmpty());
+        host.deleteThread("host-thread");
+        QTRY_COMPARE(deleted.size(), 1);
+        QVERIFY(!host.session("host-thread"));
+        QVERIFY(host.session("second-thread"));
+        host.refresh();
+        QTRY_COMPARE(catalog.size(), 2);
+        QCOMPARE(catalog.last().first().toJsonArray().size(), 1);
         host.disconnectHost();
     }
     void onlyMaiChatThreadsReachCatalog() {
@@ -1139,6 +1169,16 @@ class HostCodexConnectorTest final : public QObject {
             reopened->dispatch({scope, "after-restart", MaiConversationHistoryRead{}});
             QTRY_COMPARE_WITH_TIMEOUT(inputs, QStringList{"post-clear-marker"}, 10000);
             reopened->close();
+            // Only the disposable loopback thread created by this test is eligible.
+            QSignalSpy deleted(&s, &HostCodexConnection::threadDeleted);
+            s.deleteThread(nativeId);
+            QTRY_COMPARE_WITH_TIMEOUT(deleted.size(), 1, 10000);
+            QVERIFY(!s.session(nativeId));
+            s.disconnectHost();
+            rows.clear();
+            s.connectHost(program, false);
+            QTRY_VERIFY_WITH_TIMEOUT(!rows.isEmpty(), 16000);
+            QVERIFY(rows.first().first().toJsonArray().isEmpty());
         }
         s.disconnectHost();
     }

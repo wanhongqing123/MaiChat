@@ -183,6 +183,10 @@ HostCodexTools::HostCodexTools(HostCodexConnection* host, std::shared_ptr<MaiSha
         timer_.start();
         poll();
     });
+    connect(host, &HostCodexConnection::threadDeleted, this, [this](const QString& id) {
+        QSettings().remove(settingsKey_ + "threads/" + digest(id.toUtf8()));
+        if (store_) scheduler_.start([store = store_, id] { store->cancelSession(id.toStdString()); });
+    });
     scheduler_.setMaxThreadCount(1);
     connect(host, &HostCodexConnection::catalogPage, this, [this](const QJsonArray&, const QString& cursor, bool) {
         catalogReady_ = cursor.isEmpty();

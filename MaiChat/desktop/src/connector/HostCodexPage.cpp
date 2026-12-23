@@ -9,6 +9,7 @@
 #include <QUuid>
 #include "ui/ConversationSourceView.h"
 #include "ui/AppTextInputDialog.h"
+#include "ui/AppMessageDialog.h"
 #include <QRadioButton>
 #include <QRegularExpression>
 #include "ui/UiPalette.h"
@@ -26,6 +27,61 @@
 #include <utility>
 
 namespace {
+// These are presentation-only. A session name or a remote title containing
+// status text must never acquire an icon by matching a string prefix.
+AgentSessionList::Indicator sessionIndicator(HostCodexSource::Status status) {
+    using Status = HostCodexSource::Status;
+    QString description;
+    QColor color;
+    switch (status) {
+        case Status::Idle: return {};
+        case Status::Completed: color = QColor("#168551"); description = QObject::tr("已完成"); break;
+        case Status::Running: color = QColor("#1478db"); description = QObject::tr("执行中"); break;
+        case Status::Question: color = QColor("#ac6500"); description = QObject::tr("等待回答"); break;
+        case Status::Approval: color = QColor("#ac6500"); description = QObject::tr("等待审批"); break;
+        case Status::Deleting: color = QColor("#737373"); description = QObject::tr("正在删除"); break;
+        case Status::Stopped: color = QColor("#737373"); description = QObject::tr("已停止"); break;
+        case Status::Failed: color = QColor("#cf3036"); description = QObject::tr("失败"); break;
+        case Status::SendFailed: color = QColor("#cf3036"); description = QObject::tr("发送失败"); break;
+    }
+    static QHash<int, QIcon> icons;
+    if (!icons.contains(int(status))) {
+        QPixmap image(64, 64);
+        image.fill(Qt::transparent);
+        QPainter painter(&image);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setWindow(0, 0, 24, 24);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(color);
+        painter.drawEllipse(QRectF(1, 1, 22, 22));
+        painter.setBrush(Qt::white);
+        painter.setPen(QPen(Qt::white, 2.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        if (status == Status::Completed) {
+            painter.drawPolyline(QPolygonF{{6.5, 12}, {10.5, 16}, {17.5, 8.5}});
+        } else if (status == Status::Running) {
+            painter.setPen(Qt::NoPen);
+            painter.drawPolygon(QPolygonF{{9, 6}, {18, 12}, {9, 18}});
+        } else if (status == Status::Stopped) {
+            painter.drawRoundedRect(QRectF(9, 9, 6, 6), 1, 1);
+        } else if (status == Status::Approval) {
+            painter.drawPolyline(QPolygonF{{12, 6}, {12, 12}, {16, 14}});
+        } else if (status == Status::Question) {
+            painter.setBrush(Qt::NoBrush);
+            painter.drawArc(QRectF(8.5, 5.5, 7, 7), 160 * 16, -250 * 16);
+            painter.drawLine(12, 13, 12, 14);
+            painter.drawPoint(12, 18);
+        } else if (status == Status::Deleting) {
+            for (int x : {7, 12, 17}) painter.drawPoint(x, 12);
+        } else {
+            painter.drawLine(12, 6, 12, 13);
+            painter.drawPoint(12, 17);
+        }
+        painter.end();
+        icons.insert(int(status), QIcon(image));
+    }
+    return {icons.value(int(status)), description};
+}
+
 // Use the desktop toolbar grid for crisp, neutral icons with a larger hit
 // target. Keep disconnect away from the frequently used catalog actions.
 QPushButton* disconnectButton(QWidget* parent) {
@@ -177,14 +233,14 @@ void HostCodexPage::showEvent(QShowEvent* event) {
 void HostCodexPage::projectCatalog() {
     std::vector<MaiConversationSessionInfo> rows;
     rows.reserve(order_.size());
+    QHash<QString, AgentSessionList::Indicator> indicators;
     for (const auto& id : std::as_const(order_)) {
         const auto source = connection_->source(id);
-        const auto status = source ? source->statusText() : QString();
-        auto title = titles_.value(id);
-        if (!status.isEmpty()) title.prepend(status + " · ");
-        rows.push_back({id.toStdString(), title.toStdString(), directories_.value(id).toStdString()});
+        if (source && source->status() != HostCodexSource::Status::Idle)
+            indicators.insert(id, sessionIndicator(source->status()));
+        rows.push_back({id.toStdString(), titles_.value(id).toStdString(), directories_.value(id).toStdString()});
     }
-    tree_->setCodexSessions(rows);
+    tree_->setCodexSessions(rows, false, indicators);
 }
 
 void HostCodexPage::setRemoteDevices(const QJsonArray& devices) {
@@ -445,6 +501,38 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
         }
         refreshSidebar_();
     };
+    const auto updateDisconnect = [=] {
+        end->setEnabled(tree_->isEnabled() && !connection->hasActiveThreads());
+    };
+    connect(tree_, &AgentSessionList::connectorDeleteRequested, this, [=](const QString& id) {
+        const auto source = connection->source(id);
+        if (!source || !titles_.contains(id)) return;
+        if (source->busy()) return showNotice(tr("请等待对话空闲后再删除"));
+        QPointer<HostCodexPage> owner(this);
+        const auto prompt = tr("删除“%1”及其聊天记录和草稿？此操作无法恢复，工作目录中的文件会保留。")
+                                .arg(titles_.value(id));
+        if (!AppMessageDialog::confirm(this, tr("删除对话"), prompt, tr("删除"), true)) return;
+        // The confirmation dialog can process a sign-out, new turn or reconnect.
+        if (!owner || connection->source(id) != source) return;
+        connection->deleteThread(id);
+    });
+    connect(connection, &HostCodexConnection::threadDeleted, this, [=](const QString& id) {
+        if (sync_ && shares_.contains(id)) sync_->unshareConversation(shares_.take(id));
+        order_.removeAll(id);
+        recent_.removeAll(id);
+        titles_.remove(id);
+        directories_.remove(id);
+        auto* view = views_.take(id);
+        const bool selected = view && pages->currentWidget() == view;
+        if (view) {
+            view->detachSource();
+            pages->removeWidget(view);
+            view->deleteLater();
+        }
+        projectCatalog();
+        if (selected) showLocal();
+        updateDisconnect();
+    });
     connect(tree_, &AgentSessionList::connectorRenameRequested, this,
             [=](QString id, QJsonObject remote) {
         const auto source = connection->source(id);
@@ -562,9 +650,6 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
                 sync_->shareConversation(connection->session(id),title);
         }
     });
-    const auto updateDisconnect = [=] {
-        end->setEnabled(tree_->isEnabled() && !connection->hasActiveThreads());
-    };
     // Only serialize native create/resume requests. Generating an answer,
     // steering and deciding approvals never block selection in another row.
     connect(connection, &HostCodexConnection::openingChanged, this, [=](bool opening) {
@@ -614,6 +699,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     const auto record = [=](const QJsonObject& row) {
         const auto id = row["id"].toString();
         connection->registerThread(row);
+        if (!connection->source(id)) return; // Deleted while a paged catalog was in flight.
         auto title = row["name"].toString().simplified();
         if (title.isEmpty()) title = row["preview"].toString().simplified();
         if (!titles_.contains(id)) order_.append(id);

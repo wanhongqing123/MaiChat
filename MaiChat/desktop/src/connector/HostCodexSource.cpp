@@ -245,6 +245,7 @@ void HostCodexConnection::reset(const QString& reason) {
     for (const auto& session : std::as_const(sessions_)) session->shutdown();
     sessions_.clear();
     catalogIds_.clear();
+    deletedIds_.clear();
     for (const auto& src : std::as_const(sources_)) {
         src->close();
         src->connection_.clear();
@@ -291,7 +292,7 @@ void HostCodexConnection::refresh(const QString& cursor) {
             const auto id = value(row, "id");
             // After thread/revert the server can list both rollouts with
             // one thread ID. Keep only its newest entry across all pages.
-            if (id.isEmpty() || row["originator"] != kConnectorName || catalogIds_.contains(id)) continue;
+            if (id.isEmpty() || deletedIds_.contains(id) || row["originator"] != kConnectorName || catalogIds_.contains(id)) continue;
             catalogIds_.insert(id);
             rows.append(row);
         }
@@ -316,6 +317,7 @@ void HostCodexConnection::registerThread(const QJsonObject& entry) {
 void HostCodexConnection::selectThread(const QString& id) {
     if (!ready_ || selecting_ || (!catalogIds_.contains(id) && !sessions_.contains(id))) return;
     if (auto src = source(id)) {
+        if (src->deleting_) return emit notice(tr("此对话正在删除"));
         if (src->resumed_) return emit selected(id, {});
         if (src->resuming_) return emit notice(tr("会话正在打开，请稍后再试"));
         src->resuming_ = true;
@@ -382,6 +384,34 @@ bool HostCodexConnection::hasActiveThreads() const {
     return false;
 }
 
+void HostCodexConnection::deleteThread(const QString& id) {
+    const auto src = source(id);
+    if (!ready_ || attached_ || !src || !session(id)) return emit notice(tr("对话已不可用"));
+    if (selecting_ || src->busy()) return emit notice(tr("请等待对话空闲后再删除"));
+    src->deleting_ = true;
+    src->changed();
+    rpc("thread/delete", {{"threadId", id}}, [this, id, src](const QJsonObject&, bool ok) {
+        if (source(id) != src) return; // A matching notification may arrive before the RPC result.
+        if (ok) return retireDeletedThread(id);
+        src->deleting_ = false;
+        src->changed();
+        emit notice(tr("Codex 未确认删除，请刷新后重试"));
+    });
+}
+
+void HostCodexConnection::retireDeletedThread(const QString& id) {
+    auto src = sources_.take(id);
+    if (!src) return;
+    // A late list page must not re-share an already deleted conversation.
+    deletedIds_.insert(id);
+    catalogIds_.remove(id);
+    auto routed = sessions_.take(id);
+    emit threadDeleted(id);
+    if (routed) routed->shutdown();
+    src->close();
+    src->connection_.clear();
+}
+
 bool HostCodexConnection::releaseIdleThread(const QString& id) {
     const auto src = source(id);
     if (!src || src->busy() || src->fresh_ || (session(id) && session(id)->hasRemotePorts())) return false;
@@ -408,6 +438,8 @@ void HostCodexConnection::receive(const QJsonObject& msg) {
         if (!params["success"].toBool()) return reset(tr("Codex 登录未完成，请重新连接"));
         return checkAccount(false);
     }
+    if (!msg.contains("id") && method == "thread/deleted" && !attached_ && source(id))
+        return retireDeletedThread(id);
     // A shared background CLI can change its catalog while this page is open.
     // Coalesce notifications and reapply the same originator filter as on login.
     if (!msg.contains("id") && !refreshScheduled_ &&
@@ -447,14 +479,16 @@ void HostCodexSource::rpc(const QString& method, QJsonObject params, HostCodexCo
                          if (self && self->connection_ && self->generation_ == token) reply(r, ok);
                      });
 }
-bool HostCodexSource::busy() const { return clearing_ || renaming_ || resuming_ || deferred_ || !policyRequest_.empty() || !turn_.isEmpty() || !pendingInput_.isEmpty() || !approvals_.isEmpty(); }
-QString HostCodexSource::statusText() const {
-    if (!questions_.isEmpty()) return tr("等待回答");
-    if (!approvals_.isEmpty()) return tr("等待审批");
-    if (!turn_.isEmpty()) return tr("执行中");
-    // Keep admission internal. A pending message must not display a stale turn result.
-    if (!pendingInput_.isEmpty()) return {};
-    return outcome_;
+bool HostCodexSource::busy() const {
+    return deleting_ || clearing_ || renaming_ || resuming_ || deferred_ || !policyRequest_.empty() ||
+           !turn_.isEmpty() || !pendingInput_.isEmpty() || !approvals_.isEmpty() || !questions_.isEmpty();
+}
+HostCodexSource::Status HostCodexSource::status() const {
+    if (deleting_) return Status::Deleting;
+    if (!questions_.isEmpty()) return Status::Question;
+    if (!approvals_.isEmpty()) return Status::Approval;
+    if (!turn_.isEmpty()) return Status::Running;
+    return pendingInput_.isEmpty() ? outcome_ : Status::Idle;
 }
 void HostCodexSource::changed() {
     if (connection_) emit connection_->statusChanged(thread_);
@@ -539,7 +573,7 @@ void HostCodexSource::updateTurn(const QString& id, qint64 started) {
     interrupting_ = false;
     ++turnRevision_;
     replyItems_.clear();
-    outcome_.clear();
+    outcome_ = Status::Idle;
     fresh_ = false;
     turn_ = id;
     turnStarted_ = started > 0 ? started : QDateTime::currentMSecsSinceEpoch();
@@ -728,6 +762,7 @@ void HostCodexSource::dispatch(MaiConversationCommand cmd) {
         incoming.conversationId != scope_.identity.conversationId)
         return;
     const auto request = cmd.requestId;
+    if (deleting_) return failure(request, tr("此对话正在删除"));
     if (clearing_) return failure(request, tr("正在清空上下文，请稍后重试"));
     if (auto* read = std::get_if<MaiConversationHistoryRead>(&cmd.body)) return history(cmd, *read);
     if (auto* read = std::get_if<MaiConversationToolRead>(&cmd.body)) return readShell(request, *read);
@@ -810,7 +845,7 @@ void HostCodexSource::dispatch(MaiConversationCommand cmd) {
             const auto id = steer ? value(r, "turnId") : value(r["turn"].toObject(), "id");
             if (!ok || id.isEmpty()) {
                 pendingInput_.clear();
-                outcome_ = tr("发送失败");
+                outcome_ = Status::SendFailed;
                 return failure(request, tr("未收到 Codex 输入确认，请检查宿主机登录和会话状态"));
             }
             publish(MaiConversationInputTurn{request, bytes(id)});
@@ -1035,9 +1070,8 @@ void HostCodexSource::receive(const QJsonObject& msg) {
                                                           : MaiConversationTurnState::Failed;
         publish(MaiConversationTurnOutcome{bytes(finished), state,
                                            state == MaiConversationTurnState::Failed ? "model_request_failed" : ""});
-        outcome_ = state == MaiConversationTurnState::Completed  ? tr("已完成")
-                   : state == MaiConversationTurnState::Canceled ? tr("已停止")
-                                                                 : tr("失败");
+        outcome_ = state == MaiConversationTurnState::Completed ? Status::Completed
+                   : state == MaiConversationTurnState::Canceled ? Status::Stopped : Status::Failed;
         changed();
         if (deferred_) {
             if (state == MaiConversationTurnState::Completed && deferred_->turn == finished && turn_.isEmpty()) {

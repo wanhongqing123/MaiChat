@@ -3004,15 +3004,16 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         const auto clickRow = [list](int row) {
             QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(row)).center());
         };
-        // The popup must offer only rename, without opening or selecting the row.
+        // Remote rows only allow rename. Local rows also offer confirmed deletion.
         const auto editName = [&](int index, const QString& before, const QString& after) {
+            const bool local = !list->item(index)->data(Qt::UserRole + 10).toString().isEmpty();
             bool edited = false;
             QObject lifetime;
             QTimer::singleShot(60, &lifetime, [&] {
                 auto* popup = QApplication::activePopupWidget();
                 if (!popup) return;
                 const auto buttons = popup->findChildren<QToolButton*>();
-                if (buttons.size() != 1 || !buttons.front()->text().contains("重命名")) return popup->hide();
+                if (buttons.size() != (local ? 2 : 1) || !buttons.front()->text().contains("重命名")) return popup->hide();
                 buttons.front()->click();
                 QTimer::singleShot(60, &lifetime, [&] {
                     auto* dialog = QApplication::activeModalWidget();
@@ -3283,7 +3284,12 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         }
         // Hold A on a permission, send B, refresh the catalog and switch
         // back. A's draft and approval must still belong to the original view.
-        QTRY_VERIFY(list->item(1)->text().contains("等待审批"));
+        const auto hasIndicator = [list](int row, const QString& status) {
+            auto* item = list->item(row);
+            return item && item->data(Qt::AccessibleDescriptionRole) == status && !item->icon().isNull() &&
+                   item->toolTip().contains(status) && !item->text().startsWith(status + " · ");
+        };
+        QTRY_VERIFY(hasIndicator(1, "等待审批"));
         editor->setPlainText("A draft");
         const auto clickThread = [list](int row) {
             QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(row + 1)).center());
@@ -3301,7 +3307,7 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         auto* submit = second->findChild<QPushButton*>("conversationSourceSend");
         QTRY_VERIFY(submit->isEnabled());
         submit->click();
-        QTRY_VERIFY(list->item(2)->text().contains("等待审批"));
+        QTRY_VERIFY(hasIndicator(2, "等待审批"));
         QTRY_VERIFY(next->toPlainText().isEmpty());
         QVERIFY(!reject->isVisible());
         if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".parallel.png"));
@@ -3323,15 +3329,15 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
             if (button->accessibleName() == "停止当前任务") stop = button;
         QVERIFY(stop && stop->isVisible() && stop->isEnabled());
         stop->click();
-        QTRY_VERIFY(list->item(2)->text().contains("已停止"));
-        QVERIFY(list->item(1)->text().contains("等待审批"));
+        QTRY_VERIFY(hasIndicator(2, "已停止"));
+        QVERIFY(hasIndicator(1, "等待审批"));
         clickThread(0);
         QTRY_VERIFY(reject->isVisible());
         auto* approve = view->findChild<QPushButton*>("approvalApproveOnceButton");
         QVERIFY(approve && approve->isEnabled());
         approve->click();
-        QTRY_VERIFY(list->item(1)->text().contains("已完成"));
-        QVERIFY(list->item(2)->text().contains("已停止"));
+        QTRY_VERIFY(hasIndicator(1, "已完成"));
+        QVERIFY(hasIndicator(2, "已停止"));
         QCOMPARE(editor->toPlainText(), QString("A draft"));
         if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".finished.png"));
         QCOMPARE(sharedCatalog.size(),2);
@@ -3451,6 +3457,47 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         QCOMPARE(view->identity().conversationId, std::string("host-thread"));
         QCOMPARE(editor->toPlainText(),QString("A draft"));
         QTRY_COMPARE(view->findChild<MarkdownView*>()->itemCount(), 0);
+        // Cancel first, then remove only the selected managed thread. The
+        // fixture deliberately keeps a stale catalog entry on the next refresh.
+        const auto deleteLocal = [&](bool confirm) {
+            bool handled = false;
+            QObject lifetime;
+            QTimer::singleShot(60, &lifetime, [&] {
+                QTRY_VERIFY_WITH_TIMEOUT(QApplication::activePopupWidget(), 1000);
+                auto* popup = QApplication::activePopupWidget();
+                const auto buttons = popup->findChildren<QToolButton*>();
+                if (buttons.size() != 2 || !buttons.last()->text().contains("删除")) return popup->hide();
+                buttons.last()->click();
+                QTimer::singleShot(60, &lifetime, [&] {
+                    QTRY_VERIFY_WITH_TIMEOUT(QApplication::activeModalWidget(), 1000);
+                    auto* dialog = QApplication::activeModalWidget();
+                    auto* button = dialog->findChild<QPushButton*>(confirm ? "appMessageDanger" : "appMessageCancel");
+                    if (!button) return void(dialog->close());
+                    if (!shot.isEmpty()) dialog->grab().save(shot + ".delete.png");
+                    handled = true;
+                    button->click();
+                });
+            });
+            QTimer::singleShot(3000, &lifetime, [] {
+                if (auto* popup = QApplication::activePopupWidget()) popup->close();
+                if (auto* dialog = QApplication::activeModalWidget()) dialog->close();
+            });
+            auto* row = list->currentItem();
+            if (!row || row->data(Qt::UserRole + 10) != "host-thread") return false;
+            list->viewport()->customContextMenuRequested(list->visualItemRect(row).center());
+            return handled;
+        };
+        QTRY_VERIFY(list->currentItem() && list->currentItem()->data(Qt::UserRole + 10) == "host-thread");
+        QVERIFY(deleteLocal(false));
+        QVERIFY(sync.isShared(room));
+        QCOMPARE(editor->toPlainText(), QString("A draft"));
+        QVERIFY(deleteLocal(true));
+        QTRY_VERIFY(!sync.isShared(room));
+        contacts->click();
+        connector->click();
+        QTest::qWait(250);
+        for (int i = 0; i < list->count(); ++i)
+            QVERIFY(list->item(i)->data(Qt::UserRole + 10) != "host-thread");
         panel->findChild<QPushButton*>("hostCodexDisconnect")->click();
         QTRY_VERIFY(start->isVisible());
         repeat["id"] = 13;

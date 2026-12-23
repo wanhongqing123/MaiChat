@@ -23,6 +23,8 @@ class HostCodexConnection final : public QObject {
     std::function<void(MaiConversationUsage&)> formatUsage;
     void connectHost(const QString& program, bool attach, const QString& socket = {});
     void disconnectHost();
+    // Only the local, confirmed UI calls this for a managed catalog entry.
+    void deleteThread(const QString& id);
     QString defaultWorkspace() const { return HostCodexTransport::defaultWorkspace(account_); }
     // Only the local UI opens the official CLI's short-lived authorization URL.
     std::function<bool(const QUrl&)> openLoginUrl;
@@ -41,6 +43,7 @@ class HostCodexConnection final : public QObject {
     void connectedChanged(bool connected, const QString& status);
     void loginPending();
     void catalogFailed();
+    void threadDeleted(const QString& thread);
     void remoteThreadCreated(const QJsonObject& row);
     void catalogPage(const QJsonArray& data, const QString& nextCursor, bool append);
     void selected(const QString& thread, const QString& title);
@@ -71,7 +74,8 @@ class HostCodexConnection final : public QObject {
     quint64 serial_ = 0, generation_ = 0, catalog_ = 0;
     // Scope catalog admission to this connection. Never infer the creator
     // from a thread's title, working directory or a previous resume.
-    QSet<QString> catalogIds_;
+    QSet<QString> catalogIds_, deletedIds_;
+    void retireDeletedThread(const QString& id);
     bool refreshScheduled_ = false;
     QHash<QString, Reply> requests_;
     QHash<QString, std::shared_ptr<HostCodexSource>> sources_;
@@ -95,7 +99,8 @@ class HostCodexSource final : public QObject, public MaiConversationSource {
     bool busy() const;
     // An unprompted remote creation has no persisted thread/list row yet.
     bool fresh() const { return fresh_; }
-    QString statusText() const;
+    enum class Status { Idle, Running, Completed, Failed, Stopped, SendFailed, Approval, Question, Deleting };
+    Status status() const;
     // Shared by the local composer and authenticated same-account requests.
     using CommandReply = std::function<void(QJsonObject)>;
     // Only explicit commands from the local UI or an authenticated device
@@ -117,7 +122,9 @@ class HostCodexSource final : public QObject, public MaiConversationSource {
     QPointer<HostCodexConnection> connection_;
     const QString thread_;
     QString workspace_, collaborationMode_, provider_, threadName_, catalogTitle_, instructions_, summaries_;
-    QString turn_, pendingInput_, model_, effort_, notice_, outcome_;
+    QString turn_, pendingInput_, model_, effort_, notice_;
+    Status outcome_ = Status::Idle;
+    bool deleting_ = false;
     bool fresh_, needsTitle_;
     // A previously loaded thread on an external server can ignore resume overrides.
     bool createdHere_ = false;

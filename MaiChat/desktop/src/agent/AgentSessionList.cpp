@@ -155,6 +155,13 @@ public:
                                  !index.data(Qt::UserRole).toString().isEmpty() ||
                                  index.data(Qt::UserRole + 1).toBool());
             QRect title = row.adjusted(UiZoom::s(11), 0, -UiZoom::s(hasMenu ? 39 : 9), 0);
+            // Status belongs to the row, never to the editable title.
+            const auto icon = qvariant_cast<QIcon>(index.data(Qt::DecorationRole));
+            if (!icon.isNull()) {
+                const int size = UiZoom::s(16);
+                icon.paint(painter, QRect(title.left(), title.center().y() - size / 2, size, size));
+                title.setLeft(title.left() + size + UiZoom::s(7));
+            }
             // Keep the actual title unchanged for rename and selection.
             const int unread = index.data(Qt::UserRole + 2).toJsonObject()["unread_count"].toInt();
             if (unread > 0) {
@@ -271,6 +278,7 @@ struct AgentSessionList::Runtime {
     QString currentRemote;
     QString currentCodex;
     std::vector<MaiConversationSessionInfo> codexSessions;
+    QHash<QString, Indicator> indicators;
     bool moreCodexSessions = false;
     bool connector = false;
     QJsonArray remoteSessions;
@@ -454,7 +462,12 @@ void AgentSessionList::showSessionMenu(const QPoint& position) {
         ActionPopup popup(this);
         MessageContextMenu::applyStyle(popup);
         auto* rename = popup.addAction(tr("重命名对话"));
-        if (popup.exec(global) == rename && guard) emit connectorRenameRequested(thread, remote);
+        // A remote room is not a local CLI thread. Never offer deletion there.
+        auto* remove = thread.isEmpty() ? nullptr : popup.addAction(tr("删除对话"));
+        const auto* chosen = popup.exec(global);
+        if (!guard || !chosen) return;
+        if (chosen == rename) emit connectorRenameRequested(thread, remote);
+        else if (chosen == remove) emit connectorDeleteRequested(thread);
         return;
     }
     const auto session = item->data(Qt::UserRole).toString();
@@ -622,7 +635,14 @@ void AgentSessionList::refresh() {
                 const auto id = fromUtf8(session.id);
                 auto* item = new QListWidgetItem(session.title.empty() ? QStringLiteral("新对话") : fromUtf8(session.title));
                 item->setData(Qt::UserRole + 10, id);
-                item->setToolTip(fromUtf8(session.model));
+                const auto indicator = runtime_->indicators.value(id);
+                auto hint = fromUtf8(session.model);
+                if (!indicator.icon.isNull()) {
+                    item->setIcon(indicator.icon);
+                    item->setData(Qt::AccessibleDescriptionRole, indicator.description);
+                    hint = hint.isEmpty() ? indicator.description : indicator.description + "\n" + hint;
+                }
+                item->setToolTip(hint);
                 item->setSizeHint(QSize(0, UiZoom::s(42)));
                 runtime_->list->addItem(item);
                 if (id == runtime_->currentCodex) runtime_->list->setCurrentItem(item);
@@ -724,7 +744,9 @@ void AgentSessionList::setRemoteSessions(const QJsonArray& sessions) {
     refresh();
 }
 
-void AgentSessionList::setCodexSessions(const std::vector<MaiConversationSessionInfo>& sessions, bool hasMore) {
+void AgentSessionList::setCodexSessions(const std::vector<MaiConversationSessionInfo>& sessions, bool hasMore,
+                                       const QHash<QString, Indicator>& indicators) {
+    runtime_->indicators = indicators;
     runtime_->codexSessions = sessions;
     keepSidebarOrder(runtime_->codexSessions, runtime_->codexOrder, [](const auto& row) {
         return fromUtf8(row.id);

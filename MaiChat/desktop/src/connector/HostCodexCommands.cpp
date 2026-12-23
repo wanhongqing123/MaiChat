@@ -14,6 +14,7 @@ QJsonObject failed(const QString& error) { return {{"ok", false}, {"error", erro
 
 void HostCodexSource::runCommand(const QString& name, const QString& argument, CommandReply reply, Audience audience) {
     if (!connection_ || !connection_->ready()) return reply(failed(tr("Codex 未连接")));
+    if (deleting_) return reply(failed(tr("此对话正在删除")));
     // A catalog-only thread has no open view. Rename its native record without
     // resuming it, changing selection or submitting a turn.
     if (name == "rename") {
@@ -153,7 +154,7 @@ void HostCodexSource::runCommand(const QString& name, const QString& argument, C
             if (ok) {
                 ++turnRevision_;
                 usage_.reset();
-                outcome_.clear();
+                outcome_ = Status::Idle;
                 notice_.clear();
                 shells_.clear();
                 itemOrder_.clear();

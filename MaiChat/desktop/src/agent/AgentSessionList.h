@@ -3,6 +3,8 @@
 // 对外边界：本文件给出 AgentSessionList 的类型和函数声明；参数、返回值和对象生命周期以此为准。
 #pragma once
 
+#include <QHash>
+#include <QIcon>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
@@ -45,7 +47,9 @@ public:
     void setRemoteSessions(const QJsonArray& sessions);
     void setRemoteDevices(const QJsonArray& devices);
     // Ordinary backend catalog values; no native JSON/store/credentials enter this list.
-    void setCodexSessions(const std::vector<MaiConversationSessionInfo>& sessions, bool hasMore = false);
+    struct Indicator { QIcon icon; QString description; };
+    void setCodexSessions(const std::vector<MaiConversationSessionInfo>& sessions, bool hasMore = false,
+                          const QHash<QString, Indicator>& indicators = {});
     void setCurrentCodex(const QString& originalThreadId);
 
     // 高亮某一项（不发 selected 信号，避免和调用方来回打架）。
@@ -62,6 +66,7 @@ signals:
     void remoteSelected(const QJsonObject& session);
     void deleteSessionRequested(const QString& sessionId);
     void remoteCreateRequested(const QJsonObject& device);
+    void connectorDeleteRequested(const QString& thread);
     void connectorRenameRequested(const QString& thread, const QJsonObject& remote);
     void remoteEditRequested(const QJsonObject& session, bool workspace);
     void remoteDeleteRequested(const QJsonObject& session);
