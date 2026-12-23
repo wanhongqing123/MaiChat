@@ -27,6 +27,7 @@
 #include <QStyle>
 #include <QTimer>
 #include <QUrl>
+#include <QtMath>
 
 #include "agent/RemoteIMToolCardWidget.h"
 #include "markdown/MarkdownLabel.h"
@@ -577,15 +578,9 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
                 bubble);
             imageLabel->setObjectName(QStringLiteral("messageImageLabel"));
             image_ = imageLabel;
-            // 高分屏（DPR>1）按物理分辨率解码并声明
-            // DPR，否则缩略图被绘制层二次放大而发虚； 控件尺寸用逻辑值（物理尺寸 /
-            // DPR）。
-            const qreal thumbDpr = imageLabel->devicePixelRatioF();
-            const QSize targetPixels = (QSizeF(UiZoom::s(280), UiZoom::s(200)) * thumbDpr).toSize();
             // 接收缩略图的可见像素贴齐正文左沿；占位尺寸与发送消息原排布保持稳定。
             imageLabel->setAlignment((outgoing ? Qt::AlignHCenter : Qt::AlignLeft) | Qt::AlignVCenter);
-            // 先按目标尺寸占位，避免解码回来时气泡高度突变把列表顶得乱跳。
-            imageLabel->setMinimumSize((QSizeF(targetPixels) / thumbDpr).toSize());
+            imageLabel->setMinimumSize(UiZoom::s(280), UiZoom::s(200));
             imageLabel->setContextMenuPolicy(Qt::CustomContextMenu);
             connect(imageLabel, &QWidget::customContextMenuRequested, this, [this, imageLabel](const QPoint& position) {
                 showMediaMenu(imageLabel, position, MediaKind::Image);
@@ -1576,11 +1571,22 @@ void ConversationMessageView::refreshAttachment() {
         if (ready) {
             const QPointer<ConversationMessageView> owner(this);
             const quint64 epoch = attachmentEpoch_;
-            const QSize pixels = (QSizeF(UiZoom::s(280), UiZoom::s(200)) * label->devicePixelRatioF()).toSize();
+            const QSize slot = label->minimumSize();
+            const QSize pixels = (QSizeF(slot) * label->devicePixelRatioF()).toSize();
             MessageImageLoader::instance().load(
                 path, pixels, label,
-                [owner, epoch, label](const QPixmap& image) {
-                    if (owner && owner->attachmentEpoch_ == epoch) label->setPixmap(image);
+                [owner, epoch, label, slot](const QPixmap& image) {
+                    if (!owner || owner->attachmentEpoch_ != epoch) return;
+                    // The cache stores physical pixels. Fit a local copy into
+                    // the reserved logical slot so late decodes above the
+                    // viewport cannot reflow history. Keep small images at 1:1.
+                    // QLabel can round the ratio to hundredths. Round up so
+                    // even a fractional fit (600 / 560) stays inside the slot.
+                    const qreal fit = qMax(qreal(image.width()) / slot.width(),
+                                           qreal(image.height()) / slot.height());
+                    auto thumbnail = image;
+                    thumbnail.setDevicePixelRatio(qMax(100, qCeil(fit * 100)) / 100.0);
+                    label->setPixmap(thumbnail);
                 },
                 [owner, epoch] {
                     if (!owner || owner->attachmentEpoch_ != epoch) return;

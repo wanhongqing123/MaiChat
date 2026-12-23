@@ -333,6 +333,7 @@ private slots:
     void streamingToolRunKeepsMountedCardsBounded();
     void foldedTailEntryReadsWithoutWheel_data();
     void foldedTailEntryReadsWithoutWheel();
+    void peerSwitchKeepsTheLatestMessageStableDuringDeferredHistoryFill_data();
     void peerSwitchKeepsTheLatestMessageStableDuringDeferredHistoryFill();
     void attachmentTimestampsStayInsideAndLocalVideoRepairsAnOldPlaceholder();
     void remoteImToolCardUpdatesInPlaceAndRetainsDisclosure();
@@ -7842,8 +7843,11 @@ void MainWindowLayoutTest::incomingImagePixelsAlignWithBodyAndPreview() {
     auto* image = window.findChild<QLabel*>(QStringLiteral("messageImageLabel"));
     QVERIFY(body && image);
     QTRY_VERIFY(!image->pixmap().isNull());
-    // Decode updates QLabel's size hint asynchronously; wait for the ordinary
-    // layout to contain it before measuring a stable preview source.
+    // Cache hits and late decodes must fit the original logical slot,
+    // even when the pixmap needs a fractional pixel ratio.
+    const auto logicalSize = image->pixmap().deviceIndependentSize();
+    QVERIFY(logicalSize.width() <= UiZoom::s(280));
+    QVERIFY(logicalSize.height() <= UiZoom::s(200));
     QTRY_VERIFY(image->width() >= image->pixmap().width() / image->pixmap().devicePixelRatioF() &&
                 image->height() >= image->pixmap().height() / image->pixmap().devicePixelRatioF());
     QCoreApplication::processEvents();
@@ -9799,7 +9803,18 @@ void MainWindowLayoutTest::foldedTailEntryReadsWithoutWheel() {
 
 // Sample geometry on actual viewport paints: an eventual final scroll value alone
 // misses the visible jumps while six-row history batches are being laid out.
+void MainWindowLayoutTest::peerSwitchKeepsTheLatestMessageStableDuringDeferredHistoryFill_data() {
+    QTest::addColumn<bool>("photos");
+    QTest::newRow("text") << false;
+    QTest::newRow("image-history") << true;
+}
+
 void MainWindowLayoutTest::peerSwitchKeepsTheLatestMessageStableDuringDeferredHistoryFill() {
+    QFETCH(bool, photos);
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QImage pixels(1600, 1000, QImage::Format_RGB32);
+    pixels.fill(QColor("#286fce"));
     ScopedNotificationSettings settings;
     ScopedMessageHeaderFont fonts;
     auto client = std::make_unique<FakeRemoteIMClient>();
@@ -9814,6 +9829,18 @@ void MainWindowLayoutTest::peerSwitchKeepsTheLatestMessageStableDuringDeferredHi
             message.toUserId = "owner";
             message.text = QStringLiteral("Owned %1 %2\n\n").arg(peer).arg(i) +
                 QStringLiteral("长正文用于检查切换好友时的原生排版和滚动稳定性。**中文加粗**与 `code`。\n\n").repeated(i % 4 + 1);
+            // One visible photo and several earlier photos complete at
+            // different times as the history batches are prepended.
+            if (photos && i >= 51 && i % 4 == 2) {
+                const auto path = folder.filePath(message.id + ".png");
+                QVERIFY(pixels.save(path));
+                message.text = "Owned screenshot";
+                message.direction = RemoteIMMessageDirection::Outgoing;
+                message.fromUserId = "owner";
+                message.toUserId = peer;
+                message.hasImage = true;
+                message.image = {path, 0, 0, QFileInfo(path).size()};
+            }
             message.createdAtMillis = i;
             app.chatState().appendMessageForRestore(message);
         }
@@ -9843,11 +9870,22 @@ void MainWindowLayoutTest::peerSwitchKeepsTheLatestMessageStableDuringDeferredHi
     scroll->widget()->installEventFilter(&observer);
     for (const QString& peer : {QStringLiteral("b"), QStringLiteral("a"), QStringLiteral("b")}) {
         QList<int> bottoms;
+        QList<QRect> photoRects;
+        bool decoded = false;
         QPointer<MarkdownLabel> latest;
         observer.sample = [&] {
             if (!latest) {
                 for (auto* label : window.findChildren<MarkdownLabel*>())
                     if (label->plainText().startsWith(QStringLiteral("Owned %1 79").arg(peer))) latest = label;
+            }
+            if (photos) {
+                for (auto* image : window.findChildren<QLabel*>("messageImageLabel")) {
+                    if (!image->isVisible()) continue;
+                    const QRect rect(image->mapTo(scroll->viewport(), QPoint()), image->size());
+                    if (!scroll->viewport()->rect().contains(rect.center())) continue;
+                    photoRects.append(rect);
+                    decoded |= !image->pixmap().isNull();
+                }
             }
             if (latest) bottoms.append(latest->mapTo(scroll->viewport(), QPoint(0, latest->height())).y());
         };
@@ -9856,8 +9894,8 @@ void MainWindowLayoutTest::peerSwitchKeepsTheLatestMessageStableDuringDeferredHi
         for (int step = 0; step < 22; ++step) {
             QTest::qWait(16);
             if (!captureDir.isEmpty()) {
-                const QPoint origin = window.mapToGlobal(QPoint());
-                const QPixmap pixels = window.screen()->grabWindow(0, origin.x(), origin.y(), window.width(), window.height());
+                // Only capture this fixture, even when another window overlaps it.
+                const QPixmap pixels = window.grab();
                 QVERIFY(pixels.save(QDir(captureDir).filePath(QStringLiteral("frame-%1.png").arg(frame++, 3, 10, QLatin1Char('0')))));
             }
         }
@@ -9865,6 +9903,12 @@ void MainWindowLayoutTest::peerSwitchKeepsTheLatestMessageStableDuringDeferredHi
         QVERIFY(bottoms.size() >= 2);
         const auto limits = std::minmax_element(bottoms.begin(), bottoms.end());
         qInfo() << "owned_peer_paint_bottoms" << peer << bottoms;
+        if (photos) {
+            QVERIFY(decoded);
+            QVERIFY(!photoRects.isEmpty());
+            qInfo() << "photo_size" << window.devicePixelRatioF() << photoRects.first() << photoRects.size();
+            for (const auto& rect : photoRects) QCOMPARE(rect, photoRects.first());
+        }
         QVERIFY2(*limits.second - *limits.first <= 2,
                  qPrintable(QStringLiteral("Latest message moved %1 px across viewport paints").arg(*limits.second - *limits.first)));
     }
@@ -9874,7 +9918,8 @@ void MainWindowLayoutTest::peerSwitchKeepsTheLatestMessageStableDuringDeferredHi
     app.selectPeer("a"); app.selectPeer("b"); app.selectPeer("a");
     QTest::qWait(250);
     QCOMPARE(app.chatState().selectedPeerId(), QStringLiteral("a"));
-    QCOMPARE(window.findChildren<QWidget*>("messageRowIncoming").size(), 30);
+    QCOMPARE(window.findChildren<QWidget*>("messageRowIncoming").size(), photos ? 23 : 30);
+    QCOMPARE(window.findChildren<QWidget*>("messageRowOutgoing").size(), photos ? 7 : 0);
     // Once the reader leaves the tail, incoming content must not pull them back.
     auto* bar = scroll->verticalScrollBar();
     bar->setValue(bar->maximum() - 160);
