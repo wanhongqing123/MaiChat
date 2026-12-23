@@ -220,6 +220,13 @@ final class MasterChatStateTests: XCTestCase {
         }
     }
 
+    func testConnectorDoesNotClaimExternalToolsAreBuiltIn() {
+        let cards = [(shell: true, phase: "completed", running: false, failed: false),
+                     (shell: false, phase: "unknown", running: false, failed: false)]
+        XCTAssertEqual(ConversationToolSummary.title(cards, external: true), "工具调用 1 次 · Shell 执行 1 次 · 状态未知")
+        XCTAssertEqual(ConversationToolSummary.title(cards), "内置工具调用 1 次 · Shell 执行 1 次 · 状态未知")
+    }
+
     func testToolGroupSummaryUsesExecutionCategoryAndStatusPriority() throws {
         let complete = ["phase": "completed", "running": false, "completed": true] as [String: Any]
         let baseline = ownedToolMessage(try ownedToolCard(key: "owned-complete", fields: complete))

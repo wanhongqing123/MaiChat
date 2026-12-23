@@ -82,7 +82,7 @@ extension AIAssistantModel {
                 let rows: [[String: Any]] = (1...4).map { index in
                     let id = "cx_" + String(index)
                     let part: [String: Any] = ["id": id, "kind": "tool", "state": "completed",
-                        "tool": index < 3 ? "exec_command" : "maichat_session_task_list",
+                        "tool": ["exec_command", "write_stdin", "maichat_get_messages", "maichat_session_task_list"][index - 1],
                         "detailsAvailable": true, "detailRevision": revision]
                     return ["id": id, "sessionId": peer.sessionID, "turnId": "turn", "role": "assistant",
                         "created": 1000 + index, "completed": 2000 + index, "active": false, "parts": [part]]

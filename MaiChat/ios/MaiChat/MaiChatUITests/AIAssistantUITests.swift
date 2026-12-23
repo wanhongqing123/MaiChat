@@ -1167,6 +1167,9 @@ final class AIAssistantUITests: XCTestCase {
         rows.name = "remote-tool-row-margins"; rows.lifetime = .keepAlways; add(rows)
         let shell = app.buttons["conversation-tool-cx_1"]
         XCTAssertTrue(shell.waitForExistence(timeout: 3))
+        XCTAssertEqual(shell.label, "Shell，已完成")
+        XCTAssertEqual(app.buttons["conversation-tool-cx_2"].label, "Shell，已完成")
+        XCTAssertEqual(app.buttons["conversation-tool-cx_3"].label, "maichat_get_messages，已完成")
         XCTAssertEqual(shell.frame.minX, header.frame.minX, accuracy: 1)
         XCTAssertEqual(shell.frame.maxX, header.frame.maxX, accuracy: 1)
         assertAligned()
@@ -1220,7 +1223,7 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertTrue(group.waitForExistence(timeout: 6))
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "git branch")).firstMatch.exists)
         group.tap()
-        let command = app.buttons["shell，已完成"]
+        let command = app.buttons["Shell，已完成"]
         XCTAssertTrue(command.waitForExistence(timeout: 10), policy.label)
         XCTAssertEqual(app.staticTexts["tool-detail-request-count"].label, "只读请求 0")
         command.tap()
@@ -1271,7 +1274,7 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertTrue(group.waitForExistence(timeout: 6))
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "git branch")).firstMatch.exists)
         group.tap()
-        let command = app.buttons["shell，已完成"]
+        let command = app.buttons["Shell，已完成"]
         command.tap()
         XCTAssertTrue(app.staticTexts["/work/project"].waitForExistence(timeout: 6))
         let chat = XCTAttachment(screenshot: app.screenshot())

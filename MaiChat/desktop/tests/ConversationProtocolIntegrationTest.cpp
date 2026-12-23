@@ -1,3 +1,4 @@
+#include "agent/DesktopConversationToolState.h"
 #include "ui/ConversationProtocolPresentation.h"
 #include "MaiAgentConversationProjection.h"
 #include "MaiCodexConversationProjection.h"
@@ -16,11 +17,22 @@
 class ConversationProtocolIntegrationTest final : public QObject {
     Q_OBJECT
 private slots:
+    void toolStatesSurviveRemoteProjection();
     void failureWithoutUserItemReleasesOnlyBoundInput();
     void usageAndFailureMetadataBelongToTheOriginalThread();
     void allThreeSourcesUseOneProtocolAndOneConcreteRow();
     void localPictureReplayUsesTypedKeysOnly();
 };
+void ConversationProtocolIntegrationTest::toolStatesSurviveRemoteProjection() {
+    using State = MaiConversationToolState;
+    QCOMPARE(desktopConversationToolState(State::Pending), QString("pending"));
+    QCOMPARE(desktopConversationToolState(State::Running), QString("running"));
+    QCOMPARE(desktopConversationToolState(State::Completed), QString("completed"));
+    QCOMPARE(desktopConversationToolState(State::Failed), QString("error"));
+    QCOMPARE(desktopConversationToolState(State::Canceled), QString("canceled"));
+    QCOMPARE(desktopConversationToolState(State::Unknown), QString("unknown"));
+}
+
 void ConversationProtocolIntegrationTest::localPictureReplayUsesTypedKeysOnly() {
     const MaiConversationScope scope{{"codex", "owned", "thread"}, 1};
     const auto project = [&](QString key, const QString& marker) {

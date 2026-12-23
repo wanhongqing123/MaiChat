@@ -1,3 +1,4 @@
+#include "agent/DesktopConversationToolState.h"
 #include "agent/DesktopCodexSyncHost.h"
 #include "agent/DesktopCodexBackend.h"
 #include "agent/DesktopSessionSyncCoordinator.h"
@@ -90,9 +91,7 @@ QJsonObject messageJson(const QString& thread, const MaiConversationMessage& mes
                 entry.insert("text", text(part.text));
                 entry.insert("detailRevision", text(part.detailRevision));
             }
-            using State = MaiConversationToolState;
-            entry.insert("state", part.toolState == State::Completed ? "completed" :
-                part.toolState == State::Failed ? "error" : part.toolState == State::Canceled ? "canceled" : "running");
+            entry.insert("state", desktopConversationToolState(part.toolState));
         } else continue;  // Never publish reasoning, paths or tool output.
         parts.append(entry);
     }

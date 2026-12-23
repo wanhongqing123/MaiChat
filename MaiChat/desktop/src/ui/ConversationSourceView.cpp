@@ -1,3 +1,4 @@
+#include "agent/DesktopConversationToolState.h"
 #include "ui/ConversationSourceView.h"
 #include "ui/CodexStatus.h"
 #include "ConversationDiff.h"
@@ -125,14 +126,7 @@ ConversationToolPresentation toolPresentation(const MaiConversationMessage& mess
     tool.displayName = part.toolName == "exec_command" || part.toolName == "write_stdin" ? QStringLiteral("Shell")
                                                                                          : text(part.toolName);
     if (tool.toolName == "commandExecution") tool.displayName = text(part.text);
-    switch (part.toolState) {
-        case MaiConversationToolState::Pending: tool.state = "pending"; break;
-        case MaiConversationToolState::Running: tool.state = "running"; break;
-        case MaiConversationToolState::Completed: tool.state = "completed"; break;
-        case MaiConversationToolState::Failed: tool.state = "error"; break;
-        case MaiConversationToolState::Canceled: tool.state = "canceled"; break;
-        default: tool.state = "unknown"; break;
-    }
+    tool.state = desktopConversationToolState(part.toolState);
     return tool;
 }
 }  // namespace

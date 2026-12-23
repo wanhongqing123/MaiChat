@@ -134,7 +134,12 @@ enum AICreatorMessageProjection {
                 appendMedia(message.id + "-legacy-image-" + String(index), part: nil, path: url.path, type: "image")
             }
         }
-        groupConsecutiveTools(&result, atomicRun: message.isAtomicToolRun)
+        // A single desktop item has the same part/message ID. Use the desktop
+        // summary even before a second tool arrives in the same turn.
+        let standalone = message.parts.count == 1 && message.parts.first?.id == message.id &&
+            message.parts.first?.kind == "tool" && message.turnId?.isEmpty == false
+        groupConsecutiveTools(&result, atomicRun: message.isAtomicToolRun || standalone,
+                              connector: message.sessionId?.hasPrefix("hcx_") == true)
         if message.isLastDisplayFragment && (message.role != "assistant" || (!message.active && message.completed > 0)) {
             let shown = Set(result.compactMap { fragment -> String? in
                 if case .media(let media) = fragment.value.content { return media.path }; return nil
@@ -169,9 +174,16 @@ enum AICreatorMessageProjection {
         return result
     }
 
+    // Match the desktop classification, including display-only historical names.
+    private static let desktopShellTools: Set<String> = [
+        "commandExecution", "exec_command", "write_stdin", "shell", "shell_input",
+        "desktop_process_start", "desktop_process_read", "desktop_process_write", "desktop_process_stop"
+    ]
+
     // One grouping policy for both native sources. Live permission cards
     // remain visible; a different original turn or intervening text ends a run.
-    static func groupConsecutiveTools(_ result: inout [AICreatorDisplayFragment], scopes: [String: String] = [:], atomicRun: Bool = false) {
+    static func groupConsecutiveTools(_ result: inout [AICreatorDisplayFragment], scopes: [String: String] = [:],
+                                      atomicRun: Bool = false, connector: Bool = false) {
         // Group only consecutive tool records. Text, media and activity retain
         // their original positions; expanding a run does not mount every detail.
         for index in result.indices { result[index].group = nil }
@@ -182,15 +194,22 @@ enum AICreatorMessageProjection {
             let tools = run.compactMap { index -> ConversationMessagePresentation.Tool? in
                 if case .tool(let tool) = result[index].value.content { return tool }; return nil
             }
-            // 单次连接器命令也按 IM 的 Shell 组折叠。完整参数只在打开成员后读取。
+            // Keep the raw part (including tool and revision) for detail reads.
+            // Only the desktop row label and its accessibility text use Shell.
             let title: String
-            if atomicRun || run.contains(where: { result[$0].part?.tool == "commandExecution" }) {
-                title = ConversationToolSummary.title(tools.map { tool in
-                    let shell = ["exec_command", "write_stdin", "shell"].contains(tool.name)
+            if atomicRun || connector || run.contains(where: { result[$0].part?.tool == "commandExecution" }) {
+                let cards = zip(run, tools).map { index, tool in
+                    let shell = desktopShellTools.contains(result[index].part?.tool ?? "")
+                    if shell {
+                        var displayed = tool
+                        displayed.name = "Shell"
+                        result[index].value.content = .tool(displayed)
+                    }
                     let phase = tool.completed ? "completed" : tool.pending ? "pending"
                         : tool.status == "已取消" ? "canceled" : "unknown"
                     return (shell: shell, phase: phase, running: tool.running, failed: tool.failed)
-                })
+                }
+                title = ConversationToolSummary.title(cards, external: connector)
             } else {
                 let state = tools.contains { $0.running } ? "运行中" : tools.contains { $0.pending } ? "等待授权"
                     : tools.contains { $0.failed } ? "有失败"
@@ -253,7 +272,7 @@ enum AICreatorMessageProjection {
         let name = part.tool == "commandExecution" ? "shell" : (part.tool ?? "工具")
         return ConversationMessagePresentation.Tool(partID: part.id, name: name,
             status: failed ? "失败" : state == "completed" ? "已完成" : running ? "运行中"
-                : state == "pending" ? "等待授权" : ["canceled", "cancelled"].contains(state) ? "已取消" : state,
+                : state == "pending" ? "等待授权" : ["canceled", "cancelled"].contains(state) ? "已取消" : "状态未知",
             running: running, failed: failed, pending: state == "pending", completed: state == "completed",
             directoryIsRequested: fields.directoryIsRequested, fields: prepared, sourceRevision: part.toolDetailIdentity)
     }

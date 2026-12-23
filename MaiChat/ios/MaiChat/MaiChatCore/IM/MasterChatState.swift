@@ -1537,7 +1537,8 @@ public enum RemoteIMToolTimelineProjection {
 
 /// 两个会话入口使用相同的分类与状态优先级。分组边界仍由各自的原始消息决定。
 public enum ConversationToolSummary {
-    public static func title(_ cards: [(shell: Bool, phase: String, running: Bool, failed: Bool)]) -> String {
+    public static func title(_ cards: [(shell: Bool, phase: String, running: Bool, failed: Bool)],
+                             external: Bool = false) -> String {
         let shell = cards.filter { $0.shell }.count
         let builtin = cards.count - shell
         let rank = cards.map { card -> Int in
@@ -1549,10 +1550,12 @@ public enum ConversationToolSummary {
             return phase == "completed" ? 5 : 4
         }.min() ?? 4
         let state = ["运行中", "等待授权", "有失败", "部分取消", "状态未知", "已完成"][rank]
+        // External Codex can call third-party tools; their names do not imply ownership.
+        let category = external ? "工具调用" : "内置工具调用"
         let title: String
-        if shell == 0 { title = "内置工具调用 \(builtin) 次 · \(state)" }
+        if shell == 0 { title = "\(category) \(builtin) 次 · \(state)" }
         else if builtin == 0 { title = "Shell 执行 \(shell) 次 · \(state)" }
-        else { title = "内置工具调用 \(builtin) 次 · Shell 执行 \(shell) 次 · \(state)" }
+        else { title = "\(category) \(builtin) 次 · Shell 执行 \(shell) 次 · \(state)" }
         return title
     }
 }
