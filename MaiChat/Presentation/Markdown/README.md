@@ -45,3 +45,9 @@ same `MaiMarkdown.c` and single bundled md4c implementation. A canceled call emi
 no further client events and returns the first nonzero client code.
 
 The wrapper and bundled md4c headers/sources must come from the same revision.
+
+For iOS and desktop full documents, a host can pass the UTF-8 offsets of plain
+paragraph line starts to `maiMarkdownTableSource`. It supplies a display-only
+input for one more md4c pass when a caption touches a pipe header or an explicit
+numbered column report is present. Preserve the original source for copying
+and storage. Never pass rendered strings, code blocks, or inline-only input.

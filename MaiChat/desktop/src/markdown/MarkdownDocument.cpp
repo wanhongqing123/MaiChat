@@ -6,6 +6,8 @@
 #include <QByteArray>
 #include <QRegularExpression>
 
+#include <cstdlib>
+#include "MaiMarkdown.h"
 #include "md4c.h"
 #include "md4c-html.h"
 
@@ -28,7 +30,7 @@ struct Builder {
     // 只借用这些位置恢复复制用的 tab，不重新识别围栏、引用或缩进代码语法。
     const char* source = nullptr;
     qsizetype sourceSize = 0;
-    QVector<qsizetype> tableCandidates;
+    QVector<size_t> tableCandidates;
     struct CodeCopyLine {
         QString text;
         int indent = 0;
@@ -671,63 +673,6 @@ int leaveSpan(MD_SPANTYPE type, void* /*detail*/, void* userdata) {
     return 0;
 }
 
-// 只修复 md4c 已判为普通段落的行。保留原始消息，代码块、行内代码和
-// 已识别的表格均不参加转换。补齐结构后仍由同一 md4c 解析单元格和样式。
-QByteArray tablePresentation(const QByteArray& input, const QVector<qsizetype>& starts) {
-    QByteArray result;
-    qsizetype copied = 0;
-    auto line = [&](qsizetype& pos) {
-        const auto end = input.indexOf('\n', pos);
-        const auto start = pos;
-        pos = end < 0 ? input.size() : end + 1;
-        return QByteArrayView(input).sliced(start, pos - start).trimmed();
-    };
-    for (auto start : starts) {
-        if (start < copied) continue;
-        auto pos = start;
-        const auto header = line(pos);
-        if (header.startsWith('|')) {
-            // 紧接说明文字的管道表头会被视为多行段落，缺少独立的表格块。
-            if (!start || !header.endsWith('|') || header.count('|') < 3) continue;
-            auto divider = line(pos);
-            if (!divider.startsWith('|') || !divider.endsWith('|') || divider.count('|') != header.count('|'))
-                continue;
-            static const QRegularExpression rule(QStringLiteral(R"(^\|(?:[ \t]*:?-+:?[ \t]*\|)+$)"));
-            if (!rule.match(QString::fromLatin1(divider)).hasMatch()) continue;
-            result.append(input.constData() + copied, start - copied).append('\n');
-            copied = start;
-            continue;
-        }
-
-        // 仅接受显式的“格式”表头和至少两行连续编号、列数一致的清单。
-        // 普通枚举、列数不一致或分隔符有歧义时保持原来的列表。
-        const auto prefix = header.startsWith("格式：") ? QByteArrayView("格式：") : QByteArrayView("格式:");
-        if (!header.startsWith(prefix)) continue;
-        const auto fields = header.sliced(prefix.size()).trimmed();
-        const auto columns = fields.count('|') + 1;
-        if (columns < 3 || columns > 32 || fields.count(" | ") != columns - 1) continue;
-        QByteArray table = "\n| 序号 | ";
-        table.append(fields).append(" |\n|").append(QByteArray(" --- |").repeated(columns + 1)).append('\n');
-        int count = 0;
-        while (pos < input.size()) {
-            const auto row = line(pos);
-            if (row.isEmpty()) break;
-            const auto number = QByteArray::number(++count);
-            if (!row.startsWith(number + ". ") || row.count('|') != columns - 1 ||
-                row.count(" | ") != columns - 1) {
-                count = 0;
-                break;
-            }
-            table.append("| ").append(number).append(" | ").append(row.sliced(number.size() + 2)).append(" |\n");
-        }
-        if (count < 2) continue;
-        result.append(input.constData() + copied, start - copied).append(table).append('\n');
-        copied = pos;
-    }
-    if (copied) result.append(input.constData() + copied, input.size() - copied);
-    return result;
-}
-
 // 作用：把 Markdown 文本节点和样式写入当前块。
 int onText(MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size, void* userdata) {
     auto* builder = static_cast<Builder*>(userdata);
@@ -736,7 +681,7 @@ int onText(MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size, void* userdata) 
         !builder->inTableCell && (*text == '|' || QByteArrayView(text, size).startsWith("格式"))) {
         const auto offset = quintptr(text) - quintptr(builder->source);
         if (offset < quintptr(builder->sourceSize) && (!offset || builder->source[offset - 1] == '\n'))
-            builder->tableCandidates.append(qsizetype(offset));
+            builder->tableCandidates.append(size_t(offset));
     }
     switch (type) {
         case MD_TEXT_CODE:
@@ -844,12 +789,16 @@ MarkdownDocument MarkdownDocument::parse(const QString& markdown) {
     md_parse(utf8.constData(), static_cast<MD_SIZE>(utf8.size()), &parser, &builder);
 
     if (!builder.tableCandidates.isEmpty()) {
-        const auto presentation = tablePresentation(utf8, builder.tableCandidates);
-        if (!presentation.isEmpty()) {
+        // Only the display parser sees inserted separators. Keep mSource
+        // unchanged for copying, forwarding and storage.
+        size_t length = 0;
+        if (auto* display = maiMarkdownTableSource(utf8.constData(), utf8.size(), builder.tableCandidates.constData(),
+                                                   builder.tableCandidates.size(), &length)) {
             builder = Builder{};
-            builder.source = presentation.constData();
-            builder.sourceSize = presentation.size();
-            md_parse(presentation.constData(), static_cast<MD_SIZE>(presentation.size()), &parser, &builder);
+            builder.source = display;
+            builder.sourceSize = qsizetype(length);
+            md_parse(display, static_cast<MD_SIZE>(length), &parser, &builder);
+            std::free(display);
         }
     }
     document.mBlocks = builder.blocks;

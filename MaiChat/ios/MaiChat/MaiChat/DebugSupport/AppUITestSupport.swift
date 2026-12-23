@@ -586,6 +586,20 @@ private struct AppBarsLayoutUITestRoot: View {
                 if ProcessInfo.processInfo.arguments.contains("--typography-ui-test"), markdown != nil {
                     markdown! += "\n\n# 标题 Heading\n\n你好 Hello，正文与 **加粗 Bold**、*斜体 Italic*。\n\n- 列表正文 List body\n- 保留 `inline code`\n\n> [!NOTE]\n> 引用 Quote\n\n```swift\nlet greeting = \"Hello 你好\"\n```"
                 }
+                if ProcessInfo.processInfo.arguments.contains("--markdown-report-table-ui-test") {
+                    messages.removeAll()
+                    markdown = """
+                    首帧统计
+                    | 场景 | 结果 |
+                    | --- | --- |
+                    | MP4 | 140 ms |
+                    | MSE | 130 ms |
+
+                    格式：平台 | 版本 | 分类
+                    1. Mac | 7.1 | 低
+                    2. Win | 7.2 | 中
+                    """
+                }
                 if ProcessInfo.processInfo.arguments.contains("--markdown-cjk-ui-test") {
                     messages.removeAll()
                     markdown = #"""

@@ -182,3 +182,125 @@ int maiMarkdownParse(const char* source, size_t length, int inlineOnly, MaiMarkd
     free(state.href);
     return state.status ? state.status : result;
 }
+
+// Hosts supply line starts that md4c classified as plain paragraph text.
+// Never inspect a rendered or unescaped string to decide block boundaries.
+typedef struct TableLine { const char* data; size_t size; } TableLine;
+static TableLine tableLine(const char* source, size_t length, size_t* pos) {
+    size_t start = *pos;
+    while (*pos < length && source[*pos] != '\n') ++*pos;
+    size_t end = *pos;
+    if (*pos < length) ++*pos;
+    while (end > start && (source[end-1] == ' ' || source[end-1] == '\t' || source[end-1] == '\r')) --end;
+    return (TableLine){source + start, end - start};
+}
+static size_t tablePipes(TableLine line, int spaced) {
+    size_t count = 0;
+    for (size_t i = 0; i < line.size; ++i) {
+        if (line.data[i] != '|') continue;
+        if (spaced && (i == 0 || i+1 >= line.size || line.data[i-1] != ' ' || line.data[i+1] != ' ')) return 0;
+        ++count;
+    }
+    return count;
+}
+static int tableDivider(TableLine line, size_t columns) {
+    const char* p = line.data;
+    const char* end = p + line.size;
+    if (p == end || *p++ != '|') return 0;
+    for (size_t i = 0; i < columns; ++i) {
+        while (p < end && (*p == ' ' || *p == '\t')) ++p;
+        if (p < end && *p == ':') ++p;
+        if (p == end || *p != '-') return 0;
+        while (p < end && *p == '-') ++p;
+        if (p < end && *p == ':') ++p;
+        while (p < end && (*p == ' ' || *p == '\t')) ++p;
+        if (p == end || *p++ != '|') return 0;
+    }
+    return p == end;
+}
+typedef struct TableBuffer { char* data; size_t size, capacity; } TableBuffer;
+static int appendTableBytes(TableBuffer* out, const char* data, size_t size) {
+    if (!size) return 1;
+    if (size > UINT_MAX - out->size) return 0;
+    size_t needed = out->size + size;
+    if (needed > out->capacity) {
+        size_t capacity = needed > UINT_MAX/2 ? needed : needed * 2;
+        char* next = (char*)realloc(out->data, capacity);
+        if (!next) return 0;
+        out->data = next;
+        out->capacity = capacity;
+    }
+    memcpy(out->data + out->size, data, size);
+    out->size = needed;
+    return 1;
+}
+char* maiMarkdownTableSource(const char* source, size_t length, const size_t* starts,
+                             size_t count, size_t* outputLength) {
+    if (!outputLength) return NULL;
+    *outputLength = 0;
+    if (!source || !starts || length > UINT_MAX) return NULL;
+    TableBuffer out = {0};
+    size_t copied = 0;
+    for (size_t i = 0; i < count; ++i) {
+        size_t start = starts[i], pos = start;
+        if (start < copied || start >= length || (start && source[start-1] != '\n')) continue;
+        TableLine header = tableLine(source, length, &pos);
+        if (!header.size) continue;
+        if (header.data[0] == '|') {
+            // Insert only the missing paragraph break. Check every separator
+            // before allowing a normal line to interrupt the current paragraph.
+            size_t pipes = tablePipes(header, 0);
+            if (!start || header.data[header.size-1] != '|' || pipes < 3 ||
+                !tableDivider(tableLine(source, length, &pos), pipes-1)) continue;
+            if (!appendTableBytes(&out, source + copied, start - copied) || !appendTableBytes(&out, "\n", 1))
+                goto failed;
+            copied = start;
+            continue;
+        }
+
+        // An explicit 格式 heading plus two or more contiguous numbered
+        // rows with the same column count. Roll back on ambiguous lists.
+        const size_t label = sizeof("格式") - 1;
+        if (header.size <= label || memcmp(header.data, "格式", label)) continue;
+        size_t prefix = label;
+        if (header.data[label] == ':') ++prefix;
+        else if (header.size >= label + 3 && !memcmp(header.data + label, "：", 3)) prefix += 3;
+        else continue;
+        while (prefix < header.size && (header.data[prefix] == ' ' || header.data[prefix] == '\t')) ++prefix;
+        TableLine fields = {header.data + prefix, header.size - prefix};
+        size_t pipes = tablePipes(fields, 1);
+        if (pipes < 2 || pipes > 31) continue;
+        const size_t mark = out.size;
+        if (!appendTableBytes(&out, source + copied, start - copied) ||
+            !appendTableBytes(&out, "\n| 序号 | ", sizeof("\n| 序号 | ")-1) ||
+            !appendTableBytes(&out, fields.data, fields.size) || !appendTableBytes(&out, " |\n|", 4)) goto failed;
+        for (size_t n = 0; n < pipes + 2; ++n)
+            if (!appendTableBytes(&out, " --- |", 6)) goto failed;
+        if (!appendTableBytes(&out, "\n", 1)) goto failed;
+        size_t rows = 0;
+        while (pos < length) {
+            TableLine row = tableLine(source, length, &pos);
+            if (!row.size) break;
+            size_t digits = 0, number = 0;
+            while (digits < row.size && digits < 9 && row.data[digits] >= '0' && row.data[digits] <= '9') {
+                number = number * 10 + (size_t)(row.data[digits] - '0');
+                ++digits;
+            }
+            if (number != rows+1 || row.size <= digits+2 || memcmp(row.data+digits, ". ", 2) ||
+                tablePipes(row, 1) != pipes) { rows = 0; break; }
+            if (!appendTableBytes(&out, "| ", 2) || !appendTableBytes(&out, row.data, digits) ||
+                !appendTableBytes(&out, " | ", 3) || !appendTableBytes(&out, row.data+digits+2, row.size-digits-2) ||
+                !appendTableBytes(&out, " |\n", 3)) goto failed;
+            ++rows;
+        }
+        if (rows < 2) { out.size = mark; continue; }
+        if (!appendTableBytes(&out, "\n", 1)) goto failed;
+        copied = pos;
+    }
+    if (!copied || !appendTableBytes(&out, source+copied, length-copied)) goto failed;
+    *outputLength = out.size;
+    return out.data;
+failed:
+    free(out.data);
+    return NULL;
+}

@@ -58,6 +58,12 @@ typedef int (*MaiMarkdownCallback)(const MaiMarkdownEvent* event, void* context)
 // 回调返回任意非0值会立即终止后续事件，并将首个取消值作为此函数结果返回。
 // 仅调用普通解析核心，不访问文件、网络或模型；不保存/更改输入或消息存储。
 int maiMarkdownParse(const char* source, size_t length, int inlineOnly, MaiMarkdownCallback callback, void* context);
+
+// Display-only UTF-8 input for a second full-document pass. Supply ascending
+// byte offsets of plain paragraph line starts from the first parse. NULL keeps
+// the original input. The caller frees the output buffer (not NUL-terminated).
+char* maiMarkdownTableSource(const char* source, size_t length, const size_t* starts,
+                             size_t count, size_t* outputLength);
 #ifdef __cplusplus
 }
 #endif

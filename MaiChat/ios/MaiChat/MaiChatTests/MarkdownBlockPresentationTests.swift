@@ -93,6 +93,37 @@ final class MarkdownBlockPresentationTests: XCTestCase {
         XCTAssertTrue(continuation.attributed.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
     }
 
+    func testTableImmediatelyAfterCaption() throws {
+        let source = "中位数：\r\n| 场景 | 值 |\r\n| :--- | ---: |\r\n| A | **1** |\r\n\r\n下文"
+        let doc = MarkdownDocumentPresentation.parse(source)
+        XCTAssertEqual(doc.source, source)
+        XCTAssertEqual(doc.blocks.count, 3)
+        guard case .table(let table) = try XCTUnwrap(doc.blocks.dropFirst().first).kind else {
+            return XCTFail("Expected caption followed by a table")
+        }
+        XCTAssertEqual(table.headers.map(\.text), ["场景", "值"])
+        XCTAssertEqual(table.rows.first?.map(\.text), ["A", "1"])
+        XCTAssertTrue(table.rows[0][1].attributed.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
+    }
+
+    func testNumberedReportPreservesAllRowsAndLiteralExamples() throws {
+        let source = "格式：平台 | 版本 | 分类\n" + (1...245).map { "\($0). Mac | 7 | 低" }.joined(separator: "\n")
+        let doc = MarkdownDocumentPresentation.parse(source)
+        XCTAssertEqual(doc.source, source)
+        guard case .table(let table) = try XCTUnwrap(doc.blocks.first).kind else {
+            return XCTFail("Expected numbered report")
+        }
+        XCTAssertEqual(table.headers.map(\.text), ["序号", "平台", "版本", "分类"])
+        XCTAssertEqual(table.rows.count, 245)
+        XCTAssertEqual(table.rows.last?.map(\.text), ["245", "Mac", "7", "低"])
+        for text in ["~~~\n\(source)\n~~~", "普通列表\n1. a | b | c\n2. d | e | f",
+                     "格式：a | b | c\n1. a | b | c\n2. 不完整", "说明\n| a | b |\n|---|文字|\n| c | d |"] {
+            for block in MarkdownDocumentPresentation.parse(text).blocks {
+                if case .table = block.kind { XCTFail("Literal content must not become a table") }
+            }
+        }
+    }
+
     func testEscapedAndCodePipesKeepCellsAndAlignment() throws {
         let source = "| **same** | `same` |\n| :---: | ---: |\n| a\\|b | `c\\|d` |"
         let doc = MarkdownDocumentPresentation.parse(source)

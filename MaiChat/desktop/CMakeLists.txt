@@ -340,6 +340,7 @@ endif()
 # 反过来它又不能放进 remote_im_desktop_ui——maichat_agent 在那一层下面，也要用。
 # 所以放在最底下，谁都能依赖，它谁也不依赖。
 add_library(maichat_markdown
+  ../Presentation/Markdown/MaiMarkdown.c
   src/markdown/MarkdownDocument.h
   src/markdown/MarkdownDocument.cpp
   src/markdown/MarkdownTheme.h
@@ -353,7 +354,7 @@ add_library(maichat_markdown
   src/markdown/MarkdownLabel.h
   src/markdown/MarkdownLabel.cpp
 )
-target_include_directories(maichat_markdown PUBLIC src)
+target_include_directories(maichat_markdown PUBLIC src PRIVATE ../Presentation/Markdown)
 target_link_libraries(maichat_markdown PUBLIC Qt6::Core Qt6::Gui Qt6::Widgets PRIVATE mai_md4c)
 
 include(cmake/MaiPresentationFoundation.cmake)

@@ -1,4 +1,4 @@
-// 文件作用：把共享md4c的完整事件投影为原生块模型，不逐行扫描或二次解析正文。
+// 文件作用：把共享md4c的完整事件投影为原生块模型，仅在共享模块识别出缺少结构标记的表格时重新排版。
 import Foundation
 internal import MaiMarkdownC
 
@@ -69,6 +69,13 @@ public struct MarkdownDocumentPresentation: Sendable {
         }
         let builder = MarkdownBlockBuilder(source: source)
         for event in events { builder.receive(event) }
+        // Use offsets from the same buffer as the second pass. Original text
+        // still owns copying, forwarding, history and message identity.
+        if let display = builder.tableSource(), let repaired = NativeMarkdown.events(display, inlineOnly: false) {
+            let rendered = MarkdownBlockBuilder(source: display)
+            for event in repaired { rendered.receive(event) }
+            return Self(source: source, blocks: rendered.blocks(), parsed: true)
+        }
         return Self(source: source, blocks: builder.blocks(), parsed: true)
     }
 }
@@ -121,6 +128,18 @@ private final class MarkdownBlockBuilder {
     var roots: [MarkdownBlockNode] = []
     var stack: [MarkdownBlockNode] = []
     var nextID = 0
+    private var tableCandidates: [Int] = []
+
+    func tableSource() -> String? {
+        guard !tableCandidates.isEmpty else { return nil }
+        return source.withUnsafeBytes { buffer -> String? in
+            var length = 0
+            guard let display = maiMarkdownTableSource(buffer.baseAddress?.assumingMemoryBound(to: CChar.self),
+                buffer.count, tableCandidates, tableCandidates.count, &length) else { return nil }
+            defer { free(display) }
+            return String(decoding: UnsafeRawBufferPointer(start: display, count: length), as: UTF8.self)
+        }
+    }
 
     init(source: String) { self.source = Array(source.utf8) }
 
@@ -139,6 +158,14 @@ private final class MarkdownBlockBuilder {
         } else if event.kind == Int32(MaiMarkdownLeaveBlock.rawValue) {
             if stack.last?.block == event.block { stack.removeLast() }
         } else if event.kind == Int32(MaiMarkdownText.rawValue), let current = stack.last {
+            // Only an unescaped paragraph line can introduce a missing table.
+            // Do not reinterpret code, list contents or decoded entity text.
+            if current.block == Int32(MaiMarkdownParagraph.rawValue), event.styles == 0,
+               let offset = event.sourceOffset, offset < source.count,
+               offset == 0 || source[offset - 1] == 10,
+               source[offset] == 124 || event.text.hasPrefix("格式") {
+                tableCandidates.append(offset)
+            }
             var node = current
             if current.block == Int32(MaiMarkdownListItem.rawValue) {
                 // md4c omits P enter/leave in tight items. Group only the text

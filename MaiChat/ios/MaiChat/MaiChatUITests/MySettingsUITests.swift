@@ -1038,6 +1038,27 @@ final class MySettingsUITests: XCTestCase {
         capture(app, "light-creation-markdown")
     }
 
+    @MainActor func testReportTablesInIMAndCreationCenter() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--markdown-breaks-ui-test", "--markdown-report-table-ui-test"]
+        app.launch()
+        defer { app.terminate() }
+        func check(_ label: String) {
+            for cell in ["场景", "MP4", "MSE", "序号", "平台", "Win"] {
+                XCTAssertTrue(app.staticTexts[cell].firstMatch.waitForExistence(timeout: 8), cell)
+            }
+            capture(app, label)
+        }
+        let peer = app.buttons["im-conversation-bars-peer-34"]
+        XCTAssertTrue(peer.waitForExistence(timeout: 15))
+        peer.tap()
+        check("im-report-table")
+        app.buttons["返回会话列表"].tap()
+        app.buttons["创作中心"].tap()
+        check("creator-report-table")
+    }
+
     @MainActor func testMarkdownTableBreaksInIMAndCreationCenter() {
         continueAfterFailure = false
         let app = XCUIApplication()
