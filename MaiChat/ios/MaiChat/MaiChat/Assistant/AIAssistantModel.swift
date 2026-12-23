@@ -6,6 +6,7 @@ import Foundation
 import Darwin
 import CoreImage
 import CryptoKit
+import SQLite3
 import ImageIO
 import MaiChatCore
 import Photos
@@ -2086,6 +2087,14 @@ enum AISteeringImportCachePolicy {
 }
 
 // 普通 actor 使用后台执行器。数据库、原生核心、Keychain 和文件都不在 MainActor。
+struct AITextCapsuleRow: Identifiable, Sendable {
+    let id: Int
+    let speaker: String
+    let body: String
+    let created: Int64
+    var label: String { speaker == "user" ? "我" : "助手" }
+}
+
 actor AIAssistantBackend {
     private let address: UInt
     private var settings = AIModelSettings()
@@ -2162,14 +2171,81 @@ actor AIAssistantBackend {
         }
     }
 
+    // 由本地后端 actor 串行写入，既不读取好友记录，也不跟随 Codex 的 clear 删除。
+    private var capsuleOwner = ""
+    private var capsuleFailures = Set<String>()
+
+    private func openCapsule() throws -> OpaquePointer {
+        try checkLifecycle()
+        guard let root, !capsuleOwner.isEmpty,
+              let db = maiCapsuleOpen(root.appendingPathComponent("MaiChatTextCapsule.sqlite").path)
+        else { throw AIBackendError(message: "无法打开本机时光胶囊") }
+        return db
+    }
+
+    private func archiveText(_ page: [AIMessage], session: String, history: Bool) {
+        guard !session.isEmpty, !capsuleOwner.isEmpty, !page.isEmpty else { return }
+        do {
+            let db = try openCapsule()
+            defer { sqlite3_close(db) }
+            guard sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else {
+                throw AIBackendError(message: "时光胶囊暂时不可用")
+            }
+            for message in page.reversed() {
+                guard ["user", "assistant"].contains(message.role), !message.id.isEmpty,
+                      message.questionProjection != true,
+                      message.sessionId == nil || message.sessionId == session else { continue }
+                let body = message.parts.compactMap { $0.kind == "text" ? $0.text : nil }.joined(separator: "\n")
+                guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                guard maiCapsuleWrite(db, capsuleOwner, "creator", session, message.id, message.created,
+                    message.role, body, Int32(body.utf8.count), history ? 1 : 0) != 0 else {
+                    throw AIBackendError(message: "文字未能写入时光胶囊")
+                }
+            }
+            guard sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK else {
+                throw AIBackendError(message: "文字未能写入时光胶囊")
+            }
+        } catch { capsuleFailures.insert(session) }
+    }
+
+    func capsuleRows(session: String) throws -> [AITextCapsuleRow] {
+        let db = try openCapsule()
+        defer { sqlite3_close(db) }
+        guard let stmt = maiCapsuleRead(db, capsuleOwner, "creator", session) else {
+            throw AIBackendError(message: "无法读取时光胶囊")
+        }
+        defer { sqlite3_finalize(stmt) }
+        var rows: [AITextCapsuleRow] = []
+        while true {
+            let result = sqlite3_step(stmt)
+            if result == SQLITE_DONE { return rows }
+            guard result == SQLITE_ROW else { throw AIBackendError(message: "无法读取时光胶囊") }
+            rows.append(.init(id: rows.count, speaker: String(cString: sqlite3_column_text(stmt, 0)),
+                body: String(cString: sqlite3_column_text(stmt, 1)), created: sqlite3_column_int64(stmt, 2)))
+        }
+    }
+
     private func requestAgentOperation(_ operation: String, values: [String: Any] = [:], force: Bool = false) throws
         -> AIResponse
     {
+        if operation == "clear", let id = values["session"] as? String, capsuleFailures.contains(id) {
+            throw AIBackendError(message: "本机时光胶囊有文字未保存，已保留当前对话。请检查可用空间。")
+        }
         let data = try requestAgentData(operation, values: values, force: force)
         let decoded = try JSONDecoder().decode(AIResponse.self, from: data)
         guard decoded.ok else { throw AIBackendError(message: decoded.error ?? "操作失败",
             definitive: AIOutgoingInputAcceptance.rejectionIsDefinitive(operation: operation, errorCode: decoded.errorCode),
             code: decoded.errorCode) }
+        if let session = values["session"] as? String, !session.isEmpty {
+            if operation == "delete", let db = try? openCapsule() {
+                _ = maiCapsuleErase(db, capsuleOwner, "creator", session)
+                sqlite3_close(db)
+                capsuleFailures.remove(session)
+            } else if operation != "clear" {
+                archiveText((decoded.messages ?? []) + (decoded.messageUpdates ?? []),
+                            session: session, history: operation == "messages_page")
+            }
+        }
         return decoded
     }
 
@@ -2321,6 +2397,7 @@ actor AIAssistantBackend {
         #endif
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         root = directory
+        capsuleOwner = accountUserID.isEmpty ? "guest" : accountUserID
         let file = directory.appendingPathComponent("settings.json")
         if FileManager.default.fileExists(atPath: file.path) {
             settings = try JSONDecoder().decode(AIModelSettings.self, from: Data(contentsOf: file))
@@ -3517,6 +3594,10 @@ final class AIAssistantModel: ObservableObject {
                 let changed = self.pendingRemotePushSessions
                 self.pendingRemotePushSessions.removeAll()
                 if changed.isEmpty { break }
+                // 后台本机会话没有可见页面，也要接收存储变更。读取走同一后端，不切换选中项。
+                for id in changed where !id.isEmpty && (id != self.selected || self.selectedRemote != nil) {
+                    _ = try? await self.backend.snapshot(session: id, limit: Self.recentMessageCount, force: true)
+                }
                 await self.pushLocalSessions(changed)
                 if self.pendingRemotePushSessions.isEmpty { break }
             }
@@ -7017,6 +7098,22 @@ final class AIAssistantModel: ObservableObject {
         await action("stop", values: ["turnId": turn])
     }
 
+    @Published private(set) var capsuleDraftGeneration = 0
+    private(set) var capsuleDraftText = ""
+    func capsuleRows(for id: String) async throws -> [AITextCapsuleRow] {
+        guard selectedRemote == nil, selected == id, !id.isEmpty else { throw CancellationError() }
+        let rows = try await backend.capsuleRows(session: id)
+        guard self === Self.shared, selectedRemote == nil, selected == id else { throw CancellationError() }
+        return rows
+    }
+
+    func importCapsule(_ rows: [AITextCapsuleRow], into id: String) {
+        guard self === Self.shared, selectedRemote == nil, selected == id, !id.isEmpty, !rows.isEmpty else { return }
+        capsuleDraftText = "以下是此前对话的文字记录，供恢复上下文参考。\n\n" +
+            rows.reversed().map { "【" + $0.label + "】\n" + $0.body }.joined(separator: "\n\n")
+        capsuleDraftGeneration += 1
+    }
+
     func action(_ op: String, values: [String: String] = [:]) async {
         if selectedRemote == nil && ["stop", "delete", "clear"].contains(op) {
         }
@@ -7078,8 +7175,15 @@ final class AIAssistantModel: ObservableObject {
                 firstMessageSessionID = ""
                 emptyDraftToken = UUID()
             }
-            if op == "clear", selected == target {
-                messages = []; historyLoaded = true
+            if op == "clear", selectedRemote == nil, selected == target {
+                // 清空时会话 ID 不变，旧的增量投影和分页不能再把文字插回空列表。
+                selectionGeneration &+= 1
+                discardHistoryPreparation()
+                clearQuestionConversationState()
+                questionMessages = []
+                hasOlderMessages = false
+                messages = []
+                historyLoaded = true
                 quotedMessage = nil
             }
             await refresh(force: true)
@@ -7420,6 +7524,12 @@ final class AIAssistantModel: ObservableObject {
     var screenFrameCurrentAccountID: String {
         #if DEBUG && targetEnvironment(simulator)
         if let accountID = uiTestSupport.screenFrameAccountID { return accountID }
+        // 本机模拟模型测试也走正常发件箱，隔离账号与临时工作区同寿命。
+        if ProcessInfo.processInfo.arguments.contains("--ai-ui-test"),
+           ProcessInfo.processInfo.arguments.contains("--capsule-ui-test"),
+           let id = ProcessInfo.processInfo.environment["MAICHAT_AI_TEST_ID"], UUID(uuidString: id) != nil {
+            return "capsule-" + id
+        }
         #endif
         guard let appState = AIMobileHostToolProvider.shared.appState else { return "" }
         return appState.maiChatAccountID.isEmpty ? appState.masterUserID : appState.maiChatAccountID

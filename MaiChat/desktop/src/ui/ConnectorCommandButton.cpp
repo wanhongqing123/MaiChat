@@ -117,7 +117,7 @@ void ConnectorCommandButton::run(const QString& name, const QString& argument, b
     if ((name == "clear" && supported_.isEmpty()) || (name == "goal" && arg == "clear")) {
         const bool clear = name == "clear";
         if (!AppMessageDialog::confirm(this, clear ? tr("清空当前会话") : tr("清除当前目标"),
-                clear ? tr("将清空当前对话的上下文和历史，保留会话 ID、工作目录和磁盘文件。") :
+                clear ? tr("将清空当前对话的上下文和历史，本机时光胶囊保留文字，会话 ID、工作目录和磁盘文件保留。") :
                         tr("确认移除当前会话的目标？"), tr("确认"), true)) return;
         if (!guard || scope != identity_ || !isVisible()) return;
     }

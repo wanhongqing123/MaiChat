@@ -1,3 +1,7 @@
+#include "agent/DesktopTextCapsule.h"
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QListWidget>
 #include "agent/DesktopConversationToolState.h"
 #include "ui/ConversationSourceView.h"
 #include "ui/CodexStatus.h"
@@ -155,6 +159,7 @@ struct ConversationSourceView::State {
     QLabel* providerValue = nullptr;
     QWidget* providerOptions = nullptr;
     QString activeProvider, activeModelTitle, activeEffortTitle, contextSummary;
+    QPushButton* capsule = nullptr;
     QPushButton* clear = nullptr;
     QString clearingThread;
     QHash<QWidget*, QFrame*> dividers;
@@ -431,6 +436,67 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
     addPolicy(Policy::Assisted, "assisted", tr("帮我批准"), tr("允许沙盒内操作。普通文件修改可按文件授权到本次会话。"));
     addPolicy(Policy::FullAccess, "full", tr("完全访问"), tr("允许当前会话在沙盒外执行命令、读写文件和联网，重开后仍生效。"));
     divider(state_->policy);
+    state_->capsule = new QPushButton(tr("时光胶囊"), panel);
+    state_->capsule->setObjectName("agentTimeCapsule");
+    state_->capsule->setFixedHeight(UiZoom::s(42));
+    actions->addWidget(state_->capsule);
+    connect(state_->capsule, &QPushButton::clicked, this, [this] {
+        state_->panel->hide();
+        const auto scope = state_->scope;
+        if (!DesktopTextCapsule::local(scope.identity)) return;
+        const auto current = [this, scope] {
+            const auto& now = state_->scope;
+            return now.generation == scope.generation && now.identity.accountId == scope.identity.accountId &&
+                now.identity.backendId == scope.identity.backendId && now.identity.conversationId == scope.identity.conversationId &&
+                state_->source && !state_->draftMode && state_->prompts.isEmpty();
+        };
+        using Result = std::optional<QList<DesktopTextCapsule::Row>>;
+        auto* watcher = new QFutureWatcher<Result>(this);
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, current] {
+            const auto rows = watcher->result();
+            watcher->deleteLater();
+            if (!current()) return;
+            auto* dialog = new QDialog(this);
+            dialog->setAttribute(Qt::WA_DeleteOnClose);
+            dialog->setWindowTitle(tr("时光胶囊"));
+            dialog->resize(UiZoom::s(530), UiZoom::s(530));
+            auto* layout = new QVBoxLayout(dialog);
+            layout->addWidget(new QLabel(!rows ? tr("无法读取本机时光胶囊") : rows->isEmpty() ?
+                tr("本机还没有这段会话的文字记录。") : tr("勾选本机历史文字，按时间顺序添加到当前草稿。"), dialog));
+            auto* list = new QListWidget(dialog);
+            list->setObjectName("capsuleMessages");
+            list->setWordWrap(true);
+            layout->addWidget(list);
+            if (rows) for (const auto& row : *rows) {
+                const auto role = row.user ? tr("我") : tr("助手");
+                const auto when = QDateTime::fromMSecsSinceEpoch(row.created).toString("yyyy-MM-dd HH:mm");
+                auto* item = new QListWidgetItem(role + "  " + when + "\n" + row.text.left(240), list);
+                item->setData(Qt::UserRole, "【" + role + "】\n" + row.text);
+                item->setCheckState(Qt::Unchecked);
+            }
+            auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, dialog);
+            auto* insert = buttons->addButton(tr("导入草稿"), QDialogButtonBox::AcceptRole);
+            insert->setObjectName("capsuleInsert");
+            insert->setEnabled(false);
+            connect(list, &QListWidget::itemChanged, dialog, [list, insert] {
+                for (int i = 0; i < list->count(); ++i)
+                    if (list->item(i)->checkState() == Qt::Checked) return insert->setEnabled(true);
+                insert->setEnabled(false);
+            });
+            connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+            connect(buttons, &QDialogButtonBox::accepted, dialog, [this, current, dialog, list] {
+                if (!current()) return dialog->reject();
+                QStringList lines;
+                for (int i = list->count() - 1; i >= 0; --i)
+                    if (list->item(i)->checkState() == Qt::Checked) lines << list->item(i)->data(Qt::UserRole).toString();
+                if (!lines.isEmpty()) appendDraft(tr("以下是此前对话的文字记录，供恢复上下文参考。\n\n") + lines.join("\n\n"));
+                dialog->accept();
+            });
+            layout->addWidget(buttons);
+            dialog->open();
+        });
+        watcher->setFuture(DesktopTextCapsule::read(scope.identity));
+    });
     state_->clear = new QPushButton(tr("清空当前对话"), panel);
     state_->clear->setObjectName("agentClearConversation");
     state_->clear->setFixedHeight(UiZoom::s(42));
@@ -670,15 +736,18 @@ void ConversationSourceView::refreshComposer() {
     state_->model->setEnabled(models && state_->modelOptions->layout()->count() > 0);
     state_->effort->setEnabled(models && state_->providerValue->text() == state_->activeProvider &&
                                state_->effortOptions->layout()->count() > 0);
+    const bool capsule = state_->source && !state_->draftMode && DesktopTextCapsule::local(state_->scope.identity);
+    state_->capsule->setVisible(capsule);
+    state_->capsule->setEnabled(capsule && !clearing && state_->prompts.isEmpty());
     state_->clear->setVisible(!state_->catalog.empty());
     state_->clear->setEnabled(canClearHistory());
-    bool next = !state_->clear->isHidden();
+    bool next = capsule || !state_->clear->isHidden();
     for (auto* button : {state_->policy, state_->effort, state_->model, state_->provider}) {
         auto* line = state_->dividers.value(button);
         line->setVisible(next && !button->isHidden());
         next |= !button->isHidden();
     }
-    state_->more->setEnabled(state_->model->isEnabled() || state_->policy->isEnabled() || state_->clear->isEnabled());
+    state_->more->setEnabled(state_->capsule->isEnabled() || state_->model->isEnabled() || state_->policy->isEnabled() || state_->clear->isEnabled());
     if (!state_->more->isEnabled()) state_->panel->hide();
 }
 void ConversationSourceView::showUsage(const MaiConversationUsage& usage) {

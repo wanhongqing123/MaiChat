@@ -6,6 +6,46 @@ import ObjectiveC
 import UIKit
 
 final class AIAssistantUITests: XCTestCase {
+    @MainActor func testLocalTextCapsuleAfterClear() throws {
+        guard let port = ProcessInfo.processInfo.environment["MAICHAT_CAPSULE_TEST_PORT"],
+              UInt16(port) != nil else { throw XCTSkip("需要本机模型回环") }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--capsule-ui-test"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launchEnvironment["MAICHAT_LOCAL_UI_MODEL_PORT"] = port
+        app.launch()
+        defer { app.terminate() }
+        let editor = app.descendants(matching: .any).matching(identifier: "ai-composer").firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 15))
+        editor.tap()
+        editor.typeText("Capsule question\n")
+        let answer = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Capsule Answer")).firstMatch
+        XCTAssertTrue(answer.waitForExistence(timeout: 15))
+        app.buttons["更多"].tap()
+        XCTAssertTrue(app.buttons["ai-time-capsule"].waitForExistence(timeout: 4))
+        app.buttons["清空当前对话"].tap()
+        app.buttons["清空消息"].tap()
+        XCTAssertTrue(answer.waitForNonExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["更多"].waitForExistence(timeout: 15))
+        app.buttons["更多"].tap()
+        app.buttons["ai-time-capsule"].tap()
+        for text in ["Capsule question", "Capsule Answer"] {
+            let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 6))
+            row.tap()
+        }
+        let sheet = XCTAttachment(screenshot: app.screenshot())
+        sheet.lifetime = .keepAlways
+        add(sheet)
+        app.buttons["导入草稿（2）"].tap()
+        let imported = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@ AND value CONTAINS %@",
+            "Capsule question", "Capsule Answer"), object: editor)
+        XCTAssertEqual(XCTWaiter.wait(for: [imported], timeout: 4), .completed)
+    }
+
     @MainActor func testLandscapeAssistantHeadersShareSeparatorHeight() {
         continueAfterFailure = false
         defer { XCUIDevice.shared.orientation = .portrait }

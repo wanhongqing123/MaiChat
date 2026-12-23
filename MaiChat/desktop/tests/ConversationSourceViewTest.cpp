@@ -1,3 +1,6 @@
+#include "agent/DesktopTextCapsule.h"
+#include <QListWidget>
+#include <QUuid>
 #include "ui/ConversationSourceView.h"
 #include "ui/ComposerTextEdit.h"
 #include "ui/ConversationImageInput.h"
@@ -92,6 +95,7 @@ public:
 class ConversationSourceViewTest final : public QObject {
     Q_OBJECT
 private slots:
+    void localCapsuleSurvivesClear();
     void selectedPageSurvivesFourInactivePageAdmission();
     void adjacentNativeToolsKeepOriginalOwnersAndDisclosure();
     void expandedShellRunKeepsFirstCommandNextToSummary_data();
@@ -137,6 +141,62 @@ private slots:
     void approvalControlUsesTheOriginalTargetAndDoesNotCreateAMessage();
     void switchingSourcesPermanentlyExpiresTheOldApprovalLease();
 };
+void ConversationSourceViewTest::localCapsuleSurvivesClear() {
+    using namespace DesktopTextCapsule;
+    const auto unique = QUuid::createUuid().toString().toStdString();
+    for (const std::string backend : {"codex", "host-codex"}) {
+        const Scope scope{backend, unique, "same-thread"};
+        QVERIFY(read(scope).result()->isEmpty());
+        MaiConversationMessage m;
+        m.id = "user";
+        m.role = MaiConversationRole::User;
+        m.createdMillis = 100;
+        m.parts = {{"text", MaiConversationPartKind::Text, "第一条问题"},
+                   {"image", MaiConversationPartKind::Image, "private-image"}};
+        record(scope, m);
+        m.id = "assistant";
+        m.role = MaiConversationRole::Assistant;
+        m.createdMillis = 200;
+        m.parts = {{"text", MaiConversationPartKind::Text, "部分"},
+                   {"tool", MaiConversationPartKind::Tool, "private-command"},
+                   {"thought", MaiConversationPartKind::Reasoning, "private-thought"}};
+        record(scope, m);
+        const auto older = m;
+        m.parts.front().text = "最终回复";
+        record(scope, m);
+        record(scope, MaiConversationHistoryResult{"read", {older}, {}, false});
+        QVERIFY(read({backend, unique, "other-thread"}).result()->isEmpty());
+        QVERIFY(read({backend, unique+"-other", "same-thread"}).result()->isEmpty());
+        auto source = std::make_shared<OwnedSource>();
+        ConversationSourceView view;
+        view.resize(750, 670);
+        view.setSource(source, scope);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        view.historyCleared("same-thread");
+        auto* capsule = view.findChild<QPushButton*>("agentTimeCapsule");
+        QTRY_VERIFY(capsule && capsule->isEnabled() && !capsule->isHidden());
+        view.appendDraft(QStringLiteral("正在编辑"));
+        capsule->click();
+        QTRY_VERIFY(view.findChild<QListWidget*>("capsuleMessages"));
+        auto* list = view.findChild<QListWidget*>("capsuleMessages");
+        QCOMPARE(list->count(), 2);
+        QVERIFY(list->item(0)->text().contains("最终回复"));
+        list->item(1)->setCheckState(Qt::Checked);
+        list->item(0)->setCheckState(Qt::Checked);
+        if (auto path = qEnvironmentVariable("MAICHAT_CAPSULE_TEST_DIR"); !path.isEmpty()) {
+            QTest::qWait(120);
+            QVERIFY(list->window()->grab().save(path + "/capsule-" + QString::fromStdString(backend) + ".png"));
+        }
+        view.findChild<QPushButton*>("capsuleInsert")->click();
+        const auto draft = view.findChild<ComposerTextEdit*>("conversationSourceComposer")->toPlainText();
+        QVERIFY(draft.startsWith("正在编辑"));
+        QVERIFY(draft.indexOf("第一条问题") >= 0 && draft.indexOf("最终回复") > draft.indexOf("第一条问题"));
+        QVERIFY(!draft.contains("private-"));
+        erase(scope);
+        QVERIFY(read(scope).result()->isEmpty());
+    }
+}
 void ConversationSourceViewTest::historyContinuationRejectsCyclesAndOldSources() {
     auto source = std::make_shared<OwnedSource>();
     source->history = true;

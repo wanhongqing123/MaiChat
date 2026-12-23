@@ -1,3 +1,4 @@
+#include "agent/DesktopTextCapsule.h"
 #include "agent/DesktopCodexBackend.h"
 #include "agent/AgentContextUsagePresentation.h"
 #include "ui/CodexStatus.h"
@@ -345,12 +346,20 @@ DesktopCodexBackend::Metadata DesktopCodexBackend::decodeMetadata(
                 result.limits = LimitSample{primary, secondary, QDateTime::currentSecsSinceEpoch()};
         }
     }
-    if ((sync || result.eventType == "token_count" || result.kind == "model_configuration") &&
-        !result.thread.isEmpty() &&
-        (result.kind != "history_page" || result.request.startsWith("sync-"))) {
+    // Observe native text even when the thread is not the selected page.
+    // A sync subscription is not required for local text recovery.
+    const bool forward = (sync || result.eventType == "token_count" || result.kind == "model_configuration") &&
+        (result.kind != "history_page" || result.request.startsWith("sync-"));
+    const bool archive = result.kind == "history_page" || result.kind == "live_snapshot" ||
+        result.eventType == "item_started" || result.eventType == "item_completed";
+    if (!result.thread.isEmpty() && (forward || archive)) {
         MaiConversationScope scope{{"codex", account.toStdString(), result.thread.toStdString()}, 1};
-        result.events = maiProjectCodexConversationEvent(scope, std::string_view(event.constData(), event.size()));
+        auto projected = maiProjectCodexConversationEvent(scope, std::string_view(event.constData(), event.size()));
+        if (archive) for (const auto& e : projected) DesktopTextCapsule::record(scope.identity, e.body);
+        if (forward) result.events = std::move(projected);
     }
+    if (result.kind == "session_deleted")
+        DesktopTextCapsule::erase({"codex", account.toStdString(), result.thread.toStdString()});
     if (result.kind == "history_page" && result.request.startsWith("session-tool-"))
         result.page = value.value("payload").toObject();
     if (result.kind == "session_control") result.control = value["payload"].toObject();

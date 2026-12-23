@@ -5174,7 +5174,7 @@ void MainWindow::rebuildAgentPage() {
     if (!backend || !panel || !panel->canClearHistory() || codexOpenPending_) return;
     const auto thread = panel->identity().conversationId;
     if (!AppMessageDialog::confirm(this, tr("清空当前对话"),
-            tr("清空本机当前对话的所有消息？工作目录、会话设置和定时任务将保留。其他设备可能仍有历史副本。"), tr("清空消息"), true)) return;
+            tr("清空本机当前对话的所有消息？本机时光胶囊保留文字，工作目录、会话设置和定时任务将保留。其他设备可能仍有历史副本。"), tr("清空消息"), true)) return;
     if (!guard || !backend || !panel || backend != codexBackend_ || panel != codexPanel_ ||
         accountDisconnectPending_ || codexOpenPending_ || agentPanelStack_->currentWidget() != panel ||
         backend->account() != app_.chatState().ownerUserId() || panel->identity().conversationId != thread ||

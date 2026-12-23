@@ -498,6 +498,8 @@ endif()
 
 include(cmake/MaiImageComponents.cmake)
 include(cmake/MaiConversationPresentation.cmake)
+# The on-device text capsule uses the existing SQLite build, independent of Codex.
+target_link_libraries(maichat_conversation_presentation PRIVATE mai_sqlite)
 
 add_library(remote_im_desktop_app
   src/auth/DesktopAuthClient.h
@@ -545,7 +547,7 @@ add_library(maichat_host_connector STATIC
 )
 target_include_directories(maichat_host_connector PUBLIC src PRIVATE ../../MaiAgent/third_party/websocketpp)
 target_compile_definitions(maichat_host_connector PRIVATE _WEBSOCKETPP_CPP11_STRICT_ NOMINMAX)
-target_link_libraries(maichat_host_connector PUBLIC Qt6::Core maichat_conversation_protocol)
+target_link_libraries(maichat_host_connector PUBLIC Qt6::Core maichat_conversation_protocol PRIVATE mai_sqlite Qt6::Concurrent)
 if(WIN32)
   target_link_libraries(maichat_host_connector PRIVATE ws2_32)
 endif()
@@ -2045,7 +2047,7 @@ add_executable(maichat_host_tools_test tests/MaiChatHostToolsTest.cpp)
 target_link_libraries(maichat_host_tools_test PRIVATE remote_im_desktop_app remote_im_core maiagent mai_context_regression_support Qt6::Test)
 
 add_executable(conversation_source_view_test tests/ConversationSourceViewTest.cpp)
-target_link_libraries(conversation_source_view_test PRIVATE maichat_conversation_presentation Qt6::Test)
+target_link_libraries(conversation_source_view_test PRIVATE maichat_conversation_presentation mai_sqlite Qt6::Test)
 add_test(NAME conversation_source_view_test COMMAND conversation_source_view_test)
 
 add_executable(conversation_protocol_integration_test tests/ConversationProtocolIntegrationTest.cpp)

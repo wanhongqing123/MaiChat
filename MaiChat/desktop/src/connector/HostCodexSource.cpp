@@ -1,3 +1,4 @@
+#include "agent/DesktopTextCapsule.h"
 #include "connector/HostCodexSource.h"
 #include <QDateTime>
 #include <QCryptographicHash>
@@ -406,6 +407,7 @@ void HostCodexConnection::retireDeletedThread(const QString& id) {
     deletedIds_.insert(id);
     catalogIds_.remove(id);
     auto routed = sessions_.take(id);
+    DesktopTextCapsule::erase({"host-codex", bytes(account_), bytes(id)});
     emit threadDeleted(id);
     if (routed) routed->shutdown();
     src->close();
@@ -504,6 +506,8 @@ MaiConversationCapabilities HostCodexSource::capabilities() const {
     return caps;
 }
 void HostCodexSource::publish(MaiConversationEventBody body) {
+    // A successful /clear resets Codex, never the independent owner archive.
+    if (connection_) DesktopTextCapsule::record({"host-codex", bytes(connection_->account_), bytes(thread_)}, body);
     // A subscriber may close its session in response to a delivery.
     auto callback = handler_;
     if (callback) callback({scope_, ++sequence_, std::move(body)});

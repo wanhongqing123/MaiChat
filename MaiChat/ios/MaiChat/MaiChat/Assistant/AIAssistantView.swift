@@ -109,6 +109,7 @@ struct AIAssistantView: View {
     @State private var showActions = false
     @State private var sessionTaskOwner: AISessionTaskOwner?
     @State private var confirmClear = false
+    @State private var showCapsule = false
     @State private var imageSources = AIImageSourceFrameStore()
     @State private var confirmRemoteDelete = false
     @State private var remoteDeleteTarget: AIRemoteSession?
@@ -302,6 +303,7 @@ struct AIAssistantView: View {
                             attachments: model.attachments(for: model.selected),
                             workspacePath: model.workspacePath,
                             remoteRestoreText: model.remoteRestoreText,
+                            capsuleDraftGeneration: model.capsuleDraftGeneration,
                             remoteRestoreGeneration: model.remoteRestoreGeneration,
                             screenFrameImportRevision: model.screenFrameImportRevision,
                             screenFrameAccountID: model.screenFrameCurrentAccountID,
@@ -375,6 +377,8 @@ struct AIAssistantView: View {
                             selectModel: { selected in
                                 Task { await model.selectPrimaryModel(selected) }
                             },
+                            capsule: model.selectedRemote == nil && !model.selected.isEmpty
+                                ? { showActions = false; showCapsule = true } : nil,
                             clear: { showActions = false; confirmClear = true }
                         )
                         .id(model.selectedRemote?.id ?? model.selected)
@@ -477,6 +481,11 @@ struct AIAssistantView: View {
         }
         .confirmationDialog("清空当前对话的所有消息？", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("清空消息", role: .destructive) { Task { await model.action("clear") } }
+        } message: {
+            Text("清空后，本机时光胶囊仍保留本会话的文字，可选择导入。")
+        }
+        .sheet(isPresented: $showCapsule) {
+            AITextCapsuleSheet(model: model, session: model.selected)
         }
         .sheet(item: $connectorTarget) { device in
             AppSheetSurface {
@@ -1823,6 +1832,7 @@ private struct AIActionPanel: View {
     let selectEffort: (String) -> Void
     let selectPolicy: (String) -> Void
     let selectModel: (String) -> Void
+    let capsule: (() -> Void)?
     let clear: () -> Void
     // Browsing is local to this popup. Only a model tap can change the
     // session, and the active checkmark always follows its confirmed model.
@@ -1935,6 +1945,11 @@ private struct AIActionPanel: View {
                 action("停止当前任务", "stop.circle", AppAppearance.danger, stopRemote)
                     .accessibilityIdentifier("ai-stop-remote-turn")
             } else {
+                if let capsule {
+                    action("时光胶囊", "clock.arrow.circlepath", AppAppearance.accent, capsule)
+                        .accessibilityIdentifier("ai-time-capsule")
+                    Divider().padding(.leading, 42)
+                }
                 action("清空当前对话", "trash", canClear ? AppAppearance.danger : AppAppearance.secondary, clear)
                     .disabled(!canClear)
             }
@@ -2846,6 +2861,7 @@ private struct AIComposerSnapshot: Equatable {
     let attachments: [AIImportedFile]
     let workspacePath: String
     let remoteRestoreText: String
+    let capsuleDraftGeneration: Int
     let remoteRestoreGeneration: Int
     let screenFrameImportRevision: Int
     let screenFrameAccountID: String
@@ -3613,6 +3629,11 @@ private struct AIComposer: View, Equatable {
             }
             .onChange(of: snapshot.workspacePath) { _ in
                 localMediaRequests.invalidateManualPhoto()
+            }
+            .onChange(of: snapshot.capsuleDraftGeneration) { _ in
+                guard model.selectedRemote == nil, draftSession == model.selected else { return }
+                isVoiceMode = false
+                draft += (draft.isEmpty ? "" : "\n\n") + model.capsuleDraftText
             }
             .onChange(of: snapshot.remoteRestoreGeneration) { _ in
                 guard model.selectedRemote != nil, draftSession == model.selected,
@@ -5362,5 +5383,59 @@ final class AIMobileLocalMediaRequests: ObservableObject {
         if cameraRequestID != nil { _ = closeCamera(in: cameraSessionID) }
         invalidateManualPhoto()
         failMusic(.canceled)
+    }
+}
+
+private struct AITextCapsuleSheet: View {
+    let model: AIAssistantModel
+    let session: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var rows: [AITextCapsuleRow] = []
+    @State private var checked: Set<Int> = []
+    @State private var status = "正在读取本机文字…"
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if rows.isEmpty { Text(status).foregroundStyle(.secondary) }
+                ForEach(rows) { row in
+                    Button {
+                        if !checked.insert(row.id).inserted { checked.remove(row.id) }
+                    } label: {
+                        HStack(alignment: .top) {
+                            Image(systemName: checked.contains(row.id) ? "checkmark.circle.fill" : "circle")
+                                .font(.title3)
+                                .foregroundStyle(checked.contains(row.id) ? Color.blue : Color.secondary)
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text(row.label)
+                                    Text(Date(timeIntervalSince1970: Double(row.created) / 1000), format: .dateTime.month().day().hour().minute())
+                                }.font(.caption).foregroundStyle(.secondary)
+                                Text(verbatim: row.body).lineLimit(6).foregroundStyle(.primary)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+            }
+            .navigationTitle("时光胶囊")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("导入草稿（\(checked.count)）") {
+                        model.importCapsule(rows.filter { checked.contains($0.id) }, into: session)
+                        dismiss()
+                    }.disabled(checked.isEmpty)
+                }
+            }
+            .task {
+                do {
+                    rows = try await model.capsuleRows(for: session)
+                    status = "本机还没有这段会话的文字记录。"
+                } catch { status = error.localizedDescription }
+            }
+        }
     }
 }
