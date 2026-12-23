@@ -139,6 +139,7 @@ private:
     void flushOutbound();
     void scheduleSnapshot(const QString& sessionId, const QString& messageId = QString());
     void publishSnapshot(const QString& sessionId);
+    static qsizetype messageBudget(const QString& sessionId, const QJsonObject& page);
     void publishPage(const QString& sessionId, const QJsonObject& page);
     void configureImagePublicationScope();
     void startPublishedImageUploads(const QString& sessionId, const QJsonObject& message);

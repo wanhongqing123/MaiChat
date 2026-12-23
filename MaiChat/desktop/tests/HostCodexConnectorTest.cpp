@@ -224,8 +224,13 @@ int fixture() {
                  {"params",
                   QJsonObject{{"threadId", tid}, {"turnId", turnId}, {"itemId", "cmd"}, {"command", "fixture only"}}}});
         } else if (j["id"] == 17 && j["result"].toObject()["decision"] == "accept") {
+            QString answer = "A finished";
+            if (qEnvironmentVariableIsSet("MAICHAT_CONNECTOR_WSS_TEST") && qEnvironmentVariableIsSet("MAICHAT_EXPECT_IMAGE_ONLY"))
+                answer += QString(80 * 1024, 'x');
+            if (qEnvironmentVariableIsSet("MAICHAT_CONNECTOR_WSS_TEST") && qEnvironmentVariableIsSet("MAICHAT_EXPECT_DOCUMENT"))
+                answer += "\n" + QStringLiteral("结果🟢 | \"A\" \\\n").repeated(8400) + QStringLiteral("末行");
             notify("item/completed",
-                   {{"item", QJsonObject{{"id", "assistant"}, {"type", "agentMessage"}, {"text", "A finished"}}}});
+                   {{"item", QJsonObject{{"id", "assistant"}, {"type", "agentMessage"}, {"text", answer}}}});
             notify("turn/completed", {{"turn", QJsonObject{{"id", turnId}, {"status", "completed"}}}});
         } else if (j["id"] == 17 && j["result"].toObject()["decision"] == "decline") {
             notify("serverRequest/resolved", {{"requestId", 17}});

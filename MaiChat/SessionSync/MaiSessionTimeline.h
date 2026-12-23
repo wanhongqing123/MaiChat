@@ -26,6 +26,10 @@ class MaiSessionTimeline {
                 "CREATE TABLE IF NOT EXISTS session_seen(scope BLOB,id TEXT,rev INTEGER,finished INTEGER,unread INTEGER,"
                 "PRIMARY KEY(scope,id)) WITHOUT ROWID;"
                 "CREATE INDEX IF NOT EXISTS session_unread ON session_seen(scope,unread);"
+                "CREATE TABLE IF NOT EXISTS session_text_parts(scope BLOB,id TEXT,idx INTEGER,rev INTEGER,"
+                "digest TEXT,body BLOB,stamp INTEGER,PRIMARY KEY(scope,id,idx)) WITHOUT ROWID;"
+                "CREATE INDEX IF NOT EXISTS session_text_expiry ON session_text_parts(stamp);"
+                "DELETE FROM session_text_parts WHERE stamp < strftime('%s','now')-604800;"
                 "CREATE TABLE IF NOT EXISTS session_outbox(seq INTEGER PRIMARY KEY AUTOINCREMENT,"
                 "scope BLOB,id TEXT,body TEXT,stamp INTEGER,UNIQUE(scope,id));"
                 "CREATE INDEX IF NOT EXISTS session_outbox_page ON session_outbox(scope,seq);"
@@ -42,6 +46,69 @@ class MaiSessionTimeline {
         if (sqlite3_bind_blob(statement,1,scope.data(),int(scope.size()),SQLITE_TRANSIENT)!=SQLITE_OK ||
             (sqlite3_bind_parameter_count(statement)>1 && sqlite3_bind_text(statement,2,id.data(),int(id.size()),SQLITE_TRANSIENT)!=SQLITE_OK)) result.reset();
         return result;
+    }
+    // Stage fragments inside the same transaction as the delivery cursor.
+    // The grant partition already includes the account, login and room epoch.
+    // Only a complete reply becomes a history row and earns one unread count.
+    int joinText(const std::string& scope,Json& item,int64_t& revision) {
+        const auto& meta=item.at("textChunk");
+        const auto root=meta.at("id").get<std::string>();
+        const auto digest=meta.at("sha256").get<std::string>();
+        const auto index=meta.at("index").get<int64_t>();
+        const auto count=meta.at("count").get<int64_t>();
+        if (root.empty() || root.size()>120 || digest.size()!=64 || count<2 || count>64 ||
+            index<0 || index>=count || item.value("role","")!="assistant" || item.value("active",false) ||
+            !item.at("parts").is_array() || item.at("parts").size()!=1) return -1;
+        const auto key=index?root+(index<10?"_s0":"_s")+std::to_string(index):root;
+        auto& part=item.at("parts").at(0);
+        if (item.at("id")!=key || part.at("id")!=key || part.at("kind")!="text") return -1;
+        const auto& text=part.at("text").get_ref<const std::string&>();
+        if (text.empty() || text.size()>48*1024) return -1;
+
+        if (revision) {
+            auto old=prepare("SELECT rev FROM session_seen WHERE scope=? AND id=?",scope,root);
+            if (!old) return -1;
+            const int rc=sqlite3_step(old.get());
+            if (rc==SQLITE_ROW && sqlite3_column_int64(old.get(),0)>=revision) return 0;
+            if (rc!=SQLITE_ROW && rc!=SQLITE_DONE) return -1;
+        }
+        auto put=prepare("INSERT INTO session_text_parts VALUES(?,?,?,?,?,?,strftime('%s','now')) "
+            "ON CONFLICT(scope,id,idx) DO UPDATE SET rev=excluded.rev,digest=excluded.digest,"
+            "body=excluded.body,stamp=excluded.stamp WHERE excluded.rev>=rev",scope,root);
+        if (!put || sqlite3_bind_int64(put.get(),3,index)!=SQLITE_OK ||
+            sqlite3_bind_int64(put.get(),4,revision)!=SQLITE_OK ||
+            sqlite3_bind_text(put.get(),5,digest.data(),int(digest.size()),SQLITE_TRANSIENT)!=SQLITE_OK ||
+            sqlite3_bind_blob(put.get(),6,text.data(),int(text.size()),SQLITE_TRANSIENT)!=SQLITE_OK ||
+            sqlite3_step(put.get())!=SQLITE_DONE) return -1;
+        if (sqlite3_exec(db,"DELETE FROM session_text_parts WHERE stamp < strftime('%s','now')-604800",
+                         nullptr,nullptr,nullptr)!=SQLITE_OK) return -1;
+        auto parts=prepare("SELECT idx,rev,body FROM session_text_parts "
+            "WHERE scope=? AND id=? AND digest=? ORDER BY idx",scope,root);
+        if (!parts || sqlite3_bind_text(parts.get(),3,digest.data(),int(digest.size()),SQLITE_TRANSIENT)!=SQLITE_OK)
+            return -1;
+        std::string joined;
+        for (int n=0;n<count;++n) {
+            const int rc=sqlite3_step(parts.get());
+            if (rc==SQLITE_DONE) return 0;
+            if (rc!=SQLITE_ROW) return -1;
+            if (sqlite3_column_int(parts.get(),0)!=n) return 0;
+            revision=std::max<int64_t>(revision,sqlite3_column_int64(parts.get(),1));
+            joined.append(static_cast<const char*>(sqlite3_column_blob(parts.get(),2)),sqlite3_column_bytes(parts.get(),2));
+        }
+        unsigned char bytes[SHA256_DIGEST_LENGTH];
+        SHA256(reinterpret_cast<const unsigned char*>(joined.data()),joined.size(),bytes);
+        constexpr char hex[]="0123456789abcdef";
+        for (size_t i=0;i<sizeof(bytes);++i)
+            if (digest[i*2]!=hex[bytes[i]>>4] || digest[i*2+1]!=hex[bytes[i]&15]) return -1;
+        parts.reset();
+        auto clear=prepare("DELETE FROM session_text_parts WHERE scope=? AND id=? AND rev<=?",scope,root);
+        if (!clear || sqlite3_bind_int64(clear.get(),3,revision)!=SQLITE_OK ||
+            sqlite3_step(clear.get())!=SQLITE_DONE) return -1;
+        part["text"]=std::move(joined);
+        part["id"]=root;
+        item["id"]=root;
+        item.erase("textChunk");
+        return 1;
     }
 public:
     explicit MaiSessionTimeline(std::string location):path(std::move(location)) {}
@@ -192,7 +259,7 @@ public:
             const auto through=delivery.value("through",int64_t(0));
             // A late replay must never roll a more recent live row back.
             // Deduplicate completion and unread state in the row transaction.
-            auto record=[&](const std::string& id,bool finished,bool removed) {
+            auto record=[&](const std::string& id,bool finished,bool removed,int64_t revision) {
                 if (!track) return 1;
                 auto old=prepare("SELECT rev,finished,unread FROM session_seen WHERE scope=? AND id=?",scope,id);
                 if (!old) return -1;
@@ -200,11 +267,11 @@ public:
                 if (rc!=SQLITE_ROW && rc!=SQLITE_DONE) return -1;
                 const bool known=rc==SQLITE_ROW;
                 const auto previous=known?sqlite3_column_int64(old.get(),0):0;
-                if (through && previous>=through) return 0;
+                if (revision && previous>=revision) return 0;
                 const bool done=known && sqlite3_column_int(old.get(),1);
                 const bool pending=known && sqlite3_column_int(old.get(),2);
                 auto put=prepare("INSERT OR REPLACE INTO session_seen VALUES(?,?,?,?,?)",scope,id);
-                if (!put || sqlite3_bind_int64(put.get(),3,through?through:previous)!=SQLITE_OK ||
+                if (!put || sqlite3_bind_int64(put.get(),3,revision?revision:previous)!=SQLITE_OK ||
                     sqlite3_bind_int(put.get(),4,done||finished||removed)!=SQLITE_OK ||
                     sqlite3_bind_int(put.get(),5,!removed && !visible && (pending || (finished && !done)))!=SQLITE_OK ||
                     sqlite3_step(put.get())!=SQLITE_DONE) return -1;
@@ -213,6 +280,12 @@ public:
             Json accepted=Json::array(),deleted=Json::array();
             for (auto& item:update["messages"]) {
                 if (!item.is_object() || !item.contains("id") || !item["id"].is_string()) return false;
+                auto revision=through;
+                if (item.contains("textChunk")) {
+                    const auto status=joinText(scope,item,revision);
+                    if (status<0) return false;
+                    if (!status) continue;
+                }
                 auto id=item.at("id").get<std::string>();
                 bool finished=false;
                 if (track && item.value("role","")=="assistant" && !item.value("active",false) && item.contains("parts"))
@@ -220,7 +293,7 @@ public:
                         const auto kind=part.value("kind","");
                         if ((kind=="text" && !part.value("text","").empty()) || kind=="image" || kind=="file") finished=true;
                     }
-                const auto rc=record(id,finished,false);
+                const auto rc=record(id,finished,false,revision);
                 if (rc<0) return false;
                 if (!rc) continue;
                 // A late text-only snapshot must not discard an attachment
@@ -249,10 +322,13 @@ public:
             }
             if (update.contains("deleted")) for (const auto& item:update.at("deleted")) {
                 if (!item.is_string()) return false;
-                const auto rc=record(item.get<std::string>(),false,true);
+                const auto rc=record(item.get<std::string>(),false,true,through);
                 if (rc<0) return false;
                 if (!rc) continue;
                 deleted.push_back(item);
+                // A deleted reply must not be completed by a late fragment.
+                auto discard=prepare("DELETE FROM session_text_parts WHERE scope=? AND id=?",scope,item.get<std::string>());
+                if (!discard || sqlite3_step(discard.get())!=SQLITE_DONE) return false;
                 auto remove=prepare("DELETE FROM local_messages WHERE scope=? AND id=?",messages,item.get<std::string>());
                 if (!remove || sqlite3_step(remove.get())!=SQLITE_DONE) return false;
             }

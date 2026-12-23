@@ -47,6 +47,8 @@ QByteArray roomStateDigest(const QJsonObject& source) {
                                     QCryptographicHash::Sha256);
 }
 
+constexpr qsizetype kRoomBodyLimit = 95 * 1024; // Keep 1 KiB for the 96 KiB transport envelope.
+
 QJsonObject boundedRoomPublish(const QString& sessionId, const QJsonArray& messages, const QJsonObject& state,
                                bool& trimmed) {
     QJsonObject body = state;
@@ -55,7 +57,7 @@ QJsonObject boundedRoomPublish(const QString& sessionId, const QJsonArray& messa
     QJsonArray projection = body.value(QStringLiteral("questionMessages")).toArray();
     trimmed = false;
     // 为 WSS 的 id/op/body 包装留出 1 KiB；只能裁旧问答投影，不能改根正文或待回答问题。
-    while (!projection.isEmpty() && QJsonDocument(body).toJson(QJsonDocument::Compact).size() > 95 * 1024) {
+    while (!projection.isEmpty() && QJsonDocument(body).toJson(QJsonDocument::Compact).size() > kRoomBodyLimit) {
         projection.removeAt(0);
         body.insert(QStringLiteral("questionMessages"), projection);
         trimmed = true;
@@ -1459,6 +1461,14 @@ void DesktopSessionSyncCoordinator::publishSnapshot(const QString& sessionId) {
     publishPage(sessionId, page);
 }
 
+qsizetype DesktopSessionSyncCoordinator::messageBudget(const QString& sessionId, const QJsonObject& page) {
+    // Each message is published alone. Its compact JSON replaces the empty
+    // space between [] with no extra comma. Include live questions and approvals.
+    bool trimmed = false;
+    const auto empty = boundedRoomPublish(sessionId, {}, roomState(page), trimmed);
+    return kRoomBodyLimit - QJsonDocument(empty).toJson(QJsonDocument::Compact).size();
+}
+
 void DesktopSessionSyncCoordinator::publishPage(const QString& sessionId, const QJsonObject& page) {
     const QJsonArray messages = page.value(QStringLiteral("messages")).toArray();
     const auto state = roomState(page);
@@ -1484,7 +1494,7 @@ void DesktopSessionSyncCoordinator::publishPage(const QString& sessionId, const 
         bool trimmed = false;
         const auto body = boundedRoomPublish(sessionId, QJsonArray{message}, state, trimmed);
         if (trimmed) roomStateRestoresPending_.insert(sessionId);
-        if (QJsonDocument(body).toJson(QJsonDocument::Compact).size() > 95 * 1024) {
+        if (QJsonDocument(body).toJson(QJsonDocument::Compact).size() > kRoomBodyLimit) {
             --pendingMessagePublishes_[sessionId];
             initiallyPublishedSessions_.remove(sessionId);
             continue;
@@ -1825,7 +1835,7 @@ void DesktopSessionSyncCoordinator::restorePublishedRoomState(const QString& ses
         return;
     bool trimmed = false;
     const auto body = boundedRoomPublish(sessionId, QJsonArray{}, state, trimmed);
-    if (QJsonDocument(body).toJson(QJsonDocument::Compact).size() > 95 * 1024) return;
+    if (QJsonDocument(body).toJson(QJsonDocument::Compact).size() > kRoomBodyLimit) return;
     const auto actualDigest = roomStateDigest(body);
     const auto revision = messagePublishRevisions_.value(sessionId);
     const auto epoch = publishEpoch_;

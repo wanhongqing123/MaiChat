@@ -160,6 +160,12 @@ void sharedConnectorOverWss() {
     const auto ca = QByteArray::fromBase64(config["ca"].toString().toLatin1());
     QVERIFY(!ca.isEmpty() && !config["owner"].toString().isEmpty() && !config["phone"].toString().isEmpty());
 
+    // The mixed case exceeds both the old 72 KiB placeholder and a WSS
+    // frame. Compare one intact live message and one intact local history row.
+    auto expected = config["doc"].isString()
+        ? QStringLiteral("A finished\n") + QStringLiteral("结果🟢 | \"A\" \\\n").repeated(8400) + QStringLiteral("末行")
+        : QStringLiteral("A finished");
+    if (config["imageOnly"].toBool()) expected += QString(80 * 1024, 'x');
     HostCodexConnection host("owned");
     QSignalSpy catalog(&host, &HostCodexConnection::catalogPage);
     host.connectHost(qEnvironmentVariable("MAICHAT_CONNECTOR_TEST_FIXTURE"), false);
@@ -176,7 +182,7 @@ void sharedConnectorOverWss() {
             inputs += message->role == MaiConversationRole::User;
             if (message->role == MaiConversationRole::Assistant && !message->parts.empty() &&
                 message->parts.front().kind == MaiConversationPartKind::Text) {
-                premature |= !message->completedMillis || message->parts.front().text != "A finished";
+                premature |= !message->completedMillis || message->parts.front().text != expected.toStdString();
                 ++answers;
             }
         }
@@ -188,9 +194,15 @@ void sharedConnectorOverWss() {
     QJsonObject results;
     DesktopSessionSyncChannel owner(url, [&] { return config["owner"].toString(); }, nullptr, ca);
     DesktopSessionSyncChannel phone(url, [&] { return config["phone"].toString(); }, nullptr, ca);
-    auto request = [](DesktopSessionSyncChannel& channel) {
-        return [&channel](const QString& path, const QByteArray& method, const QJsonObject& body,
-                          DesktopSessionSyncCoordinator::Completion done) {
+    int chunks = 0;
+    auto request = [&chunks](DesktopSessionSyncChannel& channel) {
+        return [&channel, &chunks](const QString& path, const QByteArray& method, const QJsonObject& body,
+                                  DesktopSessionSyncCoordinator::Completion done) {
+            if (path == "session-sync/publish") {
+                QVERIFY(QJsonDocument(body).toJson(QJsonDocument::Compact).size() <= 95 * 1024);
+                for (auto row : body["messages"].toArray())
+                    if (row.toObject().contains("textChunk")) ++chunks;
+            }
             channel.request(path, method, body, std::move(done));
         };
     };
@@ -224,8 +236,8 @@ void sharedConnectorOverWss() {
             for (auto part : row["parts"].toArray()) {
                 if (part.toObject()["kind"] != "text") continue;
                 ++remoteReplies;
-                premature |= row["active"].toBool() || part.toObject()["text"] != "A finished";
-                published |= part.toObject()["text"] == "A finished";
+                premature |= row["active"].toBool() || part.toObject()["text"] != expected;
+                published |= part.toObject()["text"] == expected;
             }
         }
     });
@@ -320,10 +332,18 @@ void sharedConnectorOverWss() {
     QCOMPARE(inputs, 1);
     QCOMPARE(answers, 1);
     QCOMPARE(remoteReplies, 1);
+    if (config["doc"].isString()) QVERIFY(chunks > 1);
+    else QCOMPARE(chunks, 0);
     QVERIFY(!premature);
     viewer.requestRemoteHistory(room, {}, 8, [&](const auto& page, const QString& error) {
         const auto bytes = QJsonDocument(page).toJson(QJsonDocument::Compact);
-        history = error.isEmpty() && bytes.contains("[图片]") && (imageOnly || bytes.contains("test input")) &&
+        bool complete = false;
+        for (const auto& message : page["messages"].toArray()) {
+            const auto row = message.toObject();
+            if (row["role"] == "assistant" && row["parts"].toArray().size() == 1)
+                complete = row["parts"].toArray().first().toObject()["text"] == expected;
+        }
+        history = complete && error.isEmpty() && bytes.contains("[图片]") && (imageOnly || bytes.contains("test input")) &&
                   bytes.contains("A finished") && !bytes.contains("saved answer") &&
                   !bytes.contains("stream") && page["messages"].toArray().size() == 2;
     });

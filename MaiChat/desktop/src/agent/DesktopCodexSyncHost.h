@@ -66,6 +66,7 @@ private:
         QHash<QString, MaiConversationApproval> approvals;
         QHash<QString, MaiConversationQuestion> questions;
         QMap<QString, QJsonObject> dirty;
+        QList<QJsonObject> textChunks;  // One completed reply at a time, paced across flushes.
         QHash<QString, MaiConversationMessage> streaming;
         bool opened = false;
     };

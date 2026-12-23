@@ -113,6 +113,64 @@ QJsonObject messageJson(const QString& thread, const MaiConversationMessage& mes
             {"created", qint64(message.createdMillis)}, {"completed", qint64(message.completedMillis)},
             {"active", message.role != MaiConversationRole::User && message.completedMillis == 0}, {"parts", parts}};
 }
+
+// Publish ordinary text rows so older viewers can still read the pieces.
+// Leave room in the 96 KiB frame for two 16 KiB state sections and routing.
+// Split after projecting public fields, never the native event or tool data.
+constexpr size_t kStreamPreviewBytes = 95 * 1024;
+constexpr int kTextPieceBytes = 48 * 1024;
+constexpr int kMaxTextPieces = 64;
+QList<QJsonObject> publicationRows(QJsonObject row, qsizetype available) {
+    if (QJsonDocument(row).toJson(QJsonDocument::Compact).size() <= available) return {row};
+    const auto id = row["id"].toString();
+    const auto parts = row["parts"].toArray();
+    const auto fallback = [&] {
+        row["parts"] = QJsonArray{QJsonObject{{"id", id}, {"kind", "text"},
+            {"text", QObject::tr("消息超过同步容量，请在所属电脑查看完整内容")}}};
+        return QList<QJsonObject>{row};
+    };
+    if (row["active"].toBool()) return {}; // Wait for the complete authoritative snapshot.
+    if (row["role"] != "assistant" || parts.isEmpty()) return fallback();
+    QStringList lines;
+    for (const auto& value : parts) {
+        const auto part = value.toObject();
+        if (part["kind"] != "text") return fallback();
+        lines.append(part["text"].toString());
+    }
+    const auto bytes = lines.join("\n\n").toUtf8();
+    if (bytes.size() > kMaxTextPieces * kTextPieceBytes) return fallback();
+    const auto revision = QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+    QList<QJsonObject> rows;
+    for (qsizetype begin = 0; begin < bytes.size();) {
+        if (rows.size() >= kMaxTextPieces) return fallback();
+        qsizetype end = begin;
+        int budget = kTextPieceBytes;
+        while (end < bytes.size()) {
+            const auto c = static_cast<unsigned char>(bytes[end]);
+            // Escaped control characters can cost six bytes in compact JSON.
+            budget -= c < 32 ? 6 : (c == '"' || c == '\\' ? 2 : 1);
+            if (budget < 0) break;
+            ++end;
+        }
+        while (end < bytes.size() && (bytes[end] & 0xc0) == 0x80) --end;
+        auto piece = row;
+        const auto key = rows.isEmpty() ? id : id + QStringLiteral("_s%1").arg(rows.size(), 2, 10, QChar('0'));
+        piece["id"] = key;
+        auto part = parts.first().toObject();
+        part["id"] = key;
+        part["text"] = QString::fromUtf8(bytes.constData() + begin, end - begin);
+        piece["parts"] = QJsonArray{part};
+        rows.append(piece);
+        begin = end;
+    }
+    if (rows.size() < 2) return fallback();
+    for (int i = 0; i < rows.size(); ++i) {
+        rows[i]["textChunk"] = QJsonObject{{"id", id}, {"index", i}, {"count", rows.size()}, {"sha256", revision}};
+        if (QJsonDocument(rows[i]).toJson(QJsonDocument::Compact).size() > qMin<qsizetype>(available, 56 * 1024))
+            return fallback();
+    }
+    return rows;
+}
 }  // namespace
 
 DesktopCodexSyncHost::DesktopCodexSyncHost(DesktopSessionSyncCoordinator& sync) : sync_(sync) {
@@ -409,6 +467,7 @@ void DesktopCodexSyncHost::disconnected() {
     // already delivered live to the preceding connection.
     for (auto& room : rooms_) {
         room.dirty.clear();
+        room.textChunks.clear();
     }
     listed_.clear();
     flushTimer_.stop();
@@ -504,15 +563,9 @@ void DesktopCodexSyncHost::flush() {
         auto& room = rooms_[thread];
         for (const auto& message : std::as_const(room.streaming)) {
             const auto row = messageJson(thread, message);
-            if (QJsonDocument(row).toJson(QJsonDocument::Compact).size() <= 72 * 1024)
-                room.dirty.insert(displayId(message), row);
+            room.dirty.insert(displayId(message), row);
         }
         QJsonArray messages, permissions, questions;
-        while (budget && !room.dirty.isEmpty()) {
-            messages.append(room.dirty.take(room.dirty.firstKey()));
-            --budget;
-        }
-        if (!room.dirty.isEmpty()) dirtyRooms_.insert(thread);
         for (const auto& approval : room.approvals) {
             // Never equate a persistent policy amendment with a one-shot
             // mobile approval. Every offered choice must map to a live key.
@@ -534,8 +587,25 @@ void DesktopCodexSyncHost::flush() {
                 {"question", text(field.prompt)}, {"options", options}});
             if (QJsonDocument(next).toJson(QJsonDocument::Compact).size() <= 16 * 1024) questions = next;
         }
-        sync_.publishPage(thread, {{"messages", messages}, {"busy", !room.turn.isEmpty()}, {"turnId", room.turn},
-                                   {"permissions", permissions}, {"questions", questions}});
+        QJsonObject page{{"busy", !room.turn.isEmpty()}, {"turnId", room.turn},
+                         {"permissions", permissions}, {"questions", questions}};
+        const auto available = sync_.messageBudget(thread, page);
+        int chunkBudget = 4;
+        while (budget && (!room.dirty.isEmpty() || !room.textChunks.isEmpty())) {
+            if (room.textChunks.isEmpty()) {
+                room.textChunks = publicationRows(room.dirty.take(room.dirty.firstKey()), available);
+                if (room.textChunks.isEmpty()) continue;
+            }
+            if (room.textChunks.first().contains("textChunk")) {
+                if (chunkBudget == 0) break;
+                --chunkBudget;
+            }
+            messages.append(room.textChunks.takeFirst());
+            --budget;
+        }
+        if (!room.dirty.isEmpty() || !room.textChunks.isEmpty()) dirtyRooms_.insert(thread);
+        page["messages"] = messages;
+        sync_.publishPage(thread, page);
     }
     if (!dirtyRooms_.isEmpty()) flushTimer_.start(100);
 }
@@ -990,10 +1060,6 @@ void DesktopCodexSyncHost::observe(const QString& thread, const QString& kind, c
             previews_.insert(thread + ":" + key, preview, 128 + int(preview->size()) * 2);
         }
         if (!sync_.connected_) return;  // Offline messages stay on their owner.
-        if (QJsonDocument(row).toJson(QJsonDocument::Compact).size() > 72 * 1024) {
-            row.insert("parts", QJsonArray{QJsonObject{{"id", key}, {"kind", "text"},
-                {"text", tr("消息过长，请在所属电脑查看完整内容")}}});
-        }
         if (!room.dirty.contains(key) && room.dirty.size() >= 64) {
             // Bound the in-flight event set without scheduling any history upload.
             room.dirty.erase(room.dirty.begin());
@@ -1009,14 +1075,19 @@ void DesktopCodexSyncHost::observe(const QString& thread, const QString& kind, c
             const auto key = text(message->id);
             if (message->role == MaiConversationRole::Assistant && message->completedMillis == 0 &&
                 !message->parts.empty() && message->parts.front().kind == MaiConversationPartKind::Text &&
-                message->parts.front().text.size() <= 72 * 1024 && room.streaming.size() < 16)
+                message->parts.front().text.size() <= kStreamPreviewBytes && room.streaming.size() < 16)
                 room.streaming.insert(key, *message);
             else room.streaming.remove(key);
             update(*message);
         } else if (const auto* delta = std::get_if<MaiConversationTextDelta>(&body)) {
             auto it = room.streaming.find(text(delta->messageId));
-            if (it != room.streaming.end() && it->parts.front().text.size() < 72 * 1024) {
-                if (delta->text.size() > 72 * 1024 - it->parts.front().text.size()) continue;
+            if (it != room.streaming.end()) {
+                if (delta->text.size() > kStreamPreviewBytes - it->parts.front().text.size()) {
+                    // Never append a later delta across a gap. The completed
+                    // snapshot will publish the exact final text.
+                    room.streaming.erase(it);
+                    continue;
+                }
                 it->parts.front().text += delta->text;
                 changed = true;
             }

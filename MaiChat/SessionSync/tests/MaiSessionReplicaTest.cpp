@@ -76,6 +76,41 @@ int main(int argc, char** argv) {
         assert(received.back()["body"]["messages"].empty());
     }
     {
+        // The last part may arrive first, the app may restart between parts,
+        // and unrelated logins must never complete each other's replies.
+        const auto piece=[](int index, int rev, const char* text) {
+            const std::string key=index?"reply_s01":"reply";
+            Json info={{"id","reply"},{"index",index},{"count",2},
+                {"sha256","ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}};
+            Json row={{"id",key},{"role","assistant"},{"textChunk",info},
+                {"parts",Json::array({{{"id",key},{"kind","text"},{"text",text}}})}};
+            return Json{{"delivery",{{"through",rev}}},{"messages",Json::array({row})}};
+        };
+        {
+            MaiSessionTimeline first(argv[1]);
+            auto last=piece(1,12,"bc");
+            assert(first.apply("primary",last,false,true) && last["messages"].empty());
+            assert(first.unread("primary")==0 && first.page("primary","",8)["messages"].empty());
+        }
+        MaiSessionTimeline disk(argv[1]);
+        auto foreign=piece(0,11,"a");
+        assert(disk.apply("other",foreign,false,true) && foreign["messages"].empty());
+        auto wrong=piece(0,11,"z");
+        assert(!disk.apply("primary",wrong,false,true));
+        auto start=piece(0,11,"a");
+        assert(disk.apply("primary",start,false,true) && start["messages"].size()==1);
+        const auto& assembled=start["messages"][0];
+        assert(assembled["id"]=="reply" && !assembled.contains("textChunk"));
+        assert(assembled["parts"][0]["text"]=="abc" && assembled["parts"][0]["id"]=="reply");
+        assert(disk.unread("primary")==1 && disk.read("primary"));
+        auto duplicate=piece(1,12,"bc");
+        assert(disk.apply("primary",duplicate,false,true) && duplicate["messages"].empty());
+        assert(disk.unread("primary")==0 && disk.page("primary","",8)["messages"]==start["messages"]);
+        auto invalid=piece(1,13,"bc");
+        invalid["messages"][0]["textChunk"]["count"]=1000000;
+        assert(!disk.apply("primary",invalid,false,true));
+    }
+    {
         // Simulate a viewer that accumulated three legacy login partitions.
         // Only message rows migrate. A newer edit wins and a later delete
         // cannot be undone by retrying a previously completed recovery.
