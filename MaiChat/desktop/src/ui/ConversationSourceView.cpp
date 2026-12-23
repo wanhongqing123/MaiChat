@@ -1241,9 +1241,16 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
                     return ok(status.markdown());
                 }
                 if (command == "models") {
+                    // The full catalog also offers providers that require a new
+                    // thread. List only the selected provider's session choices.
                     QStringList models;
-                    for (const auto& choice : state_->catalog.empty() ? state_->modelState.choices : state_->catalog)
-                        models << "- " + text(choice.id);
+                    for (const auto& choice : state_->modelState.choices) {
+                        if (choice.id.empty()) continue;
+                        const bool sameProvider = !state_->activeProvider.isEmpty() &&
+                                                  text(choice.providerTitle) == state_->activeProvider;
+                        if (sameProvider || choice.id == state_->modelState.modelId)
+                            models << "- " + text(choice.id);
+                    }
                     return ok(models.isEmpty() ? tr("暂无模型列表") : models.join('\n'));
                 }
                 if (command == "model") {

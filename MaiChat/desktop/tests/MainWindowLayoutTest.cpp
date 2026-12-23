@@ -3534,8 +3534,15 @@ void MainWindowLayoutTest::desktopOnlyOpensNativeThreads() {
     QVERIFY(create && create->isVisible());
     QTemporaryDir folder;
     QVERIFY(folder.isValid());
-    const auto newSession = [&] {
+    const auto newSession = [&](const QString& vendor, const QString& id) {
         if (!source->identity().conversationId.empty()) {
+            // Drive the Qt directory picker in this isolated test. The Cocoa
+            // system panel runs a separate modal loop that blocks the timer.
+            const bool previous = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+            QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+            const auto restore = qScopeGuard([previous] {
+                QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, previous);
+            });
             QTimer::singleShot(0, &window, [&] {
                 auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
                 QVERIFY(dialog);
@@ -3553,14 +3560,14 @@ void MainWindowLayoutTest::desktopOnlyOpensNativeThreads() {
         auto* provider = source->findChild<QPushButton*>("conversationProviderPicker");
         QVERIFY(provider && provider->isVisible());
         provider->click();
-        auto* openai = source->findChild<QPushButton*>("conversationProviderOption-OpenAI");
-        QVERIFY(openai && openai->isVisible());
-        openai->click();
-        auto* model = source->findChild<QPushButton*>("conversationModelOption-gpt-6.1-sol");
+        auto* group = source->findChild<QPushButton*>("conversationProviderOption-" + vendor);
+        QVERIFY(group && group->isVisible());
+        group->click();
+        auto* model = source->findChild<QPushButton*>("conversationModelOption-" + id);
         QVERIFY(model && model->isVisible());
         model->click();
     };
-    newSession();
+    newSession("OpenAI", "gpt-6.1-sol");
     QTRY_VERIFY_WITH_TIMEOUT(!source->identity().conversationId.empty(), 15000);
     const auto first = source->identity();
     QCOMPARE(first.backendId, std::string("codex"));
@@ -3631,13 +3638,30 @@ void MainWindowLayoutTest::desktopOnlyOpensNativeThreads() {
     assisted->click();
     QTRY_VERIFY_WITH_TIMEOUT(assisted->isChecked() && policy->isEnabled(), 10000);
     editor->setPlainText("owned draft");
-    newSession();
+    newSession("DeepSeek", "deepseek-flash");
     QTRY_VERIFY_WITH_TIMEOUT(!source->identity().conversationId.empty() &&
                              source->identity().conversationId != first.conversationId, 15000);
     const auto second = QString::fromStdString(source->identity().conversationId);
     QCOMPARE(QFileInfo(backend->workspaceFor(second)).canonicalFilePath(), QFileInfo(folder.path()).canonicalFilePath());
     QVERIFY(editor->toPlainText().isEmpty());
     QTRY_VERIFY_WITH_TIMEOUT(policy->isEnabled() && ask->isChecked(), 10000);
+    // A different provider creates a new thread. Check the command against
+    // the packaged backend after the previous thread used OpenAI.
+    auto* title = source->findChild<QLabel*>("agentModelProvider");
+    QVERIFY(title);
+    QTRY_COMPARE(title->text(), QString("DeepSeek"));
+    editor->setPlainText("/models");
+    QTRY_VERIFY(sendStatus->isEnabled());
+    sendStatus->click();
+    const auto currentModels = [source] {
+        for (auto* row : source->findChildren<QWidget*>("connectorCommandOutput"))
+            if (row->isVisible()) return row->accessibleName();
+        return QString();
+    };
+    QTRY_VERIFY(!currentModels().isEmpty());
+    QTest::qWait(120);
+    QVERIFY(window.grab().save(path + ".models.png"));
+    QCOMPARE(currentModels(), QString("- deepseek-flash\n- deepseek-v4-pro"));
     auto* rows = window.findChild<QListWidget*>("agentSessionEntries");
     QVERIFY(rows);
     QTRY_COMPARE_WITH_TIMEOUT(rows->count(), 3, 10000);

@@ -1892,7 +1892,18 @@ void RemoteAgentPanel::bindSession(const QJsonObject& remote, bool cleared) {
                 if (!runtime_->contextSize->text().isEmpty()) lines << "- " + runtime_->contextSize->text();
                 return ok(lines.join('\n'));
             }
-            if (name == "models") return ok("- " + sessionModelChoices().join("\n- "));
+            if (name == "models") {
+                // Use the owner-confirmed model for this login and room. A local
+                // model has no cloud provider and must not expose the cloud list.
+                const auto model = runtime_->modelConfigurations.value(next).value["model"].toString();
+                if (model.isEmpty()) return ok(tr("尚未确认会话模型，请稍后重试。"));
+                const auto provider = DesktopAccountModelClient::providerTitle(model);
+                if (provider.isEmpty()) return ok("- " + model);
+                QStringList models;
+                for (const auto& id : sessionModelChoices())
+                    if (DesktopAccountModelClient::providerTitle(id) == provider) models << "- " + id;
+                return ok(models.isEmpty() ? tr("暂无模型列表") : models.join('\n'));
+            }
             if (name == "model") {
                 const auto args = arg.simplified().split(' ', Qt::SkipEmptyParts);
                 if (args.isEmpty() || args.size() > 2 || !sessionModelChoices().contains(args.first()) ||

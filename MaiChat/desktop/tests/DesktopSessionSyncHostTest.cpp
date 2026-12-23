@@ -4298,6 +4298,17 @@ void DesktopSessionSyncHostTest::remoteModelDisplayWaitsForOwnerAckAndSurvivesCa
     QVERIFY(value->text() != QStringLiteral("deepseek-flash"));
     deliverModelReceipt(panel, owner, commands.first(), modelReceipt(owner, QStringLiteral("deepseek-flash")));
     QCOMPARE(value->text(), QStringLiteral("deepseek-flash"));
+    // The remote command uses the owner's confirmed model, never the
+    // viewer's preferred provider or the complete desktop catalog.
+    auto* sendModels = panel.findChild<QPushButton*>("remoteAgentSendButton");
+    QVERIFY(sendModels);
+    composer->setPlainText("/models");
+    QTRY_VERIFY(sendModels->isEnabled());
+    sendModels->click();
+    QTRY_VERIFY(panel.findChild<QWidget*>("connectorCommandOutput"));
+    QCOMPARE(panel.findChild<QWidget*>("connectorCommandOutput")->accessibleName(),
+             QString("- deepseek-flash\n- deepseek-v4-pro"));
+    QCOMPARE(commands.size(), 1);
     composer->setPlainText(QStringLiteral("Keep this draft during model selection"));
     auto* option = remoteModelOption(panel, QStringLiteral("deepseek-v4-pro"));
     QVERIFY(option && option->isVisible() && option->isEnabled());

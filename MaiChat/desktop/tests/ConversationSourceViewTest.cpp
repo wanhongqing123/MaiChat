@@ -117,6 +117,7 @@ private slots:
     void questionKeepsItsOriginalChoiceAndCanRetryAfterFailure();
     void pastedImageStaysInItsDraft();
     void firstImageOnlyAndFileSelection();
+    void modelsCommandFollowsSelectedProvider();
     void nativeCommandRepliesStayInTheirTranscript();
     void localFileDrop_data();
     void localFileDrop();
@@ -1191,6 +1192,51 @@ void ConversationSourceViewTest::pastedImageStaysInItsDraft() {
     remove->click();
     QVERIFY(!send->isEnabled());
 }
+void ConversationSourceViewTest::modelsCommandFollowsSelectedProvider() {
+    const std::vector<MaiConversationModelOption> catalog{
+        {"glm-5.4", {}, {}, "GLM"}, {"deepseek-flash", {}, {}, "DeepSeek"},
+        {"deepseek-v4-pro", {}, {}, "DeepSeek"}, {"gpt-6.3-astra", {}, {}, "OpenAI"}};
+    ConversationSourceView view;
+    view.setLocalCatalog(catalog);
+    view.resize(880, 630);
+    view.show();
+    auto* editor = view.findChild<ComposerTextEdit*>("conversationSourceComposer");
+    auto* send = view.findChild<QPushButton*>("conversationSourceSend");
+    auto* header = view.findChild<QLabel*>("agentModelProvider");
+    QVERIFY(editor && send && header);
+    const auto list = [&](const QString& expected, const QString& shot = {}) {
+        editor->setPlainText("/models");
+        QTRY_VERIFY(send->isEnabled());
+        send->click();
+        QTRY_VERIFY(!sourceRows(view).isEmpty());
+        auto* output = sourceRows(view).last();
+        QCOMPARE(output->objectName(), QString("connectorCommandOutput"));
+        if (!shot.isEmpty()) {
+            QTest::qWait(120);
+            QVERIFY(view.grab().save(shot));
+        }
+        QCOMPARE(output->accessibleName(), expected);
+    };
+    auto source = std::make_shared<OwnedSource>();
+    source->models = true;
+    view.setSource(source, {"codex", "account", "deepseek"});
+    source->emitEvent(MaiConversationModelState{"", "deepseek-flash", "", {catalog[1], catalog[2]}});
+    QTRY_COMPARE(header->text(), QString("DeepSeek"));
+    list("- deepseek-flash\n- deepseek-v4-pro", qEnvironmentVariable("MAICHAT_MODELS_SHOT"));
+    QVERIFY(source->commands.empty());
+
+    // Drafts can browse all vendors, but the command follows the selected one.
+    view.beginDraft({"codex", "account", ""}, {"", "glm-5.4", "", catalog});
+    QTRY_COMPARE(header->text(), QString("GLM"));
+    list("- glm-5.4");
+    view.setSource(source, {"codex", "account", "openai"});
+    // During a switch the old provider and the global catalog are both invalid.
+    list(QStringLiteral("暂无模型列表"));
+    source->emitEvent(MaiConversationModelState{"", "gpt-6.3-astra", "", {catalog[3]}});
+    QTRY_COMPARE(header->text(), QString("OpenAI"));
+    list("- gpt-6.3-astra");
+}
+
 void ConversationSourceViewTest::nativeCommandRepliesStayInTheirTranscript() {
     auto source = std::make_shared<OwnedSource>();
     ConversationSourceView view;
