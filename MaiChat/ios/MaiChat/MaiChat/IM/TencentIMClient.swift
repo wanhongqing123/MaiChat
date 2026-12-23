@@ -145,6 +145,7 @@ final class TencentIMClient:
     V2TIMGroupListener,
     V2TIMAPNSListener
 {
+    var onStudioFile: IncomingStudioFile?
     var onStudioFrame: ((String, String, StudioSessionFrame) -> Void)?
     var onIncomingMetadata: ((IncomingRemoteIMMetadata) async -> RemoteIMMetadataReceipt?)?
     var incomingPersistenceFence: IMIngressPersistenceFence? { persistenceFence }
@@ -893,6 +894,19 @@ final class TencentIMClient:
         try await sendControl(to: userID, data: RemoteIMActivityCodec.encode(signal), login: nil)
     }
 
+    // 保留原始字节，图片也使用 C2C 文件元素。禁止追加文本元素或走文本指令通道。
+    func sendStudioFile(login: String, to userID: String, data: Data, file: StudioFile) async throws {
+        let snapshot = profileAccountSnapshot.load()
+        let envelope = try StudioFileEnvelope.decode(data)
+        guard snapshot.userID == login, envelope.origin == "human", envelope.attachment == file.info,
+              let message = try await Self.makeMessage({
+                  V2TIMManager.sharedInstance().createFileMessage(filePath: file.url.path, fileName: file.info.name)
+              }) else { throw StudioFileError.invalid }
+        _ = try await send(message: message, to: userID, kind: "studio-file", origin: .human,
+                           studioCloud: data, studioLogin: login, metadata: [:],
+                           failureDescription: "附件发送失败", expectedLoginGeneration: snapshot.generation)
+    }
+
     func sendStudio(login: String, to userID: String, data: Data) async throws {
         guard !login.isEmpty, profileAccountSnapshot.load().userID == login else { throw CancellationError() }
         try await sendControl(to: userID, data: data, login: login)
@@ -1012,6 +1026,7 @@ final class TencentIMClient:
             cloudMetadata: RemoteIMCloudMetadata(origin: origin,
                 captionAbove: captionAbove &&
                     caption?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false),
+            attachment: StudioAttachment(kind: "image", name: image.fileURL.lastPathComponent, size: image.sizeBytes ?? 0),
             metadata: [
                 "width": image.width.map(String.init) ?? "unknown",
                 "height": image.height.map(String.init) ?? "unknown",
@@ -1074,6 +1089,7 @@ final class TencentIMClient:
             cloudMetadata: RemoteIMCloudMetadata(origin: origin,
                 captionAbove: captionAbove &&
                     caption?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false),
+            attachment: StudioAttachment(kind: "file", name: file.fileName, size: file.sizeBytes ?? 0),
             metadata: [
                 "bytes": file.sizeBytes.map(String.init) ?? "unknown",
                 "mime_type": file.mimeType,
@@ -1396,6 +1412,9 @@ final class TencentIMClient:
         kind: String,
         origin: RemoteIMMessageOrigin,
         cloudMetadata: RemoteIMCloudMetadata? = nil,
+        attachment: StudioAttachment? = nil,
+        studioCloud: Data? = nil,
+        studioLogin: String? = nil,
         metadata: [String: String],
         failureDescription: String,
         expectedLoginGeneration: UUID? = nil
@@ -1418,8 +1437,17 @@ final class TencentIMClient:
                       expectedLoginGeneration == nil || expectedLoginGeneration == self.profileAccountSnapshot.load().generation else {
                     completion.finish(.failure(CancellationError())); return
                 }
-                    message.value.cloudCustomData = RemoteIMCloudMetadataCodec.encode(
-                        cloudMetadata ?? RemoteIMCloudMetadata(origin: origin))
+                if let studioCloud {
+                    guard V2TIMManager.sharedInstance().getLoginUser() == studioLogin else {
+                        completion.finish(.failure(CancellationError())); return
+                    }
+                    message.value.cloudCustomData = studioCloud
+                    message.value.isExcludedFromUnreadCount = true
+                    message.value.isExcludedFromLastMessage = true
+                } else {
+                    let cloud = RemoteIMCloudMetadataCodec.encode(cloudMetadata ?? RemoteIMCloudMetadata(origin: origin))
+                    message.value.cloudCustomData = attachment.map { StudioFileEnvelope.adding($0, to: cloud) } ?? cloud
+                }
                     V2TIMManager.sharedInstance().sendMessage(
                     message: message.value,
                     receiver: groupID == nil ? userID : nil,
@@ -1540,6 +1568,13 @@ final class TencentIMClient:
         return parts
     }
 
+    // 无 Studio 路由的普通 v2 也可通过文件元素交付未压缩图片。
+    // 旧客户端没有描述时，保持腾讯元素的原有显示和下载上限。
+    private nonisolated static func ordinaryImage(_ msg: V2TIMMessage, _ file: V2TIMFileElem) -> Bool {
+        guard let info = StudioFileEnvelope.ordinary(msg.cloudCustomData) else { return false }
+        return info.kind == "image" && info.name == file.filename && info.size == Int(file.fileSize)
+    }
+
     private nonisolated static func initialMetadata(_ msg: V2TIMMessage, owner: String, localID: UUID) -> RemoteIMMessage? {
         guard !msg.isSelf, nonEmpty(msg.groupID) == nil, let peer = nonEmpty(msg.sender) ?? nonEmpty(msg.userID),
               !owner.isEmpty, peer != owner, msg.customElem == nil else { return nil }
@@ -1573,10 +1608,16 @@ final class TencentIMClient:
             if display.isEmpty { display = "[视频消息]" }
         } else if let item = parts.file {
             let name = cleanFileName(item.filename)
-            file = RemoteIMFileAttachment(localFilePath: fileCacheURL(remoteID: item.uuid ?? msg.msgID,
-                messageID: msg.msgID, fileName: name).path, fileName: name, mimeType: mimeType(for: name),
-                remoteID: remoteID, sizeBytes: item.fileSize > 0 ? Int(item.fileSize) : nil)
-            if display.isEmpty { display = "[文件] " + name }
+            let url = fileCacheURL(remoteID: item.uuid ?? msg.msgID, messageID: msg.msgID, fileName: name)
+            if ordinaryImage(msg, item) {
+                image = RemoteIMImageAttachment(localFilePath: url.path, remoteID: remoteID,
+                    width: nil, height: nil, sizeBytes: Int(item.fileSize))
+                if display.isEmpty { display = "[图片消息]" }
+            } else {
+                file = RemoteIMFileAttachment(localFilePath: url.path, fileName: name, mimeType: mimeType(for: name),
+                    remoteID: remoteID, sizeBytes: item.fileSize > 0 ? Int(item.fileSize) : nil)
+                if display.isEmpty { display = "[文件] " + name }
+            }
         } else if display.isEmpty { return nil }
         return RemoteIMMessage(id: id, remoteID: remoteID, fromUserID: peer, toUserID: owner,
             text: display, mediaCaption: (voice != nil || image != nil || file != nil || video != nil) ? parts.caption : nil,
@@ -1595,6 +1636,37 @@ final class TencentIMClient:
         let login = profileAccountSnapshot.load()
         let peer = Self.nonEmpty(msg.sender) ?? Self.nonEmpty(msg.userID) ?? ""
         let direct = Self.nonEmpty(msg.groupID) == nil && !msg.isSelf
+        // 在普通好友、初始占位、工具和历史持久化之前独占 Studio 路由。
+        // 即使校验失败也不回退为普通文件。只在收件箱核准后才请求腾讯 URL。
+        if let cloud = msg.cloudCustomData, StudioFileEnvelope.owns(cloud) {
+            guard direct, let sender = Self.nonEmpty(msg.sender), let owner = login.userID, sender != owner,
+                  let account, V2TIMManager.sharedInstance().getLoginUser() == owner,
+                  msg.elemType.rawValue == 6, let elem = msg.fileElem, elem.next() == nil,
+                  let envelope = try? StudioFileEnvelope.decode(cloud), envelope.origin == "machine",
+                  elem.filename == envelope.attachment.name,
+                  Int(elem.fileSize) == envelope.attachment.size else { return }
+            let generation = attachmentDownloads.generation
+            let file = SDKCallbackValue(value: elem)
+            Task { @MainActor [weak self] in
+                guard let self, self.profileAccountSnapshot.load() == login,
+                      account == Self.diagnosticAccountSnapshot.load() else { return }
+                self.onStudioFile?(owner, sender, envelope) { [weak self] target, done in
+                    Self.sdkQueue.async { [weak self] in
+                        guard let self, self.profileAccountSnapshot.load() == login,
+                              account == Self.diagnosticAccountSnapshot.load() else { done(false); return }
+                        file.value.getUrl { [weak self] url in
+                            guard let self, self.profileAccountSnapshot.load() == login else { done(false); return }
+                            self.downloadAttachment(signedURL: url, targetURL: target,
+                                maximumBytes: UInt64(envelope.attachment.size), generation: generation,
+                                expectedAccount: account) { result in
+                                done(result.succeeded && result.bytes == UInt64(envelope.attachment.size))
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
         // 专属 C2C 消息在普通工具帧与历史栅栏之前分流。必须有 SDK 实际发送者，
         // 不允许从消息正文、userID 回退或群聊推断身份。
         if let data = msg.customElem?.data, data.count <= 10000,
@@ -1871,6 +1943,7 @@ final class TencentIMClient:
         caption: String?,
         captionAbove: Bool, metadataReceipt: RemoteIMMetadataReceipt?
     ) {
+        let asImage = Self.ordinaryImage(msg, fileElem)
         let fileName = Self.cleanFileName(fileElem.filename)
         let createdAt = metadataReceipt?.createdAt ?? msg.timestamp ?? Date()
         let mediaID = fileElem.uuid ?? msg.msgID
@@ -1878,7 +1951,8 @@ final class TencentIMClient:
         let metadata = Self.messageMetadata(for: msg)
         let origin = metadata?.origin
         let quote = metadata?.quote
-        let targetURL = metadataReceipt?.message.fileAttachment.map { URL(fileURLWithPath: $0.localFilePath) } ??
+        let targetURL = metadataReceipt?.message.imageAttachment.map { URL(fileURLWithPath: $0.localFilePath) } ??
+            metadataReceipt?.message.fileAttachment.map { URL(fileURLWithPath: $0.localFilePath) } ??
             Self.fileCacheURL(remoteID: mediaID, messageID: msg.msgID, fileName: fileName)
         let transferGeneration = attachmentDownloads.generation
         let mimeType = Self.mimeType(for: fileName)
@@ -1903,7 +1977,7 @@ final class TencentIMClient:
         fileElem.getUrl { [weak self] signedURL in
             self?.downloadAttachment(
                 signedURL: signedURL, targetURL: targetURL,
-                maximumBytes: 512 * 1024 * 1024,
+                maximumBytes: asImage ? UInt64(sizeBytes ?? 0) : 512 * 1024 * 1024,
                 generation: transferGeneration, expectedAccount: diagnosticFields["account"]
             ) { result in
                 Self.incomingQueue.async {
@@ -1925,6 +1999,14 @@ final class TencentIMClient:
                             quote, createdAt, caption, captionAbove
                         ] in
                         guard diagnosticFields["account"] == Self.diagnosticAccountSnapshot.load() else { return }
+                        if asImage {
+                            guard Int(result.bytes) == sizeBytes else { return }
+                            self?.onIncomingImage?(IncomingRemoteIMImage(fromUserID: fromUserID,
+                                fileURL: targetURL, remoteID: remoteID, width: nil, height: nil,
+                                sizeBytes: sizeBytes, caption: caption, captionAbove: captionAbove,
+                                origin: origin, quote: quote, createdAt: createdAt, metadataReceipt: metadataReceipt))
+                            return
+                        }
                         let event = IncomingRemoteIMFile(
                             accountTag: diagnosticFields["account"] ?? "unbound",
                             fromUserID: fromUserID,

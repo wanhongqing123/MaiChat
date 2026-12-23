@@ -41,6 +41,21 @@ private struct StudioLoopbackScanner: View {
     private func loadMockDevices() async throws {
         let r = try await MaiChatAuthClient.shared.studioDevices()
         guard r.mock == true else { throw StudioSessionFrame.InvalidFrame() }
+        inbox.sendFile = { [weak inbox] login, peer, data, file in
+            let e = try StudioFileEnvelope.decode(data)
+            let f = e.studio
+            let response = StudioSessionFrame(ns: f.ns, v: 1, id: UUID().uuidString, kind: "attachment",
+                from: f.to, to: f.from, text: "电脑返回附件", replyTo: f.id)
+            let reply = StudioFileEnvelope(namespace: e.namespace, version: 2, origin: "machine",
+                                           attachment: e.attachment, studio: response)
+            inbox?.receiveFile(login: login, sender: peer, envelope: try StudioFileEnvelope.decode(reply.encoded())) {
+                target, done in
+                do { try FileManager.default.copyItem(at: file.url, to: target); done(true) }
+                catch { done(false) }
+            }
+            inbox?.receive(login: login, sender: peer, frame: .init(ns: f.ns, v: 1, id: UUID().uuidString,
+                kind: "result", from: f.to, to: f.from, text: "附件已处理", replyTo: f.id))
+        }
         inbox.send = { [weak inbox] login, peer, data in
             let f = try StudioSessionFrame.decode(data)
             @MainActor func receive(_ kind: String, _ session: String, _ text: String) throws {

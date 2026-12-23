@@ -65,6 +65,66 @@ struct StudioInboxTest {
         precondition((try? invalid.encoded()) == nil)
         precondition((try? Frame.list(device: "owner").encoded()) == nil)
         precondition((try? Frame.decode(Data(repeating: 0, count: 10001))) == nil)
+        // Incoming native file callbacks carry no executable command. Exercise
+        // the actual reducer with owned bytes, including late and repeated shares.
+        let bytes = Data("原始字节\n第二行".utf8)
+        let file = try StudioFile(.init(kind: "file", name: "联调.txt", size: bytes.count))
+        try bytes.write(to: file.url)
+        try file.verify()
+        var issued: StudioFileEnvelope?
+        inbox.sendFile = { _, _, wire, local in
+            issued = try StudioFileEnvelope.decode(wire)
+            let disk = try Data(contentsOf: local.url)
+            precondition(bytes == disk)
+        }
+        try await inbox.input(a, text: "", file: file)
+        let uploaded = try require(issued)
+        precondition(uploaded.studio.text == "请查看文件")
+        func share(_ id: String, _ reply: String?) throws -> StudioFileEnvelope {
+            let e = StudioFileEnvelope(namespace: "multi-ai-code", version: 2, origin: "machine",
+                attachment: file.info, studio: .init(ns: Frame.namespace, v: 1, id: id, kind: "attachment",
+                from: a, to: Frame.phone, text: "附件", replyTo: reply))
+            return try StudioFileEnvelope.decode(e.encoded())
+        }
+        let copy: StudioInbox.Download = { url, done in
+            do { try bytes.write(to: url); done(true) } catch { done(false) }
+        }
+        let first = try share("first", uploaded.studio.id)
+        inbox.receiveFile(login: "phone", sender: "im-b", envelope: first) { _,_ in fatalError() }
+        inbox.receiveFile(login: "phone", sender: "im-a", envelope: try share("bad", "missing")) { _,_ in fatalError() }
+        inbox.receiveFile(login: "phone", sender: "im-a", envelope: first, download: copy)
+        inbox.receiveFile(login: "phone", sender: "im-a", envelope: first) { _,_ in fatalError() }
+        precondition(inbox.turns[a]?.last?.response == nil)
+        try reply(uploaded.studio, "result", "结束", "s1")
+        inbox.receiveFile(login: "phone", sender: "im-a", envelope: try share("late", uploaded.studio.id), download: copy)
+        inbox.receiveFile(login: "phone", sender: "im-a", envelope: try share("standalone", nil), download: copy)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let rows = try require(inbox.turns[a])
+        precondition(rows.count == 3 && rows[1].attachments.count == 2 && rows[1].response == "结束")
+        precondition(rows[2].standalone && rows[2].attachments.count == 1)
+        for item in rows.flatMap(\.attachments) {
+            let content = try Data(contentsOf: require(item.file).url)
+            precondition(content == bytes)
+        }
+        for name in ["../x", "x/y", "x\\y", ".", "..", String(repeating: "界", count: 61)] {
+            precondition((try? StudioAttachment(kind: "file", name: name, size: 1).validate()) == nil)
+        }
+        let image = StudioAttachment(kind: "image", name: "图.png", size: 20971520)
+        let normal = Data(#"{"namespace":"multi-ai-code","version":2,"origin":"human"}"#.utf8)
+        precondition(StudioFileEnvelope.ordinary(StudioFileEnvelope.adding(image, to: normal)) == image)
+        precondition(StudioFileEnvelope.owns(Data(#"{"studio":null}"#.utf8)))
+        precondition((try? StudioAttachment(kind:"file",name:"n",size:20971521).validate()) == nil)
+        precondition((try? StudioAttachment(kind:"image",name:"n.pdf",size:42).validate()) == nil)
+        precondition((try? StudioFileEnvelope.input(device:"a",session:"x",text:String(repeating:"图",count:333),
+                                                   attachment:image).encoded()) == nil)
+        let png = try require(Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        let original = try StudioFile(.init(kind:"image",name:"图.png",size:png.count))
+        try png.write(to:original.url)
+        let selected = try StudioFile.importing(original.url,image:true)
+        let selectedBytes = try Data(contentsOf:selected.url)
+        precondition(selectedBytes == png)
+        try Data(repeating:0,count:png.count).write(to:selected.url)
+        precondition((try? selected.verify()) == nil)
         inbox.reset()
         precondition(inbox.turns.isEmpty && inbox.devices.isEmpty && inbox.sessions.isEmpty)
         print("Studio inbox routing and wire checks passed")

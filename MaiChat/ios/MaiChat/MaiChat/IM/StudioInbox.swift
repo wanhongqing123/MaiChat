@@ -28,6 +28,18 @@ final class StudioInbox: ObservableObject {
         let input: String
         var status = "发送中"
         var response: String?
+        var upload: StudioFile?
+        var attachments: [SharedFile] = []
+        var standalone = false
+    }
+    typealias Download = @Sendable (URL, @escaping @Sendable (Bool) -> Void) -> Void
+    struct SharedFile: Identifiable {
+        let id: String
+        let text: String
+        let info: StudioAttachment
+        var file: StudioFile?
+        var retry: Download?
+        var error: String?
     }
     private struct Catalog {
         let id: String
@@ -44,6 +56,8 @@ final class StudioInbox: ObservableObject {
     private var generation = UUID()
     private var human = ""
     var send: (@MainActor (String, String, Data) async throws -> Void)?
+
+    var sendFile: (@MainActor (String, String, Data, StudioFile) async throws -> Void)?
 
     func reset() {
         generation = UUID()
@@ -104,14 +118,21 @@ final class StudioInbox: ObservableObject {
         }
     }
 
-    func input(_ address: Address, text: String) async throws {
+    func input(_ address: Address, text: String, file: StudioFile? = nil) async throws {
         guard let peer = devices.first(where: { $0.id == address.device && $0.active }),
               sessions[address.device]?[address.session] != nil else { throw StudioSessionFrame.InvalidFrame() }
-        let frame = StudioSessionFrame.input(device: address.device, session: address.session, text: text)
-        _ = try frame.encoded()
-        turns[address, default: []].append(Turn(id: frame.id, input: text))
+        let envelope = file.map { StudioFileEnvelope.input(device: address.device, session: address.session,
+                                                           text: text, attachment: $0.info) }
+        let frame = envelope?.studio ?? StudioSessionFrame.input(device: address.device, session: address.session, text: text)
+        let bytes = try envelope?.encoded() ?? frame.encoded()
+        turns[address, default: []].append(Turn(id: frame.id, input: frame.text, upload: file))
         do {
-            try await transmit(frame, to: peer)
+            if let file {
+                guard let sendFile else { throw StudioFileError.invalid }
+                try await sendFile(human, peer.imUserId, bytes, file)
+            } else {
+                try await transmit(frame, to: peer)
+            }
             if let index = indexOf(frame.id, address), turns[address]?[index].status == "发送中" {
                 turns[address]?[index].status = "已发送，等待回执"
             }
@@ -120,6 +141,60 @@ final class StudioInbox: ObservableObject {
                 turns[address]?[index].status = "未确认送达"
                 throw error
             }
+        }
+    }
+
+    // 先核对 SDK 身份与任务，再请求下载地址。独立分享用单独的行，
+    // 同一任务的多份附件各自去重，不改变任务终态或阻止迟到的结果。
+    func receiveFile(login: String, sender: String, envelope: StudioFileEnvelope, download: @escaping Download) {
+        let f = envelope.studio, a = f.from
+        guard login == human, envelope.origin == "machine", f.kind == "attachment", f.to == .init(device: "owner", session: "inbox"),
+              devices.contains(where: { $0.id == a.device && $0.imUserId == sender && $0.active }),
+              seen[a]?.contains(f.id) != true else { return }
+        let index: Int
+        if let key = f.replyTo {
+            guard let row = turns[a]?.firstIndex(where: { !$0.standalone && $0.id == key }) else { return }
+            index = row
+        } else {
+            index = turns[a]?.count ?? 0
+            turns[a, default: []].append(Turn(id: UUID().uuidString, input: "", status: "电脑分享", standalone: true))
+            if sessions[a.device]?[a.session] == nil { sessions[a.device, default: [:]][a.session] = a.session }
+        }
+        seen[a, default: []].insert(f.id)
+        turns[a]?[index].attachments.append(SharedFile(id: f.id, text: f.text, info: envelope.attachment, retry: download))
+        if visible != a { unread[a, default: 0] += 1 }
+        fetch(a, id: f.id)
+    }
+
+    func fetch(_ a: Address, id: String) {
+        guard let row = turns[a]?.firstIndex(where: { $0.attachments.contains { $0.id == id } }),
+              let item = turns[a]?[row].attachments.firstIndex(where: { $0.id == id }),
+              let entry = turns[a]?[row].attachments[item], let download = entry.retry else { return }
+        guard devices.contains(where: { $0.id == a.device && $0.active }) else {
+            turns[a]?[row].attachments[item].error = "授权已过期，请重新扫码。"
+            return
+        }
+        let epoch = generation
+        do {
+            let target = try StudioFile(entry.info)
+            turns[a]?[row].attachments[item].retry = nil
+            turns[a]?[row].attachments[item].error = nil
+            download(target.url) { [weak self] ok in
+                let valid = ok && (try? target.verify()) != nil
+                Task { @MainActor in
+                    guard let self, self.generation == epoch, let rows = self.turns[a],
+                          rows.indices.contains(row), rows[row].attachments.indices.contains(item),
+                          rows[row].attachments[item].id == id else { return }
+                    if valid {
+                        self.turns[a]?[row].attachments[item].file = target
+                    } else {
+                        self.turns[a]?[row].attachments[item].error = StudioFileError.download.localizedDescription
+                        self.turns[a]?[row].attachments[item].retry = download
+                    }
+                }
+            }
+        } catch {
+            turns[a]?[row].attachments[item].error = error.localizedDescription
         }
     }
 
@@ -172,5 +247,56 @@ final class StudioInbox: ObservableObject {
             }
         }
         seen[a, default: []].insert(frame.id)
+    }
+}
+
+import ImageIO
+
+// 每份附件独占随机临时目录。文件选择器的安全访问权限只在复制期间持有，
+// 预览、导出、SDK 发送和收件箱都引用同一份原始字节，最后一个引用释放时清理。
+final class StudioFile: Sendable, Identifiable {
+    let id = UUID()
+    let info: StudioAttachment
+    let url: URL
+    private let directory: URL
+
+    init(_ info: StudioAttachment) throws {
+        try info.validate()
+        self.info = info
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent("studio-" + id.uuidString)
+        url = directory.appendingPathComponent(info.name)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+    }
+    deinit { try? FileManager.default.removeItem(at: directory) }
+
+    static func importing(_ source: URL, image: Bool) throws -> StudioFile {
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        let size = try length(source)
+        let file = try StudioFile(StudioAttachment(kind: image ? "image" : "file",
+                                                  name: source.lastPathComponent, size: size))
+        try FileManager.default.copyItem(at: source, to: file.url)
+        try file.verify()
+        return file
+    }
+
+    private static func length(_ url: URL) throws -> Int {
+        let r = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+        guard url.isFileURL, r.isRegularFile == true, r.isSymbolicLink != true,
+              let size = r.fileSize else { throw StudioFileError.invalid }
+        return size
+    }
+    func verify() throws {
+        guard try Self.length(url) == info.size else { throw StudioFileError.invalid }
+        if info.kind == "image" {
+            let types = ["png":"public.png", "jpg":"public.jpeg", "jpeg":"public.jpeg",
+                         "gif":"com.compuserve.gif", "webp":"org.webmproject.webp"]
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let actual = CGImageSourceGetType(source) as String?,
+                  actual == types[url.pathExtension.lowercased()],
+                  CGImageSourceGetCount(source) > 0, CGImageSourceGetStatus(source) == .statusComplete
+            else { throw StudioFileError.image }
+        }
     }
 }

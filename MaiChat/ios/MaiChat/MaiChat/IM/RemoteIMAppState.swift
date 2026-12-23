@@ -408,6 +408,24 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                   self.connectionState == .connected else { throw MaiChatAuthError.sessionExpired }
             try await self.client.sendStudio(login: login, to: peer, data: data)
         }
+        studioInbox.sendFile = { [weak self] login, peer, data, file in
+            guard let self, self.hasUnifiedAccount, self.masterUserID == login,
+                  self.connectionState == .connected else { throw MaiChatAuthError.sessionExpired }
+            try await self.client.sendStudioFile(login: login, to: peer, data: data, file: file)
+        }
+        self.client.onStudioFile = { [weak self] login, sender, envelope, download in
+            guard let self, self.hasUnifiedAccount, self.masterUserID == login else { return }
+            let inbox = self.studioInbox
+            if inbox.devices.contains(where: { $0.active && $0.imUserId == sender }) {
+                inbox.receiveFile(login: login, sender: sender, envelope: envelope, download: download)
+            } else if sender.hasPrefix("ms_") {
+                // 未进入设备列表也允许本人电脑主动分享，先向账号服务确认真实身份。
+                Task { [weak self] in
+                    guard let self, (try? await self.refreshStudioDevices()) != nil else { return }
+                    inbox.receiveFile(login: login, sender: sender, envelope: envelope, download: download)
+                }
+            }
+        }
         self.client.onStudioFrame = { [weak self] login, sender, frame in
             guard let self, self.hasUnifiedAccount, self.masterUserID == login else { return }
             self.studioInbox.receive(login: login, sender: sender, frame: frame)

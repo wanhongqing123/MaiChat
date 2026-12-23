@@ -65,6 +65,19 @@ final class DesktopLoginUITests: XCTestCase {
                 let response = XCTAttachment(screenshot: app.screenshot())
                 response.lifetime = .keepAlways
                 add(response)
+                app.buttons["添加附件"].tap()
+                app.buttons["联调文件"].tap()
+                try tap("studio-send")
+                XCTAssertTrue(app.staticTexts["附件已处理"].waitForExistence(timeout: 6))
+                XCTAssertTrue(app.staticTexts["电脑返回附件"].exists)
+                let previews = app.buttons.matching(identifier: "studio-preview")
+                XCTAssertEqual(previews.count, 2)
+                XCTAssertEqual(app.buttons.matching(identifier: "studio-save").count, 2)
+                let assets = XCTAttachment(screenshot: app.screenshot())
+                assets.lifetime = .keepAlways
+                add(assets)
+                previews.element(boundBy: 1).tap()
+                XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 4))
             } else { XCTAssertEqual(claim["status"] as? String, "denied") }
             app.terminate()
         }

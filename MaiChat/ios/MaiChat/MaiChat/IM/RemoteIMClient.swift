@@ -206,8 +206,12 @@ enum RemoteIMClientError: Error, LocalizedError {
     }
 }
 
+typealias IncomingStudioFile = (String, String, StudioFileEnvelope, @escaping StudioInbox.Download) -> Void
+
 @MainActor
 protocol RemoteIMClient: AnyObject {
+    var onStudioFile: IncomingStudioFile? { get set }
+    func sendStudioFile(login: String, to userID: String, data: Data, file: StudioFile) async throws
     var onStudioFrame: ((String, String, StudioSessionFrame) -> Void)? { get set }
     func sendStudio(login: String, to userID: String, data: Data) async throws
     var onIncomingMetadata: ((IncomingRemoteIMMetadata) async -> RemoteIMMetadataReceipt?)? { get set }
@@ -276,6 +280,10 @@ protocol RemoteIMClient: AnyObject {
 }
 
 extension RemoteIMClient {
+    var onStudioFile: IncomingStudioFile? { get { nil } set {} }
+    func sendStudioFile(login: String, to userID: String, data: Data, file: StudioFile) async throws {
+        throw RemoteIMClientError.operationFailed(code: -1, description: "未连接腾讯 IM")
+    }
     var onStudioFrame: ((String, String, StudioSessionFrame) -> Void)? { get { nil } set {} }
     func sendStudio(login: String, to userID: String, data: Data) async throws {
         throw RemoteIMClientError.operationFailed(code: -1, description: "未连接腾讯 IM")

@@ -82,3 +82,126 @@ struct StudioSessionFrame: Codable, Equatable, Sendable {
         var errorDescription: String? { "MaiStudio 消息为空、过长或地址无效" }
     }
 }
+
+// IM v2 的可选附件描述。普通消息仍可没有这个字段。文件名只作显示，
+// 接收方独立分配目录，并用真实 TIMFileElem 的长度、文件名复核。
+struct StudioAttachment: Codable, Equatable, Sendable {
+    static let limit = 20 * 1024 * 1024
+    let kind: String
+    let name: String
+    let size: Int
+
+    func validate() throws {
+        guard (1...Self.limit).contains(size) else { throw StudioFileError.size }
+        guard (1...180).contains(name.utf8.count), name != ".", name != "..",
+              name == name.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.hasSuffix("."), !name.contains(where: { "/\\:*?\"<>|".contains($0) }),
+              !name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) ||
+                  CharacterSet.newlines.contains($0) }),
+              name.range(of: #"^(con|aux|nul|prn|com[1-9]|lpt[1-9])(\.|$)"#,
+                         options: [.regularExpression, .caseInsensitive]) == nil
+        else { throw StudioFileError.name }
+        guard ["file", "image"].contains(kind) else { throw StudioFileError.invalid }
+        if kind == "image", !["png", "jpg", "jpeg", "gif", "webp"].contains((name as NSString).pathExtension.lowercased()) {
+            throw StudioFileError.image
+        }
+    }
+}
+
+enum StudioFileError: LocalizedError {
+    case name, size, image, invalid, tooLong, download
+    var errorDescription: String? {
+        switch self {
+        case .name: return "请使用安全的文件名，长度不超过 180 个 UTF-8 字节。"
+        case .size: return "请选择非空且不超过 20 MiB 的附件。"
+        case .image: return "请选择 PNG、JPEG、GIF 或 WebP 原图，其他格式可以按文件发送。"
+        case .invalid: return "附件信息无效或与文件不一致。"
+        case .tooLong: return "附件信息超过 1000 字节，请缩短说明或文件名。"
+        case .download: return "附件下载失败，请重试。"
+        }
+    }
+}
+
+// 文件元素只通过 cloudCustomData 寻址。附件不能伪装成自定义文本触发指令。
+struct StudioFileEnvelope: Codable, Equatable, Sendable {
+    let namespace: String
+    let version: Int
+    let origin: String
+    let attachment: StudioAttachment
+    let studio: StudioSessionFrame
+
+    static func input(device: String, session: String, text: String, attachment: StudioAttachment) -> Self {
+        let fallback = attachment.kind == "image" ? "请查看图片" : "请查看文件"
+        return Self(namespace: "multi-ai-code", version: 2, origin: "human", attachment: attachment,
+                    studio: .input(device: device, session: session,
+                                   text: text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? fallback : text))
+    }
+
+    private func validate() throws {
+        try attachment.validate()
+        guard namespace == "multi-ai-code", version == 2, studio.ns == StudioSessionFrame.namespace,
+              studio.v == 1, StudioSessionFrame.validID(studio.id),
+              !studio.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { throw StudioFileError.invalid }
+        if origin == "human", studio.kind == "input" {
+            _ = try studio.encoded()
+        } else {
+            guard origin == "machine", studio.kind == "attachment", studio.to == .init(device: "owner", session: "inbox"),
+                  StudioSessionFrame.validID(studio.from.device), StudioSessionFrame.validID(studio.from.session),
+                  !["owner", "catalog", "inbox"].contains(studio.from.device), studio.from.session != "catalog",
+                  studio.replyTo.map(StudioSessionFrame.validID) ?? true else { throw StudioFileError.invalid }
+        }
+    }
+
+    func encoded() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        let data = try encoder.encode(self)
+        guard data.count <= 1000 else { throw StudioFileError.tooLong }
+        try validate()
+        return data
+    }
+
+    static func decode(_ data: Data) throws -> Self {
+        guard data.count <= 1000, String(data: data, encoding: .utf8) != nil,
+              let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let frame = object["studio"] as? [String: Any],
+              (frame["from"] as? [String: Any])?.count == 2, (frame["to"] as? [String: Any])?.count == 2,
+              !(frame["replyTo"] is NSNull) else { throw StudioFileError.invalid }
+        let envelope = try JSONDecoder().decode(Self.self, from: data)
+        try envelope.validate()
+        return envelope
+    }
+
+    // 即使版本、地址或附件损坏，只要存在 studio 字段就由 Studio 独占。
+    static func owns(_ data: Data) -> Bool {
+        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            return object.keys.contains("studio")
+        }
+        return data.range(of: Data("\"studio\"".utf8)) != nil
+    }
+
+    // 普通 v2 使用原来的 origin、引用、标题位置等字段，只增补可选的附件。
+    static func adding(_ file: StudioAttachment, to metadata: Data) -> Data {
+        guard (try? file.validate()) != nil,
+              var value = try? JSONSerialization.jsonObject(with: metadata) as? [String: Any],
+              value["studio"] == nil else { return metadata }
+        value["attachment"] = ["kind": file.kind, "name": file.name, "size": file.size]
+        guard let encoded = try? JSONSerialization.data(withJSONObject: value), encoded.count <= 1000 else { return metadata }
+        return encoded
+    }
+
+    static func ordinary(_ data: Data?) -> StudioAttachment? {
+        struct Metadata: Decodable {
+            let namespace: String
+            let version: Int
+            let origin: String
+            let attachment: StudioAttachment
+        }
+        guard let data, data.count <= 1000, !owns(data),
+              let value = try? JSONDecoder().decode(Metadata.self, from: data),
+              value.namespace == "multi-ai-code", value.version == 2,
+              ["human", "machine"].contains(value.origin), (try? value.attachment.validate()) != nil else { return nil }
+        return value.attachment
+    }
+}
