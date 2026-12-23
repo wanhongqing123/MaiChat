@@ -7,6 +7,61 @@ import UIKit
 import PDFKit
 
 #if DEBUG && targetEnvironment(simulator)
+// 仅模拟器使用回环服务的临时手机会话，跳过自动登录与腾讯 SDK 初始化。
+private struct StudioLoopbackScanner: View {
+    @StateObject private var app = RemoteIMAppState(loadedSettings: .empty)
+    @StateObject private var inbox = StudioInbox()
+    @State private var scan = true
+    @State private var ready = false
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if ready {
+                NavigationStack {
+                    List { StudioContactsLink(inbox: inbox, reloadDevices: loadMockDevices) }
+                }
+                .fullScreenCover(isPresented: $scan) {
+                    MaiChatQRScanSheet { _ in }.environmentObject(app)
+                }
+            } else if failed {
+                Text("回环服务不可用")
+            } else {
+                ProgressView().task {
+                    do {
+                        try await MaiChatAuthClient.shared.useStudioFixture()
+                        ready = true
+                    } catch { failed = true }
+                }
+            }
+        }
+    }
+
+    // 此收件箱没有 SDK 发送器。只接受隔离服务设备，按桌面协议合成回复。
+    private func loadMockDevices() async throws {
+        let r = try await MaiChatAuthClient.shared.studioDevices()
+        guard r.mock == true else { throw StudioSessionFrame.InvalidFrame() }
+        inbox.send = { [weak inbox] login, peer, data in
+            let f = try StudioSessionFrame.decode(data)
+            @MainActor func receive(_ kind: String, _ session: String, _ text: String) throws {
+                let response = StudioSessionFrame(ns: StudioSessionFrame.namespace, v: 1,
+                    id: UUID().uuidString, kind: kind, from: .init(device: f.to.device, session: session),
+                    to: .init(device: "owner", session: "inbox"), text: text, replyTo: f.id)
+                inbox?.receive(login: login, sender: peer, frame: try StudioSessionFrame.decode(response.encoded()))
+            }
+            if f.kind == "list" {
+                try receive("session", "fixture", "联调会话")
+                try receive("end", "catalog", "sessions")
+            } else if f.kind == "input" {
+                try receive("receipt", f.to.session, "已接收")
+                try receive("result", f.to.session, "已收到\n" + f.text)
+            }
+        }
+        try inbox.install(.init(appId: r.appId, ownerId: r.ownerId, human: r.human,
+                                devices: r.devices, mock: nil), owner: r.ownerId, login: r.human)
+    }
+}
+
 /// 只持有请求 UUID 和宿主的安全状态；测试密码仍由 XCTest 输入正常 SecureField，
 /// 探针不知道密码，也不向工具 JSON、诊断日志或模型请求写入密码。
 private struct PasswordToolUITestProbe: View {
@@ -896,6 +951,7 @@ private struct AICalendarUITestRoot: View {
 enum MaiChatUITestSupport {
     static var bypassesBootstrap: Bool {
         #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--studio-loopback-ui-test") { return true }
         if ProcessInfo.processInfo.arguments.contains("--ai-ui-test") { return true }
         #endif
         return ProcessInfo.processInfo.arguments.contains("--ffplay-agent-dock-ui-test") ||
@@ -904,6 +960,9 @@ enum MaiChatUITestSupport {
 
     static func entryView() -> AnyView? {
         #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--studio-loopback-ui-test") {
+            return AnyView(StudioLoopbackScanner())
+        }
         guard ProcessInfo.processInfo.arguments.contains("--ai-ui-test") else { return nil }
         return AnyView(MaiChatSimulatorUITestEntry())
         #else

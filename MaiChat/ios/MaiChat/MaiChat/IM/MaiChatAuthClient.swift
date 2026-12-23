@@ -150,6 +150,8 @@ private struct MaiChatSocialBindingResponse: Decodable, Sendable {
 }
 
 struct MaiChatDesktopLoginRequestInfo: Decodable, Sendable {
+    let appId: String?
+    let deviceName: String?
     let platform: String
     let displayCode: String
     let status: String
@@ -305,6 +307,17 @@ actor MaiChatAuthClient {
     #endif
     private let refreshStore = KeychainSecretStore(account: "maichat-account-refresh-token")
     #if DEBUG && targetEnvironment(simulator)
+    // 仅用于模拟器扫码测试。不接收外部令牌、不写 Keychain，不触发 IM 登录。
+    func useStudioFixture() async throws {
+        struct LocalPhone: Decodable { let accessToken: String; let mock: Bool }
+        guard baseURL.host == "127.0.0.1", ProcessInfo.processInfo.arguments.contains("--studio-loopback-ui-test")
+        else { throw MaiChatAuthError.invalidServerResponse }
+        let phone: LocalPhone = try await request("test/studio-phone", method: "POST", body: [:])
+        guard phone.mock else { throw MaiChatAuthError.invalidServerResponse }
+        accessToken = phone.accessToken
+        accessExpiresAt = Date().addingTimeInterval(120)
+    }
+
     private var localTestRefreshToken = ""
     private var usesLocalTestServer: Bool {
         ProcessInfo.processInfo.environment["MAICHAT_LOCAL_UI_PHONE"] != nil
@@ -473,15 +486,17 @@ actor MaiChatAuthClient {
         return session
     }
 
-    func desktopLoginRequestInfo(id: String, code: String) async throws
+    func desktopLoginRequestInfo(id: String, code: String, studio: Bool = false) async throws
         -> MaiChatDesktopLoginRequestInfo {
         let token = try await currentAccessToken()
         guard id.count == 36, let requestID = UUID(uuidString: id)?.uuidString.lowercased() else {
             throw MaiChatAuthError.invalidServerResponse
         }
         let info: MaiChatDesktopLoginRequestInfo = try await request(
-            "auth/desktop/request/\(requestID)", method: "GET", bearer: token
+            "auth/\(studio ? "studio" : "desktop")/request/\(requestID)", method: "GET", bearer: token
         )
+        guard studio ? (info.appId == "maistudio" && info.deviceName?.isEmpty == false) : info.appId == nil
+        else { throw MaiChatAuthError.invalidServerResponse }
         if !code.isEmpty && code != info.displayCode {
             throw MaiChatAuthError.desktopCodeMismatch
         }
@@ -529,18 +544,24 @@ actor MaiChatAuthClient {
         try await decideDesktopLoginRequest(id: id, code: code, approved: false)
     }
 
-    private func decideDesktopLoginRequest(
-        id: String, code: String, approved: Bool
+    func studioDevices() async throws -> StudioRoster {
+        let token = try await currentAccessToken()
+        return try await request("auth/studio/devices", method: "GET", bearer: token)
+    }
+
+    func decideDesktopLoginRequest(
+        id: String, code: String, approved: Bool, studio: Bool = false
     ) async throws {
-        let info = try await desktopLoginRequestInfo(id: id, code: code)
+        let info = try await desktopLoginRequestInfo(id: id, code: code, studio: studio)
         guard info.canDecide else { throw MaiChatAuthError.desktopRequestUnavailable }
         let token = try await currentAccessToken()
-        let path = approved ? "auth/desktop/approve" : "auth/desktop/deny"
+        let path = "auth/" + (studio ? "studio/" : "desktop/") + (approved ? "approve" : "deny")
         guard let requestID = UUID(uuidString: id)?.uuidString.lowercased() else {
             throw MaiChatAuthError.invalidServerResponse
         }
         let decision: MaiChatDesktopLoginDecision = try await request(
-            path, method: "POST", body: ["request_id": requestID], bearer: token
+            path, method: "POST", body: studio ? ["request_id": requestID, "display_code": code]
+                : ["request_id": requestID], bearer: token
         )
         guard decision.status == (approved ? "approved" : "denied") else {
             throw MaiChatAuthError.invalidServerResponse

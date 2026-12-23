@@ -233,6 +233,13 @@ function start(env = process.env) {
   const db = openStore(env.MAICHAT_AUTH_DB_PATH);
   const sms = createAliyunSmsSender(env);
   const cloudDriveOptions = cloudDriveFromEnv(env);
+  const imOptions = {
+    sdkAppId: Number(env.MAICHAT_IM_SDK_APP_ID), imSecret: env.MAICHAT_IM_SECRET_KEY,
+    adminUser: env.MAICHAT_IM_ADMIN_USER || 'administrator',
+    origin: env.MAICHAT_IM_REST_ORIGIN || 'https://console.tim.qq.com'
+  };
+  const friendWriter = createTencentFriendWriter(imOptions);
+  const provision = createTencentAccountProvisioner(imOptions);
   const service = createAuthService({
     remoteIceNodes: readIceNodes(env.MAICHAT_REMOTE_ICE_NODES),
     db, sms, secret: env.MAICHAT_AUTH_HMAC_KEY,
@@ -247,18 +254,11 @@ function start(env = process.env) {
     issueAliyunAsrCredential: createAliyunAsrCredentialIssuer(env),
     socialVerifiers: createSocialVerifiers(env),
     sdkAppId: Number(env.MAICHAT_IM_SDK_APP_ID),
-    provisionTestImAccount: createTencentAccountProvisioner({
-      sdkAppId: Number(env.MAICHAT_IM_SDK_APP_ID),
-      imSecret: env.MAICHAT_IM_SECRET_KEY,
-      adminUser: env.MAICHAT_IM_ADMIN_USER || 'administrator',
-      origin: env.MAICHAT_IM_REST_ORIGIN || 'https://console.tim.qq.com'
-    }),
+    provisionTestImAccount: provision,
+    // Studio rollout is independent of MaiChat desktop login. The loopback
+    // fixture has its own process and cannot be enabled by this flag.
+    studio: env.MAICHAT_STUDIO_ENABLED === '1' ? { provision, friend: friendWriter } : null,
     requireDeviceSlot
-  });
-  const friendWriter = createTencentFriendWriter({
-    sdkAppId: Number(env.MAICHAT_IM_SDK_APP_ID), imSecret: env.MAICHAT_IM_SECRET_KEY,
-    adminUser: env.MAICHAT_IM_ADMIN_USER || 'administrator',
-    origin: env.MAICHAT_IM_REST_ORIGIN || 'https://console.tim.qq.com'
   });
   const profileWriter = createTencentProfileWriter({
     sdkAppId: Number(env.MAICHAT_IM_SDK_APP_ID), imSecret: env.MAICHAT_IM_SECRET_KEY,

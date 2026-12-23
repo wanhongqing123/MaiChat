@@ -145,6 +145,7 @@ final class TencentIMClient:
     V2TIMGroupListener,
     V2TIMAPNSListener
 {
+    var onStudioFrame: ((String, String, StudioSessionFrame) -> Void)?
     var onIncomingMetadata: ((IncomingRemoteIMMetadata) async -> RemoteIMMetadataReceipt?)?
     var incomingPersistenceFence: IMIngressPersistenceFence? { persistenceFence }
     private nonisolated let persistenceFence = IMIngressPersistenceFence()
@@ -889,23 +890,32 @@ final class TencentIMClient:
     }
 
     func sendActivity(to userID: String, signal: RemoteIMActivitySignal) async throws {
+        try await sendControl(to: userID, data: RemoteIMActivityCodec.encode(signal), login: nil)
+    }
+
+    func sendStudio(login: String, to userID: String, data: Data) async throws {
+        guard !login.isEmpty, profileAccountSnapshot.load().userID == login else { throw CancellationError() }
+        try await sendControl(to: userID, data: data, login: login)
+    }
+
+    // 沿用 SDK 串行队列与登录代际，控制消息不进入普通聊天的未读与摘要。
+    private func sendControl(to userID: String, data: Data, login: String?) async throws {
         let loginGeneration = profileAccountSnapshot.load().generation
         guard let message = try await Self.makeMessage({
-            V2TIMManager.sharedInstance().createCustomMessage(
-                data: RemoteIMActivityCodec.encode(signal)
-            )
+            V2TIMManager.sharedInstance().createCustomMessage(data: data)
         }) else {
-            Self.logMessageCreateFailure(kind: "activity", peerUserID: userID)
+            Self.logMessageCreateFailure(kind: "control", peerUserID: userID)
             throw RemoteIMClientError.operationFailed(
                 code: -1,
-                description: "create activity message failed"
+                description: "create control message failed"
             )
         }
         try await withCheckedThrowingContinuation {
             (continuation: CheckedContinuation<Void, Error>) in
             Self.sdkQueue.async {
                 guard message.account == Self.diagnosticAccountSnapshot.load(),
-                      loginGeneration == self.profileAccountSnapshot.load().generation else {
+                      loginGeneration == self.profileAccountSnapshot.load().generation,
+                      login == nil || V2TIMManager.sharedInstance().getLoginUser() == login else {
                     continuation.resume(throwing: CancellationError()); return
                 }
                 message.value.isExcludedFromUnreadCount = true
@@ -922,7 +932,7 @@ final class TencentIMClient:
                     fail: { code, desc in
                         continuation.resume(throwing: RemoteIMClientError.operationFailed(
                             code: code,
-                            description: desc ?? "send activity failed"
+                            description: desc ?? "send control message failed"
                         ))
                     }
                 )
@@ -1585,6 +1595,21 @@ final class TencentIMClient:
         let login = profileAccountSnapshot.load()
         let peer = Self.nonEmpty(msg.sender) ?? Self.nonEmpty(msg.userID) ?? ""
         let direct = Self.nonEmpty(msg.groupID) == nil && !msg.isSelf
+        // 专属 C2C 消息在普通工具帧与历史栅栏之前分流。必须有 SDK 实际发送者，
+        // 不允许从消息正文、userID 回退或群聊推断身份。
+        if let data = msg.customElem?.data, data.count <= 10000,
+           let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           fields["ns"] as? String == StudioSessionFrame.namespace {
+            guard direct, let sender = Self.nonEmpty(msg.sender), let owner = login.userID,
+                  V2TIMManager.sharedInstance().getLoginUser() == owner,
+                  let frame = try? StudioSessionFrame.decode(data) else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.profileAccountSnapshot.load() == login,
+                      account == Self.diagnosticAccountSnapshot.load() else { return }
+                self.onStudioFrame?(owner, sender, frame)
+            }
+            return
+        }
         let toolEpoch = toolPeerGeneration.capture(peer)
         // 固定原 SDK 到达时的 custom 字节和实际登录者；镜像可能已准备新登录，
         // 不能等 MainActor 执行时再把旧 SDK 帧解释为新账号的数据。

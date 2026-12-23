@@ -208,6 +208,8 @@ enum RemoteIMClientError: Error, LocalizedError {
 
 @MainActor
 protocol RemoteIMClient: AnyObject {
+    var onStudioFrame: ((String, String, StudioSessionFrame) -> Void)? { get set }
+    func sendStudio(login: String, to userID: String, data: Data) async throws
     var onIncomingMetadata: ((IncomingRemoteIMMetadata) async -> RemoteIMMetadataReceipt?)? { get set }
     var incomingPersistenceFence: IMIngressPersistenceFence? { get }
     var onIncomingToolFrame: ((IncomingRemoteIMToolFrame) async -> RemoteIMToolFrameReceipt)? { get set }
@@ -274,6 +276,10 @@ protocol RemoteIMClient: AnyObject {
 }
 
 extension RemoteIMClient {
+    var onStudioFrame: ((String, String, StudioSessionFrame) -> Void)? { get { nil } set {} }
+    func sendStudio(login: String, to userID: String, data: Data) async throws {
+        throw RemoteIMClientError.operationFailed(code: -1, description: "未连接腾讯 IM")
+    }
     var onIncomingToolFrame: ((IncomingRemoteIMToolFrame) async -> RemoteIMToolFrameReceipt)? {
         get { nil } set {}
     }

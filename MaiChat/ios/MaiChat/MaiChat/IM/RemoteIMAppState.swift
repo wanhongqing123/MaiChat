@@ -81,6 +81,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     @Published var masterUserID = "" {
         didSet {
             if oldValue != masterUserID {
+                studioInbox.reset()
                 cancelAvatarMutations()
                 refreshPersistedIMQueryAdmission()
             }
@@ -135,7 +136,12 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     }
     @Published var hasCompletedInitialLogin = false
     @Published private(set) var hasUnifiedAccount = false {
-        didSet { if oldValue != hasUnifiedAccount { refreshPersistedIMQueryAdmission() } }
+        didSet {
+            if oldValue != hasUnifiedAccount {
+                studioInbox.reset()
+                refreshPersistedIMQueryAdmission()
+            }
+        }
     }
     // 登录短信的截止时间按号码保留在账号状态中，返回、切换登录方式或重建页面不会重置。
     // 只限制发送短信；验证码校验和密码登录不经过此门禁。
@@ -180,6 +186,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     lazy var remoteDiagnostics = RemoteDiagnosticsCoordinator(appState: self)
 
     private let settingsStore: LocalSettingsStore
+    let studioInbox = StudioInbox()
     private let accountAuth = MaiChatAuthClient.shared
     private var accountInvalidationObservers: AccountInvalidationObservers?
     private var isHandlingAccountInvalidation = false
@@ -396,6 +403,15 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                 totalUnreadCount: self.totalUnreadCount
             )
         )
+        studioInbox.send = { [weak self] login, peer, data in
+            guard let self, self.hasUnifiedAccount, self.masterUserID == login,
+                  self.connectionState == .connected else { throw MaiChatAuthError.sessionExpired }
+            try await self.client.sendStudio(login: login, to: peer, data: data)
+        }
+        self.client.onStudioFrame = { [weak self] login, sender, frame in
+            guard let self, self.hasUnifiedAccount, self.masterUserID == login else { return }
+            self.studioInbox.receive(login: login, sender: sender, frame: frame)
+        }
         self.client.onIncomingMetadata = { [weak self] metadata in
             await self?.persistIncomingMetadata(metadata)
         }
@@ -975,9 +991,24 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         try await finishAccountLogin(session)
     }
 
-    func desktopLoginRequestInfo(id: String, code: String) async throws
+    func refreshStudioDevices() async throws {
+        let epoch = accountAuthenticationGeneration
+        let owner = maiChatAccountID
+        let login = masterUserID
+        guard hasUnifiedAccount else { throw MaiChatAuthError.sessionExpired }
+        let roster = try await accountAuth.studioDevices()
+        guard hasUnifiedAccount, epoch == accountAuthenticationGeneration,
+              owner == maiChatAccountID, login == masterUserID else { throw CancellationError() }
+        try studioInbox.install(roster, owner: owner, login: login)
+    }
+
+    func decideStudioLogin(id: String, code: String, approved: Bool) async throws {
+        try await accountAuth.decideDesktopLoginRequest(id: id, code: code, approved: approved, studio: true)
+    }
+
+    func desktopLoginRequestInfo(id: String, code: String, studio: Bool = false) async throws
         -> MaiChatDesktopLoginRequestInfo {
-        try await accountAuth.desktopLoginRequestInfo(id: id, code: code)
+        try await accountAuth.desktopLoginRequestInfo(id: id, code: code, studio: studio)
     }
 
     func approveDesktopLoginRequest(id: String, code: String) async throws {

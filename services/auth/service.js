@@ -119,6 +119,9 @@ function createAuthService(options) {
   const dummyHash = hashPassword('unregistered-account-dummy');
   const friends = createFriendService({ db, now, normalizePhone,
     lookupTimes: friendLookupTimes });
+  const studio = options.studio && require('./studio').createStudio({
+    db, now, sdkAppId, imSecret, ipHash, validBase64Url32, mobile: MOBILE_SLOTS, json,
+    config: options.studio });
   const videoCircle = options.videoCircle ? createVideoCircleService({
     db, now, ...options.videoCircle }) : null;
   const cloudDrive = options.cloudDrive ? createCloudDriveService({
@@ -994,6 +997,8 @@ function createAuthService(options) {
     if (method === 'POST' && path === '/v1/auth/desktop/claim')
       return claimDesktopRequest(request);
     const session = authenticate(headers);
+    if (studio && path.startsWith('/v1/auth/studio/'))
+      return studio(method, path.slice('/v1/auth/studio/'.length), request, ip, session);
     if (path.startsWith('/v1/video-circle/')) {
       if (!videoCircle) return json(404, { error: 'Not found' });
       if (!session) return authenticationFailure(headers);

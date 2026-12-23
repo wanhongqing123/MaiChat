@@ -5,11 +5,12 @@ import SwiftUI
 import UIKit
 
 enum MaiChatDesktopLoginQRCode {
-    static func requestID(from text: String) -> String? {
+    static func requestID(from text: String, studio: Bool = false) -> String? {
         guard let url = URLComponents(string: text),
               url.scheme?.lowercased() == "maichat",
               url.host?.lowercased() == "auth",
-              url.path == "/desktop",
+              url.user == nil, url.password == nil, url.port == nil, url.fragment == nil,
+              url.path == (studio ? "/studio" : "/desktop"),
               let items = url.queryItems,
               items.count == 1,
               items[0].name == "request_id",
@@ -38,6 +39,7 @@ struct DesktopLoginApprovalView: View {
     @State private var generation = 0
     @State private var hasLoadedRequest = false
     let requestID: String
+    var studio = false
     let onRescan: () -> Void
 
     /// 登录核对、请求中和结果状态都留在同一导航页，避免丢失请求上下文。
@@ -62,7 +64,7 @@ struct DesktopLoginApprovalView: View {
                     case .approved:
                         statusContent(
                             symbol: "checkmark.circle.fill", title: "已允许电脑登录",
-                            message: "电脑会继续完成登录。", actionTitle: "返回消息"
+                            message: studio ? "请在通讯录的 MaiStudio 中查看已连接的设备。" : "电脑会继续完成登录。", actionTitle: "返回消息"
                         )
                     case .denied:
                         statusContent(
@@ -89,7 +91,7 @@ struct DesktopLoginApprovalView: View {
             }
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
-        .appNavigationTitle("扫码登录电脑")
+        .appNavigationTitle(studio ? "登录 MaiStudio" : "扫码登录电脑")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar {
@@ -168,10 +170,12 @@ struct DesktopLoginApprovalView: View {
                 .frame(width: compact ? 70 : 96, height: compact ? 70 : 96)
                 .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 24))
             VStack(spacing: 8) {
-                Text("确认电脑登录")
+                Text(studio ? "确认登录 MaiStudio" : "确认电脑登录")
                     .font((compact ? AppTypography.heading : AppTypography.title))
                     .foregroundStyle(RemoteIMStyle.textPrimary)
-                Text("正在登录 \(info.platform == "mac" ? "Mac" : "Windows") 版 MaiChat")
+                Text(studio ? "\(info.deviceName ?? "") · \(info.platform == "mac" ? "Mac" : info.platform.capitalized)\n授权此设备通过 IM 收发 Studio 会话消息，有效期 1 小时。"
+                     : "正在登录 \(info.platform == "mac" ? "Mac" : "Windows") 版 MaiChat")
+                    .multilineTextAlignment(.center)
                     .font(AppTypography.detail)
                     .foregroundStyle(RemoteIMStyle.textSecondary)
             }
@@ -281,10 +285,10 @@ struct DesktopLoginApprovalView: View {
         let currentGeneration = generation
         Task { @MainActor in
             do {
-                let info = try await appState.desktopLoginRequestInfo(id: requestID, code: "")
+                let info = try await appState.desktopLoginRequestInfo(id: requestID, code: "", studio: studio)
                 guard generation == currentGeneration else { return }
                 guard info.canDecide, info.expiresIn > 0,
-                      ["mac", "windows"].contains(info.platform),
+                      ["mac", "windows"].contains(info.platform) || (studio && info.platform == "linux"),
                       info.displayCode.count == 6,
                       info.displayCode.allSatisfy(\.isNumber) else {
                     stage = .failed("登录请求数据无效或已处理，请刷新电脑上的二维码。")
@@ -309,7 +313,9 @@ struct DesktopLoginApprovalView: View {
         let currentGeneration = generation
         Task { @MainActor in
             do {
-                if approve {
+                if studio {
+                    try await appState.decideStudioLogin(id: id, code: info.displayCode, approved: approve)
+                } else if approve {
                     try await appState.approveDesktopLoginRequest(
                         id: id, code: info.displayCode)
                 } else {

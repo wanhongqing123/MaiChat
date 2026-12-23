@@ -1,7 +1,75 @@
 // 文件作用：用本机测试账号验证 iOS 扫码登录与会话替换的真实界面。
 import XCTest
+import CryptoKit
 
 final class DesktopLoginUITests: XCTestCase {
+    // 用临时验证值驱动真正的扫码和确认页，测试进程只连接本机模拟服务。
+    @MainActor func testStudioLoopbackScanner() async throws {
+        guard let port = ProcessInfo.processInfo.environment["MAICHAT_STUDIO_TEST_PORT"],
+              UInt16(port) != nil else { throw XCTSkip("需要本机 Studio 服务") }
+        func b64(_ data: Data) -> String {
+            data.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        }
+        func post(_ path: String, _ body: [String: String]) async throws -> [String: Any] {
+            var r = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/v1/auth/studio/" + path)!)
+            r.httpMethod = "POST"
+            r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            r.httpBody = try JSONEncoder().encode(body)
+            let (data, _) = try await URLSession.shared.data(for: r)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+        for approve in [false, true] {
+            let bytes = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
+            let base = ["app_id":"maistudio", "device_id":UUID().uuidString]
+            let r = try await post("request", base.merging(["platform":"mac", "device_name":"Studio 联调机",
+                "code_challenge":b64(Data(SHA256.hash(data: bytes)))]) { _, b in b })
+            let id = try XCTUnwrap(r["request_id"] as? String)
+            let app = XCUIApplication()
+            app.launchArguments = ["--studio-loopback-ui-test"]
+            app.launchEnvironment["MAICHAT_LOCAL_UI_PHONE"] = "studio-mock"
+            app.launchEnvironment["MAICHAT_LOCAL_UI_AUTH_PORT"] = port
+            app.launchEnvironment["MAICHAT_LOCAL_UI_DESKTOP_QR"] = "maichat://auth/studio?request_id=" + id
+            app.launch()
+            let scan = app.buttons["模拟识别二维码"]
+            guard scan.waitForExistence(timeout: 15) else { XCTFail("scanner unavailable"); return }
+            scan.tap()
+            let code = app.staticTexts["desktop-login-code"]
+            guard code.waitForExistence(timeout: 10) else { XCTFail("code unavailable"); return }
+            XCTAssertTrue(code.label == r["display_code"] as? String)
+            XCTAssertTrue(app.staticTexts["确认登录 MaiStudio"].exists)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.lifetime = .keepAlways
+            add(shot)
+            app.buttons[approve ? "desktop-login-approve" : "desktop-login-deny"].tap()
+            XCTAssertTrue(app.staticTexts[approve ? "已允许电脑登录" : "已取消本次登录"].waitForExistence(timeout: 8))
+            let claim = try await post("claim", base.merging(["request_id":id,"verifier":b64(bytes)]) { _, b in b })
+            if approve {
+                XCTAssertTrue((claim["im"] as? [String: Any])?["mock"] as? Bool == true)
+                app.buttons["返回消息"].tap()
+                @MainActor func tap(_ id: String) throws {
+                    let item = app.descendants(matching: .any)[id].firstMatch
+                    guard item.waitForExistence(timeout: 8) else {
+                        throw NSError(domain: "Missing Studio control", code: 1)
+                    }
+                    item.tap()
+                }
+                try tap("studio-devices")
+                try tap("studio-device-" + (base["device_id"] ?? ""))
+                try tap("studio-session-fixture")
+                let input = app.descendants(matching: .any)["studio-input"].firstMatch
+                try tap("studio-input")
+                input.typeText("hello\nworld")
+                try tap("studio-send")
+                XCTAssertTrue(app.staticTexts["已收到\nhello\nworld"].waitForExistence(timeout: 6))
+                let response = XCTAttachment(screenshot: app.screenshot())
+                response.lifetime = .keepAlways
+                add(response)
+            } else { XCTAssertEqual(claim["status"] as? String, "denied") }
+            app.terminate()
+        }
+    }
+
     private struct LocalDesktopRequest: Decodable {
         let qrUri: String
     }

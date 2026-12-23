@@ -188,6 +188,9 @@
 		E5FB8A9EA66B3B9094AD2DE2 /* AIPrimaryModelUITestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04A1DB55011531B9A3C95610 /* AIPrimaryModelUITestSupport.swift */; };
 		E614ECA45B50A47575FB9B82 /* DesktopLoginUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F3E7E371D631DE55D3D718C /* DesktopLoginUITests.swift */; };
 		E6827C0322D4694D998F2551 /* RemoteIMClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F156552A73C378980D11946 /* RemoteIMClient.swift */; };
+		0C34F2A1AAFD3199F00A171D /* StudioSessionFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60C88C1F89A01965737FBC44 /* StudioSessionFrame.swift */; };
+		944588240B4D839DF8692BBF /* StudioInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32B16F7BAD0C97AE2D65B5A6 /* StudioInbox.swift */; };
+		166E6BECA61E7D991541D215 /* StudioViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7216BC14788ADA0D5D2BFAAD /* StudioViews.swift */; };
 		E7A82FA7EABE783674FD7D56 /* AIMobileCameraCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E15712F302EEB2AF10ECCF2 /* AIMobileCameraCapture.swift */; };
 		EA00C27B7280EF805853CF84 /* MaiChatCore.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 771AB137E6961E2B9187CFEB /* MaiChatCore.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		EC03ECE682F5464A72A9C9E9 /* AIAssistantTextDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = B01DEFD318C6FB127528D6F0 /* AIAssistantTextDecoder.swift */; };
@@ -268,6 +271,9 @@
 		0D2CFE217EEE7E7CF0CC8DDF /* SessionModelsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionModelsUITests.swift; sourceTree = "<group>"; };
 		0EFBEB437244CED3D8DC9B4D /* MaiCloudDriveProductionCanaryCredential.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiCloudDriveProductionCanaryCredential.swift; sourceTree = "<group>"; };
 		0F156552A73C378980D11946 /* RemoteIMClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteIMClient.swift; sourceTree = "<group>"; };
+		60C88C1F89A01965737FBC44 /* StudioSessionFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioSessionFrame.swift; sourceTree = "<group>"; };
+		32B16F7BAD0C97AE2D65B5A6 /* StudioInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioInbox.swift; sourceTree = "<group>"; };
+		7216BC14788ADA0D5D2BFAAD /* StudioViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioViews.swift; sourceTree = "<group>"; };
 		10452DFEC44A265F1B1DF758 /* ScreenCaptureUITestFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenCaptureUITestFixtures.swift; sourceTree = "<group>"; };
 		131DCE635A48A9FA78E58E2E /* LocalChatHistoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalChatHistoryStore.swift; sourceTree = "<group>"; };
 		1435B66AEF9C0CE769E12FE7 /* AppAppearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppAppearance.swift; sourceTree = "<group>"; };
@@ -594,6 +600,9 @@
 				E595B7644B6095C6A8A4E5CE /* MaiChatSystemProxy.h */,
 				E0F4570F9254D92809B25F35 /* RemoteIMAppState.swift */,
 				0F156552A73C378980D11946 /* RemoteIMClient.swift */,
+				60C88C1F89A01965737FBC44 /* StudioSessionFrame.swift */,
+				32B16F7BAD0C97AE2D65B5A6 /* StudioInbox.swift */,
+				7216BC14788ADA0D5D2BFAAD /* StudioViews.swift */,
 				C74D63C0AABABA134584A252 /* TencentIMClient.swift */,
 			);
 			path = IM;
@@ -1358,6 +1367,9 @@
 				FD528D33CC1DD16F835A3DD2 /* RemoteDiagnosticsView.swift in Sources */,
 				9CEE6443CEA6DFF1F20AAF48 /* RemoteIMAppState.swift in Sources */,
 				E6827C0322D4694D998F2551 /* RemoteIMClient.swift in Sources */,
+				0C34F2A1AAFD3199F00A171D /* StudioSessionFrame.swift in Sources */,
+				944588240B4D839DF8692BBF /* StudioInbox.swift in Sources */,
+				166E6BECA61E7D991541D215 /* StudioViews.swift in Sources */,
 				0C3D673C246BAE33893EFDCD /* RootView.swift in Sources */,
 				36AECCDEE38C852333CCC79C /* ScreenCaptureUITestFixtures.swift in Sources */,
 				3DC0CE72E9E77DC2AF97AB34 /* ScreenFramesUITestFixtures.swift in Sources */,

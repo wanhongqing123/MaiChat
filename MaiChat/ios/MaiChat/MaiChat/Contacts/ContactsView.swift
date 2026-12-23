@@ -214,16 +214,18 @@ struct FriendQRShareView: View {
 struct MaiChatQRScanSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var desktopRequestID: String?
+    @State private var studio = false
     let onUserID: (String) -> Void
 
     var body: some View {
         NavigationStack {
             if let desktopRequestID {
-                DesktopLoginApprovalView(requestID: desktopRequestID) {
+                DesktopLoginApprovalView(requestID: desktopRequestID, studio: studio) {
                     self.desktopRequestID = nil
                 }
             } else {
-                MaiChatQRScanView(onUserID: onUserID) { requestID in
+                MaiChatQRScanView(onUserID: onUserID) { requestID, isStudio in
+                    studio = isStudio
                     desktopRequestID = requestID
                 }
                 .toolbar {
@@ -243,7 +245,7 @@ private struct MaiChatQRScanView: View {
     @State private var errorMessage: String?
     @State private var scanGeneration = 0
     let onUserID: (String) -> Void
-    let onDesktopRequestID: (String) -> Void
+    let onDesktopRequestID: (String, Bool) -> Void
 
     var body: some View {
         VStack(spacing: 18) {
@@ -311,7 +313,9 @@ private struct MaiChatQRScanView: View {
         if let userID = MaiChatFriendLink.userID(from: text) {
             onUserID(userID)
         } else if let requestID = MaiChatDesktopLoginQRCode.requestID(from: text) {
-            onDesktopRequestID(requestID)
+            onDesktopRequestID(requestID, false)
+        } else if let requestID = MaiChatDesktopLoginQRCode.requestID(from: text, studio: true) {
+            onDesktopRequestID(requestID, true)
         } else {
             errorMessage = "这不是 MaiChat 好友或电脑登录二维码"
         }
@@ -349,6 +353,9 @@ private struct ContactList: View {
         VStack(spacing: 0) {
             List {
                 Group {
+                    if appState.hasUnifiedAccount {
+                        StudioContactsLink(inbox: appState.studioInbox, reloadDevices: appState.refreshStudioDevices)
+                    }
                     if !appState.pendingFriendRequests.isEmpty {
                         Section("好友申请") {
                             ForEach(appState.pendingFriendRequests) { request in
