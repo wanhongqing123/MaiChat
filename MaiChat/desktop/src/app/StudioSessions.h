@@ -32,8 +32,9 @@ class StudioSessions final : public QObject {
     int unread() const;
     QString notice() const { return notice_; }
     struct Friend {
-        QString device, im, name;
+        QString device, im, name, platform;
         int unread = 0;
+        int avatarNumber = 0;
     };
     QList<Friend> friends() const;
     QString friendName(const QString& device) const;

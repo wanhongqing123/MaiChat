@@ -223,6 +223,8 @@ constexpr int GroupCountRole = Qt::UserRole + 11;
 constexpr int IsChatGroupRole = Qt::UserRole + 12;
 // Only directory rows carry this role. Do not identify a friend by name.
 constexpr int StudioDeviceRole = Qt::UserRole + 13;
+constexpr int StudioPlatformRole = Qt::UserRole + 14;
+constexpr int StudioNumberRole = Qt::UserRole + 15;
 // 未分组表头在列表里的 GroupNameRole 用空串——和联系人的 groupName 表示法一致。
 // 结果太多时列表本身就没用了，截断并提示收窄关键词。
 constexpr int MaxGlobalSearchResults = 60;
@@ -752,6 +754,76 @@ public:
 // 做成同高会让一列看起来全是等价的条目，反而看不出层次。
 constexpr int kContactGroupHeaderHeight = 30;
 
+// Studio computers use the authenticated platform rather than the ordinary
+// avatar atlas. Keep the number on the icon, away from the red unread count.
+static void drawStudioAvatar(QPainter *painter, const QRect &rect, const QString &platform, int number) {
+  const bool mac = platform == "mac" || platform == "macos";
+  const bool windows = platform == "windows";
+  const QColor light(mac ? "#666e82" : windows ? "#17abff" : "#1aae96");
+  const QColor dark(mac ? "#1a1f2b" : windows ? "#054fdb" : "#055959");
+  painter->save();
+  painter->translate(rect.topLeft());
+  painter->scale(rect.width() / 40.0, rect.height() / 40.0);
+  painter->setPen(Qt::NoPen);
+  QLinearGradient fill(0, 0, 40, 40);
+  fill.setColorAt(0, light);
+  fill.setColorAt(1, dark);
+  painter->setBrush(fill);
+  painter->drawRoundedRect(QRectF(0, 0, 40, 40), 10, 10);
+  painter->save();
+  const qreal center = number ? 18 : 20;
+  painter->translate(center, center);
+  painter->setBrush(Qt::white);
+  if (mac) {
+    // Use vector paths on both desktop hosts, including Windows where
+    // platform-specific Apple font characters are not generally available.
+    const qreal scale = number ? 22.0 / 24 : 1.0;
+    painter->scale(scale, scale);
+    QPainterPath mark;
+    mark.moveTo(0, -6.3);
+    mark.cubicTo(-0.4, -9.1, 2.2, -11.8, 5.0, -12);
+    mark.cubicTo(5.1, -9.2, 2.6, -6.3, 0, -6.3);
+    mark.moveTo(0, -4.9);
+    mark.cubicTo(-2.1, -5.0, -3.0, -6.5, -6.1, -5.6);
+    mark.cubicTo(-11.9, -3.6, -10.0, 5.4, -6.4, 10.0);
+    mark.cubicTo(-3.9, 13.4, -2.7, 10.7, 0.1, 10.7);
+    mark.cubicTo(3.1, 10.7, 4.2, 13.0, 6.5, 10.4);
+    mark.cubicTo(8.1, 8.6, 9.2, 6.8, 9.9, 4.6);
+    mark.cubicTo(5.7, 2.8, 5.5, -1.5, 8.8, -3.8);
+    mark.cubicTo(5.6, -7.8, 2.3, -5.0, 0, -4.9);
+    painter->drawPath(mark);
+  } else if (windows) {
+    const int side = number ? 9 : 10;
+    for (int x : {-side - 1, 1})
+      for (int y : {-side - 1, 1})
+        painter->drawRect(QRectF(x, y, side, side));
+  } else {
+    painter->setBrush(Qt::NoBrush);
+    painter->setPen(QPen(Qt::white, 2, Qt::SolidLine, Qt::RoundCap));
+    painter->drawRoundedRect(QRectF(-11, -9, 22, 15), 2, 2);
+    painter->drawLine(0, 6, 0, 10);
+    painter->drawLine(-5, 10, 5, 10);
+  }
+  painter->restore();
+  if (number > 0) {
+    const auto text = QString::number(number);
+    auto font = painter->font();
+    font.setPixelSize(11);
+    font.setBold(true);
+    painter->setFont(font);
+    const int width = qMax(16, QFontMetrics(font).horizontalAdvance(text) + 6);
+    const QRectF badge(42 - width, 26, width, 16);
+    auto border = dark;
+    border.setAlphaF(0.38);
+    painter->setPen(QPen(border, 1));
+    painter->setBrush(Qt::white);
+    painter->drawRoundedRect(badge, 8, 8);
+    painter->setPen(dark);
+    painter->drawText(badge, Qt::AlignCenter, text);
+  }
+  painter->restore();
+}
+
 class ContactListDelegate final : public QStyledItemDelegate {
 public:
   explicit ContactListDelegate(QObject *parent = nullptr)
@@ -797,8 +869,11 @@ public:
     const QRect avatarRect(rowRect.left() + UiZoom::s(12) + indent,
                            rowRect.top() + UiZoom::s(7), UiZoom::s(36),
                            UiZoom::s(36));
-    if (!drawRemoteAvatar(painter, avatarRect, avatarUrl, UiZoom::s(8),
-                          const_cast<QWidget *>(option.widget))) {
+    if (index.data(StudioDeviceRole).isValid()) {
+      drawStudioAvatar(painter, avatarRect, index.data(StudioPlatformRole).toString(),
+                       index.data(StudioNumberRole).toInt());
+    } else if (!drawRemoteAvatar(painter, avatarRect, avatarUrl, UiZoom::s(8),
+                                 const_cast<QWidget *>(option.widget))) {
       const qreal dpr =
           option.widget ? option.widget->devicePixelRatioF() : 1.0;
       painter->drawPixmap(
@@ -4683,6 +4758,8 @@ void MainWindow::refreshContactDirectory() {
   for (const auto& friendRow : studio_->friends()) {
     auto* item = makeContactItem(RemoteIMContact{friendRow.im, friendRow.name});
     item->setData(StudioDeviceRole, friendRow.device);
+    item->setData(StudioPlatformRole, friendRow.platform);
+    item->setData(StudioNumberRole, friendRow.avatarNumber);
     item->setData(UnreadRole, friendRow.unread);
     item->setData(Qt::AccessibleTextRole, friendRow.name);
     contactsList_->addItem(item);

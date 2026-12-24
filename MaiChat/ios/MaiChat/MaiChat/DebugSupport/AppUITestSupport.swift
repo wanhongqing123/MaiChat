@@ -83,8 +83,13 @@ private struct StudioLoopbackScanner: View {
         // Deliberately reuse both session IDs on another synthetic computer.
         let second = StudioRoster.Device(deviceId: "second-pc", deviceName: "Windows 工作站",
             platform: "windows", imUserId: "ms_test_win", expires: 4_000_000_000_000)
+        // Two installations per platform exercise the per-platform avatar counters.
+        let mac = StudioRoster.Device(deviceId: "test-mac", deviceName: "Mac mini",
+            platform: "mac", imUserId: "ms_test_mac2", expires: second.expires)
+        let pc = StudioRoster.Device(deviceId: "test-win", deviceName: "Windows 笔记本",
+            platform: "windows", imUserId: "ms_test_win2", expires: second.expires)
         try inbox.install(.init(appId: r.appId, ownerId: r.ownerId, human: r.human,
-                                devices: r.devices + [second], mock: nil), owner: r.ownerId, login: r.human)
+                                devices: r.devices + [mac, second, pc], mock: nil), owner: r.ownerId, login: r.human)
     }
 }
 

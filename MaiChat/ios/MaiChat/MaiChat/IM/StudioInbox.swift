@@ -12,6 +12,10 @@ struct StudioRoster: Decodable, Sendable {
         let imUserId: String
         let expires: Int64
         var id: String { deviceId }
+        var avatarPlatform: String {
+            let value = platform.lowercased()
+            return value == "macos" ? "mac" : value
+        }
         var active: Bool { expires > Int64(Date().timeIntervalSince1970 * 1000) }
     }
     let appId: String
@@ -201,6 +205,24 @@ final class StudioInbox: ObservableObject {
     func reading(_ address: Address?) {
         visible = address
         if let address { unread[address] = nil; save(address.device) }
+    }
+
+    struct Friend: Identifiable {
+        let device: StudioRoster.Device
+        let number: Int?
+        var id: String { device.id }
+    }
+
+    // Match Qt: group active computers by OS, then enumerate installation IDs.
+    // Editing a label or reordering the roster never changes the numbering.
+    var friends: [Friend] {
+        let groups = Dictionary(grouping: devices.filter(\.active), by: \.avatarPlatform)
+        return groups.keys.sorted().flatMap { key -> [Friend] in
+            let members = (groups[key] ?? []).sorted { $0.id < $1.id }
+            return members.enumerated().map { index, device in
+                Friend(device: device, number: members.count > 1 ? index + 1 : nil)
+            }
+        }
     }
 
     // One authorized installation represents one managed friend. Names are

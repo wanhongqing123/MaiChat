@@ -1126,15 +1126,20 @@ struct ContactRow: View {
     let contact: RemoteIMContact
     let selected: Bool
     let presenceStatus: RemoteIMPresenceStatus
+    var studioAvatar: StudioDeviceAvatar? = nil
 
     var body: some View {
         HStack(spacing: 12) {
-            RemoteIMContactAvatar(
-                contact: contact,
-                isSelected: selected,
-                presenceStatus: presenceStatus,
-                size: 40
-            )
+            if let studioAvatar {
+                studioAvatar
+            } else {
+                RemoteIMContactAvatar(
+                    contact: contact,
+                    isSelected: selected,
+                    presenceStatus: presenceStatus,
+                    size: 40
+                )
+            }
 
             // 列表用昵称识别人；账号与复制入口集中在资料页，避免重复占据一行。
             Text(contact.displayName)

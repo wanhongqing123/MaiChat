@@ -23,6 +23,14 @@ struct StudioInboxTest {
         try inbox.install(StudioRoster(appId: "maistudio", ownerId: "account", human: "phone",
             devices: Array(peers.reversed()), mock: nil), owner: "account", login: "phone")
         precondition(peers.map { inbox.friendName($0) } == names)
+        precondition(inbox.friends.map(\.number) == [1, 2])
+        let pc = StudioRoster.Device(deviceId: "00", deviceName: "测试设备", platform: "windows",
+                                    imUserId: "im-pc", expires: peers[0].expires)
+        try inbox.install(.init(appId: "maistudio", ownerId: "account", human: "phone",
+                                devices: [pc] + peers, mock: nil), owner: "account", login: "phone")
+        precondition(inbox.friends.map(\.id) == ["a", "b", "00"])
+        precondition(inbox.friends.map(\.number) == [1, 2, nil])
+        try inbox.install(roster, owner: "account", login: "phone")
         var outgoing: [Frame] = []
         inbox.send = { login, peer, bytes in
             let p = try Frame.decode(bytes)

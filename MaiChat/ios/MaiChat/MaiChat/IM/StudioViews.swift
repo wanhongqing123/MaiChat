@@ -5,19 +5,84 @@ import PhotosUI
 import QuickLook
 import UniformTypeIdentifiers
 
+// The white corner number is part of the avatar. The separate trailing
+// unread badge continues to count messages across this computer's sessions.
+struct StudioDeviceAvatar: View {
+    let platform: String
+    let number: Int?
+
+    private var colors: [Color] {
+        switch platform.lowercased() {
+        case "mac", "macos":
+            return [Color(red: 0.40, green: 0.43, blue: 0.51), Color(red: 0.10, green: 0.12, blue: 0.17)]
+        case "windows":
+            return [Color(red: 0.09, green: 0.67, blue: 1), Color(red: 0.02, green: 0.31, blue: 0.86)]
+        default:
+            return [Color(red: 0.10, green: 0.68, blue: 0.59), Color(red: 0.02, green: 0.35, blue: 0.35)]
+        }
+    }
+
+    @ViewBuilder private var glyph: some View {
+        switch platform.lowercased() {
+        case "mac", "macos":
+            Image(systemName: "apple.logo").resizable().scaledToFit()
+                .frame(height: number == nil ? 24 : 22)
+        case "windows":
+            let edge: CGFloat = number == nil ? 10 : 9
+            VStack(spacing: 2) {
+                ForEach(0..<2, id: \.self) { _ in
+                    HStack(spacing: 2) {
+                        Rectangle().frame(width: edge, height: edge)
+                        Rectangle().frame(width: edge, height: edge)
+                    }
+                }
+            }
+        default:
+            Image(systemName: "desktopcomputer").font(.system(size: 20, weight: .medium))
+        }
+    }
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
+            .frame(width: 40, height: 40)
+            .overlay {
+                glyph.foregroundStyle(.white)
+                    .offset(x: number == nil ? 0 : -2, y: number == nil ? 0 : -2)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if let number {
+                    Text(String(number))
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .foregroundStyle(colors[1])
+                        .padding(.horizontal, 3)
+                        .frame(minWidth: 16, minHeight: 16)
+                        .background(.white, in: Capsule())
+                        .overlay(Capsule().stroke(colors[1].opacity(0.38), lineWidth: 1))
+                        .offset(x: 2, y: 2)
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(platform + (number.map { " · \($0)" } ?? ""))
+    }
+}
+
 // The directory owns the roster. Tapping a friend opens only that
 // installation's sessions, without another device-selection screen.
 struct StudioFriendRows: View {
     @ObservedObject var inbox: StudioInbox
 
     var body: some View {
-        ForEach(inbox.devices.filter(\.active)) { device in
+        ForEach(inbox.friends) { friend in
+            let device = friend.device
             let count = inbox.unread.filter { $0.key.device == device.id }.values.reduce(0, +)
             NavigationLink {
                 StudioSessionsView(inbox: inbox, device: device)
             } label: {
                 ContactRow(contact: RemoteIMContact(userID: device.imUserId, displayName: inbox.friendName(device)),
-                           selected: false, presenceStatus: .unknown)
+                           selected: false, presenceStatus: .unknown,
+                           studioAvatar: StudioDeviceAvatar(platform: device.avatarPlatform,
+                                                            number: friend.number))
             }
             .badge(count)
             .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))

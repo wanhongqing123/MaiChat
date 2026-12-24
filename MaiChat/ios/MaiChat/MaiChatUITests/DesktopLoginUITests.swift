@@ -23,7 +23,7 @@ final class DesktopLoginUITests: XCTestCase {
         for approve in [false, true] {
             let bytes = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
             let base = ["app_id":"maistudio", "device_id":UUID().uuidString]
-            let r = try await post("request", base.merging(["platform":"mac", "device_name":"Studio 联调机",
+            let r = try await post("request", base.merging(["platform":"mac", "device_name":"MacBook Pro",
                 "code_challenge":b64(Data(SHA256.hash(data: bytes)))]) { _, b in b })
             let id = try XCTUnwrap(r["request_id"] as? String)
             let app = XCUIApplication()
@@ -66,9 +66,11 @@ final class DesktopLoginUITests: XCTestCase {
                         .firstMatch.waitForExistence(timeout: 6)
                 }
                 let dev = "studio-friend-" + (base["device_id"] ?? "")
-                XCTAssertTrue(has("MaiStudio · Studio 联调机"))
+                XCTAssertTrue(has("MaiStudio · MacBook Pro"))
                 XCTAssertTrue(has("MaiStudio · Windows 工作站"))
                 XCTAssertFalse(app.buttons["studio-devices"].exists)
+                XCTAssertTrue(has("MaiStudio · Mac mini"))
+                XCTAssertTrue(has("MaiStudio · Windows 笔记本"))
                 shot("studio-friends")
                 try tap(dev)
                 XCTAssertTrue(has("产品设计"))

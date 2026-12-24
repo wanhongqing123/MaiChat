@@ -571,9 +571,15 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         window.setMaiChatAccountIdProvider([owner]{return owner;});
         window.setStudioDevicesProvider([owner](auto reply){
             QJsonArray devices;
-            for (int n=0;n<2;++n) devices.append(QJsonObject{{"device_id",n?"win1":"mac1"},
-                {"device_name",n?"Windows 工作站":"MacBook Pro"},{"im_user_id",n?"ms_win":"ms_mac"},
-                {"platform",n?"Windows":"macOS"},{"expires",QDateTime::currentMSecsSinceEpoch()+60000}});
+            const auto add = [&](QString id, QString name, QString im, QString platform) {
+                devices.append(QJsonObject{{"device_id",id},{"device_name",name},{"im_user_id",im},
+                    {"platform",platform},{"expires",QDateTime::currentMSecsSinceEpoch()+60000}});
+            };
+            // Deliberately return the second computers first.
+            add("win2","Windows 笔记本","ms_win2","windows");
+            add("mac2","Mac mini","ms_mac2","mac");
+            add("mac1","MacBook Pro","ms_mac","mac");
+            add("win1","Windows 工作站","ms_win","windows");
             reply({{"app_id","maistudio"},{"owner_id",owner},{"human","local-owner"},{"devices",devices}},{});
         });
         window.show();
@@ -598,10 +604,18 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         auto* directory=window.findChild<QListWidget*>("contactsList");
         QVERIFY(directory);
         QTRY_VERIFY(directory->isVisible());
-        QTRY_COMPARE(directory->count(),3);
+        QTRY_COMPARE(directory->count(),5);
         QVERIFY(!window.findChild<QPushButton*>("studioEntry"));
-        QCOMPARE(directory->item(0)->data(Qt::AccessibleTextRole).toString(), "MaiStudio · MacBook Pro");
-        QCOMPARE(directory->item(1)->data(Qt::AccessibleTextRole).toString(), "MaiStudio · Windows 工作站");
+        QMap<QString,int> numbers;
+        QStringList order;
+        for (const auto& f : studio->friends()) {
+            order.append(f.device);
+            numbers.insert(f.device, f.avatarNumber);
+            QVERIFY(f.name.startsWith("MaiStudio · "));
+            QCOMPARE(f.platform, f.device.startsWith("mac") ? "mac" : "windows");
+        }
+        QCOMPARE(order, (QStringList{"mac1","mac2","win1","win2"}));
+        QCOMPARE(numbers, (QMap<QString,int>{{"win1",1},{"win2",2},{"mac1",1},{"mac2",2}}));
         auto openFriend=[&](const QString& im) {
             QTRY_VERIFY(directory->isVisible());
             for (int row=0;row<directory->count();++row) {

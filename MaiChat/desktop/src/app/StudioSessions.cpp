@@ -221,13 +221,22 @@ QList<StudioSessions::Friend> StudioSessions::friends() const {
     QMap<QString, int> counts;
     for (const auto& room : rooms_)
         counts[room["device"].toString()] += room["unread"].toInt();
+    // Group by platform in installation ID order. A rename or roster refresh
+    // cannot reorder the numbers. A single computer needs no corner badge.
+    QMap<QString, QStringList> byPlatform;
     for (auto it = devices_.cbegin(); it != devices_.cend(); ++it) {
-        if (active(it.key()))
-            result.append({it.key(), it->im, friendName(it.key()), counts.value(it.key())});
+        if (!active(it.key())) continue;
+        auto platform = it->platform.toLower();
+        if (platform == "macos") platform = "mac";
+        byPlatform[platform].append(it.key());
     }
-    std::sort(result.begin(), result.end(), [](const Friend& a, const Friend& b) {
-        return a.name.localeAwareCompare(b.name) < 0;
-    });
+    for (auto group = byPlatform.cbegin(); group != byPlatform.cend(); ++group) {
+        int ordinal = 0;
+        for (const auto& id : group.value()) {
+            const int number = group->size() > 1 ? ++ordinal : 0;
+            result.append({id, devices_.value(id).im, friendName(id), group.key(), counts.value(id), number});
+        }
+    }
     return result;
 }
 
