@@ -58,6 +58,8 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         var oldestLoadedCursor: LocalChatHistoryCursor?
         var initialRead: Task<Void, Never>?
         var initialFailed = false
+        // Only the latest row is restored by the conversation-list query.
+        var summaryID: UUID?
         var groupRequestID: UUID?
     }
 
@@ -601,6 +603,20 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                     direction: .incoming, status: .received, createdAt: Date(timeIntervalSince1970: Double(index + 1)))
             } + [RemoteIMMessage(fromUserID: "sim-friend-b", toUserID: owner, text: "OWNED OTHER HISTORY",
                                  direction: .incoming, status: .received, createdAt: Date(timeIntervalSince1970: 1))])
+        if ProcessInfo.processInfo.arguments.contains("--owned-preview-only") {
+            // Simulate a cold contact outside the warmed window. Only the preview is resident.
+            let rows = chatState.messages(with: peer)
+            chatState.removeMessages(with: peer)
+            let summary = Array(rows.suffix(1))
+            markConversationSummaries(summary, owner: owner)
+            chatState.mergeMessages(summary)
+            let hold = beforeOwnedInitialPage
+            beforeOwnedInitialPage = { [historyPersistence] peer in
+                try await hold?(peer)
+                _ = try await historyPersistence.persist(mutations: [.upsert(rows, sdkAppID: 1, ownerUserID: owner)])
+                try await Task.sleep(for: .milliseconds(40))
+            }
+        }
         if ProcessInfo.processInfo.arguments.contains("--owned-fail-first-read") {
             chatState.removeMessages(with: peer)
         }
@@ -2628,6 +2644,14 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         conversationHistoryStateByUserID[userID]?.initialFailed == true
     }
 
+    /// Startup restores just one summary per peer. Never treat that row as a
+    /// complete page, or delay a warm conversation, a search hit or a retry.
+    func needsPreviewPage(with userID: String) -> Bool {
+        guard let state = conversationHistoryStateByUserID[userID], let summaryID = state.summaryID else { return false }
+        return !state.hasLoadedInitialPage && !state.initialFailed &&
+            chatState.messageCount(with: userID) == 1 && chatState.latestMessage(with: userID)?.id == summaryID
+    }
+
     func isLoadingInitialMessages(with userID: String) -> Bool {
         guard let state = conversationHistoryStateByUserID[userID] else { return false }
         return state.isLoading && !state.hasLoadedInitialPage
@@ -3994,6 +4018,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         focusedMessageIDByUserID = [:]
         conversationHistoryLoadGenerationByUserID = [:]
         pendingIncomingRemoteIDs = []
+        markConversationSummaries(currentSummaries, owner: cleanMasterUserID)
         let nextState = MasterChatState(
             ownerUserID: cleanMasterUserID,
             contacts: chatState.contacts,
@@ -4049,6 +4074,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                 return currentPeerUserIDs.contains(peerUserID) &&
                     requestedPeerGenerations[peerUserID] == conversationHistoryLoadGeneration(for: peerUserID)
             }
+            markConversationSummaries(currentSummaries, owner: account.ownerUserID)
             chatState.mergeMessages(currentSummaries)
         } catch {
             guard historyAccountGeneration == accountGeneration,
@@ -4131,6 +4157,14 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             chatState.ownerUserID == account.ownerUserID &&
             conversationHistoryLoadGeneration(for: peerUserID) == loadGeneration &&
             chatState.contacts.contains(where: { $0.userID == peerUserID })
+    }
+
+    private func markConversationSummaries(_ rows: [RemoteIMMessage], owner: String) {
+        for row in rows {
+            let peer = historyPeerUserID(for: row, ownerUserID: owner)
+            guard conversationHistoryStateByUserID[peer]?.hasLoadedInitialPage != true else { continue }
+            conversationHistoryStateByUserID[peer, default: ConversationHistoryState()].summaryID = row.id
+        }
     }
 
     private func historyPeerUserID(

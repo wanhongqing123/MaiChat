@@ -395,7 +395,10 @@ struct MessageScrollPositionReader: UIViewRepresentable {
     var historyHead = ""
     var historyIsLoading = false
     var canLoadEarlier = false
-    var fillsFoldedHistory = false
+    // IM uses a bottom sentinel. Creator measures the padded rows themselves,
+    // since its outer frame is always at least as tall as the viewport.
+    enum HistoryFill { case disabled, scrollContent, marker }
+    var historyFill: HistoryFill = .disabled
     var deferOffscreenPrepend = false
     var onViewportResizeNeedsBottom: (() -> Void)? = nil
     var onUserInteractionBegan: (() -> Void)? = nil
@@ -417,7 +420,7 @@ struct MessageScrollPositionReader: UIViewRepresentable {
         coordinator.onUserInteractionBegan = onUserInteractionBegan
         coordinator.onUserScroll = onUserScroll
         coordinator.deferOffscreenPrepend = deferOffscreenPrepend
-        coordinator.fillsFoldedHistory = fillsFoldedHistory
+        coordinator.historyFill = historyFill
         coordinator.onPrepareEarlier = onPrepareEarlier
         coordinator.onUserReachedTop = onUserReachedTop
         coordinator.configureHistory(anchors: historyAnchors, scope: historyScope, head: historyHead,
@@ -437,7 +440,7 @@ struct MessageScrollPositionReader: UIViewRepresentable {
         context.coordinator.onUserInteractionBegan = onUserInteractionBegan
         context.coordinator.onUserScroll = onUserScroll
         context.coordinator.deferOffscreenPrepend = deferOffscreenPrepend
-        context.coordinator.fillsFoldedHistory = fillsFoldedHistory
+        context.coordinator.historyFill = historyFill
         context.coordinator.onPrepareEarlier = onPrepareEarlier
         context.coordinator.onUserReachedTop = onUserReachedTop
         context.coordinator.configureHistory(anchors: historyAnchors, scope: historyScope, head: historyHead,
@@ -506,7 +509,7 @@ struct MessageScrollPositionReader: UIViewRepresentable {
         private var historyHead = ""
         private var historyLoading = false
         private var canLoadHistory = false
-        var fillsFoldedHistory = false
+        var historyFill: HistoryFill = .disabled
         var deferOffscreenPrepend = false
         private var pendingPrepend: DispatchWorkItem?
         private var fillScheduled = false
@@ -867,10 +870,14 @@ struct MessageScrollPositionReader: UIViewRepresentable {
                 - scroll.contentOffset.y - scroll.bounds.height
         }
 
+        private func fillHeight(in scroll: UIScrollView) -> CGFloat {
+            historyFill == .marker ? (contentMarker?.bounds.height ?? 0) : scroll.contentSize.height
+        }
+
         // 一页工具记录可能只排出一个折叠标题。等本轮布局结束后复核真实高度，
         // 复用原分页请求，不模拟拖动、不建立历史锚点。读取失败不重复请求同一游标。
         private func fillFoldedHistoryIfNeeded(_ scroll: UIScrollView) {
-            guard fillsFoldedHistory, !fillScheduled, canLoadHistory, !historyLoading,
+            guard historyFill != .disabled, !fillScheduled, canLoadHistory, !historyLoading,
                   !historyHead.isEmpty, historyHead != lastFillHead, fillPages < 8,
                   allowsBottomFollowing, followsLatest, prependAnchor == nil else { return }
             let scope = historyScope, head = historyHead
@@ -880,11 +887,12 @@ struct MessageScrollPositionReader: UIViewRepresentable {
                 self.fillScheduled = false
                 guard let scroll, self.scroll === scroll, scroll.window != nil,
                       self.historyScope == scope, self.historyHead == head,
-                      self.fillsFoldedHistory, self.canLoadHistory, !self.historyLoading,
+                      self.historyFill != .disabled, self.canLoadHistory, !self.historyLoading,
                       self.allowsBottomFollowing, self.followsLatest, self.prependAnchor == nil,
                       !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating else { return }
                 let visible = scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom
-                guard scroll.contentSize.height > 0, scroll.contentSize.height + 1 < visible,
+                let height = self.fillHeight(in: scroll)
+                guard height > 0, height + 1 < visible,
                       self.onUserReachedTop?() == true else { return }
                 self.lastFillHead = head
                 self.fillPages += 1
@@ -1021,7 +1029,7 @@ struct MessageScrollPositionReader: UIViewRepresentable {
             }
             // 限制连续补页，避免异常超长的单组工具把整库带入视图。
             if scrollable { fillPages = 0 }
-            else if nearBottom && viewportSize.height > contentSize.height + 1 {
+            else if nearBottom && viewportSize.height > fillHeight(in: scroll) + 1 {
                 fillFoldedHistoryIfNeeded(scroll)
             }
             guard nearBottom != lastNearBottom else { return }

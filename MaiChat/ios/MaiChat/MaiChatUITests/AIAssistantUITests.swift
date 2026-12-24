@@ -500,6 +500,41 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 3))
     }
 
+    @MainActor func testIMHeldPreviewDoesNotFlashAsTimeline() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--owned-local-history-navigation-ui-test", "--owned-preview-only",
+                               "--owned-hold-preview", "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        let peer = app.buttons["im-conversation-sim-friend-a"]
+        XCTAssertTrue(peer.waitForExistence(timeout: 8))
+        peer.tap()
+        let last = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "OWNED LOCAL HISTORY 19")).firstMatch
+        XCTAssertTrue(app.staticTexts["im-conversation-title"].waitForExistence(timeout: 1))
+        XCTAssertTrue(app.descendants(matching: .any)["im-history-loading"].waitForExistence(timeout: 2))
+        XCTAssertFalse(last.exists)
+        app.buttons["owned-history-release"].tap()
+        XCTAssertTrue(last.waitForExistence(timeout: 3))
+        XCTAssertTrue(last.isHittable)
+        XCTAssertEqual(app.staticTexts["owned-local-reads"].value as? String, "1")
+    }
+
+    @MainActor func testIMPreviewOpensAtLatestPage() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--owned-local-history-navigation-ui-test", "--owned-preview-only",
+                               "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        let peer = app.buttons["im-conversation-sim-friend-a"]
+        XCTAssertTrue(peer.waitForExistence(timeout: 8))
+        peer.tap()
+        let last = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "OWNED LOCAL HISTORY 19")).firstMatch
+        let previous = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "OWNED LOCAL HISTORY 18")).firstMatch
+        XCTAssertTrue(previous.waitForExistence(timeout: 3))
+        XCTAssertTrue(previous.isHittable && last.isHittable)
+        XCTAssertEqual(app.staticTexts["owned-history-sdk-reads"].value as? String, "0")
+    }
+
     @MainActor func testLocalConversationOpensWithoutAnySDKHistoryRead() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -1180,6 +1215,25 @@ final class AIAssistantUITests: XCTestCase {
         app.launchEnvironment["MAICHAT_TOOL_DETAIL_FIXTURE_DIR"] = fixtureOverride ?? fixture
         app.launch()
         return app
+    }
+
+    @MainActor func testRemoteCreatorFillsFoldedHistoryWithoutGesture() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--ai-remote-tool-details-ui-test", "--native-tool-run-test",
+                               "--connector-layout-test", "--folded-remote-history"]
+        app.launch()
+        defer { app.terminate() }
+        let middle = app.buttons["agent-tool-group-cx_13"]
+        XCTAssertTrue(middle.waitForExistence(timeout: 15))
+        let first = app.buttons["agent-tool-group-cx_02"]
+        let earliest = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "历史开头")).firstMatch
+        let filled = earliest.waitForExistence(timeout: 5)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "creator-remote-folded"; shot.lifetime = .keepAlways; add(shot)
+        XCTAssertTrue(filled)
+        XCTAssertTrue(first.exists && first.label.contains("Shell 执行 10 次"))
+        XCTAssertTrue(middle.isHittable && middle.label.contains("Shell 执行 3 次"))
+        XCTAssertTrue(app.buttons["agent-tool-group-cx_17"].isHittable)
     }
 
     @MainActor func testRemoteNativeToolRun() throws {

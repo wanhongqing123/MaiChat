@@ -261,7 +261,8 @@ struct OwnedLocalHistoryNavigationUITestRoot: View {
         let state = RemoteIMAppState(settingsStore: LocalSettingsStore(defaults: UserDefaults(suiteName: id)!),
             historyStore: LocalChatHistoryStore(baseDirectoryURL: FileManager.default.temporaryDirectory.appendingPathComponent(id)),
             client: client, loadedSettings: .empty)
-        if ProcessInfo.processInfo.arguments.contains("--owned-hold-local-page") {
+        if ProcessInfo.processInfo.arguments.contains("--owned-hold-local-page") ||
+            ProcessInfo.processInfo.arguments.contains("--owned-hold-preview") {
             state.beforeOwnedInitialPage = { peer in await gate.holdFirstPeer(peer) }
         }
         if ProcessInfo.processInfo.arguments.contains("--owned-fail-first-read") {

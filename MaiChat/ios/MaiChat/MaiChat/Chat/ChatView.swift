@@ -1146,6 +1146,7 @@ private struct ConversationListView: View {
     @Binding var activeGroup: RemoteIMGroup?
     @Binding var searchTargetMessageID: UUID?
     @State private var pendingClearHistoryContact: RemoteIMContact?
+    @State private var pendingPreviewOpen: UUID?
 
     var body: some View {
         // 一次更新只排序一次，工具连续到达时不为同一组列表重复构造日期表。
@@ -1198,6 +1199,7 @@ private struct ConversationListView: View {
             }
         }
         .animation(.easeOut(duration: 0.18), value: pendingClearHistoryContact?.userID)
+        .onDisappear { pendingPreviewOpen = nil }
     }
 
     @ViewBuilder
@@ -1249,6 +1251,36 @@ private struct ConversationListView: View {
     }
 
     private func openConversation(_ contact: RemoteIMContact) {
+        pendingPreviewOpen = nil
+        guard appState.needsPreviewPage(with: contact.userID) else {
+            presentConversation(contact)
+            return
+        }
+        // Give the shared local read a head start before UIKit lays out the
+        // push. A stalled read must not block navigation or reopen a stale peer.
+        let request = UUID(), account = appState.remoteDiagnosticsIdentity
+        let previous = activeContact?.userID, group = activeGroup?.groupID
+        pendingPreviewOpen = request
+        func presentIfCurrent() {
+            guard pendingPreviewOpen == request, account == appState.remoteDiagnosticsIdentity,
+                  activeContact?.userID == previous, activeGroup?.groupID == group,
+                  let current = appState.chatState.contacts.first(where: { $0.userID == contact.userID }) else { return }
+            pendingPreviewOpen = nil
+            presentConversation(current)
+        }
+        Task { @MainActor in
+            let deadline = Task { @MainActor in
+                try await Task.sleep(for: .milliseconds(90))
+                presentIfCurrent()
+            }
+            defer { deadline.cancel() }
+            guard pendingPreviewOpen == request, account == appState.remoteDiagnosticsIdentity else { return }
+            await appState.loadInitialMessages(with: contact.userID)
+            presentIfCurrent()
+        }
+    }
+
+    private func presentConversation(_ contact: RemoteIMContact) {
         searchTargetMessageID = nil
         appState.selectContact(contact)
         activeGroup = nil
@@ -1256,6 +1288,7 @@ private struct ConversationListView: View {
     }
 
     private func openConversation(_ group: RemoteIMGroup) {
+        pendingPreviewOpen = nil
         searchTargetMessageID = nil
         activeContact = nil
         appState.selectGroup(groupID: group.groupID)
@@ -2191,10 +2224,13 @@ private struct ChatDetailView: View {
     }
 
     var body: some View {
+        // The list summary is not a transcript. Keep navigation and the composer
+        // live while SQLite prepares the page, then mount it at its initial anchor.
+        let awaitingPage = visibleSearchTargetMessageID == nil && appState.needsPreviewPage(with: contact.userID)
         ZStack {
                 MessageListView(
                     peerUserID: contact.userID,
-                    messages: appState.visibleMessages(with: contact.userID),
+                    messages: awaitingPage ? [] : appState.visibleMessages(with: contact.userID),
                     peerRelation: contact.relation,
                     searchTargetMessageID: visibleSearchTargetMessageID,
                     hasEarlierMessages: appState.hasEarlierMessages(with: contact.userID),
@@ -2229,6 +2265,7 @@ private struct ChatDetailView: View {
                         appState.showLatestMessages(with: contact.userID)
                     }
                 )
+                .id(awaitingPage)
                 .id(contact.userID)
                 .safeAreaInset(edge: .top, spacing: 0) {
                     // 在标题栏下预留重试位置，保留已有消息和输入框，不拦截返回手势。
@@ -2239,7 +2276,7 @@ private struct ChatDetailView: View {
                         .frame(minHeight: 44)
                         .accessibilityIdentifier("im-history-retry")
                     } else if appState.isLoadingInitialMessages(with: contact.userID),
-                              appState.chatState.messageCount(with: contact.userID) == 0 {
+                              awaitingPage || appState.chatState.messageCount(with: contact.userID) == 0 {
                         ProgressView("正在加载消息")
                             .accessibilityIdentifier("im-history-loading")
                             .padding()
@@ -2381,6 +2418,8 @@ private struct ChatDetailView: View {
             discardScreenshot()
         }
         .task(id: contact.userID) {
+            // A failed preview read already offers the same explicit retry button.
+            guard !appState.initialHistoryFailed(with: contact.userID) else { return }
             let startedAt = ProcessInfo.processInfo.systemUptime
             await appState.loadInitialMessages(with: contact.userID)
             guard !Task.isCancelled, !appState.initialHistoryFailed(with: contact.userID) else { return }
@@ -3187,8 +3226,9 @@ private struct MessageListView: View {
                             historyHead: messages.first?.id.uuidString ?? "",
                             historyIsLoading: isLoadingEarlierMessages,
                             canLoadEarlier: isVisible && hasEarlierMessages && !isLoadingEarlierMessages,
-                            fillsFoldedHistory: !hasNewerMessages && searchTargetMessageID == nil &&
-                                pendingToolAnchor == nil && timeline.count < messages.count + (activity == nil ? 0 : 1),
+                            historyFill: !hasNewerMessages && searchTargetMessageID == nil &&
+                                pendingToolAnchor == nil && timeline.count < messages.count + (activity == nil ? 0 : 1)
+                                ? .scrollContent : .disabled,
                             deferOffscreenPrepend: true,
                             onUserInteractionBegan: { scrollIntent.userInteractionBegan(account: appState.remoteDiagnosticsAccountTag) },
                             onUserScroll: { scrollIntent.userDidScroll() },
@@ -3363,6 +3403,10 @@ private struct MessageListView: View {
                     // Initial navigation may finish after the user's first
                     // pan. Do not turn that newer intent back into "latest".
                     guard !scrollIntent.hasUserInteraction(account: appState.remoteDiagnosticsAccountTag) else { return }
+                    // The initial bottom anchor and geometry reader already positioned
+                    // the padded timeline. Scrolling to the last bubble again at didShow
+                    // would remove its bottom inset in a second visible step.
+                    guard MessageInitialScrollAnchor.requiresDeferredPositioning else { return }
                     scrollIntent.followLatest()
                     bottomCorrectionRequest += 1
                     if let latestID = timeline.last?.id {

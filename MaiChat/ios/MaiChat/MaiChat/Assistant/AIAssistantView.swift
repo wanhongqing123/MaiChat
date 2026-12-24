@@ -1450,11 +1450,7 @@ private struct AIAssistantMessageList: View, Equatable {
                     .padding(.horizontal, showWelcome ? 24 : MessageBubbleMetrics.horizontalInset)
                     .padding(.top, 18)
                     .padding(.bottom, 24)
-                    .frame(
-                        minHeight: geometry.size.height,
-                        alignment: showWelcome ? .center : .bottom
-                    )
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    // Measure the actual rows before the bottom-alignment frame adds empty space.
                     .background(alignment: .bottom) {
                         MessageScrollPositionReader(
                             restoreInitialScrollableHistory: isActive && followsLatest &&
@@ -1471,6 +1467,7 @@ private struct AIAssistantMessageList: View, Equatable {
                             historyHead: displayedMessages.first?.displayIdentity ?? "",
                             historyIsLoading: loadingEarlier,
                             canLoadEarlier: isActive && model.hasOlderVisibleMessages && !loadingEarlier,
+                            historyFill: model.selectedRemote == nil ? .disabled : .marker,
                             deferOffscreenPrepend: true,
                             onUserInteractionBegan: { model.cancelOlderRead() },
                             onUserScroll: {
@@ -1491,8 +1488,12 @@ private struct AIAssistantMessageList: View, Equatable {
                                 followsLatest = true
                             }
                         }
-                        .frame(height: 1)
                     }
+                    .frame(
+                        minHeight: geometry.size.height,
+                        alignment: showWelcome ? .center : .bottom
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .accessibilityIdentifier("ai-message-timeline")
                 .overlay(alignment: .topLeading) {

@@ -5915,6 +5915,14 @@ final class AIAssistantModel: ObservableObject {
         })
     }
 
+    private func olderRemoteHistory(_ remote: AIRemoteSession, before: String) async throws -> Data {
+        #if DEBUG && targetEnvironment(simulator)
+        if let page = uiTestSupport.olderRemotePage { return try page(before, Self.remoteHistoryPageCount) }
+        #endif
+        return try await remoteTransport.history(ownerSlot: remote.deviceSlot,
+            sessionID: remote.sessionID, before: before, limit: Self.remoteHistoryPageCount)
+    }
+
     func loadOlderMessages() async {
         let owner = messagePresentationBindingID
         guard loadingOlderOwner != owner, hasOlderVisibleMessages, !selected.isEmpty,
@@ -5930,8 +5938,7 @@ final class AIAssistantModel: ObservableObject {
         }
         do {
             if messages.count <= visibleMessageLimit, let remote = selectedRemote {
-                let data = try await remoteTransport.history(ownerSlot: remote.deviceSlot,
-                    sessionID: remote.sessionID, before: oldest, limit: Self.remoteHistoryPageCount)
+                let data = try await olderRemoteHistory(remote, before: oldest)
                 guard current() else { return }
                 let page = try await RemoteIMBackgroundWork.parse { try JSONDecoder().decode(AIResponse.self, from: data) }
                 guard current(), page.ok else { return }

@@ -32,6 +32,7 @@ final class AIAssistantModelUITestSupport: ObservableObject {
     #if targetEnvironment(simulator)
     // Replace only the peer I/O boundary. History intentionally has no model fields;
     // the production owner command/ACK path must discover the configuration.
+    var olderRemotePage: ((String, Int) throws -> Data)?
     var sessionModelHistoryHandler: (@MainActor (AIRemoteSession) async throws -> Data)?
     var sessionModelCommandHandler: (@MainActor (AIRemoteSession, String, [String: Any]) async throws -> Void)?
     var sessionModelPublishHandler: (@MainActor (String, Data) async throws -> Void)?
@@ -78,6 +79,34 @@ extension AIAssistantModel {
                 let peer = AIRemoteSession(sessionID: "native-room", title: "远端工具", updatedAt: nil, busy: false,
                     deviceSlot: "windows", deviceName: "Office PC", deviceID: "owned-pc",
                     loginSessionID: "owned-login", online: true)
+                if ProcessInfo.processInfo.arguments.contains("--folded-remote-history") {
+                    // The newest eight records collapse into five rows. The next eight
+                    // join the first group without adding height. Only page three has text.
+                    let rows: [[String: Any]] = (1...17).map { index in
+                        let id = String(format: "cx_%02d", index)
+                        var part: [String: Any] = ["id": id, "kind": "tool", "state": "completed", "tool": "exec_command"]
+                        if let text = [1: "历史开头", 12: "请整理成表格", 16: "我会整理对比结果。"][index] {
+                            part = ["id": id, "kind": "text", "text": text]
+                        }
+                        return ["id": id, "sessionId": peer.sessionID, "turnId": index < 12 ? "a" : "b",
+                            "role": index == 12 ? "user" : "assistant", "created": 1000 + index,
+                            "completed": 2000 + index, "active": false, "parts": [part]]
+                    }
+                    let page: (String, Int) throws -> Data = { before, limit in
+                        guard limit == 8, let end = before.isEmpty ? rows.count :
+                            rows.firstIndex(where: { $0["id"] as? String == before }) else { throw CancellationError() }
+                        let start = max(0, end - limit)
+                        let cursor = start == 0 ? "" : String(format: "cx_%02d", start + 1)
+                        return try JSONSerialization.data(withJSONObject: ["ok": true, "mode": "page",
+                            "messages": Array(rows[start..<end].reversed()), "next_before": cursor])
+                    }
+                    uiTestSupport.olderRemotePage = page
+                    applyUITestMutation(.remoteSessions([peer]))
+                    applyUITestMutation(.remoteImagePage(try page("", 8), peer))
+                    ready = true; configured = true; historyLoaded = true
+                    uiTestSupport.toolDetailPolicyResult = "远端分页"
+                    return
+                }
                 let revision = String(repeating: "a", count: 64)
                 let rows: [[String: Any]] = (1...4).map { index in
                     let id = "cx_" + String(index)
