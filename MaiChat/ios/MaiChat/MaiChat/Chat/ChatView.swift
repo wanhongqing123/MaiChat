@@ -2107,6 +2107,64 @@ private struct RemoteIMScreenshotQuickSendView: View {
     }
 }
 
+// Studio supplies only the scoped rows and send actions. IM owns rendering,
+// keyboard, native image browsing, file preview and the real composer.
+struct StudioComposerActions {
+    let submit: () -> Void
+    let changed: () -> Void
+    let photo: () -> Void
+    let file: () -> Void
+    let busy: Bool
+    let hasAttachment: Bool
+}
+
+struct StudioIMDetail<Header: View>: View {
+    let peer: String
+    let messages: [RemoteIMMessage]
+    @ObservedObject var draft: RemoteIMDraftState
+    @Binding var panel: Bool
+    let actions: StudioComposerActions
+    @ViewBuilder let header: () -> Header
+    @StateObject private var arrival = ChatNavigationArrival()
+    @State private var voice = VoiceTranscriptionPresentation()
+    @State private var image: PresentedRemoteIMImage?
+    @State private var selecting: UUID?
+    @State private var selected: RemoteIMMessage?
+
+    var body: some View {
+        MessageListView(peerUserID: peer, messages: messages, peerRelation: .friend,
+                        searchTargetMessageID: nil, hasEarlierMessages: false, hasNewerMessages: false,
+                        selectingMessageID: selecting, finishSelectingText: { selecting = nil },
+                        dismissAttachmentPanel: { panel = false },
+                        presentImagePreview: { item, size, source, thumbnail in
+                            let chosen = MaiMediaItem(kind: .image, path: item.localFilePath)
+                            image = PresentedRemoteIMImage(item: item, imageSize: size, sourceSnapshot: source,
+                                thumbnailImage: thumbnail, sequence: MaiMediaSequence(selected: chosen,
+                                    items: MaiConversationMedia.items(in: messages)))
+                        }, showMessageActions: { message, _ in selected = message },
+                        replyToMessage: { _ in }, openQuote: { _ in }, loadEarlierMessages: {},
+                        returnToLatestMessages: {})
+        .id(peer)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                header()
+                ComposerView(peerUserID: peer, isAttachmentPanelPresented: $panel, draft: draft,
+                             transcriptionPresentation: voice, studio: actions)
+            }
+        }
+        .environmentObject(arrival)
+        .onAppear { arrival.complete() }
+        .coordinateSpace(name: RemoteIMImagePreviewLayout.coordinateSpaceName)
+        .background(RemoteIMStyle.pageBackground, ignoresSafeAreaEdges: [])
+        .background { RemoteIMImagePresentationHost(presentation: $image, close: { image = nil }) }
+        .confirmationDialog("消息", isPresented: Binding(get: { selected != nil },
+            set: { if !$0 { selected = nil } }), presenting: selected) { message in
+            Button("复制") { RemoteIMClipboard.writeText(RemoteIMMessageCopyPolicy.fullText(for: message)) }
+            Button("选择文本") { selecting = message.id }
+        }
+    }
+}
+
 private struct ChatDetailView: View {
     let contact: RemoteIMContact
     @Binding var activeContact: RemoteIMContact?
@@ -5764,11 +5822,12 @@ struct ComposerAttachmentPanel: View {
     var screenShareTitle = "共享屏幕"
     var showsVoiceInput = true
     var usesWhiteIconTiles = false
+    var showsCamera = true
 
     private var columns: [GridItem] {
         Array(
             repeating: GridItem(.flexible(), spacing: 12, alignment: .top),
-            count: showsVoiceInput || openMusic != nil ? 4 : 3
+            count: showsVoiceInput || openMusic != nil ? 4 : (showsCamera ? 3 : 2)
         )
     }
 
@@ -5780,12 +5839,14 @@ struct ComposerAttachmentPanel: View {
                 enabled: canSendImage || canSendVideo,
                 action: openLibrary
             )
+            if showsCamera {
             actionButton(
                 title: "拍摄",
                 systemImage: "camera.fill",
                 enabled: canSendImage,
                 action: openCamera
             )
+            }
             actionButton(
                 title: "文件",
                 systemImage: "doc.fill",
@@ -5893,6 +5954,7 @@ private struct ComposerView: View {
     @EnvironmentObject private var navigationArrival: ChatNavigationArrival
     @ObservedObject var draft: RemoteIMDraftState
     let transcriptionPresentation: VoiceTranscriptionPresentation
+    var studio: StudioComposerActions? = nil
     @StateObject private var voiceRecorder = VoiceMessageRecorder()
     @StateObject private var realtimeSpeechRecognizer = RealtimeSpeechRecognizer()
     @State private var isVoiceMode = false
@@ -5930,6 +5992,12 @@ private struct ComposerView: View {
 
             if isAttachmentPanelPresented {
                 Divider().background(RemoteIMStyle.border)
+                if let studio {
+                    ComposerAttachmentPanel(canSendImage: true, canSendVideo: false, canSendFile: true,
+                        canSendVoice: false, openLibrary: { isAttachmentPanelPresented = false; studio.photo() },
+                        openCamera: {}, openFile: { isAttachmentPanelPresented = false; studio.file() },
+                        openVoiceInput: {}, showsVoiceInput: false, usesWhiteIconTiles: true, showsCamera: false)
+                } else {
                 ComposerAttachmentPanel(
                     canSendImage: appState.canSendImage,
                     canSendVideo: appState.canSendVideo,
@@ -5953,6 +6021,7 @@ private struct ComposerView: View {
                     usesWhiteIconTiles: true
                 )
                 .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
         }
         .animation(.easeOut(duration: 0.18), value: isAttachmentPanelPresented)
@@ -6029,7 +6098,7 @@ private struct ComposerView: View {
             cancelVoiceLongPress()
         }
         .onDisappear {
-            appState.updateHumanTyping(false, to: peerUserID)
+            if studio == nil { appState.updateHumanTyping(false, to: peerUserID) }
             composerEditMenuState = nil
             realtimeSpeechRecognizer.onLiveTextUpdate = nil
             realtimeSpeechRecognizer.onFailure = nil
@@ -6080,7 +6149,7 @@ private struct ComposerView: View {
 
     private var composerInputRow: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            voiceModeButton
+            if studio == nil { voiceModeButton }
             if isVoiceMode {
                 PressToTalkButton(
                     isPressing: isPressingVoice,
@@ -6106,6 +6175,12 @@ private struct ComposerView: View {
                 textComposer
             }
             attachmentButton
+            if let studio {
+                Button(action: studio.submit) {
+                    Image(systemName: "arrow.up.circle.fill").font(.title).accessibilityLabel("发送")
+                }.accessibilityIdentifier("studio-send")
+                 .disabled(studio.busy || (!studio.hasAttachment && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+            }
         }
     }
 
@@ -6152,7 +6227,7 @@ private struct ComposerView: View {
         ComposerTextView(
                 text: Binding(
                     get: { draft.text },
-                    set: { draft.updateFromEditor($0) }
+                    set: { draft.updateFromEditor($0); studio?.changed() }
                 ),
                 onSubmit: submitDraft,
                 focusRequestGeneration: composerFocusRequestGeneration,
@@ -6160,9 +6235,9 @@ private struct ComposerView: View {
                 onEditMenuRequested: updateComposerEditMenu,
                 onEditMenuDismissed: dismissComposerEditMenu,
                 onTypingActivityChanged: { active in
-                    appState.updateHumanTyping(active, to: peerUserID)
+                    if studio == nil { appState.updateHumanTyping(active, to: peerUserID) }
                 },
-                voiceTranscriptionEnabled: appState.canSendVoice && draft.text.isEmpty,
+                voiceTranscriptionEnabled: studio == nil && appState.canSendVoice && draft.text.isEmpty,
                 onVoiceLongPressChanged: { translation, location in
                     handleVoicePressChanged(
                         translation: translation,
@@ -6181,13 +6256,13 @@ private struct ComposerView: View {
                 },
                 onVoiceLongPressCancelled: cancelVoiceLongPress,
                 registerTextView: { navigationArrival.composerView = $0 },
-                accessibilityIdentifier: "message-composer-text-view",
+                accessibilityIdentifier: studio == nil ? "message-composer-text-view" : "studio-input",
                 accessibilityLabel: "消息输入框，长按语音转文字"
         )
         // 提示只覆盖输入框，不参与测高；空框与底导航共用44pt控制高度。
         .overlay(alignment: .topLeading) {
             if draft.text.isEmpty {
-                Text(textComposerPrompt)
+                Text(studio == nil ? textComposerPrompt : "发送至电脑会话")
                     .font(ChatTypography.body.weight(isPressingVoice ? .semibold : .regular))
                     .foregroundStyle(textComposerPromptColor)
                     .padding(.horizontal, 13)
@@ -6233,11 +6308,12 @@ private struct ComposerView: View {
     }
 
     private var commandSuggestions: [RemoteIMSlashCommand] {
-        RemoteIMSlashCommand.suggestions(for: draft.text)
+        studio == nil ? RemoteIMSlashCommand.suggestions(for: draft.text) : []
     }
 
     private var canOpenAttachmentPanel: Bool {
-        appState.canSendImage || appState.canSendVideo || appState.canSendFile || appState.canSendVoice
+        if let studio { return !studio.hasAttachment && !studio.busy }
+        return appState.canSendImage || appState.canSendVideo || appState.canSendFile || appState.canSendVoice
     }
 
     private func performComposerEditAction(_ action: ComposerEditAction) {
@@ -6335,8 +6411,9 @@ private struct ComposerView: View {
     }
 
     private func submitDraft() {
+        if let studio { studio.submit(); return }
         guard appState.canSend else { return }
-        appState.updateHumanTyping(false, to: peerUserID)
+        if studio == nil { appState.updateHumanTyping(false, to: peerUserID) }
         Task { await appState.sendDraft(to: peerUserID) }
     }
 

@@ -10,8 +10,9 @@ import PDFKit
 // 仅模拟器使用回环服务的临时手机会话，跳过自动登录与腾讯 SDK 初始化。
 private struct StudioLoopbackScanner: View {
     @StateObject private var app = RemoteIMAppState(loadedSettings: .empty)
-    @StateObject private var inbox = StudioInbox()
-    @State private var scan = true
+    @StateObject private var inbox = StudioInbox(storageRoot: FileManager.default.temporaryDirectory
+        .appendingPathComponent("studio-simulator", isDirectory: true))
+    @State private var scan = !ProcessInfo.processInfo.arguments.contains("--studio-resume")
     @State private var ready = false
     @State private var failed = false
 
@@ -21,6 +22,7 @@ private struct StudioLoopbackScanner: View {
                 NavigationStack {
                     List { StudioContactsLink(inbox: inbox, reloadDevices: loadMockDevices) }
                 }
+                .environmentObject(app)
                 .fullScreenCover(isPresented: $scan) {
                     MaiChatQRScanSheet { _ in }.environmentObject(app)
                 }
@@ -65,7 +67,8 @@ private struct StudioLoopbackScanner: View {
                 inbox?.receive(login: login, sender: peer, frame: try StudioSessionFrame.decode(response.encoded()))
             }
             if f.kind == "list" {
-                try receive("session", "fixture", "联调会话")
+                try receive("session", "fixture", "产品设计")
+                try receive("session", "other", "周报汇总")
                 try receive("end", "catalog", "sessions")
             } else if f.kind == "input" {
                 try receive("receipt", f.to.session, "已接收")

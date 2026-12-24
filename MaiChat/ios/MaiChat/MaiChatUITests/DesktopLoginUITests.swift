@@ -5,6 +5,7 @@ import CryptoKit
 final class DesktopLoginUITests: XCTestCase {
     // 用临时验证值驱动真正的扫码和确认页，测试进程只连接本机模拟服务。
     @MainActor func testStudioLoopbackScanner() async throws {
+        continueAfterFailure = false
         guard let port = ProcessInfo.processInfo.environment["MAICHAT_STUDIO_TEST_PORT"],
               UInt16(port) != nil else { throw XCTSkip("需要本机 Studio 服务") }
         func b64(_ data: Data) -> String {
@@ -54,30 +55,69 @@ final class DesktopLoginUITests: XCTestCase {
                     }
                     item.tap()
                 }
+                @MainActor func shot(_ name: String) {
+                    let capture = XCTAttachment(screenshot: app.screenshot())
+                    capture.name = name
+                    capture.lifetime = .keepAlways
+                    add(capture)
+                }
+                @MainActor func has(_ label: String) -> Bool {
+                    app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", label))
+                        .firstMatch.waitForExistence(timeout: 6)
+                }
+                let dev = "studio-device-" + (base["device_id"] ?? "")
                 try tap("studio-devices")
-                try tap("studio-device-" + (base["device_id"] ?? ""))
+                XCTAssertTrue(has("Studio 联调机"))
+                shot("studio-devices")
+                try tap(dev)
+                XCTAssertTrue(has("产品设计"))
+                shot("studio-sessions")
                 try tap("studio-session-fixture")
                 let input = app.descendants(matching: .any)["studio-input"].firstMatch
                 try tap("studio-input")
-                input.typeText("hello\nworld")
+                input.typeText("Prepare a summary")
                 try tap("studio-send")
-                XCTAssertTrue(app.staticTexts["已收到\nhello\nworld"].waitForExistence(timeout: 6))
-                let response = XCTAttachment(screenshot: app.screenshot())
-                response.lifetime = .keepAlways
-                add(response)
-                app.buttons["添加附件"].tap()
-                app.buttons["联调文件"].tap()
+                XCTAssertTrue(has("已收到"))
+                shot("studio-chat")
+                app.buttons["展开更多功能"].tap()
+                try tap("联调文件")
                 try tap("studio-send")
-                XCTAssertTrue(app.staticTexts["附件已处理"].waitForExistence(timeout: 6))
-                XCTAssertTrue(app.staticTexts["电脑返回附件"].exists)
-                let previews = app.buttons.matching(identifier: "studio-preview")
-                XCTAssertEqual(previews.count, 2)
-                XCTAssertEqual(app.buttons.matching(identifier: "studio-save").count, 2)
-                let assets = XCTAttachment(screenshot: app.screenshot())
-                assets.lifetime = .keepAlways
-                add(assets)
-                previews.element(boundBy: 1).tap()
-                XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 4))
+                XCTAssertTrue(has("附件已处理"))
+                XCTAssertTrue(has("联调.txt"))
+                shot("studio-files")
+                try tap("studio-input")
+                input.typeText("Draft A")
+                app.navigationBars.buttons.firstMatch.tap()
+                try tap("studio-session-other")
+                try tap("studio-input")
+                XCTAssertFalse((input.value as? String ?? "").contains("Draft A"))
+                input.typeText("Draft B")
+                app.terminate()
+                app.launchArguments.append("--studio-resume")
+                app.launch()
+                try tap("studio-devices")
+                try tap(dev)
+                try tap("studio-session-fixture")
+                XCTAssertTrue(has("附件已处理"))
+                XCTAssertTrue(has("联调.txt"))
+                XCTAssertEqual(input.value as? String, "Draft A")
+                shot("studio-restored")
+                let document = app.descendants(matching: .any)
+                    .matching(NSPredicate(format: "label CONTAINS %@", "联调.txt")).firstMatch
+                document.tap()
+                let close = app.buttons["document-file-preview-close"]
+                XCTAssertTrue(close.waitForExistence(timeout: 8))
+                XCTAssertTrue(app.buttons["分享文件"].exists)
+                // Quick Look paints the document after the navigation buttons become available.
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+                shot("studio-preview")
+                close.tap()
+                XCTAssertTrue(input.waitForExistence(timeout: 6))
+                app.navigationBars.buttons.firstMatch.tap()
+                try tap("studio-session-other")
+                XCTAssertTrue(input.waitForExistence(timeout: 6))
+                XCTAssertEqual(input.value as? String, "Draft B")
+                XCTAssertFalse(app.staticTexts["联调.txt"].exists)
             } else { XCTAssertEqual(claim["status"] as? String, "denied") }
             app.terminate()
         }

@@ -1,6 +1,7 @@
 // 按手机账号、Studio 设备与会话隔离。目录只在对应 end 到达后整体替换，
 // 多行正文不经过普通聊天、好友历史或工具执行通道。
 import Foundation
+import CryptoKit
 import Combine
 
 struct StudioRoster: Decodable, Sendable {
@@ -23,7 +24,11 @@ struct StudioRoster: Decodable, Sendable {
 @MainActor
 final class StudioInbox: ObservableObject {
     typealias Address = StudioSessionFrame.Address
-    struct Turn: Identifiable {
+    struct Turn: Identifiable, Codable {
+        var localID = UUID()
+        var date = Date()
+        var replyID = UUID()
+        var replyDate: Date?
         let id: String
         let input: String
         var status = "发送中"
@@ -33,7 +38,11 @@ final class StudioInbox: ObservableObject {
         var standalone = false
     }
     typealias Download = @Sendable (URL, @escaping @Sendable (Bool) -> Void) -> Void
-    struct SharedFile: Identifiable {
+    struct SharedFile: Identifiable, Codable {
+        // Signed URLs and the SDK callback are scoped to this login, never serialized.
+        enum CodingKeys: CodingKey { case localID, date, id, text, info, file, error }
+        var localID = UUID()
+        var date = Date()
         let id: String
         let text: String
         let info: StudioAttachment
@@ -59,9 +68,98 @@ final class StudioInbox: ObservableObject {
 
     var sendFile: (@MainActor (String, String, Data, StudioFile) async throws -> Void)?
 
+    struct Draft: Codable {
+        var text = ""
+        var file: StudioFile?
+    }
+    private struct Saved: Codable {
+        var titles: [String:String]
+        var turns: [Address:[Turn]]
+        var unread: [Address:Int]
+        var seen: [Address:Set<String>]
+        var drafts: [Address:Draft]
+    }
+    private var drafts: [Address:Draft] = [:]
+    private let storageRoot: URL?
+    private var owner = ""
+    @Published private(set) var storageError: String?
+
+    init(storageRoot: URL? = nil) { self.storageRoot = storageRoot }
+
+    static var localStorage: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Studio", isDirectory: true)
+    }
+
+    // A new authorization mapping must not inherit another installation's
+    // pending requests. The path is derived from trusted roster fields only.
+    private func directory(_ device: StudioRoster.Device) -> URL? {
+        guard let storageRoot, !owner.isEmpty, !human.isEmpty else { return nil }
+        let key = [owner,human,device.id,device.imUserId].joined(separator: "\u{0}")
+        let hash = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        return storageRoot.appendingPathComponent(hash, isDirectory: true)
+    }
+
+    private func restore(_ peer: StudioRoster.Device) throws {
+        guard let root = directory(peer) else { return }
+        let url = root.appendingPathComponent("inbox.json")
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        let decoder = JSONDecoder()
+        decoder.userInfo[StudioFile.storageKey] = root
+        let saved = try decoder.decode(Saved.self, from: Data(contentsOf: url))
+        sessions[peer.id] = saved.titles
+        for (addr, rows) in saved.turns where addr.device == peer.id {
+            turns[addr] = rows.map { original in
+                var row = original
+                if row.status == "发送中" { row.status = "未确认送达" }
+                for index in row.attachments.indices where row.attachments[index].file == nil {
+                    row.attachments[index].error = "下载中断，请在电脑上重发"
+                }
+                return row
+            }
+        }
+        for (addr, value) in saved.unread where addr.device == peer.id { unread[addr] = value }
+        for (addr, value) in saved.drafts where addr.device == peer.id { drafts[addr] = value }
+        for (addr, value) in saved.seen where addr.device == peer.id { seen[addr] = value }
+    }
+
+    @discardableResult private func save(_ id: String) -> Bool {
+        guard let peer = devices.first(where: { $0.id == id }), var root = directory(peer) else {
+            return storageRoot == nil
+        }
+        do {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try root.setResourceValues(values)
+            let state = Saved(titles: sessions[id] ?? [:], turns: turns.filter { $0.key.device == id },
+                              unread: unread.filter { $0.key.device == id }, seen: seen.filter { $0.key.device == id },
+                              drafts: drafts.filter { $0.key.device == id })
+            let encoder = JSONEncoder()
+            encoder.userInfo[StudioFile.storageKey] = root
+            try encoder.encode(state).write(to: root.appendingPathComponent("inbox.json"), options: .atomic)
+            storageError = nil
+            return true
+        } catch {
+            storageError = "本地会话未保存，请检查可用空间。"
+            return false
+        }
+    }
+
+    func draft(_ address: Address) -> Draft { drafts[address] ?? Draft() }
+    func setDraft(_ text: String, file: StudioFile?, at address: Address) {
+        guard devices.contains(where: { $0.id == address.device }) else { return }
+        if text.isEmpty && file == nil { drafts[address] = nil }
+        else { drafts[address] = Draft(text: text, file: file) }
+        save(address.device)
+    }
+
     func reset() {
         generation = UUID()
         human = ""
+        owner = ""
+        storageError = nil
+        drafts = [:]
         devices = []
         sessions = [:]
         turns = [:]
@@ -81,7 +179,8 @@ final class StudioInbox: ObservableObject {
               current.allSatisfy({ StudioSessionFrame.validID($0.deviceId) &&
                   StudioSessionFrame.validID($0.imUserId) && $0.imUserId != login })
         else { reset(); throw StudioSessionFrame.InvalidFrame() }
-        if human != login { reset() }
+        if human != login || self.owner != owner { reset() }
+        self.owner = owner
         human = login
         // 设备名可改，IM 身份改变则旧请求不能移交给新设备。
         for old in devices where !current.contains(where: { $0.id == old.id && $0.imUserId == old.imUserId }) {
@@ -89,15 +188,19 @@ final class StudioInbox: ObservableObject {
             catalogs[old.id] = nil
             errors[old.id] = nil
             turns = turns.filter { $0.key.device != old.id }
+            drafts = drafts.filter { $0.key.device != old.id }
             seen = seen.filter { $0.key.device != old.id }
             unread = unread.filter { $0.key.device != old.id }
+        }
+        for peer in current where !devices.contains(where: { $0.id == peer.id && $0.imUserId == peer.imUserId }) {
+            try restore(peer)
         }
         devices = current
     }
 
     func reading(_ address: Address?) {
         visible = address
-        if let address { unread[address] = nil }
+        if let address { unread[address] = nil; save(address.device) }
     }
 
     func loading(_ device: String) -> Bool { catalogs[device] != nil }
@@ -126,6 +229,12 @@ final class StudioInbox: ObservableObject {
         let frame = envelope?.studio ?? StudioSessionFrame.input(device: address.device, session: address.session, text: text)
         let bytes = try envelope?.encoded() ?? frame.encoded()
         turns[address, default: []].append(Turn(id: frame.id, input: frame.text, upload: file))
+        guard save(address.device) else {
+            turns[address]?.removeLast()
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let epoch = generation
+        defer { if generation == epoch { save(address.device) } }
         do {
             if let file {
                 guard let sendFile else { throw StudioFileError.invalid }
@@ -163,6 +272,7 @@ final class StudioInbox: ObservableObject {
         seen[a, default: []].insert(f.id)
         turns[a]?[index].attachments.append(SharedFile(id: f.id, text: f.text, info: envelope.attachment, retry: download))
         if visible != a { unread[a, default: 0] += 1 }
+        save(a.device)
         fetch(a, id: f.id)
     }
 
@@ -185,6 +295,7 @@ final class StudioInbox: ObservableObject {
                     guard let self, self.generation == epoch, let rows = self.turns[a],
                           rows.indices.contains(row), rows[row].attachments.indices.contains(item),
                           rows[row].attachments[item].id == id else { return }
+                    defer { self.save(a.device) }
                     if valid {
                         self.turns[a]?[row].attachments[item].file = target
                     } else {
@@ -240,6 +351,7 @@ final class StudioInbox: ObservableObject {
                                     "question":"请在电脑上回答"][p.state] else { return }
                 turns[a]?[index].status = status
             case "result", "error":
+                turns[a]?[index].replyDate = Date()
                 turns[a]?[index].response = frame.text
                 turns[a]?[index].status = frame.kind == "result" ? "已完成" : "失败"
                 if visible != a { unread[a, default: 0] += 1 }
@@ -247,6 +359,7 @@ final class StudioInbox: ObservableObject {
             }
         }
         seen[a, default: []].insert(frame.id)
+        if frame.kind != "session" { save(a.device) }
     }
 }
 
@@ -254,8 +367,11 @@ import ImageIO
 
 // 每份附件独占随机临时目录。文件选择器的安全访问权限只在复制期间持有，
 // 预览、导出、SDK 发送和收件箱都引用同一份原始字节，最后一个引用释放时清理。
-final class StudioFile: Sendable, Identifiable {
-    let id = UUID()
+final class StudioFile: Sendable, Identifiable, Codable {
+    static let storageKey = CodingUserInfoKey(rawValue: "studioDirectory")!
+    private enum Keys: CodingKey { case info, id }
+    let id: UUID
+    private let temporary: Bool
     let info: StudioAttachment
     let url: URL
     private let directory: URL
@@ -263,12 +379,39 @@ final class StudioFile: Sendable, Identifiable {
     init(_ info: StudioAttachment) throws {
         try info.validate()
         self.info = info
+        id = UUID()
+        temporary = true
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("studio-" + id.uuidString)
         url = directory.appendingPathComponent(info.name)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
     }
-    deinit { try? FileManager.default.removeItem(at: directory) }
+    deinit { if temporary { try? FileManager.default.removeItem(at: directory) } }
+
+    // Persist only relative UUIDs. The app container may move between launches.
+    init(from decoder: Decoder) throws {
+        guard let root = decoder.userInfo[Self.storageKey] as? URL else { throw StudioFileError.invalid }
+        let data = try decoder.container(keyedBy: Keys.self)
+        info = try data.decode(StudioAttachment.self, forKey: .info)
+        try info.validate()
+        id = try data.decode(UUID.self, forKey: .id)
+        temporary = false
+        directory = root.appendingPathComponent(id.uuidString, isDirectory: true)
+        url = directory.appendingPathComponent(info.name)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        guard let root = encoder.userInfo[Self.storageKey] as? URL else { throw StudioFileError.invalid }
+        let dir = root.appendingPathComponent(id.uuidString, isDirectory: true)
+        let target = dir.appendingPathComponent(info.name)
+        if temporary && !FileManager.default.fileExists(atPath: target.path) {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: url, to: target)
+        }
+        var data = encoder.container(keyedBy: Keys.self)
+        try data.encode(info, forKey: .info)
+        try data.encode(id, forKey: .id)
+    }
 
     static func importing(_ source: URL, image: Bool) throws -> StudioFile {
         let scoped = source.startAccessingSecurityScopedResource()

@@ -7,7 +7,9 @@ import Foundation
 struct StudioInboxTest {
     static func main() async throws {
         typealias Frame = StudioSessionFrame
-        let inbox = StudioInbox()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let inbox = StudioInbox(storageRoot: root)
         let peers = ["a", "b"].map {
             StudioRoster.Device(deviceId: $0, deviceName: "测试设备", platform: "mac",
                                 imUserId: "im-" + $0, expires: 4_000_000_000_000)
@@ -125,6 +127,24 @@ struct StudioInboxTest {
         precondition(selectedBytes == png)
         try Data(repeating:0,count:png.count).write(to:selected.url)
         precondition((try? selected.verify()) == nil)
+        inbox.setDraft("draft A", file: original, at: a)
+        inbox.setDraft("draft B", file: nil, at: b)
+        let unread = inbox.unread
+        let reopened = StudioInbox(storageRoot: root)
+        try reopened.install(roster, owner: "account", login: "phone")
+        precondition(reopened.unread == unread)
+        precondition(reopened.draft(a).text == "draft A" && reopened.draft(b).text == "draft B")
+        let restoredImage = try Data(contentsOf: require(reopened.draft(a).file).url)
+        precondition(restoredImage == png)
+        let restoredTurns = try require(reopened.turns[a])
+        precondition(restoredTurns.count == 3 && restoredTurns[1].response == "结束")
+        for item in restoredTurns.flatMap(\.attachments) {
+            let restored = try Data(contentsOf: require(item.file).url)
+            precondition(restored == bytes)
+        }
+        let foreign = StudioRoster(appId: "maistudio", ownerId: "other", human: "phone", devices: peers, mock: nil)
+        try reopened.install(foreign, owner: "other", login: "phone")
+        precondition(reopened.turns.isEmpty && reopened.draft(a).text.isEmpty && reopened.unread.isEmpty)
         inbox.reset()
         precondition(inbox.turns.isEmpty && inbox.devices.isEmpty && inbox.sessions.isEmpty)
         print("Studio inbox routing and wire checks passed")

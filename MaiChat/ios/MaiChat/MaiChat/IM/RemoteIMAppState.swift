@@ -186,7 +186,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     lazy var remoteDiagnostics = RemoteDiagnosticsCoordinator(appState: self)
 
     private let settingsStore: LocalSettingsStore
-    let studioInbox = StudioInbox()
+    let studioInbox = StudioInbox(storageRoot: StudioInbox.localStorage)
     private let accountAuth = MaiChatAuthClient.shared
     private var accountInvalidationObservers: AccountInvalidationObservers?
     private var isHandlingAccountInvalidation = false
@@ -428,7 +428,14 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         }
         self.client.onStudioFrame = { [weak self] login, sender, frame in
             guard let self, self.hasUnifiedAccount, self.masterUserID == login else { return }
-            self.studioInbox.receive(login: login, sender: sender, frame: frame)
+            if self.studioInbox.devices.contains(where: { $0.imUserId == sender && $0.active }) {
+                self.studioInbox.receive(login: login, sender: sender, frame: frame)
+            } else if sender.hasPrefix("ms_") {
+                Task { [weak self] in
+                    guard let self, (try? await self.refreshStudioDevices()) != nil else { return }
+                    self.studioInbox.receive(login: login, sender: sender, frame: frame)
+                }
+            }
         }
         self.client.onIncomingMetadata = { [weak self] metadata in
             await self?.persistIncomingMetadata(metadata)

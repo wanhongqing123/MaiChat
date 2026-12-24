@@ -1,5 +1,6 @@
 // 使用现有手机账号与腾讯 IM，设备目录和每个会话各自持有独立的导航与草稿。
 import SwiftUI
+import MaiChatCore
 import PhotosUI
 import QuickLook
 import UniformTypeIdentifiers
@@ -90,9 +91,9 @@ private struct StudioSessionsView: View {
 }
 
 private struct StudioConversationView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var inbox: StudioInbox
     let address: StudioSessionFrame.Address
-    @State private var draft = ""
     @State private var sending = false
     @State private var failure: String?
     @State private var pickedPhoto: PhotosPickerItem?
@@ -119,81 +120,104 @@ private struct StudioConversationView: View {
             .padding(10).background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
     }
 
-    @ViewBuilder private func received(_ item: StudioInbox.SharedFile) -> some View {
-        Text(verbatim: item.text)
-        if let file = item.file {
-            card(file)
-        } else if let error = item.error {
-            Button(error + " 重新下载") { inbox.fetch(address, id: item.id) }.buttonStyle(.borderless)
-        } else {
-            ProgressView("正在下载 " + item.info.name)
+    @StateObject private var input = RemoteIMDraftState()
+    @State private var showingPanel = false
+    @State private var loaded = false
+
+    private func saveDraft() {
+        guard loaded else { return }
+        inbox.setDraft(input.text, file: attachment, at: address)
+    }
+
+    private func send() {
+        guard !sending, !preparing, attachment != nil ||
+            !input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let text = input.text, selected = attachment
+        sending = true
+        failure = nil
+        Task {
+            defer { sending = false }
+            do {
+                try await inbox.input(address, text: text, file: selected)
+                if input.text == text { input.text = "" }
+                attachment = nil
+                saveDraft()
+            } catch { failure = error.localizedDescription }
         }
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            List(inbox.turns[address] ?? []) { turn in
-                VStack(alignment: .leading, spacing: 10) {
-                    if !turn.standalone {
-                        Text(verbatim: turn.input).frame(maxWidth: .infinity, alignment: .trailing)
-                    }
-                    if let file = turn.upload { card(file) }
-                    Text(turn.status).foregroundStyle(.secondary).font(.caption)
-                    ForEach(turn.attachments) { received($0) }
-                    if let answer = turn.response { Text(verbatim: answer) }
-                }.textSelection(.enabled)
-            }.listStyle(.plain)
-            if preparing { ProgressView("正在读取原件") }
-            if let attachment {
-                HStack {
-                    card(attachment)
-                    Button { self.attachment = nil; failure = nil } label: {
-                        Image(systemName: "xmark.circle").accessibilityLabel("移除附件")
-                    }.disabled(sending)
-                }.padding(.horizontal)
+    // Standard IM uses stable row IDs for selection, scroll anchoring and
+    // previews. Each attachment and final response gets its own identity.
+    private var messages: [RemoteIMMessage] {
+        var rows: [RemoteIMMessage] = []
+        func append(_ id: UUID, _ text: String, _ date: Date, _ file: StudioFile?, out: Bool = false) {
+            var photo: RemoteIMImageAttachment?
+            var document: RemoteIMFileAttachment?
+            if let file {
+                if file.info.kind == "image" {
+                    photo = .init(localFilePath: file.url.path, sizeBytes: file.info.size)
+                } else {
+                    document = .init(localFilePath: file.url.path, fileName: file.info.name,
+                                     mimeType: UTType(filenameExtension: file.url.pathExtension)?.preferredMIMEType
+                                        ?? "application/octet-stream", sizeBytes: file.info.size)
+                }
             }
-            if let failure { Text(failure).font(.caption).foregroundStyle(.red) }
-            HStack(alignment: .bottom) {
-                Menu {
-                    Button { choosingPhoto = true } label: { Label("选择图片", systemImage: "photo") }
-                    #if DEBUG && targetEnvironment(simulator)
-                    if ProcessInfo.processInfo.arguments.contains("--studio-loopback-ui-test") {
-                        Button("联调文件") {
-                            do {
-                                let bytes = Data("本地附件".utf8)
-                                let file = try StudioFile(.init(kind: "file", name: "联调.txt", size: bytes.count))
-                                try bytes.write(to: file.url)
-                                attachment = file
-                            } catch { failure = error.localizedDescription }
-                        }
+            let peer = address.device + "/" + address.session
+            rows.append(.init(id: id, fromUserID: out ? "owner" : peer, toUserID: out ? peer : "owner",
+                              text: text, mediaCaption: file == nil ? nil : text,
+                              imageAttachment: photo, fileAttachment: document,
+                              direction: out ? .outgoing : .incoming, status: out ? .sent : .received, createdAt: date))
+        }
+        for turn in inbox.turns[address] ?? [] {
+            if !turn.standalone {
+                append(turn.localID, turn.input + "\n" + turn.status, turn.date, turn.upload, out: true)
+            }
+            for item in turn.attachments {
+                let suffix = item.file == nil ? "\n" + (item.error ?? "正在下载 " + item.info.name) : ""
+                append(item.localID, item.text + suffix, item.date, item.file)
+            }
+            if let result = turn.response { append(turn.replyID, result, turn.replyDate ?? turn.date, nil) }
+        }
+        return rows.sorted { $0.createdAt < $1.createdAt }
+    }
+
+    var body: some View {
+        StudioIMDetail(peer: "studio/" + address.device + "/" + address.session, messages: messages,
+                       draft: input, panel: $showingPanel,
+                       actions: StudioComposerActions(
+                        submit: send, changed: saveDraft,
+                        photo: { choosingPhoto = true }, file: { choosingFile = true },
+                        busy: sending || preparing, hasAttachment: attachment != nil)) {
+            VStack(spacing: 6) {
+                if preparing { ProgressView("正在读取原件") }
+                if let failure = failure ?? inbox.storageError {
+                    Text(failure).font(.caption).foregroundStyle(.red)
+                }
+                if let attachment {
+                    HStack {
+                        card(attachment)
+                        Button { self.attachment = nil; failure = nil } label: {
+                            Image(systemName: "xmark.circle").accessibilityLabel("移除附件")
+                        }.disabled(sending)
                     }
-                    #endif
-                    Button { choosingFile = true } label: { Label("选择文件", systemImage: "folder") }
-                } label: {
-                    Image(systemName: "plus.circle").font(.title2).frame(width: 36, height: 36)
-                        .accessibilityLabel("添加附件")
-                }.disabled(preparing || sending || attachment != nil)
-                TextField("发送至电脑会话", text: $draft, axis: .vertical)
-                    .textFieldStyle(.roundedBorder).lineLimit(1...6)
-                    .accessibilityIdentifier("studio-input")
-                Button {
-                    let text = draft
-                    sending = true
-                    failure = nil
-                    Task {
-                        defer { sending = false }
+                }
+                if let failed = inbox.turns[address]?.flatMap(\.attachments).first(where: { $0.retry != nil }) {
+                    Button("重新下载 " + failed.info.name) { inbox.fetch(address, id: failed.id) }
+                }
+                #if DEBUG && targetEnvironment(simulator)
+                if showingPanel && ProcessInfo.processInfo.arguments.contains("--studio-loopback-ui-test") {
+                    Button("联调文件") {
                         do {
-                            try await inbox.input(address, text: text, file: attachment)
-                            attachment = nil
-                            if draft == text { draft = "" }
+                            let bytes = Data("本地附件".utf8)
+                            let file = try StudioFile(.init(kind: "file", name: "联调.txt", size: bytes.count))
+                            try bytes.write(to: file.url)
+                            attachment = file
+                            showingPanel = false
                         } catch { failure = error.localizedDescription }
                     }
-                } label: {
-                    Image(systemName: "arrow.up.circle.fill").font(.title).accessibilityLabel("发送")
                 }
-                .accessibilityIdentifier("studio-send")
-                .disabled(sending || preparing || (attachment == nil && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-            }.padding()
+                #endif
+            }.padding(.horizontal)
         }
         .photosPicker(isPresented: $choosingPhoto, selection: $pickedPhoto, matching: .images,
                       preferredItemEncoding: .current)
@@ -229,8 +253,22 @@ private struct StudioConversationView: View {
             }
         }
         .navigationTitle(inbox.sessions[address.device]?[address.session] ?? "MaiStudio")
-        .onAppear { inbox.reading(address) }
-        .onDisappear { inbox.reading(nil) }
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if !loaded {
+                let existing = inbox.draft(address)
+                input.text = existing.text
+                attachment = existing.file
+                loaded = true
+            }
+            inbox.reading(address)
+        }
+        .onChange(of: attachment?.id) { _ in saveDraft() }
+        .onChange(of: scenePhase) { phase in
+            if phase != .active { saveDraft() }
+            inbox.reading(phase == .active ? address : nil)
+        }
+        .onDisappear { saveDraft(); inbox.reading(nil) }
     }
 }
 
