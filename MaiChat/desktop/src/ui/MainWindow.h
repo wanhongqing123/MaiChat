@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "app/RemoteIMApplication.h"
+#include "app/StudioSessions.h"
 #include "auth/DesktopVideoCircleAccess.h"
 #include "auth/DesktopAuthClient.h"
 #include "diagnostics/RemoteDiagnosticsController.h"
@@ -136,6 +137,7 @@ public:
         const QString& provider, quint64 generation) const;
     void setMediaServiceAccessProvider(std::function<QPair<QString, QString>()> provider);
     void setVideoCircleAccessProvider(std::function<DesktopVideoCircleAccess()> provider);
+    void setStudioDevicesProvider(StudioSessions::Loader loader);
     void setFriendQrProvider(std::function<void(FriendQrCompletion)> provider);
     void setMaiChatAccountIdProvider(std::function<QString()> provider);
     void setMaiChatNicknameProvider(std::function<QString()> provider);
@@ -384,7 +386,22 @@ private:
     QString contactName(const QString& userId) const;
     void updateConnectionIndicator();
 
+    void openStudio();
+    void closeStudio();
+    void updateStudio();
+    void saveStudioDraft();
+    QString displayedPeer() const;
+    QList<RemoteIMMessage> displayedMessages(const QString& peer) const;
     RemoteIMApplication& app_;
+    StudioSessions* studio_ = nullptr;
+    StudioSessions::Loader studioLoader_;
+    QWidget *studioPanel_ = nullptr, *studioEmpty_ = nullptr, *ordinaryToolbar_ = nullptr;
+    QPushButton *studioEntry_ = nullptr, *studioBack_ = nullptr;
+    QLabel *studioNotice_ = nullptr, *studioHeading_ = nullptr;
+    QListWidget* studioList_ = nullptr;
+    bool studioMode_ = false;
+    bool restoringComposer_ = false;
+    QHash<QString,QString> studioRenderedText_;
     int imSdkAppId_ = 0;
     std::function<QPair<QString, QString>()> mediaServiceAccessProvider_;
     std::function<DesktopVideoCircleAccess()> videoCircleAccessProvider_;

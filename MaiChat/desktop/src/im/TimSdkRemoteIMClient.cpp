@@ -1380,6 +1380,38 @@ void TimSdkRemoteIMClient::sendMachineFileWithText(const QString& peerId, const 
                         std::move(completion));
 }
 
+void TimSdkRemoteIMClient::sendStudio(const QString& peer, const QByteArray& payload,
+                                      const QString& path, const QString& name, RemoteIMCompletion done) {
+    if (!connected_ || peer.isEmpty() || payload.isEmpty() || payload.size() > (path.isEmpty() ? 10000 : 1000))
+        return done(false, tr("MaiStudio 连接不可用或消息过长"));
+    QJsonObject message, elem;
+    if (path.isEmpty()) {
+        elem = {{"elem_type", kElemCustom}, {"custom_elem_data", QString::fromUtf8(payload)},
+                {"custom_elem_desc", ""}, {"custom_elem_ext", ""}};
+    } else {
+        elem = {{"elem_type", kElemFile}, {"file_elem_file_path", path}, {"file_elem_file_name", name}};
+        message[QString::fromLatin1(kCloudCustomDataKey)] = QString::fromUtf8(payload);
+    }
+    message["message_elem_array"] = QJsonArray{elem};
+    message["message_is_excluded_from_unread_count"] = true;
+    message["message_excluded_from_last_message"] = true;
+    if (path.isEmpty()) message["message_is_online_msg"] = true;
+    api_->sendMessage(peer, kConversationTypeC2C, compactJson(message),
+        [done](int code, const QString&, const QString&) {
+            done(code == 0, code ? QObject::tr("腾讯 IM 发送失败（%1）").arg(code) : QString());
+        });
+}
+
+void TimSdkRemoteIMClient::downloadStudio(const QString& url, const QString& target, qint64 bytes,
+                                         RemoteIMCompletion done) {
+    const auto generation = profileSession_;
+    fetchAttachment(url, target, bytes, [this, generation, done, target, bytes](DesktopCurlAttachmentResult result) {
+        const bool ok = generation == profileSession_ && connected_ && result.ok() && QFileInfo(target).size() == bytes;
+        if (!ok) QFile::remove(target);
+        done(ok, ok ? QString() : tr("附件下载失败"));
+    });
+}
+
 void TimSdkRemoteIMClient::sendFileWithOrigin(const QString& peerId, const QString& localPath, const QString& fileName,
                                               const QString& text, bool captionAbove, RemoteIMMessageOrigin origin,
                                               const RemoteIMQuote& quote, bool hasQuote,
@@ -1739,6 +1771,32 @@ bool TimSdkRemoteIMClient::handleIncomingMessages(const QString& jsonMessages) {
 // 作用：解析入站消息类型、元数据和附件后更新会话。
 // 先校验外部输入，再更新本地状态；失败路径不能覆盖已有有效结果。
 void TimSdkRemoteIMClient::handleIncomingMessage(const QJsonObject& message) {
+    // Reserve the namespace before group, ordinary IM and metadata ingress.
+    // A malformed or misaddressed Studio packet must never become a chat file.
+    const auto cloud = message[QString::fromLatin1(kCloudCustomDataKey)].toString().toUtf8();
+    const auto meta = QJsonDocument::fromJson(cloud).object();
+    const bool routed = meta.contains("studio") || (meta.isEmpty() && cloud.contains("\"studio\""));
+    const auto elements = message["message_elem_array"].toArray();
+    QByteArray custom;
+    for (const auto& value : elements) {
+        const auto elem = value.toObject();
+        if (elem["elem_type"].toInt() != kElemCustom) continue;
+        const auto data = elem["custom_elem_data"].toString().toUtf8();
+        if (QJsonDocument::fromJson(data).object()["ns"] == "maistudio.session") { custom = data; break; }
+    }
+    if (routed || !custom.isEmpty()) {
+        const auto sender = message["message_sender"].toString();
+        if (message["message_conv_type"].toInt() != kConversationTypeC2C ||
+            message["message_is_from_self"].toBool() || sender.isEmpty() || sender == currentUserId_ ||
+            elements.size() != 1 || currentUserId_.isEmpty()) return;
+        const auto file = elements.first().toObject();
+        if (routed) {
+            if (file["elem_type"].toInt() != kElemFile || cloud.size() > 1000) return;
+            emit studioReceived(currentUserId_, sender, cloud, file["file_elem_url"].toString(),
+                                file["file_elem_file_name"].toString(), file["file_elem_file_size"].toInteger(-1));
+        } else if (custom.size() <= 10000) emit studioReceived(currentUserId_, sender, custom, {}, {}, 0);
+        return;
+    }
     if (message.value(QStringLiteral("message_conv_type")).toInt() == kConversationTypeGroup) {
         const QString groupId = message.value(QStringLiteral("message_conv_id")).toString().trimmed();
         if (groupId.isEmpty()) return;

@@ -924,6 +924,21 @@ std::function<QString()> DesktopAuthClient::sessionSyncAccessTokenProvider() con
     };
 }
 
+// Studio roster is bearer-scoped. Reject a reply from another login, even
+// if the account changes while credentials are being refreshed.
+void DesktopAuthClient::fetchStudioDevices(std::function<void(QJsonObject, QString)> done) {
+    const auto owner = accountId_, human = userId_;
+    authorizedRequest("auth/studio/devices", "GET", {}, [this, owner, human, done](const HttpResult& r) {
+        if (owner.isEmpty() || owner != accountId_ || human != userId_ ||
+            r.status != 200 || r.body["owner_id"].toString() != owner || r.body["human"].toString() != human ||
+            r.body["mock"].toBool()) {
+            done({}, tr("无法读取本人授权设备，请检查登录状态后刷新。"));
+            return;
+        }
+        done(r.body, {});
+    });
+}
+
 void DesktopAuthClient::fetchFriends(FriendsCompletion completion) {
     authorizedRequest(QStringLiteral("friends"), "GET", {},
         [this, completion = std::move(completion)](const HttpResult& result) {

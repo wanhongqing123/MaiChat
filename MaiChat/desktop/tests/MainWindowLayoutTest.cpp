@@ -1,3 +1,4 @@
+#include <QPainter>
 #include <QProcess>
 #include "agent/DesktopCodexBackend.h"
 #include "agent/DesktopAgentStoragePreparation.h"
@@ -322,6 +323,7 @@ class MainWindowLayoutTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void studioSessionsUseOrdinaryComposer();
     void ordinaryImDividersUseTheCommonRowPolicy();
     void imAttachmentDividerSpacing_data();
     void imAttachmentDividerSpacing();
@@ -509,6 +511,180 @@ private slots:
     void droppingAnImageFileSendsTheOriginalFileAsAnImage();
 };
 
+// No live login or transmission. The fixture uses the actual MainWindow and
+// the same studioReceived signal as the native Tencent adapter.
+static void dropOnComposer(QTextEdit* editor, QMimeData* mime);
+class StudioFixture final : public FakeRemoteIMClient {
+public:
+    QJsonObject last;
+    QString lastPeer, file;
+    void sendStudio(const QString& peer, const QByteArray& bytes, const QString& path,
+                    const QString&, RemoteIMCompletion done) override {
+        last = QJsonDocument::fromJson(bytes).object();
+        lastPeer = peer;
+        file = path;
+        done(true,{});
+    }
+    void downloadStudio(const QString& from, const QString& to, qint64 size, RemoteIMCompletion done) override {
+        done(QFile::copy(from,to) && QFileInfo(to).size()==size,{});
+    }
+    void receive(QString kind, QString session, QString text, QString reply,
+                 QString peer = "ms_mac", QString device = "mac1", const QString& path = {}, QString type = "file") {
+        QJsonObject f{{"ns","maistudio.session"},{"v",1},{"id",QUuid::createUuid().toString(QUuid::WithoutBraces)},
+            {"from",QJsonObject{{"device",device},{"session",session}}},
+            {"to",QJsonObject{{"device","owner"},{"session","inbox"}}},{"kind",kind},{"text",text}};
+        if (!reply.isEmpty()) f["replyTo"]=reply;
+        const auto name = QFileInfo(path).fileName();
+        const auto size = QFileInfo(path).size();
+        if (!path.isEmpty()) f = {{"namespace","multi-ai-code"},{"version",2},{"origin","machine"},{"studio",f},
+                                   {"attachment",QJsonObject{{"kind",type},{"name",name},{"size",size}}}};
+        emit studioReceived("local-owner",peer,QJsonDocument(f).toJson(QJsonDocument::Compact),path,name,size);
+    }
+};
+
+void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto path = temp.filePath("周报.txt"), imagePath=temp.filePath("示意图.png");
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("Studio local file\n"); file.close();
+    QImage image(550,275,QImage::Format_RGB32);
+    image.fill(QColor("#3267C8"));
+    QPainter paint(&image);
+    paint.setPen(Qt::white);
+    paint.setFont(QFont("Helvetica",22));
+    paint.drawText(image.rect(),Qt::AlignCenter,"MaiStudio  /  2026");
+    paint.end();
+    QVERIFY(image.save(imagePath));
+    const auto owner=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const auto capture=qEnvironmentVariable("MAICHAT_STUDIO_CAPTURE");
+    for (int pass=0;pass<2;++pass) {
+        auto client=std::make_unique<StudioFixture>();
+        auto* fixture=client.get();
+        RemoteIMApplication app("local-owner",std::move(client));
+        app.connectToService(123456,"local-only");
+        app.addContact("friend","普通联系人");
+        app.selectPeer("friend");
+        MainWindow window(app);
+        window.resize(1120,760);
+        window.setMaiChatAccountIdProvider([owner]{return owner;});
+        window.setStudioDevicesProvider([owner](auto reply){
+            QJsonArray devices;
+            for (int n=0;n<2;++n) devices.append(QJsonObject{{"device_id",n?"win1":"mac1"},
+                {"device_name",n?"Windows 工作站":"MacBook Pro"},{"im_user_id",n?"ms_win":"ms_mac"},
+                {"platform",n?"Windows":"macOS"},{"expires",QDateTime::currentMSecsSinceEpoch()+60000}});
+            reply({{"app_id","maistudio"},{"owner_id",owner},{"human","local-owner"},{"devices",devices}},{});
+        });
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto* editor=window.findChild<QTextEdit*>("messageEditor");
+        auto* send=window.findChild<QPushButton*>("sendButton");
+        auto* studio=window.findChild<StudioSessions*>();
+        auto* list=window.findChild<QListWidget*>("studioList");
+        auto click=[&](const char* name){ auto* b=window.findChild<QAbstractButton*>(name); QVERIFY(b); b->click(); };
+        auto choose=[&](int n){
+            auto* item=list->item(n); QVERIFY(item);
+            QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,list->visualItemRect(item).center());
+            QTest::qWait(60);
+        };
+        auto shot=[&](QString name){
+            QTest::qWait(270);
+            if (!capture.isEmpty() && !pass) QVERIFY(window.grab().save(capture+"/"+name+".png"));
+        };
+        QVERIFY(editor && send && studio && list);
+        editor->setPlainText("普通草稿");
+        click("contactsNavButton");
+        shot("contacts");
+        click("studioEntry");
+        QTRY_COMPARE(list->count(),2);
+        shot("devices");
+        choose(0);
+        QCOMPARE(fixture->last["kind"].toString(),"list");
+        QCOMPARE(fixture->lastPeer,"ms_mac");
+        const auto query=fixture->last["id"].toString();
+        fixture->receive("session","s1","A · 产品设计",query);
+        fixture->receive("session","s2","B · 周报汇总",query);
+        fixture->receive("end","catalog","sessions",query);
+        QCOMPARE(list->count(),2);
+        shot("sessions");
+        choose(0);
+        QVERIFY(editor->isVisible());
+        if (pass) {
+            QCOMPARE(studio->messages().size(),6);
+            QCOMPARE(editor->toPlainText(),"A 草稿");
+            choose(1);
+            QCOMPARE(editor->toPlainText(),"B 草稿");
+            QVERIFY(studio->messages().isEmpty());
+            break;
+        }
+        editor->setPlainText("整理本周进度，列出两个重点。");
+        send->click();
+        QCOMPARE(fixture->last["kind"].toString(),"input");
+        const auto id=fixture->last["id"].toString();
+        fixture->receive("receipt","s1","已收到",id);
+        fixture->receive("progress","s1",R"({"state":"running"})",id);
+        QVERIFY(studio->messages().first().text.contains("执行中"));
+        fixture->receive("result","s1","手机回包","phone-only");
+        fixture->receive("result","s1","冒用身份",id,"untrusted");
+        fixture->receive("result","s2","串会话",id);
+        fixture->receive("result","s1","串设备",id,"ms_win","win1");
+        QCOMPARE(studio->messages().size(),1);
+        editor->setPlainText("A 草稿");
+        choose(1);
+        QVERIFY(editor->toPlainText().isEmpty());
+        editor->setPlainText("B 草稿");
+        fixture->receive("result","s1","本周进展\n\n- 完成原型评审\n- 更新交付计划",id);
+        fixture->receive("progress","s1",R"({"state":"running"})",id);
+        QCOMPARE(studio->unread(),1);
+        QVERIFY(studio->messages().isEmpty());
+        choose(0);
+        QCOMPARE(studio->unread(),0);
+        QCOMPARE(editor->toPlainText(),"A 草稿");
+        QVERIFY(studio->messages().first().text.contains("已完成"));
+        shot("chat");
+        fixture->receive("attachment","s1","产品示意图",id,"ms_mac","mac1",imagePath,"image");
+        fixture->receive("attachment","s1","本周交付文件",{},"ms_mac","mac1",path);
+        QCOMPARE(studio->messages().size(),4);
+        QVERIFY(studio->messages().last().hasFile);
+        QVERIFY(studio->messages().at(2).hasImage);
+        shot("attachments");
+        for (const auto& source : {imagePath, path}) {
+            editor->clear();
+            QMimeData data;
+            data.setUrls({QUrl::fromLocalFile(source)});
+            dropOnComposer(editor,&data);
+            QVERIFY(editor->toPlainText().contains(QChar(0xfffc)));
+            send->click();
+            const auto envelope=fixture->last;
+            QCOMPARE(envelope["namespace"].toString(),"multi-ai-code");
+            QCOMPARE(envelope["version"].toInt(),2);
+            QCOMPARE(envelope["attachment"].toObject()["kind"].toString(),source==path?"file":"image");
+            QCOMPARE(envelope["studio"].toObject()["to"].toObject()["session"].toString(),"s1");
+            QFile sent(fixture->file), original(source);
+            QVERIFY(sent.open(QIODevice::ReadOnly) && original.open(QIODevice::ReadOnly));
+            QCOMPARE(sent.readAll(),original.readAll());
+        }
+        editor->setPlainText("A 草稿");
+        click("studioRefresh");
+        const auto refreshed=fixture->last["id"].toString();
+        QVERIFY(refreshed!=query);
+        fixture->receive("session","s3","过期目录",query);
+        fixture->receive("session","s1","A · 产品设计",refreshed);
+        fixture->receive("session","s2","B · 周报汇总",refreshed);
+        fixture->receive("end","catalog","sessions",refreshed);
+        QCOMPARE(list->count(),2);
+        QCOMPARE(editor->toPlainText(),"A 草稿");
+        QVERIFY(app.chatState().messagesWith("friend").isEmpty());
+        fixture->emitIncomingText("friend","只属于普通聊天");
+        QTRY_COMPARE(app.chatState().unreadCount("friend"),1);
+        QCOMPARE(studio->messages().size(),6);
+        QCOMPARE(editor->toPlainText(),"A 草稿");
+        click("messagesNavButton");
+        QCOMPARE(app.chatState().unreadCount("friend"),0);
+        QCOMPARE(editor->toPlainText(),"普通草稿");
+    }
+}
 void MainWindowLayoutTest::groupMenuCreatesAndOpensTextConversation() {
     auto client = std::make_unique<FakeRemoteIMClient>();
     auto* fake = client.get();

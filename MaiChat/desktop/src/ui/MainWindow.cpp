@@ -1,3 +1,5 @@
+#include <QShortcut>
+#include <QScopedValueRollback>
 // 文件作用：桌面端共用界面；MainWindow 负责窗口呈现、输入处理和状态反馈，本文件给出其实现。
 // 主要入口：event、updateWindowChromeBackground、closeEvent、eventFilter。
 // 直接依赖：diagnostics/PerformanceLog.h、model/ContactGroups.h、model/MessageNotification.h、model/MessageQuote.h；实现与这些接口协作。
@@ -1508,6 +1510,7 @@ MainWindow::MainWindow(
     std::function<DesktopVideoCircleAccess()> initialVideoAccess)
     : QMainWindow(parent), app_(app), imSdkAppId_(imSdkAppId),
       notificationTracker_(QDateTime::currentMSecsSinceEpoch()) {
+  studio_ = new StudioSessions(app_.client(), this);
   mediaServiceAccessProvider_ = std::move(initialMediaAccess);
   videoCircleAccessProvider_ = std::move(initialVideoAccess);
   Q_INIT_RESOURCE(resources);
@@ -1559,6 +1562,7 @@ MainWindow::MainWindow(
   refreshRemoteDesktopSettings();
   connect(qApp, &QGuiApplication::applicationStateChanged, this,
           [this](Qt::ApplicationState state) {
+            if (studioMode_) studio_->setReading(state == Qt::ApplicationActive && !isMinimized());
             // A selected remote room does not count as read behind other apps.
             if (sessionSync_) {
               auto *connector = connectorPage_ ? connectorPage_->remotePanel() : nullptr;
@@ -1586,6 +1590,8 @@ MainWindow::MainWindow(
 
 bool MainWindow::event(QEvent *event) {
   const bool handled = QMainWindow::event(event);
+  if (studioMode_ && event->type() == QEvent::WindowStateChange)
+    studio_->setReading(appIsForegroundVisible());
   if (event->type() == QEvent::Move)
     QTimer::singleShot(0, this, [this] { syncVideoDock(); });
 #ifdef Q_OS_WIN
@@ -1797,6 +1803,8 @@ void MainWindow::closeEvent(QCloseEvent *event) {
 }
 
 MainWindow::~MainWindow() {
+  saveStudioDraft();
+  if (studioMode_) app_.chatState().setPeerViewSuspended(false);
   // 原生视频句柄归独立窗口所有，先停止接收回调，再释放其渲染表面。
   remoteInputCapture_.reset();
   delete remoteDesktop_;
@@ -1905,7 +1913,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
   if (watched == commandButton_ && event->type() == QEvent::Enter) {
     showSlashCommandMenu();
   }
-  if (watched == commandButton_ && event->type() == QEvent::KeyPress) {
+  if (!studioMode_ && watched == commandButton_ && event->type() == QEvent::KeyPress) {
     const int key = static_cast<QKeyEvent *>(event)->key();
     if (key == Qt::Key_Space || key == Qt::Key_Return || key == Qt::Key_Enter) {
       showSlashCommandMenu();
@@ -2239,12 +2247,70 @@ void MainWindow::buildUi() {
   conversationList_->setItemDelegate(
       new ConversationListDelegate(conversationList_));
 
+  ordinaryToolbar_ = conversationToolbar;
   conversationLayout->addWidget(conversationToolbar);
   auto *conversationHeaderDivider = new QFrame(conversationPane);
   conversationHeaderDivider->setObjectName(QStringLiteral("conversationHeaderDivider"));
   conversationHeaderDivider->setFixedHeight(1);
   conversationLayout->addWidget(conversationHeaderDivider);
   conversationLayout->addWidget(conversationList_, 1);
+
+  // Only the directory changes. The active Studio room uses the same chat
+  // splitter, composer, timeline, bubbles and preview/save actions as IM.
+  studioPanel_ = new QWidget(conversationPane);
+  auto* studioLayout = new QVBoxLayout(studioPanel_);
+  studioLayout->setContentsMargins(8, 8, 8, 8);
+  auto* studioTools = new QHBoxLayout;
+  studioBack_ = new QPushButton(tr("‹ 返回"), studioPanel_);
+  studioBack_->setObjectName("studioBack");
+  studioHeading_ = new QLabel(tr("MaiStudio"), studioPanel_);
+  studioHeading_->setTextFormat(Qt::PlainText);
+  studioHeading_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+  auto* refreshStudio = new QPushButton(tr("刷新"), studioPanel_);
+  refreshStudio->setObjectName("studioRefresh");
+  for (auto* button : {studioBack_, refreshStudio}) {
+    button->setFlat(true);
+    button->setCursor(Qt::PointingHandCursor);
+  }
+  studioTools->addWidget(studioBack_);
+  studioTools->addWidget(studioHeading_, 1);
+  studioTools->addWidget(refreshStudio);
+  studioLayout->addLayout(studioTools);
+  studioNotice_ = new QLabel(studioPanel_);
+  studioNotice_->setTextFormat(Qt::PlainText);
+  studioNotice_->setWordWrap(true);
+  studioLayout->addWidget(studioNotice_);
+  studioList_ = new QListWidget(studioPanel_);
+  studioList_->setObjectName("studioList");
+  studioList_->setFrameShape(QFrame::NoFrame);
+  studioList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  studioList_->setStyleSheet("QListWidget{background:transparent} QListWidget::item{border-radius:8px;}"
+                             " QListWidget::item:selected{background:rgba(0,124,245,38);color:palette(text)}");
+  studioLayout->addWidget(studioList_, 1);
+  conversationLayout->addWidget(studioPanel_, 1);
+  studioPanel_->hide();
+  connect(studioBack_, &QPushButton::clicked, this, [this] {
+    saveStudioDraft();
+    if (studio_->currentDevice().isEmpty()) showContactsPage();
+    else studio_->devices();
+  });
+  connect(refreshStudio, &QPushButton::clicked, this, [this] {
+    if (studio_->currentDevice().isEmpty()) studio_->refresh();
+    else studio_->list(studio_->currentDevice());
+  });
+  auto openStudioItem = [this](QListWidgetItem* item) {
+    const auto key = item->data(Qt::UserRole).toString();
+    saveStudioDraft();
+    if (studio_->currentDevice().isEmpty()) studio_->list(key);
+    else if (studio_->select(key)) messageEditor_->setFocus();
+  };
+  connect(studioList_, &QListWidget::itemClicked, this, openStudioItem);
+  auto* activateStudio = new QShortcut(QKeySequence(Qt::Key_Return), studioList_);
+  activateStudio->setContext(Qt::WidgetShortcut);
+  connect(activateStudio,&QShortcut::activated,this,[this, openStudioItem] {
+    if (auto* item = studioList_->currentItem()) openStudioItem(item);
+  });
+
 
   chatConversationStack_ = new QStackedWidget(messagesPage_);
   chatConversationStack_->setObjectName(QStringLiteral("chatConversationStack"));
@@ -2360,6 +2426,15 @@ void MainWindow::buildUi() {
   commandButton_->setAccessibleName(QStringLiteral("命令"));
   commandButton_->setCursor(Qt::PointingHandCursor);
   commandButton_->installEventFilter(this);
+  connect(commandButton_, &QPushButton::clicked, this, [this] {
+    if (!studioMode_) return;
+    const auto current = displayedPeer();
+    const auto path = QFileDialog::getOpenFileName(this, tr("选择原图或文件"));
+    if (path.isEmpty() || !studioMode_ || current != displayedPeer()) return;
+    if (QStringList{"png","jpg","jpeg","gif","webp"}.contains(QFileInfo(path).suffix().toLower()))
+        insertComposerImageFile(path);
+    else insertComposerFile(path);
+  });
   commandButton_->setFixedSize(UiZoom::s(30), UiZoom::s(30));
   UiZoom::setStyle(commandButton_, QStringLiteral(
       "QPushButton{background:transparent;border:0;border-radius:8px;color:#"
@@ -2555,6 +2630,18 @@ void MainWindow::buildUi() {
       "#groupSendButton {background:#171717;color:white;border:0;border-radius:11px;}"
       "#groupSendButton:disabled {background:#dedede;}"));
   chatConversationStack_->addWidget(groupConversationPane_);
+  studioEmpty_ = new QWidget(chatConversationStack_);
+  auto* studioEmptyLayout = new QVBoxLayout(studioEmpty_);
+  studioEmptyLayout->addStretch();
+  auto* studioIcon = new QLabel(tr("MaiStudio"), studioEmpty_);
+  studioIcon->setAlignment(Qt::AlignCenter);
+  studioIcon->setStyleSheet("font-size:26px;font-weight:600;");
+  studioEmptyLayout->addWidget(studioIcon);
+  auto* hint = new QLabel(tr("选择已授权的电脑和会话"), studioEmpty_);
+  hint->setAlignment(Qt::AlignCenter);
+  studioEmptyLayout->addWidget(hint);
+  studioEmptyLayout->addStretch();
+  chatConversationStack_->addWidget(studioEmpty_);
 
   contentSplitter->addWidget(conversationPane);
   contentSplitter->addWidget(chatConversationStack_);
@@ -2598,7 +2685,29 @@ void MainWindow::buildUi() {
   // 高度画，表头和联系人会叠在一起。
   contactsList_->setUniformItemSizes(false);
   contactsList_->setItemDelegate(new ContactListDelegate(contactsList_));
+  studioEntry_ = new QPushButton(tr("MaiStudio"), contactsDirectoryPane);
+  studioEntry_->setObjectName("studioEntry");
+  studioEntry_->setFixedHeight(UiZoom::s(46));
+  studioEntry_->setIcon(remoteDesktopButton_->icon());
+  studioEntry_->setStyleSheet("QPushButton{text-align:left;padding-left:18px;font-weight:600;border:none;}"
+                              " QPushButton:hover{background:rgba(120,120,120,26);}");
+  studioEntry_->setCursor(Qt::PointingHandCursor);
+  contactsDirectoryLayout->addWidget(studioEntry_);
   contactsDirectoryLayout->addWidget(contactsList_, 1);
+  connect(studioEntry_, &QPushButton::clicked, this, &MainWindow::openStudio);
+  connect(studio_, &StudioSessions::changed, this, &MainWindow::updateStudio);
+  connect(studio_, &StudioSessions::problem, this, [this](const QString& error) { showToast(error,14,3200); });
+  connect(&app_, &RemoteIMApplication::connectionChanged, this, [this](bool connected) {
+    closeStudio();
+    if (connected) setStudioDevicesProvider(studioLoader_);
+    else {
+      studio_->configure({}, {}, {});
+      updateStudio();
+    }
+  });
+  connect(contentStack_, &QStackedWidget::currentChanged, this, [this] {
+    if (studioMode_ && contentStack_->currentWidget()!=messagesPage_) closeStudio();
+  });
 
   contactProfileStack_ = new QStackedWidget(contactsPage_);
   contactProfileStack_->setObjectName(QStringLiteral("contactProfileStack"));
@@ -3771,6 +3880,12 @@ void MainWindow::bindSignals() {
   connect(sendButton_, &QPushButton::clicked, this,
           [this] { sendCurrentText(); });
   connect(messageEditor_, &QTextEdit::textChanged, this, [this] {
+    if (restoringComposer_) return;
+    if (studioMode_) {
+      saveStudioDraft();
+      updateComposerState();
+      return;
+    }
     RemoteDiagnostics::PerformanceSpan performance("composer-change");
     updateComposerState();
     app_.setHumanTypingActive(messageEditor_->hasFocus() &&
@@ -3778,7 +3893,7 @@ void MainWindow::bindSignals() {
   });
   connect(&app_, &RemoteIMApplication::activityChanged, this,
           [this](const QString &peerId) {
-            if (peerId != app_.chatState().selectedPeerId())
+            if (studioMode_ || peerId != app_.chatState().selectedPeerId())
               return;
             updateActivityBubble();
           });
@@ -3853,6 +3968,7 @@ void MainWindow::refresh() {
 }
 
 void MainWindow::refreshSelectedConversation() {
+  if (studioMode_) return;
   activeGroupId_.clear();
   app_.clearSelectedGroup();
   chatConversationStack_->setCurrentIndex(0);
@@ -5816,6 +5932,9 @@ void MainWindow::openConversationFromNotification(const QString &peerId) {
 }
 
 void MainWindow::showMessagesPage() {
+  closeStudio();
+  const auto peer = app_.chatState().selectedPeerId();
+  if (activeGroupId_.isEmpty() && app_.chatState().unreadCount(peer) > 0) app_.selectPeer(peer);
   // 用户看到消息了，堆积计数归零；不清的话下一条通知会显示成「第 5 条」，
   // 而他其实前 4 条都读过了。
   notificationTracker_.clear(app_.chatState().selectedPeerId());
@@ -5935,7 +6054,8 @@ void MainWindow::updateConnectionIndicator() {
 void MainWindow::syncComposerPeer(const QString &peerId) {
   if (!messageEditor_ || composerPeerId_ == peerId)
     return;
-  if (!composerPeerId_.isEmpty()) {
+  QScopedValueRollback<bool> switching(restoringComposer_, true);
+  if (!composerPeerId_.isEmpty() && !composerPeerId_.startsWith("studio/")) {
     ComposerDraft draft;
     if (!messageEditor_->document()->isEmpty())
       draft.content = QTextDocumentFragment(messageEditor_->document());
@@ -5950,7 +6070,18 @@ void MainWindow::syncComposerPeer(const QString &peerId) {
   composerPeerId_ = peerId;
   messageEditor_->clear();
   cancelPendingReply();
-  if (composerDrafts_.contains(peerId)) {
+  if (studioMode_) {
+    const auto saved = studio_->draft();
+    messageEditor_->setPlainText(saved["text"].toString());
+    const auto path = saved["path"].toString();
+    if (!path.isEmpty() && QFileInfo(path).isFile()) {
+      auto cursor = messageEditor_->textCursor();
+      cursor.setPosition(qBound(0,saved["position"].toInt(),messageEditor_->document()->characterCount()-1));
+      messageEditor_->setTextCursor(cursor);
+      if (saved["image"].toBool()) insertComposerImageFile(path); else insertComposerFile(path);
+    }
+    messageEditor_->moveCursor(QTextCursor::End);
+  } else if (composerDrafts_.contains(peerId)) {
     const ComposerDraft draft = composerDrafts_.take(peerId);
     if (!draft.content.isEmpty()) {
       QTextCursor cursor = messageEditor_->textCursor();
@@ -5967,15 +6098,15 @@ void MainWindow::syncComposerPeer(const QString &peerId) {
 
 void MainWindow::refreshMessages() {
   RemoteDiagnostics::PerformanceSpan performance("message-refresh");
-  const QString selectedPeer = app_.chatState().selectedPeerId();
+  const QString selectedPeer = displayedPeer();
   syncComposerPeer(selectedPeer);
   titleLabel_->setText(selectedPeer.isEmpty() ? QStringLiteral("请选择会话")
-                                              : contactName(selectedPeer));
+                                              : studioMode_ ? studio_->title() : contactName(selectedPeer));
   updateConnectionIndicator();
   updateComposerState();
 
   const QList<RemoteIMMessage> messages =
-      app_.chatState().messagesWith(selectedPeer);
+      displayedMessages(selectedPeer);
   sentApprovalTokens_.clear();
   resolvedApprovalTokens_.clear();
   autoDeclinedApprovalTokens_.clear();
@@ -6181,11 +6312,11 @@ void MainWindow::rebuildMessageList(const QString &peerId,
 
   QTimer::singleShot(0, this, [this, peerId, renderGeneration, renderedApprovalIds] {
     if (messageRenderGeneration_ != renderGeneration || renderedPeerId_ != peerId ||
-        app_.chatState().selectedPeerId() != peerId)
+        displayedPeer() != peerId)
       return;
     QTimer::singleShot(0, this, [this, peerId, renderGeneration, renderedApprovalIds] {
       if (messageRenderGeneration_ != renderGeneration || renderedPeerId_ != peerId ||
-          app_.chatState().selectedPeerId() != peerId)
+          displayedPeer() != peerId)
         return;
       QWidget *viewport = messageScroll_ ? messageScroll_->viewport() : nullptr;
       for (const QString &messageId : renderedApprovalIds) {
@@ -6220,11 +6351,11 @@ void MainWindow::scheduleMessageWindowFill(int delayMs) {
   QTimer::singleShot(delayMs, this, [this, peer, generation, userRevision] {
     // An old A callback must neither render into B/A nor clear its pending flag.
     if (generation != messageRenderGeneration_ || peer != renderedPeerId_ ||
-        peer != app_.chatState().selectedPeerId()) return;
+        peer != displayedPeer()) return;
     messageWindowFillScheduled_ = false;
     scheduleTextWindow();
     if ((historyTrigger_ && historyTrigger_->userRevision() != userRevision) || earlierMessagesPending_) return;
-    const auto messages = app_.chatState().messagesWith(peer);
+    const auto messages = displayedMessages(peer);
     const int head = imWindowHead(messages);
     if (head <= 0 || head == messages.size()) return;
     const int target = imPageStart(messages, int(messages.size()),
@@ -6331,7 +6462,7 @@ void MainWindow::prependRenderWindow(const QList<RemoteIMMessage> &messages,
   }
   renderedMessageIds_ = newIds + renderedMessageIds_;
   // Remember logical depth; disclosure and deferred physical rows cannot change it.
-  const auto peer = app_.chatState().selectedPeerId();
+  const auto peer = displayedPeer();
   QSet<QString> groups;
   int visible = 0;
   for (const auto& id : renderedMessageIds_) {
@@ -6354,12 +6485,12 @@ void MainWindow::prependRenderWindow(const QList<RemoteIMMessage> &messages,
   }
   if (!keepViewport) return;
   // 锚定实际可见部件；滚动条最大值会先后经历多个布局值，不能只补偿首次范围变化。
-  const QString peerId = app_.chatState().selectedPeerId();
+  const QString peerId = displayedPeer();
   const auto restore = [this, peerId, bar, oldMax, oldValue, anchor, anchorY, anchorGeneration, userRevision] {
     // 一次补页可能触发多次布局。用户已经继续滚动时，旧锚点不能抵消新的位移。
     if ((historyTrigger_ && historyTrigger_->userRevision() != userRevision) ||
         anchorGeneration != earlierAnchorGeneration_ || renderedPeerId_ != peerId ||
-        app_.chatState().selectedPeerId() != peerId) return;
+        displayedPeer() != peerId) return;
     if (anchor && anchor->isVisible()) {
       const int moved = anchor->mapTo(messageScroll_->viewport(), QPoint()).y() - anchorY;
       if (moved) bar->setValue(bar->value() + moved);
@@ -6385,10 +6516,10 @@ bool MainWindow::ensureMessageRendered(const QString &messageId) {
     if (auto* row = dynamic_cast<ConversationMessageView*>(existing)) row->restoreTextBody(textPool_);
     return true;
   }
-  const QString peer = app_.chatState().selectedPeerId();
+  const QString peer = displayedPeer();
   if (peer.isEmpty())
     return false;
-  const QList<RemoteIMMessage> messages = app_.chatState().messagesWith(peer);
+  const QList<RemoteIMMessage> messages = displayedMessages(peer);
   for (int i = 0; i < messages.size(); ++i) {
     if (messages.at(i).id == messageId) {
       prependRenderWindow(messages, i, false);
@@ -6400,7 +6531,7 @@ bool MainWindow::ensureMessageRendered(const QString &messageId) {
 
 QJsonObject MainWindow::cachedImToolCardData(const RemoteIMMessage &message) {
   const QString owner = app_.chatState().ownerUserId();
-  const QString peer = app_.chatState().selectedPeerId();
+  const QString peer = displayedPeer();
   if (imToolCardPresentationOwner_ != owner || imToolCardPresentationPeer_ != peer) {
     imToolCardPresentationById_.clear();
     imToolCardPresentationOwner_ = owner;
@@ -6420,7 +6551,7 @@ QJsonObject MainWindow::cachedImToolCardData(const RemoteIMMessage &message) {
 
 void MainWindow::reconcileImToolGroups(const QList<RemoteIMMessage> &messages) {
   const QString owner = app_.chatState().ownerUserId();
-  const QString peer = app_.chatState().selectedPeerId();
+  const QString peer = displayedPeer();
   if (renderedPeerId_ != peer) return;
   if (imToolCardPresentationOwner_ != owner || imToolCardPresentationPeer_ != peer) {
     imToolCardPresentationById_.clear();
@@ -6523,7 +6654,7 @@ void MainWindow::reconcileImToolGroups(const QList<RemoteIMMessage> &messages) {
         connect(group.header->disclosureButton(), &QPushButton::clicked, this,
                 [this, owner, peer, header] {
           if (!header || app_.chatState().ownerUserId() != owner ||
-              app_.chatState().selectedPeerId() != peer || renderedPeerId_ != peer)
+              displayedPeer() != peer || renderedPeerId_ != peer)
             return;
           setImToolGroupExpanded(header->property("toolGroupKey").toString(), header->isExpanded());
         });
@@ -6579,7 +6710,7 @@ void MainWindow::setImToolGroupExpanded(const QString &key, bool expanded) {
   auto found = imToolGroups_.constFind(key);
   if (found == imToolGroups_.cend()) return;
   const QString owner = app_.chatState().ownerUserId();
-  const QString peer = app_.chatState().selectedPeerId();
+  const QString peer = displayedPeer();
   if (peer != renderedPeerId_) return;
   const QStringList members = found->members;
   const QPointer<AgentToolGroupWidget> header = found->header;
@@ -6591,13 +6722,13 @@ void MainWindow::setImToolGroupExpanded(const QString &key, bool expanded) {
     ensureMessageRendered(members.first());
     // A group in the middle of the window can have holes as well. Populate
     // those IDs through the normal ordered insert so existing rows survive.
-    applyIncrementalMessageUpdate(app_.chatState().messagesWith(peer));
+    applyIncrementalMessageUpdate(displayedMessages(peer));
   }
   applyImToolGroupVisibility();
   updateMessageBubbleWidths();
   if (header && viewport) QTimer::singleShot(0, this, [this, owner, peer, header, headerY] {
     if (!header || app_.chatState().ownerUserId() != owner ||
-        app_.chatState().selectedPeerId() != peer || renderedPeerId_ != peer)
+        displayedPeer() != peer || renderedPeerId_ != peer)
       return;
     QScrollBar *bar = messageScroll_->verticalScrollBar();
     const int currentY = header->mapTo(messageScroll_->viewport(), QPoint()).y();
@@ -6616,7 +6747,7 @@ void MainWindow::expandImToolGroupForMessage(const QString &messageId) {
 void MainWindow::applyIncrementalMessageUpdate(
     const QList<RemoteIMMessage> &messages) {
   RemoteDiagnostics::PerformanceSpan performance("message-layout");
-  const QString peerId = app_.chatState().selectedPeerId();
+  const QString peerId = displayedPeer();
   QSet<QString> newIds;
   newIds.reserve(messages.size());
   for (const RemoteIMMessage &message : messages)
@@ -6686,7 +6817,8 @@ void MainWindow::applyIncrementalMessageUpdate(
         }
       }
       const ApprovalDisplayState approvalState = approvalDisplayState(message);
-      if (renderedStatusById_.value(message.id) != message.status ||
+      if ((studioMode_ && studioRenderedText_.value(message.id) != message.text) ||
+          renderedStatusById_.value(message.id) != message.status ||
           renderedApprovalStateById_.value(message.id) != approvalState) {
         // 状态徽标在气泡内部：原位替换单个气泡，代价 O(1)。
         const int layoutIndex = messageLayout_->indexOf(existing);
@@ -6732,7 +6864,7 @@ void MainWindow::applyIncrementalMessageUpdate(
                                "[approval-ui] card-inserted id=%1 peer=%2 "
                                "path=incremental near_bottom=%3 scroll=%4/%5")
                                .arg(message.id,
-                                    app_.chatState().selectedPeerId(),
+                                    displayedPeer(),
                                     wasNearBottom ? QStringLiteral("true")
                                                   : QStringLiteral("false"))
                                .arg(oldValue)
@@ -6758,7 +6890,7 @@ void MainWindow::applyIncrementalMessageUpdate(
       [this, peerId, prepended, appended, wasNearBottom, oldMax, oldValue,
        appendedApprovalIds] {
         if (renderedPeerId_ != peerId ||
-            app_.chatState().selectedPeerId() != peerId)
+            displayedPeer() != peerId)
           return;
         updateMessageBubbleWidths();
         // A local history callback can prepend data to ChatState without
@@ -6773,7 +6905,7 @@ void MainWindow::applyIncrementalMessageUpdate(
               connect(bar, &QAbstractSlider::rangeChanged, this,
                       [this, peerId, bar, oldMax, oldValue](int, int max) {
                         if (renderedPeerId_ != peerId ||
-                            app_.chatState().selectedPeerId() != peerId) {
+                            displayedPeer() != peerId) {
                           QObject::disconnect(messageScrollToBottomConn_);
                           return;
                         }
@@ -6788,7 +6920,7 @@ void MainWindow::applyIncrementalMessageUpdate(
         }
         QTimer::singleShot(0, this, [this, peerId, appendedApprovalIds] {
           if (renderedPeerId_ != peerId ||
-              app_.chatState().selectedPeerId() != peerId)
+              displayedPeer() != peerId)
             return;
           QWidget *viewport =
               messageScroll_ ? messageScroll_->viewport() : nullptr;
@@ -6803,7 +6935,7 @@ void MainWindow::applyIncrementalMessageUpdate(
             qInfo().noquote()
                 << QStringLiteral("[approval-ui] card-visibility id=%1 peer=%2 "
                                   "visible=%3 scroll=%4/%5")
-                       .arg(messageId, app_.chatState().selectedPeerId(),
+                       .arg(messageId, displayedPeer(),
                             intersectsViewport ? QStringLiteral("true")
                                                : QStringLiteral("false"))
                        .arg(messageScroll_->verticalScrollBar()->value())
@@ -6827,11 +6959,11 @@ void MainWindow::cancelEarlierMessages() {
 
 void MainWindow::requestEarlierMessages() {
     if (!messageScroll_ || earlierMessagesPending_ || renderedPeerId_.isEmpty() ||
-        renderedPeerId_ != app_.chatState().selectedPeerId())
+        renderedPeerId_ != displayedPeer())
         return;
     const auto* bar = messageScroll_->verticalScrollBar();
     if (bar->isSliderDown() || bar->value() > qMax(UiZoom::s(160), bar->pageStep())) return;
-    const bool hasMemory = imWindowHead(app_.chatState().messagesWith(renderedPeerId_)) > 0;
+    const bool hasMemory = imWindowHead(displayedMessages(renderedPeerId_)) > 0;
     if (!hasMemory && !app_.hasEarlierMessages(renderedPeerId_)) return;
     earlierMessagesPending_ = true;
     earlierMessagesCanceled_ = std::make_shared<std::atomic_bool>(false);
@@ -6842,10 +6974,10 @@ void MainWindow::requestEarlierMessages() {
 
 void MainWindow::continueEarlierMessages(const QString& peer, quint64 generation, int pages, const QString& targetId) {
     if (generation != earlierMessagesGeneration_ || peer != renderedPeerId_ ||
-        peer != app_.chatState().selectedPeerId())
+        peer != displayedPeer())
         return;
     const auto finish = [this] { earlierMessagesPending_ = false; };
-    auto messages = app_.chatState().messagesWith(peer);
+    auto messages = displayedMessages(peer);
     const int head = imWindowHead(messages);
     QString target = targetId;
     if (target.isEmpty()) {
@@ -6853,7 +6985,7 @@ void MainWindow::continueEarlierMessages(const QString& peer, quint64 generation
             finish();
             return;
         }
-        if (head == 0 && app_.hasEarlierMessages(peer)) {
+        if (head == 0 && !studioMode_ && app_.hasEarlierMessages(peer)) {
             const QPointer<MainWindow> self(this);
             app_.loadEarlierMessages(
                 peer,
@@ -6905,12 +7037,12 @@ void MainWindow::continueEarlierMessages(const QString& peer, quint64 generation
 }
 
 void MainWindow::updateActivityBubble() {
-  const QString peerId = app_.chatState().selectedPeerId();
+  const QString peerId = displayedPeer();
   const RemoteIMActivitySignal activity = app_.activityForPeer(peerId);
   const bool hasActivity = !activity.activityId.isEmpty();
   if (renderedEmptyView_) {
     if (hasActivity)
-      rebuildMessageList(peerId, app_.chatState().messagesWith(peerId));
+      rebuildMessageList(peerId, displayedMessages(peerId));
     return;
   }
   if (activityBubble_) {
@@ -6919,7 +7051,7 @@ void MainWindow::updateActivityBubble() {
     activityBubble_ = nullptr;
   }
   if (!hasActivity) {
-    if (app_.chatState().messagesWith(peerId).isEmpty()) {
+    if (displayedMessages(peerId).isEmpty()) {
       rebuildMessageList(peerId, {});
     }
     return;
@@ -7178,7 +7310,7 @@ bool MainWindow::handleComposerPaste() {
 }
 
 bool MainWindow::insertComposerMimeData(const QMimeData *mime) {
-  if (app_.chatState().selectedPeerId().isEmpty())
+  if (displayedPeer().isEmpty())
     return false;
   if (!mime)
     return false;
@@ -7347,7 +7479,9 @@ MainWindow::collectComposerAttachments() const {
   for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
     for (QTextBlock::iterator it = block.begin(); !it.atEnd(); ++it) {
       const QTextFragment frag = it.fragment();
-      if (!frag.isValid() || !frag.charFormat().isImageFormat())
+      // Qt can keep the preceding chip's format after clearing the document.
+      // Only an actual inline object represents a pending attachment.
+      if (!frag.isValid() || !frag.charFormat().isImageFormat() || !frag.text().contains(QChar(0xfffc)))
         continue;
       const QString name = frag.charFormat().toImageFormat().name();
       const int position = frag.position();
@@ -7713,7 +7847,7 @@ void MainWindow::beginReplyTo(const RemoteIMMessage &message) {
   const QString peerId = message.direction == RemoteIMMessageDirection::Incoming
                              ? message.fromUserId
                              : message.toUserId;
-  if (!peerId.isEmpty() && peerId != app_.chatState().selectedPeerId())
+  if (!peerId.isEmpty() && peerId != displayedPeer())
     return;
   pendingQuote_ = MessageQuote::quoteFor(message);
   // 摘要为空说明这条消息压不出可展示的内容，引用它只会得到一个空白块。
@@ -7759,7 +7893,7 @@ void MainWindow::jumpToQuotedMessage(const QString &sdkMsgId) {
   const auto findLoadedMessage = [this, sdkMsgId, prefix]() -> QString {
       QString best;
       int bestIndex = std::numeric_limits<int>::max();
-      app_.chatState().forEachMessageWith(app_.chatState().selectedPeerId(),
+      app_.chatState().forEachMessageWith(displayedPeer(),
                                           [&sdkMsgId, &prefix, &best, &bestIndex](const RemoteIMMessage& message) {
                                               if (message.id == sdkMsgId) {
                                                   best = message.id;
@@ -7778,12 +7912,12 @@ void MainWindow::jumpToQuotedMessage(const QString &sdkMsgId) {
 
   // 被引用的消息常常比当前已加载的范围更早——重开会话只加载最近一页。
   // 用户点的是「带我去那条」，所以先按页往回加载再找，而不是直接放弃。
-  const QString peerId = app_.chatState().selectedPeerId();
+  const QString peerId = displayedPeer();
   const quint64 generation = messageRenderGeneration_;
   auto step = std::make_shared<std::function<void(int)>>();
   const std::weak_ptr<std::function<void(int)>> weakStep = step;
   *step = [this, peerId, generation, findLoadedMessage, weakStep](int page) {
-      if (app_.chatState().selectedPeerId() != peerId || messageRenderGeneration_ != generation) return;
+      if (displayedPeer() != peerId || messageRenderGeneration_ != generation) return;
       const QString hit = findLoadedMessage();
       if (!hit.isEmpty()) {
           highlightMessage(hit);
@@ -7809,6 +7943,7 @@ void MainWindow::jumpToQuotedMessage(const QString &sdkMsgId) {
 
 // IM 源适配：准备展示值与宿主动作；消息行、附件、时间和菜单统一由共用类组装。
 QWidget* MainWindow::createMessageBubble(const RemoteIMMessage& message) {
+    if (studioMode_) studioRenderedText_[message.id] = message.text;
     const auto projected = projectImConversationMessage(message);
     auto presentation = conversationProtocolPresentation(projected,
         projected.parts.empty() ? nullptr : &projected.parts.front(), message, messageTimeText(message));
@@ -7834,23 +7969,23 @@ QWidget* MainWindow::createMessageBubble(const RemoteIMMessage& message) {
     presentation.availableWidth = messageBubbleMaximumWidth();
     ConversationMessageView::Actions actions;
     const QPointer<MainWindow> owner(this);
-    const QString actionPeer = app_.chatState().selectedPeerId();
+    const QString actionPeer = displayedPeer();
     const quint64 pageGeneration = messageRenderGeneration_;
     const auto profile = app_.currentAccountProfile();
     actions.isCurrent = [owner, actionPeer, pageGeneration, profile] {
         if (!owner || owner->messageRenderGeneration_ != pageGeneration ||
-            owner->app_.chatState().selectedPeerId() != actionPeer)
+            owner->displayedPeer() != actionPeer)
             return false;
         const auto current = owner->app_.currentAccountProfile();
         return current.loggedIn == profile.loggedIn && current.accountId == profile.accountId &&
                current.imUserId == profile.imUserId;
     };
-    actions.reply = [owner, message] {
+    if (!studioMode_) actions.reply = [owner, message] {
         if (owner) owner->beginReplyTo(message);
     };
-    const QString peer = app_.chatState().selectedPeerId();
+    const QString peer = displayedPeer();
     actions.openQuote = [owner, peer](const QString& id) {
-        if (owner && owner->app_.chatState().selectedPeerId() == peer) owner->jumpToQuotedMessage(id);
+        if (owner && owner->displayedPeer() == peer) owner->jumpToQuotedMessage(id);
     };
     actions.toolExpansionChanged = [owner, id = message.id](bool expanded) {
         if (!owner) return;
@@ -7867,13 +8002,13 @@ QWidget* MainWindow::createMessageBubble(const RemoteIMMessage& message) {
             owner->resolvedApprovalTokens_.contains(token) || owner->autoDeclinedApprovalTokens_.contains(token))
             return;
         qInfo().noquote() << QStringLiteral("[approval-ui] button-clicked id=%1 peer=%2 action=%3")
-                                 .arg(messageId, owner->app_.chatState().selectedPeerId(),
+                                 .arg(messageId, owner->displayedPeer(),
                                       remoteIMApprovalActionWireName(action));
         owner->submittingApprovalTokens_.insert(token);
         owner->app_.sendApprovalDecision(token, action, [owner, token, messageId, action](bool ok) {
             if (!owner) return;
             qInfo().noquote() << QStringLiteral("[approval-ui] decision-finished id=%1 peer=%2 action=%3 ok=%4")
-                                     .arg(messageId, owner->app_.chatState().selectedPeerId(),
+                                     .arg(messageId, owner->displayedPeer(),
                                           remoteIMApprovalActionWireName(action),
                                           ok ? QStringLiteral("true") : QStringLiteral("false"));
             owner->submittingApprovalTokens_.remove(token);
@@ -8027,7 +8162,7 @@ void MainWindow::scheduleTextWindow() {
 
 void MainWindow::updateTextWindow() {
   if (!messageScroll_ || !messageContainer_ || !messageScroll_->isVisible() ||
-      renderedPeerId_ != app_.chatState().selectedPeerId()) return;
+      renderedPeerId_ != displayedPeer()) return;
   const int height = messageScroll_->viewport()->height();
   const int top = messageScroll_->verticalScrollBar()->value();
   if (height < 1) return;
@@ -8101,7 +8236,7 @@ QWidget *MainWindow::createSettingsRow(const QString &title, QLabel *valueLabel,
 }
 
 void MainWindow::sendCurrentText() {
-  const QString peerId = app_.chatState().selectedPeerId();
+  const QString peerId = displayedPeer();
   if (peerId.isEmpty())
     return;
   QString text = messageEditor_->toPlainText();
@@ -8111,6 +8246,16 @@ void MainWindow::sendCurrentText() {
   if (text.isEmpty() && attachments.isEmpty())
     return;
 
+  if (studioMode_) {
+    if (attachments.size() > 1) { showToast(tr("每次只能发送一个附件"),14,2500); return; }
+    const auto error = studio_->send(text, attachments.isEmpty() ? QString() : attachments.first().path,
+        !attachments.isEmpty() && attachments.first().kind == ComposerAttachment::Kind::Image);
+    if (!error.isEmpty()) { showToast(error,14,3400); return; }
+    messageEditor_->clear();
+    messageEditor_->setCurrentCharFormat(QTextCharFormat());
+    cancelPendingReply();
+    return;
+  }
   const bool captionAbove = !attachments.isEmpty() &&
       composerTextPrecedesFirstAttachment(attachments.first().position);
   const RemoteIMQuote quote = pendingQuote_;
@@ -8147,7 +8292,7 @@ void MainWindow::sendCurrentText() {
 }
 
 void MainWindow::updateComposerState() {
-  const bool hasPeer = !app_.chatState().selectedPeerId().isEmpty();
+  const bool hasPeer = !displayedPeer().isEmpty();
   QString plain = messageEditor_ ? messageEditor_->toPlainText() : QString();
   plain.remove(QChar(0xFFFC));
   const bool hasText = !plain.trimmed().isEmpty();
@@ -8159,7 +8304,8 @@ void MainWindow::updateComposerState() {
 }
 
 void MainWindow::showSlashCommandMenu() {
-  const QString peerId = app_.chatState().selectedPeerId();
+  if (studioMode_) return;
+  const QString peerId = displayedPeer();
   if (peerId.isEmpty() || !commandButton_->isEnabled() ||
       commandMenu_->isVisible())
     return;
@@ -8170,8 +8316,9 @@ void MainWindow::showSlashCommandMenu() {
 }
 
 void MainWindow::sendSlashCommand(const QString &command) {
+  if (studioMode_) return;
   const QString peerId = commandMenu_->property("peerId").toString();
-  if (peerId.isEmpty() || peerId != app_.chatState().selectedPeerId())
+  if (peerId.isEmpty() || peerId != displayedPeer())
     return;
   QString text = command.trimmed();
   if (command.endsWith(QLatin1Char(' '))) {
@@ -8188,7 +8335,7 @@ void MainWindow::sendSlashCommand(const QString &command) {
     if (!arguments.isEmpty())
       text += QLatin1Char(' ') + arguments;
   }
-  if (peerId != app_.chatState().selectedPeerId())
+  if (peerId != displayedPeer())
     return;
   app_.sendText(text);
 }
@@ -8350,6 +8497,7 @@ void MainWindow::showToast(const QString &text, int fontPx, int durationMs) {
 }
 
 void MainWindow::updateRemoteDesktopButton() {
+  if (studioMode_) { remoteDesktopButton_->hide(); return; }
   if (!remoteDesktopButton_)
     return;
 
@@ -9378,4 +9526,119 @@ void MainWindow::setRemoteDesktopCredentialProvider(RemoteDesktopCredentialProvi
   connect(timer, &QTimer::timeout, this, refresh);
   timer->start();
   refresh();
+}
+
+// Studio uses opaque local keys; they are not Tencent contacts. Never send an
+// IM directly to an old peer while switching the standard composer to Studio.
+QString MainWindow::displayedPeer() const {
+  if (!studioMode_) return app_.chatState().selectedPeerId();
+  return studio_->selected().isEmpty() ? QString() : "studio/" + studio_->selected();
+}
+QList<RemoteIMMessage> MainWindow::displayedMessages(const QString& peer) const {
+  if (studioMode_) return peer == displayedPeer() ? studio_->messages() : QList<RemoteIMMessage>{};
+  return app_.chatState().messagesWith(peer);
+}
+void MainWindow::setStudioDevicesProvider(StudioSessions::Loader loader) {
+  studioLoader_ = std::move(loader);
+  const auto human = app_.chatState().ownerUserId();
+  studio_->configure(maiChatAccountIdProvider_ ? maiChatAccountIdProvider_() : human, human, studioLoader_);
+  if (studioLoader_ && app_.connectionReady()) studio_->refresh();
+}
+void MainWindow::saveStudioDraft() {
+  if (!studioMode_ || restoringComposer_ || studio_->selected().isEmpty() || composerPeerId_ != displayedPeer()) return;
+  const auto files = collectComposerAttachments();
+  auto text = messageEditor_->toPlainText();
+  text.remove(QChar(0xfffc));
+  studio_->saveDraft(text, files.isEmpty() ? QString() : files.first().path,
+      !files.isEmpty() && files.first().kind == ComposerAttachment::Kind::Image,
+      files.isEmpty() ? 0 : files.first().position);
+}
+void MainWindow::openStudio() {
+  app_.setHumanTypingActive(false);
+  app_.chatState().setPeerViewSuspended(true);
+  activeGroupId_.clear();
+  app_.clearSelectedGroup();
+  studioMode_ = true;
+  ordinaryToolbar_->hide();
+  conversationList_->hide();
+  studioPanel_->show();
+  remoteDesktopButton_->hide();
+  commandButton_->setIcon({});
+  commandButton_->setText("+");
+  commandButton_->setAccessibleName(tr("选择原图或文件"));
+  commandButton_->setToolTip(tr("选择原图或文件"));
+  contentStack_->setCurrentWidget(messagesPage_);
+  studio_->devices();
+  syncNavigationSelection();
+}
+void MainWindow::closeStudio() {
+  if (!studioMode_) return;
+  saveStudioDraft();
+  studioMode_ = false;
+  app_.chatState().setPeerViewSuspended(false);
+  studio_->leave();
+  studioRenderedText_.clear();
+  studioPanel_->hide();
+  ordinaryToolbar_->show();
+  conversationList_->show();
+  commandButton_->setText({});
+  commandButton_->setIcon(QIcon(":/maichat/icons/terminal-2.svg"));
+  commandButton_->setAccessibleName(tr("命令"));
+  commandButton_->setToolTip({});
+  remoteDesktopButton_->show();
+  chatConversationStack_->setCurrentIndex(activeGroupId_.isEmpty() ? 0 : 1);
+  refreshMessages();
+  updateRemoteDesktopButton();
+}
+void MainWindow::updateStudio() {
+  const int unread = studio_->unread();
+  studioEntry_->setText(unread ? tr("MaiStudio   ·   %1 条未读").arg(unread) : tr("MaiStudio"));
+  if (!studioMode_) return;
+  const bool devices = studio_->currentDevice().isEmpty();
+  studioHeading_->setText(devices ? tr("授权设备") : tr("会话"));
+  studioNotice_->setText(studio_->notice());
+  studioNotice_->setVisible(!studio_->notice().isEmpty());
+  const auto scroll = studioList_->verticalScrollBar()->value();
+  studioList_->clear();
+  for (const auto& item : studio_->entries()) {
+    auto* row = new QListWidgetItem(studioList_);
+    row->setData(Qt::UserRole,item.key);
+    row->setData(Qt::AccessibleTextRole, item.title + " " + item.detail);
+    row->setSizeHint(QSize(0,UiZoom::s(66)));
+    auto* content = new QWidget(studioList_);
+    content->setAttribute(Qt::WA_TransparentForMouseEvents);
+    auto* line = new QHBoxLayout(content);
+    line->setContentsMargins(12, 6, 12, 6);
+    auto* icon = new QLabel(content);
+    icon->setPixmap((devices ? studioEntry_->icon() : QIcon(":/maichat/icons/terminal-2.svg"))
+                        .pixmap(UiZoom::s(20),UiZoom::s(20)));
+    line->addWidget(icon);
+    auto* labels = new QVBoxLayout;
+    labels->setSpacing(2);
+    auto addLabel = [&](const QString& value, bool secondary) {
+      auto* label = new QLabel(value,content);
+      label->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+      label->setTextFormat(Qt::PlainText);
+      if (secondary) {
+        UiZoom::setFont(label,UiZoom::TextRole::Metadata,label->font());
+        label->setForegroundRole(QPalette::PlaceholderText);
+      }
+      labels->addWidget(label);
+    };
+    addLabel(item.title,false);
+    if (!item.detail.isEmpty()) addLabel(item.detail,true);
+    line->addLayout(labels,1);
+    if (item.unread) {
+      auto* badge = new QLabel(QString::number(item.unread),content);
+      badge->setAlignment(Qt::AlignCenter);
+      badge->setStyleSheet("color:white;background:#e23b42;border-radius:10px;padding:2px 6px;");
+      line->addWidget(badge);
+    }
+    studioList_->setItemWidget(row,content);
+    if (item.key==studio_->selected()) studioList_->setCurrentItem(row);
+  }
+  studioList_->verticalScrollBar()->setValue(scroll);
+  chatConversationStack_->setCurrentWidget(studio_->selected().isEmpty() ? studioEmpty_ :
+                                            chatConversationStack_->widget(0));
+  refreshMessages();
 }

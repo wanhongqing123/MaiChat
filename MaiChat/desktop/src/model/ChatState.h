@@ -26,6 +26,8 @@ public:
     // 会话未读数（红点）：仅统计「非当前选中会话」的实时新消息；打开会话即清零。
     // 历史恢复/漫游补充（appendMessageForRestore）不计入。内存态，重启归零。
     int unreadCount(const QString& peerId) const;
+    // Studio borrows the IM surface but does not change the last real peer.
+    void setPeerViewSuspended(bool value) { peerViewSuspended_ = value; }
 
     void upsertContact(const RemoteIMContact& contact);
     bool setContactDisplayName(const QString& userId, const QString& displayName);
@@ -125,6 +127,7 @@ private:
     // 全局消息仅保存一份；会话索引保存按时间排好的 id，切换好友时无需扫描、复制并排序全部消息。
     QHash<QString, QList<QString>> messageIdsByPeer_;
     QHash<QString, int> messageIndexById_;
+    bool peerViewSuspended_ = false;
     QHash<QString, int> unreadCounts_;
     QSet<QString> unreadToolCardIds_;
 };

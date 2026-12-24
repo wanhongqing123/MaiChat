@@ -1,0 +1,71 @@
+#pragma once
+#include "im/RemoteIMClient.h"
+#include <QJsonObject>
+#include <QMap>
+#include <QSet>
+
+// Separate account-scoped inbox. Only display rows cross into the normal IM
+// renderer. No synthetic peer is ever added to contacts or the IM database.
+class StudioSessions final : public QObject {
+    Q_OBJECT
+  public:
+    using Reply = std::function<void(QJsonObject, QString)>;
+    using Loader = std::function<void(Reply)>;
+    explicit StudioSessions(RemoteIMClient& client, QObject* parent = nullptr);
+    void configure(QString owner, QString human, Loader loader);
+    void refresh();
+    void list(const QString& device);
+    bool select(const QString& key);
+    void leave();
+    QString send(QString text, const QString& path, bool image);
+    void saveDraft(const QString& text, const QString& path, bool image, int position);
+    QJsonObject draft() const;
+    QString selected() const { return selected_; }
+    QString currentDevice() const { return device_; }
+    QString title() const;
+    QList<RemoteIMMessage> messages() const;
+    struct Item {
+        QString key, title, detail;
+        int unread = 0;
+    };
+    QList<Item> entries() const;
+    int unread() const;
+    QString notice() const { return notice_; }
+    void devices();
+    void setReading(bool reading);
+  signals:
+    void changed();
+    void problem(const QString& message);
+
+  private:
+    struct Device {
+        QString name, im, platform;
+        qint64 expires;
+    };
+    struct Catalog {
+        QString id;
+        QMap<QString, QString> entries;
+    };
+    bool active(const QString& device) const;
+    QString key(const QString& device, const QString& session) const;
+    bool persist(const QString& key);
+    void updateRoster(const QJsonObject& result, const QString& error);
+    void receive(const QString& login, const QString& sender, const QByteArray& bytes, const QString& url,
+                 const QString& name, qint64 size);
+    void completed(const QString& key, const QString& id, bool ok);
+    void load(const QString& key);
+    void commitRows(const QString& key, QJsonArray rows, bool incoming);
+    RemoteIMClient& client_;
+    Loader loader_;
+    QString owner_, human_, root_, device_, selected_, notice_;
+    QMap<QString, Device> devices_;
+    QMap<QString, Catalog> pending_;
+    QMap<QString, QJsonObject> rooms_;
+    QSet<QString> downloading_;
+    quint64 generation_ = 0, refreshID_ = 0;
+    // Offline C2C delivery can precede the first authenticated roster response.
+    // Keep only a bounded, memory-only backlog for this login.
+    QList<std::function<void()>> waitingForRoster_;
+    bool refreshing_ = false;
+    bool reading_ = false;
+};

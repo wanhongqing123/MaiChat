@@ -123,6 +123,13 @@ public:
         Q_UNUSED(accept);
         if (completion) completion(false, QStringLiteral("当前 IM 客户端不支持好友申请"));
     }
+    // Studio envelopes never share the ordinary text/file fallbacks.
+    virtual void sendStudio(const QString&, const QByteArray&, const QString&, const QString&, RemoteIMCompletion done) {
+        done(false, tr("当前 IM 不支持 MaiStudio"));
+    }
+    virtual void downloadStudio(const QString&, const QString&, qint64, RemoteIMCompletion done) {
+        done(false, tr("当前 IM 不支持附件下载"));
+    }
     virtual void sendText(const QString& peerId, const QString& text, RemoteIMSendCompletion completion) = 0;
     virtual void sendActivity(const QString& peerId, const RemoteIMActivitySignal& signal,
                               RemoteIMCompletion completion) {
@@ -283,6 +290,8 @@ signals:
     // completes only after every supported element's metadata signal returned.
     void liveMetadataBatchFinished(quint64 sequence, bool parsed, quint64 rawGeneration = 0);
     void activityReceived(const QString& fromUserId, const RemoteIMActivitySignal& signal);
+    void studioReceived(const QString& login, const QString& sender, const QByteArray& frame,
+                        const QString& url, const QString& fileName, qint64 size);
     void incomingText(const QString& fromUserId, const QString& text);
     void incomingImage(const QString& fromUserId, const QString& localPath, int width, int height, qint64 sizeBytes);
     void incomingVoice(const QString& fromUserId, const QString& localPath, int durationSeconds);

@@ -569,6 +569,8 @@ add_library(remote_im_desktop_ui
   src/ui/LoginDialog.h
   src/ui/LoginDialog.cpp
   src/ui/MainWindow.h
+  src/app/StudioSessions.cpp
+  src/app/StudioSessions.h
   src/ui/MainWindow.cpp
   src/ui/FriendSessionsDialog.cpp
   src/ui/FriendSessionsDialog.h

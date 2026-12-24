@@ -93,6 +93,7 @@ public:
         std::function<void(const QList<DesktopFriend>&, const QString&)>;
     using FriendRequestsCompletion =
         std::function<void(const QList<DesktopFriendRequest>&, const QString&)>;
+    void fetchStudioDevices(std::function<void(QJsonObject, QString)> completion);
     void fetchFriends(FriendsCompletion completion);
     void fetchFriendRequests(FriendRequestsCompletion completion);
     void requestFriend(const QString& account, Completion completion);

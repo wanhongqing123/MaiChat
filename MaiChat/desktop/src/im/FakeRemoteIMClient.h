@@ -6,7 +6,7 @@
 
 #include "im/RemoteIMClient.h"
 
-class FakeRemoteIMClient final : public RemoteIMClient {
+class FakeRemoteIMClient : public RemoteIMClient {
     Q_OBJECT
 
 public:

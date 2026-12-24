@@ -297,6 +297,7 @@ private slots:
     void sendsApprovalDecisionAsV2CloudInteraction();
     void sendsMachineApprovalRequestAndResolutionAsV2CloudInteractions();
     void refusesInvalidMachineApprovalBeforeSdkDispatch();
+    void studioPacketsBypassOrdinaryHistory();
     void sendsImageWithTextAsSingleMultiElemMessage();
     void explainsTencentMediaSizeErrors();
     void sendsVideoWithEverySdkRequiredField();
@@ -765,6 +766,50 @@ void TimSdkRemoteIMClientTest::refusesInvalidMachineApprovalBeforeSdkDispatch() 
 }
 
 // 图片和配文必须作为同一 SDK 消息提交，避免收件人看到两张分离卡片。
+void TimSdkRemoteIMClientTest::studioPacketsBypassOrdinaryHistory() {
+    auto api = std::make_unique<FakeTimSdkApi>();
+    auto* fake = api.get();
+    TimSdkRemoteIMClient client(std::move(api));
+    client.connectToService(123456, "owner", "test-sig", {});
+    QSignalSpy studio(&client, &RemoteIMClient::studioReceived);
+    QSignalSpy messages(&client, &RemoteIMClient::liveMessagesReceived);
+    bool success = false;
+    const QByteArray frame=R"({"ns":"maistudio.session","v":1,"kind":"list","text":"sessions"})";
+    auto completion=[&](bool ok,const QString&){success=ok;};
+    client.sendStudio("ms_test",frame,{}, {},completion);
+    QVERIFY(success);
+    QCOMPARE(fake->lastConversationId,"ms_test");
+    QCOMPARE(firstElement(fake->lastJsonMessage)["elem_type"].toInt(),3);
+    QCOMPARE(firstElement(fake->lastJsonMessage)["custom_elem_data"].toString().toUtf8(),frame);
+    QJsonObject wire{{"message_conv_type",1},{"message_sender","ms_test"},{"message_conv_id","ms_test"},
+                     {"message_elem_array",QJsonArray{firstElement(fake->lastJsonMessage)}}};
+    auto publish=[&]{fake->emitPayload(QString::fromUtf8(QJsonDocument(QJsonArray{wire}).toJson()));};
+    publish();
+    QTRY_COMPARE(studio.size(),1);
+    const QByteArray metadata=R"({"namespace":"multi-ai-code","version":2,"origin":"human","studio":{"ns":"maistudio.session","v":1},"attachment":{"kind":"image","name":"原图.png","size":42}})";
+    client.sendStudio("ms_test",metadata,"/tmp/owned.png","原图.png",completion);
+    QVERIFY(success);
+    const auto sent=QJsonDocument::fromJson(fake->lastJsonMessage.toUtf8()).object();
+    QCOMPARE(sent["message_elem_array"].toArray().size(),1);
+    auto elem=firstElement(fake->lastJsonMessage);
+    QCOMPARE(elem["elem_type"].toInt(),4);
+    QCOMPARE(elem["file_elem_file_name"].toString(),"原图.png");
+    QCOMPARE(sent["message_cloud_custom_str"].toString().toUtf8(),metadata);
+    elem["file_elem_file_size"]=42;
+    wire["message_cloud_custom_str"]=sent["message_cloud_custom_str"];
+    wire["message_elem_array"]=QJsonArray{elem};
+    publish();
+    QTRY_COMPARE(studio.size(),2);
+    wire["message_is_from_self"]=true; publish();
+    wire["message_is_from_self"]=false;
+    wire.remove("message_sender"); publish();
+    wire["message_sender"]="ms_test";wire["message_conv_type"]=2;publish();
+    wire["message_conv_type"]=1;wire["message_elem_array"]=QJsonArray{elem,elem};publish();
+    QTest::qWait(50);
+    QCOMPARE(studio.size(),2);
+    QCOMPARE(messages.size(),0);
+}
+
 void TimSdkRemoteIMClientTest::sendsImageWithTextAsSingleMultiElemMessage() {
     auto api = std::make_unique<FakeTimSdkApi>();
     auto* fake = api.get();

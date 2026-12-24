@@ -251,6 +251,9 @@ int main(int argc, char* argv[]) {
         auth.fetchFriendQr(std::move(completion));
     });
     window.setMaiChatAccountIdProvider([&auth] { return auth.maiChatAccountId(); });
+    window.setStudioDevicesProvider([&auth](StudioSessions::Reply done) {
+        auth.fetchStudioDevices(std::move(done));
+    });
     window.setMaiChatPasswordSetter(
         [&auth](const QString& password, DesktopAuthClient::PasswordCompletion completion) {
             auth.setPassword(password, std::move(completion));

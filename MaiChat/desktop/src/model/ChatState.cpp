@@ -568,7 +568,7 @@ bool ChatState::upsertToolCard(const RemoteIMMessage& message, bool live, bool c
     appendTracked(message);
     if (live && countUnread && message.direction == RemoteIMMessageDirection::Incoming) {
         bumpUnreadIfBackground(clean(message.fromUserId));
-        if (clean(message.fromUserId) != selectedPeerId_) unreadToolCardIds_.insert(message.id);
+        if (peerViewSuspended_ || clean(message.fromUserId) != selectedPeerId_) unreadToolCardIds_.insert(message.id);
     }
     return true;
 }
@@ -645,7 +645,7 @@ void ChatState::rebuildMessageIndexes() {
 }
 
 void ChatState::bumpUnreadIfBackground(const QString& peerId) {
-    if (peerId != selectedPeerId_) ++unreadCounts_[peerId];
+    if (peerViewSuspended_ || peerId != selectedPeerId_) ++unreadCounts_[peerId];
 }
 
 QString ChatState::requireSelectedPeer() const {
