@@ -23,3 +23,7 @@
 - MaiChatUITests 选跑 10 项通过，包括预览冷启动、挂起、切换、失败重试、返回手势、IM 折叠、创作长文与键盘、会话切换、远端补齐和工具详情。
 - MaiChatCoreTests 选跑 11 项通过，包括 SQLite 摘要与翻页、首帧、转场、取消返回、浏览和键盘尺寸变化。另跑 test_creator_history.py 两项通过。MaiSessionReplicaTest 用临时 SQLite 验证分页、实时、重开和账号隔离通过。
 - 通用 iOS Release arm64 未签名编译通过。主程序 SHA-256 `2be2ccc9ff5312d52087d4351dfc9f958421f27fa945d96b60b82e242dfbe67b`。配对真机 unavailable，未安装或启动。未验证实际跨电脑链路、iOS 18 以下系统和 Android。没有部署或发布。清理本次产生的临时录屏、截图、测试数据库及日志。
+
+## 19:24 真机更新
+
+按用户要求在配对 iPhone 14 Pro Max 覆盖安装 MaiChat 7.1.4（312 → 313）。源码 `358503e2a`，构建时 HEAD `0924d8809` 仅新增验收文档。复用 device-derived 构建开发签名的 arm64 Release，单次指定构建号 313。校验包标识、设备授权、描述文件有效期及深度严格签名通过，主程序 SHA-256 为 `02f9cf0b1a400549ccff9b0c79eb8ed5ef1d4882bca84e2f63fd1927e7b74135`。19:24:23 安装成功，回读 313，启动 5 秒后 PID 77499 仍运行。未卸载、未清除数据。真机只核对安装和启动，未进入账号的真实会话。
