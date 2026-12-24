@@ -7,6 +7,8 @@
 #include <QSignalSpy>
 #include <QSet>
 #include <QTest>
+#include <QTemporaryDir>
+#include <QFile>
 #include <QCoreApplication>
 #include <QThread>
 #include <atomic>
@@ -318,6 +320,7 @@ private slots:
     void emitsIncomingApprovalResolutionFromV2CloudMetadata();
     void acceptsNewerCloudMetadataVersionAndIgnoresUnknownKeys();
     void emitsIncomingGenericFileWithRealMimeType();
+    void ordinaryFileDescriptorsStayBoundToTheirNativeElement();
     void mergesCaptionIntoGenericFileMessage();
     void acceptsSdkDeliveredFileWithoutHistoryPull();
     void emitsIncomingVoiceWithLocalPath();
@@ -1652,6 +1655,44 @@ void TimSdkRemoteIMClientTest::emitsIncomingApprovalResolutionFromV2CloudMetadat
 
 // 普通文件（非 md/html）曾被接收解析层的白名单直接丢弃：消息根本不会生成，
 // 表现为发送端一切正常、接收端毫无反应。这里钉住「任意扩展名都能收下」。
+void TimSdkRemoteIMClientTest::ordinaryFileDescriptorsStayBoundToTheirNativeElement() {
+    auto api = std::make_unique<FakeTimSdkApi>();
+    auto* fake = api.get();
+    TimSdkRemoteIMClient client(std::move(api));
+    QSignalSpy spy(&client, &RemoteIMClient::liveMessagesReceived);
+    client.connectToService(123456, "desktop-user", "sig-value", nullptr);
+    QTemporaryDir dir;
+    const QString name = QStringLiteral("图片.png");
+    QFile file(dir.filePath(name));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    const auto bytes = QByteArray::fromBase64("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+    QCOMPARE(file.write(bytes), bytes.size());
+    file.close();
+    QJsonObject info{{"kind","image"},{"name",name},{"size",bytes.size()}};
+    client.sendImage("phone-user",file.fileName(),{});
+    QCOMPARE(messageMetadata(fake->lastJsonMessage)["attachment"].toObject(),info);
+    client.sendFile("phone-user",file.fileName(),"report.pdf",{});
+    QCOMPARE(messageMetadata(fake->lastJsonMessage)["attachment"].toObject(),
+             (QJsonObject{{"kind","file"},{"name","report.pdf"},{"size",bytes.size()}}));
+
+    // A malformed descriptor cannot replace file metadata or deliver a second row.
+    for (int n=0;n<5;++n) {
+        QJsonObject metadata{{"namespace","multi-ai-code"},{"version",2},{"origin","machine"},{"attachment",info}};
+        if (n==3) metadata["version"]=3;
+        if (n==4) metadata["padding"]=QString(1000,'a');
+        const QJsonObject elem{{"elem_type",4},{"file_elem_file_name",n==1 ? QString("other.png") : name},
+            {"file_elem_file_size",bytes.size()+(n==2)},{"file_elem_file_path",file.fileName()}};
+        fake->emitMessages(QJsonArray{QJsonObject{{"message_sender","phone-user"},{"message_conv_type",1},
+            {"message_msg_id",QString("ordinary-%1").arg(n)},{"message_elem_array",QJsonArray{elem}},
+            {"message_cloud_custom_str",QString::fromUtf8(QJsonDocument(metadata).toJson(QJsonDocument::Compact))}}});
+        QCOMPARE(spy.count(),1);
+        const auto rows=spy.takeFirst().at(0).value<QList<RemoteIMMessage>>();
+        QCOMPARE(rows.size(),1);
+        QCOMPARE(rows.first().hasImage,n==0);
+        QCOMPARE(rows.first().hasFile,n!=0);
+    }
+}
+
 void TimSdkRemoteIMClientTest::emitsIncomingGenericFileWithRealMimeType() {
     auto api = std::make_unique<FakeTimSdkApi>();
     auto* fake = api.get();

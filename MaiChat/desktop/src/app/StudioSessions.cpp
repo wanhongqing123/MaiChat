@@ -1,3 +1,4 @@
+#include "im/AttachmentMetadata.h"
 #include "app/StudioSessions.h"
 #include <QCryptographicHash>
 #include <QDir>
@@ -15,7 +16,7 @@
 #include <utility>
 
 namespace {
-constexpr qint64 limit = 20 * 1024 * 1024;
+using IMMetadata::validFile;
 QString digest(const QString& text) {
     return QString::fromLatin1(QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha256).toHex());
 }
@@ -32,16 +33,6 @@ bool validId(const QString& id) {
     static const QRegularExpression pattern("^[a-zA-Z0-9_:@.-]{1,96}\\z");
     return pattern.match(id).hasMatch() &&
            !QStringList{".", "..", "__proto__", "prototype", "constructor"}.contains(id);
-}
-bool validFile(const QString& name, qint64 size, const QString& kind) {
-    static const QRegularExpression reserved(R"(^(con|aux|nul|prn|com[1-9]|lpt[1-9])(\.|$))",
-                                             QRegularExpression::CaseInsensitiveOption);
-    static const QRegularExpression unsafe(R"([\\/:*?"<>|\x00-\x1f\x7f])");
-    const auto ext = QFileInfo(name).suffix().toLower();
-    return size > 0 && size <= limit && !name.isEmpty() && name == name.trimmed() && !name.endsWith('.') &&
-           !name.contains(reserved) && name.toUtf8().size() <= 180 && !name.contains(unsafe) &&
-           (kind == "file" ||
-            (kind == "image" && QStringList{"jpg", "jpeg", "gif", "png", "webp"}.contains(ext)));
 }
 bool imageMatches(const QString& file, const QString& name) {
     const auto mime = QMimeDatabase().mimeTypeForFile(file, QMimeDatabase::MatchContent).name();

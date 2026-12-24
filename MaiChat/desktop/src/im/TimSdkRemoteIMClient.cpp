@@ -2,6 +2,7 @@
 // 主要入口：orderedMessageTime、connectToService、disconnectFromService、deleteContact。
 // 直接依赖：diagnostics/RemoteDiagnosticsProtocol.h、im/DynamicTimSdkApi.h；实现与这些接口协作。
 #include "im/TimSdkRemoteIMClient.h"
+#include "im/AttachmentMetadata.h"
 
 #include "diagnostics/RemoteDiagnosticsProtocol.h"
 
@@ -206,6 +207,20 @@ void setMessageMetadata(QJsonObject& message,
                         const QJsonObject& quote = QJsonObject()) {
     message[QString::fromLatin1(kCloudCustomDataKey)] =
         cloudCustomData(origin, interaction, captionAbove, quote);
+}
+
+// Preserve quotes, origin and caption placement when the optional descriptor
+// does not fit. Only the user-visible basename may leave the device.
+void addAttachmentDescriptor(QJsonObject& message, const QString& path,
+                             const QString& name, const QString& kind) {
+    const QFileInfo file(path);
+    const auto size = file.size();
+    if (!file.isFile() || !IMMetadata::validFile(name, size, kind)) return;
+    const auto key = QString::fromLatin1(kCloudCustomDataKey);
+    auto metadata = QJsonDocument::fromJson(message[key].toString().toUtf8()).object();
+    metadata["attachment"] = QJsonObject{{"kind", kind}, {"name", name}, {"size", size}};
+    const auto bytes = QJsonDocument(metadata).toJson(QJsonDocument::Compact);
+    if (bytes.size() <= 1000) message[key] = QString::fromUtf8(bytes);
 }
 
 ParsedCloudMetadata messageMetadata(const QJsonObject& message) {
@@ -1362,6 +1377,7 @@ void TimSdkRemoteIMClient::sendImageWithOrigin(const QString& peerId, const QStr
     message[QStringLiteral("message_elem_array")] = elems;
     setMessageMetadata(message, origin, QJsonObject(), captionAbove,
                        (hasQuote && !quote.digest.isEmpty()) ? quoteObject(quote) : QJsonObject());
+    addAttachmentDescriptor(message, cleanPath, QFileInfo(cleanPath).fileName(), "image");
     api_->sendMessage(cleanPeerId, kConversationTypeC2C, compactJson(message),
                       mediaSendCompletion(kElemImage, std::move(completion)));
 }
@@ -1444,6 +1460,7 @@ void TimSdkRemoteIMClient::sendFileWithOrigin(const QString& peerId, const QStri
     message[QStringLiteral("message_elem_array")] = elems;
     setMessageMetadata(message, origin, QJsonObject(), captionAbove,
                        (hasQuote && !quote.digest.isEmpty()) ? quoteObject(quote) : QJsonObject());
+    addAttachmentDescriptor(message, cleanPath, displayName, "file");
     api_->sendMessage(cleanPeerId, kConversationTypeC2C, compactJson(message),
                       mediaSendCompletion(kElemFile, std::move(completion)));
 }
@@ -1947,12 +1964,25 @@ void TimSdkRemoteIMClient::handleIncomingMessage(const QJsonObject& message) {
             received.append(textMessage);
             continue;
         }
-        if (elemType == kElemImage) {
-            const QString localPath = elem.value(QStringLiteral("image_elem_orig_path")).toString().trimmed();
-            const int width = elem.value(QStringLiteral("image_elem_orig_pic_width")).toInt(0);
-            const int height = elem.value(QStringLiteral("image_elem_orig_pic_height")).toInt(0);
-            const qint64 sizeBytes =
-                static_cast<qint64>(elem.value(QStringLiteral("image_elem_orig_pic_size")).toDouble(0));
+        // An original image can arrive as a native file. Match the exact
+        // SDK name and byte count, then consume it once in the image path.
+        const auto originalImage = [&] {
+            if (elemType != kElemFile || elemIndex != firstAttachmentIndex || cloud.size() > 1000 ||
+                meta["namespace"] != kMetadataNamespace || meta["version"].toInt() != kMetadataVersion ||
+                (meta["origin"] != "machine" && meta["origin"] != "human")) return false;
+            const auto info = meta["attachment"].toObject();
+            const auto name = elem["file_elem_file_name"].toString();
+            const auto bytes = elem["file_elem_file_size"].toInteger(-1);
+            return info["kind"] == "image" && info["name"] == name && info["size"].toInteger() == bytes &&
+                   IMMetadata::validFile(name, bytes, "image");
+        }();
+        if (elemType == kElemImage || originalImage) {
+            const QString localPath = (originalImage ? elem["file_elem_file_path"] : elem["image_elem_orig_path"])
+                                          .toString().trimmed();
+            const int width = originalImage ? 0 : elem["image_elem_orig_pic_width"].toInt();
+            const int height = originalImage ? 0 : elem["image_elem_orig_pic_height"].toInt();
+            const qint64 sizeBytes = (originalImage ? elem["file_elem_file_size"] : elem["image_elem_orig_pic_size"])
+                                         .toInteger();
             RemoteIMMessage imageMessage = baseMessage(elemIndex);
             imageMessage.hasImage = true;
             imageMessage.image = RemoteIMImageAttachment{localPath, width, height, sizeBytes};
@@ -1970,7 +2000,7 @@ void TimSdkRemoteIMClient::handleIncomingMessage(const QJsonObject& message) {
                 received.append(imageMessage);
                 continue;
             }
-            const QString url = firstNonEmpty(elem, {
+            const QString url = originalImage ? elem["file_elem_url"].toString().trimmed() : firstNonEmpty(elem, {
                 QStringLiteral("image_elem_large_url"),
                 QStringLiteral("image_elem_orig_url"),
                 QStringLiteral("image_elem_thumb_url")
