@@ -33,6 +33,7 @@ struct ContactsView: View {
         ZStack {
             NavigationStack {
                 ContactList(
+                    studio: appState.studioInbox,
                     selectedTab: $selectedTab,
                     activeContact: $activeContact,
                     movingContact: $movingContact,
@@ -340,6 +341,7 @@ private struct MaiChatQRScanView: View {
 }
 
 private struct ContactList: View {
+    @ObservedObject var studio: StudioInbox
     @EnvironmentObject private var appState: RemoteIMAppState
     @Binding var selectedTab: AppTab
     @Binding var activeContact: RemoteIMContact?
@@ -354,7 +356,7 @@ private struct ContactList: View {
             List {
                 Group {
                     if appState.hasUnifiedAccount {
-                        StudioContactsLink(inbox: appState.studioInbox, reloadDevices: appState.refreshStudioDevices)
+                        StudioFriendRows(inbox: studio)
                     }
                     if !appState.pendingFriendRequests.isEmpty {
                         Section("好友申请") {
@@ -387,7 +389,7 @@ private struct ContactList: View {
                             }
                         }
                     }
-                    if visibleContacts.isEmpty && appState.chatState.contactGroups.isEmpty {
+                    if visibleContacts.isEmpty && appState.chatState.contactGroups.isEmpty && !studio.devices.contains(where: \.active) {
                         EmptyContacts()
                             .padding(.top, 76)
                             .listRowInsets(EdgeInsets())
@@ -409,7 +411,11 @@ private struct ContactList: View {
             .scrollContentBackground(.hidden)
             .background(AppAppearance.groupedPage)
             .listStyle(.plain)
+            .task(id: appState.maiChatAccountID) {
+                if appState.hasUnifiedAccount { try? await appState.refreshStudioDevices() }
+            }
             .refreshable {
+                if appState.hasUnifiedAccount { try? await appState.refreshStudioDevices() }
                 await appState.refreshAcceptedFriends()
                 guard !Task.isCancelled else { return }
                 await appState.refreshFriendRequests()
@@ -445,8 +451,9 @@ private struct ContactList: View {
     }
 
     private var visibleContacts: [RemoteIMContact] {
-        appState.chatState.contacts.filter {
-            appState.acceptedFriendIMIDs.contains($0.userID)
+        let studioIDs = Set(studio.devices.map(\.imUserId))
+        return appState.chatState.contacts.filter {
+            appState.acceptedFriendIMIDs.contains($0.userID) && !studioIDs.contains($0.userID)
         }
     }
 
@@ -1115,7 +1122,7 @@ struct MoveContactGroupDialog: View {
     }
 }
 
-private struct ContactRow: View {
+struct ContactRow: View {
     let contact: RemoteIMContact
     let selected: Bool
     let presenceStatus: RemoteIMPresenceStatus

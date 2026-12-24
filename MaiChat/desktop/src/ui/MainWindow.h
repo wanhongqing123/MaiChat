@@ -386,7 +386,7 @@ private:
     QString contactName(const QString& userId) const;
     void updateConnectionIndicator();
 
-    void openStudio();
+    void openStudio(const QString& device);
     void closeStudio();
     void updateStudio();
     void saveStudioDraft();
@@ -396,7 +396,7 @@ private:
     StudioSessions* studio_ = nullptr;
     StudioSessions::Loader studioLoader_;
     QWidget *studioPanel_ = nullptr, *studioEmpty_ = nullptr, *ordinaryToolbar_ = nullptr;
-    QPushButton *studioEntry_ = nullptr, *studioBack_ = nullptr;
+    QPushButton* studioBack_ = nullptr;
     QLabel *studioNotice_ = nullptr, *studioHeading_ = nullptr;
     QListWidget* studioList_ = nullptr;
     bool studioMode_ = false;

@@ -64,7 +64,7 @@ struct DesktopLoginApprovalView: View {
                     case .approved:
                         statusContent(
                             symbol: "checkmark.circle.fill", title: "已允许电脑登录",
-                            message: studio ? "请在通讯录的 MaiStudio 中查看已连接的设备。" : "电脑会继续完成登录。", actionTitle: "返回消息"
+                            message: studio ? "电脑登录完成后，在好友列表点选对应的 MaiStudio 好友即可查看会话。" : "电脑会继续完成登录。", actionTitle: "返回消息"
                         )
                     case .denied:
                         statusContent(

@@ -203,6 +203,16 @@ final class StudioInbox: ObservableObject {
         if let address { unread[address] = nil; save(address.device) }
     }
 
+    // One authorized installation represents one managed friend. Names are
+    // presentation only; routing and persistence always keep the device ID.
+    func friendName(_ device: StudioRoster.Device) -> String {
+        let name = device.deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = "MaiStudio · " + (name.isEmpty ? device.platform : name)
+        let matches = devices.filter { $0.active && $0.deviceName == device.deviceName }.map(\.id).sorted()
+        guard matches.count > 1, let index = matches.firstIndex(of: device.id) else { return title }
+        return title + " (\(index + 1))"
+    }
+
     func loading(_ device: String) -> Bool { catalogs[device] != nil }
 
     func list(_ device: String) {

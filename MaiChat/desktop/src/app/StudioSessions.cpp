@@ -203,11 +203,34 @@ bool StudioSessions::persist(const QString& id) {
     return false;
 }
 
-void StudioSessions::devices() {
-    device_.clear();
-    selected_.clear();
-    refresh();
+QString StudioSessions::friendName(const QString& id) const {
+    const auto device = devices_.value(id);
+    const auto display = device.name.trimmed().isEmpty() ? device.platform : device.name.trimmed();
+    QStringList matches;
+    // A label can change, and two computers can have the same hostname.
+    // Installation IDs are stable across refreshes and determine the tie break.
+    for (auto it = devices_.cbegin(); it != devices_.cend(); ++it)
+        if (active(it.key()) && it->name == device.name)
+            matches.append(it.key());
+    const auto title = tr("MaiStudio · %1").arg(display);
+    return matches.size() > 1 ? title + tr(" (%1)").arg(matches.indexOf(id) + 1) : title;
 }
+
+QList<StudioSessions::Friend> StudioSessions::friends() const {
+    QList<Friend> result;
+    QMap<QString, int> counts;
+    for (const auto& room : rooms_)
+        counts[room["device"].toString()] += room["unread"].toInt();
+    for (auto it = devices_.cbegin(); it != devices_.cend(); ++it) {
+        if (active(it.key()))
+            result.append({it.key(), it->im, friendName(it.key()), counts.value(it.key())});
+    }
+    std::sort(result.begin(), result.end(), [](const Friend& a, const Friend& b) {
+        return a.name.localeAwareCompare(b.name) < 0;
+    });
+    return result;
+}
+
 void StudioSessions::leave() {
     device_.clear();
     selected_.clear();
@@ -215,7 +238,9 @@ void StudioSessions::leave() {
 }
 void StudioSessions::list(const QString& device) {
     if (!active(device)) {
-        devices();
+        leave();
+        emit problem(tr("授权已过期，请重新扫码"));
+        emit changed();
         return;
     }
     if (device_ != device)
@@ -244,29 +269,19 @@ void StudioSessions::list(const QString& device) {
 
 QList<StudioSessions::Item> StudioSessions::entries() const {
     QList<Item> result;
-    if (device_.isEmpty()) {
-        for (const auto& id : devices_.keys()) {
-            const auto& device = devices_[id];
-            int count = 0;
-            for (const auto& r : rooms_)
-                if (r["device"] == id)
-                    count += r["unread"].toInt();
-            if (active(id))
-                result.append({id, device.name, device.platform, count});
-        }
-    } else {
-        for (auto it = rooms_.cbegin(); it != rooms_.cend(); ++it) {
-            const auto& r = it.value();
-            if (r["device"] != device_)
-                continue;
-            const auto rows = r["rows"].toArray();
-            const auto preview = r["archived"].toBool()             ? tr("仅本地历史")
-                                 : !r["draft"].toObject().isEmpty() ? tr("[草稿]")
-                                 : rows.isEmpty()
-                                     ? QString()
-                                     : rows.last().toObject()["text"].toString().simplified().left(54);
-            result.append({it.key(), r["title"].toString(), preview, r["unread"].toInt()});
-        }
+    if (!active(device_))
+        return result;
+    for (auto it = rooms_.cbegin(); it != rooms_.cend(); ++it) {
+        const auto& r = it.value();
+        if (r["device"] != device_)
+            continue;
+        const auto rows = r["rows"].toArray();
+        const auto preview = r["archived"].toBool()             ? tr("仅本地历史")
+                             : !r["draft"].toObject().isEmpty() ? tr("[草稿]")
+                             : rows.isEmpty()
+                                 ? QString()
+                                 : rows.last().toObject()["text"].toString().simplified().left(54);
+        result.append({it.key(), r["title"].toString(), preview, r["unread"].toInt()});
     }
     std::sort(result.begin(), result.end(),
               [](const Item& a, const Item& b) { return a.title.localeAwareCompare(b.title) < 0; });

@@ -595,11 +595,27 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         QVERIFY(editor && send && studio && list);
         editor->setPlainText("普通草稿");
         click("contactsNavButton");
+        auto* directory=window.findChild<QListWidget*>("contactsList");
+        QVERIFY(directory);
+        QTRY_VERIFY(directory->isVisible());
+        QTRY_COMPARE(directory->count(),3);
+        QVERIFY(!window.findChild<QPushButton*>("studioEntry"));
+        QCOMPARE(directory->item(0)->data(Qt::AccessibleTextRole).toString(), "MaiStudio · MacBook Pro");
+        QCOMPARE(directory->item(1)->data(Qt::AccessibleTextRole).toString(), "MaiStudio · Windows 工作站");
+        auto openFriend=[&](const QString& im) {
+            QTRY_VERIFY(directory->isVisible());
+            for (int row=0;row<directory->count();++row) {
+                auto* item=directory->item(row);
+                if (item->data(Qt::UserRole)!=im) continue;
+                QTest::mouseClick(directory->viewport(),Qt::LeftButton,Qt::NoModifier,
+                                  directory->visualItemRect(item).center());
+                QTRY_VERIFY(list->isVisible());
+                return;
+            }
+            QFAIL("Studio friend not present");
+        };
         shot("contacts");
-        click("studioEntry");
-        QTRY_COMPARE(list->count(),2);
-        shot("devices");
-        choose(0);
+        openFriend("ms_mac");
         QCOMPARE(fixture->last["kind"].toString(),"list");
         QCOMPARE(fixture->lastPeer,"ms_mac");
         const auto query=fixture->last["id"].toString();
@@ -616,6 +632,20 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
             choose(1);
             QCOMPARE(editor->toPlainText(),"B 草稿");
             QVERIFY(studio->messages().isEmpty());
+            click("studioBack");
+            openFriend("ms_win");
+            QCOMPARE(fixture->lastPeer, "ms_win");
+            const auto other = fixture->last["id"].toString();
+            fixture->receive("session","s1","另一台的设计",other,"ms_win","win1");
+            fixture->receive("end","catalog","sessions",other,"ms_win","win1");
+            QCOMPARE(list->count(),1);
+            choose(0);
+            QVERIFY(studio->messages().isEmpty());
+            QVERIFY(editor->toPlainText().isEmpty());
+            editor->setPlainText("独立消息");
+            send->click();
+            QCOMPARE(fixture->lastPeer, "ms_win");
+            QCOMPARE(fixture->last["to"].toObject()["device"].toString(),"win1");
             break;
         }
         editor->setPlainText("整理本周进度，列出两个重点。");

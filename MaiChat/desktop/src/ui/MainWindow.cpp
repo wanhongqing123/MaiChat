@@ -221,6 +221,8 @@ constexpr int GroupNameRole = Qt::UserRole + 9;
 constexpr int GroupCollapsedRole = Qt::UserRole + 10;
 constexpr int GroupCountRole = Qt::UserRole + 11;
 constexpr int IsChatGroupRole = Qt::UserRole + 12;
+// Only directory rows carry this role. Do not identify a friend by name.
+constexpr int StudioDeviceRole = Qt::UserRole + 13;
 // 未分组表头在列表里的 GroupNameRole 用空串——和联系人的 groupName 表示法一致。
 // 结果太多时列表本身就没用了，截断并提示收窄关键词。
 constexpr int MaxGlobalSearchResults = 60;
@@ -616,6 +618,31 @@ private:
   RemoteIMContact profile_;
 };
 
+static void drawUnreadBadge(QPainter *painter, const QStyleOptionViewItem &option,
+                            const QModelIndex &index, const QRect &rowRect, int top, QRect &label) {
+    const int unread = index.data(UnreadRole).toInt();
+    if (unread > 0) {
+      const QString badgeText =
+          unread > 99 ? QStringLiteral("99+") : QString::number(unread);
+      QFont badgeFont = option.font;
+      badgeFont.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Metadata));
+      badgeFont.setBold(true);
+      const int badgeHeight = UiZoom::s(18);
+      const int badgeWidth = qMax(
+          badgeHeight,
+          QFontMetrics(badgeFont).horizontalAdvance(badgeText) + UiZoom::s(10));
+      const QRect badgeRect(rowRect.right() - badgeWidth - UiZoom::s(10),
+                            top, badgeWidth, badgeHeight);
+      painter->setPen(Qt::NoPen);
+      painter->setBrush(UiPalette::resolveColor(QColor(QStringLiteral("#c62828"))));
+      painter->drawRoundedRect(badgeRect, badgeHeight / 2.0, badgeHeight / 2.0);
+      painter->setFont(badgeFont);
+      painter->setPen(Qt::white);
+      painter->drawText(badgeRect, Qt::AlignCenter, badgeText);
+      label.setRight(badgeRect.left() - UiZoom::s(8));
+    }
+}
+
 class ConversationListDelegate final : public QStyledItemDelegate {
 public:
   explicit ConversationListDelegate(QObject *parent = nullptr)
@@ -706,27 +733,7 @@ public:
     // 未读红点（钉钉/飞书风格）：预览行右侧画红色圆角计数徽标，99+ 封顶；
     // 打开会话即清零（ChatState::selectPeer），徽标随之消失。
     QRect clippedPreviewRect = previewRect;
-    const int unread = index.data(UnreadRole).toInt();
-    if (unread > 0) {
-      const QString badgeText =
-          unread > 99 ? QStringLiteral("99+") : QString::number(unread);
-      QFont badgeFont = option.font;
-      badgeFont.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Metadata));
-      badgeFont.setBold(true);
-      const int badgeHeight = UiZoom::s(18);
-      const int badgeWidth = qMax(
-          badgeHeight,
-          QFontMetrics(badgeFont).horizontalAdvance(badgeText) + UiZoom::s(10));
-      const QRect badgeRect(rowRect.right() - badgeWidth - UiZoom::s(10),
-                            previewRect.top(), badgeWidth, badgeHeight);
-      painter->setPen(Qt::NoPen);
-      painter->setBrush(UiPalette::resolveColor(QColor(QStringLiteral("#c62828"))));
-      painter->drawRoundedRect(badgeRect, badgeHeight / 2.0, badgeHeight / 2.0);
-      painter->setFont(badgeFont);
-      painter->setPen(Qt::white);
-      painter->drawText(badgeRect, Qt::AlignCenter, badgeText);
-      clippedPreviewRect.setRight(badgeRect.left() - UiZoom::s(8));
-    }
+    drawUnreadBadge(painter, option, index, rowRect, previewRect.top(), clippedPreviewRect);
 
     QFont previewFont = option.font;
     previewFont.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Detail));
@@ -800,10 +807,11 @@ public:
     }
 
     const int textLeft = avatarRect.right() + UiZoom::s(14);
-    const QRect nameRect(textLeft, rowRect.top(),
+    QRect nameRect(textLeft, rowRect.top(),
                          rowRect.right() - textLeft - UiZoom::s(12),
                          rowRect.height());
 
+    drawUnreadBadge(painter, option, index, rowRect, rowRect.center().y() - UiZoom::s(9), nameRect);
     QFont nameFont = option.font;
     nameFont.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Body));
     nameFont.setWeight(QFont::Medium);
@@ -2261,14 +2269,19 @@ void MainWindow::buildUi() {
   auto* studioLayout = new QVBoxLayout(studioPanel_);
   studioLayout->setContentsMargins(8, 8, 8, 8);
   auto* studioTools = new QHBoxLayout;
-  studioBack_ = new QPushButton(tr("‹ 返回"), studioPanel_);
+  studioBack_ = new QPushButton(studioPanel_);
+  studioBack_->setIcon(style()->standardIcon(QStyle::SP_ArrowBack));
+  studioBack_->setAccessibleName(tr("返回好友列表"));
+  studioBack_->setToolTip(studioBack_->accessibleName());
   studioBack_->setObjectName("studioBack");
-  studioHeading_ = new QLabel(tr("MaiStudio"), studioPanel_);
-  studioHeading_->setTextFormat(Qt::PlainText);
-  studioHeading_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-  auto* refreshStudio = new QPushButton(tr("刷新"), studioPanel_);
+  studioHeading_ = new ChatTitleLabel(studioPanel_);
+  auto* refreshStudio = new QPushButton(studioPanel_);
+  refreshStudio->setIcon(style()->standardIcon(QStyle::SP_BrowserReload));
+  refreshStudio->setAccessibleName(tr("刷新会话"));
+  refreshStudio->setToolTip(refreshStudio->accessibleName());
   refreshStudio->setObjectName("studioRefresh");
   for (auto* button : {studioBack_, refreshStudio}) {
+    button->setFixedSize(UiZoom::s(30), UiZoom::s(32));
     button->setFlat(true);
     button->setCursor(Qt::PointingHandCursor);
   }
@@ -2291,18 +2304,15 @@ void MainWindow::buildUi() {
   studioPanel_->hide();
   connect(studioBack_, &QPushButton::clicked, this, [this] {
     saveStudioDraft();
-    if (studio_->currentDevice().isEmpty()) showContactsPage();
-    else studio_->devices();
+    showContactsPage();
   });
   connect(refreshStudio, &QPushButton::clicked, this, [this] {
-    if (studio_->currentDevice().isEmpty()) studio_->refresh();
-    else studio_->list(studio_->currentDevice());
+    studio_->list(studio_->currentDevice());
   });
   auto openStudioItem = [this](QListWidgetItem* item) {
     const auto key = item->data(Qt::UserRole).toString();
     saveStudioDraft();
-    if (studio_->currentDevice().isEmpty()) studio_->list(key);
-    else if (studio_->select(key)) messageEditor_->setFocus();
+    if (studio_->select(key)) messageEditor_->setFocus();
   };
   connect(studioList_, &QListWidget::itemClicked, this, openStudioItem);
   auto* activateStudio = new QShortcut(QKeySequence(Qt::Key_Return), studioList_);
@@ -2637,7 +2647,7 @@ void MainWindow::buildUi() {
   studioIcon->setAlignment(Qt::AlignCenter);
   studioIcon->setStyleSheet("font-size:26px;font-weight:600;");
   studioEmptyLayout->addWidget(studioIcon);
-  auto* hint = new QLabel(tr("选择已授权的电脑和会话"), studioEmpty_);
+  auto* hint = new QLabel(tr("从左侧选择会话"), studioEmpty_);
   hint->setAlignment(Qt::AlignCenter);
   studioEmptyLayout->addWidget(hint);
   studioEmptyLayout->addStretch();
@@ -2685,16 +2695,7 @@ void MainWindow::buildUi() {
   // 高度画，表头和联系人会叠在一起。
   contactsList_->setUniformItemSizes(false);
   contactsList_->setItemDelegate(new ContactListDelegate(contactsList_));
-  studioEntry_ = new QPushButton(tr("MaiStudio"), contactsDirectoryPane);
-  studioEntry_->setObjectName("studioEntry");
-  studioEntry_->setFixedHeight(UiZoom::s(46));
-  studioEntry_->setIcon(remoteDesktopButton_->icon());
-  studioEntry_->setStyleSheet("QPushButton{text-align:left;padding-left:18px;font-weight:600;border:none;}"
-                              " QPushButton:hover{background:rgba(120,120,120,26);}");
-  studioEntry_->setCursor(Qt::PointingHandCursor);
-  contactsDirectoryLayout->addWidget(studioEntry_);
   contactsDirectoryLayout->addWidget(contactsList_, 1);
-  connect(studioEntry_, &QPushButton::clicked, this, &MainWindow::openStudio);
   connect(studio_, &StudioSessions::changed, this, &MainWindow::updateStudio);
   connect(studio_, &StudioSessions::problem, this, [this](const QString& error) { showToast(error,14,3200); });
   connect(&app_, &RemoteIMApplication::connectionChanged, this, [this](bool connected) {
@@ -3947,6 +3948,11 @@ void MainWindow::bindSignals() {
       toggleContactGroupCollapsed(item->data(GroupNameRole).toString());
       return;
     }
+    const auto device = item->data(StudioDeviceRole).toString();
+    if (!device.isEmpty()) {
+      openStudio(device);
+      return;
+    }
     const QString userId = item->data(Qt::UserRole).toString();
     if (userId.isEmpty())
       return;
@@ -4671,10 +4677,21 @@ void MainWindow::refreshContactDirectory() {
   const QList<RemoteIMContact> contacts = acceptedContacts();
   const QStringList groups = app_.chatState().contactGroups();
 
+  // The roster grants a device its own friend row, not an extra generic
+  // MaiStudio entry. A mirrored Tencent contact must not appear a second time.
+  QSet<QString> managed;
+  for (const auto& friendRow : studio_->friends()) {
+    auto* item = makeContactItem(RemoteIMContact{friendRow.im, friendRow.name});
+    item->setData(StudioDeviceRole, friendRow.device);
+    item->setData(UnreadRole, friendRow.unread);
+    item->setData(Qt::AccessibleTextRole, friendRow.name);
+    contactsList_->addItem(item);
+    managed.insert(friendRow.im);
+  }
   // 先按分组归拢。联系人本身已按 userId 排好，桶内顺序自然继承。
   QHash<QString, QList<RemoteIMContact>> byGroup;
   for (const RemoteIMContact &contact : contacts) {
-    byGroup[contact.groupName].append(contact);
+    if (!managed.contains(contact.userId)) byGroup[contact.groupName].append(contact);
   }
   for (const QString &group : groups) {
     appendContactGroupSection(group, byGroup.value(group));
@@ -5947,6 +5964,7 @@ void MainWindow::showContactsPage() {
   app_.refreshFriendList();
   refreshContactDirectory();
   contentStack_->setCurrentWidget(contactsPage_);
+  if (studioLoader_ && app_.connectionReady()) studio_->refresh();
   syncNavigationSelection();
 }
 
@@ -9289,7 +9307,7 @@ void MainWindow::showContactContextMenu(QListWidget *list, const QPoint &pos) {
   if (!list)
     return;
   QListWidgetItem *item = list->itemAt(pos);
-  if (!item)
+  if (!item || item->data(StudioDeviceRole).isValid())
     return;
 
   if (item->data(IsGroupHeaderRole).toBool()) {
@@ -9553,7 +9571,7 @@ void MainWindow::saveStudioDraft() {
       !files.isEmpty() && files.first().kind == ComposerAttachment::Kind::Image,
       files.isEmpty() ? 0 : files.first().position);
 }
-void MainWindow::openStudio() {
+void MainWindow::openStudio(const QString& device) {
   app_.setHumanTypingActive(false);
   app_.chatState().setPeerViewSuspended(true);
   activeGroupId_.clear();
@@ -9568,7 +9586,7 @@ void MainWindow::openStudio() {
   commandButton_->setAccessibleName(tr("选择原图或文件"));
   commandButton_->setToolTip(tr("选择原图或文件"));
   contentStack_->setCurrentWidget(messagesPage_);
-  studio_->devices();
+  studio_->list(device);
   syncNavigationSelection();
 }
 void MainWindow::closeStudio() {
@@ -9591,11 +9609,17 @@ void MainWindow::closeStudio() {
   updateRemoteDesktopButton();
 }
 void MainWindow::updateStudio() {
-  const int unread = studio_->unread();
-  studioEntry_->setText(unread ? tr("MaiStudio   ·   %1 条未读").arg(unread) : tr("MaiStudio"));
-  if (!studioMode_) return;
-  const bool devices = studio_->currentDevice().isEmpty();
-  studioHeading_->setText(devices ? tr("授权设备") : tr("会话"));
+  if (!studioMode_) {
+    if (contentStack_->currentWidget() == contactsPage_) refreshContactDirectory();
+    return;
+  }
+  if (studio_->currentDevice().isEmpty()) {
+    showContactsPage();
+    return;
+  }
+  const auto name = studio_->friendName(studio_->currentDevice());
+  studioHeading_->setText(name);
+  studioHeading_->setToolTip(name);
   studioNotice_->setText(studio_->notice());
   studioNotice_->setVisible(!studio_->notice().isEmpty());
   const auto scroll = studioList_->verticalScrollBar()->value();
@@ -9610,8 +9634,7 @@ void MainWindow::updateStudio() {
     auto* line = new QHBoxLayout(content);
     line->setContentsMargins(12, 6, 12, 6);
     auto* icon = new QLabel(content);
-    icon->setPixmap((devices ? studioEntry_->icon() : QIcon(":/maichat/icons/terminal-2.svg"))
-                        .pixmap(UiZoom::s(20),UiZoom::s(20)));
+    icon->setPixmap(QIcon(":/maichat/icons/terminal-2.svg").pixmap(UiZoom::s(20),UiZoom::s(20)));
     line->addWidget(icon);
     auto* labels = new QVBoxLayout;
     labels->setSpacing(2);

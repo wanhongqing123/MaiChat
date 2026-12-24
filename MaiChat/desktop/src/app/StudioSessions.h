@@ -4,8 +4,8 @@
 #include <QMap>
 #include <QSet>
 
-// Separate account-scoped inbox. Only display rows cross into the normal IM
-// renderer. No synthetic peer is ever added to contacts or the IM database.
+// Each authorized installation is a managed friend. Its conversations keep
+// separate identities and must not enter the ordinary one-to-one IM store.
 class StudioSessions final : public QObject {
     Q_OBJECT
   public:
@@ -31,7 +31,12 @@ class StudioSessions final : public QObject {
     QList<Item> entries() const;
     int unread() const;
     QString notice() const { return notice_; }
-    void devices();
+    struct Friend {
+        QString device, im, name;
+        int unread = 0;
+    };
+    QList<Friend> friends() const;
+    QString friendName(const QString& device) const;
     void setReading(bool reading);
   signals:
     void changed();

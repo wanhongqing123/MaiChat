@@ -954,6 +954,6 @@ node --test account-model-keys.test.js service.test.js server.test.js
 
 Studio 不领取 MaiChat access/refresh 会话，不挤占 mac/windows 名额。设备按主账号、应用和安装 ID 复用托管 IM 身份，授权一小时。首次导入和好友同步较慢时 claim 返回 scanned，下次轮询再领取。授权到期后需重新扫码，桌面 peers 在领取时生成，不做自动续期、即时撤销或好友清理。多实例并行注册与外部 IM 操作失败后的补偿尚未做预发验证。
 
-手机从「扫一扫」确认，再在通讯录进入 MaiStudio。使用腾讯 C2C 自定义数据的 `maistudio.session` v1 协议，`owner/inbox` 向设备的 `catalog` 查询目录，向实际会话发送 input。按真实发件人、设备、会话、replyTo 校验响应。手机收件箱和未读只在当前账号进程内保留，不保证离线补拉。实时进度只显示状态，审批和提问仍需在电脑处理。
+手机从「扫一扫」确认后，每台已授权电脑在桌面和手机的好友列表各显示为一位「MaiStudio · 电脑名」好友。点选好友直接打开该电脑的会话目录。同名电脑按安装 ID 排序编号，名称不参与路由。使用腾讯 C2C 自定义数据的 `maistudio.session` v1 协议，`owner/inbox` 向设备的 `catalog` 查询目录，向实际会话发送 input。按真实发件人、设备、会话、replyTo 校验响应。历史、草稿与未读在当前终端按账号、电脑和会话保存，不保证离线补拉。实时进度只显示状态，审批和提问仍需在电脑处理。
 
 回归可在本目录运行 `node --test studio.test.js service.test.js server.test.js`。手机侧在 `MaiChat/ios/MaiChat` 目录按 `scripts/test-studio-inbox.swift` 文件头命令编译运行。模拟器 UI 用例 `DesktopLoginUITests/testStudioLoopbackScanner` 需要给测试进程指定 `MAICHAT_STUDIO_TEST_PORT` 为上述端口，仅 Debug 模拟器支持注入扫码结果和隔离回执。

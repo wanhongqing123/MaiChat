@@ -5,55 +5,25 @@ import PhotosUI
 import QuickLook
 import UniformTypeIdentifiers
 
-struct StudioContactsLink: View {
+// The directory owns the roster. Tapping a friend opens only that
+// installation's sessions, without another device-selection screen.
+struct StudioFriendRows: View {
     @ObservedObject var inbox: StudioInbox
-    let reloadDevices: @MainActor () async throws -> Void
-    var body: some View {
-        NavigationLink {
-            StudioDevicesView(inbox: inbox, reloadDevices: reloadDevices)
-        } label: {
-            Label("MaiStudio", systemImage: "desktopcomputer")
-                .badge(inbox.unread.values.reduce(0, +))
-        }
-        .accessibilityIdentifier("studio-devices")
-    }
-}
-
-private struct StudioDevicesView: View {
-    @ObservedObject var inbox: StudioInbox
-    let reloadDevices: @MainActor () async throws -> Void
-    @State private var loading = true
-    @State private var failed = false
 
     var body: some View {
-        List {
-            if loading { ProgressView("正在加载设备") }
-            if failed {
-                Button("设备列表加载失败，轻点重试") { Task { await reload() } }
-            } else if !loading && inbox.devices.isEmpty {
-                Text("请用扫一扫登录电脑上的 MaiStudio，登录后下拉刷新。")
+        ForEach(inbox.devices.filter(\.active)) { device in
+            let count = inbox.unread.filter { $0.key.device == device.id }.values.reduce(0, +)
+            NavigationLink {
+                StudioSessionsView(inbox: inbox, device: device)
+            } label: {
+                ContactRow(contact: RemoteIMContact(userID: device.imUserId, displayName: inbox.friendName(device)),
+                           selected: false, presenceStatus: .unknown)
             }
-            ForEach(inbox.devices) { device in
-                NavigationLink {
-                    StudioSessionsView(inbox: inbox, device: device)
-                } label: {
-                    VStack(alignment: .leading) {
-                        Text(device.deviceName)
-                        Text(device.platform).font(.caption).foregroundStyle(.secondary)
-                    }
-                    .badge(inbox.unread.filter { $0.key.device == device.id }.values.reduce(0, +))
-                }.accessibilityIdentifier("studio-device-" + device.id)
-            }
+            .badge(count)
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+            .listRowSeparator(.hidden)
+            .accessibilityIdentifier("studio-friend-" + device.id)
         }
-        .navigationTitle("MaiStudio")
-        .task { await reload() }
-        .refreshable { await reload() }
-    }
-
-    private func reload() async {
-        defer { loading = false }
-        do { try await reloadDevices(); failed = false }
-        catch { if !Task.isCancelled { failed = true } }
     }
 }
 
@@ -81,7 +51,8 @@ private struct StudioSessionsView: View {
                 }.accessibilityIdentifier("studio-session-" + key)
             }
         }
-        .navigationTitle(device.deviceName)
+        .navigationTitle(inbox.friendName(device))
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             Button { inbox.list(device.id) } label: { Label("刷新会话", systemImage: "arrow.clockwise") }
                 .disabled(inbox.loading(device.id))

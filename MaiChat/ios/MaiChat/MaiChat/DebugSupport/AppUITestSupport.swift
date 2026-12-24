@@ -20,7 +20,12 @@ private struct StudioLoopbackScanner: View {
         Group {
             if ready {
                 NavigationStack {
-                    List { StudioContactsLink(inbox: inbox, reloadDevices: loadMockDevices) }
+                    List { StudioFriendRows(inbox: inbox) }
+                        .navigationTitle("好友列表")
+                        .task(id: scan) {
+                            guard !scan else { return }
+                            do { try await loadMockDevices() } catch { failed = true }
+                        }
                 }
                 .environmentObject(app)
                 .fullScreenCover(isPresented: $scan) {
@@ -67,7 +72,7 @@ private struct StudioLoopbackScanner: View {
                 inbox?.receive(login: login, sender: peer, frame: try StudioSessionFrame.decode(response.encoded()))
             }
             if f.kind == "list" {
-                try receive("session", "fixture", "产品设计")
+                try receive("session", "fixture", f.to.device == "second-pc" ? "另一台的设计" : "产品设计")
                 try receive("session", "other", "周报汇总")
                 try receive("end", "catalog", "sessions")
             } else if f.kind == "input" {
@@ -75,8 +80,11 @@ private struct StudioLoopbackScanner: View {
                 try receive("result", f.to.session, "已收到\n" + f.text)
             }
         }
+        // Deliberately reuse both session IDs on another synthetic computer.
+        let second = StudioRoster.Device(deviceId: "second-pc", deviceName: "Windows 工作站",
+            platform: "windows", imUserId: "ms_test_win", expires: 4_000_000_000_000)
         try inbox.install(.init(appId: r.appId, ownerId: r.ownerId, human: r.human,
-                                devices: r.devices, mock: nil), owner: r.ownerId, login: r.human)
+                                devices: r.devices + [second], mock: nil), owner: r.ownerId, login: r.human)
     }
 }
 

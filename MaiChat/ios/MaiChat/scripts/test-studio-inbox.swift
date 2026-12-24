@@ -16,6 +16,13 @@ struct StudioInboxTest {
         }
         let roster = StudioRoster(appId: "maistudio", ownerId: "account", human: "phone", devices: peers, mock: nil)
         try inbox.install(roster, owner: "account", login: "phone")
+        // Both computers deliberately use the same hostname. Their labels
+        // must stay distinct even after the server returns the reverse order.
+        let names = peers.map { inbox.friendName($0) }
+        precondition(Set(names).count == peers.count)
+        try inbox.install(StudioRoster(appId: "maistudio", ownerId: "account", human: "phone",
+            devices: Array(peers.reversed()), mock: nil), owner: "account", login: "phone")
+        precondition(peers.map { inbox.friendName($0) } == names)
         var outgoing: [Frame] = []
         inbox.send = { login, peer, bytes in
             let p = try Frame.decode(bytes)
