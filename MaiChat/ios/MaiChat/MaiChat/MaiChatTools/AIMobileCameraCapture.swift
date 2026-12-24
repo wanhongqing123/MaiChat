@@ -1,5 +1,6 @@
-// 文件作用：Agent 相机预览按两秒间隔采样，停止后保留一批可供用户选择的图片。
+// 文件作用：输入栏手动拍照、长按录像与确认预览。独立的 Agent 定时取景只采样照片。
 import AVFoundation
+import AVKit
 import CoreImage
 import ImageIO
 import SwiftUI
@@ -303,7 +304,7 @@ struct AIMobileAgentCameraPreview: UIViewRepresentable {
     }
 }
 
-/// 普通手动快门始终交给系统相机；仅显式 Debug 模拟器回归可替换为合成快门。
+/// 拍照工具沿用只返回照片的系统快门。输入栏手动拍摄使用下面的 ComposerCamera。
 /// 此入口不创建 AIMobileCameraStream，也不启动任何定时采样。
 struct AIMobileManualCameraPicker: View {
     let onCapture: (UIImage) -> Void
@@ -319,5 +320,467 @@ struct AIMobileManualCameraPicker: View {
         #else
         RemoteIMCameraPicker(onCapture: onCapture, onCancel: onCancel)
         #endif
+    }
+}
+
+// Manual capture is shared by chat and the creator. Tool-requested photos
+// keep their photo-only picker and never start an audio/video recording.
+final class ComposerMovie: Sendable {
+    let url: URL
+    init(extension suffix: String = "mov") {
+        url = FileManager.default.temporaryDirectory.appendingPathComponent("capture-\(UUID().uuidString).\(suffix)")
+    }
+    // A retake, cancellation or late delegate callback releases the staging file.
+    // Each recipient copies an accepted movie into its own existing media store.
+    deinit { try? FileManager.default.removeItem(at: url) }
+}
+
+private final class ComposerCaptureDevice: NSObject, AVCapturePhotoCaptureDelegate,
+    AVCaptureFileOutputRecordingDelegate, @unchecked Sendable {
+    enum Event: Sendable { case live, photo(Data), movie(ComposerMovie), retry(String), failed(String) }
+    let session = AVCaptureSession()
+    private let queue = DispatchQueue(label: "maichat.composer.capture", qos: .userInitiated)
+    private let photos = AVCapturePhotoOutput()
+    private let movies = AVCaptureMovieFileOutput()
+    private var camera: AVCaptureDeviceInput?
+    private var microphone: AVCaptureDeviceInput?
+    private var movie: ComposerMovie?
+    private var stopRequested = false
+    private var closed = false
+    private var handler: (@MainActor @Sendable (Event) -> Void)?
+    private var observers: [NSObjectProtocol] = []
+    static var simulated: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        let args = ProcessInfo.processInfo.arguments
+        return args.contains("--ai-ui-test") && args.contains("--composer-camera-test")
+        #else
+        return false
+        #endif
+    }
+
+    private func emit(_ event: Event) {
+        if let handler { DispatchQueue.main.async { handler(event) } }
+    }
+
+    func open(handler: @escaping @MainActor @Sendable (Event) -> Void) {
+        queue.async { [self] in
+            guard !closed else { return }
+            self.handler = handler
+            if Self.simulated { emit(.live); return }
+            for name in [AVCaptureSession.wasInterruptedNotification, AVCaptureSession.runtimeErrorNotification] {
+                observers.append(NotificationCenter.default.addObserver(forName: name, object: session, queue: nil) {
+                    [weak self] _ in self?.interrupt()
+                })
+            }
+            do {
+                try configure(.back)
+                session.startRunning()
+                emit(session.isRunning ? .live : .failed("无法启动相机，请关闭后重试"))
+            } catch { emit(.failed("无法打开相机，请关闭后重试")) }
+        }
+    }
+
+    private func configure(_ position: AVCaptureDevice.Position) throws {
+        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position)
+                ?? (camera == nil ? AVCaptureDevice.default(for: .video) : nil) else {
+            throw AIMobileLocalMediaRequestError.unavailable
+        }
+        let input = try AVCaptureDeviceInput(device: device)
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        if let camera { session.removeInput(camera) }
+        guard session.canAddInput(input) else {
+            if let camera, session.canAddInput(camera) { session.addInput(camera) }
+            throw AIMobileLocalMediaRequestError.unavailable
+        }
+        session.addInput(input)
+        camera = input
+        if session.canSetSessionPreset(.hd1280x720) { session.sessionPreset = .hd1280x720 }
+        if session.outputs.isEmpty {
+            guard session.canAddOutput(photos) else { throw AIMobileLocalMediaRequestError.unavailable }
+            session.addOutput(photos)
+            guard session.canAddOutput(movies) else { throw AIMobileLocalMediaRequestError.unavailable }
+            session.addOutput(movies)
+        }
+    }
+
+    func flip() {
+        queue.async { [self] in
+            guard !closed, movie == nil else { return }
+            if !Self.simulated { try? configure(camera?.device.position == .front ? .back : .front) }
+            emit(.live)
+        }
+    }
+
+    func snap(_ orientation: AVCaptureVideoOrientation) {
+        queue.async { [self] in
+            guard !closed else { return }
+            #if DEBUG && targetEnvironment(simulator)
+            if Self.simulated {
+                let picture = UIGraphicsImageRenderer(size: CGSize(width: 300, height: 400)).jpegData(withCompressionQuality: 0.9) {
+                    UIColor.systemTeal.setFill(); $0.fill(CGRect(x: 0, y: 0, width: 300, height: 400))
+                }
+                emit(.photo(picture)); return
+            }
+            #endif
+            guard let connection = photos.connection(with: .video), connection.isActive else {
+                emit(.failed("相机暂不可用")); return
+            }
+            if connection.isVideoOrientationSupported { connection.videoOrientation = orientation }
+            photos.capturePhoto(with: AVCapturePhotoSettings(), delegate: self)
+        }
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto,
+                     error: Error?) {
+        let data = error == nil ? photo.fileDataRepresentation() : nil
+        queue.async { [self] in
+            guard !closed else { return }
+            guard let data else { emit(.failed("照片拍摄失败")); return }
+            session.stopRunning()
+            emit(.photo(data))
+        }
+    }
+
+    func record(_ orientation: AVCaptureVideoOrientation) {
+        queue.async { [self] in
+            guard !closed, movie == nil else { return }
+            stopRequested = false
+            #if DEBUG && targetEnvironment(simulator)
+            if Self.simulated { movie = ComposerMovie(extension: "mp4"); return }
+            #endif
+            guard let mic = AVCaptureDevice.default(for: .audio),
+                  let input = try? AVCaptureDeviceInput(device: mic), session.canAddInput(input) else {
+                emit(.retry("麦克风不可用，请检查权限后重试")); return
+            }
+            session.addInput(input)
+            microphone = input
+            guard let connection = movies.connection(with: .video), connection.isActive,
+                  movies.connection(with: .audio) != nil else {
+                removeMicrophone()
+                emit(.retry("无法开始录像，请重试")); return
+            }
+            if connection.isVideoOrientationSupported { connection.videoOrientation = orientation }
+            if movies.availableVideoCodecTypes.contains(.h264) {
+                movies.setOutputSettings([AVVideoCodecKey: AVVideoCodecType.h264], for: connection)
+            }
+            let file = ComposerMovie()
+            movie = file
+            movies.startRecording(to: file.url, recordingDelegate: self)
+        }
+    }
+
+    private func removeMicrophone() {
+        if let microphone { session.removeInput(microphone); self.microphone = nil }
+    }
+
+    func stopRecording() {
+        queue.async { [self] in
+            guard !closed, let file = movie else { return }
+            stopRequested = true
+            #if DEBUG && targetEnvironment(simulator)
+            if Self.simulated {
+                movie = nil
+                guard let sample = Bundle.main.url(forResource: "ffplay-seek-sample", withExtension: "mp4"),
+                      (try? FileManager.default.copyItem(at: sample, to: file.url)) != nil else {
+                    emit(.failed("测试视频不可用")); return
+                }
+                emit(.movie(file)); return
+            }
+            #endif
+            if movies.isRecording { movies.stopRecording() }
+        }
+    }
+
+    // Touch-up may precede the first encoded frame. Never lose that stop.
+    func fileOutput(_ output: AVCaptureFileOutput, didStartRecordingTo fileURL: URL,
+                    from connections: [AVCaptureConnection]) {
+        queue.async { [self] in
+            if (closed || stopRequested) && movies.isRecording { movies.stopRecording() }
+        }
+    }
+
+    func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo fileURL: URL,
+                    from connections: [AVCaptureConnection], error: Error?) {
+        let success = error == nil || (error as NSError?)?.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool == true
+        queue.async { [self] in
+            guard let file = movie, file.url == fileURL else { return }
+            movie = nil
+            removeMicrophone()
+            guard !closed else { return }
+            let bytes = try? file.url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            guard success, (bytes ?? 0) > 0 else {
+                emit(.retry("录像失败或时间过短，请重拍")); return
+            }
+            session.stopRunning()
+            emit(.movie(file))
+        }
+    }
+
+    func resume() {
+        queue.async { [self] in
+            guard !closed, movie == nil else { return }
+            if !Self.simulated && !session.isRunning { session.startRunning() }
+            emit(.live)
+        }
+    }
+
+    private func interrupt() {
+        queue.async { [self] in
+            guard !closed else { return }
+            if movies.isRecording { movies.stopRecording() }
+            emit(.failed("拍摄被中断，请关闭后重试"))
+        }
+    }
+
+    func close() {
+        queue.async { [self] in
+            guard !closed else { return }
+            closed = true
+            handler = nil
+            observers.forEach { NotificationCenter.default.removeObserver($0) }
+            observers.removeAll()
+            if movies.isRecording { movies.stopRecording() }
+            if session.isRunning { session.stopRunning() }
+            removeMicrophone()
+            movie = nil
+        }
+    }
+}
+
+@MainActor
+private final class ComposerCameraState: ObservableObject {
+    enum Phase { case preparing, live, recording, finishing, review, failed, closed }
+    enum Media { case photo(UIImage), video(ComposerMovie, AVPlayer) }
+    @Published private(set) var phase = Phase.preparing
+    @Published private(set) var media: Media?
+    @Published var hint = ""
+    let device = ComposerCaptureDevice()
+    var orientation = AVCaptureVideoOrientation.portrait
+    private(set) var began = Date()
+
+    func start() {
+        device.open { [weak self] event in
+            guard let self, self.phase != .closed, self.phase != .failed else { return }
+            switch event {
+            case .live: self.phase = .live
+            case .photo(let bytes):
+                guard let image = UIImage(data: bytes) else { self.fail("照片读取失败"); return }
+                self.media = .photo(image)
+                self.phase = .review
+            case .movie(let file):
+                let player = AVPlayer(url: file.url)
+                self.media = .video(file, player)
+                self.phase = .review
+                player.play()
+            case .retry(let message):
+                self.hint = message
+                self.phase = .live
+            case .failed(let message): self.fail(message)
+            }
+        }
+    }
+    func fail(_ message: String) {
+        phase = .failed
+        hint = message
+        device.close()
+    }
+    func snap() {
+        guard phase == .live else { return }
+        phase = .finishing
+        device.snap(orientation)
+    }
+    func flip() {
+        guard phase == .live else { return }
+        phase = .preparing
+        device.flip()
+    }
+    func begin() {
+        guard phase == .live else { return }
+        if !ComposerCaptureDevice.simulated {
+            switch AVCaptureDevice.authorizationStatus(for: .audio) {
+            case .notDetermined:
+                // The system sheet consumes this touch. A subsequent explicit
+                // hold is required so granting access cannot start a recording.
+                AVCaptureDevice.requestAccess(for: .audio) { [weak self] allowed in
+                    Task { @MainActor in self?.hint = allowed ? "麦克风已开启，请重新长按录像" : "请在设置中允许麦克风权限后录像" }
+                }
+                return
+            case .authorized: break
+            default: hint = "请在设置中允许麦克风权限后录像"; return
+            }
+        }
+        hint = ""
+        began = Date()
+        phase = .recording
+        device.record(orientation)
+    }
+    func end() {
+        guard phase == .recording else { return }
+        phase = .finishing
+        device.stopRecording()
+    }
+    func retake() {
+        guard phase == .review else { return }
+        pause()
+        media = nil
+        hint = ""
+        phase = .preparing
+        device.resume()
+    }
+    func pause() {
+        if case .video(_, let player) = media { player.pause() }
+    }
+    func close() {
+        guard phase != .closed else { return }
+        phase = .closed
+        pause()
+        // Keep the last frame visible through the dismissal animation.
+        device.close()
+    }
+}
+
+// Keep the same touch target mounted when the shutter turns red. Gesture
+// cancellation can stop a recording, but must never dispatch a tap as well.
+private struct ComposerShutter: UIViewRepresentable {
+    let state: ComposerCameraState
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Handler.hold(_:)))
+        hold.minimumPressDuration = 0.32
+        hold.allowableMovement = 40
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Handler.tap))
+        tap.require(toFail: hold)
+        view.addGestureRecognizer(hold)
+        view.addGestureRecognizer(tap)
+        view.isAccessibilityElement = true
+        view.accessibilityIdentifier = "composer-shutter"
+        view.accessibilityTraits = .button
+        view.accessibilityLabel = "轻点拍照，长按录像"
+        view.accessibilityCustomActions = [
+            UIAccessibilityCustomAction(name: "拍照", target: context.coordinator, selector: #selector(Handler.photo)),
+            UIAccessibilityCustomAction(name: "开始或停止录像", target: context.coordinator, selector: #selector(Handler.toggle))
+        ]
+        return view
+    }
+    func updateUIView(_ view: UIView, context: Context) {}
+    func makeCoordinator() -> Handler { Handler(state) }
+    @MainActor final class Handler: NSObject {
+        let state: ComposerCameraState
+        init(_ state: ComposerCameraState) { self.state = state }
+        @objc func tap() { state.snap() }
+        @objc func photo() -> Bool { state.snap(); return true }
+        @objc func toggle() -> Bool {
+            if state.phase == .recording { state.end() } else { state.begin() }
+            return true
+        }
+        @objc func hold(_ gesture: UILongPressGestureRecognizer) {
+            switch gesture.state {
+            case .began: state.begin()
+            case .ended, .cancelled, .failed: state.end()
+            default: break
+            }
+        }
+    }
+}
+
+struct ComposerCamera: View {
+    let confirm: String
+    let onPhoto: (UIImage) -> Void
+    let onVideo: (ComposerMovie) -> Void
+    let onCancel: () -> Void
+    @StateObject private var state = ComposerCameraState()
+    @Environment(\.scenePhase) private var scenePhase
+
+    static var simulated: Bool { ComposerCaptureDevice.simulated }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                switch state.media {
+                case .photo(let image):
+                    Image(uiImage: image).resizable().scaledToFit().accessibilityIdentifier("camera-photo-review")
+                case .video(_, let player):
+                    VideoPlayer(player: player).accessibilityIdentifier("camera-video-review")
+                case nil:
+                    if Self.simulated {
+                        LinearGradient(colors: [.indigo, .teal], startPoint: .top, endPoint: .bottom)
+                    } else {
+                        AIMobileAgentCameraPreview(session: state.device.session) { state.orientation = $0 }
+                    }
+                }
+                if state.phase == .preparing || state.phase == .finishing {
+                    ProgressView().tint(.white)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+            controls.padding(.horizontal, 26).padding(.vertical, 12)
+        }
+        .foregroundStyle(.white)
+        .background(Color.black.ignoresSafeArea())
+        .preferredColorScheme(.dark)
+        .interactiveDismissDisabled()
+        .onAppear { state.start() }
+        .onDisappear { state.close() }
+        .onChange(of: scenePhase) { phase in
+            if phase != .active { state.pause() }
+            if phase == .background && state.phase != .review && state.phase != .closed { cancel() }
+        }
+    }
+
+    private var controls: some View {
+        VStack(spacing: 10) {
+            if state.phase == .recording {
+                TimelineView(.periodic(from: state.began, by: 1)) { tick in
+                    let seconds = max(0, Int(tick.date.timeIntervalSince(state.began)))
+                    Text(String(format: "●  %02d:%02d    松开结束", seconds / 60, seconds % 60))
+                        .monospacedDigit().foregroundStyle(.red)
+                        .accessibilityIdentifier("camera-recording")
+                }
+            } else if state.phase != .review {
+                Text(state.hint.isEmpty ? "轻点拍照，长按录像" : state.hint)
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+            HStack {
+                Button("取消", action: cancel).frame(minWidth: 56, minHeight: 48)
+                    .accessibilityIdentifier("camera-cancel")
+                Spacer()
+                if state.phase == .review {
+                    Button("重拍") { state.retake() }.frame(minHeight: 48)
+                        .accessibilityIdentifier("camera-retake")
+                    Spacer()
+                    Button(confirm, action: accept)
+                        .buttonStyle(.borderedProminent).tint(.blue)
+                        .accessibilityIdentifier("camera-confirm")
+                } else {
+                    ZStack {
+                        Circle().strokeBorder(.white, lineWidth: 4)
+                        Circle().fill(state.phase == .recording ? Color.red : .white)
+                            .padding(state.phase == .recording ? 14 : 7)
+                        ComposerShutter(state: state)
+                    }
+                    .frame(width: 76, height: 76)
+                    .opacity(state.phase == .live || state.phase == .recording ? 1 : 0.35)
+                    Spacer()
+                    Button { state.flip() } label: {
+                        Image(systemName: "camera.rotate").font(.title2).frame(width: 56, height: 48)
+                    }.disabled(state.phase != .live).accessibilityLabel("切换摄像头")
+                }
+            }.frame(height: 80)
+        }.font(.body)
+    }
+    private func accept() {
+        guard state.phase == .review, let media = state.media else { return }
+        state.close()
+        switch media {
+        case .photo(let image): onPhoto(image)
+        case .video(let file, _): onVideo(file)
+        }
+    }
+    private func cancel() {
+        guard state.phase != .closed else { return }
+        state.close()
+        onCancel()
     }
 }

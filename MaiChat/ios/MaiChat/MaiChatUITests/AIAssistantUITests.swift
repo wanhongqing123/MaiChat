@@ -519,6 +519,93 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["owned-local-reads"].value as? String, "1")
     }
 
+    // Replace the sensor and IM transport only. Use the real shutter gestures,
+    // video player, thumbnail preparation, recipient and outgoing queue.
+    @MainActor func testComposerCameraReviewsBeforeSending() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--owned-local-history-navigation-ui-test",
+                               "--composer-camera-test", "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        let chat = app.buttons["im-conversation-sim-friend-a"]
+        XCTAssertTrue(chat.waitForExistence(timeout: 12))
+        chat.tap()
+        let counter = app.staticTexts["owned-camera-delivery"]
+        let shutter = app.buttons["composer-shutter"]
+        let confirm = app.buttons["camera-confirm"]
+        func camera() {
+            let more = app.buttons["展开更多功能"]
+            XCTAssertTrue(more.waitForExistence(timeout: 6))
+            more.tap()
+            let entry = app.buttons["拍摄"]
+            XCTAssertTrue(entry.waitForExistence(timeout: 4))
+            entry.tap()
+            XCTAssertTrue(shutter.waitForExistence(timeout: 6))
+        }
+        func movie() {
+            shutter.press(forDuration: 1.25)
+            XCTAssertTrue(confirm.waitForExistence(timeout: 8))
+            XCTAssertTrue(app.descendants(matching: .any)["camera-video-review"].exists)
+        }
+        camera()
+        movie()
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "chat-captured-video-review"; shot.lifetime = .keepAlways; add(shot)
+        app.buttons["camera-retake"].tap()
+        XCTAssertTrue(shutter.waitForExistence(timeout: 4))
+        shutter.tap()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.images["camera-photo-review"].exists)
+        app.buttons["camera-cancel"].tap()
+        XCTAssertTrue(counter.waitForExistence(timeout: 5))
+        XCTAssertEqual(counter.label, "0")
+        camera()
+        movie()
+        confirm.tap()
+        let result = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == '1 sim-friend-a video'"), object: counter)
+        XCTAssertEqual(XCTWaiter.wait(for: [result], timeout: 10), .completed)
+        let bubble = app.buttons["remote-im-video-bubble"].firstMatch
+        XCTAssertTrue(bubble.waitForExistence(timeout: 6))
+        XCTAssertTrue(bubble.isHittable)
+        // A bubble partially covered by the composer can still be hittable.
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            bubble.frame.maxY <= app.textViews["message-composer-text-view"].frame.minY && bubble.frame.height > 50
+        }, object: bubble)
+        XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 4), .completed)
+        let done = XCTAttachment(screenshot: app.screenshot())
+        done.name = "chat-captured-video-sent"; done.lifetime = .keepAlways; add(done)
+    }
+
+    @MainActor func testCreatorCameraKeepsVideoInDraft() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--ai-session-reveal-ui-test", "--ai-manual-camera-ui-test",
+                               "--composer-camera-test", "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        let tab = app.buttons["创作中心"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 12))
+        tab.tap()
+        let more = app.buttons["展开更多功能"]
+        XCTAssertTrue(more.waitForExistence(timeout: 8))
+        more.tap()
+        app.buttons["拍摄"].tap()
+        let shutter = app.buttons["composer-shutter"]
+        XCTAssertTrue(shutter.waitForExistence(timeout: 6))
+        shutter.press(forDuration: 1.2)
+        let confirm = app.buttons["camera-confirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.scrollViews["ai-pending-attachments"].exists)
+        confirm.tap()
+        let pending = app.scrollViews["ai-pending-attachments"]
+        XCTAssertTrue(pending.waitForExistence(timeout: 10))
+        XCTAssertTrue(pending.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "预览视频")).firstMatch.exists)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "creator-video-draft"; shot.lifetime = .keepAlways; add(shot)
+    }
+
     @MainActor func testIMPreviewOpensAtLatestPage() {
         let app = XCUIApplication()
         app.launchArguments = ["--ai-ui-test", "--owned-local-history-navigation-ui-test", "--owned-preview-only",
@@ -1897,7 +1984,8 @@ final class AIAssistantUITests: XCTestCase {
         let outgoing = app.descendants(matching: .any).matching(NSPredicate(
             format: "identifier BEGINSWITH %@", "outgoing-message-")).firstMatch
         XCTAssertTrue(outgoing.waitForExistence(timeout: 8), "键盘发送必须生成真实持久队列消息")
-        XCTAssertTrue(outgoing.staticTexts[filename].exists, "队列消息必须保留实际导入照片的文件名")
+        // The shared queue row renders the complete attachment label, including its prefix.
+        XCTAssertTrue(outgoing.staticTexts["[附件] " + filename].exists, "队列消息必须保留实际导入照片的文件名")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "exists == false"), object: pending)], timeout: 8), .completed,
             "本地持久入队后，照片应从输入草稿转移到队列消息")

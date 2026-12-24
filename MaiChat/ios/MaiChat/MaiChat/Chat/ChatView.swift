@@ -3331,14 +3331,14 @@ private struct MessageListView: View {
                       appState.chatState.message(id: id)?.toUserID == peerUserID else { return }
                 scrollIntent.followLatest()
                 bottomCorrectionRequest += 1
-                if let latestID = timeline.last?.id {
-                    DispatchQueue.main.async {
-                        guard isVisible, !scrollIntent.userBrowsedHistory else { return }
-                        var transaction = Transaction(animation: nil)
-                        transaction.disablesAnimations = true
-                        withTransaction(transaction) {
-                            proxy.scrollTo(latestID, anchor: .bottom)
-                        }
+                // 满页入队可能仍有相同的行数，闭包里的末条 ID 也可能是旧的。
+                // 对齐排版后的容器底部，避免把新视频留在输入栏下方。
+                DispatchQueue.main.async {
+                    guard isVisible, !scrollIntent.userBrowsedHistory else { return }
+                    var transaction = Transaction(animation: nil)
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        proxy.scrollTo("im-padded-timeline", anchor: .bottom)
                     }
                 }
             }
@@ -6007,6 +6007,9 @@ private struct ComposerView: View {
     @State private var realtimeStartTask: Task<Bool, Never>?
     @State private var composerFocusRequestGeneration = 0
     @State private var isCameraPresented = false
+    private enum ConfirmedCapture { case photo(UIImage), video(ComposerMovie) }
+    @State private var cameraIdentity = ""
+    @State private var confirmedCapture: ConfirmedCapture?
     @State private var isPhotoPickerPresented = false
     @State private var isFileImporterPresented = false
     @State private var selectedMediaItems: [PhotosPickerItem] = []
@@ -6087,17 +6090,14 @@ private struct ComposerView: View {
             matching: .any(of: [.images, .videos]),
             photoLibrary: .shared()
         )
-        .fullScreenCover(isPresented: $isCameraPresented) {
-            RemoteIMCameraPicker(
-                onCapture: { image in
-                    isCameraPresented = false
-                    Task { await sendCapturedPhoto(image) }
-                },
-                onCancel: {
-                    isCameraPresented = false
-                }
-            )
-            .ignoresSafeArea()
+        .fullScreenCover(isPresented: $isCameraPresented, onDismiss: dispatchCapture) {
+            ComposerCamera(confirm: "发送", onPhoto: { image in
+                confirmedCapture = .photo(image)
+                isCameraPresented = false
+            }, onVideo: { movie in
+                confirmedCapture = .video(movie)
+                isCameraPresented = false
+            }, onCancel: { isCameraPresented = false })
         }
         .fileImporter(
             isPresented: $isFileImporterPresented,
@@ -6406,16 +6406,42 @@ private struct ComposerView: View {
         isPhotoPickerPresented = true
     }
 
+    // Queue only after the original conversation is visible again. Enqueuing
+    // during full-screen dismissal loses its follow-latest event on long chats.
+    private func dispatchCapture() {
+        let owner = cameraIdentity
+        let capture = confirmedCapture
+        confirmedCapture = nil
+        guard let capture, cameraTargetIsCurrent(owner) else { return }
+        Task {
+            guard cameraTargetIsCurrent(owner) else { return }
+            switch capture {
+            case .photo(let image): await sendCapturedPhoto(image, identity: owner)
+            case .video(let movie): await sendCapturedVideo(movie, identity: owner)
+            }
+        }
+    }
+
+    private func cameraTargetIsCurrent(_ owner: String) -> Bool {
+        owner == appState.remoteDiagnosticsIdentity && appState.selectedContact?.userID == peerUserID
+    }
+
     private func openCamera() async {
-        guard appState.canSendImage else { return }
-        guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
-            appState.errorMessage = "当前设备不支持拍照"
-            return
+        let owner = appState.remoteDiagnosticsIdentity
+        guard appState.canSendImage, cameraTargetIsCurrent(owner) else { return }
+        if !ComposerCamera.simulated {
+            guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+                appState.errorMessage = "当前设备不支持拍摄"
+                return
+            }
+            guard await requestCameraPermission() else {
+                appState.errorMessage = "没有相机权限，请在系统设置中允许 MaiChat 使用相机"
+                return
+            }
         }
-        guard await requestCameraPermission() else {
-            appState.errorMessage = "没有相机权限，请在系统设置中允许 MaiChat 使用相机"
-            return
-        }
+        guard cameraTargetIsCurrent(owner) else { return }
+        cameraIdentity = owner
+        confirmedCapture = nil
         isCameraPresented = true
     }
 
@@ -6725,7 +6751,31 @@ private struct ComposerView: View {
         guard let pickedVideo = try await item.loadTransferable(type: RemoteIMPickedVideoTransfer.self) else {
             throw RemoteIMPickedMediaError.videoReadFailed
         }
-        let fileURL = pickedVideo.fileURL
+        return try await prepareVideo(at: pickedVideo.fileURL)
+    }
+
+    // Only a confirmed clip enters the persistent outgoing store. After
+    // enqueue, the history owns both video and cover, including failed sends.
+    private func sendCapturedVideo(_ movie: ComposerMovie, identity: String) async {
+        let url = RemoteIMMediaStorage.fileURL(category: .outgoingVideos,
+            stem: "remote-im-video-\(UUID().uuidString)", pathExtension: movie.url.pathExtension)
+        do {
+            try await RemoteIMBackgroundWork.file { try FileManager.default.copyItem(at: movie.url, to: url) }
+            let video = try await prepareVideo(at: url)
+            guard cameraTargetIsCurrent(identity), appState.canSendVideo, !Task.isCancelled else {
+                try? FileManager.default.removeItem(at: video.coverFileURL)
+                try? FileManager.default.removeItem(at: url)
+                if cameraTargetIsCurrent(identity) { appState.errorMessage = "连接不可用，视频未发送" }
+                return
+            }
+            await appState.sendVideoFile(video, to: peerUserID)
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            if cameraTargetIsCurrent(identity) { appState.errorMessage = "拍摄的视频处理失败，请重试" }
+        }
+    }
+
+    private func prepareVideo(at fileURL: URL) async throws -> RemoteIMVideoFile {
         let asset = AVURLAsset(url: fileURL)
         let duration = try await asset.load(.duration)
         let durationValue = CMTimeGetSeconds(duration)
@@ -6771,8 +6821,7 @@ private struct ComposerView: View {
         }
     }
 
-    private func sendCapturedPhoto(_ image: UIImage) async {
-        let identity = appState.remoteDiagnosticsIdentity
+    private func sendCapturedPhoto(_ image: UIImage, identity: String) async {
         do {
             let input = RemoteIMImageEncodingInput(image: image)
             let imageFile = try await RemoteIMBackgroundWork.file {
@@ -6781,8 +6830,8 @@ private struct ComposerView: View {
                 }
                 return try makeRemoteIMImageFile(data: data, contentTypes: [.jpeg])
             }
-            guard appState.remoteDiagnosticsIdentity == identity, !Task.isCancelled else { return }
-                    await appState.sendImageFile(imageFile, to: peerUserID)
+            guard cameraTargetIsCurrent(identity), !Task.isCancelled else { return }
+            await appState.sendImageFile(imageFile, to: peerUserID)
         } catch {
             appState.errorMessage = error.localizedDescription
         }

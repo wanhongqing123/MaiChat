@@ -44,6 +44,7 @@ private final class OwnedMetadataSDKMessage: V2TIMMessage, @unchecked Sendable {
 @MainActor
 private final class SessionBindingTestIMClient: RemoteIMClient {
     var onIncomingToolFrame: ((IncomingRemoteIMToolFrame) async -> RemoteIMToolFrameReceipt)?
+    var cameraDelivery: ((String) -> Void)?
     var toolHistoryLoader: ((String, Int, String?) async throws -> RemoteIMToolHistoryPage)?
     func toolHistory(peerUserID: String, count: Int, beforeRemoteID: String?) async throws -> RemoteIMToolHistoryPage {
         if let toolHistoryLoader { return try await toolHistoryLoader(peerUserID, count, beforeRemoteID) }
@@ -74,9 +75,19 @@ private final class SessionBindingTestIMClient: RemoteIMClient {
     func sendVoice(to userID: String, recording: RemoteIMVoiceRecording, origin: RemoteIMMessageOrigin) async throws
         -> RemoteIMSendReceipt { throw CancellationError() }
     func sendImage(to userID: String, image: RemoteIMImageFile, caption: String?, captionAbove: Bool,
-                   origin: RemoteIMMessageOrigin) async throws -> RemoteIMSendReceipt { throw CancellationError() }
+                   origin: RemoteIMMessageOrigin) async throws -> RemoteIMSendReceipt {
+        guard let cameraDelivery else { throw CancellationError() }
+        cameraDelivery(userID + " image")
+        return RemoteIMSendReceipt(remoteID: UUID().uuidString, createdAt: Date())
+    }
     func sendVideo(to userID: String, video: RemoteIMVideoFile, caption: String?, captionAbove: Bool,
-                   origin: RemoteIMMessageOrigin) async throws -> RemoteIMSendReceipt { throw CancellationError() }
+                   origin: RemoteIMMessageOrigin) async throws -> RemoteIMSendReceipt {
+        guard let cameraDelivery, video.durationSeconds > 0, video.width > 0, video.height > 0,
+              FileManager.default.fileExists(atPath: video.fileURL.path),
+              UIImage(contentsOfFile: video.coverFileURL.path) != nil else { throw CancellationError() }
+        cameraDelivery(userID + " video")
+        return RemoteIMSendReceipt(remoteID: UUID().uuidString, createdAt: Date())
+    }
     func sendFile(to userID: String, file: RemoteIMFile, caption: String?, captionAbove: Bool,
                   origin: RemoteIMMessageOrigin) async throws -> RemoteIMSendReceipt { throw CancellationError() }
     func deleteContact(userID: String) async throws {}
@@ -203,6 +214,9 @@ private final class OwnedHistoryReadGate: ObservableObject {
     @Published var calls = 0
     // Hold the page independently of SDK traffic so opening a different chat
     // or returning to the same chat exercises the real navigation lifetime.
+    @Published var cameraResult = "0"
+    private var sent = 0
+    func delivered(_ result: String) { sent += 1; cameraResult = "\(sent) " + result }
     @Published var localReads = 0
     @Published var committed = 0
     // Send owned data through the ordinary SDK callback, reducer and SQLite
@@ -255,6 +269,7 @@ struct OwnedLocalHistoryNavigationUITestRoot: View {
     init() {
         let gate = OwnedHistoryReadGate(), client = SessionBindingTestIMClient()
         self.client = client
+        if ComposerCamera.simulated { client.cameraDelivery = { gate.delivered($0) } }
         client.toolHistoryLoader = { _, _, _ in await gate.read() }
         _gate = StateObject(wrappedValue: gate)
         let id = UUID().uuidString
@@ -278,6 +293,9 @@ struct OwnedLocalHistoryNavigationUITestRoot: View {
         RootView().environmentObject(appState)
             .safeAreaInset(edge: .top) {
                 HStack {
+                    if ComposerCamera.simulated {
+                        Text(gate.cameraResult).accessibilityIdentifier("owned-camera-delivery")
+                    }
                     Text(String(gate.committed)).accessibilityIdentifier("owned-committed")
                     Text("Local").accessibilityIdentifier("owned-local-reads").accessibilityValue(String(gate.localReads))
                     Text("SDK reads").accessibilityIdentifier("owned-history-sdk-reads").accessibilityValue(String(gate.calls))

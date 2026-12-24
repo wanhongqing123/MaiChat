@@ -3300,19 +3300,7 @@ private struct AIComposer: View, Equatable {
                         }
                     }
                 case .manual(let target):
-                    AIMobileManualCameraPicker(
-                    onCapture: { image in
-                        // 回调只属于本次手动入口，后来到达的 Agent 请求不能接管这张照片。
-                        guard cameraPresentation?.id == presentation.id else { return }
-                        cameraPresentation = nil
-                        Task { await importCapturedImage(image, to: target) }
-                    },
-                    onCancel: {
-                        guard cameraPresentation?.id == presentation.id else { return }
-                        cameraPresentation = nil
-                    }
-                )
-                    .ignoresSafeArea()
+                    manualCamera(target, presentation: presentation)
                 case .manualTool(let requestID):
                     AIMobileManualCameraPicker(onCapture: { image in
                         guard cameraPresentation?.id == presentation.id,
@@ -3780,6 +3768,44 @@ private struct AIComposer: View, Equatable {
         isPhotoPickerPresented = true
     }
 
+    @ViewBuilder
+    private func manualCamera(_ target: AIAttachmentImportTarget, presentation: AICameraPresentation) -> some View {
+        let cancel = {
+            if cameraPresentation?.id == presentation.id { cameraPresentation = nil }
+        }
+        let photo: (UIImage) -> Void = { image in
+            guard cameraPresentation?.id == presentation.id else { return }
+            cancel()
+            guard model.importTarget() == target else { return }
+            Task { await importCapturedImage(image, to: target) }
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        if AICameraUITestSupport.isManualRequested && !ComposerCamera.simulated {
+            AIManualCameraUITestPreview(onCapture: photo, onCancel: cancel)
+        } else {
+            captureForDraft(target, presentation: presentation, photo: photo, cancel: cancel)
+        }
+        #else
+        captureForDraft(target, presentation: presentation, photo: photo, cancel: cancel)
+        #endif
+    }
+
+    private func captureForDraft(_ target: AIAttachmentImportTarget, presentation: AICameraPresentation,
+                                 photo: @escaping (UIImage) -> Void, cancel: @escaping () -> Void) -> some View {
+        ComposerCamera(confirm: "使用", onPhoto: photo, onVideo: { movie in
+            guard cameraPresentation?.id == presentation.id else { return }
+            cancel()
+            Task {
+                guard model.importTarget() == target else { return }
+                beginImport(to: target)
+                defer { finishImport(to: target); withExtendedLifetime(movie) {} }
+                let file = target.remoteRoomKey == nil
+                    ? await model.importVideoFile(movie.url) : await model.importSessionFile(movie.url)
+                if let file { model.addAttachments([file], to: target) }
+            }
+        }, onCancel: cancel)
+    }
+
     private func openCamera() async {
         guard cameraPresentation == nil, !manualCameraOpening, !cameraFinishing,
               toolCameraRequestID == nil, localMediaRequests.cameraRequestID == nil,
@@ -3795,12 +3821,12 @@ private struct AIComposer: View, Equatable {
         manualCameraOpening = true
         defer { manualCameraOpening = false }
         #if DEBUG && targetEnvironment(simulator)
-        let simulated = AICameraUITestSupport.isManualRequested
+        let simulated = AICameraUITestSupport.isManualRequested || ComposerCamera.simulated
         #else
         let simulated = false
         #endif
         guard simulated || UIImagePickerController.isSourceTypeAvailable(.camera) else {
-            model.showTransientError("当前设备不支持拍照")
+            model.showTransientError("当前设备不支持拍摄")
             return
         }
         if !simulated {
@@ -3814,8 +3840,8 @@ private struct AIComposer: View, Equatable {
         cameraPresentation = AICameraPresentation(mode: .manual(target))
     }
 
-    /// Manual tool capture shares the normal shutter presentation. Its request
-    /// identity remains separate from periodic capture and never owns a draft.
+    /// Tool requests keep the photo-only system picker. Their request identity
+    /// stays separate from periodic capture and never owns a composer draft.
     private func openManualToolCamera(requestID: UUID) async {
         guard localMediaRequests.beginManualPhotoOpening(requestID: requestID) else { return }
         defer { localMediaRequests.finishManualPhotoOpening(requestID: requestID) }

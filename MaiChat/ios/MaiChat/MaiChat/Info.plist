@@ -30,7 +30,7 @@
 	<key>NSCalendarsUsageDescription</key>
 	<string>仅在你要求创作中心使用日历时访问日历信息。</string>
 	<key>NSCameraUsageDescription</key>
-	<string>用于拍摄照片、发送远程 IM 图片消息，以及扫描电脑登录二维码。</string>
+	<string>用于在聊天和创作中心拍照、录制视频，以及扫描电脑登录二维码。</string>
 	<key>NSAppleMusicUsageDescription</key>
 	<string>仅在你选择系统音乐库歌曲时访问并播放 Apple Music 曲库中的已下载或云端歌曲。</string>
 	<key>NSContactsUsageDescription</key>
@@ -40,7 +40,7 @@
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>仅在你要求创作中心使用当前位置时访问定位信息。</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>用于发送语音消息，或在聊天与创作中心把录制的语音发送给腾讯云进行实时转文字。</string>
+	<string>用于为拍摄的视频录音、发送语音消息，或在聊天与创作中心把录制的语音发送给腾讯云进行实时转文字。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>用于将你选择保存的图片或视频作品添加到手机相册，不会修改原文件。</string>
 	<key>NSPhotoLibraryUsageDescription</key>
