@@ -569,6 +569,7 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         MainWindow window(app);
         window.resize(1120,760);
         window.setMaiChatAccountIdProvider([owner]{return owner;});
+        window.setMaiChatNicknameProvider([] { return QStringLiteral("小麦"); });
         window.setStudioDevicesProvider([owner](auto reply){
             QJsonArray devices;
             const auto add = [&](QString id, QString name, QString im, QString platform) {
@@ -608,10 +609,10 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         QVERIFY(!window.findChild<QPushButton*>("studioEntry"));
         QMap<QString,int> numbers;
         QStringList order;
-        for (const auto& f : studio->friends()) {
+        for (const auto& f : studio->friends("小麦")) {
             order.append(f.device);
             numbers.insert(f.device, f.avatarNumber);
-            QVERIFY(f.name.startsWith("MaiStudio · "));
+            QVERIFY(f.name.startsWith("小麦 · "));
             QCOMPARE(f.platform, f.device.startsWith("mac") ? "mac" : "windows");
         }
         QCOMPARE(order, (QStringList{"mac1","mac2","win1","win2"}));
@@ -628,6 +629,11 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
             }
             QFAIL("Studio friend not present");
         };
+        QCOMPARE(studio->friendName("mac1", "   "),owner + " · MacBook Pro");
+        window.setMaiChatNicknameProvider([] { return QStringLiteral("  新昵称  "); });
+        QCOMPARE(directory->item(0)->data(Qt::AccessibleTextRole).toString(),"新昵称 · MacBook Pro");
+        window.setMaiChatNicknameProvider([] { return QStringLiteral("小麦"); });
+        QCOMPARE(directory->item(2)->data(Qt::AccessibleTextRole).toString(),"小麦 · Windows 工作站");
         shot("contacts");
         openFriend("ms_mac");
         QCOMPARE(fixture->last["kind"].toString(),"list");

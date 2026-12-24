@@ -70,6 +70,7 @@ struct StudioDeviceAvatar: View {
 // The directory owns the roster. Tapping a friend opens only that
 // installation's sessions, without another device-selection screen.
 struct StudioFriendRows: View {
+    let nickname: String
     @ObservedObject var inbox: StudioInbox
 
     var body: some View {
@@ -77,9 +78,9 @@ struct StudioFriendRows: View {
             let device = friend.device
             let count = inbox.unread.filter { $0.key.device == device.id }.values.reduce(0, +)
             NavigationLink {
-                StudioSessionsView(inbox: inbox, device: device)
+                StudioSessionsView(nickname: nickname, inbox: inbox, device: device)
             } label: {
-                ContactRow(contact: RemoteIMContact(userID: device.imUserId, displayName: inbox.friendName(device)),
+                ContactRow(contact: RemoteIMContact(userID: device.imUserId, displayName: inbox.friendName(device, nickname: nickname)),
                            selected: false, presenceStatus: .unknown,
                            studioAvatar: StudioDeviceAvatar(platform: device.avatarPlatform,
                                                             number: friend.number))
@@ -93,6 +94,7 @@ struct StudioFriendRows: View {
 }
 
 private struct StudioSessionsView: View {
+    let nickname: String
     @ObservedObject var inbox: StudioInbox
     let device: StudioRoster.Device
 
@@ -116,7 +118,7 @@ private struct StudioSessionsView: View {
                 }.accessibilityIdentifier("studio-session-" + key)
             }
         }
-        .navigationTitle(inbox.friendName(device))
+        .navigationTitle(inbox.friendName(device, nickname: nickname))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             Button { inbox.list(device.id) } label: { Label("刷新会话", systemImage: "arrow.clockwise") }

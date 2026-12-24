@@ -203,7 +203,7 @@ bool StudioSessions::persist(const QString& id) {
     return false;
 }
 
-QString StudioSessions::friendName(const QString& id) const {
+QString StudioSessions::friendName(const QString& id, const QString& nickname) const {
     const auto device = devices_.value(id);
     const auto display = device.name.trimmed().isEmpty() ? device.platform : device.name.trimmed();
     QStringList matches;
@@ -212,11 +212,14 @@ QString StudioSessions::friendName(const QString& id) const {
     for (auto it = devices_.cbegin(); it != devices_.cend(); ++it)
         if (active(it.key()) && it->name == device.name)
             matches.append(it.key());
-    const auto title = tr("MaiStudio · %1").arg(display);
+    // Use the authenticated owner's nickname, just like the Studio sidebar.
+    // Neither this presentation value nor the hostname identifies a room.
+    const auto label = nickname.trimmed();
+    const auto title = (label.isEmpty() ? owner_ : label) + QStringLiteral(" · ") + display;
     return matches.size() > 1 ? title + tr(" (%1)").arg(matches.indexOf(id) + 1) : title;
 }
 
-QList<StudioSessions::Friend> StudioSessions::friends() const {
+QList<StudioSessions::Friend> StudioSessions::friends(const QString& nickname) const {
     QList<Friend> result;
     QMap<QString, int> counts;
     for (const auto& room : rooms_)
@@ -234,7 +237,7 @@ QList<StudioSessions::Friend> StudioSessions::friends() const {
         int ordinal = 0;
         for (const auto& id : group.value()) {
             const int number = group->size() > 1 ? ++ordinal : 0;
-            result.append({id, devices_.value(id).im, friendName(id), group.key(), counts.value(id), number});
+            result.append({id, devices_.value(id).im, friendName(id, nickname), group.key(), counts.value(id), number});
         }
     }
     return result;

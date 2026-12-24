@@ -36,8 +36,8 @@ class StudioSessions final : public QObject {
         int unread = 0;
         int avatarNumber = 0;
     };
-    QList<Friend> friends() const;
-    QString friendName(const QString& device) const;
+    QList<Friend> friends(const QString& nickname) const;
+    QString friendName(const QString& device, const QString& nickname) const;
     void setReading(bool reading);
   signals:
     void changed();

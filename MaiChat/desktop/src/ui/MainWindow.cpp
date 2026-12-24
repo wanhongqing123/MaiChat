@@ -3017,6 +3017,7 @@ void MainWindow::buildUi() {
       self->nicknameDraftPending_ = false;
       self->pendingNicknameDraft_.clear();
       self->refreshSettings();
+      self->updateStudio();
     });
   });
   auto* accountHeading = new QLabel(QStringLiteral("账号安全"), settingsPanel);
@@ -4755,7 +4756,8 @@ void MainWindow::refreshContactDirectory() {
   // The roster grants a device its own friend row, not an extra generic
   // MaiStudio entry. A mirrored Tencent contact must not appear a second time.
   QSet<QString> managed;
-  for (const auto& friendRow : studio_->friends()) {
+  const auto nickname = maiChatNicknameProvider_ ? maiChatNicknameProvider_() : QString();
+  for (const auto& friendRow : studio_->friends(nickname)) {
     auto* item = makeContactItem(RemoteIMContact{friendRow.im, friendRow.name});
     item->setData(StudioDeviceRole, friendRow.device);
     item->setData(StudioPlatformRole, friendRow.platform);
@@ -5068,6 +5070,7 @@ void MainWindow::setMaiChatAccountIdProvider(std::function<QString()> provider) 
 void MainWindow::setMaiChatNicknameProvider(std::function<QString()> provider) {
   maiChatNicknameProvider_ = std::move(provider);
   refreshSettings();
+  updateStudio();
 }
 
 void MainWindow::setMaiChatNicknameUpdater(
@@ -9694,7 +9697,8 @@ void MainWindow::updateStudio() {
     showContactsPage();
     return;
   }
-  const auto name = studio_->friendName(studio_->currentDevice());
+  const auto name = studio_->friendName(studio_->currentDevice(),
+                                        maiChatNicknameProvider_ ? maiChatNicknameProvider_() : QString());
   studioHeading_->setText(name);
   studioHeading_->setToolTip(name);
   studioNotice_->setText(studio_->notice());

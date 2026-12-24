@@ -227,9 +227,12 @@ final class StudioInbox: ObservableObject {
 
     // One authorized installation represents one managed friend. Names are
     // presentation only; routing and persistence always keep the device ID.
-    func friendName(_ device: StudioRoster.Device) -> String {
+    // Match MaiStudio's owner profile. The public account ID is the fallback,
+    // never the installation's opaque IM identity.
+    func friendName(_ device: StudioRoster.Device, nickname: String) -> String {
+        let display = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = device.deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let title = "MaiStudio · " + (name.isEmpty ? device.platform : name)
+        let title = (display.isEmpty ? owner : display) + " · " + (name.isEmpty ? device.platform : name)
         let matches = devices.filter { $0.active && $0.deviceName == device.deviceName }.map(\.id).sorted()
         guard matches.count > 1, let index = matches.firstIndex(of: device.id) else { return title }
         return title + " (\(index + 1))"

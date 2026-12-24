@@ -356,7 +356,7 @@ private struct ContactList: View {
             List {
                 Group {
                     if appState.hasUnifiedAccount {
-                        StudioFriendRows(inbox: studio)
+                        StudioFriendRows(nickname: appState.maiChatNickname, inbox: studio)
                     }
                     if !appState.pendingFriendRequests.isEmpty {
                         Section("好友申请") {

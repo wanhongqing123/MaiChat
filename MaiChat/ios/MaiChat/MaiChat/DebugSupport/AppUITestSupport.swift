@@ -20,7 +20,7 @@ private struct StudioLoopbackScanner: View {
         Group {
             if ready {
                 NavigationStack {
-                    List { StudioFriendRows(inbox: inbox) }
+                    List { StudioFriendRows(nickname: "小麦", inbox: inbox) }
                         .navigationTitle("好友列表")
                         .task(id: scan) {
                             guard !scan else { return }

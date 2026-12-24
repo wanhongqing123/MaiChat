@@ -18,11 +18,14 @@ struct StudioInboxTest {
         try inbox.install(roster, owner: "account", login: "phone")
         // Both computers deliberately use the same hostname. Their labels
         // must stay distinct even after the server returns the reverse order.
-        let names = peers.map { inbox.friendName($0) }
+        let names = peers.map { inbox.friendName($0, nickname: "小麦") }
         precondition(Set(names).count == peers.count)
+        precondition(names.allSatisfy { $0.hasPrefix("小麦 · 测试设备") })
+        precondition(inbox.friendName(peers[0], nickname: "  ").hasPrefix("account · 测试设备"))
+        precondition(inbox.friendName(peers[0], nickname: " 新昵称 ").hasPrefix("新昵称 · 测试设备"))
         try inbox.install(StudioRoster(appId: "maistudio", ownerId: "account", human: "phone",
             devices: Array(peers.reversed()), mock: nil), owner: "account", login: "phone")
-        precondition(peers.map { inbox.friendName($0) } == names)
+        precondition(peers.map { inbox.friendName($0, nickname: "小麦") } == names)
         precondition(inbox.friends.map(\.number) == [1, 2])
         let pc = StudioRoster.Device(deviceId: "00", deviceName: "测试设备", platform: "windows",
                                     imUserId: "im-pc", expires: peers[0].expires)
