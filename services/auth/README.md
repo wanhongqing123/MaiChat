@@ -948,7 +948,7 @@ node --test account-model-keys.test.js service.test.js server.test.js
 
 1. Electron 调用 `POST /v1/auth/studio/request`。传入 `app_id=maistudio`、独立安装的 `device_id`、`device_name`、`platform`（mac、windows 或 linux）、`code_challenge`。客户端用 32 字节随机数生成 verifier，对原始字节求 SHA-256 得到 challenge，两者都用无填充 Base64URL。返回 `request_id`、`qr_png_base64`、六位字符串 `display_code` 和 `expires_in=120`。二维码仅含 `maichat://auth/studio?request_id=<UUID>`。
 2. 测试进程向 `POST /__test/phone` 发送空对象，取得同一模拟手机会话的 `access_token`，只在内存作为 Bearer 使用。模拟器测试用的 `POST /v1/test/studio-phone` 与其等价。两个入口只在 studio-local.js 内注册。
-3. 手机以 Bearer 访问 `GET /v1/auth/studio/request/<UUID>`。仅首次扫码的手机会话可决定该请求。核对设备、应用和显示码后，向 `POST /v1/auth/studio/approve` 或 `deny` 提交 `request_id` 与字符串 `display_code`。手机通过 `GET /v1/auth/studio/devices` 刷新当前主账号的有效设备，响应含 `app_id/owner_id/human/devices`，各项含 `device_id/device_name/platform/im_user_id/expires`。
+3. 手机以 Bearer 访问 `GET /v1/auth/studio/request/<UUID>`。仅首次扫码的手机会话可决定该请求。核对设备、应用和显示码后，向 `POST /v1/auth/studio/approve` 或 `deny` 提交 `request_id` 与字符串 `display_code`。已登录的手机、Mac 或 Windows 通过 `GET /v1/auth/studio/devices` 刷新当前主账号的有效设备，响应含 `app_id/owner_id/human/devices`，各项含 `device_id/device_name/platform/im_user_id/expires`。
 4. Electron 以 `app_id/device_id/request_id/verifier` 调用 `POST /v1/auth/studio/claim` 或 `cancel`。202 的 status 为 pending、scanned 或 denied，denied 终止轮询。超时、取消及已消费返回 410。200 仅领取一次，返回 `app_id/device_id/owner_id` 和 `im`，包含 `sdkAppId/self/human/peers/sig/expires`，expires 为 Unix 毫秒。peers 是其他有效 Studio 设备 ID 到 IM 身份的映射。隔离服务额外返回 `im.mock=true`，设备列表顶层也带 `mock=true`，严禁连接腾讯。
 5. 真实账号服务默认关闭此功能。独立测试环境需事先准备 HTTPS 测试域名、隔离数据库、专用腾讯 IM 应用和测试主账号。在该环境配置 `MAICHAT_STUDIO_ENABLED=1` 才会启用真实适配器，使用现有的服务端腾讯账号导入、双向好友和签名配置。两端必须指向同一测试环境。真机当前的账号地址仍需为测试构建单独指定，手机上的 127.0.0.1 不指向开发电脑。不要在生产环境运行隔离脚本。
 

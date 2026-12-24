@@ -57,8 +57,6 @@ function createStudio({ db, now, sdkAppId, imSecret, ipHash, validBase64Url32, m
 
   function phone(path, b, session) {
     if (!mobile.has(session.device_slot)) return forbidden();
-    if (path === 'devices') return json(200, { app_id: app, owner_id: session.account_id,
-      human: session.im_user_id, devices: roster(session.user_id), ...(mock ? { mock: true } : {}) });
     const scan = path.startsWith('request/');
     const id = scan ? path.slice(8) : b.request_id;
     if (!validRequest(id)) return bad();
@@ -159,7 +157,15 @@ function createStudio({ db, now, sdkAppId, imSecret, ipHash, validBase64Url32, m
   return async (method, path, b, ip, session) => {
     if ((method === 'GET' && (path.startsWith('request/') || path === 'devices')) ||
         (method === 'POST' && ['approve','deny'].includes(path))) {
-      if (!session) return json(401, { error: 'Mobile session required' });
+      if (!session) return json(401, { error: 'Authentication required' });
+      // A verified desktop can read its own roster. Only mobile sessions can
+      // scan, bind a request or authorize a new installation.
+      if (path === 'devices') {
+        if (!mobile.has(session.device_slot) && !['mac', 'windows'].includes(session.device_slot))
+          return forbidden();
+        return json(200, { app_id: app, owner_id: session.account_id, human: session.im_user_id,
+          devices: roster(session.user_id), ...(mock ? { mock: true } : {}) });
+      }
       return db.transaction(() => phone(path,b,session)).immediate();
     }
     if (method !== 'POST' || !['request','claim','cancel'].includes(path))

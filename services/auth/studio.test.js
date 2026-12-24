@@ -32,17 +32,17 @@ function fixture(t, options = {}) {
     assert.equal(r.statusCode,200);
     return r.body.access_token;
   }
-  async function scan(token,id,app='studio') {
+  async function scan(token,id,app='studio',platform='mac') {
     const {start,poll}=proof(id);
-    const r=await call(app+'/request',start);
+    const r=await call(app+'/request',{...start,platform});
     assert.equal(r.statusCode,200);
     const {request_id,display_code}=r.body;
     const info=await call(app+'/request/'+request_id,null,token);
     assert.equal(info.body.display_code,display_code);
     return { decision:{request_id,display_code}, poll:{...poll,request_id} };
   }
-  async function authorize(token,id,app='studio') {
-    const b=await scan(token,id,app);
+  async function authorize(token,id,app='studio',platform='mac') {
+    const b=await scan(token,id,app,platform);
     assert.equal((await call(app+'/approve',b.decision,token)).statusCode,200);
     const r=await call(app+'/claim',b.poll);
     assert.equal(r.statusCode,200);
@@ -52,7 +52,7 @@ function fixture(t, options = {}) {
 }
 
 test('isolated phone approves a single Studio installation without evicting Mac or sharing owners',async t=>{
-  const {call,login,authorize,links}=fixture(t);
+  const {call,login,authorize,links,scan}=fixture(t);
   const a=await login(), b=await login('13900000002');
   const mac=await authorize(a,'original','desktop');
   const first=await authorize(a,'studio-a'), second=await authorize(a,'studio-b');
@@ -67,7 +67,22 @@ test('isolated phone approves a single Studio installation without evicting Mac 
   assert.equal((await authorize(a,'studio-a')).im.self,first.im.self);
   assert.equal((await call('studio/devices',null,a)).body.devices.length,2);
   assert.equal((await call('me',null,mac.access_token)).statusCode,200);
-  assert.equal((await call('studio/devices',null,mac.access_token)).statusCode,403);
+  const win=await authorize(a,'pc','desktop','windows');
+  const waiting=await scan(a,'pending');
+  for (const desktop of [mac,win]) {
+    const devices=await call('studio/devices',null,desktop.access_token);
+    assert.equal(devices.statusCode,200);
+    assert.equal(devices.body.owner_id,first.owner_id);
+    assert.equal(devices.body.human,first.im.human);
+    assert.deepEqual(devices.body.devices.map(d=>d.im_user_id),[first.im.self,second.im.self]);
+    for(const op of ['approve','deny']) {
+      assert.equal((await call('studio/'+op,waiting.decision,desktop.access_token)).statusCode,403);
+    }
+    assert.equal((await call('studio/request/'+waiting.poll.request_id,null,desktop.access_token)).statusCode,403);
+  }
+  await call('logout',{},mac.access_token);
+  assert.equal((await call('studio/devices',null,mac.access_token)).statusCode,401);
+  assert.equal((await call('studio/devices')).statusCode,401);
 });
 
 test('scanner, code, app, verifier, device, decision and expiry are bound',async t=>{
