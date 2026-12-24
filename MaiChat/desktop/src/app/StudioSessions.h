@@ -25,7 +25,7 @@ class StudioSessions final : public QObject {
     QString title() const;
     QList<RemoteIMMessage> messages() const;
     struct Item {
-        QString key, title, detail;
+        QString key, sessionId, title, detail;
         int unread = 0;
     };
     QList<Item> entries() const;

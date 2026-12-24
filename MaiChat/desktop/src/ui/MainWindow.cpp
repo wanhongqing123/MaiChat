@@ -6,6 +6,7 @@
 #include "ui/UiPalette.h"
 #include "connector/HostCodexPage.h"
 #include "ui/MainWindow.h"
+#include "../../../Presentation/MaiStudioSessionIcon.h"
 #include "MaiCodexCredentialBridge.h"
 #include "ui/MessageContextMenu.h"
 #include "ui/ConversationHistoryTrigger.h"
@@ -753,6 +754,43 @@ public:
 // 通讯录分组表头的行高。比联系人行矮一截：它是分隔物，不是内容，
 // 做成同高会让一列看起来全是等价的条目，反而看不出层次。
 constexpr int kContactGroupHeaderHeight = 30;
+
+// Draw the same 32-unit robot as Studio without rasterizing at a fixed DPI.
+// Only the raw Studio session ID selects a color; the local room key is scoped
+// to the receiving device and must not affect the avatar.
+class StudioSessionIcon final : public QWidget {
+public:
+  StudioSessionIcon(const QString& sessionId, QWidget* parent)
+      : QWidget(parent), colors_(maiStudioSessionColors(sessionId.toUtf8().constData())) {
+    setObjectName("studioSessionIcon");
+    setFixedSize(UiZoom::s(36), UiZoom::s(36));
+  }
+
+protected:
+  void paintEvent(QPaintEvent*) override {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    painter.scale(width() / 36.0, height() / 36.0);
+    painter.setBrush(QColor::fromRgb(colors_.background));
+    painter.drawRoundedRect(QRectF(0, 0, 36, 36), 10, 10);
+    painter.translate(3, 3);
+    painter.scale(30.0 / 32, 30.0 / 32);
+    painter.setBrush(QColor::fromRgb(colors_.foreground));
+    painter.drawRect(QRectF(15, 4, 2, 6));
+    painter.drawEllipse(QPointF(16, 4), 2.4, 2.4);
+    painter.drawRoundedRect(QRectF(3, 8, 26, 20), 8, 8);
+    painter.drawRoundedRect(QRectF(0, 14, 32, 8), 3, 3);
+    painter.setBrush(QColor(20, 34, 73, 158));
+    painter.drawRoundedRect(QRectF(6, 12, 20, 12), 6, 6);
+    painter.setBrush(Qt::white);
+    for (const double x : {10.75, 18.75})
+      painter.drawRoundedRect(QRectF(x, 15.35, 2.5, 5.5), 1.25, 1.25);
+  }
+
+private:
+  const MaiStudioSessionColors colors_;
+};
 
 // Studio computers use the authenticated platform rather than the ordinary
 // avatar atlas. Keep the number on the icon, away from the red unread count.
@@ -9714,9 +9752,8 @@ void MainWindow::updateStudio() {
     content->setAttribute(Qt::WA_TransparentForMouseEvents);
     auto* line = new QHBoxLayout(content);
     line->setContentsMargins(12, 6, 12, 6);
-    auto* icon = new QLabel(content);
-    icon->setPixmap(QIcon(":/maichat/icons/terminal-2.svg").pixmap(UiZoom::s(20),UiZoom::s(20)));
-    line->addWidget(icon);
+    line->setSpacing(UiZoom::s(12));
+    line->addWidget(new StudioSessionIcon(item.sessionId, content));
     auto* labels = new QVBoxLayout;
     labels->setSpacing(2);
     auto addLabel = [&](const QString& value, bool secondary) {

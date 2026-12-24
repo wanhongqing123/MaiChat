@@ -75,6 +75,9 @@ final class DesktopLoginUITests: XCTestCase {
                 try tap(dev)
                 XCTAssertTrue(has("产品设计"))
                 XCTAssertTrue(has("小麦 · MacBook Pro"))
+                for key in ["daily", "design", "fixture", "launch", "mobile", "other"] {
+                    XCTAssertTrue(app.buttons["studio-session-" + key].exists)
+                }
                 shot("studio-sessions")
                 try tap("studio-session-fixture")
                 let input = app.descendants(matching: .any)["studio-input"].firstMatch

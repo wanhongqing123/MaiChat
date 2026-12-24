@@ -3,6 +3,7 @@
 // 原生实现和资源所有权仍由对应 C++／Objective-C 文件管理。
 #include "../../../MobileAgentAdapter/MaiMobileAgent.h"
 #include "../../../Conversation/MaiTextCapsule.h"
+#include "../../../Presentation/MaiStudioSessionIcon.h"
 #include "../../../MobileAgentAdapter/MaiMobileToolHost.h"
 #include "../../../MobileAgentAdapter/MaiAppStorageBridge.h"
 #include "../../../MobileAgentAdapter/MaiLocalInference.h"

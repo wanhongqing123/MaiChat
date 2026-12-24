@@ -93,6 +93,42 @@ struct StudioFriendRows: View {
     }
 }
 
+// Use the Session's wire ID, just as MaiStudio does. Render at the display
+// scale, leaving the title and unread count as the accessible content.
+private struct StudioSessionIcon: View {
+    let sessionID: String
+
+    private func color(_ rgb: UInt32) -> Color {
+        Color(.sRGB, red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255,
+              blue: Double(rgb & 255) / 255)
+    }
+
+    var body: some View {
+        let palette = maiStudioSessionColors(sessionID)
+        let shell = color(palette.foreground)
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(color(palette.background))
+            .frame(width: 36, height: 36)
+            .overlay {
+                Canvas { context, size in
+                    context.scaleBy(x: size.width / 32, y: size.height / 32)
+                    func part(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r: CGFloat, _ fill: Color) {
+                        let rect = CGRect(x: x, y: y, width: w, height: h)
+                        context.fill(Path(roundedRect: rect, cornerRadius: r), with: .color(fill))
+                    }
+                    part(15, 4, 2, 6, 0, shell)
+                    part(13.6, 1.6, 4.8, 4.8, 2.4, shell)
+                    part(3, 8, 26, 20, 8, shell)
+                    part(0, 14, 32, 8, 3, shell)
+                    part(6, 12, 20, 12, 6, color(0x142249).opacity(0.62))
+                    part(10.75, 15.35, 2.5, 5.5, 1.25, .white)
+                    part(18.75, 15.35, 2.5, 5.5, 1.25, .white)
+                }.frame(width: 30, height: 30)
+            }
+            .accessibilityHidden(true)
+    }
+}
+
 private struct StudioSessionsView: View {
     let nickname: String
     @ObservedObject var inbox: StudioInbox
@@ -114,7 +150,14 @@ private struct StudioSessionsView: View {
                 NavigationLink {
                     StudioConversationView(inbox: inbox, address: address)
                 } label: {
-                    Text(inbox.sessions[device.id]?[key] ?? key).badge(inbox.unread[address] ?? 0)
+                    HStack(spacing: 12) {
+                        StudioSessionIcon(sessionID: key)
+                        Text(verbatim: inbox.sessions[device.id]?[key] ?? key)
+                            .font(AppTypography.body)
+                            .lineLimit(2)
+                    }
+                    .padding(.vertical, 4)
+                    .badge(inbox.unread[address] ?? 0)
                 }.accessibilityIdentifier("studio-session-" + key)
             }
         }

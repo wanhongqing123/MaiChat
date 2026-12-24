@@ -293,7 +293,7 @@ QList<StudioSessions::Item> StudioSessions::entries() const {
                              : rows.isEmpty()
                                  ? QString()
                                  : rows.last().toObject()["text"].toString().simplified().left(54);
-        result.append({it.key(), r["title"].toString(), preview, r["unread"].toInt()});
+        result.append({it.key(), r["session"].toString(), r["title"].toString(), preview, r["unread"].toInt()});
     }
     std::sort(result.begin(), result.end(),
               [](const Item& a, const Item& b) { return a.title.localeAwareCompare(b.title) < 0; });

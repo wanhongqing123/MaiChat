@@ -590,8 +590,11 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         auto* studio=window.findChild<StudioSessions*>();
         auto* list=window.findChild<QListWidget*>("studioList");
         auto click=[&](const char* name){ auto* b=window.findChild<QAbstractButton*>(name); QVERIFY(b); b->click(); };
-        auto choose=[&](int n){
-            auto* item=list->item(n); QVERIFY(item);
+        auto choose=[&](const QString& id){
+            const auto entries=studio->entries();
+            auto it=std::find_if(entries.cbegin(),entries.cend(),[&](const auto& entry){return entry.sessionId==id;});
+            QVERIFY(it!=entries.cend());
+            auto* item=list->item(int(it-entries.cbegin())); QVERIFY(item);
             QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,list->visualItemRect(item).center());
             QTest::qWait(60);
         };
@@ -639,27 +642,49 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         QCOMPARE(fixture->last["kind"].toString(),"list");
         QCOMPARE(fixture->lastPeer,"ms_mac");
         const auto query=fixture->last["id"].toString();
-        fixture->receive("session","s1","A · 产品设计",query);
-        fixture->receive("session","s2","B · 周报汇总",query);
-        fixture->receive("end","catalog","sessions",query);
-        QCOMPARE(list->count(),2);
+        auto publishCatalog = [&](const QString& request, const QString& title) {
+            fixture->receive("session","fixture",title,request);
+            fixture->receive("session","other","周报汇总",request);
+            fixture->receive("session","daily","每日代码巡检",request);
+            fixture->receive("session","design","视频分镜",request);
+            fixture->receive("session","launch","版本发布",request);
+            fixture->receive("session","mobile","客户端开发",request);
+            fixture->receive("end","catalog","sessions",request);
+        };
+        publishCatalog(query,"产品设计");
+        QCOMPARE(list->count(),6);
+        auto avatars=[&] {
+            QMap<QString,QImage> result;
+            for (int n=0;n<list->count();++n) {
+                auto* row=list->item(n);
+                auto* icon=list->itemWidget(row)->findChild<QWidget*>("studioSessionIcon");
+                if (icon) result.insert(row->data(Qt::UserRole).toString(),icon->grab().toImage());
+            }
+            return result;
+        };
+        const auto original=avatars();
+        QCOMPARE(original.size(),6);
+        QSet<QRgb> tints;
+        for (const auto& icon:original)
+            tints.insert(icon.pixel(icon.width()/2,icon.height()/12));
+        QCOMPARE(tints.size(),6);
         shot("sessions");
-        choose(0);
+        choose("fixture");
         QVERIFY(editor->isVisible());
         if (pass) {
             QCOMPARE(studio->messages().size(),6);
             QCOMPARE(editor->toPlainText(),"A 草稿");
-            choose(1);
+            choose("other");
             QCOMPARE(editor->toPlainText(),"B 草稿");
             QVERIFY(studio->messages().isEmpty());
             click("studioBack");
             openFriend("ms_win");
             QCOMPARE(fixture->lastPeer, "ms_win");
             const auto other = fixture->last["id"].toString();
-            fixture->receive("session","s1","另一台的设计",other,"ms_win","win1");
+            fixture->receive("session","fixture","另一台的设计",other,"ms_win","win1");
             fixture->receive("end","catalog","sessions",other,"ms_win","win1");
             QCOMPARE(list->count(),1);
-            choose(0);
+            choose("fixture");
             QVERIFY(studio->messages().isEmpty());
             QVERIFY(editor->toPlainText().isEmpty());
             editor->setPlainText("独立消息");
@@ -672,29 +697,29 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         send->click();
         QCOMPARE(fixture->last["kind"].toString(),"input");
         const auto id=fixture->last["id"].toString();
-        fixture->receive("receipt","s1","已收到",id);
-        fixture->receive("progress","s1",R"({"state":"running"})",id);
+        fixture->receive("receipt","fixture","已收到",id);
+        fixture->receive("progress","fixture",R"({"state":"running"})",id);
         QVERIFY(studio->messages().first().text.contains("执行中"));
-        fixture->receive("result","s1","手机回包","phone-only");
-        fixture->receive("result","s1","冒用身份",id,"untrusted");
-        fixture->receive("result","s2","串会话",id);
-        fixture->receive("result","s1","串设备",id,"ms_win","win1");
+        fixture->receive("result","fixture","手机回包","phone-only");
+        fixture->receive("result","fixture","冒用身份",id,"untrusted");
+        fixture->receive("result","other","串会话",id);
+        fixture->receive("result","fixture","串设备",id,"ms_win","win1");
         QCOMPARE(studio->messages().size(),1);
         editor->setPlainText("A 草稿");
-        choose(1);
+        choose("other");
         QVERIFY(editor->toPlainText().isEmpty());
         editor->setPlainText("B 草稿");
-        fixture->receive("result","s1","本周进展\n\n- 完成原型评审\n- 更新交付计划",id);
-        fixture->receive("progress","s1",R"({"state":"running"})",id);
+        fixture->receive("result","fixture","本周进展\n\n- 完成原型评审\n- 更新交付计划",id);
+        fixture->receive("progress","fixture",R"({"state":"running"})",id);
         QCOMPARE(studio->unread(),1);
         QVERIFY(studio->messages().isEmpty());
-        choose(0);
+        choose("fixture");
         QCOMPARE(studio->unread(),0);
         QCOMPARE(editor->toPlainText(),"A 草稿");
         QVERIFY(studio->messages().first().text.contains("已完成"));
         shot("chat");
-        fixture->receive("attachment","s1","产品示意图",id,"ms_mac","mac1",imagePath,"image");
-        fixture->receive("attachment","s1","本周交付文件",{},"ms_mac","mac1",path);
+        fixture->receive("attachment","fixture","产品示意图",id,"ms_mac","mac1",imagePath,"image");
+        fixture->receive("attachment","fixture","本周交付文件",{},"ms_mac","mac1",path);
         QCOMPARE(studio->messages().size(),4);
         QVERIFY(studio->messages().last().hasFile);
         QVERIFY(studio->messages().at(2).hasImage);
@@ -710,7 +735,7 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
             QCOMPARE(envelope["namespace"].toString(),"multi-ai-code");
             QCOMPARE(envelope["version"].toInt(),2);
             QCOMPARE(envelope["attachment"].toObject()["kind"].toString(),source==path?"file":"image");
-            QCOMPARE(envelope["studio"].toObject()["to"].toObject()["session"].toString(),"s1");
+            QCOMPARE(envelope["studio"].toObject()["to"].toObject()["session"].toString(),"fixture");
             QFile sent(fixture->file), original(source);
             QVERIFY(sent.open(QIODevice::ReadOnly) && original.open(QIODevice::ReadOnly));
             QCOMPARE(sent.readAll(),original.readAll());
@@ -720,10 +745,9 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         const auto refreshed=fixture->last["id"].toString();
         QVERIFY(refreshed!=query);
         fixture->receive("session","s3","过期目录",query);
-        fixture->receive("session","s1","A · 产品设计",refreshed);
-        fixture->receive("session","s2","B · 周报汇总",refreshed);
-        fixture->receive("end","catalog","sessions",refreshed);
-        QCOMPARE(list->count(),2);
+        publishCatalog(refreshed,"重新命名的设计");
+        QCOMPARE(list->count(),6);
+        QCOMPARE(avatars(),original);
         QCOMPARE(editor->toPlainText(),"A 草稿");
         QVERIFY(app.chatState().messagesWith("friend").isEmpty());
         fixture->emitIncomingText("friend","只属于普通聊天");

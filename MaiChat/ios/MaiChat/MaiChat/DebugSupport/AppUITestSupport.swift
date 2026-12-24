@@ -74,6 +74,13 @@ private struct StudioLoopbackScanner: View {
             if f.kind == "list" {
                 try receive("session", "fixture", f.to.device == "second-pc" ? "另一台的设计" : "产品设计")
                 try receive("session", "other", "周报汇总")
+                // Exercise the six Studio avatar hues with fixed wire identities.
+                if f.to.device != "second-pc" {
+                    try receive("session", "daily", "每日代码巡检")
+                    try receive("session", "design", "视频分镜")
+                    try receive("session", "launch", "版本发布")
+                    try receive("session", "mobile", "客户端开发")
+                }
                 try receive("end", "catalog", "sessions")
             } else if f.kind == "input" {
                 try receive("receipt", f.to.session, "已接收")
