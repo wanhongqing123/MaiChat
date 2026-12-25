@@ -217,30 +217,35 @@ SharedSkiaEngine &SharedEngine() {
     SharedSkiaEngine &engine = SharedEngine();
     if (!engine.context || !engine.recorder || !engine.renderer) return;
     _laidWidth = width;
+    const CGFloat scale = self.contentScaleFactor > 0 ? self.contentScaleFactor : UIScreen.mainScreen.scale;
     engine.renderer->setWidth(static_cast<float>(width));
     const float height = engine.renderer->layout(_rows);
-    const int pixelWidth = static_cast<int>(width);
-    const int pixelHeight = static_cast<int>(ceilf(height));
+    const int pixelWidth = static_cast<int>(lround(width * scale));
+    const int pixelHeight = static_cast<int>(ceilf(height * scale));
     if (pixelWidth <= 0 || pixelHeight <= 0) return;
     _contentView.frame = CGRectMake(0, 0, width, height);
     self.contentSize = CGSizeMake(width, height);
-    const SkImageInfo info = SkImageInfo::MakeN32Premul(pixelWidth, pixelHeight, SkColorSpace::MakeSRGB());
+    // 画布按物理像素创建，绘制时缩放按逻辑点排版，避免 3x 屏幕上字体被拉伸失真。
+    const SkImageInfo info = SkImageInfo::MakeN32Premul(pixelWidth, pixelHeight);
     auto surface = SkSurfaces::RenderTarget(engine.recorder.get(), info);
     if (!surface) return;
     SkCanvas *canvas = surface->getCanvas();
     canvas->clear(SK_ColorWHITE);
+    canvas->scale(scale, scale);
     engine.renderer->draw(canvas);
+    auto snapshot = surface->makeImageSnapshot();
     auto recording = engine.recorder->snap();
-    if (!recording) return;
+    if (!snapshot || !recording) return;
     skgpu::graphite::InsertRecordingInfo insert;
     insert.fRecording = recording.get();
     if (engine.context->insertRecording(insert) != skgpu::graphite::InsertStatus::kSuccess) return;
-    engine.context->submit(skgpu::graphite::SyncToCpu::kYes);
-    auto snapshot = surface->makeImageSnapshot();
-    if (!snapshot) return;
+    if (!engine.context->submit(skgpu::graphite::SyncToCpu::kYes)) return;
+    // 回读成 RGBA，和 CGImage 的 kCGImageAlphaPremultipliedLast 字节序一致；先提交再读，避免读到未初始化的纹理（洋红）。
+    const SkImageInfo readInfo = SkImageInfo::Make(pixelWidth, pixelHeight, kRGBA_8888_SkColorType,
+                                                   kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
     struct Readback { __unsafe_unretained MaiSkiaListView *view; int width; int height; };
     auto *pending = new Readback{self, pixelWidth, pixelHeight};
-    engine.context->asyncRescaleAndReadPixels(snapshot.get(), info, SkIRect::MakeWH(pixelWidth, pixelHeight),
+    engine.context->asyncRescaleAndReadPixels(snapshot.get(), readInfo, SkIRect::MakeWH(pixelWidth, pixelHeight),
         SkImage::RescaleGamma::kSrc, SkImage::RescaleMode::kNearest,
         [](SkImage::ReadPixelsContext raw, std::unique_ptr<const SkImage::AsyncReadResult> result) {
             Readback *job = static_cast<Readback *>(raw);
@@ -257,7 +262,7 @@ SharedSkiaEngine &SharedEngine() {
                 CGColorSpaceCreateDeviceRGB(), kCGImageAlphaPremultipliedLast, provider, nullptr, false, kCGRenderingIntentDefault) : nullptr;
             if (provider) CGDataProviderRelease(provider);
             if (!cg) return;
-            UIImage *image = [UIImage imageWithCGImage:cg];
+            UIImage *image = [UIImage imageWithCGImage:cg scale:view.contentScaleFactor orientation:UIImageOrientationUp];
             CGImageRelease(cg);
             dispatch_async(dispatch_get_main_queue(), ^{ view->_contentView.image = image; });
         }, pending);
