@@ -3184,12 +3184,254 @@ private struct MessageListView: View {
     }
 
     var body: some View {
-        // IM 消息列表改由共用 Skia 列表绘制：MaiChat/MessageUI（同一套代码服务
-        // IM、创作中心本地、创作中心远端）。旧的 SwiftUI 行/滚动回调保留在下方待清理。
-        SkiaMessageListView(rows: RemoteIMSkiaRows.rows(from: messages), onNearTop: {
-            Task { @MainActor in _ = loadEarlierMessagesIfNeeded() }
-        })
-        .ignoresSafeArea(.container, edges: .bottom)
+        let decisionStates = approvalDecisionStates
+        let activity = appState.activity(with: peerUserID)
+        let timeline: [MessageTimelineItem] = RemoteIMToolTimelineProjection.items(messages).map { item in
+            switch item {
+            case .message(let message): return .message(message)
+            case .toolGroup(let group): return .toolGroup(group)
+            }
+        }
+            + (activity.map { [.activity($0)] } ?? [])
+        ScrollViewReader { proxy in
+            ScrollView {
+                // 当前可见页一次排版，稳定标识保留发送与翻页期间的消息行。
+                VStack(alignment: .leading, spacing: 14) {
+                    if !timeline.isEmpty {
+                        MessageHistoryStack(items: timeline) { item in
+                            switch item {
+                            case .activity(let signal):
+                                RemoteIMActivityBubble(signal: signal)
+                            case .message(let message):
+                                messageRow(message, decisionStates: decisionStates)
+                                    .background(MessageHistoryRowMarker(anchors: historyAnchors, keys: [message.id.uuidString]))
+                            case .toolGroup(let group):
+                                toolGroupRow(group, decisionStates: decisionStates)
+                            }
+                        }
+                    }
+                    Color.clear.frame(height: 1).id("message-list-bottom")
+                        .background(MessageScrollPositionReader(
+                            restoreInitialScrollableHistory: !messages.isEmpty &&
+                                searchTargetMessageID == nil,
+                            allowsBottomFollowing: !scrollIntent.userBrowsedHistory &&
+                                searchTargetMessageID == nil,
+                            bottomCorrectionRequest: bottomCorrectionRequest,
+                            userScrollAwayThreshold: 60,
+                            minimumOlderDragDistance: 24,
+                            olderPrefetchDistance: 1,
+                            historyPrefetchScreens: 1.5,
+                            historyAnchors: historyAnchors,
+                            historyScope: appState.remoteDiagnosticsIdentity + "|" + peerUserID + "|" + String(messageActionEpoch),
+                            historyHead: messages.first?.id.uuidString ?? "",
+                            historyIsLoading: isLoadingEarlierMessages,
+                            canLoadEarlier: isVisible && hasEarlierMessages && !isLoadingEarlierMessages,
+                            historyFill: !hasNewerMessages && searchTargetMessageID == nil &&
+                                pendingToolAnchor == nil && timeline.count < messages.count + (activity == nil ? 0 : 1)
+                                ? .scrollContent : .disabled,
+                            deferOffscreenPrepend: true,
+                            onUserInteractionBegan: { scrollIntent.userInteractionBegan(account: appState.remoteDiagnosticsAccountTag) },
+                            onUserScroll: { scrollIntent.userDidScroll() },
+                            onUserReachedTop: { loadEarlierMessagesIfNeeded() },
+                            onViewportMeasured: { content, visible, _, _, nearBottom in
+                                viewportState.record(visible: visible, nearBottom: nearBottom, content: content)
+                            }
+                        ) { nearBottom in
+                            if nearBottom && keyboardFollowIntent != false {
+                                scrollIntent.didReachLatest()
+                            }
+                        })
+                }
+                .padding(.horizontal, MessageBubbleMetrics.horizontalInset)
+                .padding(.vertical, 18)
+                .id("im-padded-timeline")
+                .background(
+                    ScrollViewKeyboardDismissInstaller { window in
+                        dismissAttachmentPanel()
+                        dismissKeyboard(in: window)
+                        if selectingMessageID != nil {
+                            finishSelectingText()
+                        }
+                    }
+                )
+            }
+            .modifier(MessageInitialScrollAnchor())
+            .accessibilityIdentifier("im-message-timeline")
+            .overlay(alignment: .topTrailing) {
+#if DEBUG && targetEnvironment(simulator)
+                if ProcessInfo.processInfo.environment["MAICHAT_IM_REVERSE_INCOMING"] == "1" {
+                    VStack {
+                        Text(scrollIntent.userBrowsedHistory ? "history" : "latest")
+                            .accessibilityIdentifier("owned-private-reading-mode")
+                        Text(navigationArrival.hasArrived ? "ready" : "arriving")
+                            .accessibilityIdentifier("owned-private-arrival")
+                    }.font(.caption2).allowsHitTesting(false).padding(.top, 60)
+                }
+#endif
+            }
+            .scrollDismissesKeyboard(.interactively)
+            // Only the message canvas is pure white in light mode; retain its
+            // existing dark surface and leave bars/composer/global page unchanged.
+            .background(AppAppearance.color(0xffffff, AppTypographyTokens.panelDarkColor),
+                        ignoresSafeAreaEdges: [])
+            .overlay(alignment: .bottomTrailing) {
+                if hasNewerMessages {
+                    Button(action: { historyAnchors.cancelPendingPrepend(); returnToLatestMessages() }) {
+                        Image(systemName: "arrow.down")
+                            .font(AppTypography.symbol(size: 17, weight: .semibold))
+                            .foregroundStyle(AppAppearance.accent)
+                            .frame(width: 44, height: 44)
+                            .background(RemoteIMStyle.panelBackground, in: Circle())
+                            .overlay(Circle().stroke(RemoteIMStyle.border, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("回到最新消息")
+                    .padding(.trailing, 16)
+                    .padding(.bottom, 16)
+                }
+            }
+            .onAppear {
+                messageActionEpoch &+= 1
+                isVisible = true
+                navigationArrival.scrollIntent = scrollIntent
+                recordHistoryLayout()
+            }
+            .onDisappear {
+                messageActionEpoch &+= 1
+                isVisible = false
+                scrollIntent.cancelPendingPositioning()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                guard isVisible, !navigationArrival.isReturning, !keyboardIsVisible,
+                      navigationArrival.composerView?.isFirstResponder == true else { return }
+                keyboardIsVisible = true
+                captureKeyboardFollowIntent(opening: true)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                guard isVisible, keyboardIsVisible else { return }
+                captureKeyboardFollowIntent(opening: false)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                if keyboardFollowIntent == true { bottomCorrectionRequest += 1 }
+                viewportState.finishKeyboardTransition()
+                keyboardFollowIntent = nil
+                keyboardTransitionOpening = nil
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+                if keyboardFollowIntent == true { bottomCorrectionRequest += 1 }
+                viewportState.finishKeyboardTransition()
+                keyboardFollowIntent = nil
+                keyboardTransitionOpening = nil
+                keyboardIsVisible = false
+            }
+            .onChange(of: appState.locallyQueuedMessageID) { id in
+                // onChange 闭包可能捕获上一轮视图的消息数组；
+                // 这里必须向当前状态模型核对，不能相信旧数组快照。
+                guard isVisible, !navigationArrival.isReturning, let id,
+                      appState.chatState.message(id: id)?.toUserID == peerUserID else { return }
+                scrollIntent.followLatest()
+                bottomCorrectionRequest += 1
+                // 满页入队可能仍有相同的行数，闭包里的末条 ID 也可能是旧的。
+                // 对齐排版后的容器底部，避免把新视频留在输入栏下方。
+                DispatchQueue.main.async {
+                    guard isVisible, !scrollIntent.userBrowsedHistory else { return }
+                    var transaction = Transaction(animation: nil)
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        proxy.scrollTo("im-padded-timeline", anchor: .bottom)
+                    }
+                }
+            }
+            .onChange(of: expandedToolMessageIDs) { _ in
+                // 补齐历史后，组首 UUID 和位置标记都可能更换。等展开状态进入
+                // 新一轮布局才恢复，避免在旧的短列表上把偏移量截为零。
+                guard let anchor = pendingToolAnchor else { return }
+                pendingToolAnchor = nil
+                DispatchQueue.main.async {
+                    guard isVisible, scrollIntent.isCurrent(anchor.generation) else { return }
+                    // SwiftUI 也要锚定补齐后的标题。仅设置 UIKit 偏移会被短页
+                    // 首次变为可滚动时的默认底部位置覆盖。
+                    var transaction = Transaction(animation: nil)
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        if anchor.preserveTop && messages.first?.id == anchor.headerID {
+                            // 第一组上方也有内容边距，直接对齐标题会丢掉这段距离。
+                            proxy.scrollTo("im-padded-timeline", anchor: .top)
+                        } else {
+                            proxy.scrollTo("tool-group-header-" + anchor.headerID.uuidString,
+                                           anchor: anchor.snapshot?.alignment ?? .top)
+                        }
+                    }
+                    anchor.position.restore(anchor.snapshot)
+                }
+            }
+            .onChange(of: messages.count) { _ in
+                recordHistoryLayout()
+                guard isVisible, !scrollIntent.userBrowsedHistory,
+                      searchTargetMessageID == nil, let latestID = timeline.last?.id else { return }
+                // 新消息完成排版后再把实际底部锚点放入可视区。
+                // 仅凭旧 contentOffset 推算底部，可能在语音发送后的尺寸更新中落到空白处。
+                DispatchQueue.main.async {
+                    guard isVisible, !scrollIntent.userBrowsedHistory,
+                          searchTargetMessageID == nil else { return }
+                    var transaction = Transaction(animation: nil)
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        proxy.scrollTo(latestID, anchor: .bottom)
+                    }
+                    bottomCorrectionRequest += 1
+                }
+            }
+            .onChange(of: hasNewerMessages) { showingOlderWindow in
+                guard !showingOlderWindow, isVisible,
+                      let latestID = messages.last?.id else { return }
+                scrollIntent.followLatest()
+                DispatchQueue.main.async {
+                    var transaction = Transaction(animation: nil)
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        scrollToReadingAnchor(latestID, proxy: proxy, anchor: .bottom)
+                    }
+                }
+            }
+            .onChange(of: searchTargetMessageID) { targetID in
+                _ = scrollToSearchTarget(proxy: proxy, targetID: targetID)
+            }
+            .onChange(of: navigationArrival.hasArrived) { arrived in
+                guard arrived else { return }
+                if !scrollToSearchTarget(proxy: proxy, targetID: searchTargetMessageID) {
+                    // Initial navigation may finish after the user's first
+                    // pan. Do not turn that newer intent back into "latest".
+                    guard !scrollIntent.hasUserInteraction(account: appState.remoteDiagnosticsAccountTag) else { return }
+                    // The initial bottom anchor and geometry reader already positioned
+                    // the padded timeline. Scrolling to the last bubble again at didShow
+                    // would remove its bottom inset in a second visible step.
+                    guard MessageInitialScrollAnchor.requiresDeferredPositioning else { return }
+                    scrollIntent.followLatest()
+                    bottomCorrectionRequest += 1
+                    if let latestID = timeline.last?.id {
+                        DispatchQueue.main.async {
+                            var transaction = Transaction(animation: nil)
+                            transaction.disablesAnimations = true
+                            withTransaction(transaction) {
+                                proxy.scrollTo(latestID, anchor: .bottom)
+                            }
+                        }
+                    }
+                }
+            }
+            .onChange(of: peerUserID) { _ in
+                viewportState.reset()
+                scrollIntent.followLatest()
+                bottomCorrectionRequest += 1
+            }
+
+        }
+        .fullScreenCover(item: $filePreviewItem) { item in
+            FullScreenFilePreviewView(item: item) {
+                filePreviewItem = nil
+            }
+        }
     }
 
     private func toolCardBinding(for messageID: UUID) -> Binding<RemoteIMToolCardPresentation> {

@@ -988,7 +988,6 @@ private struct AICalendarUITestRoot: View {
 @MainActor
 enum MaiChatUITestSupport {
     static var bypassesBootstrap: Bool {
-        if ProcessInfo.processInfo.arguments.contains("--skia-message-ui-test") { return true }
         #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("--studio-loopback-ui-test") { return true }
         if ProcessInfo.processInfo.arguments.contains("--ai-ui-test") { return true }
@@ -998,9 +997,6 @@ enum MaiChatUITestSupport {
     }
 
     static func entryView() -> AnyView? {
-        if ProcessInfo.processInfo.arguments.contains("--skia-message-ui-test") {
-            return AnyView(SkiaMessageDemoView())
-        }
         #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("--studio-loopback-ui-test") {
             return AnyView(StudioLoopbackScanner())
@@ -1115,8 +1111,6 @@ private struct MaiChatSimulatorUITestEntry: View {
                         ProcessInfo.processInfo.arguments.contains(
                             "--im-group-activation-fail-ui-test") {
                 GroupChatUITestRoot()
-            } else if ProcessInfo.processInfo.arguments.contains("--skia-message-ui-test") {
-                SkiaMessageDemoView()
             } else if ProcessInfo.processInfo.arguments.contains("--video-circle-ui-test") {
                 AIVideoCircleUITestRoot()
             } else if ProcessInfo.processInfo.arguments.contains("--cloud-drive-mixed-media-test") {
