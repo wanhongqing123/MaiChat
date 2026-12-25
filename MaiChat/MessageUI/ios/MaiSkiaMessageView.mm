@@ -84,8 +84,9 @@ SharedSkiaEngine &SharedEngine() {
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();
         if (!device) return engine;
         skgpu::graphite::MtlBackendContext backend;
-        backend.fDevice.reset((__bridge CFTypeRef)device);
-        backend.fQueue.reset((__bridge CFTypeRef)[device newCommandQueue]);
+        // sk_cfp 的 reset() 是 adopt，不增加引用；用 __bridge_retained 把所有权交给 sk_cfp。
+        backend.fDevice.reset((__bridge_retained CFTypeRef)device);
+        backend.fQueue.reset((__bridge_retained CFTypeRef)[device newCommandQueue]);
         skgpu::graphite::ContextOptions options;
         engine.context = skgpu::graphite::ContextFactory::MakeMetal(backend, options);
         if (!engine.context) return engine;
