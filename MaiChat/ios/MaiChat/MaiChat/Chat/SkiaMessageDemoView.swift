@@ -1,5 +1,4 @@
 // 文件作用：Debug 模拟器入口，用合成 Row 验证 Skia Graphite 消息列表宿主。
-#if DEBUG && targetEnvironment(simulator)
 import SwiftUI
 
 struct SkiaMessageDemoView: View {
@@ -36,4 +35,3 @@ struct SkiaMessageHostView: UIViewRepresentable {
         uiView.setSkiaRows(rows)
     }
 }
-#endif

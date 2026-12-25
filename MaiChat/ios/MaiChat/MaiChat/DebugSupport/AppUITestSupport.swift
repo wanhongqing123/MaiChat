@@ -988,6 +988,7 @@ private struct AICalendarUITestRoot: View {
 @MainActor
 enum MaiChatUITestSupport {
     static var bypassesBootstrap: Bool {
+        if ProcessInfo.processInfo.arguments.contains("--skia-message-ui-test") { return true }
         #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("--studio-loopback-ui-test") { return true }
         if ProcessInfo.processInfo.arguments.contains("--ai-ui-test") { return true }
@@ -997,6 +998,9 @@ enum MaiChatUITestSupport {
     }
 
     static func entryView() -> AnyView? {
+        if ProcessInfo.processInfo.arguments.contains("--skia-message-ui-test") {
+            return AnyView(SkiaMessageDemoView())
+        }
         #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("--studio-loopback-ui-test") {
             return AnyView(StudioLoopbackScanner())
