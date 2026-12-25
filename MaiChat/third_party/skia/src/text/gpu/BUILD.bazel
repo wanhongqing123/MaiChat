@@ -1,0 +1,60 @@
+load("//bazel:skia_rules.bzl", "skia_cc_library", "split_srcs_and_hdrs")
+
+package(
+    default_applicable_licenses = ["//:license"],
+)
+
+licenses(["notice"])
+
+GPU_FILES = [
+    "DistanceFieldAdjustTable.cpp",
+    "DistanceFieldAdjustTable.h",
+    "GlyphUtils.h",
+    "GlyphVector.cpp",
+    "GlyphVector.h",
+    "PackedGPUGlyphID.h",
+    "SDFMaskFilter.cpp",
+    "SDFMaskFilter.h",
+    "Slug.cpp",
+    "SlugImpl.cpp",
+    "SlugImpl.h",
+    "SkChromeRemoteGlyphCache.cpp",
+    "StrikeCache.cpp",
+    "StrikeCache.h",
+    "SubRunAllocator.cpp",
+    "SubRunAllocator.h",
+    "SubRunContainer.cpp",
+    "SubRunContainer.h",
+    "SubRunControl.cpp",
+    "SubRunControl.h",
+    "TextBlob.cpp",
+    "TextBlob.h",
+    "TextBlobRedrawCoordinator.cpp",
+    "TextBlobRedrawCoordinator.h",
+    "VertexFiller.cpp",
+    "VertexFiller.h",
+]
+
+split_srcs_and_hdrs(
+    name = "gpu",
+    files = GPU_FILES,
+)
+
+skia_cc_library(
+    name = "gpu",
+    srcs = [":gpu_srcs"],
+    hdrs = [":gpu_hdrs"],
+    features = ["layering_check"],
+    visibility = [
+        "//src/gpu/ganesh:__pkg__",
+        "//src/gpu/graphite:__pkg__",
+        "//tools/ganesh:__pkg__",
+        "//tools/text/gpu:__pkg__",
+    ],
+    deps = [
+        "//:core",
+        "//src/core:core_priv",
+        "//src/gpu",
+        "//src/partition_alloc:raw_ptr",
+    ],
+)
