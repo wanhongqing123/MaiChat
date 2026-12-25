@@ -2,6 +2,7 @@
 // 与 Mac 离屏样本共用同一个 SkiaMessageRenderer；这里只负责 Graphite 上下文、
 // Metal 渲染目标、像素回读和 UIImage 呈现。
 #import "MaiSkiaMessageView.h"
+#import "MaiSkiaListView.h"
 
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
@@ -175,6 +176,89 @@ SharedSkiaEngine &SharedEngine() {
             UIImage *image = [UIImage imageWithCGImage:cg];
             CGImageRelease(cg);
             dispatch_async(dispatch_get_main_queue(), ^{ view->_imageView.image = image; });
+        }, pending);
+}
+
+@end
+
+@implementation MaiSkiaListView {
+    UIImageView *_contentView;
+    std::vector<Row> _rows;
+    CGFloat _laidWidth;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = UIColor.whiteColor;
+        self.alwaysBounceVertical = YES;
+        _contentView = [[UIImageView alloc] init];
+        _contentView.contentMode = UIViewContentModeTopLeft;
+        _contentView.backgroundColor = UIColor.whiteColor;
+        [self addSubview:_contentView];
+    }
+    return self;
+}
+
+- (void)setSkiaRows:(NSArray<NSDictionary *> *)rows {
+    _rows.clear();
+    for (NSDictionary *dict in rows) {
+        if ([dict isKindOfClass:NSDictionary.class]) _rows.push_back(RowFromDictionary(dict));
+    }
+    _laidWidth = 0;
+    [self setNeedsLayout];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    const CGFloat width = self.bounds.size.width;
+    if (width <= 0 || _rows.empty() || width == _laidWidth) return;
+    SharedSkiaEngine &engine = SharedEngine();
+    if (!engine.context || !engine.recorder || !engine.renderer) return;
+    _laidWidth = width;
+    engine.renderer->setWidth(static_cast<float>(width));
+    const float height = engine.renderer->layout(_rows);
+    const int pixelWidth = static_cast<int>(width);
+    const int pixelHeight = static_cast<int>(ceilf(height));
+    if (pixelWidth <= 0 || pixelHeight <= 0) return;
+    _contentView.frame = CGRectMake(0, 0, width, height);
+    self.contentSize = CGSizeMake(width, height);
+    const SkImageInfo info = SkImageInfo::MakeN32Premul(pixelWidth, pixelHeight, SkColorSpace::MakeSRGB());
+    auto surface = SkSurfaces::RenderTarget(engine.recorder.get(), info);
+    if (!surface) return;
+    SkCanvas *canvas = surface->getCanvas();
+    canvas->clear(SK_ColorWHITE);
+    engine.renderer->draw(canvas);
+    auto recording = engine.recorder->snap();
+    if (!recording) return;
+    skgpu::graphite::InsertRecordingInfo insert;
+    insert.fRecording = recording.get();
+    if (engine.context->insertRecording(insert) != skgpu::graphite::InsertStatus::kSuccess) return;
+    engine.context->submit(skgpu::graphite::SyncToCpu::kYes);
+    auto snapshot = surface->makeImageSnapshot();
+    if (!snapshot) return;
+    struct Readback { __unsafe_unretained MaiSkiaListView *view; int width; int height; };
+    auto *pending = new Readback{self, pixelWidth, pixelHeight};
+    engine.context->asyncRescaleAndReadPixels(snapshot.get(), info, SkIRect::MakeWH(pixelWidth, pixelHeight),
+        SkImage::RescaleGamma::kSrc, SkImage::RescaleMode::kNearest,
+        [](SkImage::ReadPixelsContext raw, std::unique_ptr<const SkImage::AsyncReadResult> result) {
+            Readback *job = static_cast<Readback *>(raw);
+            if (!result || result->count() < 1) { delete job; return; }
+            const void *data = result->data(0);
+            const size_t bytesPerRow = result->rowBytes(0);
+            const int width = job->width, height = job->height;
+            MaiSkiaListView *__unsafe_unretained view = job->view;
+            delete job;
+            CFDataRef cf = CFDataCreate(nullptr, static_cast<const UInt8 *>(data), static_cast<CFIndex>(bytesPerRow * height));
+            CGDataProviderRef provider = cf ? CGDataProviderCreateWithCFData(cf) : nullptr;
+            if (cf) CFRelease(cf);
+            CGImageRef cg = provider ? CGImageCreate(width, height, 8, 32, bytesPerRow,
+                CGColorSpaceCreateDeviceRGB(), kCGImageAlphaPremultipliedLast, provider, nullptr, false, kCGRenderingIntentDefault) : nullptr;
+            if (provider) CGDataProviderRelease(provider);
+            if (!cg) return;
+            UIImage *image = [UIImage imageWithCGImage:cg];
+            CGImageRelease(cg);
+            dispatch_async(dispatch_get_main_queue(), ^{ view->_contentView.image = image; });
         }, pending);
 }
 
