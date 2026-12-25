@@ -223,6 +223,8 @@ void SkiaMessageRenderer::draw(SkCanvas* canvas) const {
 
 const ListStyle& SkiaMessageRenderer::style() const { return impl_->style; }
 
+void SkiaMessageRenderer::setWidth(float width) { impl_->style.width = width; }
+
 std::size_t SkiaMessageRenderer::rowCount() const { return impl_->rows.size(); }
 
 }  // namespace maichat::messageui

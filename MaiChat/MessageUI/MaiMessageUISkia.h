@@ -30,6 +30,8 @@ public:
     void draw(SkCanvas* canvas) const;
 
     const ListStyle& style() const;
+    // 共享渲染器在不同列表宽度下复用，避免为每次宽度变化重建字体集合。
+    void setWidth(float width);
     std::size_t rowCount() const;
 
 private:

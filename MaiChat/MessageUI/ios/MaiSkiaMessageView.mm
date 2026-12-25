@@ -69,15 +69,38 @@ Row RowFromDictionary(NSDictionary *dict) {
     return row;
 }
 
+struct SharedSkiaEngine {
+    std::unique_ptr<skgpu::graphite::Context> context;
+    std::unique_ptr<skgpu::graphite::Recorder> recorder;
+    std::unique_ptr<SkiaMessageRenderer> renderer;
+    bool ready = false;
+};
+
+SharedSkiaEngine &SharedEngine() {
+    static SharedSkiaEngine engine;
+    if (!engine.ready) {
+        engine.ready = true;
+        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+        if (!device) return engine;
+        skgpu::graphite::MtlBackendContext backend;
+        backend.fDevice.reset((__bridge CFTypeRef)device);
+        backend.fQueue.reset((__bridge CFTypeRef)[device newCommandQueue]);
+        skgpu::graphite::ContextOptions options;
+        engine.context = skgpu::graphite::ContextFactory::MakeMetal(backend, options);
+        if (!engine.context) return engine;
+        engine.recorder = engine.context->makeRecorder();
+        ListStyle style;
+        engine.renderer = std::make_unique<SkiaMessageRenderer>(
+            style, SkFontMgr_New_CoreText(nullptr), SkUnicodes::Apple::Make());
+    }
+    return engine;
+}
+
 }  // namespace
 
 @implementation MaiSkiaMessageView {
     UIImageView *_imageView;
-    std::unique_ptr<skgpu::graphite::Context> _context;
-    std::unique_ptr<skgpu::graphite::Recorder> _recorder;
-    std::unique_ptr<SkiaMessageRenderer> _renderer;
     std::vector<Row> _rows;
-    BOOL _prepared;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -106,60 +129,33 @@ Row RowFromDictionary(NSDictionary *dict) {
     [self setNeedsLayout];
 }
 
-- (void)prepareIfNeeded {
-    if (_prepared) return;
-    _prepared = YES;
-    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-    if (!device) return;
-    skgpu::graphite::MtlBackendContext backend;
-    backend.fDevice.reset((__bridge CFTypeRef)device);
-    backend.fQueue.reset((__bridge CFTypeRef)[device newCommandQueue]);
-    skgpu::graphite::ContextOptions options;
-    _context = skgpu::graphite::ContextFactory::MakeMetal(backend, options);
-    if (!_context) return;
-    _recorder = _context->makeRecorder();
-    if (!_recorder) return;
-    ListStyle style;
-    style.width = static_cast<float>(MAX(self.bounds.size.width, 1));
-    auto fontMgr = SkFontMgr_New_CoreText(nullptr);
-    auto unicode = SkUnicodes::Apple::Make();
-    _renderer = std::make_unique<SkiaMessageRenderer>(style, std::move(fontMgr), std::move(unicode));
-}
-
 - (void)renderSkiaImage {
-    [self prepareIfNeeded];
-    if (!_context || !_recorder || !_renderer || !_imageView) return;
+    SharedSkiaEngine &engine = SharedEngine();
+    if (!engine.context || !engine.recorder || !engine.renderer || !_imageView) return;
     const CGFloat width = self.bounds.size.width;
     if (width <= 0) return;
-    ListStyle style = _renderer->style();
-    style.width = static_cast<float>(width);
-    // 重新设置宽度以触发行重排（同一行数据、仅宽度变化）。
-    if (style.width != _renderer->style().width) {
-        _renderer = std::make_unique<SkiaMessageRenderer>(style, SkFontMgr_New_CoreText(nullptr),
-                                                          SkUnicodes::Apple::Make());
-    }
-    const float height = _renderer->layout(_rows);
+    engine.renderer->setWidth(static_cast<float>(width));
+    const float height = engine.renderer->layout(_rows);
     const int pixelWidth = static_cast<int>(width);
     const int pixelHeight = static_cast<int>(ceilf(height));
     if (pixelWidth <= 0 || pixelHeight <= 0) return;
     const SkImageInfo info = SkImageInfo::MakeN32Premul(pixelWidth, pixelHeight, SkColorSpace::MakeSRGB());
-    auto surface = SkSurfaces::RenderTarget(_recorder.get(), info);
+    auto surface = SkSurfaces::RenderTarget(engine.recorder.get(), info);
     if (!surface) return;
     SkCanvas *canvas = surface->getCanvas();
     canvas->clear(SK_ColorWHITE);
-    _renderer->draw(canvas);
-    auto recording = _recorder->snap();
+    engine.renderer->draw(canvas);
+    auto recording = engine.recorder->snap();
     if (!recording) return;
     skgpu::graphite::InsertRecordingInfo insert;
     insert.fRecording = recording.get();
-    if (_context->insertRecording(insert) != skgpu::graphite::InsertStatus::kSuccess) return;
-    _context->submit(skgpu::graphite::SyncToCpu::kYes);
-
+    if (engine.context->insertRecording(insert) != skgpu::graphite::InsertStatus::kSuccess) return;
+    engine.context->submit(skgpu::graphite::SyncToCpu::kYes);
     auto snapshot = surface->makeImageSnapshot();
     if (!snapshot) return;
     struct Readback { __unsafe_unretained MaiSkiaMessageView *view; int width; int height; };
     auto *pending = new Readback{self, pixelWidth, pixelHeight};
-    _context->asyncRescaleAndReadPixels(snapshot.get(), info, SkIRect::MakeWH(pixelWidth, pixelHeight),
+    engine.context->asyncRescaleAndReadPixels(snapshot.get(), info, SkIRect::MakeWH(pixelWidth, pixelHeight),
         SkImage::RescaleGamma::kSrc, SkImage::RescaleMode::kNearest,
         [](SkImage::ReadPixelsContext raw, std::unique_ptr<const SkImage::AsyncReadResult> result) {
             Readback *job = static_cast<Readback *>(raw);
