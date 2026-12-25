@@ -123,6 +123,13 @@ SharedSkiaEngine &SharedEngine() {
     [self renderSkiaImage];
 }
 
+- (void)handleBackgroundTap:(UITapGestureRecognizer *)recognizer {
+    if (recognizer.state == UIGestureRecognizerStateEnded) {
+        [self endEditing:YES];
+        [[UIApplication sharedApplication] sendAction:@selector(resignFirstResponder) to:nil from:self forEvent:nil];
+    }
+}
+
 - (void)setSkiaRows:(NSArray<NSDictionary *> *)rows {
     _rows.clear();
     for (NSDictionary *dict in rows) {
@@ -186,6 +193,7 @@ SharedSkiaEngine &SharedEngine() {
     UIImageView *_contentView;
     std::vector<Row> _rows;
     CGFloat _laidWidth;
+    BOOL _didInitialScroll;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -193,6 +201,10 @@ SharedSkiaEngine &SharedEngine() {
     if (self) {
         self.backgroundColor = UIColor.whiteColor;
         self.alwaysBounceVertical = YES;
+        self.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
+        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleBackgroundTap:)];
+        tap.cancelsTouchesInView = NO;
+        [self addGestureRecognizer:tap];
         _contentView = [[UIImageView alloc] init];
         _contentView.contentMode = UIViewContentModeTopLeft;
         _contentView.backgroundColor = UIColor.whiteColor;
@@ -230,6 +242,12 @@ SharedSkiaEngine &SharedEngine() {
     if (pixelWidth <= 0 || pixelHeight <= 0) return;
     _contentView.frame = CGRectMake(0, 0, width, height);
     self.contentSize = CGSizeMake(width, height);
+    // 首次排版完成后直接定位到最新消息（底部）。
+    if (!_didInitialScroll) {
+        _didInitialScroll = YES;
+        const CGFloat bottom = MAX(0, height - self.bounds.size.height);
+        self.contentOffset = CGPointMake(0, bottom);
+    }
     // 画布按物理像素创建，绘制时缩放按逻辑点排版，避免 3x 屏幕上字体被拉伸失真。
     const SkImageInfo info = SkImageInfo::MakeN32Premul(pixelWidth, pixelHeight);
     auto surface = SkSurfaces::RenderTarget(engine.recorder.get(), info);
