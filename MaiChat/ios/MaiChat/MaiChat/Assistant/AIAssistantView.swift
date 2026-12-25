@@ -1342,6 +1342,7 @@ private struct AIAssistantMessageList: View, Equatable {
     @StateObject private var historyAnchors = MessageHistoryAnchors()
     @State private var viewportLog = AIMessageViewportLog()
     @State private var keyboardFollowIntent: Bool?
+    @State private var lastViewportHeight: CGFloat = 0
     @State private var keyboardTransitionOpening: Bool?
     @State private var bottomCorrectionRequest = 0
 
@@ -1593,6 +1594,11 @@ private struct AIAssistantMessageList: View, Equatable {
                     // 统一由 keyboardDidShow/Hide 的 bottomCorrectionRequest 校正底部，
                     // 避免和键盘动画叠加导致消息列表跳动。
                     if keyboardTransitionOpening != nil { return }
+                    // 输入法候选栏/输入框行数变化会造成小幅视口变化（<44pt），
+                    // 这类变化不重新定位，避免打字时消息列表一行一行地来回跳。
+                    let previousHeight = lastViewportHeight
+                    lastViewportHeight = height
+                    if previousHeight > 0 && abs(height - previousHeight) < 44 { return }
                     guard isActive, followsLatest,
                           let latestID = model.visibleMessages.last?.displayIdentity else { return }
                     // 视口收缩或恢复后定位真实消息行；不能只按旧的像素偏移
@@ -3111,8 +3117,7 @@ private struct AIComposer: View, Equatable {
                         }
                     )
                 } else {
-                    ZStack(alignment: .topLeading) {
-                        ComposerTextView(
+                    ComposerTextView(
                             text: $draft,
                             onSubmit: { submitDraft() },
                             focusRequestGeneration: composerFocusRequestGeneration,
@@ -3156,6 +3161,9 @@ private struct AIComposer: View, Equatable {
                             accessibilityIdentifier: "ai-composer",
                             accessibilityLabel: "创作中心输入框，可按住转文字"
                         )
+                    // 占位文字用 overlay 覆盖，不参与布局：它比 44pt 输入框略高，
+                    // 之前放在 ZStack 里会让输入框在有/无文字之间忽高忽低，带动消息列表跳动。
+                    .overlay(alignment: .topLeading) {
                         if draft.isEmpty {
                             Text(composerPrompt)
                                 .foregroundStyle(AppAppearance.secondary)
