@@ -6,6 +6,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface MaiSkiaListView : UIScrollView
 - (void)setSkiaRows:(NSArray<NSDictionary *> *)rows;
+- (void)setTextScale:(CGFloat)scale;
 @end
 
 NS_ASSUME_NONNULL_END

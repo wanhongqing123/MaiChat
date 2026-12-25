@@ -4,14 +4,17 @@ import SwiftUI
 
 struct SkiaMessageListView: UIViewRepresentable {
     let rows: [[AnyHashable: Any]]
+    @Environment(\.appTextScale) private var textScale
 
     func makeUIView(context: Context) -> MaiSkiaListView {
         let view = MaiSkiaListView(frame: .zero)
         view.setSkiaRows(rows)
+        view.setTextScale(textScale)
         return view
     }
 
     func updateUIView(_ uiView: MaiSkiaListView, context: Context) {
         uiView.setSkiaRows(rows)
+        uiView.setTextScale(textScale)
     }
 }

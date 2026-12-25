@@ -123,13 +123,6 @@ SharedSkiaEngine &SharedEngine() {
     [self renderSkiaImage];
 }
 
-- (void)handleBackgroundTap:(UITapGestureRecognizer *)recognizer {
-    if (recognizer.state == UIGestureRecognizerStateEnded) {
-        [self endEditing:YES];
-        [[UIApplication sharedApplication] sendAction:@selector(resignFirstResponder) to:nil from:self forEvent:nil];
-    }
-}
-
 - (void)setSkiaRows:(NSArray<NSDictionary *> *)rows {
     _rows.clear();
     for (NSDictionary *dict in rows) {
@@ -194,6 +187,19 @@ SharedSkiaEngine &SharedEngine() {
     std::vector<Row> _rows;
     CGFloat _laidWidth;
     BOOL _didInitialScroll;
+    CGFloat _textScale;
+}
+
+- (void)handleBackgroundTap:(UITapGestureRecognizer *)recognizer {
+    if (recognizer.state == UIGestureRecognizerStateEnded) {
+        [self endEditing:YES];
+        [[UIApplication sharedApplication] sendAction:@selector(resignFirstResponder) to:nil from:self forEvent:nil];
+    }
+}
+- (void)setTextScale:(CGFloat)scale {
+    _textScale = scale > 0 ? scale : 1;
+    _laidWidth = 0;
+    [self setNeedsLayout];
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -236,6 +242,7 @@ SharedSkiaEngine &SharedEngine() {
     if (scale <= 0) scale = UIScreen.mainScreen.scale;
     if (scale <= 0) scale = 3;
     engine.renderer->setWidth(static_cast<float>(width));
+    engine.renderer->setTextScale(static_cast<float>(_textScale > 0 ? _textScale : 1));
     const float height = engine.renderer->layout(_rows);
     const int pixelWidth = static_cast<int>(lround(width * scale));
     const int pixelHeight = static_cast<int>(ceilf(height * scale));

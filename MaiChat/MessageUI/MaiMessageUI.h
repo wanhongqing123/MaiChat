@@ -72,6 +72,7 @@ struct ListStyle {
     float topPadding = 18;
     float bottomPadding = 18;
     float bodyFontSize = 16;
+    float textScale = 1;
     float metadataFontSize = 12;
     float detailFontSize = 14;
     float bubbleRadius = 10;

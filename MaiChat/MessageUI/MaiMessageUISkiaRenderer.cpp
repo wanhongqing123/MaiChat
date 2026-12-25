@@ -96,7 +96,7 @@ struct SkiaMessageRenderer::Impl {
     void layoutTool(LaidRow& laid) {
         const float x = style.horizontalInset + style.textHorizontalInset;
         const float width = textWidth();
-        laid.paragraph = BuildPlainParagraph(laid.row.tool.title, width, style.bodyFontSize,
+        laid.paragraph = BuildPlainParagraph(laid.row.tool.title, width, style.bodyFontSize * style.textScale,
                                              style.textColor, fonts, unicode);
         laid.contentX = x;
         laid.contentY = cursor + 10;
@@ -107,7 +107,7 @@ struct SkiaMessageRenderer::Impl {
                                        : laid.row.tool.running ? style.linkColor
                                        : laid.row.tool.completed ? style.successColor
                                        : style.secondaryColor;
-            laid.status = BuildPlainParagraph(laid.row.tool.status, width, style.metadataFontSize,
+            laid.status = BuildPlainParagraph(laid.row.tool.status, width, style.metadataFontSize * style.textScale,
                                               color, fonts, unicode);
             const float statusWidth = std::min(width, laid.status->getMaxIntrinsicWidth());
             laid.statusX = style.width - style.horizontalInset - style.textHorizontalInset - statusWidth;
@@ -128,7 +128,7 @@ struct SkiaMessageRenderer::Impl {
             append("输出", laid.row.tool.output);
             append("错误", laid.row.tool.error);
             if (!detail.empty()) {
-                laid.detail = BuildPlainParagraph(detail, width, style.detailFontSize,
+                laid.detail = BuildPlainParagraph(detail, width, style.detailFontSize * style.textScale,
                                                   style.textColor, fonts, unicode);
                 laid.detailY = laid.contentY + laid.paragraph->getHeight() + 12;
                 height += laid.detail->getHeight() + 12;
@@ -138,7 +138,7 @@ struct SkiaMessageRenderer::Impl {
     }
 
     void layoutGroup(LaidRow& laid) {
-        laid.paragraph = BuildPlainParagraph(laid.row.text, textWidth(), style.metadataFontSize + 2,
+        laid.paragraph = BuildPlainParagraph(laid.row.text, textWidth(), style.metadataFontSize * style.textScale + 2,
                                              style.secondaryColor, fonts, unicode);
         laid.contentX = style.horizontalInset + style.textHorizontalInset;
         laid.contentY = cursor + 4;
@@ -146,7 +146,7 @@ struct SkiaMessageRenderer::Impl {
     }
 
     void layoutActivity(LaidRow& laid) {
-        laid.paragraph = BuildPlainParagraph(laid.row.activityText, textWidth(), style.detailFontSize,
+        laid.paragraph = BuildPlainParagraph(laid.row.activityText, textWidth(), style.detailFontSize * style.textScale,
                                              laid.row.activityFailed ? style.dangerColor : style.secondaryColor,
                                              fonts, unicode);
         laid.contentX = style.horizontalInset + style.textHorizontalInset;
@@ -225,6 +225,8 @@ void SkiaMessageRenderer::draw(SkCanvas* canvas) const {
 const ListStyle& SkiaMessageRenderer::style() const { return impl_->style; }
 
 void SkiaMessageRenderer::setWidth(float width) { impl_->style.width = width; }
+
+void SkiaMessageRenderer::setTextScale(float scale) { impl_->style.textScale = scale > 0 ? scale : 1; }
 
 std::size_t SkiaMessageRenderer::rowCount() const { return impl_->rows.size(); }
 

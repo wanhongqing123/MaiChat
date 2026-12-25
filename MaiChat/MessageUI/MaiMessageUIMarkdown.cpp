@@ -98,7 +98,7 @@ struct MarkdownLayout {
 
     TextStyle BaseTextStyle(bool code) {
         TextStyle ts;
-        ts.setFontSize(style.bodyFontSize);
+        ts.setFontSize(style.bodyFontSize * style.textScale);
         ts.setColor(ToSkColor(style.textColor));
         if (!code) ts.setFontFamilies({SkString("PingFang SC")});
         if (InQuote() && !code) ts.setColor(ToSkColor(style.secondaryColor));
@@ -121,7 +121,7 @@ struct MarkdownLayout {
                         if (it->ordered) {
                             Append(std::to_string(it->orderedIndex++) + ". ", base);
                         } else {
-                            Append("\u2022\u00A0", base);
+                            Append("  \u2022\u00A0", base);
                         }
                         break;
                     }
@@ -219,7 +219,7 @@ struct MarkdownLayout {
         if (InTableHeader() || HeadingLevel() > 0) {
             ts.setFontStyle(SkFontStyle::Bold());
         }
-        if (HeadingLevel() > 0) ts.setFontSize(HeadingSize(HeadingLevel()));
+        if (HeadingLevel() > 0) ts.setFontSize(HeadingSize(HeadingLevel()) * style.textScale);
         if (event->styles & MaiMarkdownStrong) ts.setFontStyle(SkFontStyle::Bold());
         if (event->styles & MaiMarkdownEmphasis) {
             ts.setFontStyle((event->styles & MaiMarkdownStrong) ? SkFontStyle::BoldItalic() : SkFontStyle::Italic());
