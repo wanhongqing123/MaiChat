@@ -54,7 +54,7 @@ int main(int argc, char** argv) {
         row.id = "in-1";
         row.kind = RowKind::text;
         row.side = Side::incoming;
-        row.text = "SkParagraph 中文测试：长按拍摄、松手预览、确认后发送。";
+        row.text = "## 发布检查\n\n- **先核对**下载版本，再执行 `sha256sum`\n- [构建清单](https://example.invalid/manifest)\n\n```sh\ngit log -1\n```";
         row.timestamp = "1月1日 08:00";
         row.showDivider = false;
         rows.push_back(row);

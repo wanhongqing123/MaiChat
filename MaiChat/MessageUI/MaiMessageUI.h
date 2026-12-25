@@ -86,6 +86,8 @@ struct ListStyle {
     uint32_t linkColor = 0xFF0066CC;
     uint32_t dangerColor = 0xFFC62828;
     uint32_t successColor = 0xFF525252;
+    uint32_t codeBackgroundColor = 0xFFF5F5F5;
+    const char* codeFontFamily = "Menlo";
 };
 
 }  // namespace maichat::messageui
