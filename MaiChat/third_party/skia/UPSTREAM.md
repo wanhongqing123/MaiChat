@@ -46,22 +46,25 @@
 | `wuffs` | `e3f919ccfe3ef542cfc983a82146070258fb57f8` | Apache-2.0 |
 | `zlib` | `646b7f569718921d7d4b5b8e22572ff6c76f2596` | zlib |
 
-## 构建参数（iOS / macOS）
+## 构建参数（macOS / iOS，全量功能）
 
 使用 Skia 自己的 GN 和 Ninja（GN revision `b2afae122eeb6ce09c52d63f67dc53fc517dbdc8`）。在 `MaiChat/third_party/skia` 目录执行：
 
 ```sh
-gn gen <outdir> --args='target_os="ios" target_cpu="arm64" ios_use_simulator=true ios_min_target="16.0" is_debug=false \
-skia_enable_tools=false skia_enable_android_utils=false skia_use_lua=false skia_use_jpeg_gainmaps=false \
-skia_use_partition_alloc=false skia_use_icu=false skia_use_apple_unicode=true skia_use_harfbuzz=true \
-skia_use_expat=false skia_use_libjpeg_turbo_decode=false skia_use_libjpeg_turbo_encode=false \
-skia_use_libpng_decode=false skia_use_libpng_encode=false skia_use_libwebp_decode=false \
-skia_use_libwebp_encode=false skia_use_dng_sdk=false skia_use_piex=false skia_use_wuffs=false \
-skia_use_zlib=false skia_use_perfetto=false skia_use_metal=true'
-ninja -C <outdir> skia skparagraph skshaper skunicode
+gn gen <outdir> --args='is_debug=false skia_enable_tools=false skia_enable_android_utils=false \
+skia_use_lua=false skia_use_jpeg_gainmaps=false skia_use_partition_alloc=true \
+skia_use_icu=true skia_use_apple_unicode=true skia_use_freetype=true skia_use_system_freetype2=false \
+skia_use_harfbuzz=true skia_use_expat=true \
+skia_use_libjpeg_turbo_decode=true skia_use_libjpeg_turbo_encode=true \
+skia_use_libpng_decode=true skia_use_libpng_encode=true \
+skia_use_libwebp_decode=true skia_use_libwebp_encode=true \
+skia_use_dng_sdk=true skia_use_piex=true skia_use_wuffs=true skia_use_zlib=true \
+skia_use_perfetto=true skia_use_metal=true skia_enable_graphite=true skia_use_dawn=true'
+ninja -C <outdir> skia skparagraph skshaper skunicode graphite
 ```
 
-- iOS 真机去掉 `ios_use_simulator=true`；macOS 宿主去掉 `target_os`/`target_cpu`/`ios_*`。
-- 输出：`libskia.a`、`libskparagraph.a`、`libskshaper.a`、`libskunicode_apple.a`、`libskunicode_core.a`、`libicu_bidi.a`、`libskcms.a`、`libharfbuzz.a`。
-- 首次构建需要 GN 工具；建议给 `out` 选忽略目录（例如仓库根 `.cache/skia-out/<name>`）。
-- 2026-12-25 在本机（11 核 M 系 Mac）实测：macOS arm64 约 2.5 分钟（975 步），iOS 模拟器 arm64 约 3 分 17 秒；带 `-g` 的 `libskia.a` 约 378 MB / 758 MB，接入时应关闭调试信息或链接时裁剪。
+- iOS 真机加 `target_os="ios" target_cpu="arm64" ios_min_target="16.0"`，模拟器再加 `ios_use_simulator=true`。
+- `skia_enable_tools`、`skia_use_lua`、`skia_use_jpeg_gainmaps`、`skia_enable_android_utils` 只服务 Skia 自带开发/测试（`tools/`、`tests/`、`gm/` 未导入），不进入产品构建。
+- `skia_use_system_freetype2` 必须显式 `false`，否则 macOS 会尝试链接系统 freetype 并因缺少 `ft2build.h` 失败。
+- 产物：`libskia.a`、`libskparagraph.a`、`libskshaper.a`、`libskunicode_{apple,icu}.a`、`libicu.a`、`libicu_bidi.a`、`libharfbuzz.a`、`libfreetype2.a`、`libjpeg*.a`、`libpng.a`、`libwebp.a`、`libwuffs.a`、`libdng_sdk.a`、`libpiex.a`、`libexpat.a`、`liballocator_{core,base}.a`、`libdawn_combined.a`、`libskcms.a`。
+- 2026-12-25 实测（11 核 M 系 Mac）：最小配置 macOS 约 2.5 分钟、iOS 模拟器约 3 分 17 秒；全量配置（含 Graphite/Dawn、ICU、codecs、freetype、expat、perfetto、partition_alloc）macOS arm64 约 4.5 分钟（1985 步）。全量静态库带 `-g` 合计约 1.3 GB（`libskia.a` 762 MB），接入 App 时应关闭调试信息或链接时裁剪。
