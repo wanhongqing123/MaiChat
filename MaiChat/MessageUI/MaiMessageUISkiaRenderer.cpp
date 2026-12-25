@@ -55,7 +55,8 @@ struct SkiaMessageRenderer::Impl {
     Impl(ListStyle s, sk_sp<SkFontMgr> fm, sk_sp<SkUnicode> u)
         : style(s), fontManager(std::move(fm)), unicode(std::move(u)) {
         fonts = sk_make_sp<FontCollection>();
-        fonts->setDefaultFontManager(fontManager);
+        // 默认按 iOS 系统中文与英文的正文字体族排版；避免 Skia 默认回退成非系统字体导致字形失真。
+        fonts->setDefaultFontManager(fontManager, "PingFang SC");
     }
 
     float textWidth() const {

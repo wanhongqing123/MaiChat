@@ -55,7 +55,7 @@ struct MarkdownLayout {
     };
     std::vector<Frame> frames;
     bool hasContent = false;
-    bool pendingNewline = false;
+    int pendingNewline = 0;
     bool pendingPrefix = false;
     bool pendingCellSeparator = false;
 
@@ -100,6 +100,7 @@ struct MarkdownLayout {
         TextStyle ts;
         ts.setFontSize(style.bodyFontSize);
         ts.setColor(ToSkColor(style.textColor));
+        if (!code) ts.setFontFamilies({SkString("PingFang SC")});
         if (InQuote() && !code) ts.setColor(ToSkColor(style.secondaryColor));
         if (code && style.codeFontFamily != nullptr) {
             ts.setFontFamilies({SkString(style.codeFontFamily)});
@@ -108,10 +109,10 @@ struct MarkdownLayout {
     }
 
     void FlushPending(const TextStyle& base) {
-        if (pendingNewline && hasContent) {
-            Append("\n", base);
+        if (pendingNewline > 0 && hasContent) {
+            Append(pendingNewline >= 2 ? "\n\n" : "\n", base);
         }
-        pendingNewline = false;
+        pendingNewline = 0;
         if (pendingPrefix) {
             pendingPrefix = false;
             if (!frames.empty()) {
@@ -120,7 +121,7 @@ struct MarkdownLayout {
                         if (it->ordered) {
                             Append(std::to_string(it->orderedIndex++) + ". ", base);
                         } else {
-                            Append("\u2022 ", base);
+                            Append("\u2022\u00A0", base);
                         }
                         break;
                     }
@@ -139,13 +140,13 @@ struct MarkdownLayout {
         switch (event->block) {
             case MaiMarkdownHeading:
                 frame.headingLevel = event->headingLevel;
-                pendingNewline = pendingNewline || hasContent;
+                if (hasContent) pendingNewline = 2;
                 break;
             case MaiMarkdownParagraph:
-                pendingNewline = pendingNewline || hasContent;
+                if (hasContent) pendingNewline = 2;
                 break;
             case MaiMarkdownListItem:
-                pendingNewline = pendingNewline || hasContent;
+                if (hasContent) pendingNewline = 2;
                 pendingPrefix = true;
                 for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
                     if (it->block == MaiMarkdownListItem) break;
@@ -164,15 +165,15 @@ struct MarkdownLayout {
                 break;
             case MaiMarkdownQuote:
                 frame.quote = true;
-                pendingNewline = pendingNewline || hasContent;
+                if (hasContent) pendingNewline = 2;
                 break;
             case MaiMarkdownCodeBlock:
                 frame.codeBlock = true;
-                pendingNewline = pendingNewline || hasContent;
+                if (hasContent) pendingNewline = 2;
                 break;
             case MaiMarkdownTableRow:
                 frame.tableRowFirstCell = true;
-                pendingNewline = pendingNewline || hasContent;
+                if (hasContent) pendingNewline = 2;
                 break;
             case MaiMarkdownTableCell:
             case MaiMarkdownTableHeaderCell:
@@ -225,9 +226,6 @@ struct MarkdownLayout {
         }
         if (event->styles & MaiMarkdownCode) {
             if (style.codeFontFamily != nullptr) ts.setFontFamilies({SkString(style.codeFontFamily)});
-            SkPaint background;
-            background.setColor(ToSkColor(style.codeBackgroundColor));
-            ts.setBackgroundPaint(background);
         }
         if (InCodeBlock()) {
             SkPaint background;
@@ -265,6 +263,7 @@ std::unique_ptr<Paragraph> BuildPlainParagraph(const std::string& text,
     TextStyle body;
     body.setColor(ToSkColor(color));
     body.setFontSize(fontSize);
+    body.setFontFamilies({SkString("PingFang SC")});
     ParagraphStyle paragraphStyle;
     paragraphStyle.setTextStyle(body);
     auto builder = ParagraphBuilder::make(paragraphStyle, std::move(fonts), std::move(unicode));

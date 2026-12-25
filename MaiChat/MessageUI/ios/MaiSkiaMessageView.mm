@@ -217,7 +217,12 @@ SharedSkiaEngine &SharedEngine() {
     SharedSkiaEngine &engine = SharedEngine();
     if (!engine.context || !engine.recorder || !engine.renderer) return;
     _laidWidth = width;
-    const CGFloat scale = self.contentScaleFactor > 0 ? self.contentScaleFactor : UIScreen.mainScreen.scale;
+    // 自己创建的 UIScrollView 的 contentScaleFactor 可能仍是 1，必须取屏幕/窗口的真实缩放，
+    // 否则 3x 屏上按 1x 渲染，字就会发虚。
+    CGFloat scale = self.traitCollection.displayScale;
+    if (scale <= 0) scale = self.window.screen.scale;
+    if (scale <= 0) scale = UIScreen.mainScreen.scale;
+    if (scale <= 0) scale = 3;
     engine.renderer->setWidth(static_cast<float>(width));
     const float height = engine.renderer->layout(_rows);
     const int pixelWidth = static_cast<int>(lround(width * scale));
@@ -262,7 +267,7 @@ SharedSkiaEngine &SharedEngine() {
                 CGColorSpaceCreateDeviceRGB(), kCGImageAlphaPremultipliedLast, provider, nullptr, false, kCGRenderingIntentDefault) : nullptr;
             if (provider) CGDataProviderRelease(provider);
             if (!cg) return;
-            UIImage *image = [UIImage imageWithCGImage:cg scale:view.contentScaleFactor orientation:UIImageOrientationUp];
+            UIImage *image = [UIImage imageWithCGImage:cg scale:view.traitCollection.displayScale > 0 ? view.traitCollection.displayScale : UIScreen.mainScreen.scale orientation:UIImageOrientationUp];
             CGImageRelease(cg);
             dispatch_async(dispatch_get_main_queue(), ^{ view->_contentView.image = image; });
         }, pending);
