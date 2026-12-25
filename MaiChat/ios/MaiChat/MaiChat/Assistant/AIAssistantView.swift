@@ -2198,8 +2198,11 @@ struct AIMessageRow: View, Equatable {
         // 纯文本新消息的片段投影不需要磁盘检查，同步算出即可，
         // 避免新行先显示 ProgressView、再替换成正文导致消息出现时闪一下。
         let quick: [AICreatorDisplayFragment]? = {
-            guard fragments.isEmpty, initial == nil, message.parts.count == 1,
-                  message.parts.first?.kind == "text", message.parts.first?.text?.isEmpty == false,
+            // 纯文本（含流式/多片段 text+reasoning）消息不依赖磁盘或下载，同步投影直接出最终行高，
+            // 避免新行先显示 ProgressView/空行再换成正文，看起来像触发了一次刷新。
+            guard fragments.isEmpty, initial == nil,
+                  message.parts.allSatisfy({ $0.kind == "text" || $0.kind == "reasoning" }),
+                  message.parts.contains(where: { $0.kind == "text" && !($0.text ?? "").isEmpty }),
                   request.downloaded.isEmpty, request.details.isEmpty,
                   request.errors.isEmpty, request.states.isEmpty else { return nil }
             return AICreatorMessageProjection.prepare(message, workspace: request.workspace,
