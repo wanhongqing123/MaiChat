@@ -13,14 +13,38 @@
 - `include/`、`src/`、`modules/`、`gn/`（含 `gn/toolchain/`）、`experimental/`、`example/`、`BUILD.gn`、`BUILD.bazel`、`LICENSE` 等构建所需文件。
 - 未导入测试、GM、bench、docs、site、infra、resources、tools、bazel、platform_tools、fuzz、dm、rust、toolchain 以及任何构建产物。
 
-## third_party/externals（按 Skia DEPS 固定版本）
+## third_party/externals（按 Skia DEPS 固定提交，上游原样导入）
 
-只保留当前构建所需的源码子集：
+全部从 Skia `DEPS` 指定的上游仓库按固定提交取得（使用 googlesource 的 `/+archive/<sha>.tar.gz`，未使用其它检出的副本），保留完整内容未裁剪：
 
-- HarfBuzz：`9cb1fee51069b206effb4736e443b038d230789d`，已导入 `third_party/externals/harfbuzz/src/` 与 `COPYING`（MIT）。
-- ICU 78.2：Skia DEPS 期望提交 `d578f2e8b7bd5938e21cfb6bf15c079e0aa5b738`（来自 Chromium 的 ICU 镜像），只导入 `third_party/externals/icu/source/common/`、`third_party/externals/icu/source/i18n/unicode/` 与 `LICENSE`（MIT）。这是 `third_party/icu_bidi` 需要的 ubidi 子集；如换成完整 ICU 或更新版本，须记录来源与校验值。
-
-未导入的 externals（freetype、expat、libjpeg-turbo、libpng、libwebp、zlib、wuffs、dng_sdk、piex、dawn、angle、vulkan 等）在 GN 参数中显式关闭。
+| 目录 | 上游提交 | 许可 |
+| --- | --- | --- |
+| `abseil-cpp` | `668779a390ada1db7ef82fe598766db13a38810b` | Apache-2.0 |
+| `dawn` | `7f7184420af62692f86da5a1cfb0e9d83946fcbc` | BSD-3-Clause |
+| `dng_sdk` | `dbe0a676450d9b8c71bf00688bb306409b779e90` | BSD-3-Clause |
+| `egl-registry` | `b055c9b483e70ecd57b3cf7204db21f5a06f9ffe` | Apache-2.0 |
+| `expat` | `6154446fccefbf3ca644894f598969113b0c7bcd` | MIT |
+| `freetype` | `d68990db70d9066096c2a6af805af631a6af9ab2` | FreeType / FTL |
+| `glslang` | `1d47ffa8ac4374a19b302021e216a20f22a3de92` | Apache-2.0 / BSD |
+| `harfbuzz` | `9cb1fee51069b206effb4736e443b038d230789d` | MIT |
+| `icu` | `d578f2e8b7bd5938e21cfb6bf15c079e0aa5b738` | MIT |
+| `jinja2` | `fde3c16799bd5937e4f15aedc9037c89f96236b9` | BSD-3-Clause |
+| `libjpeg-turbo` | `e14cbfaa85529d47f9f55b0f104a579c1061f9ad` | BSD / IJG |
+| `libpng` | `d5515b5b8be3901aac04e5bd8bd5c89f287bcd33` | libpng |
+| `libwebp` | `845d5476a866141ba35ac133f856fa62f0b7445f` | BSD-3-Clause |
+| `markupsafe` | `4256084ae14175d38a3ff7d739dca83ae49ccec6` | BSD-3-Clause |
+| `opengl-registry` | `14b80ebeab022b2c78f84a573f01028c96075553` | Apache-2.0 |
+| `partition_alloc` | `03cc513177b4340bee3dbfd46f6dd5fdded43b79` | BSD-3-Clause |
+| `perfetto` | `93885509be1c9240bc55fa515ceb34811e54a394` | Apache-2.0 |
+| `piex` | `bb217acdca1cc0c16b704669dd6f91a1b509c406` | Apache-2.0 |
+| `spirv-headers` | `ce4f29cd5a7b810166292fcf2bb0f7fb9918c60e` | MIT |
+| `spirv-tools` | `8d1dab26c05c1074957935926f234ebc7f70c0f2` | Apache-2.0 |
+| `swiftshader` | `8c473a111d30c193683b93600b6f571940800d08` | Apache-2.0 |
+| `vulkan-headers` | `b32b336a4e540ca06c830c48deee337b6f5bca20` | Apache-2.0 |
+| `vulkan-utility-libraries` | `eae39c3f058eca50fcb69cc7aa53e59c547d82e5` | Apache-2.0 |
+| `webgpu-headers` | `706853a9da45b8e89b7ea005aa267294d115f8ce` | BSD-3-Clause |
+| `wuffs` | `e3f919ccfe3ef542cfc983a82146070258fb57f8` | Apache-2.0 |
+| `zlib` | `646b7f569718921d7d4b5b8e22572ff6c76f2596` | zlib |
 
 ## 构建参数（iOS / macOS）
 
