@@ -192,8 +192,10 @@ SharedSkiaEngine &SharedEngine() {
 
 - (void)handleBackgroundTap:(UITapGestureRecognizer *)recognizer {
     if (recognizer.state == UIGestureRecognizerStateEnded) {
-        [self endEditing:YES];
-        [[UIApplication sharedApplication] sendAction:@selector(resignFirstResponder) to:nil from:self forEvent:nil];
+        // 输入框不在列表的视图树里，endEditing 要作用到整个窗口才能收起键盘。
+        for (UIWindow *window in UIApplication.sharedApplication.windows) {
+            [window endEditing:YES];
+        }
     }
 }
 - (void)setTextScale:(CGFloat)scale {
