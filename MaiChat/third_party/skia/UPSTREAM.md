@@ -46,7 +46,15 @@
 | `wuffs` | `e3f919ccfe3ef542cfc983a82146070258fb57f8` | Apache-2.0 |
 | `zlib` | `646b7f569718921d7d4b5b8e22572ff6c76f2596` | zlib |
 
-## 构建参数（macOS / iOS，全量功能）
+## 必要补丁（Dawn 的 iOS 支持）
+
+Skia 自带的 `third_party/dawn/build_dawn.py`/`cmake_utils.py` 没有 `ios` 分支，Graphite/Dawn 在 iOS 上无法配置。未改 Dawn/Tint 源码，只给 Skia 的构建脚本补了最小改动：
+
+- `third_party/dawn/cmake_utils.py`：`get_cmake_os_cpu` 增加 `ios` → `iOS`。
+- `third_party/dawn/build_dawn.py`：新增 `--ios_sysroot`、`--ios_deployment_target`，映射到 `CMAKE_OSX_SYSROOT`、`CMAKE_OSX_DEPLOYMENT_TARGET`。
+- `third_party/dawn/BUILD.gn`/`args.gni`：新增 `skia_dawn_ios_sysroot`（默认 `iphoneos`，模拟器传 `iphonesimulator`）与 `skia_dawn_ios_deployment_target`（默认 `16.0`），传给 `build_dawn.py`。
+
+## 构建参数（macOS / iOS / Android，全量功能）
 
 使用 Skia 自己的 GN 和 Ninja（GN revision `b2afae122eeb6ce09c52d63f67dc53fc517dbdc8`）。在 `MaiChat/third_party/skia` 目录执行：
 
@@ -67,4 +75,5 @@ ninja -C <outdir> skia skparagraph skshaper skunicode graphite
 - `skia_enable_tools`、`skia_use_lua`、`skia_use_jpeg_gainmaps`、`skia_enable_android_utils` 只服务 Skia 自带开发/测试（`tools/`、`tests/`、`gm/` 未导入），不进入产品构建。
 - `skia_use_system_freetype2` 必须显式 `false`，否则 macOS 会尝试链接系统 freetype 并因缺少 `ft2build.h` 失败。
 - 产物：`libskia.a`、`libskparagraph.a`、`libskshaper.a`、`libskunicode_{apple,icu}.a`、`libicu.a`、`libicu_bidi.a`、`libharfbuzz.a`、`libfreetype2.a`、`libjpeg*.a`、`libpng.a`、`libwebp.a`、`libwuffs.a`、`libdng_sdk.a`、`libpiex.a`、`libexpat.a`、`liballocator_{core,base}.a`、`libdawn_combined.a`、`libskcms.a`。
-- 2026-12-25 实测（11 核 M 系 Mac）：最小配置 macOS 约 2.5 分钟、iOS 模拟器约 3 分 17 秒；全量配置（含 Graphite/Dawn、ICU、codecs、freetype、expat、perfetto、partition_alloc）macOS arm64 约 4.5 分钟（1985 步）。全量静态库带 `-g` 合计约 1.3 GB（`libskia.a` 762 MB），接入 App 时应关闭调试信息或链接时裁剪。
+- 2026-12-25/26 实测（11 核 M 系 Mac）：最小配置 macOS 约 2.5 分钟、iOS 模拟器约 3 分 17 秒；全量配置（含 Graphite/Dawn、ICU、codecs、freetype、expat、perfetto、partition_alloc）macOS arm64 约 4.5 分钟（1985 步）、iOS 模拟器 arm64 约 7 分钟（1689 步）、iOS 真机 arm64 约 7 分钟（2154 步）、Android arm64（NDK 27.3.13750724，`ndk_api=26`，Vulkan/GLES，`skia_use_perfetto=false`）约 6 分钟（2099 步），均产出 `libskia.a`、`libdawn_combined.a` 等全量静态库。
+- 全量静态库带 `-g` 很大（iOS 模拟器 `libskia.a` 约 1.5 GB），接入 App 前应关闭调试信息（`symbol_level`/`-g`）或链接时裁剪。

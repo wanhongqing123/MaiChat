@@ -248,6 +248,12 @@ if (_use_native_dawn) {
       "--target_cpu=" + target_cpu,
       "--build_dir=cmake_dawn",
     ]
+    if (is_ios) {
+      args += [
+        "--ios_sysroot=" + skia_dawn_ios_sysroot,
+        "--ios_deployment_target=" + skia_dawn_ios_deployment_target,
+      ]
+    }
     if (is_clang) {
       args += [ "--is_clang" ]
     }

@@ -11,3 +11,9 @@ declare_args() {
   dawn_enable_vulkan = is_linux || is_android
   dawn_use_agility_sdk = false
 }
+
+declare_args() {
+  # Skia 的 Dawn CMake 封装没有 iOS 分支，这里显式传入 SDK 与最低版本。
+  skia_dawn_ios_sysroot = "iphoneos"
+  skia_dawn_ios_deployment_target = "16.0"
+}

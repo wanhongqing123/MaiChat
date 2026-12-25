@@ -43,6 +43,10 @@ def main():
   parser.add_argument(
       "--android_ndk_path", default="", help="Path to the Android NDK.")
   parser.add_argument(
+      "--ios_sysroot", default="", help="iOS SDK name (iphoneos or iphonesimulator).")
+  parser.add_argument(
+      "--ios_deployment_target", default="", help="Minimum iOS version.")
+  parser.add_argument(
       "--android_platform",
       default="",
       help="Android platform (e.g., android-29).")
@@ -202,6 +206,11 @@ def main():
 
   if target_os == "Darwin" or target_os == "iOS":
     configure_cmd.append(f"-DCMAKE_OSX_ARCHITECTURES={target_cpu}")
+    if target_os == "iOS":
+      if args.ios_sysroot:
+        configure_cmd.append(f"-DCMAKE_OSX_SYSROOT={args.ios_sysroot}")
+      if args.ios_deployment_target:
+        configure_cmd.append(f"-DCMAKE_OSX_DEPLOYMENT_TARGET={args.ios_deployment_target}")
     # Only pass -ffile-compilation-dir=. here rather than the full cxx_flags
     # list so we do not alter existing ObjC/ObjC++ warning or sanitizer flags.
     objc_flags = "-ffile-compilation-dir=." if normalize_comp_dir else ""

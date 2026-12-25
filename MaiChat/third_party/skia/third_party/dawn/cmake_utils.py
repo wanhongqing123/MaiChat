@@ -328,6 +328,14 @@ def get_cmake_os_cpu(os, cpu):
     }
     return "Darwin", target_cpu_map[cpu]
 
+  if os == "ios":
+    target_cpu_map = {
+      "arm64": "arm64",
+      "x64": "x86_64",
+      "x86": "i386",
+    }
+    return "iOS", target_cpu_map[cpu]
+
   if os == "win":
     target_cpu_map = {
       "arm64": "ARM64",
