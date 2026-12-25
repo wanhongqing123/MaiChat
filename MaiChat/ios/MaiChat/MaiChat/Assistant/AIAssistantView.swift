@@ -1455,8 +1455,10 @@ private struct AIAssistantMessageList: View, Equatable {
                         MessageScrollPositionReader(
                             restoreInitialScrollableHistory: isActive && followsLatest &&
                                 !displayedMessages.isEmpty,
+                            // 键盘过渡期间不让阅读器按视口变化做无动画底部校正，
+                            // 否则会和键盘动画/系统避让叠加出现跳动；等 didShow 后统一校正。
                             allowsBottomFollowing: isActive && followsLatest &&
-                                !displayedMessages.isEmpty,
+                                !displayedMessages.isEmpty && keyboardTransitionOpening == nil,
                             bottomCorrectionRequest: bottomCorrectionRequest,
                             userScrollAwayThreshold: 60,
                             minimumOlderDragDistance: 24,
@@ -1587,6 +1589,10 @@ private struct AIAssistantMessageList: View, Equatable {
                             "follows_latest": String(followsLatest)
                         ]
                     )
+                    // 键盘弹出/收起同样会改变视口高度；过渡期间不做无动画定位，
+                    // 统一由 keyboardDidShow/Hide 的 bottomCorrectionRequest 校正底部，
+                    // 避免和键盘动画叠加导致消息列表跳动。
+                    if keyboardTransitionOpening != nil { return }
                     guard isActive, followsLatest,
                           let latestID = model.visibleMessages.last?.displayIdentity else { return }
                     // 视口收缩或恢复后定位真实消息行；不能只按旧的像素偏移
