@@ -1111,6 +1111,8 @@ private struct MaiChatSimulatorUITestEntry: View {
                         ProcessInfo.processInfo.arguments.contains(
                             "--im-group-activation-fail-ui-test") {
                 GroupChatUITestRoot()
+            } else if ProcessInfo.processInfo.arguments.contains("--skia-message-ui-test") {
+                SkiaMessageDemoView()
             } else if ProcessInfo.processInfo.arguments.contains("--video-circle-ui-test") {
                 AIVideoCircleUITestRoot()
             } else if ProcessInfo.processInfo.arguments.contains("--cloud-drive-mixed-media-test") {

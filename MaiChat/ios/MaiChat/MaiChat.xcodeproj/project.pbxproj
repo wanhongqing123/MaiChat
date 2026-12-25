@@ -10,22 +10,23 @@
 		02E79EF06353052B990EE9E1 /* AIMobileScreenCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35C33E4A86A3C9C3DBBB7077 /* AIMobileScreenCapture.swift */; };
 		0329ABDC04BBAC38945C24FA /* AIMobileHostToolProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29776A2C7E5D525FFA6CED8D /* AIMobileHostToolProvider.swift */; };
 		048332DE76BAF3E98167876D /* AppPageTitle.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD2E42E45D8966090A859C27 /* AppPageTitle.swift */; };
-		05613FE59B7280C073A2D86F /* MarkdownBlockPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E70CC59A2D5A9F279860B21 /* MarkdownBlockPresentationTests.swift */; };
 		060F9E4EA6E9FABAF30CF2E5 /* RemoteDiagnosticsCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 862125851990D87705405E68 /* RemoteDiagnosticsCoordinator.swift */; };
 		06A4AB7E2BF7C60D639D23CA /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C56C06620B6A4AB7289B13D /* SettingsView.swift */; };
-		07127CB7A8AE26D769A57887 /* ConversationMessagePresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCD95F84C75A770E4336C54C /* ConversationMessagePresentationTests.swift */; };
 		0877D888456B3E24B13A6ED3 /* ChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A781F92B5DE618E07394EA0C /* ChatView.swift */; };
+		08F1B72F3197F9E4CD68828D /* StudioInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35952DB05E4C796A18B401DD /* StudioInbox.swift */; };
 		0B2637847F5454F182126805 /* ComposerDraftState.swift in Sources */ = {isa = PBXBuildFile; fileRef = C846ED66C1F881705954E761 /* ComposerDraftState.swift */; };
 		0C3D673C246BAE33893EFDCD /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0075BCCB2188B8EB8E6F11FA /* RootView.swift */; };
 		0F11F7525A77C07F5A314303 /* LocalInferenceUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26C5C0CBE964E8A150325408 /* LocalInferenceUITests.swift */; };
 		0F2174634726BE7BB940C868 /* MaiCloudDriveView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A47856A6735559D9160BB50C /* MaiCloudDriveView.swift */; };
 		10E63571389FF61C9869CE9E /* AIAssistantModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24AF3608C85D5AE5D045283D /* AIAssistantModel.swift */; };
 		123CB40D5B6165E8A91352B1 /* MaiVideoCircleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41D9DAF7C3785B28932B4577 /* MaiVideoCircleView.swift */; };
+		12901AFE2187ED375D354833 /* ConversationMessageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 839D497FAB8C8F3A2AD29F7F /* ConversationMessageView.swift */; };
+		1443FEF61176FA0357CDDD53 /* ConversationMessagePresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 219C4CA45DA6F192D2C2110C /* ConversationMessagePresentationTests.swift */; };
 		14B173459CD0C6BD8C29FCB1 /* AppPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58C5F7FC7D5E65C5F1F3D849 /* AppPreferences.swift */; };
 		1505F33A923B571D5EF10FAD /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 3FE9276ACB6564FDA4876587 /* PrivacyInfo.xcprivacy */; };
+		153599DA87523B6ABA089275 /* MarkdownBlockPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84C394D3B091CC5D51DCE18D /* MarkdownBlockPresentation.swift */; };
 		161B7D544D1171CFDE4F49E7 /* AILocalModelStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F8ADD3B152CB2E98930E4B4 /* AILocalModelStore.swift */; };
 		178A2D52321DFCC7EB35FE26 /* BrowserUITestFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = B46FF11070D2B398B608D67B /* BrowserUITestFixture.swift */; };
-		17AB67EBDA49B44AB9B32AAA /* AISessionTasks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 658193D8E9D7777A26405A8A /* AISessionTasks.swift */; };
 		17D2334D14B8A1F571A7D69B /* AppDiagnosticLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A47E3BD08877657A12C0C35 /* AppDiagnosticLog.swift */; };
 		18BE9338561E0A39791EF8F9 /* AIMobileScreenFramesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A5191B01D201B98AFD4E1F7 /* AIMobileScreenFramesView.swift */; };
 		193A1C657EB5C24DF1A84BF4 /* ffplay-seek-sample.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 7702BC2F6BF7F9BF6571E11C /* ffplay-seek-sample.mp4 */; };
@@ -37,22 +38,26 @@
 		19E85AD53A94BD7E9DF9A1B5 /* SpeechRecognizing.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBE546568A0B3FFA1551D803 /* SpeechRecognizing.swift */; };
 		1A64DAEB06DA808D3F82C0D4 /* MaiChatCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 771AB137E6961E2B9187CFEB /* MaiChatCore.framework */; };
 		1B0DC102E851A3005DC43D69 /* RemoteDiagnosticsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2ABED4C39BFBF823F387BE75 /* RemoteDiagnosticsTests.swift */; };
+		1C6AC4B4C10C9B0A2634F093 /* md4c-html.c in Sources */ = {isa = PBXBuildFile; fileRef = A2675293C06993BE5CFD57CD /* md4c-html.c */; };
 		1F4C5D0802D0376894673EDE /* MySettingsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FED20B9BC536846A6FC6BB3 /* MySettingsUITests.swift */; };
 		1F86EA1126E02BB4CB0B2D30 /* AppTypography.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20C61B705C24536DD3A03695 /* AppTypography.swift */; };
 		22F6961D7A52EC91127441D0 /* MaiChatApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73E259698A238F25ED2ED12E /* MaiChatApp.swift */; };
-		24BE0D4C1D14C75F7E264734 /* AIMobileSharedToolEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60A6A706236287B567176146 /* AIMobileSharedToolEnvironment.swift */; };
 		26497B03C9AD2C69921B8501 /* AliyunSpeechTranscript.swift in Sources */ = {isa = PBXBuildFile; fileRef = 362BB3CB4B3251315C55B8B3 /* AliyunSpeechTranscript.swift */; };
 		290398666A29A06E27AB57E3 /* MaiChatAuthClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC4C6DC9135AD53A7FEDD3DA /* MaiChatAuthClient.swift */; };
+		299593069340904F6226794D /* ConversationMessageMenuHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 785AFBD0190EBDB0E80D46EF /* ConversationMessageMenuHost.swift */; };
 		29DF2B5ED09615927A7AE457 /* fonts in Resources */ = {isa = PBXBuildFile; fileRef = 2832C84176ED41ACA2687F1B /* fonts */; };
 		2A55E61AA07338C31386DE07 /* ffplay-sample.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 8C7043E7ADEC49D3648291AF /* ffplay-sample.mp4 */; };
 		2BB7EC458B8370713722836F /* ScreenFrameArchiveUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B3BB5B39FF593766914E334 /* ScreenFrameArchiveUITests.swift */; };
 		2DC2405C219F4F7D86E7B301 /* AppTypography.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20C61B705C24536DD3A03695 /* AppTypography.swift */; };
-		2F2940964B7FBF79288CD5AF /* AISessionTasksTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB7FB9149FA4C23E6B216B92 /* AISessionTasksTests.swift */; };
+		2DDDCE65DAE68AA9A72D5EE5 /* MaiMessageUIMarkdown.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 30FE95E73D481F4B4F46A3EB /* MaiMessageUIMarkdown.cpp */; };
 		2FA099751A7A133A032E55F8 /* ComposerDraftState.swift in Sources */ = {isa = PBXBuildFile; fileRef = C846ED66C1F881705954E761 /* ComposerDraftState.swift */; };
+		2FC9F8F2D592B071BCB1DA72 /* MaiMarkdown.c in Sources */ = {isa = PBXBuildFile; fileRef = A76AABA7B83949EB64FF6CBD /* MaiMarkdown.c */; };
 		30346792F4FE7D73D6F24B87 /* RemoteInputPacket.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFC47464E3C7D9F6FBA8DD16 /* RemoteInputPacket.swift */; };
+		34F44E145B76090264E18513 /* MaiSkiaMessageView.mm in Sources */ = {isa = PBXBuildFile; fileRef = 28DA1DCBE26E2446F17F0F4A /* MaiSkiaMessageView.mm */; };
 		362A06698AB34F60E6BF1D6F /* MediaUITestFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6FD82E79022BE18AE4D23FFA /* MediaUITestFixtures.swift */; };
 		36AECCDEE38C852333CCC79C /* ScreenCaptureUITestFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10452DFEC44A265F1B1DF758 /* ScreenCaptureUITestFixtures.swift */; };
 		36D5B0725A7CED42D48F6B5C /* AIOutgoingMessageRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F044A1FAD06EF5A68D6D388 /* AIOutgoingMessageRowView.swift */; };
+		3A3D9407618AE7703E4B2F1A /* MCRemotePeer.m in Sources */ = {isa = PBXBuildFile; fileRef = B74EF3AEFDD02B44D863951A /* MCRemotePeer.m */; };
 		3BB3173E37580E0B694C2CAD /* LICENSE-SarasaFixedSC.txt in Resources */ = {isa = PBXBuildFile; fileRef = 71BF7C1975A6A8D7934F8AFD /* LICENSE-SarasaFixedSC.txt */; };
 		3C6DF0BD9610ACAE564EF27D /* MaiChatCore.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 771AB137E6961E2B9187CFEB /* MaiChatCore.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		3DC0CE72E9E77DC2AF97AB34 /* ScreenFramesUITestFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14EC0B1938F79D2E1754A41C /* ScreenFramesUITestFixtures.swift */; };
@@ -60,11 +65,11 @@
 		3ED72F9BC221AED70A3677F5 /* MarkdownPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0194E7C7F438293A088E45E0 /* MarkdownPresentationTests.swift */; };
 		3FB5135EF0A464E4798EE349 /* MasterChatState.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE31D307132E0C37078DFFAB /* MasterChatState.swift */; };
 		3FC629E94BB3651A605079B8 /* AliyunRealtimeSpeechRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91C18CACCCB44B8CA9D004A9 /* AliyunRealtimeSpeechRecognizer.swift */; };
+		41452FEF7B59F69276EFEBC7 /* CloudDriveImageThumbnailTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66FC9F9C2112DE74B67A5520 /* CloudDriveImageThumbnailTests.swift */; };
 		434A790BCD491455A07E569F /* CameraUITestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89C53568C4F652D63C72CCAF /* CameraUITestSupport.swift */; };
-		43CB001F7BE8793B746B3B1A /* IMIngressPersistenceFence.swift in Sources */ = {isa = PBXBuildFile; fileRef = D65E11DAE5DE348A9B594930 /* IMIngressPersistenceFence.swift */; };
-		452BFC4A86DC2484B5940FFB /* MarkdownBlockPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4564D620CC2E42F818988D4 /* MarkdownBlockPresentation.swift */; };
 		4550C5CE5BAE858E613A565C /* MaiCloudDriveAgentPlaybackCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 489905ADED5F3469B72DB261 /* MaiCloudDriveAgentPlaybackCache.swift */; };
 		46A0E99B673B19DE0206BBCA /* AIOutgoingMessagePayload.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE8BB3C88041916FBCDAFDD7 /* AIOutgoingMessagePayload.swift */; };
+		4781786817CA786E0CAE50E1 /* MaiRemoteToolEvents.cpp in Sources */ = {isa = PBXBuildFile; fileRef = FE34F96E616DB3E1CF52C998 /* MaiRemoteToolEvents.cpp */; };
 		47CB2D9C6592D635C5E3A5FB /* SarasaFixedSC-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = B09E1DD2B5884DA6AA947C4D /* SarasaFixedSC-Regular.ttf */; };
 		48C110A36D979724793E1A7F /* RealtimeSpeechRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 505145D8A4F309B4924BB0CE /* RealtimeSpeechRecognizer.swift */; };
 		4A5C933328E8682CB902209F /* IMSessionBinding.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA5166D8977135BFEE1CA069 /* IMSessionBinding.swift */; };
@@ -73,10 +78,12 @@
 		4C7BEDAB56558EA2A532AE0B /* AccountToolsUITestFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = A45963E1F6BECDABFBE96C68 /* AccountToolsUITestFixture.swift */; };
 		4C86EAFE404AF67E31CE9CBB /* DiagnosticLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = F91FF912AF9143D67795C97B /* DiagnosticLog.swift */; };
 		4D5C692662551DEA7F8CE433 /* MaiVideoCircleModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEC5B18391DFD3ED641C749A /* MaiVideoCircleModel.swift */; };
-		4EC464B3132940FDA0A9151C /* MaiCloudDriveImageThumbnail.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30F17AFF99114AFE91C59540 /* MaiCloudDriveImageThumbnail.swift */; };
+		507322B3DB6AF87F8E6826EC /* ConversationMessagePresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E7B7D38BCE0E30D1D8C5953 /* ConversationMessagePresentation.swift */; };
 		523851CFD4281968BC40232D /* CloudImagePagerUITestFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE680399025BF6064EE4D1F6 /* CloudImagePagerUITestFixtures.swift */; };
+		52650F134252E4FA4CA4A953 /* MarkdownInlinePresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32125CEAE58A03570A19B6B8 /* MarkdownInlinePresentation.swift */; };
 		53565B38F2B1AFED1003A884 /* MaiPortraitPhotoProcessor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 245C057A28FAF775D0A497E4 /* MaiPortraitPhotoProcessor.swift */; };
-		53B9770E67E991F4040855DA /* AICreatorMessageProjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7BF36240DD67CACE7D7D315 /* AICreatorMessageProjection.swift */; };
+		53FF0CE71C2DF2BA19945F36 /* IMIngressPersistenceFence.swift in Sources */ = {isa = PBXBuildFile; fileRef = D65E11DAE5DE348A9B594930 /* IMIngressPersistenceFence.swift */; };
+		55085FA85CD7F07ED60549EC /* AIMobileSharedToolEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = F615DD49426B0E6159AD4C3E /* AIMobileSharedToolEnvironment.swift */; };
 		565AD4A1181778D023B2900E /* MobilePermissionTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = E40A92474C9E88F01019EDA5 /* MobilePermissionTools.swift */; };
 		57CEE29226B16905B9CC580F /* AIMobileSMSSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 095581B180AD2AAAFC91022F /* AIMobileSMSSettingsView.swift */; };
 		59787B6FD41111DD1ABB2E4A /* AppPageTitle.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD2E42E45D8966090A859C27 /* AppPageTitle.swift */; };
@@ -86,6 +93,7 @@
 		6247CB164955518ADFF0D16A /* MaiFfplayIosBridge.cpp in Sources */ = {isa = PBXBuildFile; fileRef = BC37326EBA1AE3428883E2A4 /* MaiFfplayIosBridge.cpp */; };
 		63DAFF51496A33DE5FE119A7 /* MobileSMSInboxTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CF89D1E5551CD9CA33C43A4 /* MobileSMSInboxTests.swift */; };
 		6497E7B3D6E8EA40BDF3D625 /* MarkdownInlineStyling.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F61CFA51E87A9791A0ECB26 /* MarkdownInlineStyling.swift */; };
+		64E145E871C43B2ACE1BC815 /* SkiaMessageDemoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD6192502C9B5DB2B38E7475 /* SkiaMessageDemoView.swift */; };
 		650D6805B7F1C40F6CBF6331 /* AILocalInferenceUITestFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69CDC9A44DA7E05B9516BCDD /* AILocalInferenceUITestFixture.swift */; };
 		6526F8020603CE866D68BC78 /* MaiVideoCircleClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DA09567A8E5CDF295C4A8E4 /* MaiVideoCircleClient.swift */; };
 		6557AE3DFD637DAD453DC1EF /* AppTypographyTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 824450885029170E949F29EA /* AppTypographyTokens.swift */; };
@@ -95,12 +103,13 @@
 		67A4EC33E93EC66E1C786AB9 /* PlaybackControlsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 327ACCEAC5EE641B963C2E31 /* PlaybackControlsUITests.swift */; };
 		6A4A1CF43D2143D47EB9BD7E /* AppAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1435B66AEF9C0CE769E12FE7 /* AppAppearance.swift */; };
 		6E2821272D1EED42D4514585 /* IMSessionBindingUITestFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62F81069A9866944392256C4 /* IMSessionBindingUITestFixture.swift */; };
+		6E90B33609881C480869F216 /* MaiCloudDriveImageThumbnail.swift in Sources */ = {isa = PBXBuildFile; fileRef = 052F99B667247EA2FCC2061A /* MaiCloudDriveImageThumbnail.swift */; };
 		6F27F3334A1E232B6A80E3E4 /* AIMobileSMSInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94C41D820ED78119CDF742EC /* AIMobileSMSInbox.swift */; };
 		6F8A66D5F8344B2C0A738BE6 /* CloudDriveDeviceReadOnlySmokeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FFB5E24161F8E400C19FB64 /* CloudDriveDeviceReadOnlySmokeUITests.swift */; };
 		70CBD7973F5A4E17FD5955DD /* MaiChatAttachmentDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1D43CB045C50EED65F90E94 /* MaiChatAttachmentDownloader.swift */; };
 		750210DB432C2217891827B0 /* AIAssistantBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D38C95838607147DF6ACE19 /* AIAssistantBrowserView.swift */; };
-		75C907C5865849E91FA710E1 /* AISessionTaskManagementView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E27140543DF3D3701CA694EF /* AISessionTaskManagementView.swift */; };
 		760B0760C7109DCF87096FE4 /* AIOutgoingMessageQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A40E6944BEEEC734B27FFC9 /* AIOutgoingMessageQueue.swift */; };
+		78060C5E994C798FA881B73E /* SessionModelsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F13B3F000E1DE658A5EBEE91 /* SessionModelsUITests.swift */; };
 		7879DCC9479B831802F11AEA /* AccountCodeCooldownTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3430B039E16E694276340FC /* AccountCodeCooldownTests.swift */; };
 		788EAE47F375AFB5FF45C724 /* AIOutgoingMessageQueueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79DE5C121104EFD753CB69F2 /* AIOutgoingMessageQueueTests.swift */; };
 		799B5E67647F1FD4B5F3874B /* GroupChatUITestData.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7B7C526A1ED0B638B908CD2 /* GroupChatUITestData.swift */; };
@@ -108,24 +117,26 @@
 		7CA7F5C3C26143C75F69AC61 /* DiagnosticLogFileStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A066546C97129E56C379365 /* DiagnosticLogFileStore.swift */; };
 		80014E0AD21DD45ABC9E3E35 /* MaiChatIMTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = C12D574F08359081230E0D3A /* MaiChatIMTools.swift */; };
 		80344E9754C2829FF2587CC2 /* MaiChatHttpTransport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B5711C22CDFDA05345598D84 /* MaiChatHttpTransport.cpp */; };
+		8563A8D76CBD122EBBA86BD5 /* AICreatorMessageProjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DB385762DA6D370F831B405 /* AICreatorMessageProjection.swift */; };
 		85FCBAC4610F6234A4215930 /* KeychainSecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FE19F9A1D05D98FE499F66B /* KeychainSecretStore.swift */; };
 		864E0A0974E56D8322BB0648 /* AccountToolsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 186FA75C76C188F6593BE78E /* AccountToolsUITests.swift */; };
 		865303D314A23F16D52058CE /* TencentSpeechRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = E787240441066658C94A84DE /* TencentSpeechRecognizer.swift */; };
-		88CF8C9CD7424B75BBD6F798 /* MaiCloudDriveImageThumbnail.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30F17AFF99114AFE91C59540 /* MaiCloudDriveImageThumbnail.swift */; };
-		8E3D3EFEF9D6534F7FC3EE79 /* ConversationMessageMenuHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E1B5BC313F5831BB4CD86EF /* ConversationMessageMenuHost.swift */; };
+		8A4A14A5B56275FADB5F7B53 /* MaiCloudDriveImageThumbnail.swift in Sources */ = {isa = PBXBuildFile; fileRef = 052F99B667247EA2FCC2061A /* MaiCloudDriveImageThumbnail.swift */; };
+		8DB81F66063631BF9682442C /* AISessionTasks.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD42341A51C5533817EA289E /* AISessionTasks.swift */; };
 		9032311C79468BE8D517F4ED /* MaiCloudDriveModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41EEBD50557FEDE54CCA64F9 /* MaiCloudDriveModel.swift */; };
 		91722667D29CD5A82A3A2E00 /* AIAssistantView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C319AE871235F0F7386CF383 /* AIAssistantView.swift */; };
 		93BBAAF780BEE3360548B277 /* MaiLocalMediaPager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28D8AD58B83B7A86314F546A /* MaiLocalMediaPager.swift */; };
 		93E798F4D764E580785DAD8C /* browser_server.cpython-314.pyc in Resources */ = {isa = PBXBuildFile; fileRef = 52E444CA42F7D206AD959C8E /* browser_server.cpython-314.pyc */; };
 		9647FC458C5CF43214B64E71 /* LocalChatHistoryStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59C1F4DABEBD721F3CB32385 /* LocalChatHistoryStoreTests.swift */; };
 		98BA28EC2B95E5BDEB0D7120 /* ContactsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6FF39890C4F255D9CCC67B03 /* ContactsView.swift */; };
+		9B3F2058093DC6A051DA2493 /* ConversationRetryStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61EF3520358C19D6D7FA7B6F /* ConversationRetryStatus.swift */; };
 		9BBB482670AD1810394FABB9 /* RemoteDiagnosticsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5897033F54602274C5F58A4A /* RemoteDiagnosticsView.swift */; };
 		9CEE6443CEA6DFF1F20AAF48 /* RemoteIMAppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0F4570F9254D92809B25F35 /* RemoteIMAppState.swift */; };
+		9CF78E28D41B0D592B6626AD /* IMIngressPersistenceFence.swift in Sources */ = {isa = PBXBuildFile; fileRef = D65E11DAE5DE348A9B594930 /* IMIngressPersistenceFence.swift */; };
 		9D0563575F319BE5C4DEBEB6 /* TencentIMClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = C74D63C0AABABA134584A252 /* TencentIMClient.swift */; };
-		9DDF6058569A37168A92CE16 /* MarkdownInlinePresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8E44FB9662BBDE70CAC7DDA /* MarkdownInlinePresentation.swift */; };
-		9E06DA3BFEB3857DCD5B2191 /* CreatorMessageBoundaryUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94878FEE8FF3121148C36776 /* CreatorMessageBoundaryUITests.swift */; };
 		9EF853C23CC0121860279D06 /* SocialLoginUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAB7CB3554291BE63987EC07 /* SocialLoginUITests.swift */; };
 		9FD29D53802DE5CBE1EE82D0 /* browser_server.py in Resources */ = {isa = PBXBuildFile; fileRef = 31ADCC02AABA0DDD6C858475 /* browser_server.py */; };
+		A04B6475B0466019358EDB9E /* NativeMarkdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE05293D140372AC46DFF729 /* NativeMarkdown.swift */; };
 		A0787EEE0051E9674B39C7C0 /* PhoneAccountLoginView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9289D6B36E7E744EA1D6D196 /* PhoneAccountLoginView.swift */; };
 		A1B4A1EF5E7DF15807BD85CD /* AIAssistantUITestFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE811292FBDC9F5C915A62AD /* AIAssistantUITestFixtures.swift */; };
 		A3691544C42771D297FE4A02 /* AIPrimaryModelDeviceProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E39DA374FF7DA67FA1D1A60 /* AIPrimaryModelDeviceProbe.swift */; };
@@ -133,34 +144,30 @@
 		A61181A92420CE7BED70E67C /* LocalChatHistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 131DCE635A48A9FA78E58E2E /* LocalChatHistoryStore.swift */; };
 		A68D038DD4D29D7F3CD851A1 /* MySecondaryViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76C7D0A12A24ABBAD09B11AC /* MySecondaryViews.swift */; };
 		A96F037E371DD412156D6280 /* RemoteDiagnosticsCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 862125851990D87705405E68 /* RemoteDiagnosticsCoordinator.swift */; };
+		AB22E4D5C850AC5E9670D837 /* entity.c in Sources */ = {isa = PBXBuildFile; fileRef = 3BF7CBEC97867D946B41CA86 /* entity.c */; };
 		AF2B042FEDAA2F92B745DF53 /* MaiChatHttpClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 441C2D782141408514365477 /* MaiChatHttpClient.swift */; };
 		B01A0AEA22E375F4C4C7EF8E /* MaiChatAuthTransport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 1736378541B4DD835F46A183 /* MaiChatAuthTransport.cpp */; };
 		B2102F5969F09D006D8FC2C8 /* AIAssistantModel+UITesting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5581AF6F742B813887C927BF /* AIAssistantModel+UITesting.swift */; };
+		B340E89504A80AC6449F5C9B /* AISessionTasksTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 469970FCA848746F5A928A82 /* AISessionTasksTests.swift */; };
 		B3C7936F82D3E8A8FCE2998D /* LocalChatHistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 131DCE635A48A9FA78E58E2E /* LocalChatHistoryStore.swift */; };
 		B993D5825DAD4A3F6C1ABF58 /* AppFontAssets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08411EAB16861C9E5B8F2132 /* AppFontAssets.swift */; };
 		BBD727996B6D9BF10BBB15FC /* MaiCloudDriveProductionCanaryCredential.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EFBEB437244CED3D8DC9B4D /* MaiCloudDriveProductionCanaryCredential.swift */; };
 		BBE2272BE695BB803249DBDF /* AIMobileBrowserTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AB076E66623E4B1D6D04FE9 /* AIMobileBrowserTools.swift */; };
 		BBFD1467C11D7855F9CAB7DD /* SarasaFixedSC-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = B09E1DD2B5884DA6AA947C4D /* SarasaFixedSC-Regular.ttf */; };
+		BC67189D0CD61F2D2A62A5A6 /* DocumentFileCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1835C1274B74029001890934 /* DocumentFileCard.swift */; };
 		BCE111C4DD3C3A3EDFEA9180 /* AIOutgoingMessagePump.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA14CC3E1AF3D98A3EE97569 /* AIOutgoingMessagePump.swift */; };
 		BE9564FF3CB798F45146F479 /* RemoteInputPacketTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 642E16B2EF5CA26E0EC53657 /* RemoteInputPacketTests.swift */; };
+		BEDA8C8550287D00DDDA38A9 /* MaiSessionIMRouter.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E567977525D14FE410E77D23 /* MaiSessionIMRouter.cpp */; };
 		BF67EA97E4832C7CB516E18C /* SocialPhoneBindingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F69C36ED4BC53DE34F2D08CA /* SocialPhoneBindingView.swift */; };
 		C0AE3CB8A0041B5827EB9C52 /* MaiFfplayVideoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 749D3372E6EB0A110EDC7FB3 /* MaiFfplayVideoView.swift */; };
 		C2F2942ED37FC79FBCF68D14 /* AppStorageSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9E10B71130E420750651B0E /* AppStorageSettingsView.swift */; };
+		C3FCC94F3011781721F8E0A0 /* AIOutgoingMessagePump.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA14CC3E1AF3D98A3EE97569 /* AIOutgoingMessagePump.swift */; };
 		C46604FD176732DD945AB319 /* RemoteDesktopSignal.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBCF1B230D1ACE9CD4748EE4 /* RemoteDesktopSignal.swift */; };
 		C6813221E63286DC8D7319A6 /* CloudDriveFolderBrowseUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C6692189A35E574A836F408 /* CloudDriveFolderBrowseUITests.swift */; };
-		C6A012040000000000000001 /* MaiSessionIMRouter.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C6A012040000000000000011 /* MaiSessionIMRouter.cpp */; };
-		C6A012040000000000000002 /* MaiRemoteToolEvents.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C6A012040000000000000012 /* MaiRemoteToolEvents.cpp */; };
-		C6A012040000000000000003 /* MaiRemoteToolEventsC.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C6A012040000000000000013 /* MaiRemoteToolEventsC.cpp */; };
-		C6A026111600000000000001 /* DocumentFileCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6A026111600000000000002 /* DocumentFileCard.swift */; };
-		C6A026120800000000000200 /* NativeMarkdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6A026120800000000000100 /* NativeMarkdown.swift */; };
-		C6A026120800000000000201 /* MaiMarkdown.c in Sources */ = {isa = PBXBuildFile; fileRef = C6A026120800000000000101 /* MaiMarkdown.c */; };
-		C6A026120800000000000202 /* md4c.c in Sources */ = {isa = PBXBuildFile; fileRef = C6A026120800000000000102 /* md4c.c */; };
-		C6A026120800000000000203 /* md4c-html.c in Sources */ = {isa = PBXBuildFile; fileRef = C6A026120800000000000103 /* md4c-html.c */; };
-		C6A026120800000000000204 /* entity.c in Sources */ = {isa = PBXBuildFile; fileRef = C6A026120800000000000104 /* entity.c */; };
-		C6A0261208000000000002F0 /* ConversationRetryStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6A0261208000000000001F0 /* ConversationRetryStatus.swift */; };
-		C6A0261208000000000002F1 /* ConversationRetryStatusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6A0261208000000000001F1 /* ConversationRetryStatusTests.swift */; };
 		C6E64D816F8C216393AADB45 /* httpbin-form.html in Resources */ = {isa = PBXBuildFile; fileRef = 4C225149A2FB51B21338F9B0 /* httpbin-form.html */; };
+		C7FF871F877BEC16F90EA510 /* md4c.c in Sources */ = {isa = PBXBuildFile; fileRef = 661B82141151C8FCB982EB35 /* md4c.c */; };
 		C83FC3CB98B20BC5A06346F7 /* PortraitUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38C504E6E5A41DD41EF2AE46 /* PortraitUITests.swift */; };
+		C9393FBE68521332903FBA15 /* StudioViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5022D19B87CBDAA9DF00F903 /* StudioViews.swift */; };
 		CAE5C1AEEBE80B9A14E59DAE /* LocalSettingsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4FD40D258B32299ADDF36C3 /* LocalSettingsStore.swift */; };
 		CD25D27FC8230AD4C4EDC8C8 /* AILocalModelStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF418F1F9067998C3B21BA92 /* AILocalModelStoreTests.swift */; };
 		D0F2CD2AF99D619A7F299CF9 /* AppUITestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E7229BE2EE6C7B998C860F4 /* AppUITestSupport.swift */; };
@@ -168,13 +175,14 @@
 		D24E6578A8A7EDF92BD0A9E4 /* video-circle-source.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 29ED9E52F55FF7B33F57D37C /* video-circle-source.mp4 */; };
 		D33D3EF1E1F564EDB44C7F7E /* MaiCloudDriveImagePager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7392F1754C193B2E75E6339C /* MaiCloudDriveImagePager.swift */; };
 		D357B7A7100F4773EB0864A6 /* MobilePhotoTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54414E908C459EF659BD48AD /* MobilePhotoTools.swift */; };
-		D4DB1C4A872117FF977A9A46 /* ConversationMessagePresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04BB147DFBC767B0F37EB706 /* ConversationMessagePresentation.swift */; };
+		D3BFC42DA39A69482FFA3AC5 /* Pods_MaiChat.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 71F083970CAEF4600F60E9EC /* Pods_MaiChat.framework */; };
+		D6059DA310F69B088F859167 /* MaiMessageUISkiaRenderer.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4B7D7CFCE1307E0879C3D4FF /* MaiMessageUISkiaRenderer.cpp */; };
 		D745B4CE59A50B7DD36C83E0 /* AIAssistantPathPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB30A9BB79A305FE900BF9E5 /* AIAssistantPathPolicy.swift */; };
 		D8890915CD794198A0332BB2 /* MaiChatCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 771AB137E6961E2B9187CFEB /* MaiChatCore.framework */; };
 		DD0212F81BF7429B14829650 /* MobileImageTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8888872A869DC80CF8DF58B6 /* MobileImageTools.swift */; };
 		DDB74028C6497789CC7DF112 /* PrimaryModelsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4DEA82D066705E45EA7CD6E /* PrimaryModelsUITests.swift */; };
 		DE68E9FD069A387DE6B9102A /* LICENSE-SarasaFixedSC.txt in Resources */ = {isa = PBXBuildFile; fileRef = 71BF7C1975A6A8D7934F8AFD /* LICENSE-SarasaFixedSC.txt */; };
-		DEBAA169689B377980F0F664 /* IMIngressPersistenceFence.swift in Sources */ = {isa = PBXBuildFile; fileRef = D65E11DAE5DE348A9B594930 /* IMIngressPersistenceFence.swift */; };
+		DE7A334E0F6403F439474557 /* AISessionTaskManagementView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CE7A1528B840FCFFA30DAC1 /* AISessionTaskManagementView.swift */; };
 		DEBCE768E14C523F47FC7CC5 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A6457534DA0479F3AD712C60 /* Assets.xcassets */; };
 		DF3DC5AB29D30556D9094095 /* RemoteDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91C089D3C5D222B69986D04F /* RemoteDiagnostics.swift */; };
 		DF6DB710A7BAB0AD6FA5093B /* AgentDocumentTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = A66CCCBA03D225DD809F9F11 /* AgentDocumentTools.swift */; };
@@ -183,32 +191,28 @@
 		E3877AE81A1621B9D68997FC /* AppFontAssets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08411EAB16861C9E5B8F2132 /* AppFontAssets.swift */; };
 		E3C2CC60308E48F64E9A0F9A /* AILocalInferenceRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = F36518C296550A8DBD857F56 /* AILocalInferenceRuntime.swift */; };
 		E44DBB9A1A87C51D55D00A3B /* ChatUITestFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06A685726E0637CAE9E0E783 /* ChatUITestFixtures.swift */; };
-		E5A62F260F43A84B46EA7A8F /* ConversationMessageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A48DF14D8E8591C9F18141F /* ConversationMessageView.swift */; };
 		E5BF3394A45A4DA77030A3E9 /* RemoteDesktopSignalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF3AA66C952DF0D15005D6BE /* RemoteDesktopSignalTests.swift */; };
 		E5FB8A9EA66B3B9094AD2DE2 /* AIPrimaryModelUITestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04A1DB55011531B9A3C95610 /* AIPrimaryModelUITestSupport.swift */; };
 		E614ECA45B50A47575FB9B82 /* DesktopLoginUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F3E7E371D631DE55D3D718C /* DesktopLoginUITests.swift */; };
 		E6827C0322D4694D998F2551 /* RemoteIMClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F156552A73C378980D11946 /* RemoteIMClient.swift */; };
-		0C34F2A1AAFD3199F00A171D /* StudioSessionFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60C88C1F89A01965737FBC44 /* StudioSessionFrame.swift */; };
-		944588240B4D839DF8692BBF /* StudioInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32B16F7BAD0C97AE2D65B5A6 /* StudioInbox.swift */; };
-		166E6BECA61E7D991541D215 /* StudioViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7216BC14788ADA0D5D2BFAAD /* StudioViews.swift */; };
 		E7A82FA7EABE783674FD7D56 /* AIMobileCameraCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E15712F302EEB2AF10ECCF2 /* AIMobileCameraCapture.swift */; };
 		EA00C27B7280EF805853CF84 /* MaiChatCore.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 771AB137E6961E2B9187CFEB /* MaiChatCore.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		EC03ECE682F5464A72A9C9E9 /* AIAssistantTextDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = B01DEFD318C6FB127528D6F0 /* AIAssistantTextDecoder.swift */; };
-		CCC3684CDA4A415AA18E41BA /* MCRemotePeer.m in Sources */ = {isa = PBXBuildFile; fileRef = DDE8C53EA2774EF592B0F681 /* MCRemotePeer.m */; };
 		EC4CC462A846C4BBBB877005 /* RemoteDesktopSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34435FC46F139141F33B8DBF /* RemoteDesktopSession.swift */; };
 		ECFA3017473738D476B0EF28 /* AppTypographyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAC1BDC1E5B9CFCEB0211160 /* AppTypographyTests.swift */; };
 		EDA65553ACBB02C464075669 /* AppAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1435B66AEF9C0CE769E12FE7 /* AppAppearance.swift */; };
+		EF03AD79CCF03EB541D2550D /* StudioSessionFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AD73A382224045CF21FDDD3 /* StudioSessionFrame.swift */; };
+		F0B3702A0DF9D6AE5892D043 /* ConversationRetryStatusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4CE8E46D7390A39DCFE5AD6 /* ConversationRetryStatusTests.swift */; };
 		F0D9326831C7925F6C4FC5D6 /* DiagnosticLogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E85A5C5C020900B2D0178B0A /* DiagnosticLogTests.swift */; };
-		F2DBC42A698B4D28950F6DA3 /* SessionModelsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D2CFE217EEE7E7CF0CC8DDF /* SessionModelsUITests.swift */; };
+		F22490A2EA1D42DFA1B1BAC9 /* MaiRemoteToolEventsC.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 770F6923E72FB8CF99CF5EA1 /* MaiRemoteToolEventsC.cpp */; };
 		F5418DE3092242A1E77BD638 /* MaiCloudDriveClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F2675F0F73004CB0E64EF24 /* MaiCloudDriveClient.swift */; };
 		F6872878C23C1B83C4CDFC28 /* MaiAccountProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = B96C8AF4A3B38EE7F6C29E03 /* MaiAccountProfile.swift */; };
-		FAD12F3B075B482C9B841D13 /* AIOutgoingMessagePump.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA14CC3E1AF3D98A3EE97569 /* AIOutgoingMessagePump.swift */; };
 		FC9931461E7A3F588C982347 /* AccountCodeCooldown.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82ADF68A81D4654BC382352F /* AccountCodeCooldown.swift */; };
+		FD039A84F69B96443A67FA9C /* MarkdownBlockPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC90EAF4B700F8D04B4D22A2 /* MarkdownBlockPresentationTests.swift */; };
 		FD528D33CC1DD16F835A3DD2 /* RemoteDiagnosticsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5897033F54602274C5F58A4A /* RemoteDiagnosticsView.swift */; };
-		FDA2578FF477E1ECA48FF2E7 /* Pods_MaiChat.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 214646A398A175538DB4E41C /* Pods_MaiChat.framework */; };
+		FE35D3946AC8D1521642C0A3 /* CreatorMessageBoundaryUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F6C3054E7C704C170D9D705 /* CreatorMessageBoundaryUITests.swift */; };
 		FEA124404840D00F968F232A /* RemoteDesktopView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96C6084AAC26D9F252151972 /* RemoteDesktopView.swift */; };
 		FFAF8D81EC77F8653412DEEE /* AIMobileSMSInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94C41D820ED78119CDF742EC /* AIMobileSMSInbox.swift */; };
-		FFC1CA88E11B4F5B92F23FEC /* CloudDriveImageThumbnailTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24344D16EF684517890FFB2C /* CloudDriveImageThumbnailTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -264,52 +268,53 @@
 		0075BCCB2188B8EB8E6F11FA /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		0194E7C7F438293A088E45E0 /* MarkdownPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownPresentationTests.swift; sourceTree = "<group>"; };
 		04A1DB55011531B9A3C95610 /* AIPrimaryModelUITestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIPrimaryModelUITestSupport.swift; sourceTree = "<group>"; };
-		04BB147DFBC767B0F37EB706 /* ConversationMessagePresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiChatCore/Chat/ConversationMessagePresentation.swift; sourceTree = SOURCE_ROOT; };
+		052F99B667247EA2FCC2061A /* MaiCloudDriveImageThumbnail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiCloudDriveImageThumbnail.swift; sourceTree = "<group>"; };
 		06A685726E0637CAE9E0E783 /* ChatUITestFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatUITestFixtures.swift; sourceTree = "<group>"; };
 		08411EAB16861C9E5B8F2132 /* AppFontAssets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppFontAssets.swift; sourceTree = "<group>"; };
 		095581B180AD2AAAFC91022F /* AIMobileSMSSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIMobileSMSSettingsView.swift; sourceTree = "<group>"; };
-		0D2CFE217EEE7E7CF0CC8DDF /* SessionModelsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionModelsUITests.swift; sourceTree = "<group>"; };
+		0AD73A382224045CF21FDDD3 /* StudioSessionFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioSessionFrame.swift; sourceTree = "<group>"; };
+		0DB385762DA6D370F831B405 /* AICreatorMessageProjection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AICreatorMessageProjection.swift; sourceTree = "<group>"; };
+		0E7B7D38BCE0E30D1D8C5953 /* ConversationMessagePresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationMessagePresentation.swift; sourceTree = "<group>"; };
 		0EFBEB437244CED3D8DC9B4D /* MaiCloudDriveProductionCanaryCredential.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiCloudDriveProductionCanaryCredential.swift; sourceTree = "<group>"; };
 		0F156552A73C378980D11946 /* RemoteIMClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteIMClient.swift; sourceTree = "<group>"; };
-		60C88C1F89A01965737FBC44 /* StudioSessionFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioSessionFrame.swift; sourceTree = "<group>"; };
-		32B16F7BAD0C97AE2D65B5A6 /* StudioInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioInbox.swift; sourceTree = "<group>"; };
-		7216BC14788ADA0D5D2BFAAD /* StudioViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioViews.swift; sourceTree = "<group>"; };
 		10452DFEC44A265F1B1DF758 /* ScreenCaptureUITestFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenCaptureUITestFixtures.swift; sourceTree = "<group>"; };
 		131DCE635A48A9FA78E58E2E /* LocalChatHistoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalChatHistoryStore.swift; sourceTree = "<group>"; };
 		1435B66AEF9C0CE769E12FE7 /* AppAppearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppAppearance.swift; sourceTree = "<group>"; };
 		14EC0B1938F79D2E1754A41C /* ScreenFramesUITestFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenFramesUITestFixtures.swift; sourceTree = "<group>"; };
 		1736378541B4DD835F46A183 /* MaiChatAuthTransport.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = MaiChatAuthTransport.cpp; sourceTree = "<group>"; };
+		1835C1274B74029001890934 /* DocumentFileCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentFileCard.swift; sourceTree = "<group>"; };
 		186FA75C76C188F6593BE78E /* AccountToolsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountToolsUITests.swift; sourceTree = "<group>"; };
-		18CB0E75ECDD174514CFF647 /* Pods-MaiChat.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-MaiChat.release.xcconfig"; path = "Target Support Files/Pods-MaiChat/Pods-MaiChat.release.xcconfig"; sourceTree = "<group>"; };
 		1DA09567A8E5CDF295C4A8E4 /* MaiVideoCircleClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiVideoCircleClient.swift; sourceTree = "<group>"; };
 		1F8D037EEC9C74A8F43E4083 /* remote-diagnostics-failure-receipts.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "remote-diagnostics-failure-receipts.json"; sourceTree = "<group>"; };
 		1FED20B9BC536846A6FC6BB3 /* MySettingsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MySettingsUITests.swift; sourceTree = "<group>"; };
 		20C61B705C24536DD3A03695 /* AppTypography.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppTypography.swift; sourceTree = "<group>"; };
-		214646A398A175538DB4E41C /* Pods_MaiChat.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_MaiChat.framework; sourceTree = BUILT_PRODUCTS_DIR; };
-		24344D16EF684517890FFB2C /* CloudDriveImageThumbnailTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudDriveImageThumbnailTests.swift; sourceTree = "<group>"; };
+		219C4CA45DA6F192D2C2110C /* ConversationMessagePresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationMessagePresentationTests.swift; sourceTree = "<group>"; };
 		245C057A28FAF775D0A497E4 /* MaiPortraitPhotoProcessor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiPortraitPhotoProcessor.swift; sourceTree = "<group>"; };
 		24AF3608C85D5AE5D045283D /* AIAssistantModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIAssistantModel.swift; sourceTree = "<group>"; };
 		26C5C0CBE964E8A150325408 /* LocalInferenceUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalInferenceUITests.swift; sourceTree = "<group>"; };
 		2832C84176ED41ACA2687F1B /* fonts */ = {isa = PBXFileReference; lastKnownFileType = folder; name = fonts; path = ../../Presentation/fonts; sourceTree = SOURCE_ROOT; };
 		28D8AD58B83B7A86314F546A /* MaiLocalMediaPager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiLocalMediaPager.swift; sourceTree = "<group>"; };
+		28DA1DCBE26E2446F17F0F4A /* MaiSkiaMessageView.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = MaiSkiaMessageView.mm; sourceTree = "<group>"; };
 		29776A2C7E5D525FFA6CED8D /* AIMobileHostToolProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIMobileHostToolProvider.swift; sourceTree = "<group>"; };
 		29ED9E52F55FF7B33F57D37C /* video-circle-source.mp4 */ = {isa = PBXFileReference; path = "video-circle-source.mp4"; sourceTree = "<group>"; };
 		2ABED4C39BFBF823F387BE75 /* RemoteDiagnosticsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteDiagnosticsTests.swift; sourceTree = "<group>"; };
 		2AF4D9C0BD1E990F8C3DAF26 /* MaiChat.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = MaiChat.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		2BD57C56FFB1D7BD773DD1A1 /* AIMobileSshTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIMobileSshTools.swift; sourceTree = "<group>"; };
+		2CE7A1528B840FCFFA30DAC1 /* AISessionTaskManagementView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AISessionTaskManagementView.swift; sourceTree = "<group>"; };
 		2FE19F9A1D05D98FE499F66B /* KeychainSecretStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainSecretStore.swift; sourceTree = "<group>"; };
 		304FFD09224FC6A940E9EDCB /* AISessionDrawerDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AISessionDrawerDiagnostics.swift; sourceTree = "<group>"; };
 		3058282469E191A83FDF3CC2 /* CloudDriveUITestFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudDriveUITestFixtures.swift; sourceTree = "<group>"; };
-		30F17AFF99114AFE91C59540 /* MaiCloudDriveImageThumbnail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiCloudDriveImageThumbnail.swift; sourceTree = "<group>"; };
+		30FE95E73D481F4B4F46A3EB /* MaiMessageUIMarkdown.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = MaiMessageUIMarkdown.cpp; sourceTree = "<group>"; };
 		31ADCC02AABA0DDD6C858475 /* browser_server.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = browser_server.py; sourceTree = "<group>"; };
+		32125CEAE58A03570A19B6B8 /* MarkdownInlinePresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownInlinePresentation.swift; sourceTree = "<group>"; };
 		327ACCEAC5EE641B963C2E31 /* PlaybackControlsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackControlsUITests.swift; sourceTree = "<group>"; };
 		33CE1C2407A2ADDD0C141A9B /* PortraitUITestFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortraitUITestFixture.swift; sourceTree = "<group>"; };
-		DDE8C53EA2774EF592B0F681 /* MCRemotePeer.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = MCRemotePeer.m; path = ../../RemoteDesktop/MCRemotePeer.m; sourceTree = SOURCE_ROOT; };
 		34435FC46F139141F33B8DBF /* RemoteDesktopSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteDesktopSession.swift; sourceTree = "<group>"; };
-		358BE40BF9DC97A7658AF28B /* Pods-MaiChat.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-MaiChat.debug.xcconfig"; path = "Target Support Files/Pods-MaiChat/Pods-MaiChat.debug.xcconfig"; sourceTree = "<group>"; };
+		35952DB05E4C796A18B401DD /* StudioInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioInbox.swift; sourceTree = "<group>"; };
 		35C33E4A86A3C9C3DBBB7077 /* AIMobileScreenCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIMobileScreenCapture.swift; sourceTree = "<group>"; };
 		362BB3CB4B3251315C55B8B3 /* AliyunSpeechTranscript.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AliyunSpeechTranscript.swift; sourceTree = "<group>"; };
 		38C504E6E5A41DD41EF2AE46 /* PortraitUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortraitUITests.swift; sourceTree = "<group>"; };
+		3BF7CBEC97867D946B41CA86 /* entity.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = entity.c; sourceTree = "<group>"; };
 		3C5A4C74E12DC407146E1EBF /* MessageBubbleLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageBubbleLayout.swift; sourceTree = "<group>"; };
 		3C6692189A35E574A836F408 /* CloudDriveFolderBrowseUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudDriveFolderBrowseUITests.swift; sourceTree = "<group>"; };
 		3D38C95838607147DF6ACE19 /* AIAssistantBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIAssistantBrowserView.swift; sourceTree = "<group>"; };
@@ -320,12 +325,15 @@
 		41EEBD50557FEDE54CCA64F9 /* MaiCloudDriveModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiCloudDriveModel.swift; sourceTree = "<group>"; };
 		42DFDC3E438CDFE0E82AB8E9 /* MaiChatTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MaiChatTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		441C2D782141408514365477 /* MaiChatHttpClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiChatHttpClient.swift; sourceTree = "<group>"; };
+		469970FCA848746F5A928A82 /* AISessionTasksTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AISessionTasksTests.swift; sourceTree = "<group>"; };
 		4844275C1326313FC09CA83F /* CloudDriveProductionCanaryUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudDriveProductionCanaryUITests.swift; sourceTree = "<group>"; };
 		489905ADED5F3469B72DB261 /* MaiCloudDriveAgentPlaybackCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiCloudDriveAgentPlaybackCache.swift; sourceTree = "<group>"; };
+		4B7D7CFCE1307E0879C3D4FF /* MaiMessageUISkiaRenderer.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = MaiMessageUISkiaRenderer.cpp; sourceTree = "<group>"; };
 		4C225149A2FB51B21338F9B0 /* httpbin-form.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = "httpbin-form.html"; sourceTree = "<group>"; };
+		4D4A9CCC8E1175090BE07913 /* Pods-MaiChat.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-MaiChat.debug.xcconfig"; path = "Target Support Files/Pods-MaiChat/Pods-MaiChat.debug.xcconfig"; sourceTree = "<group>"; };
 		4E3D9F697A1737B461CCB2EB /* MaiChatUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MaiChatUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
-		4E70CC59A2D5A9F279860B21 /* MarkdownBlockPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiChatTests/MarkdownBlockPresentationTests.swift; sourceTree = SOURCE_ROOT; };
 		4E7229BE2EE6C7B998C860F4 /* AppUITestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppUITestSupport.swift; sourceTree = "<group>"; };
+		5022D19B87CBDAA9DF00F903 /* StudioViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioViews.swift; sourceTree = "<group>"; };
 		505145D8A4F309B4924BB0CE /* RealtimeSpeechRecognizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RealtimeSpeechRecognizer.swift; sourceTree = "<group>"; };
 		52E444CA42F7D206AD959C8E /* browser_server.cpython-314.pyc */ = {isa = PBXFileReference; path = "browser_server.cpython-314.pyc"; sourceTree = "<group>"; };
 		54414E908C459EF659BD48AD /* MobilePhotoTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobilePhotoTools.swift; sourceTree = "<group>"; };
@@ -333,27 +341,30 @@
 		5897033F54602274C5F58A4A /* RemoteDiagnosticsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteDiagnosticsView.swift; sourceTree = "<group>"; };
 		58C5F7FC7D5E65C5F1F3D849 /* AppPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPreferences.swift; sourceTree = "<group>"; };
 		59C1F4DABEBD721F3CB32385 /* LocalChatHistoryStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalChatHistoryStoreTests.swift; sourceTree = "<group>"; };
-		5A48DF14D8E8591C9F18141F /* ConversationMessageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiChat/Chat/ConversationMessageView.swift; sourceTree = SOURCE_ROOT; };
 		5AB076E66623E4B1D6D04FE9 /* AIMobileBrowserTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIMobileBrowserTools.swift; sourceTree = "<group>"; };
 		5CF89D1E5551CD9CA33C43A4 /* MobileSMSInboxTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileSMSInboxTests.swift; sourceTree = "<group>"; };
 		5E39DA374FF7DA67FA1D1A60 /* AIPrimaryModelDeviceProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIPrimaryModelDeviceProbe.swift; sourceTree = "<group>"; };
 		5FFB5E24161F8E400C19FB64 /* CloudDriveDeviceReadOnlySmokeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudDriveDeviceReadOnlySmokeUITests.swift; sourceTree = "<group>"; };
-		60A6A706236287B567176146 /* AIMobileSharedToolEnvironment.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AIMobileSharedToolEnvironment.swift; sourceTree = "<group>"; };
+		61EF3520358C19D6D7FA7B6F /* ConversationRetryStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationRetryStatus.swift; sourceTree = "<group>"; };
 		62F81069A9866944392256C4 /* IMSessionBindingUITestFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IMSessionBindingUITestFixture.swift; sourceTree = "<group>"; };
 		642E16B2EF5CA26E0EC53657 /* RemoteInputPacketTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteInputPacketTests.swift; sourceTree = "<group>"; };
-		658193D8E9D7777A26405A8A /* AISessionTasks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AISessionTasks.swift; sourceTree = "<group>"; };
+		661B82141151C8FCB982EB35 /* md4c.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = md4c.c; sourceTree = "<group>"; };
 		66BE3D0F16E24A4DF136E427 /* MaiFfplayIosBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MaiFfplayIosBridge.h; sourceTree = "<group>"; };
+		66FC9F9C2112DE74B67A5520 /* CloudDriveImageThumbnailTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudDriveImageThumbnailTests.swift; sourceTree = "<group>"; };
 		69CDC9A44DA7E05B9516BCDD /* AILocalInferenceUITestFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AILocalInferenceUITestFixture.swift; sourceTree = "<group>"; };
 		6F8ADD3B152CB2E98930E4B4 /* AILocalModelStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AILocalModelStore.swift; sourceTree = "<group>"; };
 		6FD82E79022BE18AE4D23FFA /* MediaUITestFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaUITestFixtures.swift; sourceTree = "<group>"; };
 		6FF39890C4F255D9CCC67B03 /* ContactsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContactsView.swift; sourceTree = "<group>"; };
 		71BF7C1975A6A8D7934F8AFD /* LICENSE-SarasaFixedSC.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "LICENSE-SarasaFixedSC.txt"; sourceTree = "<group>"; };
+		71F083970CAEF4600F60E9EC /* Pods_MaiChat.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_MaiChat.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		7392F1754C193B2E75E6339C /* MaiCloudDriveImagePager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiCloudDriveImagePager.swift; sourceTree = "<group>"; };
 		73E259698A238F25ED2ED12E /* MaiChatApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiChatApp.swift; sourceTree = "<group>"; };
 		749D3372E6EB0A110EDC7FB3 /* MaiFfplayVideoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiFfplayVideoView.swift; sourceTree = "<group>"; };
 		76C7D0A12A24ABBAD09B11AC /* MySecondaryViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MySecondaryViews.swift; sourceTree = "<group>"; };
 		7702BC2F6BF7F9BF6571E11C /* ffplay-seek-sample.mp4 */ = {isa = PBXFileReference; path = "ffplay-seek-sample.mp4"; sourceTree = "<group>"; };
+		770F6923E72FB8CF99CF5EA1 /* MaiRemoteToolEventsC.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = MaiRemoteToolEventsC.cpp; sourceTree = "<group>"; };
 		771AB137E6961E2B9187CFEB /* MaiChatCore.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = MaiChatCore.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		785AFBD0190EBDB0E80D46EF /* ConversationMessageMenuHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationMessageMenuHost.swift; sourceTree = "<group>"; };
 		79DE5C121104EFD753CB69F2 /* AIOutgoingMessageQueueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIOutgoingMessageQueueTests.swift; sourceTree = "<group>"; };
 		7A5191B01D201B98AFD4E1F7 /* AIMobileScreenFramesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIMobileScreenFramesView.swift; sourceTree = "<group>"; };
 		7B3BB5B39FF593766914E334 /* ScreenFrameArchiveUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenFrameArchiveUITests.swift; sourceTree = "<group>"; };
@@ -361,6 +372,8 @@
 		824450885029170E949F29EA /* AppTypographyTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppTypographyTokens.swift; sourceTree = "<group>"; };
 		82ADF68A81D4654BC382352F /* AccountCodeCooldown.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountCodeCooldown.swift; sourceTree = "<group>"; };
 		8327FD46843F69C469D7793F /* BrowserUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserUITests.swift; sourceTree = "<group>"; };
+		839D497FAB8C8F3A2AD29F7F /* ConversationMessageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationMessageView.swift; sourceTree = "<group>"; };
+		84C394D3B091CC5D51DCE18D /* MarkdownBlockPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownBlockPresentation.swift; sourceTree = "<group>"; };
 		862125851990D87705405E68 /* RemoteDiagnosticsCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteDiagnosticsCoordinator.swift; sourceTree = "<group>"; };
 		8888872A869DC80CF8DF58B6 /* MobileImageTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileImageTools.swift; sourceTree = "<group>"; };
 		89C53568C4F652D63C72CCAF /* CameraUITestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraUITestSupport.swift; sourceTree = "<group>"; };
@@ -376,13 +389,14 @@
 		91C089D3C5D222B69986D04F /* RemoteDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteDiagnostics.swift; sourceTree = "<group>"; };
 		91C18CACCCB44B8CA9D004A9 /* AliyunRealtimeSpeechRecognizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AliyunRealtimeSpeechRecognizer.swift; sourceTree = "<group>"; };
 		9289D6B36E7E744EA1D6D196 /* PhoneAccountLoginView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneAccountLoginView.swift; sourceTree = "<group>"; };
-		94878FEE8FF3121148C36776 /* CreatorMessageBoundaryUITests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CreatorMessageBoundaryUITests.swift; sourceTree = "<group>"; };
 		94C41D820ED78119CDF742EC /* AIMobileSMSInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIMobileSMSInbox.swift; sourceTree = "<group>"; };
 		96C6084AAC26D9F252151972 /* RemoteDesktopView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteDesktopView.swift; sourceTree = "<group>"; };
+		9753B66BE2BBA3A18BAA2866 /* Pods-MaiChat.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-MaiChat.release.xcconfig"; path = "Target Support Files/Pods-MaiChat/Pods-MaiChat.release.xcconfig"; sourceTree = "<group>"; };
 		975D1B034E3ED14E787A9284 /* MasterChatStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MasterChatStateTests.swift; sourceTree = "<group>"; };
 		9A066546C97129E56C379365 /* DiagnosticLogFileStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticLogFileStore.swift; sourceTree = "<group>"; };
 		9A40E6944BEEEC734B27FFC9 /* AIOutgoingMessageQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIOutgoingMessageQueue.swift; sourceTree = "<group>"; };
-		9E1B5BC313F5831BB4CD86EF /* ConversationMessageMenuHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiChat/Chat/ConversationMessageMenuHost.swift; sourceTree = SOURCE_ROOT; };
+		9F6C3054E7C704C170D9D705 /* CreatorMessageBoundaryUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CreatorMessageBoundaryUITests.swift; sourceTree = "<group>"; };
+		A2675293C06993BE5CFD57CD /* md4c-html.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "md4c-html.c"; sourceTree = "<group>"; };
 		A2B32178167C2411DE886093 /* AIMobileScreenFrameArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIMobileScreenFrameArchive.swift; sourceTree = "<group>"; };
 		A45963E1F6BECDABFBE96C68 /* AccountToolsUITestFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountToolsUITestFixture.swift; sourceTree = "<group>"; };
 		A47856A6735559D9160BB50C /* MaiCloudDriveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiCloudDriveView.swift; sourceTree = "<group>"; };
@@ -390,38 +404,31 @@
 		A4FD40D258B32299ADDF36C3 /* LocalSettingsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalSettingsStore.swift; sourceTree = "<group>"; };
 		A6457534DA0479F3AD712C60 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A66CCCBA03D225DD809F9F11 /* AgentDocumentTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentDocumentTools.swift; sourceTree = "<group>"; };
+		A76AABA7B83949EB64FF6CBD /* MaiMarkdown.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = MaiMarkdown.c; sourceTree = "<group>"; };
 		A781F92B5DE618E07394EA0C /* ChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatView.swift; sourceTree = "<group>"; };
 		AA5166D8977135BFEE1CA069 /* IMSessionBinding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IMSessionBinding.swift; sourceTree = "<group>"; };
 		AB30A9BB79A305FE900BF9E5 /* AIAssistantPathPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIAssistantPathPolicy.swift; sourceTree = "<group>"; };
+		AC3B0A7B0E5A1674FDAA4828 /* MaiChatTests-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "MaiChatTests-Bridging-Header.h"; sourceTree = "<group>"; };
 		AD2E42E45D8966090A859C27 /* AppPageTitle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPageTitle.swift; sourceTree = "<group>"; };
+		AE05293D140372AC46DFF729 /* NativeMarkdown.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeMarkdown.swift; sourceTree = "<group>"; };
 		AE6737BFED0DFE1A50F676EE /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		AFC47464E3C7D9F6FBA8DD16 /* RemoteInputPacket.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteInputPacket.swift; sourceTree = "<group>"; };
 		B01DEFD318C6FB127528D6F0 /* AIAssistantTextDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIAssistantTextDecoder.swift; sourceTree = "<group>"; };
 		B09E1DD2B5884DA6AA947C4D /* SarasaFixedSC-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "SarasaFixedSC-Regular.ttf"; sourceTree = "<group>"; };
 		B3430B039E16E694276340FC /* AccountCodeCooldownTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountCodeCooldownTests.swift; sourceTree = "<group>"; };
 		B46FF11070D2B398B608D67B /* BrowserUITestFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserUITestFixture.swift; sourceTree = "<group>"; };
+		B4CE8E46D7390A39DCFE5AD6 /* ConversationRetryStatusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationRetryStatusTests.swift; sourceTree = "<group>"; };
 		B50DFFBE34DBDEC32CFF76D2 /* MaiChat-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "MaiChat-Bridging-Header.h"; sourceTree = "<group>"; };
 		B5711C22CDFDA05345598D84 /* MaiChatHttpTransport.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = MaiChatHttpTransport.cpp; sourceTree = "<group>"; };
-		B7BF36240DD67CACE7D7D315 /* AICreatorMessageProjection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiChat/Assistant/AICreatorMessageProjection.swift; sourceTree = SOURCE_ROOT; };
+		B74EF3AEFDD02B44D863951A /* MCRemotePeer.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MCRemotePeer.m; sourceTree = "<group>"; };
 		B96C8AF4A3B38EE7F6C29E03 /* MaiAccountProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiAccountProfile.swift; sourceTree = "<group>"; };
 		BC37326EBA1AE3428883E2A4 /* MaiFfplayIosBridge.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = MaiFfplayIosBridge.cpp; sourceTree = "<group>"; };
+		BD6192502C9B5DB2B38E7475 /* SkiaMessageDemoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkiaMessageDemoView.swift; sourceTree = "<group>"; };
 		BE680399025BF6064EE4D1F6 /* CloudImagePagerUITestFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudImagePagerUITestFixtures.swift; sourceTree = "<group>"; };
 		BF3AA66C952DF0D15005D6BE /* RemoteDesktopSignalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteDesktopSignalTests.swift; sourceTree = "<group>"; };
 		C12D574F08359081230E0D3A /* MaiChatIMTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiChatIMTools.swift; sourceTree = "<group>"; };
 		C2DF82DAA4C777AE10172A57 /* MaiChatAuthTransport.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MaiChatAuthTransport.h; sourceTree = "<group>"; };
 		C319AE871235F0F7386CF383 /* AIAssistantView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIAssistantView.swift; sourceTree = "<group>"; };
-		C6A012040000000000000011 /* MaiSessionIMRouter.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../SessionIM/MaiSessionIMRouter.cpp; sourceTree = SOURCE_ROOT; };
-		C6A012040000000000000012 /* MaiRemoteToolEvents.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../SessionIM/MaiRemoteToolEvents.cpp; sourceTree = SOURCE_ROOT; };
-		C6A012040000000000000013 /* MaiRemoteToolEventsC.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../SessionIM/MaiRemoteToolEventsC.cpp; sourceTree = SOURCE_ROOT; };
-		C6A012040000000000000014 /* MaiChatTests-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "MaiChatTests-Bridging-Header.h"; sourceTree = "<group>"; };
-		C6A026111600000000000002 /* DocumentFileCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentFileCard.swift; sourceTree = "<group>"; };
-		C6A026120800000000000100 /* NativeMarkdown.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiChatCore/Chat/NativeMarkdown.swift; sourceTree = SOURCE_ROOT; };
-		C6A026120800000000000101 /* MaiMarkdown.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = ../../Presentation/Markdown/MaiMarkdown.c; sourceTree = SOURCE_ROOT; };
-		C6A026120800000000000102 /* md4c.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = ../../../MaiAgent/third_party/md4c/md4c.c; sourceTree = SOURCE_ROOT; };
-		C6A026120800000000000103 /* md4c-html.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "../../../MaiAgent/third_party/md4c/md4c-html.c"; sourceTree = SOURCE_ROOT; };
-		C6A026120800000000000104 /* entity.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = ../../../MaiAgent/third_party/md4c/entity.c; sourceTree = SOURCE_ROOT; };
-		C6A0261208000000000001F0 /* ConversationRetryStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiChatCore/Chat/ConversationRetryStatus.swift; sourceTree = SOURCE_ROOT; };
-		C6A0261208000000000001F1 /* ConversationRetryStatusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationRetryStatusTests.swift; sourceTree = "<group>"; };
 		C6DAEBCC4E50C0CA4C2C00BD /* AIMobileSMSImportIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIMobileSMSImportIntent.swift; sourceTree = "<group>"; };
 		C74D63C0AABABA134584A252 /* TencentIMClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TencentIMClient.swift; sourceTree = "<group>"; };
 		C846ED66C1F881705954E761 /* ComposerDraftState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerDraftState.swift; sourceTree = "<group>"; };
@@ -429,32 +436,33 @@
 		CEC5B18391DFD3ED641C749A /* MaiVideoCircleModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiVideoCircleModel.swift; sourceTree = "<group>"; };
 		CF418F1F9067998C3B21BA92 /* AILocalModelStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AILocalModelStoreTests.swift; sourceTree = "<group>"; };
 		D1D43CB045C50EED65F90E94 /* MaiChatAttachmentDownloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiChatAttachmentDownloader.swift; sourceTree = "<group>"; };
-		D4564D620CC2E42F818988D4 /* MarkdownBlockPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiChatCore/Chat/MarkdownBlockPresentation.swift; sourceTree = SOURCE_ROOT; };
 		D65E11DAE5DE348A9B594930 /* IMIngressPersistenceFence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IMIngressPersistenceFence.swift; sourceTree = "<group>"; };
-		D8E44FB9662BBDE70CAC7DDA /* MarkdownInlinePresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiChatCore/Chat/MarkdownInlinePresentation.swift; sourceTree = SOURCE_ROOT; };
 		D9E10B71130E420750651B0E /* AppStorageSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStorageSettingsView.swift; sourceTree = "<group>"; };
 		DAB7CB3554291BE63987EC07 /* SocialLoginUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SocialLoginUITests.swift; sourceTree = "<group>"; };
 		DE31D307132E0C37078DFFAB /* MasterChatState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MasterChatState.swift; sourceTree = "<group>"; };
 		E0F4570F9254D92809B25F35 /* RemoteIMAppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteIMAppState.swift; sourceTree = "<group>"; };
-		E27140543DF3D3701CA694EF /* AISessionTaskManagementView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AISessionTaskManagementView.swift; sourceTree = "<group>"; };
 		E40A92474C9E88F01019EDA5 /* MobilePermissionTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobilePermissionTools.swift; sourceTree = "<group>"; };
+		E567977525D14FE410E77D23 /* MaiSessionIMRouter.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = MaiSessionIMRouter.cpp; sourceTree = "<group>"; };
 		E595B7644B6095C6A8A4E5CE /* MaiChatSystemProxy.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MaiChatSystemProxy.h; sourceTree = "<group>"; };
 		E787240441066658C94A84DE /* TencentSpeechRecognizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TencentSpeechRecognizer.swift; sourceTree = "<group>"; };
 		E7B7C526A1ED0B638B908CD2 /* GroupChatUITestData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupChatUITestData.swift; sourceTree = "<group>"; };
 		E85A5C5C020900B2D0178B0A /* DiagnosticLogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticLogTests.swift; sourceTree = "<group>"; };
 		E9018FE69F2EBA87F3B9F3B7 /* LocalModelsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalModelsUITests.swift; sourceTree = "<group>"; };
-		EB7FB9149FA4C23E6B216B92 /* AISessionTasksTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AISessionTasksTests.swift; sourceTree = "<group>"; };
 		EC4C6DC9135AD53A7FEDD3DA /* MaiChatAuthClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiChatAuthClient.swift; sourceTree = "<group>"; };
+		EC90EAF4B700F8D04B4D22A2 /* MarkdownBlockPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownBlockPresentationTests.swift; sourceTree = "<group>"; };
 		EE811292FBDC9F5C915A62AD /* AIAssistantUITestFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIAssistantUITestFixtures.swift; sourceTree = "<group>"; };
+		F13B3F000E1DE658A5EBEE91 /* SessionModelsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionModelsUITests.swift; sourceTree = "<group>"; };
 		F36518C296550A8DBD857F56 /* AILocalInferenceRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AILocalInferenceRuntime.swift; sourceTree = "<group>"; };
 		F4EB70A8DA823BB88C100094 /* MaiChatHttpTransport.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MaiChatHttpTransport.h; sourceTree = "<group>"; };
+		F615DD49426B0E6159AD4C3E /* AIMobileSharedToolEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIMobileSharedToolEnvironment.swift; sourceTree = "<group>"; };
 		F69C36ED4BC53DE34F2D08CA /* SocialPhoneBindingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SocialPhoneBindingView.swift; sourceTree = "<group>"; };
 		F91FF912AF9143D67795C97B /* DiagnosticLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticLog.swift; sourceTree = "<group>"; };
 		FA14CC3E1AF3D98A3EE97569 /* AIOutgoingMessagePump.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIOutgoingMessagePump.swift; sourceTree = "<group>"; };
 		FAC1BDC1E5B9CFCEB0211160 /* AppTypographyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppTypographyTests.swift; sourceTree = "<group>"; };
 		FBCF1B230D1ACE9CD4748EE4 /* RemoteDesktopSignal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteDesktopSignal.swift; sourceTree = "<group>"; };
 		FBE546568A0B3FFA1551D803 /* SpeechRecognizing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechRecognizing.swift; sourceTree = "<group>"; };
-		FCD95F84C75A770E4336C54C /* ConversationMessagePresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationMessagePresentationTests.swift; sourceTree = "<group>"; };
+		FD42341A51C5533817EA289E /* AISessionTasks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AISessionTasks.swift; sourceTree = "<group>"; };
+		FE34F96E616DB3E1CF52C998 /* MaiRemoteToolEvents.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = MaiRemoteToolEvents.cpp; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -463,7 +471,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				D8890915CD794198A0332BB2 /* MaiChatCore.framework in Frameworks */,
-				FDA2578FF477E1ECA48FF2E7 /* Pods_MaiChat.framework in Frameworks */,
+				D3BFC42DA39A69482FFA3AC5 /* Pods_MaiChat.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -478,21 +486,10 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
-		23E7EFC9A0583A0B378A6651 /* Pods */ = {
-			isa = PBXGroup;
-			children = (
-				358BE40BF9DC97A7658AF28B /* Pods-MaiChat.debug.xcconfig */,
-				18CB0E75ECDD174514CFF647 /* Pods-MaiChat.release.xcconfig */,
-			);
-			name = Pods;
-			path = Pods;
-			sourceTree = "<group>";
-		};
 		28C875B035A69D935E549730 /* DebugSupport */ = {
 			isa = PBXGroup;
 			children = (
 				A45963E1F6BECDABFBE96C68 /* AccountToolsUITestFixture.swift */,
-				62F81069A9866944392256C4 /* IMSessionBindingUITestFixture.swift */,
 				5581AF6F742B813887C927BF /* AIAssistantModel+UITesting.swift */,
 				EE811292FBDC9F5C915A62AD /* AIAssistantUITestFixtures.swift */,
 				69CDC9A44DA7E05B9516BCDD /* AILocalInferenceUITestFixture.swift */,
@@ -506,6 +503,7 @@
 				3058282469E191A83FDF3CC2 /* CloudDriveUITestFixtures.swift */,
 				BE680399025BF6064EE4D1F6 /* CloudImagePagerUITestFixtures.swift */,
 				E7B7C526A1ED0B638B908CD2 /* GroupChatUITestData.swift */,
+				62F81069A9866944392256C4 /* IMSessionBindingUITestFixture.swift */,
 				6FD82E79022BE18AE4D23FFA /* MediaUITestFixtures.swift */,
 				33CE1C2407A2ADDD0C141A9B /* PortraitUITestFixture.swift */,
 				10452DFEC44A265F1B1DF758 /* ScreenCaptureUITestFixtures.swift */,
@@ -549,6 +547,7 @@
 				5FFB5E24161F8E400C19FB64 /* CloudDriveDeviceReadOnlySmokeUITests.swift */,
 				3C6692189A35E574A836F408 /* CloudDriveFolderBrowseUITests.swift */,
 				4844275C1326313FC09CA83F /* CloudDriveProductionCanaryUITests.swift */,
+				9F6C3054E7C704C170D9D705 /* CreatorMessageBoundaryUITests.swift */,
 				8F3E7E371D631DE55D3D718C /* DesktopLoginUITests.swift */,
 				26C5C0CBE964E8A150325408 /* LocalInferenceUITests.swift */,
 				E9018FE69F2EBA87F3B9F3B7 /* LocalModelsUITests.swift */,
@@ -556,13 +555,21 @@
 				327ACCEAC5EE641B963C2E31 /* PlaybackControlsUITests.swift */,
 				38C504E6E5A41DD41EF2AE46 /* PortraitUITests.swift */,
 				A4DEA82D066705E45EA7CD6E /* PrimaryModelsUITests.swift */,
-				0D2CFE217EEE7E7CF0CC8DDF /* SessionModelsUITests.swift */,
 				7B3BB5B39FF593766914E334 /* ScreenFrameArchiveUITests.swift */,
+				F13B3F000E1DE658A5EBEE91 /* SessionModelsUITests.swift */,
 				DAB7CB3554291BE63987EC07 /* SocialLoginUITests.swift */,
 				660A8D8471A610ABC4AB7BB5 /* Fixtures */,
-				94878FEE8FF3121148C36776 /* CreatorMessageBoundaryUITests.swift */,
 			);
 			path = MaiChatUITests;
+			sourceTree = "<group>";
+		};
+		3F678C42FEC1FC4140E9D798 /* ios */ = {
+			isa = PBXGroup;
+			children = (
+				28DA1DCBE26E2446F17F0F4A /* MaiSkiaMessageView.mm */,
+			);
+			name = ios;
+			path = ../../MessageUI/ios;
 			sourceTree = "<group>";
 		};
 		49AF6EDA6AF92DCF3B38E6A6 /* __pycache__ */ = {
@@ -583,11 +590,20 @@
 			path = Diagnostics;
 			sourceTree = "<group>";
 		};
+		4D0B90CBD95C33671D8CDAA0 /* RemoteDesktop */ = {
+			isa = PBXGroup;
+			children = (
+				B74EF3AEFDD02B44D863951A /* MCRemotePeer.m */,
+			);
+			name = RemoteDesktop;
+			path = ../../RemoteDesktop;
+			sourceTree = "<group>";
+		};
 		54465CEE1C20AEE9267E6E5E /* IM */ = {
 			isa = PBXGroup;
 			children = (
-				AA5166D8977135BFEE1CA069 /* IMSessionBinding.swift */,
 				D65E11DAE5DE348A9B594930 /* IMIngressPersistenceFence.swift */,
+				AA5166D8977135BFEE1CA069 /* IMSessionBinding.swift */,
 				131DCE635A48A9FA78E58E2E /* LocalChatHistoryStore.swift */,
 				B96C8AF4A3B38EE7F6C29E03 /* MaiAccountProfile.swift */,
 				D1D43CB045C50EED65F90E94 /* MaiChatAttachmentDownloader.swift */,
@@ -600,12 +616,22 @@
 				E595B7644B6095C6A8A4E5CE /* MaiChatSystemProxy.h */,
 				E0F4570F9254D92809B25F35 /* RemoteIMAppState.swift */,
 				0F156552A73C378980D11946 /* RemoteIMClient.swift */,
-				60C88C1F89A01965737FBC44 /* StudioSessionFrame.swift */,
-				32B16F7BAD0C97AE2D65B5A6 /* StudioInbox.swift */,
-				7216BC14788ADA0D5D2BFAAD /* StudioViews.swift */,
+				35952DB05E4C796A18B401DD /* StudioInbox.swift */,
+				0AD73A382224045CF21FDDD3 /* StudioSessionFrame.swift */,
+				5022D19B87CBDAA9DF00F903 /* StudioViews.swift */,
 				C74D63C0AABABA134584A252 /* TencentIMClient.swift */,
 			);
 			path = IM;
+			sourceTree = "<group>";
+		};
+		569B75694483404217FB2E36 /* MessageUI */ = {
+			isa = PBXGroup;
+			children = (
+				30FE95E73D481F4B4F46A3EB /* MaiMessageUIMarkdown.cpp */,
+				4B7D7CFCE1307E0879C3D4FF /* MaiMessageUISkiaRenderer.cpp */,
+			);
+			name = MessageUI;
+			path = ../../MessageUI;
 			sourceTree = "<group>";
 		};
 		5B05726C2DC305E87DF922E6 /* fixtures */ = {
@@ -621,8 +647,8 @@
 		5C07C2B302990738D962237F /* Views */ = {
 			isa = PBXGroup;
 			children = (
-				E27140543DF3D3701CA694EF /* AISessionTaskManagementView.swift */,
 				3F044A1FAD06EF5A68D6D388 /* AIOutgoingMessageRowView.swift */,
+				2CE7A1528B840FCFFA30DAC1 /* AISessionTaskManagementView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -638,6 +664,7 @@
 				35C33E4A86A3C9C3DBBB7077 /* AIMobileScreenCapture.swift */,
 				A2B32178167C2411DE886093 /* AIMobileScreenFrameArchive.swift */,
 				7A5191B01D201B98AFD4E1F7 /* AIMobileScreenFramesView.swift */,
+				F615DD49426B0E6159AD4C3E /* AIMobileSharedToolEnvironment.swift */,
 				C6DAEBCC4E50C0CA4C2C00BD /* AIMobileSMSImportIntent.swift */,
 				94C41D820ED78119CDF742EC /* AIMobileSMSInbox.swift */,
 				2BD57C56FFB1D7BD773DD1A1 /* AIMobileSshTools.swift */,
@@ -646,7 +673,6 @@
 				8888872A869DC80CF8DF58B6 /* MobileImageTools.swift */,
 				E40A92474C9E88F01019EDA5 /* MobilePermissionTools.swift */,
 				54414E908C459EF659BD48AD /* MobilePhotoTools.swift */,
-				60A6A706236287B567176146 /* AIMobileSharedToolEnvironment.swift */,
 			);
 			path = MaiChatTools;
 			sourceTree = "<group>";
@@ -666,25 +692,26 @@
 			isa = PBXGroup;
 			children = (
 				A781F92B5DE618E07394EA0C /* ChatView.swift */,
-				5A48DF14D8E8591C9F18141F /* ConversationMessageView.swift */,
-				B7BF36240DD67CACE7D7D315 /* AICreatorMessageProjection.swift */,
-				9E1B5BC313F5831BB4CD86EF /* ConversationMessageMenuHost.swift */,
-				C6A026111600000000000002 /* DocumentFileCard.swift */,
 				C846ED66C1F881705954E761 /* ComposerDraftState.swift */,
+				785AFBD0190EBDB0E80D46EF /* ConversationMessageMenuHost.swift */,
+				839D497FAB8C8F3A2AD29F7F /* ConversationMessageView.swift */,
+				1835C1274B74029001890934 /* DocumentFileCard.swift */,
 				749D3372E6EB0A110EDC7FB3 /* MaiFfplayVideoView.swift */,
 				28D8AD58B83B7A86314F546A /* MaiLocalMediaPager.swift */,
 				8F61CFA51E87A9791A0ECB26 /* MarkdownInlineStyling.swift */,
 				3C5A4C74E12DC407146E1EBF /* MessageBubbleLayout.swift */,
+				BD6192502C9B5DB2B38E7475 /* SkiaMessageDemoView.swift */,
 			);
 			path = Chat;
 			sourceTree = "<group>";
 		};
-		77B327CC070E67BC035AB78C /* Frameworks */ = {
+		74310F61D3F9C0648CC259B5 /* Markdown */ = {
 			isa = PBXGroup;
 			children = (
-				214646A398A175538DB4E41C /* Pods_MaiChat.framework */,
+				A76AABA7B83949EB64FF6CBD /* MaiMarkdown.c */,
 			);
-			name = Frameworks;
+			name = Markdown;
+			path = ../../Presentation/Markdown;
 			sourceTree = "<group>";
 		};
 		77FEC2B53DE369B0BBAE5A10 /* Products */ = {
@@ -696,6 +723,16 @@
 				4E3D9F697A1737B461CCB2EB /* MaiChatUITests.xctest */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		7E6361B117D15F331004E748 /* Pods */ = {
+			isa = PBXGroup;
+			children = (
+				4D4A9CCC8E1175090BE07913 /* Pods-MaiChat.debug.xcconfig */,
+				9753B66BE2BBA3A18BAA2866 /* Pods-MaiChat.release.xcconfig */,
+			);
+			name = Pods;
+			path = Pods;
 			sourceTree = "<group>";
 		};
 		7F88CB50E34DCB4ACD1D62A7 /* Diagnostics */ = {
@@ -711,11 +748,11 @@
 		82A68574C5BF28A00E2521A1 /* Assistant */ = {
 			isa = PBXGroup;
 			children = (
-				658193D8E9D7777A26405A8A /* AISessionTasks.swift */,
 				AB30A9BB79A305FE900BF9E5 /* AIAssistantPathPolicy.swift */,
 				B01DEFD318C6FB127528D6F0 /* AIAssistantTextDecoder.swift */,
 				6F8ADD3B152CB2E98930E4B4 /* AILocalModelStore.swift */,
 				9A40E6944BEEEC734B27FFC9 /* AIOutgoingMessageQueue.swift */,
+				FD42341A51C5533817EA289E /* AISessionTasks.swift */,
 			);
 			path = Assistant;
 			sourceTree = "<group>";
@@ -741,14 +778,22 @@
 			path = IM;
 			sourceTree = "<group>";
 		};
+		98270EEA35A066C9AFA70ABB /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				71F083970CAEF4600F60E9EC /* Pods_MaiChat.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
 		A0A32D09BB00261D66B6FFF5 /* CloudDrive */ = {
 			isa = PBXGroup;
 			children = (
 				489905ADED5F3469B72DB261 /* MaiCloudDriveAgentPlaybackCache.swift */,
 				8F2675F0F73004CB0E64EF24 /* MaiCloudDriveClient.swift */,
 				7392F1754C193B2E75E6339C /* MaiCloudDriveImagePager.swift */,
+				052F99B667247EA2FCC2061A /* MaiCloudDriveImageThumbnail.swift */,
 				41EEBD50557FEDE54CCA64F9 /* MaiCloudDriveModel.swift */,
-				30F17AFF99114AFE91C59540 /* MaiCloudDriveImageThumbnail.swift */,
 				0EFBEB437244CED3D8DC9B4D /* MaiCloudDriveProductionCanaryCredential.swift */,
 				A47856A6735559D9160BB50C /* MaiCloudDriveView.swift */,
 			);
@@ -759,7 +804,12 @@
 			isa = PBXGroup;
 			children = (
 				824450885029170E949F29EA /* AppTypographyTokens.swift */,
+				0E7B7D38BCE0E30D1D8C5953 /* ConversationMessagePresentation.swift */,
+				61EF3520358C19D6D7FA7B6F /* ConversationRetryStatus.swift */,
+				84C394D3B091CC5D51DCE18D /* MarkdownBlockPresentation.swift */,
+				32125CEAE58A03570A19B6B8 /* MarkdownInlinePresentation.swift */,
 				7E7FEB21284BEBC9F1AEDC19 /* MarkdownPresentation.swift */,
+				AE05293D140372AC46DFF729 /* NativeMarkdown.swift */,
 			);
 			path = Chat;
 			sourceTree = "<group>";
@@ -777,6 +827,7 @@
 			children = (
 				24AF3608C85D5AE5D045283D /* AIAssistantModel.swift */,
 				C319AE871235F0F7386CF383 /* AIAssistantView.swift */,
+				0DB385762DA6D370F831B405 /* AICreatorMessageProjection.swift */,
 				F36518C296550A8DBD857F56 /* AILocalInferenceRuntime.swift */,
 				CE8BB3C88041916FBCDAFDD7 /* AIOutgoingMessagePayload.swift */,
 				FA14CC3E1AF3D98A3EE97569 /* AIOutgoingMessagePump.swift */,
@@ -807,22 +858,19 @@
 		B10C14934159C0FF468D3AB1 /* MaiChatTests */ = {
 			isa = PBXGroup;
 			children = (
-				C6A012040000000000000014 /* MaiChatTests-Bridging-Header.h */,
-				C6A012040000000000000011 /* MaiSessionIMRouter.cpp */,
-				C6A012040000000000000012 /* MaiRemoteToolEvents.cpp */,
-				C6A012040000000000000013 /* MaiRemoteToolEventsC.cpp */,
-				EB7FB9149FA4C23E6B216B92 /* AISessionTasksTests.swift */,
 				B3430B039E16E694276340FC /* AccountCodeCooldownTests.swift */,
 				CF418F1F9067998C3B21BA92 /* AILocalModelStoreTests.swift */,
 				79DE5C121104EFD753CB69F2 /* AIOutgoingMessageQueueTests.swift */,
+				469970FCA848746F5A928A82 /* AISessionTasksTests.swift */,
 				FAC1BDC1E5B9CFCEB0211160 /* AppTypographyTests.swift */,
-				24344D16EF684517890FFB2C /* CloudDriveImageThumbnailTests.swift */,
+				66FC9F9C2112DE74B67A5520 /* CloudDriveImageThumbnailTests.swift */,
+				219C4CA45DA6F192D2C2110C /* ConversationMessagePresentationTests.swift */,
+				B4CE8E46D7390A39DCFE5AD6 /* ConversationRetryStatusTests.swift */,
 				E85A5C5C020900B2D0178B0A /* DiagnosticLogTests.swift */,
 				59C1F4DABEBD721F3CB32385 /* LocalChatHistoryStoreTests.swift */,
+				AC3B0A7B0E5A1674FDAA4828 /* MaiChatTests-Bridging-Header.h */,
+				EC90EAF4B700F8D04B4D22A2 /* MarkdownBlockPresentationTests.swift */,
 				0194E7C7F438293A088E45E0 /* MarkdownPresentationTests.swift */,
-				FCD95F84C75A770E4336C54C /* ConversationMessagePresentationTests.swift */,
-				4E70CC59A2D5A9F279860B21 /* MarkdownBlockPresentationTests.swift */,
-				C6A0261208000000000001F1 /* ConversationRetryStatusTests.swift */,
 				975D1B034E3ED14E787A9284 /* MasterChatStateTests.swift */,
 				5CF89D1E5551CD9CA33C43A4 /* MobileSMSInboxTests.swift */,
 				BF3AA66C952DF0D15005D6BE /* RemoteDesktopSignalTests.swift */,
@@ -830,22 +878,6 @@
 				642E16B2EF5CA26E0EC53657 /* RemoteInputPacketTests.swift */,
 			);
 			path = MaiChatTests;
-			sourceTree = "<group>";
-		};
-		C6A026120800000000000300 /* Native Markdown */ = {
-			isa = PBXGroup;
-			children = (
-				C6A026120800000000000100 /* NativeMarkdown.swift */,
-				D8E44FB9662BBDE70CAC7DDA /* MarkdownInlinePresentation.swift */,
-				D4564D620CC2E42F818988D4 /* MarkdownBlockPresentation.swift */,
-				04BB147DFBC767B0F37EB706 /* ConversationMessagePresentation.swift */,
-				C6A0261208000000000001F0 /* ConversationRetryStatus.swift */,
-				C6A026120800000000000101 /* MaiMarkdown.c */,
-				C6A026120800000000000102 /* md4c.c */,
-				C6A026120800000000000103 /* md4c-html.c */,
-				C6A026120800000000000104 /* entity.c */,
-			);
-			name = "Native Markdown";
 			sourceTree = "<group>";
 		};
 		C713F05D68577907E4F52B1A /* Speech */ = {
@@ -863,7 +895,6 @@
 		C8C335E3E130B1944757AE55 /* RemoteDesktop */ = {
 			isa = PBXGroup;
 			children = (
-				DDE8C53EA2774EF592B0F681 /* MCRemotePeer.m */,
 				34435FC46F139141F33B8DBF /* RemoteDesktopSession.swift */,
 				96C6084AAC26D9F252151972 /* RemoteDesktopView.swift */,
 			);
@@ -900,6 +931,17 @@
 			path = App;
 			sourceTree = "<group>";
 		};
+		D8367DBB7C9605AEAF5774F3 /* md4c */ = {
+			isa = PBXGroup;
+			children = (
+				3BF7CBEC97867D946B41CA86 /* entity.c */,
+				A2675293C06993BE5CFD57CD /* md4c-html.c */,
+				661B82141151C8FCB982EB35 /* md4c.c */,
+			);
+			name = md4c;
+			path = ../../../MaiAgent/third_party/md4c;
+			sourceTree = "<group>";
+		};
 		DBB053EB8BE83DAB31CF107A /* fonts */ = {
 			isa = PBXGroup;
 			children = (
@@ -922,18 +964,34 @@
 		E7962CFBC9970F3F3E757668 = {
 			isa = PBXGroup;
 			children = (
-				C6A026120800000000000300 /* Native Markdown */,
 				2832C84176ED41ACA2687F1B /* fonts */,
 				5B05726C2DC305E87DF922E6 /* fixtures */,
 				DBB053EB8BE83DAB31CF107A /* fonts */,
+				3F678C42FEC1FC4140E9D798 /* ios */,
 				2AF428EE27AADAE407C2B3FE /* MaiChat */,
 				963B8982A2C2F09901650272 /* MaiChatCore */,
 				B10C14934159C0FF468D3AB1 /* MaiChatTests */,
 				3CD4EF3DABF7B0B21E1E7C1C /* MaiChatUITests */,
+				74310F61D3F9C0648CC259B5 /* Markdown */,
+				D8367DBB7C9605AEAF5774F3 /* md4c */,
+				569B75694483404217FB2E36 /* MessageUI */,
+				4D0B90CBD95C33671D8CDAA0 /* RemoteDesktop */,
+				ECE2CAA3B005CB89E0090903 /* SessionIM */,
 				77FEC2B53DE369B0BBAE5A10 /* Products */,
-				23E7EFC9A0583A0B378A6651 /* Pods */,
-				77B327CC070E67BC035AB78C /* Frameworks */,
+				7E6361B117D15F331004E748 /* Pods */,
+				98270EEA35A066C9AFA70ABB /* Frameworks */,
 			);
+			sourceTree = "<group>";
+		};
+		ECE2CAA3B005CB89E0090903 /* SessionIM */ = {
+			isa = PBXGroup;
+			children = (
+				FE34F96E616DB3E1CF52C998 /* MaiRemoteToolEvents.cpp */,
+				770F6923E72FB8CF99CF5EA1 /* MaiRemoteToolEventsC.cpp */,
+				E567977525D14FE410E77D23 /* MaiSessionIMRouter.cpp */,
+			);
+			name = SessionIM;
+			path = ../../SessionIM;
 			sourceTree = "<group>";
 		};
 		EE8ECD3A4C1B1963704B4FD5 /* Resources */ = {
@@ -988,7 +1046,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 6DE32AF2164743363C9879A3 /* Build configuration list for PBXNativeTarget "MaiChatCore" */;
 			buildPhases = (
-				68AE6ACFFFAA67BF9BA86031 /* Generate Presentation Tokens */,
+				145BA2E3E92BDFC50821402A /* Generate Presentation Tokens */,
 				253BE9F2752F3E44AA36C2E1 /* Sources */,
 			);
 			buildRules = (
@@ -1004,14 +1062,14 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 0D9FD032A94C57101C76BCAD /* Build configuration list for PBXNativeTarget "MaiChat" */;
 			buildPhases = (
-				5620A17D1585B6F7E5231221 /* [CP] Check Pods Manifest.lock */,
+				E229D2E8A56F0F0DA41370CC /* [CP] Check Pods Manifest.lock */,
 				FF8236E8DE97989BDFBD9493 /* Build MaiAgent */,
 				AC6ECB119E2A73D2BBDAE0EC /* Sources */,
 				3D122CAA634FBFB42F650CDF /* Resources */,
 				8E103EF7F186558DF147E3F6 /* Frameworks */,
 				FF4A677DEFE40393506C34EC /* Embed Frameworks */,
-				8964C5DDCE850EA25FDD92FE /* [CP] Embed Pods Frameworks */,
-				37F6A4DCB6988A5E3F211374 /* [CP] Copy Pods Resources */,
+				236A2CAC94CE3A339A7B11E5 /* [CP] Embed Pods Frameworks */,
+				F48691D26FF962FFCFA83750 /* [CP] Copy Pods Resources */,
 			);
 			buildRules = (
 			);
@@ -1100,24 +1158,46 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
-		37F6A4DCB6988A5E3F211374 /* [CP] Copy Pods Resources */ = {
+		145BA2E3E92BDFC50821402A /* Generate Presentation Tokens */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 			);
 			inputFileListPaths = (
-				"${PODS_ROOT}/Target Support Files/Pods-MaiChat/Pods-MaiChat-resources-${CONFIGURATION}-input-files.xcfilelist",
 			);
-			name = "[CP] Copy Pods Resources";
+			inputPaths = (
+				"$(SRCROOT)/../../Presentation/typography.json",
+				"$(SRCROOT)/../../Presentation/appearance.json",
+				"$(SRCROOT)/../../scripts/generate-typography.py",
+			);
+			name = "Generate Presentation Tokens";
 			outputFileListPaths = (
-				"${PODS_ROOT}/Target Support Files/Pods-MaiChat/Pods-MaiChat-resources-${CONFIGURATION}-output-files.xcfilelist",
+			);
+			outputPaths = (
+				"$(SRCROOT)/MaiChatCore/Chat/AppTypographyTokens.swift",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-MaiChat/Pods-MaiChat-resources.sh\"\n";
+			shellScript = "set -eu\n\"${MAICHAT_PYTHON:-/usr/bin/python3}\" \"${SRCROOT}/../../scripts/generate-typography.py\" --platform ios\n";
+		};
+		236A2CAC94CE3A339A7B11E5 /* [CP] Embed Pods Frameworks */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+				"${PODS_ROOT}/Target Support Files/Pods-MaiChat/Pods-MaiChat-frameworks-${CONFIGURATION}-input-files.xcfilelist",
+			);
+			name = "[CP] Embed Pods Frameworks";
+			outputFileListPaths = (
+				"${PODS_ROOT}/Target Support Files/Pods-MaiChat/Pods-MaiChat-frameworks-${CONFIGURATION}-output-files.xcfilelist",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-MaiChat/Pods-MaiChat-frameworks.sh\"\n";
 			showEnvVarsInLog = 0;
 		};
-		5620A17D1585B6F7E5231221 /* [CP] Check Pods Manifest.lock */ = {
+		E229D2E8A56F0F0DA41370CC /* [CP] Check Pods Manifest.lock */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -1139,40 +1219,21 @@
 			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n    # print error to STDERR\n    echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n    exit 1\nfi\n# This output is used by Xcode 'outputs' to avoid re-running this script phase.\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
 			showEnvVarsInLog = 0;
 		};
-		68AE6ACFFFAA67BF9BA86031 /* Generate Presentation Tokens */ = {
-			isa = PBXShellScriptBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputPaths = (
-				"$(SRCROOT)/../../Presentation/typography.json",
-				"$(SRCROOT)/../../Presentation/appearance.json",
-				"$(SRCROOT)/../../scripts/generate-typography.py",
-			);
-			name = "Generate Presentation Tokens";
-			outputPaths = (
-				"$(SRCROOT)/MaiChatCore/Chat/AppTypographyTokens.swift",
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "set -eu\n\"${MAICHAT_PYTHON:-/usr/bin/python3}\" \"${SRCROOT}/../../scripts/generate-typography.py\" --platform ios\n";
-			showEnvVarsInLog = 0;
-		};
-		8964C5DDCE850EA25FDD92FE /* [CP] Embed Pods Frameworks */ = {
+		F48691D26FF962FFCFA83750 /* [CP] Copy Pods Resources */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 			);
 			inputFileListPaths = (
-				"${PODS_ROOT}/Target Support Files/Pods-MaiChat/Pods-MaiChat-frameworks-${CONFIGURATION}-input-files.xcfilelist",
+				"${PODS_ROOT}/Target Support Files/Pods-MaiChat/Pods-MaiChat-resources-${CONFIGURATION}-input-files.xcfilelist",
 			);
-			name = "[CP] Embed Pods Frameworks";
+			name = "[CP] Copy Pods Resources";
 			outputFileListPaths = (
-				"${PODS_ROOT}/Target Support Files/Pods-MaiChat/Pods-MaiChat-frameworks-${CONFIGURATION}-output-files.xcfilelist",
+				"${PODS_ROOT}/Target Support Files/Pods-MaiChat/Pods-MaiChat-resources-${CONFIGURATION}-output-files.xcfilelist",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-MaiChat/Pods-MaiChat-frameworks.sh\"\n";
+			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-MaiChat/Pods-MaiChat-resources.sh\"\n";
 			showEnvVarsInLog = 0;
 		};
 		FF8236E8DE97989BDFBD9493 /* Build MaiAgent */ = {
@@ -1201,29 +1262,29 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				C6A026120800000000000200 /* NativeMarkdown.swift in Sources */,
-				9DDF6058569A37168A92CE16 /* MarkdownInlinePresentation.swift in Sources */,
-				452BFC4A86DC2484B5940FFB /* MarkdownBlockPresentation.swift in Sources */,
-				D4DB1C4A872117FF977A9A46 /* ConversationMessagePresentation.swift in Sources */,
-				C6A0261208000000000002F0 /* ConversationRetryStatus.swift in Sources */,
-				C6A026120800000000000201 /* MaiMarkdown.c in Sources */,
-				C6A026120800000000000202 /* md4c.c in Sources */,
-				C6A026120800000000000203 /* md4c-html.c in Sources */,
-				C6A026120800000000000204 /* entity.c in Sources */,
-				17AB67EBDA49B44AB9B32AAA /* AISessionTasks.swift in Sources */,
 				D745B4CE59A50B7DD36C83E0 /* AIAssistantPathPolicy.swift in Sources */,
 				EC03ECE682F5464A72A9C9E9 /* AIAssistantTextDecoder.swift in Sources */,
 				161B7D544D1171CFDE4F49E7 /* AILocalModelStore.swift in Sources */,
 				760B0760C7109DCF87096FE4 /* AIOutgoingMessageQueue.swift in Sources */,
+				8DB81F66063631BF9682442C /* AISessionTasks.swift in Sources */,
 				FC9931461E7A3F588C982347 /* AccountCodeCooldown.swift in Sources */,
 				6557AE3DFD637DAD453DC1EF /* AppTypographyTokens.swift in Sources */,
+				507322B3DB6AF87F8E6826EC /* ConversationMessagePresentation.swift in Sources */,
+				9B3F2058093DC6A051DA2493 /* ConversationRetryStatus.swift in Sources */,
 				4C86EAFE404AF67E31CE9CBB /* DiagnosticLog.swift in Sources */,
 				7CA7F5C3C26143C75F69AC61 /* DiagnosticLogFileStore.swift in Sources */,
+				2FC9F8F2D592B071BCB1DA72 /* MaiMarkdown.c in Sources */,
+				153599DA87523B6ABA089275 /* MarkdownBlockPresentation.swift in Sources */,
+				52650F134252E4FA4CA4A953 /* MarkdownInlinePresentation.swift in Sources */,
 				DF9681343308096189F53377 /* MarkdownPresentation.swift in Sources */,
 				3FB5135EF0A464E4798EE349 /* MasterChatState.swift in Sources */,
+				A04B6475B0466019358EDB9E /* NativeMarkdown.swift in Sources */,
 				C46604FD176732DD945AB319 /* RemoteDesktopSignal.swift in Sources */,
 				DF3DC5AB29D30556D9094095 /* RemoteDiagnostics.swift in Sources */,
 				30346792F4FE7D73D6F24B87 /* RemoteInputPacket.swift in Sources */,
+				AB22E4D5C850AC5E9670D837 /* entity.c in Sources */,
+				1C6AC4B4C10C9B0A2634F093 /* md4c-html.c in Sources */,
+				C7FF871F877BEC16F90EA510 /* md4c.c in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1231,32 +1292,32 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				C6A012040000000000000001 /* MaiSessionIMRouter.cpp in Sources */,
-				C6A012040000000000000002 /* MaiRemoteToolEvents.cpp in Sources */,
-				C6A012040000000000000003 /* MaiRemoteToolEventsC.cpp in Sources */,
-				FAD12F3B075B482C9B841D13 /* AIOutgoingMessagePump.swift in Sources */,
-				2F2940964B7FBF79288CD5AF /* AISessionTasksTests.swift in Sources */,
 				CD25D27FC8230AD4C4EDC8C8 /* AILocalModelStoreTests.swift in Sources */,
 				6F27F3334A1E232B6A80E3E4 /* AIMobileSMSInbox.swift in Sources */,
+				C3FCC94F3011781721F8E0A0 /* AIOutgoingMessagePump.swift in Sources */,
 				788EAE47F375AFB5FF45C724 /* AIOutgoingMessageQueueTests.swift in Sources */,
+				B340E89504A80AC6449F5C9B /* AISessionTasksTests.swift in Sources */,
 				7879DCC9479B831802F11AEA /* AccountCodeCooldownTests.swift in Sources */,
 				EDA65553ACBB02C464075669 /* AppAppearance.swift in Sources */,
 				E3877AE81A1621B9D68997FC /* AppFontAssets.swift in Sources */,
 				59787B6FD41111DD1ABB2E4A /* AppPageTitle.swift in Sources */,
 				2DC2405C219F4F7D86E7B301 /* AppTypography.swift in Sources */,
 				ECFA3017473738D476B0EF28 /* AppTypographyTests.swift in Sources */,
-				FFC1CA88E11B4F5B92F23FEC /* CloudDriveImageThumbnailTests.swift in Sources */,
-				88CF8C9CD7424B75BBD6F798 /* MaiCloudDriveImageThumbnail.swift in Sources */,
+				41452FEF7B59F69276EFEBC7 /* CloudDriveImageThumbnailTests.swift in Sources */,
 				0B2637847F5454F182126805 /* ComposerDraftState.swift in Sources */,
+				1443FEF61176FA0357CDDD53 /* ConversationMessagePresentationTests.swift in Sources */,
+				F0B3702A0DF9D6AE5892D043 /* ConversationRetryStatusTests.swift in Sources */,
 				F0D9326831C7925F6C4FC5D6 /* DiagnosticLogTests.swift in Sources */,
-				DEBAA169689B377980F0F664 /* IMIngressPersistenceFence.swift in Sources */,
+				53FF0CE71C2DF2BA19945F36 /* IMIngressPersistenceFence.swift in Sources */,
 				B3C7936F82D3E8A8FCE2998D /* LocalChatHistoryStore.swift in Sources */,
 				9647FC458C5CF43214B64E71 /* LocalChatHistoryStoreTests.swift in Sources */,
+				6E90B33609881C480869F216 /* MaiCloudDriveImageThumbnail.swift in Sources */,
+				4781786817CA786E0CAE50E1 /* MaiRemoteToolEvents.cpp in Sources */,
+				F22490A2EA1D42DFA1B1BAC9 /* MaiRemoteToolEventsC.cpp in Sources */,
+				BEDA8C8550287D00DDDA38A9 /* MaiSessionIMRouter.cpp in Sources */,
+				FD039A84F69B96443A67FA9C /* MarkdownBlockPresentationTests.swift in Sources */,
 				E33E3494243A3DDB309C0D94 /* MarkdownInlineStyling.swift in Sources */,
 				3ED72F9BC221AED70A3677F5 /* MarkdownPresentationTests.swift in Sources */,
-				07127CB7A8AE26D769A57887 /* ConversationMessagePresentationTests.swift in Sources */,
-				05613FE59B7280C073A2D86F /* MarkdownBlockPresentationTests.swift in Sources */,
-				C6A0261208000000000002F1 /* ConversationRetryStatusTests.swift in Sources */,
 				5BFEB4C291120FC8B8A03DBB /* MasterChatStateTests.swift in Sources */,
 				19AC531DF862B4E8460E9AFC /* MessageBubbleLayout.swift in Sources */,
 				63DAFF51496A33DE5FE119A7 /* MobileSMSInboxTests.swift in Sources */,
@@ -1272,12 +1333,12 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				75C907C5865849E91FA710E1 /* AISessionTaskManagementView.swift in Sources */,
 				750210DB432C2217891827B0 /* AIAssistantBrowserView.swift in Sources */,
 				B2102F5969F09D006D8FC2C8 /* AIAssistantModel+UITesting.swift in Sources */,
 				10E63571389FF61C9869CE9E /* AIAssistantModel.swift in Sources */,
 				A1B4A1EF5E7DF15807BD85CD /* AIAssistantUITestFixtures.swift in Sources */,
 				91722667D29CD5A82A3A2E00 /* AIAssistantView.swift in Sources */,
+				8563A8D76CBD122EBBA86BD5 /* AICreatorMessageProjection.swift in Sources */,
 				E3C2CC60308E48F64E9A0F9A /* AILocalInferenceRuntime.swift in Sources */,
 				650D6805B7F1C40F6CBF6331 /* AILocalInferenceUITestFixture.swift in Sources */,
 				BBE2272BE695BB803249DBDF /* AIMobileBrowserTools.swift in Sources */,
@@ -1289,6 +1350,7 @@
 				02E79EF06353052B990EE9E1 /* AIMobileScreenCapture.swift in Sources */,
 				199D137EB0ECB086D85B83FC /* AIMobileScreenFrameArchive.swift in Sources */,
 				18BE9338561E0A39791EF8F9 /* AIMobileScreenFramesView.swift in Sources */,
+				55085FA85CD7F07ED60549EC /* AIMobileSharedToolEnvironment.swift in Sources */,
 				4AF5DDAC5AC5B4962C55600B /* AIMobileSshTools.swift in Sources */,
 				46A0E99B673B19DE0206BBCA /* AIOutgoingMessagePayload.swift in Sources */,
 				BCE111C4DD3C3A3EDFEA9180 /* AIOutgoingMessagePump.swift in Sources */,
@@ -1296,8 +1358,8 @@
 				A3691544C42771D297FE4A02 /* AIPrimaryModelDeviceProbe.swift in Sources */,
 				E5FB8A9EA66B3B9094AD2DE2 /* AIPrimaryModelUITestSupport.swift in Sources */,
 				4C4477065297E131AF9D8B52 /* AISessionDrawerDiagnostics.swift in Sources */,
+				DE7A334E0F6403F439474557 /* AISessionTaskManagementView.swift in Sources */,
 				4C7BEDAB56558EA2A532AE0B /* AccountToolsUITestFixture.swift in Sources */,
-				6E2821272D1EED42D4514585 /* IMSessionBindingUITestFixture.swift in Sources */,
 				DF6DB710A7BAB0AD6FA5093B /* AgentDocumentTools.swift in Sources */,
 				3FC629E94BB3651A605079B8 /* AliyunRealtimeSpeechRecognizer.swift in Sources */,
 				26497B03C9AD2C69921B8501 /* AliyunSpeechTranscript.swift in Sources */,
@@ -1313,21 +1375,22 @@
 				434A790BCD491455A07E569F /* CameraUITestSupport.swift in Sources */,
 				E44DBB9A1A87C51D55D00A3B /* ChatUITestFixtures.swift in Sources */,
 				0877D888456B3E24B13A6ED3 /* ChatView.swift in Sources */,
-				E5A62F260F43A84B46EA7A8F /* ConversationMessageView.swift in Sources */,
-				53B9770E67E991F4040855DA /* AICreatorMessageProjection.swift in Sources */,
-				8E3D3EFEF9D6534F7FC3EE79 /* ConversationMessageMenuHost.swift in Sources */,
-				C6A026111600000000000001 /* DocumentFileCard.swift in Sources */,
 				195CBD2427916B9BDE4CA2D4 /* CloudDriveUITestFixtures.swift in Sources */,
 				523851CFD4281968BC40232D /* CloudImagePagerUITestFixtures.swift in Sources */,
 				2FA099751A7A133A032E55F8 /* ComposerDraftState.swift in Sources */,
 				98BA28EC2B95E5BDEB0D7120 /* ContactsView.swift in Sources */,
+				299593069340904F6226794D /* ConversationMessageMenuHost.swift in Sources */,
+				12901AFE2187ED375D354833 /* ConversationMessageView.swift in Sources */,
 				D153C2A4F2F5D6211CEB78B5 /* DesktopLoginScanView.swift in Sources */,
+				BC67189D0CD61F2D2A62A5A6 /* DocumentFileCard.swift in Sources */,
 				799B5E67647F1FD4B5F3874B /* GroupChatUITestData.swift in Sources */,
-				85FCBAC4610F6234A4215930 /* KeychainSecretStore.swift in Sources */,
+				9CF78E28D41B0D592B6626AD /* IMIngressPersistenceFence.swift in Sources */,
 				4A5C933328E8682CB902209F /* IMSessionBinding.swift in Sources */,
-				43CB001F7BE8793B746B3B1A /* IMIngressPersistenceFence.swift in Sources */,
+				6E2821272D1EED42D4514585 /* IMSessionBindingUITestFixture.swift in Sources */,
+				85FCBAC4610F6234A4215930 /* KeychainSecretStore.swift in Sources */,
 				A61181A92420CE7BED70E67C /* LocalChatHistoryStore.swift in Sources */,
 				CAE5C1AEEBE80B9A14E59DAE /* LocalSettingsStore.swift in Sources */,
+				3A3D9407618AE7703E4B2F1A /* MCRemotePeer.m in Sources */,
 				F6872878C23C1B83C4CDFC28 /* MaiAccountProfile.swift in Sources */,
 				22F6961D7A52EC91127441D0 /* MaiChatApp.swift in Sources */,
 				70CBD7973F5A4E17FD5955DD /* MaiChatAttachmentDownloader.swift in Sources */,
@@ -1339,14 +1402,17 @@
 				4550C5CE5BAE858E613A565C /* MaiCloudDriveAgentPlaybackCache.swift in Sources */,
 				F5418DE3092242A1E77BD638 /* MaiCloudDriveClient.swift in Sources */,
 				D33D3EF1E1F564EDB44C7F7E /* MaiCloudDriveImagePager.swift in Sources */,
+				8A4A14A5B56275FADB5F7B53 /* MaiCloudDriveImageThumbnail.swift in Sources */,
 				9032311C79468BE8D517F4ED /* MaiCloudDriveModel.swift in Sources */,
-				4EC464B3132940FDA0A9151C /* MaiCloudDriveImageThumbnail.swift in Sources */,
 				BBD727996B6D9BF10BBB15FC /* MaiCloudDriveProductionCanaryCredential.swift in Sources */,
 				0F2174634726BE7BB940C868 /* MaiCloudDriveView.swift in Sources */,
 				6247CB164955518ADFF0D16A /* MaiFfplayIosBridge.cpp in Sources */,
 				C0AE3CB8A0041B5827EB9C52 /* MaiFfplayVideoView.swift in Sources */,
 				93BBAAF780BEE3360548B277 /* MaiLocalMediaPager.swift in Sources */,
+				2DDDCE65DAE68AA9A72D5EE5 /* MaiMessageUIMarkdown.cpp in Sources */,
+				D6059DA310F69B088F859167 /* MaiMessageUISkiaRenderer.cpp in Sources */,
 				53565B38F2B1AFED1003A884 /* MaiPortraitPhotoProcessor.swift in Sources */,
+				34F44E145B76090264E18513 /* MaiSkiaMessageView.mm in Sources */,
 				6526F8020603CE866D68BC78 /* MaiVideoCircleClient.swift in Sources */,
 				4D5C692662551DEA7F8CE433 /* MaiVideoCircleModel.swift in Sources */,
 				123CB40D5B6165E8A91352B1 /* MaiVideoCircleView.swift in Sources */,
@@ -1360,25 +1426,24 @@
 				A0787EEE0051E9674B39C7C0 /* PhoneAccountLoginView.swift in Sources */,
 				79A4482AFDEB799184A64DEA /* PortraitUITestFixture.swift in Sources */,
 				48C110A36D979724793E1A7F /* RealtimeSpeechRecognizer.swift in Sources */,
-				CCC3684CDA4A415AA18E41BA /* MCRemotePeer.m in Sources */,
 				EC4CC462A846C4BBBB877005 /* RemoteDesktopSession.swift in Sources */,
 				FEA124404840D00F968F232A /* RemoteDesktopView.swift in Sources */,
 				A96F037E371DD412156D6280 /* RemoteDiagnosticsCoordinator.swift in Sources */,
 				FD528D33CC1DD16F835A3DD2 /* RemoteDiagnosticsView.swift in Sources */,
 				9CEE6443CEA6DFF1F20AAF48 /* RemoteIMAppState.swift in Sources */,
 				E6827C0322D4694D998F2551 /* RemoteIMClient.swift in Sources */,
-				0C34F2A1AAFD3199F00A171D /* StudioSessionFrame.swift in Sources */,
-				944588240B4D839DF8692BBF /* StudioInbox.swift in Sources */,
-				166E6BECA61E7D991541D215 /* StudioViews.swift in Sources */,
 				0C3D673C246BAE33893EFDCD /* RootView.swift in Sources */,
 				36AECCDEE38C852333CCC79C /* ScreenCaptureUITestFixtures.swift in Sources */,
 				3DC0CE72E9E77DC2AF97AB34 /* ScreenFramesUITestFixtures.swift in Sources */,
 				06A4AB7E2BF7C60D639D23CA /* SettingsView.swift in Sources */,
+				64E145E871C43B2ACE1BC815 /* SkiaMessageDemoView.swift in Sources */,
 				BF67EA97E4832C7CB516E18C /* SocialPhoneBindingView.swift in Sources */,
 				19E85AD53A94BD7E9DF9A1B5 /* SpeechRecognizing.swift in Sources */,
+				08F1B72F3197F9E4CD68828D /* StudioInbox.swift in Sources */,
+				EF03AD79CCF03EB541D2550D /* StudioSessionFrame.swift in Sources */,
+				C9393FBE68521332903FBA15 /* StudioViews.swift in Sources */,
 				9D0563575F319BE5C4DEBEB6 /* TencentIMClient.swift in Sources */,
 				865303D314A23F16D52058CE /* TencentSpeechRecognizer.swift in Sources */,
-				24BE0D4C1D14C75F7E264734 /* AIMobileSharedToolEnvironment.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1392,6 +1457,7 @@
 				6F8A66D5F8344B2C0A738BE6 /* CloudDriveDeviceReadOnlySmokeUITests.swift in Sources */,
 				C6813221E63286DC8D7319A6 /* CloudDriveFolderBrowseUITests.swift in Sources */,
 				A4FE70D1E7F52FD7C3E93B6C /* CloudDriveProductionCanaryUITests.swift in Sources */,
+				FE35D3946AC8D1521642C0A3 /* CreatorMessageBoundaryUITests.swift in Sources */,
 				E614ECA45B50A47575FB9B82 /* DesktopLoginUITests.swift in Sources */,
 				0F11F7525A77C07F5A314303 /* LocalInferenceUITests.swift in Sources */,
 				3E19BBF2C251E497F9DDE7FF /* LocalModelsUITests.swift in Sources */,
@@ -1399,10 +1465,9 @@
 				67A4EC33E93EC66E1C786AB9 /* PlaybackControlsUITests.swift in Sources */,
 				C83FC3CB98B20BC5A06346F7 /* PortraitUITests.swift in Sources */,
 				DDB74028C6497789CC7DF112 /* PrimaryModelsUITests.swift in Sources */,
-				F2DBC42A698B4D28950F6DA3 /* SessionModelsUITests.swift in Sources */,
 				2BB7EC458B8370713722836F /* ScreenFrameArchiveUITests.swift in Sources */,
+				78060C5E994C798FA881B73E /* SessionModelsUITests.swift in Sources */,
 				9EF853C23CC0121860279D06 /* SocialLoginUITests.swift in Sources */,
-				9E06DA3BFEB3857DCD5B2191 /* CreatorMessageBoundaryUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1429,7 +1494,7 @@
 /* Begin XCBuildConfiguration section */
 		02634FA75D1A47D3870F2CA0 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 18CB0E75ECDD174514CFF647 /* Pods-MaiChat.release.xcconfig */;
+			baseConfigurationReference = 9753B66BE2BBA3A18BAA2866 /* Pods-MaiChat.release.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
@@ -1437,8 +1502,9 @@
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(SRCROOT)/../../../MaiAgent/third_party/curl/include",
-					"$(SRCROOT)/../../Presentation/Markdown",
-					"$(SRCROOT)/../../../MaiAgent/third_party/md4c",
+					"$(SRCROOT)/../../MessageUI",
+					"$(SRCROOT)/../../third_party/skia",
+					"$(SRCROOT)/../../third_party/skia/third_party/externals/dawn/include",
 				);
 				INFOPLIST_FILE = MaiChat/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -1468,8 +1534,44 @@
 					MetalKit,
 					"-framework",
 					Accelerate,
+					"-L/Users/hongqingwan/OpenSource/MaiChat/.cache/skia-out/ios-dev-full",
+					"-lskparagraph",
+					"-lskshaper",
+					"-lskunicode_apple",
+					"-lskunicode_core",
+					"-lskunicode_icu",
+					"-lskia",
+					"-lskcms",
+					"-licu",
+					"-licu_bidi",
+					"-lharfbuzz",
+					"-lfreetype2",
+					"-ljpeg",
+					"-ljpeg12",
+					"-lpng",
+					"-lwebp",
+					"-lwuffs",
+					"-ldng_sdk",
+					"-lpiex",
+					"-lexpat",
+					"-lallocator_core",
+					"-lallocator_base",
+					"-ldawn_combined",
+					"-framework",
+					IOSurface,
+					"-framework",
+					IOKit,
+					"-framework",
+					QuartzCore,
+					"-framework",
+					CoreText,
+					"-framework",
+					CoreGraphics,
+					"-framework",
+					CoreFoundation,
+					"-framework",
+					ImageIO,
 				);
-				CODE_SIGN_ENTITLEMENTS = "$(MAICHAT_SESSION_ENTITLEMENTS)";
 				PRODUCT_BUNDLE_IDENTIFIER = com.kongshang.maichat;
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = "MaiChat/MaiChat-Bridging-Header.h";
@@ -1483,7 +1585,7 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
-				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LANGUAGE_STANDARD = "c++20";
 				CLANG_CXX_LIBRARY = "libc++";
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
@@ -1556,8 +1658,6 @@
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(SRCROOT)/../../../MaiAgent/third_party/nlohmann",
-					"$(SRCROOT)/../../Presentation/Markdown",
-					"$(SRCROOT)/../../../MaiAgent/third_party/md4c",
 				);
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -1585,11 +1685,6 @@
 				DYLIB_CURRENT_VERSION = 1;
 				DYLIB_INSTALL_NAME_BASE = "@rpath";
 				GENERATE_INFOPLIST_FILE = YES;
-				HEADER_SEARCH_PATHS = (
-					"$(inherited)",
-					"$(SRCROOT)/../../Presentation/Markdown",
-					"$(SRCROOT)/../../../MaiAgent/third_party/md4c",
-				);
 				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -1608,11 +1703,6 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				GENERATE_INFOPLIST_FILE = YES;
-				HEADER_SEARCH_PATHS = (
-					"$(inherited)",
-					"$(SRCROOT)/../../Presentation/Markdown",
-					"$(SRCROOT)/../../../MaiAgent/third_party/md4c",
-				);
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -1630,11 +1720,6 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				GENERATE_INFOPLIST_FILE = YES;
-				HEADER_SEARCH_PATHS = (
-					"$(inherited)",
-					"$(SRCROOT)/../../Presentation/Markdown",
-					"$(SRCROOT)/../../../MaiAgent/third_party/md4c",
-				);
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -1656,8 +1741,6 @@
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(SRCROOT)/../../../MaiAgent/third_party/nlohmann",
-					"$(SRCROOT)/../../Presentation/Markdown",
-					"$(SRCROOT)/../../../MaiAgent/third_party/md4c",
 				);
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -1685,11 +1768,6 @@
 				DYLIB_CURRENT_VERSION = 1;
 				DYLIB_INSTALL_NAME_BASE = "@rpath";
 				GENERATE_INFOPLIST_FILE = YES;
-				HEADER_SEARCH_PATHS = (
-					"$(inherited)",
-					"$(SRCROOT)/../../Presentation/Markdown",
-					"$(SRCROOT)/../../../MaiAgent/third_party/md4c",
-				);
 				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -1709,7 +1787,7 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
-				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LANGUAGE_STANDARD = "c++20";
 				CLANG_CXX_LIBRARY = "libc++";
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
@@ -1768,7 +1846,7 @@
 		};
 		FA0BF934ACBC80911B021979 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 358BE40BF9DC97A7658AF28B /* Pods-MaiChat.debug.xcconfig */;
+			baseConfigurationReference = 4D4A9CCC8E1175090BE07913 /* Pods-MaiChat.debug.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
@@ -1776,8 +1854,9 @@
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(SRCROOT)/../../../MaiAgent/third_party/curl/include",
-					"$(SRCROOT)/../../Presentation/Markdown",
-					"$(SRCROOT)/../../../MaiAgent/third_party/md4c",
+					"$(SRCROOT)/../../MessageUI",
+					"$(SRCROOT)/../../third_party/skia",
+					"$(SRCROOT)/../../third_party/skia/third_party/externals/dawn/include",
 				);
 				INFOPLIST_FILE = MaiChat/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -1807,8 +1886,44 @@
 					MetalKit,
 					"-framework",
 					Accelerate,
+					"-L/Users/hongqingwan/OpenSource/MaiChat/.cache/skia-out/ios-dev-full",
+					"-lskparagraph",
+					"-lskshaper",
+					"-lskunicode_apple",
+					"-lskunicode_core",
+					"-lskunicode_icu",
+					"-lskia",
+					"-lskcms",
+					"-licu",
+					"-licu_bidi",
+					"-lharfbuzz",
+					"-lfreetype2",
+					"-ljpeg",
+					"-ljpeg12",
+					"-lpng",
+					"-lwebp",
+					"-lwuffs",
+					"-ldng_sdk",
+					"-lpiex",
+					"-lexpat",
+					"-lallocator_core",
+					"-lallocator_base",
+					"-ldawn_combined",
+					"-framework",
+					IOSurface,
+					"-framework",
+					IOKit,
+					"-framework",
+					QuartzCore,
+					"-framework",
+					CoreText,
+					"-framework",
+					CoreGraphics,
+					"-framework",
+					CoreFoundation,
+					"-framework",
+					ImageIO,
 				);
-				CODE_SIGN_ENTITLEMENTS = "$(MAICHAT_SESSION_ENTITLEMENTS)";
 				PRODUCT_BUNDLE_IDENTIFIER = com.kongshang.maichat;
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = "MaiChat/MaiChat-Bridging-Header.h";

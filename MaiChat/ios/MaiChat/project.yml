@@ -6,6 +6,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
+    CLANG_CXX_LANGUAGE_STANDARD: "c++20"
     HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../Presentation/Markdown $(SRCROOT)/../../../MaiAgent/third_party/md4c
     # Match the checked-in Xcode settings; the mobile application embeds only MaiAgent.
     MARKETING_VERSION: "7.1.4"
@@ -19,6 +20,9 @@ targets:
         excludes:
           - MaiChatTools/MaiMobilePhotoAlbumTool.cpp
       - path: ../../RemoteDesktop/MCRemotePeer.m
+      - path: ../../MessageUI/MaiMessageUISkiaRenderer.cpp
+      - path: ../../MessageUI/MaiMessageUIMarkdown.cpp
+      - path: ../../MessageUI/ios/MaiSkiaMessageView.mm
       - path: ../../Presentation/fonts
         type: folder
         buildPhase: resources
@@ -38,13 +42,19 @@ targets:
         INFOPLIST_FILE: MaiChat/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_OBJC_BRIDGING_HEADER: MaiChat/MaiChat-Bridging-Header.h
-        HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../../MaiAgent/third_party/curl/include
+        HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../../MaiAgent/third_party/curl/include $(SRCROOT)/../../MessageUI $(SRCROOT)/../../third_party/skia $(SRCROOT)/../../third_party/skia/third_party/externals/dawn/include
         OTHER_LDFLAGS: >-
           $(inherited) $(DERIVED_FILE_DIR)/libMaiMobileAgent.a
           $(DERIVED_FILE_DIR)/MobileAgentAdapter-$(PLATFORM_NAME)-graphics/libmaichat_ffplay_hosted.dylib
           -lc++ -liconv -lz -framework Security -framework CoreFoundation
           -framework CFNetwork -framework SystemConfiguration
           -framework Foundation -framework Metal -framework MetalKit -framework Accelerate
+          -L/Users/hongqingwan/OpenSource/MaiChat/.cache/skia-out/ios-dev-full
+          -lskparagraph -lskshaper -lskunicode_apple -lskunicode_core -lskunicode_icu -lskia -lskcms -licu -licu_bidi
+          -lharfbuzz -lfreetype2 -ljpeg -ljpeg12 -lpng -lwebp -lwuffs -ldng_sdk -lpiex -lexpat
+          -lallocator_core -lallocator_base -ldawn_combined
+          -framework IOSurface -framework IOKit -framework QuartzCore -framework CoreText
+          -framework CoreGraphics -framework CoreFoundation -framework ImageIO
         ENABLE_USER_SCRIPT_SANDBOXING: NO
   # Shared task DTO/paging contracts live in MaiChatCore/Assistant and are compiled
   # by the ordinary framework consumed by both the App and MaiChatTests.
