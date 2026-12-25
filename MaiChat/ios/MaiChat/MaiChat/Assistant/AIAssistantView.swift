@@ -1552,7 +1552,8 @@ private struct AIAssistantMessageList: View, Equatable {
                     DispatchQueue.main.async {
                         guard isActive, followsLatest,
                               model.visibleMessages.last?.displayIdentity == latestID else { return }
-                        position(at: latestID, proxy: proxy, anchor: .bottom)
+                        // 新消息到达时只请求阅读器做一次统一底部校正，不再叠加
+                        // position(anchor: .bottom)；两个目标位置不同会来回闪。
                         bottomCorrectionRequest += 1
                     }
                 }
@@ -2194,10 +2195,21 @@ struct AIMessageRow: View, Equatable {
             request.answers.isEmpty && request.details.isEmpty && request.errors.isEmpty && request.states.isEmpty
             ? sourceModel.preparedHistoryRows?.fragments(for: message, owner: request.owner, workspace: request.workspace)
             : nil
+        // 纯文本新消息的片段投影不需要磁盘检查，同步算出即可，
+        // 避免新行先显示 ProgressView、再替换成正文导致消息出现时闪一下。
+        let quick: [AICreatorDisplayFragment]? = {
+            guard fragments.isEmpty, initial == nil, message.parts.count == 1,
+                  message.parts.first?.kind == "text", message.parts.first?.text?.isEmpty == false,
+                  request.downloaded.isEmpty, request.details.isEmpty,
+                  request.errors.isEmpty, request.states.isEmpty else { return nil }
+            return AICreatorMessageProjection.prepare(message, workspace: request.workspace,
+                downloaded: [:], answers: request.answers, details: [:],
+                downloadErrors: [:], states: [:])
+        }()
         return VStack(alignment: .leading, spacing: 14) {
-            if preparedScope != request.sourceScope && initial == nil { ProgressView() }
+            if preparedScope != request.sourceScope && initial == nil && quick == nil { ProgressView() }
             else {
-                ForEach(initial ?? fragments) { fragment in
+                ForEach(initial ?? quick ?? fragments) { fragment in
                     if let group = fragment.group, group.firstID == fragment.id {
                         ConversationToolGroupHeader(id: group.id, title: group.summary,
                             expanded: expandedToolGroups.contains(group.id)) {
