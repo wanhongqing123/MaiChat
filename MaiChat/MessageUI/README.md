@@ -21,6 +21,5 @@ cmake -S . -B ../../.cache/messageui-build -DMAICHAT_SKIA_OUT=<skia ninja out> -
 cmake --build ../../.cache/messageui-build
 ```
 
-当前只验证了 macOS 宿主离屏渲染；iOS/Android 宿主、选区/无障碍/输入法、Markdown
-富文本、媒体和审批卡尚未接入。Android 端使用 Skia 的 ICU/HarfBuzz 组合，届时按
+目标平台为 iOS 与 Android（macOS 桌面端仍用 Qt，不使用 Skia）；macOS 宿主离屏样本仅用于开发期对照。iOS/Android 宿主、选区/无障碍/输入法、媒体和审批卡仍在接入中。Android 端使用 Skia 的 ICU/HarfBuzz 组合，届时按
 `UPSTREAM.md` 补齐 externals 并调整 GN 参数。
