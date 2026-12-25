@@ -33,3 +33,4 @@
 
 // Skia 消息列表 iOS 宿主视图（MessageUI）。
 #import "../../../MessageUI/ios/MaiSkiaMessageView.h"
+#import "../../../MessageUI/ios/MaiSkiaListView.h"
