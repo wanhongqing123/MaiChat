@@ -13,7 +13,7 @@ endif()
 
 # C 用于 MaiAgent/third_party/md4c（Markdown 解析，纯 C 实现）。
 # Desktop release version; mobile product metadata is maintained independently.
-project(MaiChatDesktop VERSION 7.1.12 LANGUAGES C CXX)
+project(MaiChatDesktop VERSION 7.1.13 LANGUAGES C CXX)
 if(MSVC AND MSVC_VERSION LESS 1930)
   message(FATAL_ERROR "The source Qt 6 desktop build requires MSVC 2022 or later")
 endif()
@@ -767,6 +767,9 @@ if(WIN32)
   # 应用图标（任务栏/资源管理器/快捷方式）。
   enable_language(RC)
   target_sources(maichat PRIVATE resources/windows/app.rc)
+  # Ninja 增量构建也要随 ICO 变化重编资源，避免安装器和主程序显示不同图标。
+  set_property(SOURCE resources/windows/app.rc APPEND PROPERTY OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/windows/AppIcon.ico")
   if(MAICHAT_ENABLE_FFMPEG AND MAICHAT_ENABLE_OPENCV)
     set(MAICHAT_RVM_MODEL
       "${CMAKE_CURRENT_SOURCE_DIR}/../../MaiAgent/models/rvm_mobilenetv3_fp32.onnx")
