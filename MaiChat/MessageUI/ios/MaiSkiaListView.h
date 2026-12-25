@@ -7,6 +7,8 @@ NS_ASSUME_NONNULL_BEGIN
 @interface MaiSkiaListView : UIScrollView
 - (void)setSkiaRows:(NSArray<NSDictionary *> *)rows;
 - (void)setTextScale:(CGFloat)scale;
+// 滚到顶部附近或内容不足一屏时回调，由 Swift 侧触发历史加载。
+@property (nonatomic, copy, nullable) void (^onNearTop)(void);
 @end
 
 NS_ASSUME_NONNULL_END

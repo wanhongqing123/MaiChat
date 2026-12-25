@@ -3186,8 +3186,10 @@ private struct MessageListView: View {
     var body: some View {
         // IM 消息列表改由共用 Skia 列表绘制：MaiChat/MessageUI（同一套代码服务
         // IM、创作中心本地、创作中心远端）。旧的 SwiftUI 行/滚动回调保留在下方待清理。
-        SkiaMessageListView(rows: RemoteIMSkiaRows.rows(from: messages))
-            .ignoresSafeArea(.container, edges: .bottom)
+        SkiaMessageListView(rows: RemoteIMSkiaRows.rows(from: messages), onNearTop: {
+            Task { @MainActor in _ = loadEarlierMessagesIfNeeded() }
+        })
+        .ignoresSafeArea(.container, edges: .bottom)
     }
 
     private func toolCardBinding(for messageID: UUID) -> Binding<RemoteIMToolCardPresentation> {

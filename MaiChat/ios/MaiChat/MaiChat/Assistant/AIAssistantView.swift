@@ -1369,7 +1369,9 @@ private struct AIAssistantMessageList: View, Equatable {
         // 旧的 SwiftUI 消息行/滚动回调保留在下方，待交互补回后清理。
         SkiaMessageListView(rows: CreatorSkiaRows.rows(
             from: model.visibleMessages,
-            workspace: model.selectedRemote == nil ? model.workspacePath : ""))
+            workspace: model.selectedRemote == nil ? model.workspacePath : ""), onNearTop: {
+            Task { @MainActor in _ = requestOlderMessages() }
+        })
     }
 
     private var browserEntry: some View {

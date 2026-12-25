@@ -182,12 +182,22 @@ SharedSkiaEngine &SharedEngine() {
 
 @end
 
+@interface MaiSkiaListView () <UIScrollViewDelegate>
+@end
+
 @implementation MaiSkiaListView {
     UIImageView *_contentView;
     std::vector<Row> _rows;
     CGFloat _laidWidth;
     BOOL _didInitialScroll;
     CGFloat _textScale;
+    CGFloat _previousContentHeight;
+}
+
+- (void)scrollViewDidScroll:(UIScrollView *)scrollView {
+    if (scrollView.contentOffset.y + scrollView.adjustedContentInset.top < 80) {
+        if (self.onNearTop) self.onNearTop();
+    }
 }
 
 - (void)handleBackgroundTap:(UITapGestureRecognizer *)recognizer {
@@ -210,6 +220,7 @@ SharedSkiaEngine &SharedEngine() {
         self.backgroundColor = UIColor.whiteColor;
         self.alwaysBounceVertical = YES;
         self.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
+        self.delegate = self;
         UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleBackgroundTap:)];
         tap.cancelsTouchesInView = NO;
         [self addGestureRecognizer:tap];
@@ -249,13 +260,25 @@ SharedSkiaEngine &SharedEngine() {
     const int pixelWidth = static_cast<int>(lround(width * scale));
     const int pixelHeight = static_cast<int>(ceilf(height * scale));
     if (pixelWidth <= 0 || pixelHeight <= 0) return;
+    const CGFloat oldHeight = _previousContentHeight;
+    const CGFloat oldOffset = self.contentOffset.y;
+    _previousContentHeight = height;
     _contentView.frame = CGRectMake(0, 0, width, height);
     self.contentSize = CGSizeMake(width, height);
-    // 首次排版完成后直接定位到最新消息（底部）。
     if (!_didInitialScroll) {
+        // 首次排版完成后直接定位到最新消息（底部）。
         _didInitialScroll = YES;
-        const CGFloat bottom = MAX(0, height - self.bounds.size.height);
-        self.contentOffset = CGPointMake(0, bottom);
+        self.contentOffset = CGPointMake(0, MAX(0, height - self.bounds.size.height));
+        if (height <= self.bounds.size.height && self.onNearTop) self.onNearTop();
+    } else if (oldHeight > 0 && height != oldHeight) {
+        const BOOL wasBottom = oldOffset + self.bounds.size.height >= oldHeight - 1;
+        if (wasBottom) {
+            // 在底部时跟随最新消息。
+            self.contentOffset = CGPointMake(0, MAX(0, height - self.bounds.size.height));
+        } else if (height > oldHeight) {
+            // 前插历史后补偿偏移，保持正在阅读的位置不动。
+            self.contentOffset = CGPointMake(0, oldOffset + (height - oldHeight));
+        }
     }
     // 画布按物理像素创建，绘制时缩放按逻辑点排版，避免 3x 屏幕上字体被拉伸失真。
     const SkImageInfo info = SkImageInfo::MakeN32Premul(pixelWidth, pixelHeight);
