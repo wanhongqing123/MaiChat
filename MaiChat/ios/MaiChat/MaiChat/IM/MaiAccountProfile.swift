@@ -30,7 +30,7 @@ enum MaiChatAvatarError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .signInRequired: return "请先登录 MaiChat 账号"
+        case .signInRequired: return "请先登录账号"
         case .imUnavailable: return "请先连接 IM，再修改头像"
         case .invalidImage: return "无法读取这张头像图片"
         case .inputTooLarge: return "头像原图不能超过 20 MB"

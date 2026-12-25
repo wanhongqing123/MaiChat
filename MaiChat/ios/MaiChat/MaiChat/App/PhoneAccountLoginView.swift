@@ -129,7 +129,7 @@ struct PhoneAccountLoginView: View {
                                 Rectangle().fill(Color.black.opacity(0.08))
                                     .frame(width: 1, height: 24)
                             }
-                            TextField(usesPassword ? "MaiChat 账号或手机号" : "输入手机号", text: $phone)
+                            TextField(usesPassword ? "\(AppVersion.displayName)账号或手机号" : "输入手机号", text: $phone)
                                 .keyboardType(usesPassword ? .asciiCapable : .phonePad)
                                 .textContentType(usesPassword ? .username : .telephoneNumber)
                                 .accessibilityIdentifier("account-phone")

@@ -165,7 +165,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
 
     func selfDisplayName() -> String {
         if !maiChatNickname.isEmpty { return maiChatNickname }
-        return maiChatAccountID.isEmpty ? "MaiChat ID 待同步" : maiChatAccountID
+        return maiChatAccountID.isEmpty ? "账号 ID 待同步" : maiChatAccountID
     }
     @Published private(set) var unreadCountByUserID: [String: Int] = [:] {
         didSet {
@@ -1377,7 +1377,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     func requestConnection() async {
         guard connectionState != .connecting else { return }
         guard hasUnifiedAccount else {
-            errorMessage = "请先登录 MaiChat 账号"
+            errorMessage = "请先登录账号"
             return
         }
         if let validationError = RemoteIMLoginCredentialPolicy.validationError(userID: masterUserID) {
@@ -1650,7 +1650,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     @discardableResult
     func requestFriend(userID: String) async -> Bool {
         guard hasUnifiedAccount else {
-            showTransientError("请先登录 MaiChat 账号")
+            showTransientError("请先登录账号")
             return false
         }
         let account = userID.trimmingCharacters(in: .whitespacesAndNewlines)

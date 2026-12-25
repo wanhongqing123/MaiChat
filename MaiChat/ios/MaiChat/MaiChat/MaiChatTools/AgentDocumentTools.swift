@@ -244,7 +244,7 @@ struct AIPdfPasswordView: View {
                         .textContentType(.newPassword)
                         .accessibilityIdentifier("pdf-password-confirm")
                 } footer: {
-                    Text("仅设置本次 PDF 的打开密码，不修改 MaiChat 登录密码。密码最多 127 个 UTF-8 字节，不会发给 AI 或保存在聊天记录中。")
+                    Text("仅设置本次 PDF 的打开密码，不修改账号登录密码。密码最多 127 个 UTF-8 字节，不会发给 AI 或保存在聊天记录中。")
                 }
                 Button("保护 PDF") {
                     if AIPdfPasswordRequests.shared.complete(request.id, password: password,

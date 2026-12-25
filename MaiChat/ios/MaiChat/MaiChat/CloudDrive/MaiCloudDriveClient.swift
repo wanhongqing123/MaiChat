@@ -140,7 +140,7 @@ struct MaiCloudDriveError: LocalizedError, Sendable {
         if status == Int32(MAI_CLOUD_DRIVE_INSUFFICIENT_SPACE.rawValue) {
             return "设备空间不足，无法准备此文件"
         }
-        if httpStatus == 401 { return "登录已过期，请重新登录 MaiChat" }
+        if httpStatus == 401 { return "登录已过期，请重新登录账号" }
         if httpStatus == 413 { return "云盘空间不足，或文件超过大小限制" }
         if httpStatus == 404 { return "文件已删除，或云盘暂未开放" }
         if !detail.isEmpty { return detail }

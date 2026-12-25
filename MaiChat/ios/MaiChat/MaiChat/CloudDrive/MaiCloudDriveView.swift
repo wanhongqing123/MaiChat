@@ -315,7 +315,7 @@ struct MaiCloudDriveView: View {
                                 Text(model.currentFolderID == nil ? "还没有图片或视频" : "文件夹是空的")
                                     .font(AppTypography.heading)
                                 Text(model.currentFolderID == nil
-                                     ? "上传后仅当前 MaiChat 账号可见"
+                                     ? "上传后仅当前账号可见"
                                      : "可以让 AI 将云盘文件整理到这里")
                                     .font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
                             }
@@ -724,7 +724,7 @@ struct MaiCloudDriveView: View {
                 guard !Task.isCancelled,
                       expectedAccount == appState.maiChatAccountID else { return }
                 guard await MaiPhotoLibraryMediaWriter.requestAddAccess() else {
-                    model.showError("请允许 MaiChat 添加视频到相册")
+                    model.showError("请允许\(AppVersion.displayName)添加视频到相册")
                     return
                 }
                 guard !Task.isCancelled,

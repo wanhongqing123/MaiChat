@@ -1017,7 +1017,7 @@ final class MySettingsUITests: XCTestCase {
         app.buttons["我的"].firstMatch.tap()
         app.buttons["my-preferences-entry"].tap()
         app.buttons["preferences-font-size"].tap()
-        let preview = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "你好，Hello MaiChat")).firstMatch
+        let preview = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "你好，Hello 麦作")).firstMatch
         var heights: [CGFloat] = []
         for preset in ["standard", "large", "extraLarge"] {
             app.buttons["font-size-\(preset)"].tap()
@@ -1156,6 +1156,8 @@ final class MySettingsUITests: XCTestCase {
         if !about.isHittable { app.swipeUp() }
         about.tap()
         XCTAssertTrue(app.buttons["about-export-logs"].waitForExistence(timeout: 5))
+        // App 内的版本信息应显示用户安装时看到的中文名。
+        XCTAssertTrue(app.staticTexts["麦作"].waitForExistence(timeout: 5))
         capture(app, "my-about")
         app.buttons["about-export-logs"].tap()
         XCTAssertTrue(app.buttons["最近 1 小时"].waitForExistence(timeout: 5))

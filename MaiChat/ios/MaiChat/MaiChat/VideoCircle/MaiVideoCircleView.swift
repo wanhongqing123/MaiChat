@@ -471,7 +471,7 @@ struct MaiVideoCirclePublishView: View {
                     }
                     VStack(alignment: .leading, spacing: 7) {
                         Label("发布者：\(authorName)", systemImage: "person.crop.circle")
-                        Label("审核通过后，其他已登录的 MaiChat 用户可以看到",
+                        Label("审核通过后，其他已登录的\(AppVersion.displayName)用户可以看到",
                               systemImage: "person.2")
                         Label("仅提交这段视频；原会话和私聊内容不会公开",
                               systemImage: "lock.shield")

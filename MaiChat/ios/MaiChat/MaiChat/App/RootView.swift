@@ -764,7 +764,7 @@ private struct NotificationPermissionDialog: View {
                         Text("开启消息通知")
                             .font(AppTypography.title.weight(.bold))
                             .foregroundStyle(RemoteIMStyle.textPrimary)
-                        Text("仅在 MaiChat 退到后台时提醒新消息")
+                        Text("仅在\(AppVersion.displayName)退到后台时提醒新消息")
                             .font(AppTypography.detail)
                             .foregroundStyle(RemoteIMStyle.textSecondary)
                     }

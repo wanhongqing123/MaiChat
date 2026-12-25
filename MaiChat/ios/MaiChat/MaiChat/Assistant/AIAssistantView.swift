@@ -1700,7 +1700,7 @@ private struct AIAssistantMessageList: View, Equatable {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 10),
                                 GridItem(.flexible(), spacing: 10)], spacing: 10) {
                 welcomeFeature("我的云盘", icon: "icloud")
-                welcomeFeature("MaiChat 消息", icon: "bubble.left.and.bubble.right")
+                welcomeFeature("\(AppVersion.displayName)消息", icon: "bubble.left.and.bubble.right")
                 welcomeFeature("联系人查询", icon: "person.2")
                 welcomeFeature("搜索消息", icon: "magnifyingglass")
                 welcomeFeature("未读汇总", icon: "envelope.badge")
@@ -2376,7 +2376,7 @@ struct AIMessageRow: View, Equatable {
                     guard appState.maiChatAccountID == accountID else { return }
                     let account = accountID
                     cloudNoticeFragment = fragment.id
-                    guard !account.isEmpty else { cloudUploadNotice = "请先登录 MaiChat"; return }
+                    guard !account.isEmpty else { cloudUploadNotice = "请先登录\(AppVersion.displayName)"; return }
                     cloudDrive.activate(accountID: account)
                     Task {
                         guard current() else { return }
@@ -3831,7 +3831,7 @@ private struct AIComposer: View, Equatable {
         }
         if !simulated {
             guard await requestCameraPermission() else {
-                model.showTransientError("没有相机权限，请在系统设置中允许 MaiChat 使用相机")
+                model.showTransientError("没有相机权限，请在系统设置中允许\(AppVersion.displayName)使用相机")
                 return
             }
         }
@@ -4910,7 +4910,7 @@ final class MaiLocalMusicPlayer: ObservableObject {
             }
         }
         guard authorization == .authorized else {
-            throw AIBackendError(message: "请允许 MaiChat 访问 Apple Music")
+            throw AIBackendError(message: "请允许\(AppVersion.displayName)访问 Apple Music")
         }
         if let video = MaiFfplayMobilePlayer.active {
             video.stop()

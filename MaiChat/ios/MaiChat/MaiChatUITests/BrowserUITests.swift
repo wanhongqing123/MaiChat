@@ -216,9 +216,9 @@ final class BrowserUITests: XCTestCase {
     }
 
     @MainActor func testSMSIntegrationSettingsCanBeEnabledAndDisabled() throws {
-        let app = launchPage()
+        // 从正常「我的」打开短信接入，避免把浏览器工具入口作为设置页的先决条件。
+        let app = launchSMSSettingsHost()
         defer { app.terminate() }
-        app.buttons["我的"].tap()
         app.buttons["my-account-entry"].tap()
         let entry = app.buttons["sms-integration-entry"]
         XCTAssertTrue(entry.waitForExistence(timeout: 5))
@@ -239,8 +239,20 @@ final class BrowserUITests: XCTestCase {
         XCTAssertFalse(app.buttons["sms-clear-imported"].isEnabled)
     }
 
-    @MainActor func testSMSImportActionIsDiscoverableInSystemShortcuts() throws {
+    @MainActor private func launchSMSSettingsHost() -> XCUIApplication {
         continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test",
+                               "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launch()
+        XCTAssertTrue(app.buttons["my-account-entry"].waitForExistence(timeout: 15))
+        return app
+    }
+
+    @MainActor func testSMSImportActionIsDiscoverableInSystemShortcuts() throws {
+        // 覆盖安装后先启动本次构建，再检查系统索引中的应用名和动作名。
+        let app = launchSMSSettingsHost()
+        defer { app.terminate() }
         let shortcuts = XCUIApplication(bundleIdentifier: "com.apple.shortcuts")
         shortcuts.launch()
         defer { shortcuts.terminate() }
@@ -252,9 +264,9 @@ final class BrowserUITests: XCTestCase {
         let search = shortcuts.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 10), shortcuts.debugDescription)
         search.tap()
-        search.typeText("MaiChat")
+        search.typeText("麦作")
         let action = shortcuts.descendants(matching: .any).matching(NSPredicate(
-            format: "label == %@", "将短信交给 MaiChat")).firstMatch
+            format: "label == %@", "将短信交给麦作")).firstMatch
         XCTAssertTrue(action.waitForExistence(timeout: 10), shortcuts.debugDescription)
         capture(shortcuts, "sms-import-action-in-system-shortcuts")
         // 尚未添加动作或执行；退出未配置的编辑器，不创建自动化或读取系统消息。

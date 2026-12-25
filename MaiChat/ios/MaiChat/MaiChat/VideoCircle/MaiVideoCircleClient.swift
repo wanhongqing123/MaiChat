@@ -75,7 +75,7 @@ struct MaiVideoCircleTransportError: LocalizedError, Sendable {
     var isFeatureUnavailable: Bool { httpStatus == 404 }
     var errorDescription: String? {
         if status == Int32(MAI_VIDEO_CIRCLE_CANCELED.rawValue) { return "操作已取消" }
-        if httpStatus == 401 { return "请重新登录 MaiChat" }
+        if httpStatus == 401 { return "请重新登录账号" }
         if httpStatus == 404 { return "视频圈暂未开放，或作品已不可用" }
         if httpStatus == 429 { return "发布过于频繁，请稍后再试" }
         return message.isEmpty ? "视频圈暂时不可用，请稍后重试" : message
@@ -361,7 +361,7 @@ struct MaiVideoCircleClient: Sendable {
                          payload: [String: Any]) async throws -> Data {
         guard let access = try await MaiChatAuthClient.shared.videoCircleAccessIfAvailable() else {
             throw MaiVideoCircleTransportError(status: Int32(MAI_VIDEO_CIRCLE_INVALID_ARGUMENT.rawValue),
-                                               httpStatus: 0, message: "请先登录 MaiChat")
+                                               httpStatus: 0, message: "请先登录账号")
         }
         let payloadData = try JSONSerialization.data(withJSONObject: payload)
         guard let payloadJSON = String(data: payloadData, encoding: .utf8),

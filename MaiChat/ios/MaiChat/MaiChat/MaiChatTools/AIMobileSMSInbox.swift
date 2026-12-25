@@ -24,9 +24,9 @@ actor AIMobileSMSInbox {
         case notEnabled, invalidInput, accountRequired
         var errorDescription: String? {
             switch self {
-            case .notEnabled: "请在 MaiChat 的设置中开启短信接入，再配置快捷指令的消息自动化。"
+            case .notEnabled: "请在应用设置中开启短信接入，再配置快捷指令的消息自动化。"
             case .invalidInput: "短信参数无效，正文最多 4000 字，发送方最多 128 字。"
-            case .accountRequired: "请先登录 MaiChat。"
+            case .accountRequired: "请先登录账号。"
             }
         }
     }

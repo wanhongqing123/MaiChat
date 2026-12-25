@@ -6435,7 +6435,7 @@ private struct ComposerView: View {
                 return
             }
             guard await requestCameraPermission() else {
-                appState.errorMessage = "没有相机权限，请在系统设置中允许 MaiChat 使用相机"
+                appState.errorMessage = "没有相机权限，请在系统设置中允许\(AppVersion.displayName)使用相机"
                 return
             }
         }

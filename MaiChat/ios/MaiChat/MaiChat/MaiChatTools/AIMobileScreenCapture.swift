@@ -46,11 +46,11 @@ enum AIMobileScreenCaptureError: LocalizedError, Equatable {
         case .unavailable: return "这台设备当前不允许屏幕共享"
         case .canceled: return "已取消系统屏幕共享"
         case .timedOut: return "等待系统屏幕共享选择超时"
-        case .noRecentFrame: return "尚无其他 App 的最近画面，请切到目标 App 停留片刻再返回。截 MaiChat 页面可直接使用 current_app。"
-        case .notSharing: return "整屏共享尚未开启或已停止。截其他 App 前请重新开启共享；截 MaiChat 页面可直接使用 current_app。"
-        case .appNotActive: return "请先返回 MaiChat 并收起系统面板，再截取当前页面。"
+        case .noRecentFrame: return "尚无其他 App 的最近画面，请切到目标 App 停留片刻再返回。截本应用页面可直接使用 current_app。"
+        case .notSharing: return "整屏共享尚未开启或已停止。截其他 App 前请重新开启共享；截本应用页面可直接使用 current_app。"
+        case .appNotActive: return "请先返回本应用并收起系统面板，再截取当前页面。"
         case .invalidOutput: return "截图必须保存为当前会话工作区 screenshots 目录里的新 PNG 文件。"
-        case .captureFailed: return "未能截取当前 MaiChat 页面，请稍后重试。"
+        case .captureFailed: return "未能截取当前应用页面，请稍后重试。"
         }
     }
 }

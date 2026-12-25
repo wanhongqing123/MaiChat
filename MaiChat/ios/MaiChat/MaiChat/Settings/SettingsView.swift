@@ -27,7 +27,7 @@ struct SettingsView: View {
                                         .foregroundStyle(RemoteIMStyle.textPrimary)
                                     // 公开账号与登录会话一致；内部 IM 路由标识不作为账号兜底展示。
                                     VStack(alignment: .leading, spacing: 3) {
-                                        MySettingsText("MaiChat 账号")
+                                        MySettingsText("\(AppVersion.displayName)账号")
                                             .font(AppTypography.metadata)
                                         MySettingsText(appState.maiChatAccountID)
                                             .font(AppTypography.detail)
@@ -74,7 +74,7 @@ struct SettingsView: View {
                         NavigationLink {
                             AppAboutView()
                         } label: {
-                            MySettingsRow("关于 MaiChat", systemImage: "info.circle")
+                            MySettingsRow("关于\(AppVersion.displayName)", systemImage: "info.circle")
                         }
                         .accessibilityIdentifier("my-about-entry")
                         MySettingsRow("版本信息", systemImage: "app.badge", value: AppVersion.display)
@@ -199,7 +199,7 @@ private struct PersonalProfileView: View {
                                        ? "未设置" : appState.maiChatNickname)
                     }
                     .accessibilityIdentifier("account-nickname-entry")
-                    LabeledContent("MaiChat 账号", value: appState.maiChatAccountID)
+                    LabeledContent("\(AppVersion.displayName)账号", value: appState.maiChatAccountID)
                     NavigationLink {
                         FriendQRShareView(userID: appState.maiChatAccountID)
                     } label: {
@@ -248,7 +248,7 @@ private struct AccountNicknameView: View {
                     TextField("昵称", text: $nickname)
                         .accessibilityIdentifier("account-nickname-input")
                 } footer: {
-                    MySettingsText("最多 32 个字符；留空后显示 MaiChat ID。")
+                    MySettingsText("最多 32 个字符；留空后显示账号 ID。")
                 }
                 if let errorMessage {
                     MySettingsText(errorMessage).foregroundStyle(AppAppearance.danger)
@@ -365,7 +365,7 @@ private struct AccountSettingsView: View {
     private var displayUserID: String {
         guard appState.hasUnifiedAccount else { return "未登录" }
         let userID = appState.maiChatAccountID.trimmingCharacters(in: .whitespacesAndNewlines)
-        return userID.isEmpty ? "MaiChat ID 待同步" : userID
+        return userID.isEmpty ? "账号 ID 待同步" : userID
     }
 
 }
@@ -386,7 +386,7 @@ private struct AccountDeletionView: View {
         Form {
             Group {
                 Section {
-                    MySettingsText("提交后立即停用 MaiChat 账号并撤销账号登录。好友关系、云端会话和可识别素材会进入清理流程；依法必须保留的记录按期限处理。")
+                    MySettingsText("提交后立即停用当前账号并撤销账号登录。好友关系、云端会话和可识别素材会进入清理流程；依法必须保留的记录按期限处理。")
                         .font(AppTypography.detail)
                     if let options {
                         MySettingsText("预计在 \(options.processingDays) 天内完成。完成后不能恢复账号及资料。")
@@ -420,11 +420,11 @@ private struct AccountDeletionView: View {
                         }
                     }
                 }
-                MySettingsSection("确认 MaiChat ID") {
+                MySettingsSection("确认账号 ID") {
                     MySettingsText(appState.maiChatAccountID)
                         .textSelection(.enabled)
                         .accessibilityIdentifier("account-deletion-current-id")
-                    TextField("输入上方 MaiChat ID", text: $accountID)
+                    TextField("输入上方账号 ID", text: $accountID)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("account-deletion-confirm-id")

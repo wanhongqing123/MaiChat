@@ -869,7 +869,7 @@ final class AIMobileHostToolProvider {
             writable = access == .authorized
         }
         guard writable else {
-            return .failure(code: "not_configured", message: "请先允许 MaiChat 写入系统日历")
+            return .failure(code: "not_configured", message: "请先允许麦作写入系统日历")
         }
         guard let calendar = store.defaultCalendarForNewEvents else {
             return .failure(code: "not_configured", message: "系统没有可写入的日历")
@@ -1016,7 +1016,7 @@ final class AIMobileHostToolProvider {
         }
         guard UIApplication.shared.applicationState == .active,
               let appState, appState.hasUnifiedAccount, !appState.masterUserID.isEmpty else {
-            return .failure(code: "not_configured", message: "请在前台打开 MaiChat 并登录后读取已接入的短信。")
+            return .failure(code: "not_configured", message: "请在前台打开麦作并登录后读取已接入的短信。")
         }
         let ownerID = appState.masterUserID
         do {
@@ -1036,7 +1036,7 @@ final class AIMobileHostToolProvider {
                  "timestamp_source": message.timestampSource] as [String: Any]
             }])
         } catch AIMobileSMSInbox.InboxError.notEnabled {
-            return .failure(code: "not_configured", message: "请在“我的 → 设置 → 短信接入”开启接入，并配置“将短信交给 MaiChat”消息自动化。iOS 不能直接读取历史短信。")
+            return .failure(code: "not_configured", message: "请在“我的 → 设置 → 短信接入”开启接入，并配置“将短信交给麦作”消息自动化。iOS 不能直接读取历史短信。")
         } catch {
             return .failure(code: "unavailable", message: "无法读取本机已接入的短信，请检查设备是否已解锁及短信接入设置。")
         }

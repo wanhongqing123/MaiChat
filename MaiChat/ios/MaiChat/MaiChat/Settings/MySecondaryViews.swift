@@ -7,6 +7,9 @@ import UIKit
 import UserNotifications
 
 enum AppVersion {
+    // 桌面名称与应用内展示统一取安装包配置。工程名和存储目录保持不变。
+    static let displayName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "麦作"
+
     static var display: String {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
@@ -185,7 +188,7 @@ private struct AppFontFamilySettingsView: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 5) {
                                     MySettingsText(option.title).font(AppTypography.body).foregroundStyle(AppAppearance.text)
-                                    Text("你好，Hello MaiChat")
+                                    Text("你好，Hello \(AppVersion.displayName)")
                                         .font(AppTypography.resolved(AppTypography.detail, scale: textScale, family: option))
                                         .foregroundStyle(AppAppearance.secondary)
                                 }
@@ -203,7 +206,7 @@ private struct AppFontFamilySettingsView: View {
                         .font(AppTypography.detail)
                 }
                 MySettingsSection("预览") {
-                    MarkdownLikeText("你好，Hello MaiChat。这是正文。\n\n# 标题 Heading\n\n**加粗 Bold**、*斜体 Italic* 与 `code`。")
+                    MarkdownLikeText("你好，Hello \(AppVersion.displayName)。这是正文。\n\n# 标题 Heading\n\n**加粗 Bold**、*斜体 Italic* 与 `code`。")
                         .padding(.vertical, 12)
                         .accessibilityIdentifier("font-family-preview")
                 }
@@ -300,7 +303,7 @@ private struct AppTextSizeSettingsView: View {
                     MySettingsText("调整应用文字、聊天正文和输入框；选择“跟随系统”可使用 iOS 的辅助功能字号。")
                 }
                 MySettingsSection("预览") {
-                    MarkdownLikeText("你好，Hello MaiChat。这是正文。\n\n# 大标题 Heading\n\n## 小标题 Subheading\n\n**加粗 Bold**、*斜体 Italic* 与 `code` 保留语义样式。", bodyFont: AppTypography.body)
+                    MarkdownLikeText("你好，Hello \(AppVersion.displayName)。这是正文。\n\n# 大标题 Heading\n\n## 小标题 Subheading\n\n**加粗 Bold**、*斜体 Italic* 与 `code` 保留语义样式。", bodyFont: AppTypography.body)
                         .padding(.vertical, 12)
                         .accessibilityIdentifier("font-size-preview")
                 }
@@ -319,7 +322,7 @@ private final class ReadingPreview: ObservableObject {
     private let synthesizer = AVSpeechSynthesizer()
     func play() {
         synthesizer.stopSpeaking(at: .immediate)
-        let utterance = AVSpeechUtterance(string: "你好，欢迎使用 MaiChat。Hello, welcome to MaiChat.")
+        let utterance = AVSpeechUtterance(string: "你好，欢迎使用\(AppVersion.displayName)。Hello, welcome to \(AppVersion.displayName).")
         AppReadingPreferences.apply(to: utterance)
         synthesizer.speak(utterance)
     }
@@ -431,7 +434,7 @@ struct AppAboutView: View {
                     HStack {
                         Spacer()
                         VStack(spacing: 8) {
-                            MySettingsText("MaiChat").font(AppTypography.heading.weight(.semibold))
+                            MySettingsText(AppVersion.displayName).font(AppTypography.heading.weight(.semibold))
                             MySettingsText("版本 \(AppVersion.display)").font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
                         }
                         Spacer()
@@ -446,7 +449,7 @@ struct AppAboutView: View {
         .background(AppAppearance.groupedPage)
         .listStyle(.insetGrouped)
         .font(AppTypography.body)
-        .appNavigationTitle("关于 MaiChat")
+        .appNavigationTitle("关于\(AppVersion.displayName)")
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("选择日志时间范围", isPresented: $showExportRange, titleVisibility: .visible) {
             ForEach(DiagnosticExportRange.allCases) { range in

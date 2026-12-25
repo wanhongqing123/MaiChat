@@ -179,7 +179,7 @@ struct SocialPhoneBindingView: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("绑定手机号").font(AppTypography.title.weight(.semibold))
-                    Text("验证手机号后，即可使用\(intent.provider.displayName)登录同一个 MaiChat 账号。")
+                    Text("验证手机号后，即可使用\(intent.provider.displayName)登录同一个\(AppVersion.displayName)账号。")
                         .font(AppTypography.detail)
                         .foregroundStyle(AppAppearance.secondary)
                 }
@@ -194,7 +194,7 @@ struct SocialPhoneBindingView: View {
                 .accessibilityHidden(true)
             VStack(spacing: 8) {
                 Text("绑定手机号").font(AppTypography.title.weight(.semibold))
-                Text("验证手机号后，即可使用\(intent.provider.displayName)登录同一个 MaiChat 账号。")
+                Text("验证手机号后，即可使用\(intent.provider.displayName)登录同一个\(AppVersion.displayName)账号。")
                     .font(AppTypography.detail)
                     .foregroundStyle(AppAppearance.secondary)
                     .multilineTextAlignment(.center)

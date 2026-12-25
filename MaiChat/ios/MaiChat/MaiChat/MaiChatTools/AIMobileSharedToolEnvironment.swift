@@ -133,7 +133,7 @@ final class AIMobileSharedToolEnvironment: @unchecked Sendable {
     static let shared = AIMobileSharedToolEnvironmentRegistry()
     private var current: AIMobileSharedToolEnvironment?
     func environment(owner: String) throws -> AIMobileSharedToolEnvironment {
-        guard !owner.isEmpty else { throw AIBackendError(message: "请先登录 MaiChat 账号") }
+        guard !owner.isEmpty else { throw AIBackendError(message: "请先登录账号") }
         if let current, current.owner == owner, current.callback.isCurrent { return current }
         revoke()
         let environment = try AIMobileSharedToolEnvironment(owner: owner)

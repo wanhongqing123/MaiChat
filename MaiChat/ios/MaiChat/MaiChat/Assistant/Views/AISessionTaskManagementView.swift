@@ -60,7 +60,7 @@ struct AISessionTaskManagementView: View {
                         if showsDetails {
                             Section {
                                 // Keep operating requirements available without repeating them on every visit.
-                                Text("执行时设备需唤醒并联网，MaiChat 需保持运行。任务沿用会话模型和权限，可能消耗额度。")
+                                Text("执行时设备需唤醒并联网，\(AppVersion.displayName)需保持运行。任务沿用会话模型和权限，可能消耗额度。")
                                     .accessibilityIdentifier("ai-session-tasks-runtime-notice")
                                 Text("重复任务按固定间隔执行，不随夏令时调整。运行中的任务可在会话里停止。")
                                 Text("仅显示最近 200 条记录，更早的记录仍保留。")

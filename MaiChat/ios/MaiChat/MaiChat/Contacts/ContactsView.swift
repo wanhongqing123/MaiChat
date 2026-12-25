@@ -268,7 +268,7 @@ private struct MaiChatQRScanView: View {
                     .id(scanGeneration)
                     .clipShape(RoundedRectangle(cornerRadius: 18))
                 } else if cameraDenied {
-                    Text("请在系统设置中允许 MaiChat 使用相机")
+                    Text("请在系统设置中允许\(AppVersion.displayName)使用相机")
                         .foregroundStyle(.white)
                 } else {
                     ProgressView("正在打开相机").tint(.white)
@@ -318,7 +318,7 @@ private struct MaiChatQRScanView: View {
         } else if let requestID = MaiChatDesktopLoginQRCode.requestID(from: text, studio: true) {
             onDesktopRequestID(requestID, true)
         } else {
-            errorMessage = "这不是 MaiChat 好友或电脑登录二维码"
+            errorMessage = "这不是\(AppVersion.displayName)好友或电脑登录二维码"
         }
     }
 
@@ -587,7 +587,7 @@ private struct FriendProfileView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("friend-profile-nickname")
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("MaiChat ID")
+                    Text("账号 ID")
                         .font(AppTypography.metadata)
                         .foregroundStyle(RemoteIMStyle.textSecondary)
                     HStack {
