@@ -420,11 +420,6 @@ enum ConversationPayload: Sendable {
 @MainActor
 extension RemoteIMClient {
     func sendMessage(to peer: String, payload: ConversationPayload) async throws -> RemoteIMSendReceipt {
-        let scope: String
-        if case .groupText = payload { scope = "group" } else { scope = "direct" }
-        guard maiim_resolve_route(scope, "tencent", payload.kind, 0) == MaiIMTencent else {
-            throw RemoteIMClientError.operationFailed(code: -1, description: "当前会话不支持此消息")
-        }
         switch payload {
         case let .text(text, quote):
             return try await sendText(to: peer, text: text, origin: .human, quote: quote)
@@ -439,28 +434,5 @@ extension RemoteIMClient {
         case let .voice(recording):
             return try await sendVoice(to: peer, recording: recording, origin: .human)
         }
-    }
-}
-
-// Bind once per process for manual trials. Never re-select a provider on a
-// transport error. The persisted row supplies the stable operation ID.
-@MainActor
-struct ConversationMessageManager {
-    let client: RemoteIMClient
-    let account: MaiChatAuthClient
-    let native: Bool
-
-    func createGroup(name: String, memberUserIDs: [String]) async throws -> RemoteIMGroup {
-        if !native { return try await client.createGroup(name: name, memberUserIDs: memberUserIDs) }
-        return try await account.createChatGroup(name: name, members: memberUserIDs)
-    }
-    func joinedGroups() async throws -> [RemoteIMGroup] {
-        if !native { return try await client.joinedGroups() }
-        return try await account.joinedChatGroups()
-    }
-
-    func sendMessage(id: UUID, to peer: String, payload: ConversationPayload) async throws -> RemoteIMSendReceipt {
-        if !native { return try await client.sendMessage(to: peer, payload: payload) }
-        return try await account.sendChat(id: id, to: peer, payload: payload)
     }
 }
