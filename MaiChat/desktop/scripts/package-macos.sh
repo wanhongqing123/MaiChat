@@ -68,7 +68,13 @@ case "$build_dir" in
   *) build_path="$project_root/$build_dir" ;;
 esac
 # Check the configured version before creating or modifying any staging files.
-release_version="$(cat "$project_root/../VERSION")"
+# A final sentinel keeps command substitution from dropping extra blank lines.
+version_bytes="$(cat "$project_root/../VERSION" && printf '.')"
+release_version="${version_bytes%.}"
+if [[ "$release_version" == *$'\n' ]]; then
+  release_version="${release_version%$'\n'}"
+  release_version="${release_version%$'\r'}"
+fi
 expected_version="$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' "$build_path/CMakeCache.txt" | head -1)"
 if [[ ! "$release_version" =~ ^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$ || "$expected_version" != "$release_version" ]]; then
   echo "Reconfigure MaiChat before packaging. VERSION and CMake cache must match." >&2

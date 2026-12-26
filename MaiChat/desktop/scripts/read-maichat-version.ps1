@@ -12,8 +12,10 @@ if (-not (Test-Path -LiteralPath $cachePath) -or -not (Test-Path -LiteralPath $s
 }
 $configured = Select-String -LiteralPath $cachePath -Pattern '^CMAKE_PROJECT_VERSION:STATIC=([0-9]+\.[0-9]+\.[0-9]+)$' |
     Select-Object -First 1
-$sourceVersion = (Get-Content -LiteralPath $sourcePath -Raw -Encoding UTF8).Trim()
-if (-not $configured -or $sourceVersion -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+# Allow only one optional line ending. Trim() hides invalid blank lines and spaces.
+$sourceVersion = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $sourcePath).Path))
+$sourceVersion = $sourceVersion -creplace '\r?\n\z', ''
+if (-not $configured -or $sourceVersion -cnotmatch '\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z') {
     throw 'Invalid MaiChat VERSION or CMake cache'
 }
 $cacheVersion = $configured.Matches[0].Groups[1].Value

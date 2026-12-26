@@ -88,8 +88,8 @@ class ReleaseTest(unittest.TestCase):
                 self.assertEqual(sdk.host_version(), '99.12.0')
                 with self.assertRaisesRegex(ValueError, 'tag must match'):
                     sdk.names(TAG, 'win32-x64')
-                for invalid in ['', '7.1', '7.1.0.0', '07.1.0', '7.1.1\n7.1.2', '7.1.2\n\n']:
-                    source.write_text(invalid)
+                for invalid in ['', '7.1', '7.1.0.0', '07.1.0', ' 7.1.0', '7.1.0 ', '7.1.0\r', '7.1.1\n7.1.2', '7.1.2\n\n']:
+                    source.write_bytes(invalid.encode('ascii'))
                     with self.assertRaises(ValueError):
                         sdk.host_version()
 

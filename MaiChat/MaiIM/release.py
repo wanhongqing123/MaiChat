@@ -32,7 +32,7 @@ def sha(data):
 def host_version():
     # Same X.Y.Z grammar as MaiChatVersion.cmake. Do not silently accept a
     # missing file, an extra line or a version normalized by CMake.
-    value = VERSION_FILE.read_text(encoding='ascii').removesuffix('\n')
+    value = re.sub(r'\r?\n\Z', '', VERSION_FILE.read_bytes().decode('ascii'))
     require(re.fullmatch(r'(?:0|[1-9][0-9]*)(?:[.](?:0|[1-9][0-9]*)){2}', value),
             'expected one X.Y.Z version in MaiChat/VERSION')
     return value
