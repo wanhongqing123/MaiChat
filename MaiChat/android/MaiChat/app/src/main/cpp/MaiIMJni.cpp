@@ -53,6 +53,37 @@ Java_com_kongshang_maichat_StudioNative_nativeDestroy(JNIEnv*, jclass, jlong han
     maiim_destroy(reinterpret_cast<MaiIMClient*>(handle));
 }
 
+// Bind once from Application.onCreate. Later preference edits never select
+// a different transport for retries or for another controller in this process.
+extern "C" JNIEXPORT jint JNICALL
+Java_com_kongshang_maichat_StudioNative_nativeStartupRoute(JNIEnv* env, jclass, jbyteArray preference) {
+    try {
+        const auto selected = utf8(env, preference);
+        if (env->ExceptionCheck()) return MaiIMUnsupported;
+        return maiim_chat_startup_route(selected.c_str());
+    } catch (...) {
+        return MaiIMUnsupported;
+    }
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_kongshang_maichat_StudioNative_nativeChatStep(JNIEnv* env, jclass, jbyteArray request) {
+    try {
+        const auto json = utf8(env, request);
+        if (json.empty() || env->ExceptionCheck()) return nullptr;
+        std::unique_ptr<char, decltype(&maiim_free)> result(maiim_chat_step(json.c_str()), maiim_free);
+        if (!result) return nullptr;
+        const auto size = std::strlen(result.get());
+        if (size > static_cast<size_t>(std::numeric_limits<jsize>::max())) return nullptr;
+        auto out = env->NewByteArray(static_cast<jsize>(size));
+        if (out) env->SetByteArrayRegion(out, 0, static_cast<jsize>(size),
+                                         reinterpret_cast<const jbyte*>(result.get()));
+        return out;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_com_kongshang_maichat_StudioNative_nativeRoute(JNIEnv* env, jclass, jbyteArray scope,
                                                     jbyteArray transport, jbyteArray kind, jboolean legacy) {

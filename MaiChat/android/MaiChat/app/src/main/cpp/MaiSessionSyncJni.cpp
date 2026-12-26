@@ -1,5 +1,5 @@
-// Bridges Android lifecycle and UTF-8 frames to the shared C++ WebSocket client.
-#include "MaiSessionSyncC.h"
+// Bridge Android lifecycle and typed JSON requests to the shared MaiIM Session client.
+#include "SessionClient.h"
 
 #include <atomic>
 #include <jni.h>
@@ -12,7 +12,7 @@ struct AndroidSocket {
     JavaVM* vm = nullptr;
     jobject target = nullptr;
     jmethodID callback = nullptr;
-    MaiSessionSyncHandle* transport = nullptr;
+    MaiIMSessionHandle* transport = nullptr;
     std::atomic<bool> closing{false};
 };
 
@@ -74,7 +74,7 @@ Java_com_kongshang_maichat_AndroidSessionSyncCoordinator_nativeCreate(JNIEnv* en
         delete socket;
         return 0;
     }
-    socket->transport = maiSessionSyncCreate(receiveFrame, socket);
+    socket->transport = maiimSessionCreate(receiveFrame, socket);
     if (socket->transport == nullptr) {
         environment->DeleteGlobalRef(socket->target);
         delete socket;
@@ -88,7 +88,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_kongshang_maichat_AndroidSessionSyncC
     JNIEnv* environment, jobject, jlong handle, jstring nodes) {
     auto* socket = socketFrom(handle);
     if (socket && !socket->closing.load(std::memory_order_acquire))
-        maiSessionSyncSetNodes(socket->transport, copyString(environment,nodes).c_str());
+        maiimSessionSetNodes(socket->transport, copyString(environment,nodes).c_str());
 }
 
 // Keep the shared replica in Android's private cache directory.
@@ -96,7 +96,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_kongshang_maichat_AndroidSessionSyncC
     JNIEnv* environment, jobject, jlong handle, jstring path) {
     auto* socket = socketFrom(handle);
     if (socket && !socket->closing.load(std::memory_order_acquire))
-        maiSessionSyncSetCache(socket->transport, copyString(environment,path).c_str());
+        maiimSessionSetCache(socket->transport, copyString(environment,path).c_str());
 }
 
 extern "C" JNIEXPORT jboolean JNICALL Java_com_kongshang_maichat_AndroidSessionSyncCoordinator_nativeStart(
@@ -107,27 +107,34 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_kongshang_maichat_AndroidSessionS
     const std::string token = copyString(environment, bearer);
     const std::string certificate = copyString(environment, caPem);
     const std::string proxyUrl = copyString(environment, proxy);
-    return maiSessionSyncStart(socket->transport, endpoint.c_str(), token.c_str(), certificate.c_str(),
+    return maiimSessionStart(socket->transport, endpoint.c_str(), token.c_str(), certificate.c_str(),
                                proxyUrl.c_str())
                ? JNI_TRUE
                : JNI_FALSE;
 }
 
-extern "C" JNIEXPORT jboolean JNICALL Java_com_kongshang_maichat_AndroidSessionSyncCoordinator_nativeSend(
-    JNIEnv* environment, jobject, jlong handle, jbyteArray frame) {
+extern "C" JNIEXPORT jboolean JNICALL Java_com_kongshang_maichat_AndroidSessionSyncCoordinator_nativeRequest(
+    JNIEnv* environment, jobject, jlong handle, jstring id, jstring operation, jbyteArray body) {
     auto* socket = socketFrom(handle);
-    if (socket == nullptr || frame == nullptr || socket->closing.load(std::memory_order_acquire)) return JNI_FALSE;
-    const jsize length = environment->GetArrayLength(frame);
-    // MaiSessionSyncSocket allows larger local resolve frames only, then
-    // splits them within the original 96 KiB network limit.
-    if (length <= 0 || length > 800 * 1024) return JNI_FALSE;
-    std::string bytes(static_cast<size_t>(length), '\0');
-    environment->GetByteArrayRegion(frame, 0, length, reinterpret_cast<jbyte*>(bytes.data()));
-    if (environment->ExceptionCheck()) {
-        environment->ExceptionClear();
+    if (!socket || !id || !operation || !body || socket->closing.load(std::memory_order_acquire))
+        return JNI_FALSE;
+    // IDs and operation names are ASCII. Keep the body as standard UTF-8,
+    // including supplementary characters. MaiIM owns framing and page limits.
+    try {
+        const auto requestId = copyString(environment, id);
+        if (environment->ExceptionCheck() || requestId.empty()) return JNI_FALSE;
+        const auto op = copyString(environment, operation);
+        if (environment->ExceptionCheck() || op.empty()) return JNI_FALSE;
+        const jsize length = environment->GetArrayLength(body);
+        if (length <= 0) return JNI_FALSE;
+        std::string bytes(static_cast<size_t>(length), '\0');
+        environment->GetByteArrayRegion(body, 0, length, reinterpret_cast<jbyte*>(bytes.data()));
+        if (environment->ExceptionCheck()) return JNI_FALSE;
+        return maiimSessionRequest(socket->transport, requestId.c_str(), op.c_str(), bytes.data(), bytes.size())
+                   ? JNI_TRUE : JNI_FALSE;
+    } catch (const std::bad_alloc&) {
         return JNI_FALSE;
     }
-    return maiSessionSyncSend(socket->transport, bytes.data(), bytes.size()) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL Java_com_kongshang_maichat_AndroidSessionSyncCoordinator_nativeUpdateBearer(
@@ -135,7 +142,7 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_kongshang_maichat_AndroidSessionS
     auto* socket = socketFrom(handle);
     if (socket == nullptr || socket->closing.load(std::memory_order_acquire)) return JNI_FALSE;
     const std::string token = copyString(environment, bearer);
-    return maiSessionSyncUpdateBearer(socket->transport, token.c_str()) ? JNI_TRUE : JNI_FALSE;
+    return maiimSessionUpdateBearer(socket->transport, token.c_str()) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -143,7 +150,7 @@ Java_com_kongshang_maichat_AndroidSessionSyncCoordinator_nativeDestroy(JNIEnv* e
     auto* socket = socketFrom(handle);
     if (socket == nullptr) return;
     socket->closing.store(true, std::memory_order_release);
-    maiSessionSyncDestroy(socket->transport);
+    maiimSessionDestroy(socket->transport);
     environment->DeleteGlobalRef(socket->target);
     delete socket;
 }

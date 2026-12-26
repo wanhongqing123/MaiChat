@@ -603,7 +603,27 @@ public final class MaiChatAuthClient {
     private StudioPhone.Reply studioPost(String owner, long generation, String operation, JSONObject body)
             throws Exception {
         if (!operation.matches("roster|send|poll|ack|defer|upload|download")) throw new IOException("不支持的消息操作");
-        URL endpoint = new URL(BASE_URL + "auth/studio/maiim/" + operation);
+        return postIM(owner, generation, "auth/studio/maiim/" + operation, body);
+    }
+
+    // Bind every request, including acknowledgements, to the originating login.
+    StudioPhone.Mail ordinaryMail(String owner, long generation) {
+        return (operation, body) -> {
+            if (!operation.matches("send|poll|ack|defer")) throw new IOException("不支持的消息操作");
+            return postIM(owner, generation, "session-sync/im/" + operation, body);
+        };
+    }
+
+    StudioPhone.Mail sessionRelay(String account, long generation) {
+        return (action, body) -> {
+            if (!action.matches("list|grant|revoke|prepare|receive|pending|confirm"))
+                throw new IOException("不支持的会话转交操作");
+            return postIM(account, generation, "session-sync/im/relay/" + action, body);
+        };
+    }
+
+    private StudioPhone.Reply postIM(String owner, long generation, String path, JSONObject body) throws Exception {
+        URL endpoint = new URL(BASE_URL + path);
         byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
         String rejected = null;
         for (int attempt = 0; attempt < 2; attempt++) {

@@ -78,11 +78,11 @@ final class AndroidDesktopViewer implements RemoteDesktopController {
         notifyChanged();
     }
 
-    private final class Call implements AndroidSessionSyncCoordinator.DesktopReceiver, DesktopVideoPeer.Listener {
+    private final class Call implements SessionTransport.DesktopReceiver, DesktopVideoPeer.Listener {
         final long generation = auth.accountSessionGeneration();
         final String owner = user.get();
         final String account = auth.accountId();
-        final AndroidSessionSyncCoordinator sync = AIAssistantController.desktopConnection(owner, generation);
+        final SessionTransport sync = AIAssistantController.desktopConnection(owner, generation);
         final String local = sync == null ? "" : sync.desktopDevice();
         final String login = sync == null ? "" : sync.desktopLogin();
         final String room = "mc-" + UUID.randomUUID();

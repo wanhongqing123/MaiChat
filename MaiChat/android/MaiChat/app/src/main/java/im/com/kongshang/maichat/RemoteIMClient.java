@@ -6,7 +6,7 @@ import java.util.Map;
 
 // Application-facing contracts. The ordinary client owns the existing
 // ingress fence; Studio transports never feed that history or its unread count.
-public interface RemoteIMClient {
+public interface RemoteIMClient extends ChatTransport {
     /** 原始 SDK 身份、实际 DB 首写回执与后续就绪回调共用的票据；不持有路由队列。 */
     public static final class IncomingTicket {
         public final RemoteIMIngress.Metadata metadata;
@@ -30,18 +30,11 @@ public interface RemoteIMClient {
         OFFLINE
     }
 
-    public interface Listener {
+    public interface Listener extends ChatTransport.Receiver {
+        // Account and Studio events remain active when ordinary chat is switched.
+        default boolean acceptsOrdinary() { return true; }
         default void onStudio(String login, String sender, StudioFrame frame, StudioInbox.Download download) {}
         void onConnectionStateChanged(ConnectionState state, String detail);
-        void onIncomingMessage(RemoteIMMessage message);
-        default void onIncomingMessage(RemoteIMMessage message, IncomingTicket ticket) {
-            onIncomingMessage(message);
-        }
-        default java.util.concurrent.CompletableFuture<RemoteIMIngress.Stored> persistRawMetadata(RemoteIMIngress.Metadata metadata) {
-            java.util.concurrent.CompletableFuture<RemoteIMIngress.Stored> failed = new java.util.concurrent.CompletableFuture<>();
-            failed.completeExceptionally(new IllegalStateException("No ordinary history writer is attached")); return failed;
-        }
-        default void onRawPersistenceFailure(RemoteIMIngress.Scope scope) { }
         default void onIncomingActivity(String sender, String recipient, RemoteIMActivitySignal signal) { }
         // Keep custom tool frames separate from ordinary IM storage and media downloads.
         default void onIncomingToolFrame(RemoteIMIngress.Scope scope, String peer, byte[] raw,
@@ -64,7 +57,6 @@ public interface RemoteIMClient {
         default void onSelfProfileUpdated(SelfProfile profile) { }
         void onPresenceUpdated(Map<String, PresenceStatus> statuses);
         default void onGroupMembershipChanged() { }
-        default void onIncomingGroupText(String ownerUserId, RemoteIMGroupMessage message) { }
     }
 
     public interface SendCompletion {
@@ -118,52 +110,13 @@ public interface RemoteIMClient {
         void onSuccess(Map<String, String> displayNames);
     }
 
-    // ChatState creates and persists a stable outgoing row. Media text is
-    // its list preview, not a second text message or an implicit caption.
-    default void sendMessage(RemoteIMMessage draft, SendCompletion done) {
-        String peer = draft.toUserId();
-        RemoteIMQuote quote = draft.quote();
-        RemoteIMOrigin origin = draft.origin();
-        String kind = draft.imageAttachment() != null ? "image" : draft.fileAttachment() != null ? "file"
-            : draft.voiceAttachment() != null ? "voice" : draft.videoAttachment() != null ? "video"
-            : draft.approvalDecision() != null ? "custom" : "text";
-        if (draft.direction() != RemoteIMMessage.Direction.OUTGOING
-                || !IMClients.supportsOrdinary("direct", kind)) {
-            done.onError(-1, "当前会话不支持此消息类型");
-            return;
-        }
-        switch (kind) {
-            case "image":
-                sendImage(peer, draft.imageAttachment().localPath(), origin, quote, done);
-                break;
-            case "file":
-                RemoteIMFileAttachment file = draft.fileAttachment();
-                sendFile(peer, file.localPath(), file.fileName(), origin, quote, done);
-                break;
-            case "voice":
-                RemoteIMVoiceAttachment voice = draft.voiceAttachment();
-                sendVoice(peer, voice.localPath(), voice.durationSeconds(), origin, quote, done);
-                break;
-            case "video": sendVideo(peer, draft.videoAttachment(), origin, quote, done); break;
-            case "custom": sendApprovalDecision(peer, draft.approvalDecision(), done); break;
-            default: sendText(peer, draft.text(), origin, quote, done);
-        }
-    }
-
-    default void sendMessage(RemoteIMGroupMessage draft, SendCompletion done) {
-        if (!IMClients.supportsOrdinary("group", "text")) {
-            done.onError(-1, "当前群聊不支持此消息类型");
-            return;
-        }
-        sendGroupText(draft.groupId(), draft.text(), done);
-    }
-
     long ingressLoginEpoch();
     boolean isIngressScopeCurrent(RemoteIMIngress.Scope scope);
     void connect(int sdkAppId, String userId, String userSig);
     void disconnect(OperationCompletion completion);
     void destroy();
     boolean isLoggedIn();
+    @Override default boolean ready() { return isLoggedIn(); }
     boolean isLoggedInAs(String userId);
     void getSelfProfile(String owner, java.util.function.BooleanSupplier current, SelfProfileCompletion completion);
     void setSelfAvatar(String owner, String avatarUrl, java.util.function.BooleanSupplier current, OperationCompletion completion);

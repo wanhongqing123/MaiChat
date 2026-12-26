@@ -106,6 +106,18 @@ public final class RemoteIMSessionController {
     private final AndroidIMIngressWriter ingressWriter;
     private final AndroidRemoteToolEvents toolEvents;
     private final RemoteIMClient client;
+    private final IMClients clients;
+    private final ClientListener events = new ClientListener();
+    private volatile ChatTransport chat;
+    private volatile SessionRelay relay;
+
+    SessionRelay relayForFriend(String peer) {
+        SessionRelay binding = relay;
+        if (binding == null || !binding.live() || peer == null || peer.equals(settings.loginUserId())
+                || friendAccountId(peer).isEmpty()) return null;
+        return binding;
+    }
+    private volatile long chatEpoch;
     private StudioChannel studio;
 
     // Studio follows the same account generation as ordinary IM, not the selected friend.
@@ -117,7 +129,8 @@ public final class RemoteIMSessionController {
             long generation = authClient.accountSessionGeneration();
             studio = new StudioChannel(authClient.studioPhone(account, generation), account, settings.loginUserId(),
                 () -> generation == authClient.accountSessionGeneration() && account.equals(authClient.accountId()),
-                client::sendStudio, appContext.getCacheDir(), appContext.getNoBackupFilesDir(), ioExecutor);
+                client::sendStudio, appContext.getCacheDir(), appContext.getNoBackupFilesDir(), ioExecutor,
+                clients.studioPolicy(), clients::studio);
         }
         return studio;
     }
@@ -187,7 +200,7 @@ public final class RemoteIMSessionController {
         new java.util.concurrent.ConcurrentHashMap<>();
     // 工具 writer 在落库前读取同一个撤销代际；主线程清空历史后不能由迟到片段复活。
     private final Map<String, Integer> peerEpochs = new java.util.concurrent.ConcurrentHashMap<>();
-    private final java.util.Set<String> acceptedFriendUserIds = new java.util.HashSet<>();
+    private final java.util.Set<String> acceptedFriendUserIds = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final java.util.Set<String> pendingFriendSyncUserIds = new java.util.HashSet<>();
     private final Map<String, String> friendAccountByIm = new HashMap<>();
     private final Map<String, String> friendDisplayByIm = new HashMap<>();
@@ -256,6 +269,7 @@ public final class RemoteIMSessionController {
         this.ingressWriter = null;
         this.toolEvents = null;
         this.client = null;
+        this.clients = IMClients.DEFAULT;
         this.groupCreation = null;
         this.remoteDesktop = null;
         this.listener = null;
@@ -267,6 +281,11 @@ public final class RemoteIMSessionController {
     }
 
     public RemoteIMSessionController(Context context, Listener listener) {
+        this(context, listener, IMClients.DEFAULT);
+    }
+
+    RemoteIMSessionController(Context context, Listener listener, IMClients clients) {
+        this.clients = clients;
         Context applicationContext = context.getApplicationContext();
         this.appContext = applicationContext;
         this.settingsStore = new LocalSettingsStore(
@@ -284,7 +303,8 @@ public final class RemoteIMSessionController {
             if (!requiresLogin()) switchAccount(RemoteIMSettings.empty());
             reportError(message);
         }));
-        this.client = IMClients.ordinary(applicationContext, new ClientListener());
+        this.client = clients.ordinary(applicationContext, events);
+        this.chat = ChatTransport.UNAVAILABLE;
         this.groupCreation = new RemoteIMGroupCreationCoordinator((name,members,completion) ->
             client.createGroup(name,members,new RemoteIMClient.GroupCreationCompletion() {
                 @Override public void onCreated(RemoteIMGroup group,boolean activated,
@@ -373,7 +393,37 @@ public final class RemoteIMSessionController {
         });
     }
 
+    // Reconnects preserve the process route. A new login owns a fresh receiver
+    // and worker, never the previous account’s pending sends or receipts.
+    private void retireChat() {
+        ++chatEpoch;
+        SessionRelay previous = relay;
+        relay = null;
+        if (previous != null) previous.close();
+        if (chat != null) chat.stop();
+        chat = ChatTransport.UNAVAILABLE;
+    }
+
+    private void startChat(String login) {
+        if (chat != ChatTransport.UNAVAILABLE) return;
+        String account = accountId();
+        long generation = authClient.accountSessionGeneration(), epoch = chatEpoch;
+        java.util.function.BooleanSupplier current = () -> !destroyed && chatEpoch == epoch
+            && generation == authClient.accountSessionGeneration();
+        chat = clients.chat(client, login, authClient.ordinaryMail(account, generation), events, current);
+        String transport = ChatStartup.relayTransport();
+        if (!transport.isEmpty() && chat != ChatTransport.UNAVAILABLE) {
+            relay = new SessionRelay(login, transport, chat, events,
+                authClient.sessionRelay(account, generation), current,
+                appContext.getSharedPreferences("session_relay_delivery", Context.MODE_PRIVATE),
+                acceptedFriendUserIds::contains);
+            relay.start();
+        }
+        chat.start();
+    }
+
     private void switchAccount(RemoteIMSettings next) {
+        retireChat();
         closeStudio();
         // Revoke the old input path before replacing its owner, including
         // direct account switches that never pass through the login page.
@@ -463,7 +513,7 @@ public final class RemoteIMSessionController {
         }
         if (now - typingLastSent >= 3000) {
             typingLastSent = now;
-            client.sendActivity(peer, new RemoteIMActivitySignal(typingId, ++typingSequence,
+            chat.sendActivity(peer, new RemoteIMActivitySignal(typingId, ++typingSequence,
                 RemoteIMActivitySignal.Kind.HUMAN_TYPING, true, 12000));
         }
         if (typingIdle != null) mainHandler.removeCallbacks(typingIdle);
@@ -476,7 +526,7 @@ public final class RemoteIMSessionController {
         if (typingIdle != null) mainHandler.removeCallbacks(typingIdle);
         typingIdle = null;
         if (!typingId.isEmpty() && connectionState == RemoteIMClient.ConnectionState.CONNECTED) {
-            client.sendActivity(typingPeer, new RemoteIMActivitySignal(typingId, ++typingSequence,
+            chat.sendActivity(typingPeer, new RemoteIMActivitySignal(typingId, ++typingSequence,
                 RemoteIMActivitySignal.Kind.HUMAN_TYPING, false, 1000));
         }
         typingId = ""; typingPeer = "";
@@ -1014,6 +1064,9 @@ public final class RemoteIMSessionController {
 
     public RemoteIMGroup group(String groupId) { return groupsById.get(clean(groupId)); }
 
+    // Group directory operations still belong to the account provider.
+    boolean groupSendReady() { return productionMode && !requiresLogin() && chat.ready(); }
+
     public boolean groupTransportReady() {
         return productionMode && !requiresLogin()
             && connectionState == RemoteIMClient.ConnectionState.CONNECTED
@@ -1159,7 +1212,7 @@ public final class RemoteIMSessionController {
     public RemoteIMGroupMessage sendGroupText(String groupId, String text,
                                                GroupSendCompletion completion) {
         String id = clean(groupId), body = clean(text);
-        if (!groupsById.containsKey(id) || body.isEmpty() || !groupTransportReady()) {
+        if (!groupsById.containsKey(id) || body.isEmpty() || !groupSendReady()) {
             reportError("群聊未连接或消息为空");
             if (completion != null) completion.onFinished(null,"群聊未连接或消息为空");
             return null;
@@ -1172,7 +1225,7 @@ public final class RemoteIMSessionController {
         mergeGroupMessage(queued);
         persistGroupMessage(queued);
         notifyStateChanged();
-        client.sendMessage(queued, new RemoteIMClient.SendCompletion() {
+        chat.sendMessage(queued, new RemoteIMClient.SendCompletion() {
             @Override public void onSuccess(String remoteId, long createdAtMillis) {
                 runOnMain(() -> {
                     GroupSendCompletion waiter = groupSendWaiters.remove(queued.id());
@@ -1897,7 +1950,7 @@ public final class RemoteIMSessionController {
         }
         persistMessage(message);
         notifyStateChanged();
-        client.sendMessage(message, sendCompletion(message));
+        chat.sendMessage(message, sendCompletion(message));
         return message;
     }
 
@@ -1939,7 +1992,7 @@ public final class RemoteIMSessionController {
             }
         );
         for (RemoteIMMessage message : queued) {
-            client.sendMessage(message, new RemoteIMClient.SendCompletion() {
+            chat.sendMessage(message, new RemoteIMClient.SendCompletion() {
                     @Override
                     public void onSuccess(String remoteId, long createdAtMillis) {
                         runOnMain(() -> {
@@ -1988,7 +2041,7 @@ public final class RemoteIMSessionController {
         persistMessage(message);
         notifyStateChanged();
         try {
-            client.sendMessage(message, sendCompletion(message));
+            chat.sendMessage(message, sendCompletion(message));
         } catch (RuntimeException error) {
             chatState.updateMessageStatus(message.id(), RemoteIMMessage.Status.FAILED);
             persistMessage(message);
@@ -2022,7 +2075,7 @@ public final class RemoteIMSessionController {
         }
         persistMessage(message);
         notifyStateChanged();
-        client.sendMessage(message, sendCompletion(message));
+        chat.sendMessage(message, sendCompletion(message));
         return message;
     }
 
@@ -2044,7 +2097,7 @@ public final class RemoteIMSessionController {
         }
         persistMessage(message);
         notifyStateChanged();
-        client.sendMessage(message, sendCompletion(message));
+        chat.sendMessage(message, sendCompletion(message));
         return message;
     }
 
@@ -2077,7 +2130,7 @@ public final class RemoteIMSessionController {
         }
         persistMessage(message);
         notifyStateChanged();
-        client.sendMessage(message, sendCompletion(message));
+        chat.sendMessage(message, sendCompletion(message));
         return message;
     }
 
@@ -2091,7 +2144,7 @@ public final class RemoteIMSessionController {
         message.setQuote(quote);
         if (!productionMode) { markMessageSentAndSave(message); return message; }
         persistMessage(message); notifyStateChanged();
-        client.sendMessage(message, sendCompletion(message));
+        chat.sendMessage(message, sendCompletion(message));
         return message;
     }
 
@@ -2433,6 +2486,7 @@ public final class RemoteIMSessionController {
 
     public void destroy() {
         if (!productionMode) return;
+        retireChat();
         closeStudio();
         for (java.util.concurrent.atomic.AtomicBoolean cancellation : conversationPageCancellations.values())
             cancellation.set(true);
@@ -2461,6 +2515,7 @@ public final class RemoteIMSessionController {
         if (requiresLogin() || !productionMode) return;
         String expectedUser = settings.loginUserId();
         int generation = accountGeneration;
+        startChat(expectedUser);
         // Owner mail resumes even if Contacts has never been opened.
         StudioChannel channel = studio();
         if (channel != null) channel.refresh();
@@ -2936,7 +2991,52 @@ public final class RemoteIMSessionController {
         return value == null ? "" : value.trim();
     }
 
+    private void applyGroupIncoming(String owner, RemoteIMGroupMessage message, boolean persisted) {
+        if (requiresLogin() || !owner.equals(chatState.ownerUserId()) || !mergeGroupMessage(message)) return;
+        if (!persisted) persistGroupMessage(message);
+        refreshGroupSenderNames(Collections.singletonList(message));
+        if (!message.senderId().equals(owner) && !message.groupId().equals(visibleGroupId))
+            unreadByGroupId.put(message.groupId(), groupUnreadCount(message.groupId()) + 1);
+        if (!groupsById.containsKey(message.groupId())) refreshJoinedGroups();
+        notifyStateChanged();
+    }
+
     private final class ClientListener implements RemoteIMClient.Listener {
+        @Override public void unavailable(String message) { reportError(message); }
+
+        @Override public java.util.concurrent.CompletableFuture<Boolean> persist(
+                RemoteIMMessage message, java.util.function.BooleanSupplier current) {
+            String owner = message.toUserId();
+            return java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                if (!current.getAsBoolean()) return false;
+                RemoteIMIngress.Stored result = historyStore.insertInitialMetadata(owner, message);
+                if (result.inserted) runOnMain(() -> {
+                    if (current.getAsBoolean() && owner.equals(chatState.ownerUserId()))
+                        applyIncomingMessage(message, activities.get(message.fromUserId()), true);
+                });
+                return current.getAsBoolean();
+            }, ioExecutor);
+        }
+
+        @Override public java.util.concurrent.CompletableFuture<Boolean> persist(
+                String owner, RemoteIMGroupMessage message, java.util.function.BooleanSupplier current) {
+            return java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                if (!current.getAsBoolean()) return false;
+                if (historyStore.insertIncomingGroup(owner, message)) runOnMain(() -> {
+                    if (current.getAsBoolean()) applyGroupIncoming(owner, message, true);
+                });
+                return current.getAsBoolean();
+            }, ioExecutor);
+        }
+
+        @Override public java.util.concurrent.CompletableFuture<Boolean> receiveRelay(
+                String owner, String sender, String payload, long created) {
+            SessionRelay binding = relay;
+            if (binding == null || !binding.live()) return java.util.concurrent.CompletableFuture.completedFuture(false);
+            return binding.receive(owner, sender, payload, created);
+        }
+
+        @Override public boolean acceptsOrdinary() { return !destroyed && chat == client; }
         @Override public void onStudio(String login, String sender, StudioFrame frame, StudioInbox.Download download) {
             int generation = accountGeneration;
             runOnMain(() -> {
@@ -3077,16 +3177,7 @@ public final class RemoteIMSessionController {
 
         @Override public void onIncomingGroupText(String ownerUserId, RemoteIMGroupMessage message) {
             runOnMain(() -> {
-                if (requiresLogin() || !ownerUserId.equals(chatState.ownerUserId())) return;
-                boolean inserted = mergeGroupMessage(message);
-                if (!inserted) return;
-                persistGroupMessage(message);
-                refreshGroupSenderNames(Collections.singletonList(message));
-                if (!message.senderId().equals(chatState.ownerUserId())
-                    && !message.groupId().equals(visibleGroupId))
-                    unreadByGroupId.put(message.groupId(),groupUnreadCount(message.groupId()) + 1);
-                if (!groupsById.containsKey(message.groupId())) refreshJoinedGroups();
-                notifyStateChanged();
+                if (acceptsOrdinary()) applyGroupIncoming(ownerUserId, message, false);
             });
         }
 

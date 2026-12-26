@@ -24,7 +24,8 @@ import java.util.TreeSet;
 final class StudioDialog extends Dialog {
     static final int PICK_FILE = 1191, PICK_PHOTO = 1192, SAVE_FILE = 1193;
     private final Activity host;
-    private final StudioChannel channel;
+    private final WorkstationChannel channel;
+    private Runnable unsubscribe;
     private final LinearLayout rows, composer;
     private final TextView title, refresh, selected, send;
     private final EditText editor;
@@ -36,7 +37,7 @@ final class StudioDialog extends Dialog {
     private boolean picking;
     private final Runnable expire = this::refreshView;
 
-    StudioDialog(Activity host, StudioChannel channel) {
+    StudioDialog(Activity host, WorkstationChannel channel) {
         super(host, android.R.style.Theme_Material_Light_NoActionBar);
         this.host = host;
         this.channel = channel;
@@ -51,7 +52,7 @@ final class StudioDialog extends Dialog {
         bar.addView(title, new LinearLayout.LayoutParams(0, -1, 1));
         refresh = action("刷新", () -> {
             if (device == null || !device.active()) { leaveRoom(); device = null; channel.refresh(); }
-            else channel.list(device);
+            else channel.listSessions(device);
         });
         bar.addView(refresh, new LinearLayout.LayoutParams(dp(72), -1));
         page.addView(bar, -1, dp(54));
@@ -99,7 +100,7 @@ final class StudioDialog extends Dialog {
     }
 
     void showDevice(StudioInbox.Device selectedDevice) {
-        if (!channel.current() || !channel.inbox.current(selectedDevice)) return;
+        if (!channel.current() || !channel.current(selectedDevice)) return;
         fromContacts = true;
         device = selectedDevice;
         show();
@@ -107,14 +108,15 @@ final class StudioDialog extends Dialog {
 
     @Override public void show() {
         super.show();
-        channel.changed = this::refreshView;
-        if (fromContacts) channel.list(device);
+        if (unsubscribe == null) unsubscribe = channel.subscribe(this::refreshView);
+        if (fromContacts) channel.listSessions(device);
         else channel.refresh();
         refreshView();
     }
 
     @Override public void dismiss() {
-        channel.changed = null;
+        if (unsubscribe != null) unsubscribe.run();
+        unsubscribe = null;
         rows.removeCallbacks(expire);
         leaveRoom();
         super.dismiss();
@@ -122,7 +124,7 @@ final class StudioDialog extends Dialog {
 
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
-        if (isShowing() && channel.current()) channel.inbox.reading(focused ? room : null);
+        if (isShowing() && channel.current()) channel.reading(focused ? room : null);
     }
 
     private void clearFile() {
@@ -133,7 +135,7 @@ final class StudioDialog extends Dialog {
         clearFile();
         editor.setText("");
         room = null;
-        channel.inbox.reading(null);
+        channel.reading(null);
     }
     @Override public void onBackPressed() {
         if (room != null) leaveRoom();
@@ -148,25 +150,25 @@ final class StudioDialog extends Dialog {
         rows.removeCallbacks(expire);
         boolean follow = !scroll.canScrollVertically(1);
         rows.removeAllViews();
-        boolean current = channel.inbox.current(device);
+        boolean current = channel.current(device);
         refresh.setVisibility(room == null || !current ? View.VISIBLE : View.INVISIBLE);
-        refresh.setEnabled(!channel.loading && (!current || device.listing == null));
+        refresh.setEnabled(!channel.loading() && (!current || device.listing == null));
         composer.setVisibility(room != null && current ? View.VISIBLE : View.GONE);
         selected.setVisibility(draft == null ? View.GONE : View.VISIBLE);
         if (draft != null) selected.setText(draft.info.name + "  ×");
         send.setEnabled(!picking && current && room != null && device.sessions.containsKey(room.id));
         if (device == null) {
             title.setText("MaiStudio");
-            if (channel.loading) note("正在加载设备…");
-            else if (channel.error != null) note(channel.error);
+            if (channel.loading()) note("正在加载设备…");
+            else if (channel.error() != null) note(channel.error());
             else {
-                for (StudioInbox.Device peer : channel.inbox.devices.values()) {
+                for (StudioInbox.Device peer : channel.devices()) {
                     if (!peer.active()) continue;
                     int count = 0;
                     for (StudioInbox.Room item : peer.rooms.values()) count += item.unread;
                     entry(peer.name, peer.platform, count, () -> {
                         device = peer;
-                        channel.list(peer);
+                        channel.listSessions(peer);
                         refreshView();
                     });
                 }
@@ -189,7 +191,7 @@ final class StudioDialog extends Dialog {
                 StudioInbox.Room r = device.room(id);
                 entry(device.sessions.getOrDefault(id, id), "", r.unread, () -> {
                     room = r;
-                    channel.inbox.reading(r);
+                    channel.reading(r);
                     refreshView();
                     bottom();
                 });
@@ -215,7 +217,7 @@ final class StudioDialog extends Dialog {
                 rows.addView(label(share.frame.text, true), -1, -2);
                 if (share.local != null) original(share.local);
                 else if (share.error != null)
-                    rows.addView(action("重新下载 " + share.frame.file.name, () -> channel.fetch(device, share)), -1, -2);
+                    rows.addView(action("重新下载 " + share.frame.file.name, () -> channel.download(device, share)), -1, -2);
                 else note("正在下载 " + share.frame.file.name);
             }
             separator(rows);
@@ -228,7 +230,7 @@ final class StudioDialog extends Dialog {
     private void submit() {
         if (!send.isEnabled()) return;
         try {
-            channel.submit(device, room, editor.getText().toString(), draft);
+            channel.send(device, room, editor.getText().toString(), draft);
             draft = null;
             editor.setText("");
             refreshView();
@@ -238,7 +240,7 @@ final class StudioDialog extends Dialog {
     private void bottom() { scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN)); }
 
     private void pick(int code, StudioFiles file) {
-        if (room == null || picking || !channel.current() || !channel.inbox.current(device)) return;
+        if (room == null || picking || !channel.current() || !channel.current(device)) return;
         Intent intent = new Intent(file == null ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_CREATE_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE).setType(code == PICK_PHOTO ? "image/*" :
                 file == null ? "*/*" : "application/octet-stream");
@@ -257,26 +259,20 @@ final class StudioDialog extends Dialog {
         exporting = null;
         pickerRoom = null;
         if (!picking || origin == null) return;
-        if (uri == null || room != origin || !channel.current() || !channel.inbox.current(device)) {
+        if (uri == null || room != origin || !channel.current() || !channel.current(device)) {
             picking = false;
             refreshView();
             return;
         }
-        channel.io.execute(() -> {
-            StudioFiles imported = null;
-            boolean ok = false;
-            try {
-                if (code == SAVE_FILE && file != null) file.export(host.getContentResolver(), uri);
-                else if (code == PICK_FILE || code == PICK_PHOTO)
-                    imported = StudioFiles.pick(channel.folder, host.getContentResolver(), uri, code == PICK_PHOTO);
-                else throw new java.io.IOException("选择器类型不匹配");
-                ok = true;
-            } catch (Exception ignored) {}
-            StudioFiles value = imported;
-            boolean success = ok;
-            host.runOnUiThread(() -> {
+        if ((code == SAVE_FILE && file == null) || (code != SAVE_FILE && code != PICK_FILE && code != PICK_PHOTO)) {
+            picking = false;
+            refreshView();
+            return;
+        }
+        channel.transfer(device, host.getContentResolver(), uri, code == SAVE_FILE ? file : null,
+            code == PICK_PHOTO, (success, value) -> {
                 picking = false;
-                if (!isShowing() || room != origin || !channel.current() || !channel.inbox.current(device)) {
+                if (!isShowing() || room != origin || !channel.current(device)) {
                     if (value != null) value.remove();
                     return;
                 }
@@ -285,13 +281,12 @@ final class StudioDialog extends Dialog {
                 else toast("已保存");
                 refreshView();
             });
-        });
     }
 
     private void original(StudioFiles file) {
         LinearLayout row = new LinearLayout(host);
         row.addView(action(file.info.name, () -> {
-            if (!channel.current() || !channel.inbox.current(device)) return;
+            if (!channel.current() || !channel.current(device)) return;
             try {
                 Uri uri = FileProvider.getUriForFile(host, host.getPackageName() + ".files", file.original);
                 host.startActivity(new Intent(Intent.ACTION_VIEW)

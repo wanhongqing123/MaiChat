@@ -14,7 +14,7 @@ import org.json.JSONObject;
 
 // One UI inbox per phone login. MaiIM deliveries commit to the private journal
 // before projection. SDK workers never access the UI's mutable maps.
-final class StudioChannel {
+final class StudioChannel implements WorkstationChannel, StudioTransport.Receiver {
     interface Policy {
         int route(String scope, String transport, String kind, boolean legacy);
     }
@@ -34,29 +34,30 @@ final class StudioChannel {
     private final String lifetime = UUID.randomUUID().toString();
     private final File privateRoot;
     private final java.util.concurrent.ExecutorService mailWorker;
-    private StudioMailbox mailbox;
+    private StudioTransport routes;
+    private final StudioTransport.Factory factory;
     private boolean foreground = true;
-    boolean foreground() { return foreground; }
+    @Override public boolean foreground() { return foreground; }
     private int loadErrors;
 
-    void enqueueMail(Runnable task) {
+    @Override public void enqueueMail(Runnable task) {
         if (!closed) mailWorker.execute(task);
     }
 
-    void mailError(String message) {
+    @Override public void mailError(String message) {
         error = message;
         for (StudioInbox.Device device : inbox.devices.values())
-            if (device.nativeDelivery()) device.error = message;
+            if (device.journaled()) device.error = message;
         update();
     }
 
-    void filePending(StudioInbox.Device device, StudioFrame frame) {
+    @Override public void filePending(StudioInbox.Device device, StudioFrame frame) {
         if (!inbox.current(device)) return;
         StudioInbox.Room room = device.room(frame.session);
         if (!room.seen.contains(frame.id) && room.pendingFiles.put(frame.id, frame.file.name) == null) update();
     }
 
-    void restore(StudioInbox.Device device, List<StudioStore.Entry> entries) {
+    @Override public void restore(StudioInbox.Device device, List<StudioStore.Entry> entries) {
         if (!inbox.current(device)) return;
         for (StudioStore.Entry entry : entries) {
             String kind = entry.frame.kind;
@@ -66,25 +67,26 @@ final class StudioChannel {
         if (!entries.isEmpty()) update();
     }
 
-    void committed(StudioInbox.Device device, StudioStore.Entry entry) {
+    @Override public void committed(StudioInbox.Device device, StudioStore.Entry entry) {
+        if (!current() || !inbox.current(device) || !device.journaled()) return;
         StudioFrame f = entry.frame;
         if ("changed".equals(f.kind) || "session".equals(f.kind) || "end".equals(f.kind)) {
-            if (inbox.apply(device, f, null) && "changed".equals(f.kind)) list(device);
+            if (inbox.apply(device, f, null) && "changed".equals(f.kind)) listSessions(device);
         } else inbox.project(device, entry, false);
         update();
     }
 
-    private void retireMailbox() {
+    private void retireRoutes() {
         ++rosterEpoch;
         canSend = false;
-        if (mailbox != null) {
+        if (routes != null) {
             // A directory refresh may retire an in-flight upload before its
             // callback. Never leave a permanent spinner or repeat the send.
-            for (StudioInbox.Device d : inbox.devices.values()) if (d.nativeDelivery())
+            for (StudioInbox.Device d : inbox.devices.values())
                 for (StudioInbox.Room r : d.rooms.values()) for (StudioInbox.Turn t : r.turns)
                     if ("发送中".equals(t.status)) t.status = "未确认送达";
-            mailWorker.execute(mailbox::close);
-            mailbox = null;
+            mailWorker.execute(routes::close);
+            routes = null;
         }
     }
 
@@ -92,8 +94,7 @@ final class StudioChannel {
         if (foreground == active || closed) return;
         foreground = active;
         if (active && !loading) {
-            if (mailbox != null) mailbox.resume();
-            else refresh();
+            if (routes == null || !routes.resume()) refresh();
         }
     }
     private final List<Runnable> pendingShares = new ArrayList<>();
@@ -102,10 +103,44 @@ final class StudioChannel {
     private volatile boolean canSend;
     boolean loading;
     String error;
-    Runnable changed;
-    // Contacts stays mounted behind the session dialog. Give it an independent
-    // observer, removed on detach, so closing a dialog cannot lose badge updates.
-    Runnable contactsChanged;
+    private final java.util.Set<Runnable> observers = new java.util.LinkedHashSet<>();
+    @Override public Runnable subscribe(Runnable observer) {
+        if (current()) observers.add(observer);
+        return () -> observers.remove(observer);
+    }
+    @Override public boolean current(StudioInbox.Device device) { return current() && inbox.current(device); }
+    @Override public java.util.Collection<StudioInbox.Device> devices() {
+        return java.util.Collections.unmodifiableCollection(inbox.devices.values());
+    }
+    @Override public boolean loading() { return loading; }
+    @Override public boolean rosterRequested() { return rosterRequested; }
+    @Override public String error() { return error; }
+    @Override public void reading(StudioInbox.Room room) { inbox.reading(room); }
+
+    @Override public void transfer(StudioInbox.Device device, android.content.ContentResolver resolver,
+            android.net.Uri uri, StudioFiles export, boolean photo,
+            java.util.function.BiConsumer<Boolean, StudioFiles> completion) {
+        long epoch = rosterEpoch;
+        if (!current(device)) { completion.accept(false, null); return; }
+        io.execute(() -> {
+            StudioFiles imported = null;
+            boolean ok = false;
+            try {
+                if (!current() || epoch != rosterEpoch || !device.active()) throw new IOException();
+                if (export != null) export.export(resolver, uri);
+                else imported = StudioFiles.pick(folder, resolver, uri, photo);
+                ok = true;
+            } catch (Exception ignored) {}
+            boolean success = ok;
+            StudioFiles result = imported;
+            main.post(() -> {
+                if (!current(device) || epoch != rosterEpoch) {
+                    if (result != null) result.remove();
+                    completion.accept(false, null);
+                } else completion.accept(success, result);
+            });
+        });
+    }
     boolean rosterRequested;
 
     StudioChannel(StudioPhone phone, String account, String login, BooleanSupplier sessionCurrent,
@@ -115,11 +150,18 @@ final class StudioChannel {
 
     StudioChannel(StudioPhone phone, String account, String login, BooleanSupplier sessionCurrent,
                   Transport transport, File cache, File privateRoot, Executor io) {
-        this(phone, account, login, sessionCurrent, transport, cache, privateRoot, io, StudioNative::route);
+        this(phone, account, login, sessionCurrent, transport, cache, privateRoot, io, IMClients.DEFAULT.studioPolicy());
     }
 
     StudioChannel(StudioPhone phone, String account, String login, BooleanSupplier sessionCurrent,
                   Transport transport, File cache, File privateRoot, Executor io, Policy policy) {
+        this(phone, account, login, sessionCurrent, transport, cache, privateRoot, io, policy, IMClients.DEFAULT::studio);
+    }
+
+    StudioChannel(StudioPhone phone, String account, String login, BooleanSupplier sessionCurrent,
+                  Transport transport, File cache, File privateRoot, Executor io, Policy policy,
+                  StudioTransport.Factory factory) {
+        this.factory = factory;
         this.privateRoot = privateRoot;
         this.policy = policy;
         mailWorker = java.util.concurrent.Executors.newSingleThreadExecutor();
@@ -132,21 +174,20 @@ final class StudioChannel {
         folder = new File(cache, "studio-" + UUID.randomUUID());
     }
 
-    boolean current() {
+    @Override public boolean current() {
         return !closed && sessionCurrent.getAsBoolean();
     }
 
     void close() {
         if (closed) return;
         closed = true;
-        retireMailbox();
+        retireRoutes();
         mailWorker.shutdown();
         main.removeCallbacksAndMessages(null);
         inbox.reset();
         pendingShares.clear();
         update();
-        changed = null;
-        contactsChanged = null;
+        observers.clear();
         io.execute(() -> {
             File[] directories = folder.listFiles();
             if (directories != null) for (File directory : directories) {
@@ -159,11 +200,11 @@ final class StudioChannel {
     }
 
     private void update() {
-        if (changed != null) changed.run();
-        if (contactsChanged != null) contactsChanged.run();
+        for (Runnable observer : new ArrayList<>(observers))
+            if (observers.contains(observer)) observer.run();
     }
 
-    void refresh() {
+    @Override public void refresh() {
         if (loading || !current()) return;
         rosterRequested = true;
         loading = true;
@@ -176,7 +217,7 @@ final class StudioChannel {
             main.post(() -> {
                 if (!current()) return;
                 loading = false;
-                retireMailbox();
+                retireRoutes();
                 // A transport failure must not erase completed work. Keep the old rows
                 // inaccessible to new sends until a fresh roster confirms their identities.
                 if (result == null) {
@@ -195,13 +236,11 @@ final class StudioChannel {
                     inbox.install(result.body, account, login, result.status == 404);
                     if (inbox.mock) throw new IOException();
                     loadErrors = 0;
+                    long epoch = rosterEpoch;
+                    routes = java.util.Objects.requireNonNull(factory.open(this, main, phone, result.body,
+                        inbox.devices.values(), privateRoot, account, login, lifetime,
+                        () -> current() && epoch == rosterEpoch, transport, policy));
                     canSend = true;
-                    if (inbox.devices.values().stream().anyMatch(StudioInbox.Device::nativeDelivery)) {
-                        long epoch = rosterEpoch;
-                        mailbox = new StudioMailbox(this, main, phone, result.body, privateRoot, account, login,
-                            lifetime, () -> current() && canSend && epoch == rosterEpoch);
-                        enqueueMail(mailbox::open);
-                    }
                 } catch (Exception invalid) {
                     inbox.reset();
                     error = "设备列表加载失败，请刷新重试";
@@ -218,27 +257,10 @@ final class StudioChannel {
                           Consumer<String> done) throws Exception {
         if (!current() || !inbox.current(device) || !canSend || loading)
             throw new IOException("设备授权已失效或正在刷新，请稍后重试");
-        String kind = file == null ? "custom" : file.info.kind;
-        int route = policy.route("studio", device.transport, kind, device.legacy);
-        if (route == StudioNative.MAIIM && mailbox != null && device.nativeDelivery()) {
-            if (mailbox.unavailable()) throw new IOException("MaiIM 不可用，请刷新设备列表");
-            frame.outgoing();
-            StudioMailbox active = mailbox;
-            enqueueMail(() -> active.send(device, frame, file, done));
-            return;
-        }
-        if (route != StudioNative.TENCENT || device.nativeDelivery())
-            throw new IOException("当前设备不支持此消息，请升级应用或重新授权");
-        byte[] bytes = frame.encode();
-        long epoch = rosterEpoch;
-        transport.send(login, device.peer, bytes, file == null ? null : file.original, frame,
-            () -> current() && canSend && epoch == rosterEpoch && device.active(),
-            success -> main.post(() -> {
-                if (current() && inbox.current(device)) done.accept(success && epoch == rosterEpoch ? "已发送，等待回执" : "未确认送达");
-            }));
+        routes.send(device, frame, file, done);
     }
 
-    void list(StudioInbox.Device device) {
+    @Override public void listSessions(StudioInbox.Device device) {
         if (!current() || !inbox.current(device) || device.listing != null) return;
         try {
             StudioFrame f = device.list();
@@ -256,7 +278,7 @@ final class StudioChannel {
         update();
     }
 
-    void submit(StudioInbox.Device d, StudioInbox.Room room, String text, StudioFiles file) throws Exception {
+    @Override public void send(StudioInbox.Device d, StudioInbox.Room room, String text, StudioFiles file) throws Exception {
         if (!current() || !inbox.current(d) || !d.sessions.containsKey(room.id)
             || d.rooms.get(room.id) != room) throw new IOException("请重新选择会话");
         StudioFrame f = StudioFrame.input(d.id, room.id, text, file == null ? null : file.info);
@@ -283,18 +305,22 @@ final class StudioChannel {
     }
 
     private void accept(String sdkLogin, String sender, StudioFrame frame, StudioInbox.Download download) {
+        if (current() && canSend) routes.push(sdkLogin, sender, frame, download);
+    }
+
+    @Override public void received(String sdkLogin, String sender, StudioFrame frame, StudioInbox.Download download) {
         if (!current() || !canSend || !inbox.receive(sdkLogin, sender, frame, download)) return;
         StudioInbox.Device d = inbox.devices.get(frame.device);
-        if ("changed".equals(frame.kind)) { list(d); return; }
+        if ("changed".equals(frame.kind)) { listSessions(d); return; }
         if (download != null) {
             StudioInbox.Room room = d.room(frame.session);
             StudioInbox.Turn turn = frame.replyTo == null ? room.turns.get(room.turns.size()-1) : room.find(frame.replyTo);
-            fetch(d, turn.files.get(turn.files.size()-1));
+            download(d, turn.files.get(turn.files.size()-1));
         }
         update();
     }
 
-    void fetch(StudioInbox.Device device, StudioInbox.Shared entry) {
+    @Override public void download(StudioInbox.Device device, StudioInbox.Shared entry) {
         if (!current() || !inbox.current(device) || entry.download == null) return;
         StudioInbox.Download download = entry.download;
         StudioFiles target;
@@ -303,19 +329,20 @@ final class StudioChannel {
         entry.download = null;
         entry.error = null;
         update();
+        long epoch = rosterEpoch;
         download.start(target.original, ok ->
-            main.post(() -> verifyDownload(device, entry, target, download, ok)));
+            main.post(() -> verifyDownload(device, entry, target, download, ok, epoch)));
     }
 
     private void verifyDownload(StudioInbox.Device device, StudioInbox.Shared entry,
-                                StudioFiles target, StudioInbox.Download download, boolean ok) {
-        if (!current() || !inbox.current(device)) { target.remove(); return; }
+                                StudioFiles target, StudioInbox.Download download, boolean ok, long epoch) {
+        if (!current(device) || epoch != rosterEpoch) { target.remove(); return; }
         io.execute(() -> {
             boolean verified = false;
             if (ok) try { target.verify(); verified = true; } catch (IOException ignored) {}
             boolean success = verified;
             main.post(() -> {
-                if (!current() || !inbox.current(device)) { target.remove(); return; }
+                if (!current(device) || epoch != rosterEpoch) { target.remove(); return; }
                 if (success) entry.local = target;
                 else {
                     target.remove();

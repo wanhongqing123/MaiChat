@@ -11,9 +11,9 @@ public final class AIAssistantReceiptTest {
     @Test public void remoteAnswerUsesQuestionIdentityNotTheCurrentTurn() throws Exception {
         JSONObject answer = new JSONObject().put("action","answer").put("id","question").put("turnId","next");
         JSONObject accepted = new JSONObject().put("ok",true).put("question_id","question");
-        assertTrue(AndroidSessionSyncCoordinator.commandReceipt(answer,accepted).getBoolean("ok"));
+        assertTrue(SessionTransport.commandReceipt(answer,accepted).getBoolean("ok"));
         accepted.put("question_id","next");
-        assertFalse(AndroidSessionSyncCoordinator.commandReceipt(answer,accepted).getBoolean("ok"));
+        assertFalse(SessionTransport.commandReceipt(answer,accepted).getBoolean("ok"));
     }
     private JSONObject accepted(String user, String turn) throws Exception {
         return new JSONObject().put("ok", true).put("id", "assistant-compatible-id")
@@ -44,10 +44,10 @@ public final class AIAssistantReceiptTest {
     }
     @Test public void steerReceiptMustBelongToItsOriginalTurnEvenAfterANewTurnStarts() throws Exception {
         JSONObject action = new JSONObject().put("action", "steer").put("turnId", "turn-original");
-        JSONObject original = AndroidSessionSyncCoordinator.commandReceipt(action,
+        JSONObject original = SessionTransport.commandReceipt(action,
             accepted("user-one", "turn-original"));
         assertTrue(original.getBoolean("ok"));
-        JSONObject wrong = AndroidSessionSyncCoordinator.commandReceipt(action,
+        JSONObject wrong = SessionTransport.commandReceipt(action,
             accepted("user-one", "turn-successor"));
         assertFalse(wrong.optBoolean("ok")); assertTrue(wrong.optBoolean("unknown"));
         JSONObject numeric = accepted("user-one", "turn-original").put("turnId", 123);

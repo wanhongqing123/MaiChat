@@ -72,7 +72,7 @@ final class StudioInbox {
             this.grant = grant;
             this.legacy = legacy;
         }
-        boolean nativeDelivery() { return "maiim".equals(transport); }
+        boolean journaled() { return StudioRoutes.journaled(transport); }
         boolean active() { return expires > System.currentTimeMillis(); }
         Room room(String key) { return rooms.computeIfAbsent(key, Room::new); }
 
@@ -126,7 +126,7 @@ final class StudioInbox {
             human = login;
             mock = local;
             Map<String,Device> fresh = new LinkedHashMap<>();
-            Set<String> peers = new HashSet<>();
+            Set<String> peers = new HashSet<>(), installations = new HashSet<>();
             JSONArray roster = data.getJSONArray("devices");
             for (int i = 0; i < roster.length(); ++i) {
                 JSONObject row = roster.getJSONObject(i);
@@ -136,19 +136,11 @@ final class StudioInbox {
                 if (expires <= System.currentTimeMillis()) continue;
                 String id = StudioFrame.string(row,"device_id"), peer = StudioFrame.string(row,"im_user_id");
                 if (!StudioFrame.validDevice(id) || !StudioFrame.validId(peer) || peer.equals(login)
-                    || fresh.containsKey(id) || !peers.add(peer)) throw new IOException("MaiStudio 设备身份无效");
+                    || !installations.add(id) || !peers.add(peer)) throw new IOException("MaiStudio 设备身份无效");
                 String channel = row.has("transport") ? StudioFrame.string(row, "transport") : "";
                 String grant = row.has("grant_id") ? StudioFrame.string(row, "grant_id") : "";
-                if ("maiim".equals(channel)) {
-                    if (legacy || !peer.equals(data.getJSONObject("peers").opt(id))
-                        || (data.optInt("delivery_version") >= 2 && !StudioFrame.validId(grant))
-                        || (!grant.isEmpty() && !grant.equals(data.getJSONObject("grants").opt(id))))
-                        throw new IOException("设备通道或授权不匹配");
-                } else if (!"tencent".equals(channel) && !(legacy && channel.isEmpty())) {
-                    throw new IOException("不支持该设备的消息通道");
-                } else if (!legacy && data.getJSONObject("peers").has(id)) {
-                    throw new IOException("设备通道冲突");
-                }
+                StudioRoutes.verifyInstallation(data, id, peer, channel, grant, legacy);
+                if (!StudioRoutes.selected(channel)) continue;
                 Device device = devices.get(id);
                 if (device == null || !peer.equals(device.peer) || !device.active()
                     || !channel.equals(device.transport) || !grant.equals(device.grant) || legacy != device.legacy)
@@ -180,7 +172,7 @@ final class StudioInbox {
     // The caller supplies SDK identities, never sender information inferred from metadata.
     boolean receive(String login, String sender, StudioFrame f, Download download) {
         Device d = devices.get(f.device);
-        if (!current(d) || d.nativeDelivery() || !human.equals(login) || !d.peer.equals(sender)) return false;
+        if (!current(d) || d.journaled() || !human.equals(login) || !d.peer.equals(sender)) return false;
         return apply(d, f, download);
     }
 
@@ -188,7 +180,7 @@ final class StudioInbox {
     // Owner input copies are display-only, never submitted to a local agent.
     void project(Device device, StudioStore.Entry entry, boolean replay) {
         StudioFrame f = entry.frame;
-        if (!current(device) || !device.nativeDelivery() || !device.id.equals(f.device)) return;
+        if (!current(device) || !device.journaled() || !device.id.equals(f.device)) return;
         Room room = device.room(f.session);
         room.pendingFiles.remove(f.id);
         if (entry.outgoing) {

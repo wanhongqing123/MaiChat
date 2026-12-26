@@ -10,6 +10,23 @@ final class StudioNative implements AutoCloseable {
     static final int UNSUPPORTED = 0, TENCENT = 1, MAIIM = 2;
     private long handle;
 
+    static int startupRoute(String preference) {
+        try {
+            System.loadLibrary("maichat_maiim");
+            return nativeStartupRoute(preference.getBytes(StandardCharsets.UTF_8));
+        } catch (LinkageError unavailable) {
+            return UNSUPPORTED;
+        }
+    }
+    private static native int nativeStartupRoute(byte[] preference);
+
+    static JSONObject chatStep(JSONObject step) throws Exception {
+        byte[] result = nativeChatStep(step.toString().getBytes(StandardCharsets.UTF_8));
+        if (result == null) throw new IOException("不支持的普通消息操作");
+        return new JSONObject(new String(result, StandardCharsets.UTF_8));
+    }
+    private static native byte[] nativeChatStep(byte[] step);
+
     static int route(String scope, String transport, String kind, boolean legacy) {
         try {
             System.loadLibrary("maichat_maiim");

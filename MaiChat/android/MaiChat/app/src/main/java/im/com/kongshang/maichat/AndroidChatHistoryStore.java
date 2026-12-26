@@ -458,7 +458,30 @@ public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
             SQLiteDatabase.CONFLICT_REPLACE);
     }
 
+    // A replay must not replace the stable local row or increase unread twice.
+    boolean insertIncomingGroup(String owner, RemoteIMGroupMessage message) {
+        if (message.remoteId().isEmpty()) throw new IllegalArgumentException("Missing group receipt");
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransactionNonExclusive();
+        try {
+            try (Cursor row = db.rawQuery("SELECT 1 FROM group_messages WHERE owner_id=? AND group_id=? AND remote_id=?",
+                    new String[]{owner, message.groupId(), message.remoteId()})) {
+                if (row.moveToFirst()) {
+                    db.setTransactionSuccessful();
+                    return false;
+                }
+            }
+            if (writeGroupMessage(owner, message) < 0) throw new IllegalStateException("Group message was not saved");
+            db.setTransactionSuccessful();
+            return true;
+        } finally { db.endTransaction(); }
+    }
+
     public void upsertGroupMessage(String ownerId, RemoteIMGroupMessage message) {
+        writeGroupMessage(ownerId, message);
+    }
+
+    private long writeGroupMessage(String ownerId, RemoteIMGroupMessage message) {
         ContentValues values = new ContentValues();
         values.put("owner_id", clean(ownerId));
         values.put("id", message.id());
@@ -468,7 +491,7 @@ public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
         values.put("body", message.text());
         values.put("status", message.status().name());
         values.put("created_at", message.createdAtMillis());
-        getWritableDatabase().insertWithOnConflict("group_messages", null, values,
+        return getWritableDatabase().insertWithOnConflict("group_messages", null, values,
             SQLiteDatabase.CONFLICT_REPLACE);
     }
 

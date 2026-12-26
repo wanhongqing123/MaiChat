@@ -90,6 +90,8 @@ public class StudioChannelTest {
         activity.setContentView(rows);
         idle();
         assertEquals(8, rows.getChildCount());
+        snapshot(rows, "contacts-studio", 430, 800, View.MeasureSpec.AT_MOST,
+            System.getenv("MAICHAT_MODEL_MENU_CAPTURE"));
         for (int i = 0; i < 4; i++) {
             ViewGroup row = (ViewGroup) rows.getChildAt(i * 2);
             assertEquals("小麦 · " + names[i], ((TextView) row.getChildAt(1)).getText().toString());
@@ -146,11 +148,16 @@ public class StudioChannelTest {
     private void snapshot(String name) throws Exception {
         String dir = System.getenv("MAICHAT_STUDIO_CAPTURE");
         if (dir == null) return;
-        View view = dialog.getWindow().getDecorView();
-        view.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY));
-        view.layout(0,0,400,800);
-        Bitmap image = Bitmap.createBitmap(400,800,Bitmap.Config.ARGB_8888);
+        snapshot(dialog.getWindow().getDecorView(), name, 400, 800, View.MeasureSpec.EXACTLY, dir);
+    }
+
+    // Keep the Studio fixture independent of optional navigation test classes.
+    private static void snapshot(View view, String name, int width, int height, int mode, String dir) throws Exception {
+        view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(height, mode));
+        view.layout(0, 0, width, view.getMeasuredHeight());
+        if (dir == null || dir.isEmpty()) return;
+        Bitmap image = Bitmap.createBitmap(width, view.getMeasuredHeight(), Bitmap.Config.ARGB_8888);
         view.draw(new android.graphics.Canvas(image));
         try (java.io.FileOutputStream out = new java.io.FileOutputStream(new java.io.File(dir,name+".png"))) {
             assertTrue(image.compress(Bitmap.CompressFormat.PNG,100,out));
@@ -205,14 +212,14 @@ public class StudioChannelTest {
         channel.refresh(); idle();
         device = channel.inbox.devices.get("a");
         live.set(false);
-        channel.list(device);
+        channel.listSessions(device);
         assertTrue(sent.isEmpty());
     }
 
     @Test public void originalAndMetadataTravelTogetherAndLateFilesDoNotReplaceResult() throws Exception {
         channel.refresh(); idle();
         device = channel.inbox.devices.get("a");
-        channel.list(device);
+        channel.listSessions(device);
         String request = sent.get(0).id;
         receive("shared","session","s",request,"工作");
         receive("catalog","end","e",request,"done");
@@ -220,7 +227,7 @@ public class StudioChannelTest {
         byte[] body = "原始字节\n第二行".getBytes(StandardCharsets.UTF_8);
         StudioFiles source = new StudioFiles(channel.folder,new StudioFrame.Attachment("原件.txt","file",body.length));
         Files.write(source.original.toPath(),body);
-        channel.submit(device,room,"",source);
+        channel.send(device,room,"",source);
         assertArrayEquals(body,uploaded);
         assertEquals("请查看文件",sent.get(1).text);
         String input = sent.get(1).id;
@@ -304,7 +311,7 @@ public class StudioChannelTest {
         StudioInbox.Shared entry=device.room("shared").turns.get(0).files.get(0);
         assertNotNull(entry.error);
         assertNull(entry.local);
-        channel.fetch(device,entry);
+        channel.download(device,entry);
         idle();
         assertArrayEquals(png,Files.readAllBytes(entry.local.original.toPath()));
         channel.receive("phone","im-a",decoded,transfer);

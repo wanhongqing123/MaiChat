@@ -282,7 +282,7 @@ public final class UnifiedIMInstrumentedTest {
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
             for (StudioInbox.Device device : c.inbox.devices.values()) {
                 device.sessions.put("42","test");
-                try { c.submit(device,device.room("42"),"send",null); }
+                try { c.send(device,device.room("42"),"send",null); }
                 catch (Exception e) { throw new AssertionError(e); }
             }
             c.enqueueMail(settled::countDown);

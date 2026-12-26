@@ -43,6 +43,45 @@ import java.util.Map;
 import java.util.UUID;
 
 public final class TencentIMClient implements RemoteIMClient {
+    // ChatState creates and persists a stable outgoing row. Media text is
+    // its list preview, not a second text message or an implicit caption.
+    @Override public void sendMessage(RemoteIMMessage draft, SendCompletion done) {
+        String peer = draft.toUserId();
+        RemoteIMQuote quote = draft.quote();
+        RemoteIMOrigin origin = draft.origin();
+        String kind = draft.imageAttachment() != null ? "image" : draft.fileAttachment() != null ? "file"
+            : draft.voiceAttachment() != null ? "voice" : draft.videoAttachment() != null ? "video"
+            : draft.approvalDecision() != null ? "custom" : "text";
+        if (draft.direction() != RemoteIMMessage.Direction.OUTGOING
+                || !IMClients.supportsOrdinary("direct", kind)) {
+            done.onError(-1, "当前会话不支持此消息类型");
+            return;
+        }
+        switch (kind) {
+            case "image":
+                sendImage(peer, draft.imageAttachment().localPath(), origin, quote, done);
+                break;
+            case "file":
+                RemoteIMFileAttachment file = draft.fileAttachment();
+                sendFile(peer, file.localPath(), file.fileName(), origin, quote, done);
+                break;
+            case "voice":
+                RemoteIMVoiceAttachment voice = draft.voiceAttachment();
+                sendVoice(peer, voice.localPath(), voice.durationSeconds(), origin, quote, done);
+                break;
+            case "video": sendVideo(peer, draft.videoAttachment(), origin, quote, done); break;
+            case "custom": sendApprovalDecision(peer, draft.approvalDecision(), done); break;
+            default: sendText(peer, draft.text(), origin, quote, done);
+        }
+    }
+
+    @Override public void sendMessage(RemoteIMGroupMessage draft, SendCompletion done) {
+        if (!IMClients.supportsOrdinary("group", "text")) {
+            done.onError(-1, "当前群聊不支持此消息类型");
+            return;
+        }
+        sendGroupText(draft.groupId(), draft.text(), done);
+    }
     /** 普通 SDK 传输适配，可由离线宿主提供；不包含绑定、重试或模型策略。 */
     interface ActivitySdk {
         V2TIMMessage createActivity(byte[] signal);
@@ -80,7 +119,7 @@ public final class TencentIMClient implements RemoteIMClient {
     private final V2TIMAdvancedMsgListener messageListener = new V2TIMAdvancedMsgListener() {
         @Override
         public void onRecvNewMessage(V2TIMMessage message) {
-            if (routeStudio(message)) return;
+            if (routeRelay(message) || routeStudio(message) || !listener.acceptsOrdinary()) return;
             String owner = currentUserId;
             long epoch = selfProfileEpoch.get();
             java.util.function.BooleanSupplier toolGuard = captureQueuedToolFrameGuard(message);
@@ -1183,7 +1222,7 @@ public final class TencentIMClient implements RemoteIMClient {
     }
 
     void handleIncomingMessage(V2TIMMessage sdkMessage) {
-        if (routeStudio(sdkMessage)) return;
+        if (routeRelay(sdkMessage) || routeStudio(sdkMessage) || !listener.acceptsOrdinary()) return;
         java.util.function.BooleanSupplier toolGuard = captureQueuedToolFrameGuard(sdkMessage);
         IncomingTicket ticket;
         try { ticket = captureRawIncoming(sdkMessage); }
@@ -1198,6 +1237,57 @@ public final class TencentIMClient implements RemoteIMClient {
 
     // This must run before captureRawIncoming, including in the injected SDK test path.
     // The ordinary chat sender fallback is deliberately not valid for Studio.
+    // Reserve this namespace even with the local experiment off. Always use
+    // the SDK sender, never a peer inferred from getUserID or packet fields.
+    private boolean routeRelay(V2TIMMessage message) {
+        if (message == null || message.getElemType() != V2TIMMessage.V2TIM_ELEM_TYPE_CUSTOM
+                || message.getCustomElem() == null) return false;
+        byte[] data = message.getCustomElem().getData();
+        if (data == null) return false;
+        String payload = new String(data, java.nio.charset.StandardCharsets.UTF_8);
+        if (!SessionRelay.owns(payload)) return false;
+        String owner = currentUserId, peer = clean(message.getSender());
+        if (listener.acceptsOrdinary() && isLoggedInAs(owner) && !peer.isEmpty() && !peer.equals(owner)
+                && !message.isSelf() && clean(message.getGroupID()).isEmpty()
+                && message.getCustomElem().getNextElem() == null
+                && java.util.Arrays.equals(data, payload.getBytes(java.nio.charset.StandardCharsets.UTF_8))) {
+            long seconds = message.getTimestamp();
+            listener.receiveRelay(owner, peer, payload, seconds > 0 && seconds <= Long.MAX_VALUE / 1000
+                ? seconds * 1000 : System.currentTimeMillis());
+        }
+        return true;
+    }
+
+    @Override public void sendRelay(String owner, String peer, String id, String payload,
+            java.util.function.BooleanSupplier current, SendCompletion done) {
+        long epoch = selfProfileEpoch.get();
+        sdkHandler.post(() -> {
+            if (!current.getAsBoolean() || !studioCurrent(owner, epoch) || peer.isEmpty() || peer.equals(owner)
+                    || !SessionRelay.validPacket(payload, id)) {
+                done.onError(-1, "转交消息或登录已失效");
+                return;
+            }
+            try {
+                V2TIMMessage packet = V2TIMManager.getMessageManager().createCustomMessage(
+                    payload.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                packet.setExcludedFromUnreadCount(true);
+                packet.setExcludedFromLastMessage(true);
+                V2TIMManager.getMessageManager().sendMessage(packet, peer, null,
+                    V2TIMMessage.V2TIM_PRIORITY_DEFAULT, false, null, new V2TIMSendCallback<V2TIMMessage>() {
+                        @Override public void onProgress(int progress) {}
+                        @Override public void onSuccess(V2TIMMessage result) {
+                            if (current.getAsBoolean() && studioCurrent(owner, epoch))
+                                done.onSuccess(id, System.currentTimeMillis());
+                            else done.onError(-1, "登录已切换");
+                        }
+                        @Override public void onError(int code, String detail) {
+                            done.onError(code, "转交未确认送达");
+                        }
+                    });
+            } catch (RuntimeException error) { done.onError(-1, "转交未确认送达"); }
+        });
+    }
+
     private boolean routeStudio(V2TIMMessage message) {
         if (message == null) return false;
         String cloud = message.getCloudCustomData();

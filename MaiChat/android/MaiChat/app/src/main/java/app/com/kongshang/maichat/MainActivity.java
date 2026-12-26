@@ -2041,7 +2041,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             render();
             if (tab == RemoteIMTab.CONTACTS) {
                 session.refreshAcceptedFriends();
-                StudioChannel studio = session.studio();
+                WorkstationChannel studio = session.studio();
                 if (studio != null) studio.refresh();
             }
         });
@@ -2745,7 +2745,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         send.setOnClickListener(view -> {
             String body = groupDraftInput.getText().toString().trim();
             if (body.isEmpty()) return;
-            if (!session.groupTransportReady()) {
+            if (!session.groupSendReady()) {
                 toast("IM 尚未连接"); return;
             }
             session.sendGroupText(groupId,body);
@@ -2987,6 +2987,17 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         title.setSingleLine(true);
         title.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         header.addView(title, new LinearLayout.LayoutParams(0, dp(42), 1));
+
+        // This development-only menu is not a second chat send button.
+        // Availability, peer and login are rechecked on each action.
+        if (session.relayForFriend(contact.userId()) != null) {
+            View relayMenu = navigationIcon(R.drawable.ic_ai_more, "好友会话转交");
+            relayMenu.setOnClickListener(v -> {
+                if (contact.userId().equals(activeChatUserId))
+                    new SessionRelayMenu(this, session, contact.userId()).show();
+            });
+            header.addView(relayMenu, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        }
 
         String identity = session.passwordChangeIdentity();
         if (session.remoteDesktop() == null) {
@@ -3631,7 +3642,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         rows.addView(requests, matchWrap());
         LinearLayout friends = new LinearLayout(this);
         friends.setOrientation(LinearLayout.VERTICAL);
-        StudioChannel studio = session.studio();
+        WorkstationChannel studio = session.studio();
         if (studio != null) {
             String nickname = session.nickname().trim();
             StudioContactRows devices = new StudioContactRows(this, studio,
@@ -3662,12 +3673,12 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     private void renderContactRows(LinearLayout rows) {
         rows.removeAllViews();
         List<RemoteIMContact> contacts = new ArrayList<>(session.acceptedFriends());
-        StudioChannel studio = session.studio();
+        WorkstationChannel studio = session.studio();
         boolean hasDevices = false;
         if (studio != null) {
             // A managed device must never expose ordinary friend deletion or chat actions.
             java.util.Set<String> peers = new java.util.HashSet<>();
-            for (StudioInbox.Device device : studio.inbox.devices.values()) {
+            for (StudioInbox.Device device : studio.devices()) {
                 peers.add(device.peer);
                 if (device.active()) hasDevices = true;
             }
@@ -4713,9 +4724,23 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                 () -> startActivity(new Intent(this, DesktopLoginApprovalActivity.class)))), matchWrap());
     }
 
+    private void chooseChatTransport() {
+        String identity = session.passwordChangeIdentity();
+        new AlertDialog.Builder(this).setTitle("普通聊天通道（重启后生效）")
+            .setSingleChoiceItems(ChatStartup.options(), ChatStartup.next(this), (dialog, selected) -> {
+                    dialog.dismiss();
+                    if (!identity.equals(session.passwordChangeIdentity())) return;
+                    ChatStartup.save(this, selected);
+                    toast("已保存，下次启动应用时生效");
+                    render();
+                })
+            .setNegativeButton("取消", null).show();
+    }
+
     private void renderAccountPreferences(LinearLayout page) {
         page.addView(preferenceGroup("账号",
             preferenceRow("登录账号", session.accountId(), 0, this::copyOwnAccountId, false),
+            preferenceRow("普通聊天通道", ChatStartup.summary(this), 0, this::chooseChatTransport),
             preferenceRow("切换账号", "", 0, () -> confirmLogout(true), false),
             preferenceRow("设置或修改登录密码", "", 0, () -> {
                 try { openAccountPasswordForm(); }

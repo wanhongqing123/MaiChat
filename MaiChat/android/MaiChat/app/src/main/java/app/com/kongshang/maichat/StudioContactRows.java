@@ -17,14 +17,15 @@ import java.util.function.Consumer;
 
 /** One flat contact per live installation. All navigation uses the verified device, never its title. */
 final class StudioContactRows extends LinearLayout {
-    private final StudioChannel channel;
+    private final WorkstationChannel channel;
+    private Runnable unsubscribe;
     private final String owner;
     private final Consumer<StudioInbox.Device> open;
     private final Runnable friendsChanged;
     private final Runnable update = this::render;
     private final List<String> knownPeers = new ArrayList<>();
 
-    StudioContactRows(Context context, StudioChannel channel, String owner,
+    StudioContactRows(Context context, WorkstationChannel channel, String owner,
                       Consumer<StudioInbox.Device> open, Runnable friendsChanged) {
         super(context);
         this.channel = channel;
@@ -37,13 +38,14 @@ final class StudioContactRows extends LinearLayout {
 
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
-        channel.contactsChanged = update;
+        unsubscribe = channel.subscribe(update);
         render();
-        if (!channel.rosterRequested) channel.refresh();
+        if (!channel.rosterRequested()) channel.refresh();
     }
 
     @Override protected void onDetachedFromWindow() {
-        if (channel.contactsChanged == update) channel.contactsChanged = null;
+        if (unsubscribe != null) unsubscribe.run();
+        unsubscribe = null;
         removeCallbacks(update);
         super.onDetachedFromWindow();
     }
@@ -53,7 +55,7 @@ final class StudioContactRows extends LinearLayout {
         removeAllViews();
         if (!channel.current()) return;
         List<StudioInbox.Device> active = new ArrayList<>();
-        for (StudioInbox.Device d : channel.inbox.devices.values()) if (d.active()) active.add(d);
+        for (StudioInbox.Device d : channel.devices()) if (d.active()) active.add(d);
         active.sort(Comparator.comparing((StudioInbox.Device d) -> d.platform).thenComparing(d -> d.id));
         List<String> peers = new ArrayList<>();
         long expires = Long.MAX_VALUE;
@@ -80,7 +82,7 @@ final class StudioContactRows extends LinearLayout {
             knownPeers.addAll(peers);
             friendsChanged.run();
         }
-        if (channel.error != null) {
+        if (channel.error() != null) {
             TextView retry = MaiChatTheme.text(getContext(), "重新加载设备", MaiChatTypographyTokens.Role.DETAIL,
                 MaiChatTheme.SECONDARY);
             retry.setGravity(Gravity.CENTER);
@@ -94,8 +96,8 @@ final class StudioContactRows extends LinearLayout {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(16), 0, dp(16), 0);
         row.setOnClickListener(v -> {
-            if (channel.error != null) channel.refresh();
-            else if (channel.current() && channel.inbox.current(device)) open.accept(device);
+            if (channel.error() != null) channel.refresh();
+            else if (channel.current() && channel.current(device)) open.accept(device);
         });
         row.addView(avatar(device.platform, number), dp(40), dp(40));
         TextView title = MaiChatTheme.text(getContext(), label, MaiChatTypographyTokens.Role.BODY, MaiChatTheme.TEXT);

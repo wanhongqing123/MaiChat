@@ -14,7 +14,7 @@ import org.json.JSONObject;
 
 // Worker-owned mailbox for one validated roster. Never dispatch an input
 // projection to an Agent. The only consumer is the existing StudioInbox.
-final class StudioMailbox implements AutoCloseable {
+final class StudioMailbox implements StudioTransport {
     private final StudioPhone phone;
     private final JSONObject roster;
     private final String account, login;
@@ -22,24 +22,25 @@ final class StudioMailbox implements AutoCloseable {
     private final Map<String,StudioInbox.Device> devices = new LinkedHashMap<>();
     private final BooleanSupplier current;
     private final Handler main;
-    private final StudioChannel channel;
+    private final StudioTransport.Receiver channel;
     private final String lifetime;
     private StudioStore store;
     private MaiIMAdapter adapter;
     private int failures;
     private volatile boolean unavailable;
-    boolean unavailable() { return unavailable; }
     // Scheduled only from the main thread; never issue a second concurrent poll.
     private boolean paused;
-    void resume() {
+    @Override public boolean resume() {
         if (paused && current.getAsBoolean()) {
             paused = false;
             channel.enqueueMail(this::poll);
         }
+        return true;
     }
 
-    StudioMailbox(StudioChannel channel, Handler main, StudioPhone phone, JSONObject roster,
-                  File directory, String account, String login, String lifetime, BooleanSupplier current) {
+    StudioMailbox(StudioTransport.Receiver channel, Handler main, StudioPhone phone, JSONObject roster,
+                  java.util.Collection<StudioInbox.Device> rosterDevices, File directory, String account, String login,
+                  String lifetime, BooleanSupplier current) {
         this.channel = channel;
         this.main = main;
         this.phone = phone;
@@ -49,8 +50,8 @@ final class StudioMailbox implements AutoCloseable {
         this.login = login;
         this.lifetime = lifetime;
         this.current = current;
-        for (StudioInbox.Device d : channel.inbox.devices.values())
-            if (d.nativeDelivery()) devices.put(d.id, d);
+        for (StudioInbox.Device d : rosterDevices)
+            if (d.journaled()) devices.put(d.id, d);
     }
 
     private String scope(StudioInbox.Device device) throws IOException {
@@ -59,7 +60,7 @@ final class StudioMailbox implements AutoCloseable {
 
     private void publish(StudioInbox.Device device, StudioStore.Entry entry) {
         main.post(() -> {
-            if (current.getAsBoolean() && channel.inbox.current(device))
+            if (current.getAsBoolean() && device.active())
                 channel.committed(device, entry);
         });
     }
@@ -156,7 +157,14 @@ final class StudioMailbox implements AutoCloseable {
         }
     }
 
-    void send(StudioInbox.Device device, StudioFrame frame, StudioFiles upload, Consumer<String> complete) {
+    @Override public void send(StudioInbox.Device device, StudioFrame frame, StudioFiles upload,
+                               Consumer<String> complete) throws Exception {
+        if (unavailable) throw new IOException("MaiIM 不可用，请刷新设备列表");
+        frame.outgoing();
+        channel.enqueueMail(() -> sendOnWorker(device, frame, upload, complete));
+    }
+
+    private void sendOnWorker(StudioInbox.Device device, StudioFrame frame, StudioFiles upload, Consumer<String> complete) {
         boolean input = "input".equals(frame.kind);
         String state = "发送失败";
         StudioFiles file = null;
@@ -189,7 +197,7 @@ final class StudioMailbox implements AutoCloseable {
         }
         String result = state;
         main.post(() -> {
-            if (current.getAsBoolean() && channel.inbox.current(device)) complete.accept(result);
+            if (current.getAsBoolean() && device.active()) complete.accept(result);
         });
     }
 

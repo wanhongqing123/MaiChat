@@ -166,4 +166,12 @@ public class StudioInboxTest {
         StudioFiles.copy(new ByteArrayInputStream(original),copy);
         assertArrayEquals(original,copy.toByteArray());
     }
+    @Test public void startupFilterDoesNotRewriteAuthorizedRoutes() {
+        assertTrue(StudioRoutes.selected("maiim", "auto"));
+        assertTrue(StudioRoutes.selected("tencent", "auto"));
+        assertTrue(StudioRoutes.selected("", "tencent"));
+        assertFalse(StudioRoutes.selected("", "maiim"));
+        assertFalse(StudioRoutes.selected("maiim", "tencent"));
+        assertFalse(StudioRoutes.selected("tencent", "maiim"));
+    }
 }
