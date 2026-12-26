@@ -577,3 +577,42 @@ struct VoiceHoldUITestRoot: View {
     }
 }
 #endif
+
+#if DEBUG && targetEnvironment(simulator)
+// Use the real Contacts navigation stack and tab bar with a local roster.
+// Only the workstation's responses are provided by the fixture.
+@MainActor
+struct StudioContactUITestRows: View {
+    @StateObject private var inbox = makeInbox()
+
+    private static func makeInbox() -> StudioInbox {
+        let inbox = StudioInbox(storageRoot: FileManager.default.temporaryDirectory
+            .appendingPathComponent("studio-contact-" + UUID().uuidString, isDirectory: true))
+        let device = StudioRoster.Device(deviceId: "fixture-mac", deviceName: "Mac",
+            platform: "mac", imUserId: "ms_fixture", expires: Int64(Date().timeIntervalSince1970 * 1000) + 600000)
+        try? inbox.install(.init(appId: "maistudio", ownerId: "tester", human: "human",
+            devices: [device], mock: nil), owner: "tester", login: "human")
+        inbox.send = { [weak inbox] login, sender, data in
+            let request = try StudioSessionFrame.decode(data)
+            @MainActor func reply(_ kind: String, _ session: String, _ text: String) throws {
+                let frame = StudioSessionFrame(ns: StudioSessionFrame.namespace, v: 1,
+                    id: UUID().uuidString, kind: kind, from: .init(device: request.to.device, session: session),
+                    to: .init(device: "owner", session: "inbox"), text: text, replyTo: request.id)
+                inbox?.receive(login: login, sender: sender, frame: try StudioSessionFrame.decode(frame.encoded()))
+            }
+            if request.kind == "list" {
+                try reply("session", "owned", "MaiChat")
+                try reply("end", "catalog", "done")
+            } else if request.kind == "input" {
+                try reply("receipt", "owned", "已接收")
+                try reply("result", "owned", "收到 " + request.text)
+            }
+        }
+        return inbox
+    }
+
+    var body: some View {
+        StudioFriendRows(nickname: "小麦", inbox: inbox)
+    }
+}
+#endif

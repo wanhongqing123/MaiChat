@@ -28,6 +28,7 @@ struct ContactsView: View {
     @Binding var movingContact: RemoteIMContact?
     @Binding var groupActionName: String?
     let showAddContact: () -> Void
+    let bottomBar: AnyView
 
     var body: some View {
         ZStack {
@@ -39,6 +40,9 @@ struct ContactsView: View {
                     movingContact: $movingContact,
                     groupActionName: $groupActionName
                 )
+                // Only the root list owns the main tabs. The pushed Studio
+                // conversation must own the keyboard and composer safe area.
+                .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
                 .background(RemoteIMStyle.pageBackground.ignoresSafeArea())
                 .remoteIMNavigationBarMaterial()
                 .task {
@@ -355,6 +359,11 @@ private struct ContactList: View {
         VStack(spacing: 0) {
             List {
                 Group {
+                    #if DEBUG && targetEnvironment(simulator)
+                    if ProcessInfo.processInfo.arguments.contains("--owned-studio-contacts") {
+                        StudioContactUITestRows()
+                    }
+                    #endif
                     if appState.hasUnifiedAccount {
                         StudioFriendRows(nickname: appState.maiChatNickname, inbox: studio)
                     }

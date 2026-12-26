@@ -258,7 +258,12 @@ struct RootView: View {
                                 showAddContact: {
                                     appState.newContactUserID = ""
                                     isShowingAddContact = true
-                                }
+                                },
+                                bottomBar: AnyView(RootTabBar(
+                                    selectedTab: $selectedTab,
+                                    remoteDesktop: appState.remoteDesktop,
+                                    openAssistant: openAssistant
+                                ))
                             )
                         case .remote:
                             RemoteDesktopView()
@@ -269,9 +274,10 @@ struct RootView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .safeAreaInset(edge: .bottom, spacing: 0) {
                         // Native lists extend behind this inset and keep their
-                        // last row reachable. Message navigation owns its tab
-                        // bar so interactive back gestures retain one layout.
-                        if selectedTab != .messages && (selectedTab != .assistant || !hasOpenedAssistant) &&
+                        // last row reachable. Messages and Contacts place their
+                        // own bar inside the navigation root, below pushed pages.
+                        if selectedTab != .messages && selectedTab != .contacts &&
+                           (selectedTab != .assistant || !hasOpenedAssistant) &&
                            activeChatContact == nil && activeChatGroup == nil {
                             RootTabBar(
                                 selectedTab: $selectedTab,

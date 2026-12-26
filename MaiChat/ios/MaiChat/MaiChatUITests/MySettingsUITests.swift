@@ -805,6 +805,40 @@ final class MySettingsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["personal-profile-entry"].exists)
     }
 
+    @MainActor func testStudioComposerFromContactsOwnsBottomEdge() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test", "--owned-studio-contacts",
+                               "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launch(); defer { app.terminate() }
+        let contacts = app.buttons["好友列表"].firstMatch
+        XCTAssertTrue(contacts.waitForExistence(timeout: 10)); contacts.tap()
+        for id in ["studio-friend-fixture-mac", "studio-session-owned"] {
+            let item = app.descendants(matching: .any)[id].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 6)); item.tap()
+        }
+        let input = app.descendants(matching: .any)["studio-input"].firstMatch
+        let send = app.buttons["studio-send"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        capture(app, "studio-input-at-bottom")
+        XCTAssertFalse(app.buttons["云盘"].exists)
+        XCTAssertTrue(input.isHittable)
+        input.tap(); input.typeText("hello")
+        XCTAssertTrue(send.isHittable)
+        if app.keyboards.firstMatch.exists {
+            XCTAssertLessThanOrEqual(input.frame.maxY, app.keyboards.firstMatch.frame.minY + 1)
+        }
+        capture(app, "studio-input-typing")
+        send.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "收到 hello")).firstMatch.waitForExistence(timeout: 6))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["studio-session-owned"].firstMatch.waitForExistence(timeout: 4))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["云盘"].firstMatch.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["云盘"].firstMatch.isHittable)
+        capture(app, "studio-return-contacts")
+    }
+
     @MainActor func testRapidTabSwitchDoesNotReportCanceledFriendRefresh() {
         for phase in ["friends", "requests"] {
             let app = XCUIApplication()
