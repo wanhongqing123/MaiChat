@@ -11,6 +11,7 @@ struct StudioRoster: Decodable, Sendable {
         let platform: String
         let imUserId: String
         let expires: Int64
+        var transport: String? = nil
         var id: String { deviceId }
         var avatarPlatform: String {
             let value = platform.lowercased()
@@ -290,7 +291,7 @@ final class StudioInbox: ObservableObject {
 
     // 先核对 SDK 身份与任务，再请求下载地址。独立分享用单独的行，
     // 同一任务的多份附件各自去重，不改变任务终态或阻止迟到的结果。
-    func receiveFile(login: String, sender: String, envelope: StudioFileEnvelope, download: @escaping Download) {
+    func receiveFile(login: String, sender: String, envelope: StudioFileEnvelope, cached: StudioFile? = nil, download: Download? = nil) {
         let f = envelope.studio, a = f.from
         guard login == human, envelope.origin == "machine", f.kind == "attachment", f.to == .init(device: "owner", session: "inbox"),
               devices.contains(where: { $0.id == a.device && $0.imUserId == sender && $0.active }),
@@ -305,10 +306,17 @@ final class StudioInbox: ObservableObject {
             if sessions[a.device]?[a.session] == nil { sessions[a.device, default: [:]][a.session] = a.session }
         }
         seen[a, default: []].insert(f.id)
-        turns[a]?[index].attachments.append(SharedFile(id: f.id, text: f.text, info: envelope.attachment, retry: download))
+        // MaiIM has already verified the object. Persist it in the first
+        // transaction, before acknowledging, instead of staging a second copy.
+        turns[a]?[index].attachments.append(SharedFile(id: f.id, text: f.text, info: envelope.attachment,
+                                                       file: cached, retry: download))
         if visible != a { unread[a, default: 0] += 1 }
         save(a.device)
-        fetch(a, id: f.id)
+        if cached == nil { fetch(a, id: f.id) }
+    }
+
+    func confirmStored(_ address: Address) -> Bool {
+        storageError == nil || save(address.device)
     }
 
     func fetch(_ a: Address, id: String) {

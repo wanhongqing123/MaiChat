@@ -137,6 +137,7 @@ public:
         const QString& provider, quint64 generation) const;
     void setMediaServiceAccessProvider(std::function<QPair<QString, QString>()> provider);
     void setVideoCircleAccessProvider(std::function<DesktopVideoCircleAccess()> provider);
+    void setStudioRelay(StudioSessions::Relay relay) { studio_->setRelay(std::move(relay)); }
     void setStudioDevicesProvider(StudioSessions::Loader loader);
     void setFriendQrProvider(std::function<void(FriendQrCompletion)> provider);
     void setMaiChatAccountIdProvider(std::function<QString()> provider);

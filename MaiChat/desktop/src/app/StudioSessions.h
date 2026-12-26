@@ -1,5 +1,6 @@
 #pragma once
 #include "im/RemoteIMClient.h"
+#include "../../../MaiIM/MaiIM.h"
 #include <QJsonObject>
 #include <QMap>
 #include <QSet>
@@ -10,6 +11,8 @@ class StudioSessions final : public QObject {
     Q_OBJECT
   public:
     using Reply = std::function<void(QJsonObject, QString)>;
+    using Relay = std::function<void(QString, QJsonObject, std::function<void(int,QJsonObject)>)>;
+    void setRelay(Relay relay) { relay_ = std::move(relay); }
     using Loader = std::function<void(Reply)>;
     explicit StudioSessions(RemoteIMClient& client, QObject* parent = nullptr);
     void configure(QString owner, QString human, Loader loader);
@@ -47,6 +50,7 @@ class StudioSessions final : public QObject {
     struct Device {
         QString name, im, platform;
         qint64 expires;
+        bool native = false;
     };
     struct Catalog {
         QString id;
@@ -56,8 +60,20 @@ class StudioSessions final : public QObject {
     QString key(const QString& device, const QString& session) const;
     bool persist(const QString& key);
     void updateRoster(const QJsonObject& result, const QString& error);
+    void installRelay();
+    void poll(quint64 generation);
+    void drive(MaiIM::Step step, QString path, Reply done);
+    void sendToDevice(const QString& device, const QByteArray& data, const QString& path,
+                      const QString& name, RemoteIMCompletion done);
+    void acceptMail(const MaiIM::Message& message);
+    void acknowledge(const QString& id);
+    Relay relay_;
+    qint64 nextRoster_ = 0;
+    bool stored_ = true;
+    std::shared_ptr<MaiIM::Client> inbox_;
+    QJsonObject nativePeers_;
     void receive(const QString& login, const QString& sender, const QByteArray& bytes, const QString& url,
-                 const QString& name, qint64 size);
+                 const QString& name, qint64 size, const QJsonObject& mail = {});
     void completed(const QString& key, const QString& id, bool ok);
     void load(const QString& key);
     void commitRows(const QString& key, QJsonArray rows, bool incoming);

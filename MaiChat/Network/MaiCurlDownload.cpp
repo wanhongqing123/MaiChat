@@ -12,6 +12,8 @@
 #include <limits>
 #include <mutex>
 #include <new>
+#include <optional>
+#include <regex>
 #include <string>
 
 #ifdef _WIN32
@@ -64,7 +66,7 @@ size_t writeBytes(char* data, size_t size, size_t count, void* context) {
         transfer->tooLarge = true;
         return 0;
     }
-    if (length != 0 && std::fwrite(data, 1, length, transfer->file) != length) {
+    if (transfer->file && length != 0 && std::fwrite(data, 1, length, transfer->file) != length) {
         transfer->writeFailed = true;
         return 0;
     }
@@ -269,9 +271,9 @@ private:
 #endif
 };
 
-bool validOptions(const MaiDownloadOptions* options) {
-    return options && validUrl(options->url_utf8) && options->target_path_utf8 &&
-           *options->target_path_utf8 && options->max_bytes > 0 &&
+bool validOptions(const MaiDownloadOptions* options, bool upload, bool loopback) {
+    return options && (loopback || validUrl(options->url_utf8)) &&
+           (upload || (options->target_path_utf8 && *options->target_path_utf8)) && options->max_bytes > 0 &&
            options->max_bytes <= uint64_t((std::numeric_limits<curl_off_t>::max)()) &&
            (options->ca_pem || options->ca_pem_length == 0) &&
            !(options->ca_pem_length > 0 && options->ca_path_utf8 && *options->ca_path_utf8);
@@ -294,10 +296,11 @@ extern "C" void mai_download_cancel_destroy(MaiDownloadCancel* cancel) {
 static void downloadFile(const MaiDownloadOptions* options,
                          const MaiDownloadCancel* cancel,
                          MaiDownloadResult* result,
-                         uint64_t expectedBytes, bool replaceExisting) {
+                         uint64_t expectedBytes, bool replaceExisting,
+                         bool studio = false, const void* upload = nullptr, bool loopback = false) {
     if (!result) return;
     *result = {MAI_DOWNLOAD_INVALID_ARGUMENT, 0, 0, 0};
-    if (!validOptions(options)) return;
+    if (!validOptions(options, upload != nullptr, loopback)) return;
     if (!replaceExisting && (!expectedBytes || expectedBytes > options->max_bytes)) return;
     if (wasCanceled(cancel)) {
         result->status = MAI_DOWNLOAD_CANCELED;
@@ -313,12 +316,13 @@ static void downloadFile(const MaiDownloadOptions* options,
         return;
     }
 
-    TemporaryFile output(options->target_path_utf8);
-    if (!output.file()) {
+    std::optional<TemporaryFile> output;
+    if (!upload) output.emplace(options->target_path_utf8);
+    if (output && !output->file()) {
         result->status = MAI_DOWNLOAD_WRITE_ERROR;
         return;
     }
-    Transfer transfer{output.file(), options->max_bytes, 0, false, false, false, cancel};
+    Transfer transfer{output ? output->file() : nullptr, upload ? 16384 : options->max_bytes, 0, false, false, false, cancel};
     std::string currentUrl = options->url_utf8;
     for (int redirects = 0; redirects <= 3; ++redirects) {
         if (wasCanceled(cancel)) {
@@ -354,11 +358,23 @@ static void downloadFile(const MaiDownloadOptions* options,
             if (setup == CURLE_OK) setup = curl_easy_setopt(curl, key, value);
         };
         set(CURLOPT_URL, currentUrl.c_str());
-        set(CURLOPT_PROTOCOLS_STR, "https");
+        set(CURLOPT_PROTOCOLS_STR, loopback ? "http" : "https");
         set(CURLOPT_REDIR_PROTOCOLS_STR, "https");
         set(CURLOPT_FOLLOWLOCATION, 0L);
         set(CURLOPT_FAILONERROR, 1L);
-        set(CURLOPT_HTTPGET, 1L);
+        curl_slist* requestHeaders = nullptr;
+        if (upload) {
+            // The signed PUT commits content length and rejects overwrites.
+            for (const auto* line : {"Content-Type: application/octet-stream", "x-oss-forbid-overwrite: true", "Expect:"}) {
+                auto* next = curl_slist_append(requestHeaders, line);
+                if (!next) { setup = CURLE_OUT_OF_MEMORY; break; }
+                requestHeaders = next;
+            }
+            set(CURLOPT_HTTPHEADER, requestHeaders);
+            set(CURLOPT_POSTFIELDSIZE_LARGE, curl_off_t(options->max_bytes));
+            set(CURLOPT_POSTFIELDS, upload);
+            set(CURLOPT_CUSTOMREQUEST, "PUT");
+        } else set(CURLOPT_HTTPGET, 1L);
         set(CURLOPT_CONNECTTIMEOUT_MS,
             long(options->connect_timeout_ms > 0 ? options->connect_timeout_ms : 10000));
         const long transferTimeoutMs = long(options->transfer_timeout_ms > 0
@@ -415,6 +431,7 @@ static void downloadFile(const MaiDownloadOptions* options,
             curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpStatus);
         }
         curl_easy_cleanup(curl);
+        curl_slist_free_all(requestHeaders);
         result->http_status = httpStatus;
         result->curl_code = int(code);
         result->bytes = transfer.bytes;
@@ -422,7 +439,7 @@ static void downloadFile(const MaiDownloadOptions* options,
             result->status = MAI_DOWNLOAD_CANCELED;
             break;
         }
-        if (transfer.redirecting && !headers.location.empty()) {
+        if (!studio && transfer.redirecting && !headers.location.empty()) {
             const std::string nextUrl = redirectedUrl(currentUrl, headers.location);
             if (nextUrl.empty() || redirects == 3) {
                 result->status = MAI_DOWNLOAD_HTTP_ERROR;
@@ -442,11 +459,14 @@ static void downloadFile(const MaiDownloadOptions* options,
             result->status = MAI_DOWNLOAD_HTTP_ERROR;
         } else if (code != CURLE_OK) {
             result->status = MAI_DOWNLOAD_NETWORK_ERROR;
+        } else if (upload) {
+            result->bytes = options->max_bytes;
+            result->status = MAI_DOWNLOAD_OK;
         } else if (transfer.bytes == 0) {
             result->status = MAI_DOWNLOAD_EMPTY_BODY;
         } else if (expectedBytes && transfer.bytes != expectedBytes) {
             result->status = MAI_DOWNLOAD_SIZE_MISMATCH;
-        } else if (!output.commit(replaceExisting)) {
+        } else if (!output->commit(replaceExisting)) {
             result->status = MAI_DOWNLOAD_WRITE_ERROR;
         } else {
             result->status = MAI_DOWNLOAD_OK;
@@ -466,4 +486,25 @@ extern "C" void mai_download_new_file(const MaiDownloadOptions* options,
                                        const MaiDownloadCancel* cancel,
                                        MaiDownloadResult* result) {
     downloadFile(options, cancel, result, expectedBytes, false);
+}
+
+// Signed resource links can only point to the configured test loopback or a
+// private Studio object. Never let an attachment select an arbitrary URL.
+extern "C" void mai_studio_transfer(const MaiDownloadOptions* options, const void* upload,
+                                     uint16_t loopbackPort, MaiDownloadResult* result) {
+    if (!result) return;
+    *result = {MAI_DOWNLOAD_INVALID_ARGUMENT, 0, 0, 0};
+    if (!options || !options->url_utf8 || options->max_bytes > 20 * 1024 * 1024 ||
+        std::strlen(options->url_utf8) > 16384) return;
+    const std::string url(options->url_utf8);
+    if (loopbackPort) {
+        const auto prefix = "http://127.0.0.1:" + std::to_string(loopbackPort) + "/__test/object/";
+        if (url.compare(0, prefix.size(), prefix) ||
+            !std::regex_match(url.substr(prefix.size()), std::regex("[A-Za-z0-9_-]{43}"))) return;
+    } else {
+        static const std::regex object(
+            R"(^https://[a-z0-9-]{3,63}\.oss-[a-z0-9-]{1,48}\.aliyuncs\.com/studio-mail/[a-z0-9_-]{3,32}/[0-9a-f-]{36}\.bin\?)");
+        if (!std::regex_search(url, object)) return;
+    }
+    downloadFile(options, nullptr, result, options->max_bytes, true, true, upload, loopbackPort != 0);
 }

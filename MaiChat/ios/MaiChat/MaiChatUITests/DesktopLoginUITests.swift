@@ -3,6 +3,113 @@ import XCTest
 import CryptoKit
 
 final class DesktopLoginUITests: XCTestCase {
+    // The test process acts only as the other end of the wire. The app
+    // approves, polls, uploads and ACKs via the production Swift/SDK bridge.
+    @MainActor func testStudioMaiIMDelivery() async throws {
+        continueAfterFailure = false
+        guard let port = ProcessInfo.processInfo.environment["MAICHAT_STUDIO_TEST_PORT"],
+              UInt16(port) != nil else { throw XCTSkip("需要本机 Studio 服务") }
+        let base = "http://127.0.0.1:" + port + "/v1/auth/studio/"
+        let device = UUID().uuidString
+        var token = ""
+        func post(_ path: String, _ body: [String:Any]) async throws -> [String:Any] {
+            var request = URLRequest(url: URL(string:base+path)!)
+            request.httpMethod = "POST"
+            request.setValue("application/json",forHTTPHeaderField:"Content-Type")
+            if !token.isEmpty { request.setValue("Bearer " + token, forHTTPHeaderField:"Authorization") }
+            request.httpBody = try JSONSerialization.data(withJSONObject:body)
+            let (data,response) = try await URLSession.shared.data(for:request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode,200)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? [String:Any])
+        }
+        func b64(_ data: Data) -> String {
+            data.base64EncodedString().replacingOccurrences(of:"+",with:"-").replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:"=",with:"")
+        }
+        let proof = Data((0..<32).map { _ in UInt8.random(in:0...255) })
+        let response = try await post("request",["app_id":"maistudio","device_id":device,"platform":"windows",
+            "device_name":"Owned PC","code_challenge":b64(Data(SHA256.hash(data:proof))),"maiim_version":1,"maiim_required":true])
+        let id = try XCTUnwrap(response["request_id"] as? String)
+        let app = XCUIApplication()
+        app.launchArguments = ["--studio-loopback-ui-test","--studio-maiim-test"]
+        app.launchEnvironment["MAICHAT_LOCAL_UI_PHONE"]="studio-mock"
+        app.launchEnvironment["MAICHAT_LOCAL_UI_AUTH_PORT"]=port
+        app.launchEnvironment["MAICHAT_LOCAL_UI_DESKTOP_QR"]="maichat://auth/studio?request_id="+id
+        app.launch()
+        defer { app.terminate() }
+        func tap(_ name:String) {
+            let node=app.descendants(matching:.any)[name].firstMatch
+            XCTAssertTrue(node.waitForExistence(timeout:12))
+            node.tap()
+        }
+        tap("模拟识别二维码")
+        tap("desktop-login-approve")
+        XCTAssertTrue(app.staticTexts["已允许电脑登录"].waitForExistence(timeout:8))
+        let claim=try await post("claim",["app_id":"maistudio","device_id":device,"request_id":id,"verifier":b64(proof)])
+        let im=try XCTUnwrap(claim["im"] as? [String:Any])
+        XCTAssertEqual(im["transport"] as? String,"maiim")
+        token=try XCTUnwrap(im["token"] as? String)
+        tap("返回消息")
+        tap("studio-friend-"+device)
+        func read() async throws -> [String:Any] {
+            for _ in 0..<40 {
+                let data=try await post("maiim/poll",[:])
+                if let item=(data["messages"] as? [[String:Any]])?.first {
+                    _=try await post("maiim/ack",["ids":[try XCTUnwrap(item["id"] as? String)]])
+                    return item
+                }
+                try await Task.sleep(for:.milliseconds(200))
+            }
+            throw NSError(domain:"Missing delivery",code:1)
+        }
+        func answer(_ kind:String,_ room:String,_ text:String,_ input:[String:Any]) async throws {
+            let frame=try XCTUnwrap(input["frame"] as? [String:Any])
+            let reply:[String:Any]=["ns":"maistudio.session","v":1,"id":UUID().uuidString,"kind":kind,
+                "from":["device":device,"session":room],"to":["device":"owner","session":"inbox"],
+                "text":text,"replyTo":try XCTUnwrap(frame["id"] as? String)]
+            _=try await post("maiim/send",["frame":reply])
+        }
+        let list=try await read()
+        try await answer("session","fixture","Owned room",list)
+        try await answer("end","catalog","done",list)
+        tap("studio-session-fixture")
+        tap("studio-input")
+        app.descendants(matching:.any)["studio-input"].firstMatch.typeText("owned text")
+        tap("studio-send")
+        let input=try await read()
+        XCTAssertEqual((input["frame"] as? [String:Any])?["text"] as? String,"owned text")
+        try await answer("receipt","fixture","ok",input)
+        try await answer("result","fixture","owned-complete",input)
+        XCTAssertTrue(app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS %@", "owned-complete")).firstMatch.waitForExistence(timeout:10))
+        tap("展开更多功能")
+        tap("联调文件")
+        tap("studio-send")
+        let file=try await read()
+        let link=try await post("maiim/download",["file_id":try XCTUnwrap(file["file_id"] as? String)])
+        let url=try XCTUnwrap(link["read_url"] as? String)
+        XCTAssertTrue(url.hasPrefix("http://127.0.0.1:"+port+"/__test/object/"))
+        let (body,_)=try await URLSession.shared.data(from:URL(string:url)!)
+        XCTAssertEqual(body.count,(file["attachment"] as? [String:Any])?["size"] as? Int)
+        // Use a distinct object for the return path. No account bearer is sent
+        // to the signed object URL and the phone's ordinary inbox opens it.
+        let meta: [String:Any] = ["name":"owned-reply.txt","kind":"file","size":body.count]
+        let plan = try await post("maiim/upload",["attachment":meta])
+        let putURL = try XCTUnwrap(plan["upload_url"] as? String)
+        guard putURL.hasPrefix("http://127.0.0.1:"+port+"/__test/object/") else { return XCTFail("invalid fixture URL") }
+        var put = URLRequest(url:try XCTUnwrap(URL(string:putURL)))
+        put.httpMethod = "PUT"
+        put.allHTTPHeaderFields = plan["upload_headers"] as? [String:String]
+        let (_,up) = try await URLSession.shared.upload(for:put,from:body)
+        XCTAssertEqual((up as? HTTPURLResponse)?.statusCode,200)
+        let request = try XCTUnwrap(file["frame"] as? [String:Any])
+        let reply:[String:Any] = ["ns":"maistudio.session","v":1,"kind":"attachment","id":UUID().uuidString,
+            "text":"owned return","replyTo":try XCTUnwrap(request["id"] as? String),
+            "to":["device":"owner","session":"inbox"],"from":["device":device,"session":"fixture"]]
+        _ = try await post("maiim/send",["frame":reply,"file_id":try XCTUnwrap(plan["file_id"] as? String),"attachment":meta])
+        XCTAssertTrue(app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS %@", "owned-reply.txt")).firstMatch.waitForExistence(timeout:12))
+        let evidence=XCTAttachment(screenshot:app.screenshot())
+        evidence.name="studio-native-chat";evidence.lifetime = .keepAlways;add(evidence)
+    }
+
     // 用临时验证值驱动真正的扫码和确认页，测试进程只连接本机模拟服务。
     @MainActor func testStudioLoopbackScanner() async throws {
         continueAfterFailure = false

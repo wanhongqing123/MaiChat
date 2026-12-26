@@ -61,10 +61,16 @@ int requestRow(const QJsonArray& rows, const QString& id) {
 } // namespace
 
 StudioSessions::StudioSessions(RemoteIMClient& client, QObject* parent) : QObject(parent), client_(client) {
-    connect(&client_, &RemoteIMClient::studioReceived, this, &StudioSessions::receive);
+    connect(&client_, &RemoteIMClient::studioReceived, this,
+        [this](QString login,QString sender,QByteArray data,QString url,QString name,qint64 size) {
+            receive(login,sender,data,url,name,size);
+        });
 }
 
 void StudioSessions::configure(QString owner, QString human, Loader loader) {
+    nextRoster_ = 0;
+    inbox_.reset();
+    nativePeers_ = {};
     loader_ = std::move(loader);
     ++generation_;
     ++refreshID_;
@@ -87,6 +93,8 @@ void StudioSessions::configure(QString owner, QString human, Loader loader) {
     root_ = base + "/Studio/" + digest(owner + "/" + human);
     if (!QDir().mkpath(root_))
         root_.clear();
+    if (relay_ && loader_ && !root_.isEmpty())
+        QTimer::singleShot(1000,this,[this,g=generation_]{poll(g);});
 }
 
 bool StudioSessions::active(const QString& device) const {
@@ -123,6 +131,7 @@ void StudioSessions::updateRoster(const QJsonObject& r, const QString& error) {
     if (!error.isEmpty() || r["app_id"] != "maistudio" || r["owner_id"] != owner_ || r["human"] != human_ ||
         r["mock"].toBool() || !r["devices"].isArray()) {
         devices_.clear();
+        installRelay();
         pending_.clear();
         selected_.clear();
         device_.clear();
@@ -145,14 +154,16 @@ void StudioSessions::updateRoster(const QJsonObject& r, const QString& error) {
             emit changed();
             return;
         }
-        fresh.insert(id, {obj["device_name"].toString(), im, obj["platform"].toString(), expires});
+        fresh.insert(id, {obj["device_name"].toString(), im, obj["platform"].toString(), expires, obj["transport"]=="maiim"});
         peers.insert(im);
     }
     for (const auto& id : pending_.keys()) {
         if (!fresh.contains(id) || fresh.value(id).im != devices_.value(id).im)
             pending_.remove(id);
     }
+    nextRoster_ = now() + 30000;
     devices_ = fresh;
+    installRelay();
     for (auto it = rooms_.begin(); it != rooms_.end();) {
         auto dev = it.value()["device"].toString();
         if (!active(dev) || devices_[dev].im != it.value()["im"].toString())
@@ -264,7 +275,7 @@ void StudioSessions::list(const QString& device) {
         }
     };
     QTimer::singleShot(12000, this, fail);
-    client_.sendStudio(devices_[device].im, encode(f), {}, {}, [fail](bool ok, const QString&) {
+    sendToDevice(device, encode(f), {}, {}, [fail](bool ok, const QString&) {
         if (!ok)
             fail();
     });
@@ -339,7 +350,7 @@ void StudioSessions::commitRows(const QString& id, QJsonArray rows, bool incomin
     r["rows"] = rows;
     if (incoming && (!reading_ || id != selected_))
         r["unread"] = r["unread"].toInt() + 1;
-    persist(id);
+    stored_ = persist(id);
     emit changed();
 }
 
@@ -389,8 +400,8 @@ QString StudioSessions::send(QString text, const QString& path, bool image) {
             QFile::remove(owned);
         return tr("发送前无法保存会话");
     }
-    client_.sendStudio(
-        devices_[device_].im, data, owned, name,
+    sendToDevice(
+        device_, data, owned, name,
         [self = QPointer<StudioSessions>(this), g = generation_, k, id](bool ok, const QString&) {
             if (self && self->generation_ == g)
                 self->completed(k, id, ok);
@@ -453,13 +464,13 @@ QList<RemoteIMMessage> StudioSessions::messages() const {
 }
 
 void StudioSessions::receive(const QString& login, const QString& sender, const QByteArray& bytes,
-                             const QString& url, const QString& name, qint64 size) {
+                             const QString& url, const QString& name, qint64 size, const QJsonObject& mail) {
     if (human_.isEmpty() || login != human_ || bytes.size() > 10000 || !bytes.isValidUtf8())
         return;
     if (refreshing_ && devices_.isEmpty()) {
         if (waitingForRoster_.size() < 128)
-            waitingForRoster_.push_back([this, login, sender, bytes, url, name, size] {
-                receive(login, sender, bytes, url, name, size);
+            waitingForRoster_.push_back([this, login, sender, bytes, url, name, size, mail] {
+                receive(login, sender, bytes, url, name, size, mail);
             });
         return;
     }
@@ -472,7 +483,7 @@ void StudioSessions::receive(const QString& login, const QString& sender, const 
     const auto reply = f["replyTo"].toString();
     if (from.size() != 2 || to.size() != 2 || to["device"] != "owner" || to["session"] != "inbox" ||
         f["ns"] != "maistudio.session" || f["v"].toInt() != 1 || !validId(id) || !validId(session) ||
-        !active(dev) || devices_.value(dev).im != sender || text.trimmed().isEmpty() ||
+        !active(dev) || devices_.value(dev).native != !mail.isEmpty() || devices_.value(dev).im != sender || text.trimmed().isEmpty() ||
         text.toUtf8().size() > 8000 || (f.contains("replyTo") && !validId(reply)))
         return;
     if (!file && kind == "changed" && reply.isEmpty() && session == "catalog") {
@@ -519,12 +530,18 @@ void StudioSessions::receive(const QString& login, const QString& sender, const 
     // A phone and a PC share owner/inbox. Only the installation with the
     // matching persisted request in this exact session owns a correlated reply.
     const int index = requestRow(rows, reply);
-    if (index < 0 && !(file && !f.contains("replyTo")))
+    if (index < 0 && !(file && !f.contains("replyTo"))) {
+        // Another owner installation originated the request. No local
+        // attachment is needed, and the other device keeps its own receipt.
+        if (file && !mail.isEmpty()) acknowledge(mail["id"].toString());
         return;
+    }
     for (auto entry : rows) {
         const auto item = entry.toObject();
-        if ((!item["out"].toBool() && item["id"] == id) || item["lastEvent"] == id)
+        if ((!item["out"].toBool() && item["id"] == id) || item["lastEvent"] == id) {
+            if (file && !mail.isEmpty() && persist(k)) acknowledge(mail["id"].toString());
             return;
+        }
     }
     QJsonObject incoming{{"id", id}, {"text", text}, {"time", now()}, {"replyTo", reply}};
     if (file) {
@@ -544,10 +561,8 @@ void StudioSessions::receive(const QString& login, const QString& sender, const 
         downloading_.insert(token);
         incoming["path"] = target;
         incoming["attachment"] = info;
-        client_.downloadStudio(
-            url, target, size,
-            [self = QPointer<StudioSessions>(this), g = generation_, k, token, dev, sender, session, target,
-             name, type, size, incoming](bool ok, const QString&) {
+        auto finished = [self = QPointer<StudioSessions>(this), g = generation_, k, token, dev, sender, session, target,
+             name, type, size, incoming, mail](bool ok, const QString&) {
                 if (!self || g != self->generation_)
                     return;
                 self->downloading_.remove(token);
@@ -565,7 +580,11 @@ void StudioSessions::receive(const QString& login, const QString& sender, const 
                 auto latest = room["rows"].toArray();
                 latest.append(incoming);
                 self->commitRows(k, latest, true);
-            });
+                if (!mail.isEmpty() && self->stored_) self->acknowledge(mail["id"].toString());
+            };
+        if (mail.isEmpty()) client_.downloadStudio(url,target,size,finished);
+        else if (inbox_) drive(inbox_->DownloadFile({encode(mail).toStdString()}),target,
+            [finished](QJsonObject,QString error){ finished(error.isEmpty(),error); });
         return;
     }
     auto request = rows[index].toObject();

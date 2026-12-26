@@ -257,6 +257,7 @@ add_library(maichat_mobile STATIC
   MaiMobileModelRetryState.cpp
   MaiAppStorageBridge.cpp
   MaiLocalInference.cpp
+  ../MaiIM/MaiIM.cpp
   ../SessionSync/MaiSessionSyncSocket.cpp
   ../SessionSync/MaiSessionSyncC.cpp
   ../Media/MaiGraphicsPresenter.cpp

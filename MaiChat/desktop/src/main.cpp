@@ -253,6 +253,9 @@ int main(int argc, char* argv[]) {
         auth.fetchFriendQr(std::move(completion));
     });
     window.setMaiChatAccountIdProvider([&auth] { return auth.maiChatAccountId(); });
+    window.setStudioRelay([&auth](QString action,QJsonObject body,auto done){
+        auth.studioRequest(action,body,std::move(done));
+    });
     window.setStudioDevicesProvider([&auth](StudioSessions::Reply done) {
         auth.fetchStudioDevices(std::move(done));
     });

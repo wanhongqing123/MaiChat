@@ -68,6 +68,12 @@ void mai_download_cancel_request(MaiDownloadCancel* cancel);
 // One handle may cancel several concurrent transfers. Destroy it only after
 // every mai_download_file call using it has returned.
 void mai_download_cancel_destroy(MaiDownloadCancel* cancel);
+// Studio OSS transfer, no redirect or account credentials. A non-null upload
+// points to exactly max_bytes readable bytes. GET publishes only that length.
+// loopback_port is zero except in explicitly configured local test fixtures.
+void mai_studio_transfer(const MaiDownloadOptions* options, const void* upload,
+                         uint16_t loopback_port, MaiDownloadResult* result);
+
 
 // Synchronous. Run on a background thread. A successful call atomically
 // publishes target_path_utf8; every failure removes only its private temp file.

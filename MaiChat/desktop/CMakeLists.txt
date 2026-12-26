@@ -552,6 +552,7 @@ if(WIN32)
   target_link_libraries(maichat_host_connector PRIVATE ws2_32)
 endif()
 
+add_subdirectory(../MaiIM maiim-sdk)
 add_library(remote_im_desktop_ui
   resources/resources.qrc
   src/app/DesktopPasswordChangeRequests.h
@@ -570,6 +571,7 @@ add_library(remote_im_desktop_ui
   src/ui/LoginDialog.cpp
   src/ui/MainWindow.h
   src/app/StudioSessions.cpp
+  src/app/StudioMaiIM.cpp
   src/app/StudioSessions.h
   src/ui/MainWindow.cpp
   src/ui/FriendSessionsDialog.cpp
@@ -624,7 +626,7 @@ target_link_libraries(remote_im_desktop_ui PUBLIC remote_im_desktop_app remote_i
   maichat_conversation_protocol
   maichat_agent maichat_conversation_presentation Qt6::Widgets Qt6::Svg
   maichat_pdf_preview)
-target_link_libraries(remote_im_desktop_ui PRIVATE Qt6::Concurrent CURL::libcurl maichat_host_connector)
+target_link_libraries(remote_im_desktop_ui PRIVATE MaiIM::MaiIM Qt6::Concurrent CURL::libcurl maichat_host_connector)
 target_link_libraries(remote_im_desktop_ui PRIVATE maichat_image_presentation)
 target_link_libraries(remote_im_desktop_ui PRIVATE mai_video_circle_client
   mai_cloud_drive_client mai_curl_download mai_cloud_vod)

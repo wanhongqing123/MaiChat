@@ -924,11 +924,22 @@ std::function<QString()> DesktopAuthClient::sessionSyncAccessTokenProvider() con
     };
 }
 
+// The account transport alone supplies the bearer. Signed object links
+// are processed separately by the shared transfer library.
+void DesktopAuthClient::studioRequest(QString action,QJsonObject body,std::function<void(int,QJsonObject)> done) {
+    const auto generation=accountGeneration_;
+    authorizedRequest("auth/studio/maiim/"+action, "POST", body,
+        [this,generation,done](const HttpResult& r){
+            if (generation!=accountGeneration_) return done(401,{});
+            done(r.status,r.body);
+        });
+}
+
 // Studio roster is bearer-scoped. Reject a reply from another login, even
 // if the account changes while credentials are being refreshed.
 void DesktopAuthClient::fetchStudioDevices(std::function<void(QJsonObject, QString)> done) {
     const auto owner = accountId_, human = userId_;
-    authorizedRequest("auth/studio/devices", "GET", {}, [this, owner, human, done](const HttpResult& r) {
+    const auto accept = [this, owner, human, done](const HttpResult& r) {
         if (owner.isEmpty() || owner != accountId_ || human != userId_ ||
             r.status != 200 || r.body["owner_id"].toString() != owner || r.body["human"].toString() != human ||
             r.body["mock"].toBool()) {
@@ -936,6 +947,11 @@ void DesktopAuthClient::fetchStudioDevices(std::function<void(QJsonObject, QStri
             return;
         }
         done(r.body, {});
+    };
+    authorizedRequest("auth/studio/maiim/roster","POST",{},[this,owner,human,accept](const HttpResult& response) {
+        if (response.status==404 && owner==accountId_ && human==userId_)
+            return authorizedRequest("auth/studio/devices","GET",{},accept);
+        accept(response);
     });
 }
 
