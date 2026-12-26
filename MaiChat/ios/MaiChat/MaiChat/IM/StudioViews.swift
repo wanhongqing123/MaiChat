@@ -129,17 +129,98 @@ private struct StudioSessionIcon: View {
     }
 }
 
+// A recent item points back to the original device and session. Never add
+// a workstation to the friend store or copy its messages into ordinary IM.
+struct StudioRecent: Identifiable {
+    let address: StudioInbox.Address
+    let device: StudioRoster.Device
+    let number: Int?
+    let title: String
+    let preview: String
+    let date: Date
+    let unread: Int
+    var id: String { "studio/" + address.device + "/" + address.session }
+}
+
+extension StudioInbox {
+    var recentItems: [StudioRecent] {
+        let active = Dictionary(uniqueKeysWithValues: friends.filter { $0.device.active }.map { ($0.id, $0) })
+        return turns.compactMap { address, history in
+            guard let friend = active[address.device], let name = sessions[address.device]?[address.session]
+            else { return nil }
+            var latest: (Date, String)?
+            func include(_ date: Date, _ text: String) {
+                if let latest, latest.0 > date { return }
+                latest = (date, text)
+            }
+            // A reply or incoming file may belong to an earlier input.
+            for turn in history {
+                if !turn.standalone {
+                    if let file = turn.upload {
+                        let label = file.voiceDuration != nil ? "[语音]" :
+                            file.info.kind == "image" ? "[图片]" : "[文件] " + file.info.name
+                        include(turn.date, label)
+                    } else { include(turn.date, turn.input) }
+                }
+                for attachment in turn.attachments {
+                    let label = attachment.file?.voiceDuration != nil ? "[语音]" :
+                        attachment.info.kind == "image" ? "[图片]" : "[文件] " + attachment.info.name
+                    include(attachment.date, label)
+                }
+                if let result = turn.response { include(turn.replyDate ?? turn.date, result) }
+            }
+            guard let (date, text) = latest else { return nil }
+            let computer = friend.device.deviceName.isEmpty ? friend.device.platform : friend.device.deviceName
+            let title = (name.isEmpty ? address.session : name) + " · " + computer
+            let preview = String(text.prefix(160)).split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+            return StudioRecent(address: address, device: friend.device, number: friend.number,
+                title: title, preview: preview, date: date, unread: unread[address] ?? 0)
+        }
+    }
+}
+
+// Both entry points use StudioConversationView, including draft restoration,
+// per-installation authorization, file transfer, receipts and read handling.
+struct StudioRecentDetail: View {
+    @ObservedObject var inbox: StudioInbox
+    let item: StudioRecent
+    let back: () -> Void
+
+    private var available: Bool {
+        inbox.devices.contains { $0.active && $0.sameAuthorization(item.device) } &&
+            inbox.sessions[item.address.device]?[item.address.session] != nil
+    }
+
+    var body: some View {
+        if available {
+            NavigationStack {
+                StudioConversationView(inbox: inbox, address: item.address)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Button(action: back) { Image(systemName: "chevron.left") }
+                                .accessibilityLabel("返回会话列表")
+                                .accessibilityIdentifier("studio-recent-back")
+                        }
+                    }
+            }
+        } else {
+            Color.clear.onAppear(perform: back)
+        }
+    }
+}
+
 private struct StudioSessionsView: View {
     let nickname: String
     @ObservedObject var inbox: StudioInbox
     let device: StudioRoster.Device
+    @State private var manualRefresh = false
 
     var body: some View {
         List {
             if !device.active {
                 Text("设备授权已过期，请重新扫码。")
-            } else if inbox.loading(device.id) {
-                ProgressView("正在获取会话")
+            } else if inbox.loading(device.id) && inbox.sessions[device.id] == nil {
+                ProgressView("正在获取会话").accessibilityIdentifier("studio-loading")
             } else if let error = inbox.errors[device.id] {
                 Text(error)
             } else if inbox.sessions[device.id]?.isEmpty == true {
@@ -164,10 +245,20 @@ private struct StudioSessionsView: View {
         .navigationTitle(inbox.friendName(device, nickname: nickname))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            Button { inbox.list(device.id) } label: { Label("刷新会话", systemImage: "arrow.clockwise") }
-                .disabled(inbox.loading(device.id))
+            Button {
+                manualRefresh = true
+                inbox.list(device.id)
+            } label: {
+                if manualRefresh && inbox.loading(device.id) {
+                    ProgressView().accessibilityLabel("正在刷新会话")
+                } else { Label("刷新会话", systemImage: "arrow.clockwise") }
+            }
+            .disabled(inbox.loading(device.id) || !device.active)
         }
-        .onAppear { inbox.list(device.id) }
+        // A return to the directory refreshes in place. A cached list,
+        // including an empty one, keeps the same row positions.
+        .onChange(of: inbox.loading(device.id)) { if !$0 { manualRefresh = false } }
+        .onAppear { manualRefresh = false; inbox.list(device.id) }
     }
 }
 

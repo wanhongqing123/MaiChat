@@ -201,7 +201,12 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     let sessionSharing: SessionSharing?
     private var chatPollTask: Task<Void, Never>?
     private let workstation: any WorkstationChannel
-    let studioInbox = StudioInbox(storageRoot: StudioInbox.localStorage)
+    let studioInbox: StudioInbox = {
+        #if DEBUG && targetEnvironment(simulator)
+        if StudioContactUITest.enabled { return StudioInbox() }
+        #endif
+        return StudioInbox(storageRoot: StudioInbox.localStorage)
+    }()
     private let accountAuth = MaiChatAuthClient.shared
     private var accountInvalidationObservers: AccountInvalidationObservers?
     private var isHandlingAccountInvalidation = false

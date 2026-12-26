@@ -852,6 +852,7 @@ private struct InitialLoginView: View {
 }
 
 private struct CompactTabBar: View {
+    @State private var studioUnread = 0
     @ObservedObject private var notificationCenter = RemoteIMSystemNotificationCenter.shared
     @Binding var selectedTab: AppTab
     let openAssistant: () -> Void
@@ -865,7 +866,7 @@ private struct CompactTabBar: View {
                 imageName: "NavMessages",
                 accent: AppNavigationIconStyle.gradient,
                 selected: selectedTab == .messages,
-                badgeCount: appState.totalUnreadCount
+                badgeCount: appState.totalUnreadCount + studioUnread
             ) {
                 selectedTab = .messages
             }
@@ -907,6 +908,9 @@ private struct CompactTabBar: View {
         }
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity)
+        .onReceive(appState.studioInbox.$unread) { counts in
+            studioUnread = counts.values.reduce(0, +)
+        }
         .remoteIMBarGeometryProbe("im-list-bottom-bar-frame")
         .remoteIMBarBackground(edges: .bottom,
             opacity: selectedTab == .messages || selectedTab == .assistant

@@ -582,12 +582,11 @@ struct VoiceHoldUITestRoot: View {
 // Use the real Contacts navigation stack and tab bar with a local roster.
 // Only the workstation's responses are provided by the fixture.
 @MainActor
-struct StudioContactUITestRows: View {
-    @StateObject private var inbox = makeInbox()
+enum StudioContactUITest {
+    static var enabled: Bool { ProcessInfo.processInfo.arguments.contains("--owned-studio-contacts") }
 
-    private static func makeInbox() -> StudioInbox {
-        let inbox = StudioInbox(storageRoot: FileManager.default.temporaryDirectory
-            .appendingPathComponent("studio-contact-" + UUID().uuidString, isDirectory: true))
+    static func prepare(_ inbox: StudioInbox) {
+        guard inbox.devices.isEmpty else { return }
         let device = StudioRoster.Device(deviceId: "fixture-mac", deviceName: "Mac",
             platform: "mac", imUserId: "ms_fixture", expires: Int64(Date().timeIntervalSince1970 * 1000) + 600000)
         try? inbox.install(.init(appId: "maistudio", ownerId: "tester", human: "human",
@@ -601,6 +600,10 @@ struct StudioContactUITestRows: View {
                 inbox?.receive(login: login, sender: sender, frame: try StudioSessionFrame.decode(frame.encoded()))
             }
             if request.kind == "list" {
+                if inbox?.sessions[request.to.device] != nil {
+                    try await Task.sleep(for: .seconds(4))
+                }
+                try reply("session", "unused", "未交谈的会话")
                 try reply("session", "owned", "MaiChat")
                 try reply("end", "catalog", "done")
             } else if request.kind == "input" {
@@ -608,11 +611,6 @@ struct StudioContactUITestRows: View {
                 try reply("result", "owned", "收到 " + request.text)
             }
         }
-        return inbox
-    }
-
-    var body: some View {
-        StudioFriendRows(nickname: "小麦", inbox: inbox)
     }
 }
 #endif

@@ -360,8 +360,8 @@ private struct ContactList: View {
             List {
                 Group {
                     #if DEBUG && targetEnvironment(simulator)
-                    if ProcessInfo.processInfo.arguments.contains("--owned-studio-contacts") {
-                        StudioContactUITestRows()
+                    if StudioContactUITest.enabled {
+                        StudioFriendRows(nickname: "小麦", inbox: studio)
                     }
                     #endif
                     if appState.hasUnifiedAccount {
@@ -421,6 +421,9 @@ private struct ContactList: View {
             .background(AppAppearance.groupedPage)
             .listStyle(.plain)
             .task(id: appState.maiChatAccountID) {
+                #if DEBUG && targetEnvironment(simulator)
+                if StudioContactUITest.enabled { StudioContactUITest.prepare(studio); return }
+                #endif
                 if appState.hasUnifiedAccount { try? await appState.refreshStudioDevices() }
             }
             .refreshable {

@@ -492,6 +492,8 @@ struct ChatView: View {
     let bottomBar: AnyView
     @State private var searchTargetMessageID: UUID?
     @State private var isMessageActionsOpen = false
+    @State private var activeStudio: StudioRecent?
+    @State private var studioVisit = UUID()
     @StateObject private var landscapeArrival = ChatNavigationArrival()
     @EnvironmentObject private var appState: RemoteIMAppState
 
@@ -526,8 +528,9 @@ struct ChatView: View {
                     root: AnyView(conversationRoot),
                     detail: detail,
                     selectionID: (canPresentGroup ? activeGroup.map { "group:\($0.groupID)" } : nil)
-                        ?? (canPresentContact ? activeContact?.userID : nil),
+                        ?? (canPresentContact ? activeContact?.userID : activeStudio?.id),
                     onPop: {
+                        activeStudio = nil
                         activeContact = nil
                         activeGroup = nil
                     }
@@ -546,7 +549,10 @@ struct ChatView: View {
                   !joinedGroupIDs.contains(activeGroup.groupID) else { return }
             self.activeGroup = nil
         }
+        .onChange(of: activeContact?.userID) { if $0 != nil { activeStudio = nil } }
+        .onChange(of: activeGroup?.groupID) { if $0 != nil { activeStudio = nil } }
         .onChange(of: appState.chatState.ownerUserID) { _ in
+            activeStudio = nil
             activeContact = nil
             activeGroup = nil
         }
@@ -557,7 +563,14 @@ struct ChatView: View {
             ConversationListView(
                     activeContact: $activeContact,
                     activeGroup: $activeGroup,
-                    searchTargetMessageID: $searchTargetMessageID
+                    searchTargetMessageID: $searchTargetMessageID,
+                    studio: appState.studioInbox,
+                    openStudio: { item in
+                        activeContact = nil
+                        activeGroup = nil
+                        studioVisit = UUID()
+                        activeStudio = item
+                    }
                 )
                 .safeAreaInset(edge: .top, spacing: 0) {
                     HeaderView(isActionsOpen: $isMessageActionsOpen, showRemoteDesktop: showRemoteDesktop)
@@ -619,6 +632,13 @@ struct ChatView: View {
         if let activeGroup, canPresentGroup {
             return AnyView(GroupChatDetailView(group: activeGroup, activeGroup: $activeGroup)
                 .environmentObject(appState))
+        }
+        if !canPresentContact, let item = activeStudio {
+            // The contact directory can change the same draft between visits.
+            // Keep the controller cache but restore from the inbox on re-entry.
+            return AnyView(StudioRecentDetail(inbox: appState.studioInbox, item: item) {
+                if activeStudio?.id == item.id { activeStudio = nil }
+            }.id(studioVisit).environmentObject(appState))
         }
         guard let activeContact, canPresentContact else { return nil }
         return AnyView(ChatDetailView(
@@ -1131,11 +1151,13 @@ struct GroupCreationView: View {
 private enum ConversationListItem: Identifiable {
     case contact(RemoteIMContact)
     case group(RemoteIMGroup)
+    case studio(StudioRecent)
 
     var id: String {
         switch self {
         case let .contact(contact): return "contact:\(contact.userID)"
         case let .group(group): return "group:\(group.groupID)"
+        case let .studio(item): return item.id
         }
     }
 }
@@ -1145,6 +1167,8 @@ private struct ConversationListView: View {
     @Binding var activeContact: RemoteIMContact?
     @Binding var activeGroup: RemoteIMGroup?
     @Binding var searchTargetMessageID: UUID?
+    @ObservedObject var studio: StudioInbox
+    let openStudio: (StudioRecent) -> Void
     @State private var pendingClearHistoryContact: RemoteIMContact?
     @State private var pendingPreviewOpen: UUID?
 
@@ -1166,6 +1190,7 @@ private struct ConversationListView: View {
                                 switch item {
                                 case let .contact(contact): conversationButton(contact)
                                 case let .group(group): groupConversationButton(group)
+                                case let .studio(recent): studioButton(recent)
                                 }
                             }
                         }
@@ -1232,6 +1257,31 @@ private struct ConversationListView: View {
         }
     }
 
+    private func studioButton(_ item: StudioRecent) -> some View {
+        Button {
+            guard studio.devices.contains(where: { $0.active && $0.sameAuthorization(item.device) }) else { return }
+            pendingPreviewOpen = nil
+            searchTargetMessageID = nil
+            openStudio(item)
+        } label: {
+            HStack(spacing: 12) {
+                StudioDeviceAvatar(platform: item.device.avatarPlatform, number: item.number)
+                    .frame(width: 42, height: 42)
+                ConversationLabels(title: item.title, date: item.date, unreadCount: item.unread) {
+                    Text(verbatim: item.preview)
+                }
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 72)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("im-recent-" + item.id)
+        .listRowInsets(EdgeInsets())
+        .listRowSeparator(.hidden)
+        .listRowBackground(RemoteIMStyle.panelBackground)
+    }
+
     private func groupConversationButton(_ group: RemoteIMGroup) -> some View {
         GroupConversationRow(
             group: group,
@@ -1296,9 +1346,12 @@ private struct ConversationListView: View {
     }
 
     private var sortedConversations: [ConversationListItem] {
+        let recent = studio.recentItems
         let items = appState.chatState.contacts.map(ConversationListItem.contact)
             + appState.groups.map(ConversationListItem.group)
+            + recent.map(ConversationListItem.studio)
         var dates: [String: Date] = [:]
+        for item in recent { dates[item.id] = item.date }
         for contact in appState.chatState.contacts {
             dates["contact:\(contact.userID)"] =
                 appState.chatState.latestMessage(with: contact.userID)?.createdAt ?? .distantPast
@@ -1640,37 +1693,51 @@ private struct ConversationRow: View {
                 size: 42
             )
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    Text(contact.displayName)
-                        .font(ChatTypography.conversationTitle)
-                        .foregroundStyle(RemoteIMStyle.textPrimary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer(minLength: 8)
-                    if let latestMessage {
-                        Text(RemoteIMTimestampTextPolicy.conversationListText(for: latestMessage.createdAt))
-                            .font(ChatTypography.conversationTime)
-                            .foregroundStyle(RemoteIMStyle.textSecondary)
-                    }
-                }
-
-                HStack(spacing: 8) {
-                    ConversationPreviewText(message: latestMessage)
-                        .font(ChatTypography.conversationPreview)
-                        .foregroundStyle(RemoteIMStyle.textSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 8)
-                    if unreadCount > 0 {
-                        RemoteIMUnreadBadge(count: unreadCount)
-                    }
-                }
+            ConversationLabels(title: contact.displayName, date: latestMessage?.createdAt, unreadCount: unreadCount) {
+                ConversationPreviewText(message: latestMessage)
             }
         }
         .padding(.horizontal, 16)
         .frame(height: 72)
         .contentShape(Rectangle())
+    }
+}
+
+// Friend and workstation rows use the same typography, time and badge.
+private struct ConversationLabels<Preview: View>: View {
+    let title: String
+    let date: Date?
+    let unreadCount: Int
+    @ViewBuilder let preview: Preview
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(verbatim: title)
+                    .font(ChatTypography.conversationTitle)
+                    .foregroundStyle(RemoteIMStyle.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 8)
+                if let date {
+                    Text(RemoteIMTimestampTextPolicy.conversationListText(for: date))
+                        .font(ChatTypography.conversationTime)
+                        .foregroundStyle(RemoteIMStyle.textSecondary)
+                }
+            }
+
+            HStack(spacing: 8) {
+                preview
+                    .font(ChatTypography.conversationPreview)
+                    .foregroundStyle(RemoteIMStyle.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 8)
+                if unreadCount > 0 {
+                    RemoteIMUnreadBadge(count: unreadCount)
+                }
+            }
+        }
     }
 }
 
