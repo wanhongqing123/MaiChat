@@ -385,7 +385,8 @@ public class MySettingsInstrumentedTest {
                         RemoteIMSessionController fixture = new RemoteIMSessionController(
                             new LocalSettingsStore(new File(directory, "settings")),
                             new LocalChatHistoryStore(new File(directory, "history")));
-                        set(fixture, "remoteDesktop", new RemoteDesktopController(activity, null, () -> {}));
+                        // 字体截图使用未连接的查看器，仅装配界面依赖。
+                        set(fixture, "remoteDesktop", new AndroidDesktopViewer(activity, null, () -> "", () -> {}));
                         fixture.login("font-family-fixture");
                         fixture.chatState().upsertContact(new RemoteIMContact("font-family-peer", "Hello 你好"));
                         fixture.chatState().receiveText("Hello 你好，**Bold 加粗** *Italic* `code`\n\n# Heading 标题\n\n| Case | Value |\n| --- | --- |\n| 预期 Expected | 320x180<br>details |", "font-family-peer");
@@ -428,7 +429,7 @@ public class MySettingsInstrumentedTest {
                         RemoteIMSessionController fixture = new RemoteIMSessionController(
                             new LocalSettingsStore(new File(directory, "settings")),
                             new LocalChatHistoryStore(new File(directory, "history")));
-                        set(fixture, "remoteDesktop", new RemoteDesktopController(activity, null, () -> {}));
+                        set(fixture, "remoteDesktop", new AndroidDesktopViewer(activity, null, () -> "", () -> {}));
                         fixture.login("typography-fixture");
                         fixture.chatState().upsertContact(new RemoteIMContact("typography-peer", "Hello 你好 Typography"));
                         fixture.chatState().receiveText("# Heading 标题\n\nHello **Bold 加粗** and *Italic* `code`\n\n- List 正文\n\n> Quote 引用\n\n```java\nString greeting = \"Hello 你好\";\n```", "typography-peer");
@@ -517,7 +518,7 @@ public class MySettingsInstrumentedTest {
                     new LocalChatHistoryStore(new File(directory, "history")));
                 // 旧纯数据宿主不创建远控对象；正常聊天页头需要它的只读 idle 状态。
                 // 本用例不点击远控、不登录 SDK，也不建立远控或网络连接。
-                set(fixture, "remoteDesktop", new RemoteDesktopController(activity, null, () -> {}));
+                set(fixture, "remoteDesktop", new AndroidDesktopViewer(activity, null, () -> "", () -> {}));
                 fixture.login("markdown-fixture");
                 fixture.chatState().upsertContact(new RemoteIMContact("markdown-peer", "Markdown 表格"));
                 fixture.chatState().receiveText(source, "markdown-peer");
