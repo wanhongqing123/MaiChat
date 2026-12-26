@@ -2892,6 +2892,90 @@ void MainWindow::buildUi() {
     showMessagesPage();
   });
   profileLayout->addWidget(contactProfileMessageButton_);
+  // The optional sharing UI only sees application grants, never a provider
+  // selector, IM credentials or another account's actual Session directory.
+  if (app_.hasSessionRelay()) {
+    auto* relay = new QPushButton(tr("共享会话"), contactProfilePane);
+    relay->setObjectName("contactSessionRelay");
+    profileLayout->addWidget(relay);
+    connect(relay, &QPushButton::clicked, this, [this,relay] {
+      const auto peer = selectedContactProfileUserId_;
+      const auto name = contactProfileName_->text();
+      if (peer.isEmpty() || !app_.isAcceptedFriend(peer)) return;
+      const QPointer<MainWindow> self(this);
+      const auto current = [self,peer,generation=app_.connectionGeneration()] {
+        return self && self->app_.connectionGeneration()==generation && self->app_.connectionReady() &&
+               self->selectedContactProfileUserId_==peer && self->app_.isAcceptedFriend(peer);
+      };
+      app_.sessionGrants(peer,[this,current,peer,name,relay](int status,QJsonObject grants) {
+        if (!current()) return;
+        const auto notify = [this,current](const QString& text) {
+          if (current()) AppMessageDialog::show(this,AppMessageDialog::Kind::Info,tr("共享会话"),text);
+        };
+        if (status!=200) return notify(tr("暂时无法读取授权，请确认双方已启用会话转交。"));
+        ActionPopup menu(this);
+        QHash<QAction*,QJsonObject> send, share, revoke;
+        for (const auto& entry : grants["grants"].toArray()) {
+          const auto grant=entry.toObject();
+          send.insert(menu.addAction(tr("发给 %1").arg(grant["label"].toString())),grant);
+        }
+        for (const auto& entry : grants["mine"].toArray()) {
+          const auto grant=entry.toObject();
+          revoke.insert(menu.addAction(tr("撤销共享 · %1").arg(grant["label"].toString())),grant);
+        }
+        if (sessionSync_) {
+          for (const auto& entry : sessionSync_->remoteSessions()) {
+            const auto room=entry.toObject();
+            const bool connector=room["id"].toString().startsWith("hcx_");
+            if (room[connector?"invoke_epoch":"session_epoch"].toString().isEmpty() || !room["online"].toBool()) continue;
+            share.insert(menu.addAction(tr("共享 · %1 / %2").arg(room["device_name"].toString(),
+                         room["title"].toString().left(36))),room);
+          }
+        }
+        if (send.isEmpty() && share.isEmpty() && revoke.isEmpty())
+          return notify(tr("好友尚未共享会话。要共享自己的会话，请先在另一台设备打开会话并保持在线。"));
+        auto* choice=menu.exec(relay->mapToGlobal(QPoint(0,relay->height())));
+        if (!choice || !current()) return;
+        if (revoke.contains(choice)) {
+          app_.revokeSession(peer,revoke[choice]["share"].toString(),[notify](int code,QJsonObject) {
+            notify(code==200?tr("已撤销授权。已经开始的任务不会被自动停止。"):tr("撤销失败，请刷新授权。"));
+          });
+          return;
+        }
+        if (share.contains(choice)) {
+          const auto room=share[choice];
+          AppTextInputDialog::Options options;
+          options.title=tr("共享给 %1").arg(name);
+          options.description=tr("授权 15 分钟。对方可向“%1”发送文字并获得该轮文字回复。请只共享可信会话。")
+              .arg(room["title"].toString().left(48));
+          options.placeholder=tr("填写好友可见的别名");
+          options.confirmText=tr("确认授权");
+          bool accepted=false;
+          const auto label=AppTextInputDialog::getText(this,options,&accepted).trimmed();
+          if (!current() || !accepted || label.isEmpty()) return;
+          app_.shareSession(peer,room,label,[notify](int code,QJsonObject) {
+            notify(code==200?tr("已授权。保持本机在线，可在共享会话菜单中撤销。"):tr("授权失败，请刷新会话后重试。"));
+          });
+          return;
+        }
+        if (!send.contains(choice)) return;
+        const auto grant=send[choice];
+        AppTextInputDialog::Options options;
+        options.title=tr("发送到 %1").arg(grant["label"].toString());
+        options.description=tr("由 %1 的麦作转交。回复会出现在你们的私聊里。").arg(name);
+        options.confirmText=tr("发送");
+        bool accepted=false;
+        const auto input=AppTextInputDialog::getText(this,options,&accepted).trimmed();
+        if (!current() || !accepted || input.isEmpty()) return;
+        app_.sendSessionInput(peer,grant["share"].toString(),input,{},[this,current,notify,peer](bool ok,const QString&) {
+          if (!current()) return;
+          if (!ok) return notify(tr("尚未确认转交，请先核对会话，避免重复发送。"));
+          app_.selectPeer(peer);
+          showMessagesPage();
+        });
+      });
+    });
+  }
   contactProfileDeleteButton_ = new QPushButton(QStringLiteral("删除好友"), contactProfilePane);
   contactProfileDeleteButton_->setObjectName(QStringLiteral("contactProfileDeleteButton"));
   connect(contactProfileDeleteButton_, &QPushButton::clicked, this, [this] {
@@ -3497,6 +3581,10 @@ void MainWindow::applyStyle() {
             background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #087bb7, stop:1 #2563db);
             color: #ffffff; border: 0;
             border-radius: 12px; min-height: 44px; font-weight: 600;
+        }
+        #contactSessionRelay {
+            background: #ffffff; color: #1759b8; border: 1px solid #dedede;
+            border-radius: 12px; min-height: 44px; font-weight: 500;
         }
         #contactProfileDeleteButton {
             background: #ffffff; color: #c62828; border: 1px solid #dedede;

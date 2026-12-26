@@ -346,6 +346,7 @@ private slots:
     void activityIsIndependentFromContentAndExplicitStopClosesIt();
     void sendsTextThroughClientAndMarksSent();
     void nativeTrialUsesSameChatEntryAndConfirmsAfterPersistence();
+    void relayUsesCustomC2CAndDisplaysOnlyVerifiedReplies();
     void sendsTextToExplicitPeerWithoutChangingSelection();
     void sendsStructuredApprovalDecisionAndMarksSent();
     void sendsFileThroughClientAndMarksSent();
@@ -2976,6 +2977,59 @@ void RemoteIMApplicationTest::toolRestoreDuringIngressCanDeleteApplication() {
     QVERIFY(lifetime.isNull());
     QCOMPARE(incoming.count(), 0);
     QCOMPARE(changed.count(), 0);
+}
+
+void RemoteIMApplicationTest::relayUsesCustomC2CAndDisplaysOnlyVerifiedReplies() {
+    struct Transport final : FakeRemoteIMClient {
+        QByteArray custom;
+        void sendCustomMessage(const QString& peer, const QByteArray& data, RemoteIMSendCompletion done) override {
+            QCOMPARE(peer, "bob");
+            custom = data;
+            done(true, {}, {"transport-id", 1});
+        }
+    };
+    QTemporaryDir dir;
+    auto client = std::make_unique<Transport>();
+    auto* wire = client.get();
+    RemoteIMApplication app("alice", std::move(client),
+                            std::make_unique<LocalMessageDatabase>(dir.filePath("relay.sqlite")));
+    app.connectToService(123456, "test-sig");
+    app.addContact("bob", "Bob");
+    QVERIFY(!app.hasSessionRelay());
+    int replies = 0;
+    QString request;
+    app.installSessionRelay([&](QString action, QJsonObject body, RemoteIMApplication::RelayReply done) {
+        if (action=="prepare") {
+            request = body["id"].toString();
+            QCOMPARE(body["peer"].toString(), "bob");
+            QCOMPARE(body["source_session"].toString(), "source");
+            done(200, {{"frame", QJsonObject{{"ns","maichat.session.relay"},{"v",1},
+                {"id",request},{"share","grant"},{"kind","input"},{"text",body["text"]}}}});
+        } else if (action=="receive") {
+            ++replies;
+            const auto frame=body["frame"].toObject();
+            if (frame["text"]!="answer") return done(403,{});
+            done(200,{{"display",true},{"replyTo",request}});
+        } else done(200,{});
+    });
+    bool sent=false;
+    app.sendSessionInput("bob","grant","question","source",[&](bool ok,const QString&){sent=ok;});
+    QVERIFY(sent && !request.isEmpty());
+    QCOMPARE(QJsonDocument::fromJson(wire->custom).object()["id"].toString(),request);
+    QVERIFY(wire->lastText().isEmpty());
+    QJsonObject result{{"ns","maichat.session.relay"},{"v",1},{"kind","result"},{"share","grant"},
+                       {"id","reply"},{"replyTo",request},{"text","invalid"}};
+    auto send=[&]{ emit wire->customMessageReceived("bob",QJsonDocument(result).toJson(QJsonDocument::Compact)); };
+    send();
+    QVERIFY(app.chatState().messagesWith("bob").isEmpty());
+    result["text"]="answer";
+    send();send();
+    QTRY_COMPARE(app.chatState().messagesWith("bob").size(),1);
+    const auto row=app.chatState().messagesWith("bob").first();
+    QCOMPARE(row.origin,RemoteIMMessageOrigin::Machine);
+    QVERIFY(row.text.endsWith("answer"));
+    QCOMPARE(replies,3);
+    QVERIFY(wire->lastText().isEmpty());
 }
 
 QTEST_MAIN(RemoteIMApplicationTest)

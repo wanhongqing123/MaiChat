@@ -3579,3 +3579,109 @@ void RemoteIMApplication::markVisibleConversationRead(const QString& peer, const
                 if (self && self->visibleReadThrough_.value(room) == through) self->visibleReadThrough_.remove(room);
             }});
 }
+
+void RemoteIMApplication::installSessionRelay(RelayService service) {
+    if (relay_ || !service) return;
+    relay_ = std::move(service);
+    setCustomReceiver([this](const QString& peer, const QByteArray& bytes, DesktopIMSink::Commit done) {
+        receiveSessionPacket(peer, bytes, std::move(done));
+    });
+    auto* timer = new QTimer(this);
+    connect(timer, &QTimer::timeout, this, &RemoteIMApplication::flushSessionReplies);
+    connect(this, &RemoteIMApplication::connectionChanged, timer, [this,timer](bool connected) {
+        relayRefreshing_ = false;
+        pendingRelaySends_.clear();
+        if (connected) timer->start(2500);
+        else timer->stop();
+    });
+    if (connectionReady()) timer->start(2500);
+}
+
+void RemoteIMApplication::relayCall(const QString& action, QJsonObject body, RelayReply done) {
+    if (!relay_ || !connectionReady()) return done(503, {});
+    const auto generation = connectionGeneration_;
+    relay_(action, body, [self = QPointer<RemoteIMApplication>(this),generation,done](int status, QJsonObject result) {
+        if (self && self->connectionReady() && self->connectionGeneration_ == generation)
+            done(status, result);
+    });
+}
+
+void RemoteIMApplication::sessionGrants(const QString& peer, RelayReply done) {
+    relayCall("list", {{"peer",peer}}, std::move(done));
+}
+
+void RemoteIMApplication::shareSession(const QString& peer, const QJsonObject& room,
+                                       const QString& label, RelayReply done) {
+    const bool connector = room["id"].toString().startsWith("hcx_");
+    QJsonObject target{{"slot",room["device_slot"]}, {"login",room["login_session_id"]},
+                       {"session",room["id"]}, {"epoch",room[connector ? "invoke_epoch" : "session_epoch"]}};
+    relayCall("grant", {{"peer",peer},{"target",target},{"label",label},{"allow_text_result",true}}, std::move(done));
+}
+
+void RemoteIMApplication::revokeSession(const QString& peer, const QString& share, RelayReply done) {
+    relayCall("revoke", {{"peer",peer},{"share",share}}, std::move(done));
+}
+
+void RemoteIMApplication::sendSessionInput(const QString& peer, const QString& share, const QString& text,
+                                            const QString& sourceSession, RemoteIMCompletion done) {
+    const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    relayCall("prepare", {{"peer",peer},{"share",share},{"id",id},{"text",text},{"source_session",sourceSession}},
+              [this,peer,id,done](int status,const QJsonObject& result) {
+        const auto frame = result["frame"].toObject();
+        if (status != 200 || frame["id"] != id || frame["kind"] != "input")
+            return done(false,tr("转交未获授权或目标会话已变化"));
+        const auto bytes = QJsonDocument(frame).toJson(QJsonDocument::Compact);
+        sendCustomMessage(peer,id,bytes,[done](bool ok, const QString& error, const RemoteIMSendReceipt&) {
+            done(ok,error);
+        });
+    });
+}
+
+void RemoteIMApplication::receiveSessionPacket(const QString& peer, const QByteArray& data, DesktopIMSink::Commit done) {
+    const auto frame = QJsonDocument::fromJson(data).object();
+    if (frame["ns"]!="maichat.session.relay" || frame["v"].toInt()!=1 ||
+        frame["id"].toString().isEmpty() || frame["share"].toString().isEmpty()) return done(false);
+    relayCall("receive", {{"peer",peer},{"share",frame["share"]},{"frame",frame}},
+              [this,peer,frame,done](int status,const QJsonObject& result) {
+        if (status!=200) return done(false);
+        if (frame["kind"]=="input") return done(result["accepted"].toBool());
+        if (!result["display"].toBool() || result["replyTo"] != frame["replyTo"]) return done(false);
+        // Return frames are display-only. Neither a restored row nor a reply is
+        // announced to the live human-input binding. Replays share one row ID.
+        RemoteIMMessage row;
+        row.id = "relay-" + frame["id"].toString();
+        row.fromUserId = peer;
+        row.toUserId = state_.ownerUserId();
+        row.origin = RemoteIMMessageOrigin::Machine;
+        if (frame["kind"]=="result") row.text = tr("会话回复\n") + frame["text"].toString();
+        else if (frame["kind"]=="receipt") row.text = tr("对方会话已接收");
+        else if (frame["kind"]=="error") row.text = tr("会话未返回结果，请核对原请求");
+        else return done(false);
+        ingestMessages({row},true,{},done);
+    });
+}
+
+void RemoteIMApplication::flushSessionReplies() {
+    if (relayRefreshing_ || !connectionReady() || !acceptedFriendsReady()) return;
+    relayRefreshing_ = true;
+    relayCall("pending", {}, [this,generation=connectionGeneration_](int status,const QJsonObject& page) {
+        relayRefreshing_ = false;
+        if (status!=200) return;
+        const auto pending = page["pending"].toArray();
+        const QPointer<RemoteIMApplication> self(this);
+        for (const auto& value : pending) {
+            if (!self || generation!=connectionGeneration_) return;
+            const auto frame = value.toObject()["frame"].toObject();
+            const auto peer = value.toObject()["peer"].toString(), id = frame["id"].toString();
+            if (id.isEmpty() || !isAcceptedFriend(peer) || pendingRelaySends_.contains(id)) continue;
+            pendingRelaySends_.insert(id);
+            sendCustomMessage(peer,id,QJsonDocument(frame).toJson(QJsonDocument::Compact),
+                [self,generation,frame,peer,id](bool ok,const QString&,const RemoteIMSendReceipt&) {
+                    if (!self || self->connectionGeneration_!=generation) return;
+                    self->pendingRelaySends_.remove(id);
+                    if (ok) self->relayCall("confirm",{{"peer",peer},{"share",frame["share"]},{"id",id}},
+                                           [](int,QJsonObject){});
+                });
+        }
+    });
+}

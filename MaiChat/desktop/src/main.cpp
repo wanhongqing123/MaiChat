@@ -241,6 +241,13 @@ int main(int argc, char* argv[]) {
     RemoteIMApplication remoteIM(credential.userId,
                                  createDesktopRemoteIMClient(),
                                  std::move(preparedStorage.store), nullptr, std::move(imBindings));
+    if (qEnvironmentVariable("MAICHAT_SESSION_RELAY") == "1") {
+        remoteIM.installSessionRelay([&auth, chatRoute](QString action, QJsonObject body,
+                                                        RemoteIMApplication::RelayReply done) {
+            body["transport"] = chatRoute == MaiIMNative ? "maiim" : "tencent";
+            auth.chatRequest("relay/" + action, body, std::move(done));
+        });
+    }
     remoteIM.setAccountProfileProvider([&auth] {
         RemoteIMApplication::AccountProfile profile;
         profile.accountId = auth.maiChatAccountId();

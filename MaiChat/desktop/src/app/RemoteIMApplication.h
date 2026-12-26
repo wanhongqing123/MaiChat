@@ -93,6 +93,17 @@ public:
     // With no registered receiver, a custom packet cannot trigger execution.
     using CustomReceiver = std::function<void(const QString&, const QByteArray&, std::function<void(bool)>)>;
     void setCustomReceiver(CustomReceiver receiver) { customReceiver_ = std::move(receiver); }
+    // Optional owner-approved text relay. The host supplies only account POST;
+    // both legs use the existing ordinary message manager for C2C delivery.
+    using RelayReply = std::function<void(int,QJsonObject)>;
+    using RelayService = std::function<void(QString,QJsonObject,RelayReply)>;
+    void installSessionRelay(RelayService service);
+    bool hasSessionRelay() const { return bool(relay_); }
+    void sessionGrants(const QString& peer, RelayReply done);
+    void shareSession(const QString& peer, const QJsonObject& room, const QString& label, RelayReply done);
+    void revokeSession(const QString& peer, const QString& share, RelayReply done);
+    void sendSessionInput(const QString& peer, const QString& share, const QString& text,
+                          const QString& sourceSession, RemoteIMCompletion done);
     void sendCustomMessage(const QString& peer, const QString& operation, const QByteArray& bytes,
                            RemoteIMSendCompletion done);
     bool isConnected() const;
@@ -368,6 +379,12 @@ private:
     // 不计红点的投递（live=false）与实时推送（live=true，新入站消息计红点）
     // 的统一入库入口：upsert 联系人、按 id 去重落库、并入内存。
     CustomReceiver customReceiver_;
+    RelayService relay_;
+    void flushSessionReplies();
+    void relayCall(const QString& action, QJsonObject body, RelayReply done);
+    void receiveSessionPacket(const QString& peer, const QByteArray& data, DesktopIMSink::Commit done);
+    QSet<QString> pendingRelaySends_;
+    bool relayRefreshing_ = false;
     QHash<QString, QString> visibleReadThrough_;
     void ingestMessages(const QList<RemoteIMMessage>& messages, bool live,
                         std::shared_ptr<const QHash<QString, quint64>> peerEpochs = {},

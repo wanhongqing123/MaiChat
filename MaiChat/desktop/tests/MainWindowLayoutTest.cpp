@@ -407,6 +407,7 @@ private slots:
     void restoredOutgoingDeliveryIndicators();
     void rendersRelativeMessageDates();
     void contactsNavigationShowsProfileBeforeChat();
+    void relayIsOptInOnContactProfile();
     void composerDraftAndQuoteStayWithTheirContact();
     void attachmentDraftStaysWithItsContact();
     void inlineImageTypingReusesDecodedResource();
@@ -5152,6 +5153,46 @@ void MainWindowLayoutTest::rendersRelativeMessageDates() {
     QVERIFY(actualTimes.contains(QStringLiteral("16:13")));
     QVERIFY(actualTimes.contains(QStringLiteral("昨天 16:13")));
     QVERIFY(actualTimes.contains(olderTime.toString(QStringLiteral("M 月 d 日 HH:mm"))));
+}
+
+void MainWindowLayoutTest::relayIsOptInOnContactProfile() {
+    auto client=std::make_unique<FakeRemoteIMClient>();
+    RemoteIMApplication app("owner",std::move(client));
+    app.connectToService(123456,"test-sig");
+    app.addContact("peer",QStringLiteral("测试好友"));
+    int lists=0;
+    app.installSessionRelay([&](QString op,QJsonObject body,auto done) {
+        if (op=="list") {
+            ++lists;
+            QCOMPARE(body["peer"].toString(),"peer");
+            done(200,QJsonObject{{"grants",QJsonArray{QJsonObject{{"share","grant"},{"label","测试会话"}}}}});
+        } else done(200,QJsonObject{});
+    });
+    MainWindow window(app);
+    window.resize(1040,780);
+    window.show();
+    auto* nav=window.findChild<QPushButton*>("contactsNavButton");
+    QVERIFY(nav);
+    nav->click();
+    auto* contacts=window.findChild<QListWidget*>("contactsList");
+    QVERIFY(contacts);
+    QTRY_COMPARE(contacts->count(),1);
+    QTest::mouseClick(contacts->viewport(),Qt::LeftButton,Qt::NoModifier,contacts->visualItemRect(contacts->item(0)).center());
+    auto* relay=window.findChild<QPushButton*>("contactSessionRelay");
+    QVERIFY(relay);
+    QTRY_VERIFY(relay->isVisible());
+    const auto capture=qEnvironmentVariable("MAICHAT_TEST_RELAY_PROFILE");
+    if (!capture.isEmpty()) QVERIFY(window.grab().save(capture));
+    bool opened=false;
+    QTimer::singleShot(100,&window,[&] {
+        if (auto* popup=QApplication::activePopupWidget()) {
+            opened=popup->objectName()=="messageActionPopup";
+            popup->close();
+        }
+    });
+    relay->click();
+    QCOMPARE(lists,1);
+    QVERIFY(opened);
 }
 
 void MainWindowLayoutTest::contactsNavigationShowsProfileBeforeChat() {
