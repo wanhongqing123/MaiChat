@@ -2847,8 +2847,6 @@ final class AIAssistantModel: ObservableObject {
     @Published private(set) var pendingAttachments: [String: [AIImportedFile]] = [:]
     @Published private(set) var outgoingEntries: [AIOutgoingMessageQueueEntry] = []
     @Published private var outgoingRetryAttempts: [UUID: Int] = [:]
-    private static let outgoingFailureNotice = "本次未发送成功，内容已保留，下次发送时会按顺序补发。"
-    private var newestOutgoingInputSequence: UInt64 = 0
     // 只保留工作区文件的引用。上传后的回显使用账号、房间和服务端附件 ID 匹配，
     // 避免把远端的同名文件误当本机文件，或在换成正式消息时重新下载。
     private var outgoingFileURLs: [String: URL] = [:]
@@ -3014,6 +3012,8 @@ final class AIAssistantModel: ObservableObject {
     }
     private var submissionGeneration = 0 { didSet { cancelSessionTaskOperations() } }
     private struct RemoteSteeringConfirmation {
+        // Retries share a message identity. A timer belongs to just one attempt.
+        let attempt: UUID
         let remote: AIRemoteSession
         let questionID: String?
         let control: String?
@@ -6500,19 +6500,24 @@ final class AIAssistantModel: ObservableObject {
         guard remoteSteeringConfirmations[id] == nil else {
             throw AIBackendError(message: "原消息仍在等待确认", definitive: false)
         }
+        let attempt = UUID()
         return try await withCheckedThrowingContinuation { continuation in
             remoteSteeringConfirmations[id] = RemoteSteeringConfirmation(
-                remote: remote, questionID: questionID, control: control, target: target, continuation: continuation)
+                attempt: attempt, remote: remote, questionID: questionID, control: control, target: target, continuation: continuation)
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, remoteSteeringConfirmations[id]?.attempt == attempt else { return }
                 #if DEBUG && targetEnvironment(simulator)
                 // Substitute the owned peer only. Decode its typed answer receipt normally.
                 if control == "answer", ProcessInfo.processInfo.arguments.contains("--ai-question-remote-echo-ui-test"),
                    let handler = self.uiTestSupport.remoteQuestionCommandHandler {
                     do {
                         try await handler(remote, id, payload)
+                        guard remoteSteeringConfirmations[id]?.attempt == attempt else { return }
                         await onForwarded?()
-                    } catch { finishRemoteSteering(id, result: .failure(error)) }
+                    } catch {
+                        guard remoteSteeringConfirmations[id]?.attempt == attempt else { return }
+                        finishRemoteSteering(id, result: .failure(error))
+                    }
                     return
                 }
                 #endif
@@ -6521,10 +6526,12 @@ final class AIAssistantModel: ObservableObject {
                     // Look up that request only. Never resubmit the prompt here.
                     do {
                         if let receipt = try await remoteTransport.sessionInput(remote, requestID: id, input: encoded) {
+                            guard remoteSteeringConfirmations[id]?.attempt == attempt else { return }
                             await onForwarded?()
                             acceptInputReceipt(receipt, for: id, owner: remote)
                         }
                     } catch let rejection as AIBackendError where rejection.code != nil {
+                        guard remoteSteeringConfirmations[id]?.attempt == attempt else { return }
                         // An explicit admission rejection can release the queue immediately.
                         finishRemoteSteering(id, result: .failure(AIBackendError(
                             message: rejection.code == "QUEUE_FULL" ? "设备收件箱已满，请稍后重试" : "会话已变化，请核对原消息",
@@ -6535,7 +6542,7 @@ final class AIAssistantModel: ObservableObject {
                     }
                     for delay in [3, 12] {
                         try? await Task.sleep(for: .seconds(delay))
-                        guard remoteSteeringConfirmations[id] != nil else { return }
+                        guard remoteSteeringConfirmations[id]?.attempt == attempt else { return }
                         if let receipt = try? await remoteTransport.sessionInput(remote, requestID: id, input: nil) {
                             acceptInputReceipt(receipt, for: id, owner: remote)
                         }
@@ -6544,17 +6551,20 @@ final class AIAssistantModel: ObservableObject {
                 }
                 do {
                     try await remoteTransport.sendCommand(to: remote, encodedPayload: encoded, messageID: id)
+                    guard remoteSteeringConfirmations[id]?.attempt == attempt else { return }
                     await onForwarded?()
                 } catch {
+                    guard remoteSteeringConfirmations[id]?.attempt == attempt else { return }
                     finishRemoteSteering(id, result: .failure(AIBackendError(
                         message: error.localizedDescription, definitive: false)))
                 }
             }
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(30))
-                self?.finishRemoteSteering(id, result: .failure(AIBackendError(
+                guard let self, remoteSteeringConfirmations[id]?.attempt == attempt else { return }
+                finishRemoteSteering(id, result: .failure(AIBackendError(
                     message: control != nil ? "所属设备尚未确认操作，请先核对原会话" :
-                        "所属设备尚未确认接收，内容已保留；重试会复用原请求编号",
+                        "所属设备尚未确认接收，消息已保留",
                     definitive: false)))
             }
         }
@@ -6601,16 +6611,13 @@ final class AIAssistantModel: ObservableObject {
         let conversation = outgoingConversationID(session: selected, remote: selectedRemote)
         return outgoingEntries.compactMap { entry in
             let retryAttempt = outgoingRetryAttempts[entry.id, default: 0]
-            // 后台刷新可能读到自动重试等待中的持久failed；它仍属于活动发送，不提前当作最终失败隐藏。
-            let retainedFailure = entry.state == .failed && !entry.everUnknown && retryAttempt == 0
             guard entry.owner.accountID == screenFrameCurrentAccountID,
                   entry.owner.conversationID == conversation,
                   !outgoingEntryHasCanonicalHistory(entry),
                   let payload = try? JSONDecoder().decode(AIOutgoingMessagePayload.self, from: entry.payloadData)
             else { return nil }
-            // 普通失败只保留在原队列，随下一条同会话输入补发，不持续占据主对话。
-            // 业务问题回答仍固定原问题，沿用其确认/重试交互。
-            if retainedFailure && payload.questionID == nil { return nil }
+            // Keep unresolved messages in their original conversation. The shared
+            // bubble owns the only retry control and disappears on canonical echo.
             if payload.questionID != nil, entry.state == .accepted, acceptedQuestionAnswers[entry.id] != nil { return nil }
             return AIOutgoingMessageRow(entry: entry, payload: payload,
                 allowsRetry: retryAttempt == 0 && entry.allowsExplicitRetry(hostEpoch: outgoingCurrentEpoch),
@@ -6734,9 +6741,8 @@ final class AIAssistantModel: ObservableObject {
                     else { return false }
                     return old.questionID == nil
                 }.map(\.id))
-                let submitted = try await pump.queue.enqueue(owner: owner,
+                _ = try await pump.queue.enqueue(owner: owner,
                     payloadData: JSONEncoder().encode(payload), id: intake.id, retryFailedIDs: failedIDs)
-                newestOutgoingInputSequence = max(newestOutgoingInputSequence, submitted.sequence)
                 pump.resetAutomaticRetryBudget(for: failedIDs)
                 // 拥有原文件/截图引用的队列先落盘，才从该次草稿分离附件；不删除实际像素。
                 await pump.publish()
@@ -6842,17 +6848,8 @@ final class AIAssistantModel: ObservableObject {
                       self.workspacePath == workspace, !self.outgoingPermanentlyInvalidated else { return }
                 if attempt == 0 { self.outgoingRetryAttempts.removeValue(forKey: id) }
                 else { self.outgoingRetryAttempts[id] = attempt }
-            }, terminalFailure: { [weak self] entry in
-                guard let self, self === Self.shared, self.screenFrameCurrentAccountID == account,
-                      self.workspacePath == workspace, !self.outgoingPermanentlyInvalidated,
-                      entry.owner.conversationID == self.outgoingConversationID(session: self.selected, remote: self.selectedRemote) else { return }
-                guard entry.sequence >= self.newestOutgoingInputSequence else { return }
-                let draftKey = self.selectedRemote.map(self.remoteDraftKey) ?? self.selected
-                guard (self.drafts[draftKey] ?? "").isEmpty else { return }
-                self.showTransientError(Self.outgoingFailureNotice, duration: .seconds(6))
             })
         outgoingQueueIdentity = identity
-        newestOutgoingInputSequence = 0
         outgoingCurrentEpoch = epoch
         outgoingQueue = queue
         outgoingPump = pump
@@ -7166,10 +7163,6 @@ final class AIAssistantModel: ObservableObject {
         return .failed
     }
 
-    func clearOutgoingFailureNotice() {
-        if error == Self.outgoingFailureNotice { error = "" }
-    }
-
     func retryOutgoingMessage(_ id: UUID) {
         let account = screenFrameCurrentAccountID
         Task { @MainActor [weak self] in
@@ -7178,7 +7171,7 @@ final class AIAssistantModel: ObservableObject {
                 let pump = try await self.ensureOutgoingPump()
                 guard self === Self.shared, self.screenFrameCurrentAccountID == account else { return }
                 switch await pump.retry(id) {
-                case .queued: self.clearOutgoingFailureNotice()
+                case .queued: break
                 case .busy: self.showTransientError("当前会话正在发送，请稍后重试。")
                 case .unavailable: self.showTransientError("原请求暂不可重试，内容仍保留在原会话。")
                 case .persistenceFailed: self.showTransientError("重试状态尚未保存，请稍后再试。")

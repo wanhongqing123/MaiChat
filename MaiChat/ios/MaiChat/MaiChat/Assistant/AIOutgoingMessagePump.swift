@@ -213,26 +213,17 @@ final class AIOutgoingMessagePump {
                     case .unknown:
                         guard [.dispatching, .forwarded].contains(entry.state) else { return }
                         committedFailure = try await queue.transition(id: entry.id, expectedRevision: entry.revision, to: .unknown)
-                    case .failed:
-                        // 在等待落盘前声明活动重试意图，避免并发刷新把中间failed当作最终失败隐藏。
+                    case .failed, .requeueRejected:
+                        // A busy host and a normal rejection share one retry budget.
+                        // Reserve it before publishing the failed state so the red
+                        // indicator never flashes between automatic attempts.
                         if !entry.everUnknown, automaticRetries[entry.id, default: 0] < maximumAutomaticRetries,
-                           !stopped, !paused.contains(owner), ownerVersions[owner, default: 0] == version {
+                           laneIDs[owner] == lane, !stopped, !paused.contains(owner),
+                           ownerVersions[owner, default: 0] == version {
                             retryChanged(entry.id, automaticRetries[entry.id, default: 0] + 1)
                         }
                         committedFailure = try await queue.transition(id: entry.id, expectedRevision: entry.revision,
                             to: entry.everUnknown ? .unknown : .failed)
-                    case .requeueRejected:
-                        guard !entry.everUnknown else {
-                            _ = try await queue.transition(id: entry.id, expectedRevision: entry.revision,
-                                to: entry.everUnknown ? .unknown : .failed)
-                            await publish()
-                            return
-                        }
-                        _ = try await queue.transition(id: entry.id, expectedRevision: entry.revision,
-                                                       to: .requeueRejected)
-                        await publish()
-                        scheduleWake(owner, version: version)
-                        return
                     }
                 } catch {
                     // 旧 revision/写盘失败保留原状态。连同本 lane 运行期间
@@ -248,14 +239,15 @@ final class AIOutgoingMessagePump {
                    automaticRetries[entry.id, default: 0] < maximumAutomaticRetries,
                    laneIDs[owner] == lane, !stopped, !paused.contains(owner),
                    ownerVersions[owner, default: 0] == version {
-                    // 仅已落盘的明确未接受结果可自动重试；保留同一请求/绑定。
-                    // unknown、写盘未确认及换运行代次都不得自动重发普通send。
+                    // Only a committed rejection permits another attempt. A stale
+                    // binding needs a fresh snapshot, never a new message identity.
                     let attempt = automaticRetries[entry.id, default: 0] + 1
                     automaticRetries[entry.id] = attempt
                     do {
                         try await Task.sleep(for: retryDelay(attempt))
                         guard !stopped, !paused.contains(owner), ownerVersions[owner, default: 0] == version else { return }
-                        _ = try await queue.transition(id: entry.id, expectedRevision: failed.revision, to: .retry)
+                        let retry: AIOutgoingMessageQueueChange = decision == .requeueRejected ? .restartFailed : .retry
+                        _ = try await queue.transition(id: entry.id, expectedRevision: failed.revision, to: retry)
                         await publish()
                         continue
                     } catch { /* 不改绑、不绕过CAS；保留实际失败供用户恢复。 */ }

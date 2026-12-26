@@ -14,17 +14,11 @@ struct AIOutgoingMessageRowView: View {
 
     private var deliveryActions: ConversationMessageActions {
         var actions = ConversationMessageActions(bindingID: row.entry.requestID, isCurrent: isCurrent)
-        // Ordinary delivery uses the same unlabelled bubble as IM. Only an
-        // actionable exception adds a notice; queue/receipt state stays intact.
-        if row.entry.state == .unknown || row.entry.state == .failed {
-            actions.notice = row.status
-            if row.allowsRetry {
-                if row.entry.state == .failed { actions.retry = retry }
-                else {
-                    actions.additional.append(.init(id: "outgoing-retry-" + row.entry.requestID,
-                        title: "重试确认", symbol: "arrow.clockwise", action: { if isCurrent() { retry() } }))
-                }
-            }
+        // Use IM's single status control. An unknown receipt keeps its own
+        // queue semantics even though it shares the failed delivery glyph.
+        if row.showsDeliveryIssue {
+            actions.deliveryUnconfirmed = row.entry.state == .unknown
+            if row.allowsRetry { actions.retry = retry }
         }
         return actions
     }
@@ -39,7 +33,8 @@ struct AIOutgoingMessageRowView: View {
         let media = ConversationMessagePresentation.Media(kind: kind, state: path == nil ? .failed : .ready,
             path: path ?? "", name: (file.path as NSString).lastPathComponent, mimeType: file.mimeType,
             error: path == nil ? "附件文件已丢失" : nil)
-        var actions = index == 0 && row.payload.text.isEmpty ? deliveryActions :
+        let ownsDelivery = index == 0 && row.payload.text.isEmpty
+        var actions = ownsDelivery ? deliveryActions :
             ConversationMessageActions(bindingID: row.entry.requestID, isCurrent: isCurrent)
         if let path {
             actions.previewImage = { size, source, thumbnail, id in
@@ -52,7 +47,9 @@ struct AIOutgoingMessageRowView: View {
         let time = index == row.payload.files.count - 1
             ? RemoteIMTimestampTextPolicy.displayText(for: row.entry.createdAt) : nil
         return ConversationMessageView(value: .init(id: id, messageID: row.entry.requestID,
-            outgoing: true, timestamp: time, content: .media(media)), actions: actions, toolState: $toolState)
+            outgoing: true, timestamp: time, content: .media(media),
+            deliveryFailed: ownsDelivery && row.showsDeliveryIssue && row.entry.state == .failed),
+            actions: actions, toolState: $toolState)
     }
 
     var body: some View {
@@ -60,7 +57,8 @@ struct AIOutgoingMessageRowView: View {
             if !row.payload.text.isEmpty || row.payload.files.isEmpty {
                 ConversationMessageView(value: .init(id: row.entry.requestID, messageID: row.entry.requestID,
                     outgoing: true, text: row.payload.text, originalText: row.payload.text,
-                    deliveryFailed: row.entry.state == .failed), actions: deliveryActions, toolState: $toolState)
+                    deliveryFailed: row.showsDeliveryIssue && row.entry.state == .failed),
+                    actions: deliveryActions, toolState: $toolState)
             }
             ForEach(row.payload.files.indices, id: \.self) { index in
                 media(row.payload.files[index], index: index)

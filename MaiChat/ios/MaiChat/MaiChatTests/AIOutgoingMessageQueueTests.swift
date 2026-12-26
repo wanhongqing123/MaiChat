@@ -99,6 +99,32 @@ final class AIOutgoingMessageQueueTests: XCTestCase {
         XCTAssertFalse(entries.first?.everUnknown ?? true)
     }
 
+    func testBusyRebindingSharesRetryBudgetWithOrdinaryFailures() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let queue = try fixture.queue()
+        let original = try await queue.enqueue(owner: fixture.owner, payloadData: Data("busy".utf8))
+        var ids: [UUID] = [], binds = 0, delays: [Int] = [], stopped = false
+        let pump = AIOutgoingMessagePump(queue: queue, prepare: { $0.payloadData },
+            bind: { _ in
+                binds += 1
+                return AIOutgoingMessageQueueBinding(mode: .send, hostEpoch: "epoch-a")
+            }, deliver: { ids.append($0.id); throw PumpFailure.rejected },
+            failure: { _, _ in ids.count == 2 ? .failed : .requeueRejected },
+            changed: { _ in }, accepted: { _ in XCTFail("Rejected input cannot be accepted") },
+            retryDelay: { delays.append($0); return .milliseconds(5) },
+            terminalFailure: { _ in stopped = true })
+        pump.wake(fixture.owner)
+        try await waitUntil { stopped || ids.count > 3 }
+        await pump.invalidateAndWait()
+        XCTAssertTrue(stopped)
+        XCTAssertEqual(ids, Array(repeating: original.id, count: 3))
+        XCTAssertEqual(delays, [1, 2])
+        XCTAssertEqual(binds, 2, "Only a confirmed stale binding needs a new snapshot")
+        let retained = try await queue.allEntries()
+        XCTAssertEqual(retained.first?.state, .failed)
+        XCTAssertEqual(retained.first?.payloadData, original.payloadData)
+    }
+
     func testExplicitOldFailedRetryCanRebindButUnknownAndQuestionCannot() async throws {
         let fixture = try Fixture(); defer { fixture.cleanup() }
         let queue = try fixture.queue()

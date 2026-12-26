@@ -737,11 +737,17 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["已送达"].exists)
         XCTAssertFalse(app.staticTexts["正在发送"].exists)
         XCTAssertFalse(app.staticTexts["排队中"].exists)
-        XCTAssertTrue(app.staticTexts["送达待确认"].exists)
-        XCTAssertTrue(app.staticTexts["发送失败，内容已保留"].exists)
-        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "outgoing-retry-")).count, 1)
-        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "im-message-retry-")).count, 1,
-                       "Failed delivery must use the ordinary IM retry control")
+        XCTAssertFalse(app.staticTexts["送达待确认"].exists)
+        XCTAssertFalse(app.staticTexts["发送失败，内容已保留"].exists)
+        XCTAssertFalse(app.buttons["重试确认"].exists)
+        let indicators = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "im-message-retry-"))
+        XCTAssertEqual(indicators.count, 2)
+        XCTAssertEqual(Set(indicators.allElementsBoundByIndex.map(\.label)), ["送达待确认", "发送失败"])
+        for button in indicators.allElementsBoundByIndex {
+            XCTAssertTrue(button.isHittable)
+            XCTAssertGreaterThanOrEqual(button.frame.width, 44)
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+        }
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "delivery-success-no-label-failure-kept"; shot.lifetime = .keepAlways; add(shot)
     }
@@ -2191,15 +2197,19 @@ final class AIAssistantUITests: XCTestCase {
         defer { app.terminate() }
         let editor = app.textViews["ai-composer"]
         editor.tap(); editor.typeText("收尾拒绝\n")
-        let retrying = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "正在重试")).firstMatch
-        XCTAssertTrue(retrying.waitForExistence(timeout: 8))
+        // Inspect the fixture ledger without exposing transport progress in the bubble.
+        let retrying = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", "\"attempts\":1"),
+            object: app.staticTexts["steering-ledger"])
+        XCTAssertEqual(XCTWaiter.wait(for: [retrying], timeout: 8), .completed)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "im-message-retry-")).firstMatch.exists)
         editor.tap(); editor.typeText("重试期间的新草稿")
         let failed = XCTNSPredicateExpectation(predicate: NSPredicate(
             format: "value CONTAINS %@ AND value CONTAINS %@", "\"attempts\":3", "\"failed\""),
             object: app.staticTexts["steering-ledger"])
         XCTAssertEqual(XCTWaiter.wait(for: [failed], timeout: 15), .completed)
         XCTAssertEqual(editor.value as? String, "重试期间的新草稿")
-        XCTAssertFalse(app.staticTexts["收尾拒绝"].exists)
+        XCTAssertTrue(app.staticTexts["收尾拒绝"].exists)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "im-message-retry-")).firstMatch.waitForExistence(timeout: 3))
         XCTAssertFalse(app.staticTexts["本次未发送成功，内容已保留，下次发送时会按顺序补发。"].exists)
         let ledger = try steeringLedger(app)
         XCTAssertEqual(ledger["attempts"] as? Int, 3)
@@ -2218,14 +2228,16 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [failed], timeout: 15), .completed)
         let original = try steeringLedger(app)
         let firstID = try XCTUnwrap((original["request_ids"] as? [String])?.first)
-        XCTAssertFalse(app.staticTexts["随下条补发样本"].exists)
+        XCTAssertTrue(app.staticTexts["随下条补发样本"].exists)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "im-message-retry-")).firstMatch.waitForExistence(timeout: 3))
         editor.tap(); editor.typeText("新的独立消息")
         XCTAssertEqual(editor.value as? String, "新的独立消息")
-        XCTAssertFalse(app.staticTexts["随下条补发样本"].exists)
+        XCTAssertTrue(app.staticTexts["随下条补发样本"].exists)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "im-message-retry-")).firstMatch.waitForExistence(timeout: 3))
         XCTAssertFalse(app.buttons["ai-unsent-messages-entry"].exists)
         XCTAssertFalse(app.staticTexts["本次未发送成功，内容已保留，下次发送时会按顺序补发。"].exists)
         let before = XCTAttachment(screenshot: app.screenshot())
-        before.name = "new-input-without-permanent-old-failure"; before.lifetime = .keepAlways; add(before)
+        before.name = "new-input-with-original-failure-indicator"; before.lifetime = .keepAlways; add(before)
         editor.typeText("\n")
         let complete = XCTNSPredicateExpectation(predicate: NSPredicate(
             format: "value CONTAINS %@ AND value CONTAINS %@", "\"accepted\":2", "\"pending_entries\":0"),
@@ -2255,7 +2267,7 @@ final class AIAssistantUITests: XCTestCase {
         let held = try steeringLedger(app)
         XCTAssertEqual(held["attempts"] as? Int, 1)
         XCTAssertEqual(held["pending_entries"] as? Int, 4)
-        XCTAssertTrue(app.staticTexts["排队中"].exists)
+        XCTAssertFalse(app.staticTexts["排队中"].exists)
         let before = XCTAttachment(screenshot: app.screenshot())
         before.name = "ios-outbox-first-held-and-three-queued"
         before.lifetime = .keepAlways
@@ -2271,7 +2283,8 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertEqual(final["pending_entries"] as? Int, 1)
         XCTAssertEqual(Set(try XCTUnwrap(final["request_ids"] as? [String])).count, 4)
         XCTAssertFalse(app.staticTexts["发送失败，内容已保留"].exists)
-        XCTAssertFalse(app.staticTexts["收尾拒绝"].exists)
+        XCTAssertTrue(app.staticTexts["收尾拒绝"].exists)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "im-message-retry-")).firstMatch.waitForExistence(timeout: 3))
         XCTAssertFalse(app.buttons["ai-unsent-messages-entry"].exists)
         XCTAssertFalse(app.staticTexts["排队中"].exists)
         let after = XCTAttachment(screenshot: app.screenshot())
@@ -2298,7 +2311,7 @@ final class AIAssistantUITests: XCTestCase {
             predicate: NSPredicate(format: "label == %@", "送达未知，队列保留"),
             object: receipt)], timeout: 5), .completed)
         XCTAssertEqual(editor.value as? String, "")
-        let retry = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "outgoing-retry-")).firstMatch
+        let retry = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "im-message-retry-")).firstMatch
         XCTAssertTrue(retry.waitForExistence(timeout: 5))
         retry.tap()
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
@@ -2326,7 +2339,8 @@ final class AIAssistantUITests: XCTestCase {
             object: app.staticTexts["steering-ledger"])
         XCTAssertEqual(XCTWaiter.wait(for: [failed], timeout: 15), .completed)
         XCTAssertFalse(app.staticTexts["发送失败，内容已保留"].exists)
-        XCTAssertFalse(app.staticTexts["收尾拒绝"].exists)
+        XCTAssertTrue(app.staticTexts["收尾拒绝"].exists)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "im-message-retry-")).firstMatch.waitForExistence(timeout: 3))
     }
 
     @MainActor func testOutgoingQueueKeepsNewDraftAndAccountIsolatedAfterSelectionChanges() {

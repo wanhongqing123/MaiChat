@@ -94,17 +94,9 @@ struct AIOutgoingMessageRow: Identifiable {
     // Only paths validated against this outbox's workspace, never peer paths.
     var localURLs: [String: URL] = [:]
     var id: UUID { entry.id }
-    var status: String {
-        if automaticRetryAttempt > 0, [.queued, .dispatching, .failed].contains(entry.state) {
-            return "正在重试（第\(automaticRetryAttempt)次）"
-        }
-        return switch entry.state {
-        case .queued: "排队中"
-        case .dispatching: "正在发送"
-        case .forwarded: "已发出，等待所属设备接收"
-        case .unknown: "送达待确认"
-        case .failed: "发送失败，内容已保留"
-        case .accepted: "已送达"
-        }
+    // Automatic retries are still active sends. Only a settled exception
+    // needs a user-visible retry affordance.
+    var showsDeliveryIssue: Bool {
+        automaticRetryAttempt == 0 && (entry.state == .failed || entry.state == .unknown)
     }
 }

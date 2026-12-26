@@ -25,6 +25,8 @@ struct ConversationMessageActions {
     var previewFile: (() -> Void)?
     var isVideoDownloading = false
     var retry: (() -> Void)?
+    // A missing receipt is distinct from a rejection for VoiceOver and retry policy.
+    var deliveryUnconfirmed = false
     var openQuote: ((String) -> Void)?
     var decidePermission: ((String, String) async -> Bool)?
     var loadTool: (() -> Void)?
@@ -132,7 +134,7 @@ struct ConversationMessageView: View {
                 .background(value.outgoing && media?.kind != .image && media?.kind != .video
                             ? RemoteIMStyle.outgoingBubbleBackground : .clear,
                             in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                if value.deliveryFailed {
+                if value.deliveryFailed || actions.deliveryUnconfirmed {
                     // Keep the small status glyph, but restore the full retry touch target.
                     Button { if actions.isCurrent() { actions.retry?() } } label: {
                         StatusIcon(status: .failed)
@@ -140,6 +142,8 @@ struct ConversationMessageView: View {
                             .contentShape(Rectangle())
                     }
                         .buttonStyle(.plain).disabled(actions.retry == nil)
+                        .accessibilityLabel(actions.deliveryUnconfirmed ? "送达待确认" : "发送失败")
+                        .accessibilityHint(actions.retry == nil ? "" : "轻点重试")
                         .accessibilityIdentifier("im-message-retry-" + value.id)
                 }
             }
