@@ -2,6 +2,8 @@
 // 主要入口：orderedMessageTime、connectToService、disconnectFromService、deleteContact。
 // 直接依赖：diagnostics/RemoteDiagnosticsProtocol.h、im/DynamicTimSdkApi.h；实现与这些接口协作。
 #include "im/TimSdkRemoteIMClient.h"
+#include "remote/RemoteDesktopSignal.h"
+#include <QUuid>
 #include "im/AttachmentMetadata.h"
 
 #include "diagnostics/RemoteDiagnosticsProtocol.h"
@@ -601,6 +603,7 @@ void TimSdkRemoteIMClient::connectToService(int sdkAppId, const QString& userId,
     friendAvatarUrls_.clear();
     peerProfileAvatarUrls_.clear();
     sdkAppId_ = static_cast<quint64>(sdkAppId);
+    historyAnchors_.clear();
     const quint64 profileSession = ++profileSession_;
     metadataIngress_ = std::make_shared<MetadataIngress>();
     metadataIngress_->generation = profileSession;
@@ -695,6 +698,7 @@ void TimSdkRemoteIMClient::connectToService(int sdkAppId, const QString& userId,
 void TimSdkRemoteIMClient::disconnectFromService(RemoteIMCompletion completion) {
     mai_download_cancel_request(downloadsCanceled_.get());
     // Revoke old completions before any SDK cleanup can reenter the owner loop.
+    historyAnchors_.clear();
     ++profileSession_;
     friendAvatarUrls_.clear();
     peerProfileAvatarUrls_.clear();
@@ -2391,4 +2395,183 @@ void TimSdkRemoteIMClient::complete(RemoteIMCompletion completion, int code, con
 
 QString TimSdkRemoteIMClient::compactJson(const QJsonObject& object) {
     return QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Compact));
+}
+
+namespace {
+// Querying never calls the live ingestion path. In particular a history
+// query cannot acknowledge a Session, download a file or execute a command.
+std::optional<IM::ReceivedMessage> historyPreview(const QJsonObject& raw, int type,
+                                                   const QString& peer, const QString& owner) {
+    const auto id = sdkMessageId(raw);
+    const auto from = raw["message_is_from_self"].toBool() ? owner : raw["message_sender"].toString();
+    if (id.isEmpty() || from.isEmpty() || (type == kConversationTypeC2C && from != peer && from != owner) ||
+        (raw.contains("message_conv_type") && raw["message_conv_type"].toInt()!=type) ||
+        (raw.contains("message_conv_id") && raw["message_conv_id"].toString()!=peer)) return {};
+    const auto cloud = raw[QString::fromLatin1(kCloudCustomDataKey)].toString().toUtf8();
+    const auto meta = QJsonDocument::fromJson(cloud).object();
+    if (meta.contains("studio") || (meta.isEmpty() && cloud.contains("\"studio\""))) return {};
+    IM::ReceivedMessage result;
+    result.sender = from.toStdString();
+    if (type==kConversationTypeGroup) result.groupID=peer.toStdString();
+    else result.receiver=(owner==from ? peer : owner).toStdString();
+    result.timestampMillis=messageTimeMillis(raw);
+    const auto metadata=messageMetadata(raw);
+    auto& content=result.content;
+    content.captionAbove=metadata.captionAbove;
+    if (metadata.hasQuote) content.quote=IM::Quote{metadata.quote.msgId.toStdString(),
+        metadata.quote.senderId.toStdString(),metadata.quote.digest.toStdString(),metadata.quote.kind.toStdString()};
+    const auto elements=raw["message_elem_array"].toArray();
+    int primary=-1;
+    for (qsizetype index=0; index<elements.size(); ++index) {
+        const auto element=elements[index].toObject();
+        const auto kind=element["elem_type"].toInt(-1);
+        if (kind==kElemCustom) return {}; // includes relay, tool and activity packets
+        if (kind==kElemText) {
+            const auto text=element["text_elem_content"].toString();
+            if (RemoteDesktopSignals::isSignalText(text)) return {};
+            if (!text.isEmpty()) {
+                if (primary<0) primary=int(index);
+                if (!content.text.empty()) content.text+="\n";
+                content.text+=text.toStdString();
+            }
+        } else if (kind==kElemImage || kind==kElemFile || kind==kElemSound || kind==kElemVideo) {
+            if (content.kind!=IM::MessageKind::Text) continue;
+            primary=int(index);
+            if (kind==kElemFile) {
+                const auto info=meta["attachment"].toObject();
+                const auto name=element["file_elem_file_name"].toString();
+                const auto size=element["file_elem_file_size"].toInteger();
+                const bool image=meta["namespace"]==kMetadataNamespace && meta["version"].toInt()==kMetadataVersion &&
+                    (meta["origin"]=="human" || meta["origin"]=="machine") && cloud.size()<=1000 &&
+                    info["kind"]=="image" && info["name"]==name && info["size"].toInteger()==size &&
+                    IMMetadata::validFile(name,size,"image");
+                content.kind=image?IM::MessageKind::Image:IM::MessageKind::File;
+                content.fileName=name.toStdString();
+                content.sizeBytes=qMax<qint64>(0,size);
+            } else if (kind==kElemImage) {
+                content.kind=IM::MessageKind::Image;
+                content.sizeBytes=qMax<qint64>(0,element["image_elem_orig_pic_size"].toInteger());
+            } else if (kind==kElemVideo) {
+                content.kind=IM::MessageKind::Video;
+                content.duration=qMax(0,element["video_elem_video_duration"].toInt());
+            } else {
+                content.kind=IM::MessageKind::Sound;
+                content.duration=qMax(0,element["sound_elem_file_time"].toInt());
+            }
+        }
+    }
+    if (primary<0) return {};
+    result.messageID=sdkElemMessageId(id,primary).toStdString();
+    return result;
+}
+
+template<class T>
+void queryFailed(const IM::ValueCallback<T>& cb,IM::SendError error=IM::SendError::Unavailable) {
+    if (cb.OnError) cb.OnError(error,error==IM::SendError::InvalidArgument?"invalid_cursor":"query_failed");
+}
+}
+
+void TimSdkRemoteIMClient::queryHistory(const IM::HistoryOption& option,
+                                        IM::ValueCallback<IM::Page<IM::ReceivedMessage>> cb) {
+    if (!connected_) return queryFailed(cb);
+    const bool group=!option.groupID.empty();
+    if (option.userID.empty()==option.groupID.empty() || option.count<1 || option.count>100)
+        return queryFailed(cb,IM::SendError::InvalidArgument);
+    const auto peer=QString::fromStdString(group?option.groupID:option.userID);
+    const auto room=(group?"group:":"direct:")+peer;
+    const int type=group?kConversationTypeGroup:kConversationTypeC2C;
+    QJsonObject request{{"msg_getmsglist_param_count",int(option.count)},{"msg_getmsglist_param_is_ramble",true},
+                        {"msg_getmsglist_param_is_forward",false}};
+    if (!option.before.empty()) {
+        const auto anchor=historyAnchors_.value(QString::fromStdString(option.before));
+        if (anchor.conversation!=room) return queryFailed(cb,IM::SendError::InvalidArgument);
+        request["msg_getmsglist_param_last_msg"]=anchor.raw;
+    }
+    const QPointer<TimSdkRemoteIMClient> self(this);
+    const auto generation=profileSession_;
+    api_->getMessageList(peer,type,compactJson(request),[=](int code,const QString&,const QString& payload) {
+        if (!self) return;
+        QMetaObject::invokeMethod(self,[=] {
+            if (!self || self->profileSession_!=generation || !self->connected_) return;
+            const auto doc=QJsonDocument::fromJson(payload.toUtf8());
+            if (code || !doc.isArray()) return queryFailed(cb);
+            const auto raw=doc.array();
+            IM::Page<IM::ReceivedMessage> page;
+            for (const auto& value:raw) {
+                const auto message=historyPreview(value.toObject(),type,peer,self->currentUserId_);
+                if (message) page.items.push_back(*message);
+            }
+            // Advance on raw rows so a full page of filtered control elements
+            // can never prevent reaching older visible messages.
+            if (raw.size()>=option.count) {
+                const auto last=raw.last().toObject();
+                if (sdkMessageId(last).isEmpty() || last==request["msg_getmsglist_param_last_msg"].toObject())
+                    return queryFailed(cb);
+                if (self->historyAnchors_.size()>=128) self->historyAnchors_.erase(self->historyAnchors_.begin());
+                auto cursor=QUuid::createUuid().toString(QUuid::WithoutBraces);
+                self->historyAnchors_.insert(cursor,{room,last});
+                page.nextCursor=cursor.toStdString();
+                page.isFinished=false;
+            }
+            if (cb.OnSuccess) cb.OnSuccess(page);
+        },Qt::AutoConnection);
+    });
+}
+
+void TimSdkRemoteIMClient::queryDirectory(IM::ValueCallback<std::vector<IM::Conversation>> cb) {
+    if (!connected_) return queryFailed(cb);
+    const QPointer<TimSdkRemoteIMClient> self(this);
+    const auto generation=profileSession_;
+    api_->getConversationList([=](int code,const QString&,const QString& payload) {
+        if (!self) return;
+        QMetaObject::invokeMethod(self,[=] {
+            if (!self || self->profileSession_!=generation || !self->connected_) return;
+            const auto doc=QJsonDocument::fromJson(payload.toUtf8());
+            if (code || (!doc.isArray() && !doc.object()["conversation_list_result_conv_list"].isArray()))
+                return queryFailed(cb);
+            const auto rows=arrayPayload(payload,{"conversation_list_result_conv_list"});
+            std::vector<IM::Conversation> result;
+            for (const auto& value:rows) {
+                const auto row=value.toObject();
+                const auto id=row["conv_id"].toString();
+                const int type=row["conv_type"].toInt();
+                if (id.isEmpty() || (type!=kConversationTypeGroup && type!=kConversationTypeC2C)) continue;
+                const auto raw=row["conv_last_msg"].toObject();
+                const auto preview=historyPreview(raw,type,id,self->currentUserId_);
+                if (!raw.isEmpty() && !preview) continue;
+                IM::Conversation conversation;
+                conversation.conversationID=(type==kConversationTypeGroup?"group:":"direct:")+id.toStdString();
+                conversation.unreadCount=qMax(0,row["conv_unread_num"].toInt());
+                if (preview) conversation.lastMessage=*preview;
+                result.push_back(std::move(conversation));
+            }
+            if (cb.OnSuccess) cb.OnSuccess(result);
+        },Qt::AutoConnection);
+    });
+}
+
+void TimSdkRemoteIMClient::queryConversations(const std::string& before,std::uint32_t count,
+                                             IM::ValueCallback<IM::Page<IM::Conversation>> cb) {
+    if (!count || count>100) return queryFailed(cb,IM::SendError::InvalidArgument);
+    queryDirectory({[=](const auto& rows){
+        auto first=rows.begin();
+        if (!before.empty()) {
+            first=std::find_if(rows.begin(),rows.end(),[&](const auto& row){return row.conversationID==before;});
+            if (first==rows.end()) return queryFailed(cb,IM::SendError::InvalidArgument);
+            ++first;
+        }
+        IM::Page<IM::Conversation> page;
+        while (first!=rows.end() && page.items.size()<count) page.items.push_back(*first++);
+        page.isFinished=first==rows.end();
+        if (!page.isFinished) page.nextCursor=page.items.back().conversationID;
+        if (cb.OnSuccess) cb.OnSuccess(page);
+    },cb.OnError});
+}
+
+void TimSdkRemoteIMClient::queryTotalUnread(IM::ValueCallback<std::uint64_t> cb) {
+    queryDirectory({[cb](const auto& rows) {
+        std::uint64_t total=0;
+        for (const auto& row:rows) total+=row.unreadCount;
+        if (cb.OnSuccess) cb.OnSuccess(total);
+    },cb.OnError});
 }

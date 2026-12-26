@@ -35,6 +35,9 @@ public:
     void joinedGroups(RemoteIMGroupsCompletion completion) override;
     void createGroup(const QString& name, const QStringList& memberIds,
                      RemoteIMGroupCompletion completion) override;
+    void queryHistory(const IM::HistoryOption&, IM::ValueCallback<IM::Page<IM::ReceivedMessage>>) override;
+    void queryConversations(const std::string&, std::uint32_t, IM::ValueCallback<IM::Page<IM::Conversation>>) override;
+    void queryTotalUnread(IM::ValueCallback<std::uint64_t>) override;
     void sendGroupText(const QString& groupId, const QString& text,
                        RemoteIMSendCompletion completion) override;
     void markGroupRead(const QString& groupId, RemoteIMCompletion completion) override;
@@ -149,6 +152,11 @@ private:
     static QString compactJson(const QJsonObject& object);
 
     std::unique_ptr<TimSdkApi> api_;
+    struct HistoryAnchor { QString conversation; QJsonObject raw; };
+    // TIM requires the raw last SDK message for C2C pagination. Only a
+    // bounded opaque cursor escapes the adapter, scoped to this login.
+    QHash<QString,HistoryAnchor> historyAnchors_;
+    void queryDirectory(IM::ValueCallback<std::vector<IM::Conversation>> callback);
     void sendOnlineElement(const QString& peer, const QString& data, RemoteIMCompletion completion);
     struct MetadataIngress;
     std::shared_ptr<MetadataIngress> metadataIngress_;

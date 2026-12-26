@@ -12,6 +12,7 @@
 #include <QStringList>
 #include <functional>
 
+#include "../../../IM/Conversation.h"
 #include "model/RemoteIMContact.h"
 #include "model/RemoteIMGroup.h"
 #include "model/RemoteIMMessage.h"
@@ -74,6 +75,16 @@ public:
 
     // 当前登录身份。无效（未登录）时排障不该开始，也不该导出任何记录。
     virtual RemoteDiagnostics::AccountTag currentAccount() const { return {}; }
+
+    // Explicit queries only. A history read must never invoke live-message
+    // callbacks, update read state or execute a custom application frame.
+    virtual void queryHistory(const IM::HistoryOption&, IM::ValueCallback<IM::Page<IM::ReceivedMessage>> cb) {
+        IM::unsupported(cb);
+    }
+    virtual void queryConversations(const std::string&, std::uint32_t, IM::ValueCallback<IM::Page<IM::Conversation>> cb) {
+        IM::unsupported(cb);
+    }
+    virtual void queryTotalUnread(IM::ValueCallback<std::uint64_t> cb) { IM::unsupported(cb); }
 
     virtual void connectToService(int sdkAppId, const QString& userId, const QString& userSig,
                                   RemoteIMCompletion completion) = 0;

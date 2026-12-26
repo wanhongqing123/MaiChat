@@ -26,7 +26,7 @@ public:
             conversations_ = std::make_unique<MaiIM::ConversationManager>(chatPost_);
             QTimer::singleShot(0, this, [this] { pollChat(); });
         } else {
-            messages_ = std::make_unique<IM::MessageManager>(RemoteMessageTransport::chat(client_));
+            messages_ = std::make_unique<PlatformMessages>(client_);
             connect(&client_, &RemoteIMClient::groupsReceived, this, sink_.directory);
             connect(&client_, &RemoteIMClient::groupUnreadReceived, this, sink_.unread);
             connect(&client_, &RemoteIMClient::customMessageReceived, this,
@@ -74,10 +74,24 @@ private:
                                             !ok || g.pendingActivation,g.unreadCount,error.toStdString()});
         });
     }
-    void GetConversationList(const std::string&,std::uint32_t,IM::ValueCallback<IM::Page<IM::Conversation>> cb) const override {
-        IM::unsupported(cb);
+    class PlatformMessages final : public IM::MessageManager {
+    public:
+        explicit PlatformMessages(RemoteIMClient& client)
+            : IM::MessageManager(RemoteMessageTransport::chat(client)), client_(client) {}
+        void GetHistoryMessageList(const IM::HistoryOption& option,
+                                   IM::ValueCallback<IM::Page<IM::ReceivedMessage>> cb) const override {
+            client_.queryHistory(option, std::move(cb));
+        }
+    private:
+        RemoteIMClient& client_;
+    };
+    void GetConversationList(const std::string& before, std::uint32_t count,
+                             IM::ValueCallback<IM::Page<IM::Conversation>> cb) const override {
+        client_.queryConversations(before, count, std::move(cb));
     }
-    void GetTotalUnreadMessageCount(IM::ValueCallback<std::uint64_t> cb) const override { IM::unsupported(cb); }
+    void GetTotalUnreadMessageCount(IM::ValueCallback<std::uint64_t> cb) const override {
+        client_.queryTotalUnread(std::move(cb));
+    }
 
     template<class T> static void reportFailure(const IM::ValueCallback<T>& cb,const QString& error) {
         if (cb.OnError) cb.OnError(IM::SendError::Rejected,error.toStdString());

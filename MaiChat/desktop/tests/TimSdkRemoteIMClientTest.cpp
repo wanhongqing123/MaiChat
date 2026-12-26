@@ -301,6 +301,7 @@ private slots:
     void refusesInvalidMachineApprovalBeforeSdkDispatch();
     void studioPacketsBypassOrdinaryHistory();
     void customC2CUsesAuthenticatedSenderAndBypassesChat();
+    void commonQueriesAreScopedAndNeverDeliverHistory();
     void sendsImageWithTextAsSingleMultiElemMessage();
     void explainsTencentMediaSizeErrors();
     void sendsVideoWithEverySdkRequiredField();
@@ -2387,4 +2388,69 @@ void TimSdkRemoteIMClientTest::customC2CUsesAuthenticatedSenderAndBypassesChat()
     QCOMPARE(custom.first()[0].toString(),"peer");
     QCOMPARE(custom.first()[1].toByteArray(),data);
     QVERIFY(chat.isEmpty());
+}
+
+void TimSdkRemoteIMClientTest::commonQueriesAreScopedAndNeverDeliverHistory() {
+    auto api=std::make_unique<FakeTimSdkApi>();
+    auto* fake=api.get();
+    TimSdkRemoteIMClient client(std::move(api));
+    client.connectToService(123456,"owner","test-sig",{});
+    QSignalSpy packets(&client,&RemoteIMClient::customMessageReceived);
+    QSignalSpy live(&client,&RemoteIMClient::liveMessagesReceived);
+    QJsonObject visible{{"message_sender","peer"},{"message_conv_id","peer"},{"message_conv_type",1},
+        {"message_msg_id","first"},{"message_server_time",1700000000},
+        {"message_elem_array",QJsonArray{QJsonObject{{"elem_type",0},{"text_elem_content","old"}}}}};
+    auto hidden=visible;
+    hidden["message_msg_id"]="control";
+    hidden["message_elem_array"]=QJsonArray{QJsonObject{{"elem_type",3},
+        {"custom_elem_data",R"({"ns":"maichat.session.relay","kind":"input"})"}}};
+    fake->historyPayload=QString::fromUtf8(QJsonDocument(QJsonArray{hidden}).toJson());
+    int errors=0, results=0;
+    auto onError=[&](IM::SendError,const std::string&){ ++errors; };
+    std::string cursor;
+    client.queryHistory({"peer","","",1},{[&](const auto& page){
+        QVERIFY(page.items.empty());
+        QVERIFY(!page.isFinished);
+        cursor=page.nextCursor;
+        ++results;
+    },onError});
+    QVERIFY(!cursor.empty());
+    client.queryHistory({"other","",cursor,2},{{},onError});
+    QCOMPARE(errors,1);
+    QCOMPARE(fake->historyRequests.size(),1);
+    fake->historyPayload=QString::fromUtf8(QJsonDocument(QJsonArray{visible}).toJson());
+    client.queryHistory({"peer","",cursor,2},{[&](const auto& page){
+        QCOMPARE(page.items.size(),size_t(1));
+        QCOMPARE(page.items[0].content.text,std::string("old"));
+        QCOMPARE(page.items[0].messageID,std::string("first#0"));
+        QVERIFY(page.isFinished);
+        ++results;
+    },onError});
+    QCOMPARE(fake->historyRequests.last()["msg_getmsglist_param_last_msg"].toObject(),hidden);
+    fake->conversationListPayload=QString::fromUtf8(QJsonDocument(QJsonArray{
+        QJsonObject{{"conv_id","peer"},{"conv_type",1},{"conv_last_msg",visible},{"conv_unread_num",2}},
+        QJsonObject{{"conv_id","team"},{"conv_type",2},{"conv_unread_num",3}}
+    }).toJson());
+    std::string next;
+    client.queryConversations("",1,{[&](const auto& page) {
+        QCOMPARE(page.items.size(),size_t(1));
+        QCOMPARE(page.items[0].lastMessage.content.text,std::string("old"));
+        next=page.nextCursor;
+        ++results;
+    },onError});
+    client.queryConversations(next,1,{[&](const auto& page) {
+        QVERIFY(page.isFinished);
+        QCOMPARE(page.items.at(0).conversationID,std::string("group:team"));
+        ++results;
+    },onError});
+    client.queryTotalUnread({[&](std::uint64_t total){ QCOMPARE(total,std::uint64_t(5));++results; },onError});
+    QCOMPARE(results,5);
+    QCOMPARE(errors,1);
+    QCOMPARE(packets.size(),0);
+    QCOMPARE(live.size(),0);
+    client.disconnectFromService({});
+    client.connectToService(123456,"replacement","test-sig",{});
+    client.queryHistory({"peer","",cursor,2},{{},onError});
+    QCOMPARE(errors,2);
+    QCOMPARE(fake->historyRequests.size(),2);
 }
