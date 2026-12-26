@@ -4,9 +4,9 @@
 
 ## 公共抽象层与代码现状
 
-从业务调用侧阅读[公共接口](im-contract-01.svg)、[消息与事件](im-contract-02.svg)和[启动装配](im-contract-03.svg)。三张图是目标设计。IIMClient 及全部子接口尚未作为统一入口落地。工作站独立接口由 MaiStudio 协作者负责。
+从业务调用侧阅读[公共接口](im-contract-01.svg)、[消息与事件](im-contract-02.svg)和[启动装配](im-contract-03.svg)。三张图是目标设计。[桌面 IIMClient](../../MaiChat/IM/IIMClient.h) 和 [Swift IIMClient](../../MaiChat/IM/Swift/IIMClient.swift) 已独立。图中规划的接口集合比当前实现更广，支持范围以[公共层目录](../../MaiChat/IM/README.md)为准。工作站独立接口由 MaiStudio 协作者负责。
 
-现有结构按[发送入口](maiim-classes-01.svg)、[适配器](maiim-classes-02.svg)、[跨账号转交](maiim-classes-03.svg)、[同账号会话](maiim-classes-04.svg)查看。代码定位见 [MaiIM 目录](../../MaiChat/MaiIM/README.md)。这组图记录分层改造过程，后续 iOS 将会话句柄从 AIAssistantModel 抽到了 IMSessionProvider 的原生实现里。
+拆分前的结构按[发送入口](maiim-classes-01.svg)、[适配器](maiim-classes-02.svg)、[跨账号转交](maiim-classes-03.svg)、[同账号会话](maiim-classes-04.svg)查看。代码定位见 [MaiIM 目录](../../MaiChat/MaiIM/README.md)。这组图记录分层改造过程，后续 iOS 将会话句柄从 AIAssistantModel 抽到了 IMSessionProvider 的原生实现里。
 
 ## 本地开发进度与四种场景
 
@@ -15,7 +15,7 @@
 | 场景 | 公共调用 | 可选实现与限制 |
 | --- | --- | --- |
 | 普通 IM | 创建草稿，SendMessage 时传好友或群 | 默认腾讯。自研试验覆盖好友文字、引用、自定义消息、附件与群文字。自定义回调的应用接入范围因端而异 |
-| 跨账号向 Session 发输入 | A 到 B 走 C2C 自定义消息，B 校验授权后按目标安装转交 | 外层可选腾讯或 MaiIM。新版 MaiStudio 仅接收 B 自己的 MaiIM 投递 |
+| 跨账号向 Session 发输入 | A 到 B 走 C2C 自定义消息，B 校验授权后按目标安装转交 | 外层可选腾讯或 MaiIM。B 侧按目标工作站的独立授权和线路转交 |
 | Session 向 Session 发送 | 不同账号沿用上一行，另记请求来源。同账号通过 SessionTransport 定向请求 | 同账号仅装配 MaiIM。来源不会扩大目标授权范围 |
 | 同账号 Session 同步 | SessionTransport 收取时间线事件并补收 | 目前只装配 MaiIM。所有获准设备可以展示，仅指定宿主执行 |
 
@@ -29,7 +29,7 @@
 
 **创作中心远端 Session、连接器远端 Session 和 MaiStudio 工作站，客户端共用一个 MaiIM C++ 核心，后台共用一套消息服务、一份投递记录和一套确认逻辑。** 第一版建议长期并存的两条自研实现撤回。平台差异仅留在绑定、网络与存储接口。应用差异仅留在身份、授权、会话寻址和业务处理。
 
-- 统一创建、提交、收件、附件、进度、重连、版本确认、历史和错误语义。复用现有界面。腾讯仍作为普通聊天和旧工作站的过渡适配器，同一请求只走一条路。新版 MaiStudio 始终只用 MaiIM。
+- 统一创建、提交、收件、附件、进度、重连、版本确认、历史和错误语义。复用现有界面。腾讯仍作为普通聊天和旧工作站的过渡适配器，同一请求只走一条路。MaiStudio 自行提供 JS/TS 公共接口与两种实现，默认 MaiIM。普通聊天、工作站各自按启动设置装配，重启后才采用新设置。
 - 同账号和跨账号都使用同一消息格式。账号确定归属，目标确定交给联系人、群还是已授权的 Session。设备由接收方登记解析。审批、模型、停止和连接器控制保留类型化业务接口，通过同一个投递核心发送，不额外开消息通道。
 - 建议以现有 SessionSync 的增量同步和每安装信箱为基础，把工作站纳入同一条链路。停止维护单独的 Studio 轮询状态机和服务端邮箱是迁移验收条件。下文把当前代码与目标明确分列。
 
@@ -304,7 +304,7 @@ A/S1 ←── 原请求关联 ── A 收件箱 ←── 普通 C2C 结果 �
 | --- | --- |
 | 普通联系人或群，且当前数据归属腾讯 | 仅走腾讯适配器。迁移单个会话时冻结在途操作，切换前后不能双投 |
 | Studio 双方声明 `maiim_version=1`，claim 的 `im.transport` 或已认证新名录的设备字段为 `maiim`，身份与有效期相符 | 仅走 MaiIM。新版工作站要求 `maiim_required=true`，协商失败返回升级提示 |
-| 旧设备在新名录中显式为 `tencent`，或确认旧服务只支持旧版 `auth/studio/devices` 且该端点返回有效设备 | 仅兼容的 MaiChat 客户端可用腾讯。新版 MaiStudio 不降级 |
+| 旧设备在新名录中显式为 `tencent`，或确认旧服务只支持旧版 `auth/studio/devices` 且该端点返回有效设备 | 工作站显式指定腾讯或授权名录选择腾讯时使用。失败不换线 |
 | 新名录缺字段、值未知、同安装记录相互冲突、授权过期或撤销 | 停止并刷新或要求重新授权。网络失败不证明服务是旧版。入站来源不匹配不入库、不触发任务、不确认 |
 | 同一安装切换通道、重新扫码、账号或设备改变 | 新授权使用新代次，旧待发、迟到回执和重试不跨代次继承。新旧设备并存时逐台判定 |
 

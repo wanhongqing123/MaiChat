@@ -4,8 +4,8 @@ Studio 的账号登录、设备授权和 UI 归宿主。此库处理消息创建
 
 ## 公共接口与线路
 
-- 通用发送入口为 [MessageManager](MaiIMMessageManager.h)，数据类型见 [MaiIMMessage.h](MaiIMMessage.h) 和 [MaiIMConversation.h](MaiIMConversation.h)。GroupManager 支持建群与列出加入的群。ConversationManager 查询会话页与总未读。历史、已读与回执查询由 MessageManager 提供。操作 ID 与远端 ID 分开，ACK 只抑制当前登录的重投。
-- Qt 的 [RemoteIMClient](../desktop/src/im/RemoteIMClient.h) 及 iOS 的 [RemoteIMClient](../ios/MaiChat/MaiChat/IM/RemoteIMClient.swift) 承担各平台现有抽象。[SessionTransport](SessionClient.h) 与 [IMSessionProvider](../ios/MaiChat/MaiChat/IM/IMSessionProvider.swift) 面向创作中心和连接器。目标 IIMClient 入口和具体实现仍有差异。
+- 通用发送入口为 [MessageManager](../IM/IMessageManager.h)，数据类型见 [Message.h](../IM/Message.h) 和 [Conversation.h](../IM/Conversation.h)。GroupManager 支持建群与列出加入的群。ConversationManager 查询会话页与总未读。历史、已读与回执查询由 MessageManager 提供。操作 ID 与远端 ID 分开，ACK 只抑制当前登录的重投。
+- Qt 的 [RemoteIMClient](../desktop/src/im/RemoteIMClient.h) 及 iOS 的 [RemoteIMClient](../ios/MaiChat/MaiChat/IM/RemoteIMClient.swift) 承担各平台现有抽象。[SessionTransport](../IM/SessionTransport.h) 与 [IMSessionProvider](../ios/MaiChat/MaiChat/IM/IMSessionProvider.swift) 面向创作中心和连接器。公共层及实现边界见 [IM](../IM/README.md)。
 - 进程第一次调用 maiim_chat_startup_route 时锁定普通聊天实现，之后修改偏好需完全退出并重启。默认腾讯。工作站授权和同账号 Session 不使用该偏好。
 
 [客户端类图](../../docs/design/maiim-client-classes.svg)中，应用装配时选择一个发送器。普通好友和群聊默认腾讯。调用方在创建时只提供内容，在发送时选择收件人。工作站协议和普通聊天各自检查消息类型。
@@ -18,7 +18,7 @@ message.clientID = rowID;
 messages.SendMessage(message, recipientID, {}, callbacks);
 ```
 
-- [MaiIMMessage.h](MaiIMMessage.h) 定义草稿、投递收据、错误和回调。[MaiIMMessageManager.h](MaiIMMessageManager.h) 校验单聊和群聊地址互斥，确保同一次发送最多报告一个终态。回调在适配器完成线程上执行。
+- [Message.h](../IM/Message.h) 定义草稿、投递收据、错误和回调。[IMessageManager.h](../IM/IMessageManager.h) 校验单聊和群聊地址互斥，确保同一次发送最多报告一个终态。回调在适配器完成线程上执行。
 - [MaiIMChat.h](MaiIMChat.h) 的 ChatTransport 接受登录作用域内的 POST 函数，支持好友文字、引用、UTF-8 自定义消息和群文字。传入 ChatTransfer 及摘要和字节数后支持图片、文件、语音和视频。单个对象最大 20 MiB。宿主负责校验传输前后的字节摘要。网络结果不确定时保留原操作 ID。
 - [MaiIMStudioClient.h](MaiIMStudioClient.h) 的 Client 负责工作站授权、收件、附件和确认。旧的三参数 CreateTextMessage 仍兼容，新代码使用 CreateSessionTextMessage 明示用途。
 - [MaiIMC.h](MaiIMC.h) 提供 C ABI，maiim_chat_create 只生成普通发送请求体，由宿主发送给同一账号消息服务。静态库分发时按引用顺序合并成单个 MaiIM.h，仓库内源码按职责拆分。独立的原生会话组件 [SessionClient.h](SessionClient.h) 通过 SessionTransport 承接创作中心和连接器，未随工作站静态库打包。
@@ -26,7 +26,7 @@ messages.SendMessage(message, recipientID, {}, callbacks);
 
 ## 构建
 
-SDK 与 MaiChat 桌面版共用 [VERSION](../VERSION)，只在该文件维护三段数字版本。源码包须保留 `MaiChat/VERSION` 及 `MaiChat/MaiChatVersion.cmake`。SDK ABI、传输协议及移动端应用版本独立管理。Android 构建会检查 SDK 与宿主的 VERSION 完全一致。
+SDK 与 MaiChat 桌面版共用 [VERSION](../VERSION)，只在该文件维护三段数字版本。源码包须保留同级的 `MaiChat/IM` 公共头文件目录，以及 `MaiChat/VERSION` 及 `MaiChat/MaiChatVersion.cmake`。SDK ABI、传输协议及移动端应用版本独立管理。Android 构建会检查 SDK 与宿主的 VERSION 完全一致。
 
 从主仓库根目录执行当前系统对应的命令。
 
