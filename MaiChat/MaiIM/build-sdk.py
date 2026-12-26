@@ -1,17 +1,14 @@
 """Build, exercise and stage a self-contained native SDK for local consumers."""
 import argparse
-import hashlib
 import json
 import platform
 import subprocess
 from pathlib import Path
 
+from release import COMMON, TARGETS, directory, package_sdk, revision, sdk_manifest
+
 source = Path(__file__).resolve().parent
 root = source.parents[1]
-
-
-def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def run(*args):
@@ -20,8 +17,12 @@ def run(*args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--target', choices=['darwin-arm64', 'win32-x64'], required=True)
+    parser.add_argument('--target', choices=TARGETS, required=True)
+    parser.add_argument('--tag', help='also generate the two assets for this MaiChat release')
     args = parser.parse_args()
+    if args.tag:
+        directory(args.tag)
+        commit = revision()
     system, arch = args.target.split('-')
     mac = system == 'darwin'
     if platform.system() != ('Darwin' if mac else 'Windows'):
@@ -34,16 +35,17 @@ def main():
     run('cmake', '--build', build, '--config', 'Release', '--parallel', '4')
     run('ctest', '--test-dir', build, '-C', 'Release', '--output-on-failure')
     run('cmake', '--install', build, '--config', 'Release', '--prefix', dist)
-    library = 'lib/libMaiIM.a' if mac else 'lib/MaiIM.lib'
-    files = ['include/MaiIM.h', library, 'LICENSE.MaiChat', 'LICENSE.nlohmann-json']
+    library = TARGETS[args.target]
     if mac:
         run('lipo', '-verify_arch', 'arm64', dist / library)
-    manifest = dict(name='MaiIM', version='1.0.0', abi=1, target=args.target,
-                    platform=system, arch=arch, header=files[0], library=library,
-                    source_sha256=digest(source / 'MaiIM.cpp'),
-                    sha256={name: digest(dist / name) for name in files})
+    files = {name: (dist / name).read_bytes() for name in [*COMMON, library]}
+    manifest = sdk_manifest(args.target, files)
     (dist / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
     print(dist)
+    if args.tag:
+        if revision() != commit:
+            raise RuntimeError('source revision changed during build')
+        package_sdk(dist, args.tag, args.target, commit)
 
 
 if __name__ == '__main__':

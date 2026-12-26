@@ -13,6 +13,10 @@ python MaiChat/MaiIM/build-sdk.py --target win32-x64
 
 需 Python 3、CMake 3.22 或更高版本。Mac 使用 Apple Clang 和 libc++，部署目标为 macOS 11.0。Windows 使用 Visual Studio 的 x64 MSVC Release 动态 CRT。脚本先跑本机 CTest，再安装到 `.cache/maiim-sdk/<target>/`。跨仓消费者只编译自己的桥，链接 `manifest.json` 中指定的库。核对目标、ABI 1 和 sha256 各项，随包保留两份许可证。不要将平台账号凭据放进包或日志。
 
+## 随 MaiChat 发布
+
+[发布流程](../../docs/releases/README.md)要求两个平台使用同一标签和源码提交。消费端指定标签和平台，从 `https://github.com/wanhongqing123/MaiChat/releases/download/<标签>/` 下载 `MaiIM-SDK-<去掉前导 v 的版本>-<平台>.zip` 和同名 `.zip.sha256`。先核对外层校验文件，再按白名单解压。包内 `manifest.json` 的 `version` 是 SDK 版本，`release_tag` 和 `commit` 标识宿主版本和完整提交。核对目标平台、ABI、文件名和四项内容哈希后再缓存或链接。两份许可证随包保留。
+
 ## 调用约定
 
 - 每个已认证身份创建一个实例。工作站传入 `{device,self,human,peers,expires}`。device 是安装 ID，其他字段来自 claim 的 im。手机和 MaiChat 桌面代表主账号，device 为 owner，self 等于 human。peers 仅含已授权同通道的安装 ID 到 IM ID 映射。expires 为 Unix 毫秒。切换账号时停止回调并销毁实例。仅隔离测试可设置非零 loopback_port。

@@ -214,20 +214,8 @@ MaiChat/desktop/scripts/package-macos.sh \
 发布前，从最终 DMG 挂载或解压出的 App 核对版本、签名、依赖与 `--smoke`，确认
 与已验收的构建一致；校验清单只包含分发产物及摘要，不包含本机账号、配置、日志或
 开发签名材料。DMG 和 SHA256SUMS 作为 GitHub Release 附件，不提交进源码仓库。
-使用已登录的 GitHub CLI，并明确指定仓库，例如：
-
-```bash
-release_tag="v2.2.34"
-release_commit="FULL_PUSHED_SOURCE_COMMIT"
-release_dmg="/absolute/path/to/MaiChat-macos-arm64-v2.2.34-YYYYMMDD-COMMIT.dmg"
-release_checksums="/absolute/path/to/SHA256SUMS"
-release_notes="/absolute/path/to/release-notes.md"
-gh release create "$release_tag" "$release_dmg" "$release_checksums" \
-  --repo wanhongqing123/MaiChat --target "$release_commit" \
-  --title "MaiChat $release_tag" --notes-file "$release_notes"
-```
-
-替换示例路径和提交后执行；不要将 `multi-ai-code` 等其他仓库作为发布目标。
+所有正式版和预发布版都遵循[统一发布流程](../../docs/releases/README.md)。先将应用上传到同一份草稿，
+再由两端分别追加对应 MaiIM SDK 和校验文件，最后使用 `MaiChat/MaiIM/release.py publish` 完成核验和发布。
 
 ## Standalone Codex connector
 

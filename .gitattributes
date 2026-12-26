@@ -8,3 +8,9 @@ bin/imcli.mjs text eol=lf
 MaiAgent/resources/skills/** text eol=lf
 
 # CodexAgent is an independent submodule; it owns its byte-preserving Cargo attributes.
+
+# Release SDK manifests compare the exact shipped bytes across Windows and macOS.
+/LICENSE text eol=lf
+MaiChat/MaiIM/LICENSE.nlohmann-json text eol=lf
+MaiChat/MaiIM/MaiIM.cpp text eol=lf
+MaiChat/MaiIM/MaiIM.h text eol=lf

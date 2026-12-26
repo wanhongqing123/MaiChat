@@ -2,6 +2,8 @@
 
 MaiChat 包含 iOS、Android 和 Qt 桌面客户端，以及账号、云盘和临时凭据等配套服务。
 
+每个新版本的 GitHub Release 同时提供 [MaiIM 静态库 SDK](MaiChat/MaiIM/README.md) 的 macOS arm64 和 Windows x64 包及 SHA-256。维护者请按[发布流程](docs/releases/README.md)校验同一草稿中的四件 SDK 资产。
+
 ## 许可与贡献
 
 本项目自有内容采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE) 源码可见许可。第三方组件和子模块保留各自许可。

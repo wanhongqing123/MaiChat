@@ -14,6 +14,10 @@
 
 保持 `MaiChat/`、`MaiAgent/` 与 `CodexAgent/` 的兄弟目录布局，除非同步修改并验证各平台构建及服务脚本。检查参考实现时，Agent 协议和词汇以项目现有实现与协议测试为准；基础组件参考 Chromium `base`；图像和视频渲染参考 `MaiAgent/Graphics/README.md`、`UPSTREAM.md` 与 obs-studio `libobs`。
 
+## GitHub Release
+
+每次发布或预发布 `wanhongqing123/MaiChat` 时，按[统一发布流程](docs/releases/README.md)把应用和 MaiIM SDK 放进同一草稿。Mac arm64 和 Windows x64 各自从同一标签提交运行 `MaiChat/MaiIM/build-sdk.py --target <平台> --tag <标签>`，用 `MaiChat/MaiIM/release.py upload` 追加各自的 ZIP 与 .zip.sha256。发布负责人只用 `MaiChat/MaiIM/release.py publish` 回读校验并公开草稿。缺件、校验失败或草稿发生变化时停止发布，禁止绕过脚本直接公开或先发应用再补 SDK。发布仍需用户明确授权。
+
 ## 交付和排障
 
 Mac 端协作者负责 macOS 和 iOS，Windows 端协作者负责 Windows 和 Android。各端接到的平台需求由本端完整实现、验收并直接提交到 `main`，任务归属保持在接单端。Win/Mac 共用 Qt 代码，双方同步修改范围和提交以避开同一代码段的冲突，各自按本端职责消费同源代码和安排本端验证。
