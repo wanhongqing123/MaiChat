@@ -1,5 +1,6 @@
 // 文件作用：用本机测试账号验证 iOS 扫码登录与会话替换的真实界面。
 import XCTest
+import AVFoundation
 import CryptoKit
 
 final class DesktopLoginUITests: XCTestCase {
@@ -30,6 +31,21 @@ final class DesktopLoginUITests: XCTestCase {
             "device_name":"Owned PC","code_challenge":b64(Data(SHA256.hash(data:proof))),"maiim_version":1,"maiim_required":true])
         let id = try XCTUnwrap(response["request_id"] as? String)
         let app = XCUIApplication()
+        // A one-second AAC fixture exercises the recording handoff without
+        // requesting microphone permission or capturing the tester's room.
+        let recording = FileManager.default.temporaryDirectory.appendingPathComponent(device + ".m4a")
+        defer { try? FileManager.default.removeItem(at: recording) }
+        do {
+            let writer = try AVAudioFile(forWriting: recording, settings: [
+                AVFormatIDKey: Int(kAudioFormatMPEG4AAC), AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1
+            ])
+            let samples = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: writer.processingFormat, frameCapacity: 16000))
+            samples.frameLength = 16000
+            samples.floatChannelData?[0].update(repeating: 0, count: 16000)
+            try writer.write(from: samples)
+        }
+        let voiceBytes = try Data(contentsOf: recording)
+        app.launchEnvironment["MAICHAT_TEST_VOICE"] = voiceBytes.base64EncodedString()
         app.launchArguments = ["--studio-loopback-ui-test","--studio-maiim-test"]
         app.launchEnvironment["MAICHAT_LOCAL_UI_PHONE"]="studio-mock"
         app.launchEnvironment["MAICHAT_LOCAL_UI_AUTH_PORT"]=port
@@ -80,6 +96,18 @@ final class DesktopLoginUITests: XCTestCase {
         try await answer("receipt","fixture","ok",input)
         try await answer("result","fixture","owned-complete",input)
         XCTAssertTrue(app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS %@", "owned-complete")).firstMatch.waitForExistence(timeout:10))
+        tap("展开更多功能")
+        tap("联调语音")
+        let voice = try await read()
+        XCTAssertEqual((voice["attachment"] as? [String:Any])?["name"] as? String, "studio-voice-1s.m4a")
+        let voiceFrame = try XCTUnwrap(voice["frame"] as? [String:Any])
+        XCTAssertEqual((voiceFrame["to"] as? [String:String])?["session"], "fixture")
+        let voiceLink = try await post("maiim/download", ["file_id":try XCTUnwrap(voice["file_id"] as? String)])
+        let signed = try XCTUnwrap(voiceLink["read_url"] as? String)
+        guard signed.hasPrefix("http://127.0.0.1:"+port+"/__test/object/") else { return XCTFail("unexpected URL") }
+        let (raw,_) = try await URLSession.shared.data(from:try XCTUnwrap(URL(string:signed)))
+        XCTAssertEqual(raw, voiceBytes)
+        try await answer("result","fixture","voice-complete",voice)
         tap("展开更多功能")
         tap("联调文件")
         tap("studio-send")

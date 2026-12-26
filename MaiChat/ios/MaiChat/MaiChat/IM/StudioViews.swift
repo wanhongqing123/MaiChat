@@ -1,4 +1,4 @@
-// 使用现有手机账号与腾讯 IM，设备目录和每个会话各自持有独立的导航与草稿。
+// 工作站使用账号授权的通道，设备目录和每个会话各自持有独立的导航与草稿。
 import SwiftUI
 import MaiChatCore
 import PhotosUI
@@ -227,6 +227,25 @@ private struct StudioConversationView: View {
         }
     }
 
+    // Keep the text draft intact when the user releases the voice button.
+    // The recording follows the existing authenticated file route and receipt ID.
+    private func sendVoice(_ recording: RemoteIMVoiceRecording) async {
+        defer { try? FileManager.default.removeItem(at: recording.fileURL) }
+        guard !sending, !preparing, attachment == nil,
+              let peer = inbox.devices.first(where: { $0.id == address.device && $0.active }) else { return }
+        sending = true
+        failure = nil
+        defer { sending = false }
+        do {
+            let file = try await Task.detached(priority: .userInitiated) {
+                try StudioFile.voice(recording)
+            }.value
+            guard !Task.isCancelled, inbox.devices.contains(where: { $0.active && $0.sameAuthorization(peer) })
+            else { throw StudioFileError.invalid }
+            try await inbox.input(address, text: "请听这条语音并回复", file: file)
+        } catch { failure = error.localizedDescription }
+    }
+
     // Standard IM uses stable row IDs for selection, scroll anchoring and
     // previews. Each attachment and final response gets its own identity.
     private var messages: [RemoteIMMessage] {
@@ -234,8 +253,11 @@ private struct StudioConversationView: View {
         func append(_ id: UUID, _ text: String, _ date: Date, _ file: StudioFile?, out: Bool = false) {
             var photo: RemoteIMImageAttachment?
             var document: RemoteIMFileAttachment?
+            var voice: RemoteIMVoiceAttachment?
             if let file {
-                if file.info.kind == "image" {
+                if let seconds = file.voiceDuration {
+                    voice = .init(localFilePath: file.url.path, durationSeconds: seconds)
+                } else if file.info.kind == "image" {
                     photo = .init(localFilePath: file.url.path, sizeBytes: file.info.size)
                 } else {
                     document = .init(localFilePath: file.url.path, fileName: file.info.name,
@@ -246,7 +268,7 @@ private struct StudioConversationView: View {
             let peer = address.device + "/" + address.session
             rows.append(.init(id: id, fromUserID: out ? "owner" : peer, toUserID: out ? peer : "owner",
                               text: text, mediaCaption: file == nil ? nil : text,
-                              imageAttachment: photo, fileAttachment: document,
+                              voiceAttachment: voice, imageAttachment: photo, fileAttachment: document,
                               direction: out ? .outgoing : .incoming, status: out ? .sent : .received, createdAt: date))
         }
         for turn in inbox.turns[address] ?? [] {
@@ -266,7 +288,7 @@ private struct StudioConversationView: View {
         StudioIMDetail(peer: "studio/" + address.device + "/" + address.session, messages: messages,
                        draft: input, panel: $showingPanel,
                        actions: StudioComposerActions(
-                        submit: send, changed: saveDraft,
+                        voice: sendVoice, submit: send, changed: saveDraft,
                         photo: { choosingPhoto = true }, file: { choosingFile = true },
                         busy: sending || preparing, hasAttachment: attachment != nil)) {
             VStack(spacing: 6) {
@@ -287,6 +309,17 @@ private struct StudioConversationView: View {
                 }
                 #if DEBUG && targetEnvironment(simulator)
                 if showingPanel && ProcessInfo.processInfo.arguments.contains("--studio-loopback-ui-test") {
+                    if let encoded = ProcessInfo.processInfo.environment["MAICHAT_TEST_VOICE"],
+                       let bytes = Data(base64Encoded: encoded) {
+                        Button("联调语音") {
+                            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
+                            do {
+                                try bytes.write(to: url)
+                                showingPanel = false
+                                Task { await sendVoice(.init(fileURL: url, durationSeconds: 1)) }
+                            } catch { failure = error.localizedDescription }
+                        }
+                    }
                     Button("联调文件") {
                         do {
                             let bytes = Data("本地附件".utf8)

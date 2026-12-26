@@ -488,6 +488,26 @@ final class StudioFile: Sendable, Identifiable, Codable {
         try data.encode(id, forKey: .id)
     }
 
+    // The existing file envelope is understood by both channels. The duration
+    // in the display name is just a hint for the standard voice bubble.
+    static func voice(_ recording: RemoteIMVoiceRecording) throws -> StudioFile {
+        guard (1...1200).contains(recording.durationSeconds) else { throw StudioFileError.size }
+        let size = try length(recording.fileURL)
+        let name = "studio-voice-\(recording.durationSeconds)s.m4a"
+        let file = try StudioFile(.init(kind: "file", name: name, size: size))
+        try FileManager.default.copyItem(at: recording.fileURL, to: file.url)
+        try file.verify()
+        return file
+    }
+
+    var voiceDuration: Int? {
+        let prefix = "studio-voice-", suffix = "s.m4a"
+        guard info.kind == "file", info.name.hasPrefix(prefix), info.name.hasSuffix(suffix),
+              let seconds = Int(info.name.dropFirst(prefix.count).dropLast(suffix.count)),
+              (1...1200).contains(seconds) else { return nil }
+        return seconds
+    }
+
     static func importing(_ source: URL, image: Bool) throws -> StudioFile {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }

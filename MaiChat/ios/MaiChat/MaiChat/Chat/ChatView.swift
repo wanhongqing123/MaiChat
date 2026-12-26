@@ -2206,6 +2206,8 @@ struct ConversationScreenshotQuickSend: View {
 // Studio supplies only the scoped rows and send actions. IM owns rendering,
 // keyboard, native image browsing, file preview and the real composer.
 struct StudioComposerActions {
+    // The workstation owns the destination. Never send to the selected IM friend.
+    let voice: (RemoteIMVoiceRecording) async -> Void
     let submit: () -> Void
     let changed: () -> Void
     let photo: () -> Void
@@ -2245,7 +2247,7 @@ struct StudioIMDetail<Header: View>: View {
             VStack(spacing: 0) {
                 header()
                 ComposerView(peerUserID: peer, isAttachmentPanelPresented: $panel, draft: draft,
-                             transcriptionPresentation: voice, studio: actions)
+                             transcriptionPresentation: voice, studio: actions).id(peer)
             }
         }
         .environmentObject(arrival)
@@ -5946,14 +5948,19 @@ private struct ComposerView: View {
         quote.senderID.isEmpty ? quote.digest : "回复 \(quote.senderID)：\(quote.digest)"
     }
 
+    private var canRecordVoice: Bool {
+        guard let studio else { return appState.canSendVoice }
+        return !studio.busy && !studio.hasAttachment
+    }
+
     private var composerInputRow: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            if studio == nil { voiceModeButton }
+            voiceModeButton.disabled(studio != nil && !canRecordVoice && !isVoiceMode)
             if isVoiceMode {
                 PressToTalkButton(
                     isPressing: isPressingVoice,
                     isCancelling: isCancellingVoice,
-                    isEnabled: appState.canSendVoice,
+                    isEnabled: canRecordVoice,
                     idleTitle: "按住 发语音",
                     onChanged: { translation in
                         handleVoicePressChanged(
@@ -5996,6 +6003,7 @@ private struct ComposerView: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(AppAppearance.accent)
+        .accessibilityLabel(isVoiceMode ? "切换到键盘" : "切换到语音")
     }
 
     private var attachmentButton: some View {
@@ -6262,7 +6270,7 @@ private struct ComposerView: View {
         showsTranscriptionHighlight: Bool,
         location: CGPoint? = nil
     ) {
-        guard appState.canSendVoice else { return }
+        guard canRecordVoice else { return }
         if !isPressingVoice {
             isPressingVoice = true
             if showsTranscriptionHighlight {
@@ -6325,7 +6333,11 @@ private struct ComposerView: View {
                 return
             }
             guard let recording = await voiceRecorder.stop() else { return }
-            await appState.sendVoiceRecording(recording, to: peerUserID)
+            if let studio {
+                await studio.voice(recording)
+            } else {
+                await appState.sendVoiceRecording(recording, to: peerUserID)
+            }
             return
         }
 
