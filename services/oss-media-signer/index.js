@@ -249,7 +249,8 @@ function createHandler(options = {}) {
         return jsonResponse(502, { error: 'Circle storage operation failed' });
       }
     }
-    const cloudAction = ['/cloud-drive/init', '/cloud-drive/sign-part',
+    const cloudAction = ['/cloud-drive/studio-put','/cloud-drive/studio-read','/cloud-drive/studio-verify',
+      '/cloud-drive/init', '/cloud-drive/sign-part',
       '/cloud-drive/list-parts', '/cloud-drive/list-uploads',
       '/cloud-drive/complete', '/cloud-drive/abort',
       '/cloud-drive/verify', '/cloud-drive/read', '/cloud-drive/thumbnail',
@@ -265,9 +266,15 @@ function createHandler(options = {}) {
       const body = requestBody(event,cloudAction === '/cloud-drive/complete' ? 1024*1024 : 32768);
       const key = body?.object_key;
       const accountId = body?.account_id;
-      const type = cloudContentType(key);
+      // Studio objects have a private, lifecycle-managed prefix. Their keys
+      // are server-generated and cannot address cloud drive or Session files.
+      const studio = cloudAction.startsWith('/cloud-drive/studio-');
+      const type = studio ? 'application/octet-stream' : cloudContentType(key);
       if (!/^[a-z][a-z0-9_-]{2,31}$/.test(accountId || '') ||
-          !validCloudKey(key,accountId) ||
+          (studio ? !(typeof key==='string' && key.startsWith('studio-mail/'+accountId+'/') &&
+            /^studio-mail\/[a-z][a-z0-9_-]{2,31}\/[a-f0-9-]{36}\.bin$/.test(key)) : !validCloudKey(key,accountId)) ||
+          (studio && cloudAction!=='/cloud-drive/studio-read' &&
+            (!Number.isSafeInteger(body.expected_bytes) || body.expected_bytes<1 || body.expected_bytes>20*1024*1024)) ||
           ((cloudAction === '/cloud-drive/init' ||
             cloudAction === '/cloud-drive/verify') && body.content_type !== type) ||
           (cloudAction === '/cloud-drive/verify' &&
@@ -307,6 +314,23 @@ function createHandler(options = {}) {
         return jsonResponse(503, { error: 'Cloud storage signer is not configured' });
       try {
         const storage = cloudStorageClient();
+        if (cloudAction === '/cloud-drive/studio-put') {
+          const headers={'Content-Type':type,'Content-Length':String(body.expected_bytes),'x-oss-forbid-overwrite':'true'};
+          const url=await storage.signatureUrlV4('PUT',300,{headers},key,['content-length']);
+          if (!url.startsWith('https://')) throw new Error('Invalid Studio upload URL');
+          return jsonResponse(200,{upload_url:url,upload_headers:headers});
+        }
+        if (cloudAction === '/cloud-drive/studio-read') {
+          const url=await storage.signatureUrlV4('GET',60,{headers:{}},key);
+          if (!url.startsWith('https://')) throw new Error('Invalid Studio download URL');
+          return jsonResponse(200,{read_url:url});
+        }
+        if (cloudAction === '/cloud-drive/studio-verify') {
+          const head=await storage.head(key);
+          const headers=head?.res?.headers||head?.headers||{};
+          return jsonResponse(200,{verified:Number(headers['content-length'])===body.expected_bytes &&
+            headers['content-type']===type});
+        }
         if (cloudAction === '/cloud-drive/init') {
           const response = await storage.initMultipartUpload(key, {
             mime:type, headers: { 'x-oss-object-acl':'private',

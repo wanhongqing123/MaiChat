@@ -9,9 +9,24 @@ function localStudio() {
   const db = openStore(':memory:');
   const key = () => randomBytes(32).toString('hex');
   let code;
+  // Loopback-only object store. Signed capabilities never carry a login token.
+  const uploads=new Map(),objects=new Map(),reads=new Map();
+  const link=token=>'http://127.0.0.1:'+server.address().port+'/__test/object/'+token;
+  const storage={
+    upload(_,id,size){
+      const token=randomBytes(32).toString("base64url");
+      uploads.set(token,{id,size,expires:Date.now()+300000});
+      return {upload_url:link(token),upload_headers:{'Content-Type':'application/octet-stream',
+        'x-oss-forbid-overwrite':'true','Content-Length':String(size)}};
+    },
+    verify:(_,id,size)=>objects.get(id)?.length===size,
+    read(_,id){
+      const token=randomBytes(32).toString("base64url");reads.set(token,{id,expires:Date.now()+60000});return link(token);
+    }
+  };
   const service = createAuthService({ db, secret: key(), imSecret: key(), sdkAppId: 1,
     sms: { async send(_, value) { code = value; } },
-    studio: { mock: true, provision: async () => true } });
+    studio: { mock: true, storage, provision: async () => true } });
   let phone;
   async function login() {
     const post = (path, body) => service.handle({ method: 'POST', ip: '127.0.0.1',
@@ -25,14 +40,37 @@ function localStudio() {
     return { statusCode: 200, body: { access_token: result.body.access_token,
       user: result.body.user, mock: true } };
   }
-  const server = createServer({ handle(req) {
+  const api = createServer({ handle(req) {
     if (req.headers.origin || !/^(127\.0\.0\.1|localhost):\d+$/.test(req.headers.host || ''))
       return { statusCode: 403, body: {} };
     if (['/__test/phone', '/v1/test/studio-phone'].includes(req.path) && req.method === 'POST') return phone ??= login();
     if (!req.path.startsWith('/v1/auth/studio/')) return { statusCode: 404, body: {} };
     return service.handle({ ...req, ip: '127.0.0.1' });
   } });
-  server.on('close', () => db.close());
+  const server=require('node:http').createServer(async(req,res)=>{
+    if (!req.url.startsWith('/__test/object/')) return api.emit('request',req,res);
+    const reject=()=>{res.writeHead(403);res.end();};
+    if (req.headers.origin || req.headers.authorization || req.headers.host!=='127.0.0.1:'+server.address().port) return reject();
+    const token=req.url.slice('/__test/object/'.length);
+    const slot=(req.method==='GET'?reads:uploads).get(token);
+    if (!slot || slot.expires<=Date.now()) return reject();
+    if (req.method==='GET') {
+      const data=objects.get(slot.id);
+      if (!data) return reject();
+      res.writeHead(200,{'Content-Length':data.length,'Content-Type':'application/octet-stream'});
+      return res.end(data);
+    }
+    if (req.method!=='PUT'||Number(req.headers['content-length'])!==slot.size ||
+        req.headers['x-oss-forbid-overwrite']!=='true'||objects.has(slot.id)) return reject();
+    uploads.delete(token);
+    const chunks=[];
+    try { for await(const chunk of req) chunks.push(chunk); } catch { return reject(); }
+    const data=Buffer.concat(chunks);
+    if(data.length!==slot.size) return reject();
+    objects.set(slot.id,data);
+    res.writeHead(200);res.end();
+  });
+  server.on('close' , () => db.close());
   return server;
 }
 if (require.main === module) {

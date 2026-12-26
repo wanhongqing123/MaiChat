@@ -110,7 +110,15 @@ function cloudDriveFromEnv(env, fetcher = fetch) {
     if (response.status !== 200) throw new Error('Cloud drive signer rejected the request');
     return response.json();
   };
+  // Only the metadata travels through auth. Use the existing private signer
+  // and never include bearer tokens in the object store requests.
+  const studioObject=(account,id)=>({account_id:account,object_key:`studio-mail/${account}/${id}.bin`});
   return {
+    studioStorage:{
+      upload:(account,id,size)=>request('studio-put',{...studioObject(account,id),expected_bytes:size}),
+      verify:async(account,id,size)=>(await request('studio-verify',{...studioObject(account,id),expected_bytes:size})).verified===true,
+      read:async(account,id)=>(await request('studio-read',studioObject(account,id))).read_url
+    },
     quotaBytes,allowedAccountIds,
     authorizeAttachment:sessionAttachmentAuthorizerFromEnv(env,fetcher),
     startUpload:async (accountId,key,contentType) =>
@@ -179,11 +187,13 @@ function createServer(service, routes = () => undefined) {
         response.end(JSON.stringify({ ok: true }));
         return;
       }
+      // Limit the larger body to the existing 10 kB Studio frame plus its envelope.
+      const budget = request.url === '/v1/auth/studio/maiim/send' ? 12288 : MAX_BODY_BYTES;
       let bytes = 0;
       const chunks = [];
       for await (const chunk of request) {
         bytes += chunk.length;
-        if (bytes > MAX_BODY_BYTES) {
+        if (bytes > budget) {
           response.writeHead(413);
           response.end(JSON.stringify({ error: 'Request is too large' }));
           return;
@@ -257,7 +267,7 @@ function start(env = process.env) {
     provisionTestImAccount: provision,
     // Studio rollout is independent of MaiChat desktop login. The loopback
     // fixture has its own process and cannot be enabled by this flag.
-    studio: env.MAICHAT_STUDIO_ENABLED === '1' ? { provision } : null,
+    studio: env.MAICHAT_STUDIO_ENABLED === '1' ? { provision,storage:cloudDriveOptions?.studioStorage } : null,
     requireDeviceSlot
   });
   const profileWriter = createTencentProfileWriter({

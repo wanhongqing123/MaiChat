@@ -998,7 +998,8 @@ function createAuthService(options) {
       return claimDesktopRequest(request);
     const session = authenticate(headers);
     if (studio && path.startsWith('/v1/auth/studio/'))
-      return studio(method, path.slice('/v1/auth/studio/'.length), request, ip, session);
+      return studio(method, path.slice('/v1/auth/studio/'.length), request, ip, session,
+        headers?.authorization || headers?.Authorization);
     if (path.startsWith('/v1/video-circle/')) {
       if (!videoCircle) return json(404, { error: 'Not found' });
       if (!session) return authenticationFailure(headers);

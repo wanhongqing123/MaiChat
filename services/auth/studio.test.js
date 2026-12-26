@@ -231,3 +231,61 @@ test('an imported but never issued workstation still needs fresh phone approval 
   assert.equal(result.body.im.self,imported);
   assert.equal(attempts,1);
 });
+
+test('MaiIM negotiates per installation, fences tokens and keeps independent login receipts',async t=>{
+  const {call,login,imports}=fixture(t);
+  const phone=await login(),other=await login('13900000002');
+  async function issue(device,version=true,approve=true){
+    const {start,poll}=proof(device);
+    const r=await call('studio/request',{...start,...(version?{maiim_version:1}:{})});
+    assert.equal(r.statusCode,200);
+    const {request_id,display_code}=r.body;
+    await call('studio/request/'+request_id,null,phone);
+    await call('studio/approve',{request_id,display_code,...(approve?{maiim_version:1}:{})},phone);
+    return (await call('studio/claim',{...poll,request_id})).body.im;
+  }
+  const a=await issue('work-a'), b=await issue('work-b');
+  assert.equal(a.transport,'maiim');assert(!a.sig);assert.deepEqual(imports,[]);
+  assert.deepEqual(b.peers,{'work-a':a.self});
+  const api=(token,op,data={})=>call('studio/maiim/'+op,data,token);
+  const frame={ns:'maistudio.session',v:1,kind:'input',id:'input1',text:'owned',
+    from:{device:'owner',session:'inbox'},to:{device:'work-a',session:'project'}};
+  assert.equal((await api(other,'send',{frame})).statusCode,403);
+  assert.equal((await api(a.token,'send',{frame})).statusCode,403);
+  const sent=await api(phone,'send',{frame});
+  assert.equal(sent.statusCode,200);
+  assert.equal((await api(phone,'send',{frame})).body.id,sent.body.id);
+  assert.equal((await api(phone,'send',{frame:{...frame,text:'edit'}})).statusCode,409);
+  assert.equal((await api(b.token,'poll')).body.messages.length,0);
+  const received=(await api(a.token,'poll')).body;
+  assert.deepEqual(received.messages,[{id:sent.body.id,sender:a.human,frame}]);
+  await api(b.token,'ack',{ids:[sent.body.id]});
+  assert.deepEqual((await api(a.token,'poll')).body,received);
+  await api(a.token,'ack',{ids:[sent.body.id]});
+  assert.equal((await api(a.token,'poll')).body.messages.length,0);
+  const result={...frame,from:frame.to,to:frame.from,id:'r1',replyTo:frame.id,kind:'result'};
+  assert.equal((await api(a.token,'send',{frame:result})).statusCode,200);
+  assert.equal((await api(phone,'poll')).body.messages[0].sender,a.self);
+  assert.equal((await api(other,'poll')).body.messages.length,0);
+  assert.equal((await issue('legacy',false)).transport,undefined);
+  assert.equal((await issue('old-phone',true,false)).transport,undefined);
+  const next=await issue('work-a');
+  assert.equal(next.self,a.self);assert.deepEqual(next.peers,{'work-b':b.self});
+  assert.equal((await api(a.token,'poll')).statusCode,401);
+  assert.equal((await api(next.token,'poll')).statusCode,200);
+  assert.equal((await api(phone,'roster')).body.devices.length,4);
+});
+
+test('a required native desktop never imports a legacy identity after an old phone approves',async t=>{
+  const {call,login,imports}=fixture(t);
+  const phone=await login();
+  const {start,poll}=proof('native-required');
+  const r=await call('studio/request',{...start,maiim_version:1,maiim_required:true});
+  const {request_id,display_code}=r.body;
+  await call('studio/request/'+request_id,null,phone);
+  await call('studio/approve',{request_id,display_code},phone);
+  const result=await call('studio/claim',{...poll,request_id});
+  assert.equal(result.statusCode,409);
+  assert.equal(result.body.errorCode,'studio_maiim_required');
+  assert.deepEqual(imports,[]);
+});

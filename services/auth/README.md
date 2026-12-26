@@ -953,6 +953,13 @@ node --test account-model-keys.test.js service.test.js server.test.js
 4. Electron 以 `app_id/device_id/request_id/verifier` 调用 `POST /v1/auth/studio/claim` 或 `cancel`。202 的 status 为 pending、scanned 或 denied，denied 终止轮询。超时、取消及已消费返回 410。200 仅领取一次，返回 `app_id/device_id/owner_id` 和 `im`，包含 `sdkAppId/self/human/peers/sig/expires`，expires 为 Unix 毫秒。peers 是其他有效 Studio 设备 ID 到 IM 身份的映射。隔离服务额外返回 `im.mock=true`，设备列表顶层也带 `mock=true`，严禁连接腾讯。
 5. 真实账号服务默认关闭此功能。独立测试环境需事先准备 HTTPS 测试域名、隔离数据库、专用腾讯 IM 应用和测试主账号。在该环境配置 `MAICHAT_STUDIO_ENABLED=1` 才会启用真实适配器，使用现有的服务端腾讯账号导入和签名配置。两端必须指向同一测试环境。真机当前的账号地址仍需为测试构建单独指定，手机上的 127.0.0.1 不指向开发电脑。不要在生产环境运行隔离脚本。
 
+#### Studio 通过 MaiIM 收发
+
+- 新版工作站在 request 增加数值 `maiim_version: 1`，不支持旧通道时同时发 `maiim_required: true`。手机批准时也发 `maiim_version: 1`。双方协商成功后，claim 的 im 返回 transport=maiim、token、self、human、peers、expires 和 nickname。独立安装令牌只用于 Studio 消息接口，服务端只保存摘要。重新签发覆盖该安装上一次授权，不占用 MaiChat 登录槽。旧手机批准必需新版的工作站时，claim 返回 409 和 `studio_maiim_required`，不导入腾讯身份。未声明必需时仍允许旧版握手。
+- 所有消息操作通过 `POST /v1/auth/studio/maiim/<action>`，传 JSON 和 Bearer。主账号用原有登录，工作站用 claim 给出的短期 token。roster 返回当前设备、通道和同通道 peers，旧 devices 只列腾讯设备。send 接收原 `maistudio.session` v1 的 frame 和可选的 attachment、file_id。poll 最多 32 条，ack 使用该端已接收的投递 ID。未确认投递保留至授权到期，最长一小时。服务重启后从 SQLite 继续处理。过期、替换令牌或跨账号均不能领取原授权。
+- upload 仅提交附件元数据，返回 file_id、upload_url 和 upload_headers。客户端直传，发送前服务端核对对象长度和类型。download 仅对已收到该文件的授权端签发短期 read_url。单文件上限 20 MiB。生产入口使用私有云盘签名服务，独立前缀 `studio-mail/<account>/`，需要为该前缀配置私有访问和短期生命周期清理。正式启用前需同步更新签名服务和反向代理的请求体、频率限制。
+- 本地入口仍为 `node services/auth/studio-local.js 19111`。仅绑定回环，使用内存账号和模拟对象存储。测试令牌只保存在内存。SDK 和宿主接入说明见 [MaiIM SDK](../../MaiChat/MaiIM/README.md)。
+
 Studio 的设备关系由 MaiChat 主账号授权目录管理。登录不调用腾讯好友接口，不要求主账号或其他工作站具有好友名额，也不会清理旧关系。
 接收端仍须核对当前主账号、设备身份、授权期限和实际发送方。单聊传输还受腾讯 IM 应用的好友关系检查配置影响，登录成功本身不能证明非好友单聊已开通。
 

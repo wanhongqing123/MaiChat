@@ -10,7 +10,7 @@ const validID = id => typeof id === 'string' && /^[A-Za-z0-9_:@.-]{1,96}$/.test(
   !['.', '..', '__proto__', 'constructor', 'prototype', 'catalog', 'owner', 'inbox'].includes(id);
 const validRequest = id => typeof id === 'string' && /^[a-f0-9-]{36}$/.test(id);
 function createStudio({ db, now, sdkAppId, imSecret, ipHash, validBase64Url32, mobile, json,
-  config: { provision, mock = false, pollAfterMs = 5000 } }) {
+  config: { provision, storage, mock = false, pollAfterMs = 5000 } }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS studio_requests (
       id TEXT PRIMARY KEY, app TEXT NOT NULL, device TEXT NOT NULL, name TEXT NOT NULL,
@@ -27,13 +27,16 @@ function createStudio({ db, now, sdkAppId, imSecret, ipHash, validBase64Url32, m
   const gone = () => json(410, { status: 'expired' });
   const bad = () => json(400, { error: 'Invalid Studio request' });
   const forbidden = () => json(403, { error: 'Studio authorization required' });
+  const inbox = require('./studio-maiim').createStudioMaiIM({db, now, json, roster:owner=>roster(owner), storage, mock});
   const roster = owner => db.prepare(`SELECT device AS device_id, name AS device_name,
-    platform, im AS im_user_id, expires FROM studio_devices
+    platform, im AS im_user_id, expires, transport FROM studio_devices
     WHERE owner=? AND app=? AND expires>? ORDER BY device`).all(owner, app, now());
   const pending = new Set();
 
   async function request(b, ip) {
-    if (!validBase64Url32(b.code_challenge) || !['mac','windows','linux'].includes(b.platform) ||
+    if ((b.maiim_required!==undefined && typeof b.maiim_required!=='boolean') ||
+        (b.maiim_required && b.maiim_version!==1)) return bad();
+    if ((b.maiim_version !== undefined && b.maiim_version !== 1) || !validBase64Url32(b.code_challenge) || !['mac','windows','linux'].includes(b.platform) ||
         typeof b.device_name !== 'string' || !b.device_name.trim() ||
         Buffer.byteLength(b.device_name) > 128 || /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(b.device_name)) return bad();
     const hash = ipHash(ip);
@@ -47,10 +50,11 @@ function createStudio({ db, now, sdkAppId, imSecret, ipHash, validBase64Url32, m
     return db.transaction(() => {
       db.prepare('DELETE FROM studio_requests WHERE expires<?').run(now() - 86400000);
       if (limited()) return json(429, { error: 'Please wait before retrying' });
-      db.prepare(`INSERT INTO studio_requests(id,app,device,name,platform,challenge,code,state,ip_hash,created,expires)
-        VALUES(?,?,?,?,?,?,?,'pending',?,?,?)`).run(id,app,b.device_id,b.device_name.trim(),
-        b.platform,b.code_challenge,code,hash,now(),now()+120000);
+      db.prepare(`INSERT INTO studio_requests(id,app,device,name,platform,challenge,code,state,ip_hash,created,expires,maiim_version,maiim_required)
+        VALUES(?,?,?,?,?,?,?,'pending',?,?,?,?,?)`).run(id,app,b.device_id,b.device_name.trim(),
+        b.platform,b.code_challenge,code,hash,now(),now()+120000,b.maiim_version||0,Number(b.maiim_required===true));
       return json(200, { request_id: id, display_code: code, expires_in: 120,
+        ...(b.maiim_version===1?{maiim_version:1}:{}),
         qr_png_base64: png.toString('base64') });
     }).immediate();
   }
@@ -67,14 +71,17 @@ function createStudio({ db, now, sdkAppId, imSecret, ipHash, validBase64Url32, m
       db.prepare(`UPDATE studio_requests SET scanner=?,state='scanned' WHERE id=? AND state='pending'`)
         .run(session.id,id);
       return json(200, { app_id: app, device_id: row.device, device_name: row.name,
-        platform: row.platform, display_code: row.code, status: row.state === 'prepared' ? 'approved' : lookup.get(id).state,
+        platform: row.platform, ...(row.maiim_version===1?{maiim_version:1}:{}), display_code: row.code, status: row.state === 'prepared' ? 'approved' : lookup.get(id).state,
         expires_in: Math.ceil((row.expires-now())/1000) });
     }
     if (!row.scanner || row.code !== b.display_code) return forbidden();
     const status = path === 'approve' ? 'approved' : 'denied';
     if (row.state === 'prepared' && status === 'approved') return json(200, { status });
     if (row.state !== 'scanned' && row.state !== status) return json(409, { error: 'Already decided' });
-    db.prepare('UPDATE studio_requests SET state=? WHERE id=?').run(status,id);
+    // An older approving phone must still be able to use the workstation.
+    // Freeze the negotiated version on the first decision, not on a retry.
+    if (row.state === 'scanned') db.prepare('UPDATE studio_requests SET state=?,maiim_version=? WHERE id=?')
+      .run(status,row.maiim_version===1 && b.maiim_version===1 ? 1 : 0,id);
     return json(200, { status });
   }
 
@@ -87,22 +94,24 @@ function createStudio({ db, now, sdkAppId, imSecret, ipHash, validBase64Url32, m
 
   const waiting = () => json(202, { status: 'scanned' });
   const unavailable = () => json(503, { error: 'Studio IM unavailable' });
-  const identity = db.prepare('SELECT im FROM studio_devices WHERE owner=? AND app=? AND device=?');
+  const identity = db.prepare('SELECT im,provisioned FROM studio_devices WHERE owner=? AND app=? AND device=?');
 
-  // Tencent supplies the transport identity only. A phone grant and the
+  // Only legacy clients need a Tencent identity. A phone grant and the
   // owner's unexpired Studio directory authorize peers, never an IM friend
   // mutation. An imported but unissued identity remains invisible until claim.
   async function prepare(row, user) {
     pending.add(user.id);
     try {
-      if (!identity.get(user.id, app, row.device)) {
-        const candidate = 'ms_' + randomBytes(14).toString('hex');
+      const previous = identity.get(user.id, app, row.device);
+      const legacy = row.maiim_version !== 1;
+      if (!previous || (legacy && !previous.provisioned)) {
+        const candidate = previous?.im || 'ms_' + randomBytes(14).toString('hex');
         if (db.prepare('SELECT 1 FROM users WHERE im_user_id=?').get(candidate) ||
-            !await provision(candidate)) return unavailable();
+            (legacy && !await provision(candidate))) return unavailable();
         if (expired(lookup.get(row.id)) || !approver(row)) return gone();
-        db.prepare(`INSERT INTO studio_devices(owner,app,device,name,platform,im,expires)
-          VALUES(?,?,?,?,?,?,0) ON CONFLICT(owner,app,device) DO NOTHING`)
-          .run(user.id, app, row.device, row.name, row.platform, candidate);
+        db.prepare(`INSERT INTO studio_devices(owner,app,device,name,platform,im,expires,provisioned)
+          VALUES(?,?,?,?,?,?,0,?) ON CONFLICT(owner,app,device) DO UPDATE SET provisioned=MAX(provisioned,excluded.provisioned)`)
+          .run(user.id, app, row.device, row.name, row.platform, candidate,Number(legacy));
       }
       if (expired(lookup.get(row.id)) || !approver(row)) return gone();
       if (!db.prepare(`UPDATE studio_requests SET state='prepared'
@@ -118,6 +127,9 @@ function createStudio({ db, now, sdkAppId, imSecret, ipHash, validBase64Url32, m
     if (row.state === 'pending' || row.state === 'scanned') return json(202, { status: row.state });
     const user = approver(row);
     if (!user) return forbidden();
+    // The desktop may have no legacy SDK. Never provision it on a downgrade.
+    if (row.maiim_required && row.maiim_version!==1)
+      return json(409,{error:'MaiIM is required',errorCode:'studio_maiim_required'});
     // Slow account imports must not consume the one-time claim behind the
     // client's 10 s HTTP timeout. Only a live poll signs and returns a grant.
     if (row.state === 'approved') {
@@ -138,18 +150,25 @@ function createStudio({ db, now, sdkAppId, imSecret, ipHash, validBase64Url32, m
       if (!self) return unavailable();
       const issued = Math.floor(now() / 1000);
       const expires = (issued + lifetime) * 1000;
-      const sig = mock ? 'mock-only' : createUserSig(sdkAppId, self, imSecret, issued, lifetime);
-      db.prepare(`UPDATE studio_devices SET name=?,platform=?,expires=?
-        WHERE owner=? AND app=? AND device=?`).run(row.name, row.platform, expires, user.id, app, row.device);
+      const native = current.maiim_version===1 ? inbox.issue() : null;
+      const transport = native ? 'maiim' : 'tencent';
+      const credentials = native ? {transport,token:native.token,nickname:user.nickname||''} :
+        {sdkAppId,sig:mock?'mock-only':createUserSig(sdkAppId,self,imSecret,issued,lifetime),...(mock?{mock:true}:{})};
+      db.prepare(`UPDATE studio_devices SET name=?,platform=?,expires=?,transport=?,token_hash=?
+        WHERE owner=? AND app=? AND device=?`).run(row.name,row.platform,expires,transport,native?.digest||null,user.id,app,row.device);
       db.prepare("UPDATE studio_requests SET state='consumed' WHERE id=?").run(row.id);
-      const peers = Object.fromEntries(roster(user.id).filter(d => d.device_id !== row.device)
+      const peers = Object.fromEntries(roster(user.id).filter(d => d.device_id !== row.device && d.transport===transport)
         .map(d => [d.device_id, d.im_user_id]));
       return json(200, { app_id: app, device_id: row.device, owner_id: user.account_id,
-        im: { sdkAppId, self, human: user.im_user_id, peers, sig, expires, ...(mock ? { mock: true } : {}) } });
+        im: { ...credentials, self, human: user.im_user_id, peers, expires } });
     }).immediate();
   }
 
-  return async (method, path, b, ip, session) => {
+  return async (method, path, b, ip, session, authorization) => {
+    if (method==='POST' && path.startsWith('maiim/')) {
+      const token=typeof authorization==='string' && authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
+      return inbox.handle(path.slice(6),b,session,token);
+    }
     if ((method === 'GET' && (path.startsWith('request/') || path === 'devices')) ||
         (method === 'POST' && ['approve','deny'].includes(path))) {
       if (!session) return json(401, { error: 'Authentication required' });
@@ -159,7 +178,7 @@ function createStudio({ db, now, sdkAppId, imSecret, ipHash, validBase64Url32, m
         if (!mobile.has(session.device_slot) && !['mac', 'windows'].includes(session.device_slot))
           return forbidden();
         return json(200, { app_id: app, owner_id: session.account_id, human: session.im_user_id,
-          devices: roster(session.user_id), ...(mock ? { mock: true } : {}) });
+          devices: roster(session.user_id).filter(d=>d.transport==='tencent'), ...(mock ? { mock: true } : {}) });
       }
       return db.transaction(() => phone(path,b,session)).immediate();
     }

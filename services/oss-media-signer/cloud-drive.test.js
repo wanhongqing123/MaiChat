@@ -486,3 +486,27 @@ test('cloud drive and media create distinct clients for their own bucket and cre
       authorizationV4:true,secure:true }
   ]);
 });
+
+test('Studio grants sign only a bounded private object under this account',async()=>{
+  const key=KEY.replace('cloud-drive/account_a/2026-10-24/','studio-mail/account_a/').replace('.mov','.bin');
+  const handler=createHandler({env:ENV,makeClient:()=>({
+    async signatureUrlV4(method,ttl,opts,path,extra) {
+      assert.equal(path,key);
+      if (method==='PUT') {
+        assert.deepEqual(extra,['content-length']);
+        assert.equal(opts.headers['x-oss-forbid-overwrite'],'true');
+        assert.equal(opts.headers['Content-Length'],'123');
+      } else assert.equal(method,'GET');
+      return 'https://private-test-bucket.oss-cn-hangzhou.aliyuncs.com/'+path+'?fixture';
+    },
+    async head() {return {headers:{'content-length':'123','content-type':'application/octet-stream'}};}
+  })});
+  const args={object_key:key,expected_bytes:123};
+  for (const op of ['studio-put','studio-verify','studio-read']) {
+    assert.equal((await call(handler,op,args)).statusCode,200);
+    assert.equal((await call(handler,op,{...args,account_id:'another'})).statusCode,400);
+    assert.equal((await call(handler,op,args,'invalid')).statusCode,403);
+  }
+  assert.equal(parse(await call(handler,'studio-verify',args)).verified,true);
+  assert.equal((await call(handler,'studio-put',{...args,expected_bytes:20971521})).statusCode,400);
+});
