@@ -3,13 +3,16 @@
 const CREDENTIAL_LIFETIME_SECONDS = 1800;
 const REFRESH_BEFORE_SECONDS = 90;
 
-// RealtimeRecognition only supports operation-level CAM authorization, so its
-// resource must be '*'. Do not grant unrelated ASR APIs to mobile clients.
+// Each STS issuer has one fixed operation and an independent in-memory cache.
+// Mobile requests cannot supply a CAM action or a custom scope.
 // https://cloud.tencent.com/document/product/1093/48422
 // https://cloud.tencent.com/document/product/1093/48423
-const ASR_POLICY = JSON.stringify({ version: '2.0', statement: [{
-  effect: 'allow', action: ['name/asr:RealtimeRecognition'], resource: ['*']
-}] });
+function policyFor(sentence) {
+  const action = sentence ? 'name/asr:SentenceRecognition' : 'name/asr:RealtimeRecognition';
+  return JSON.stringify({ version: '2.0', statement: [{
+    effect: 'allow', action: [action], resource: ['*']
+  }] });
+}
 
 function validAsrCredential(value, timestamp) {
   // STS temporary IDs are opaque strings, unlike permanent AKID values. The
@@ -27,6 +30,9 @@ function validAsrCredential(value, timestamp) {
 }
 
 function createAsrCredentialIssuer(env, options = {}) {
+  const sentence = options.sentence === true;
+  if (sentence && env.MAICHAT_TENCENT_SENTENCE_ENABLED !== '1') return null;
+  const policy = policyFor(sentence);
   const appId = env.MAICHAT_ASR_APP_ID || '';
   const secretId = env.MAICHAT_ASR_SECRET_ID || '';
   const secretKey = env.MAICHAT_ASR_SECRET_KEY || '';
@@ -59,8 +65,8 @@ function createAsrCredentialIssuer(env, options = {}) {
         // STS explicitly requires URL encoding of the Policy field even when
         // the SDK serializes the enclosing API request as JSON.
         // https://cloud.tencent.com/document/product/1312/48195
-        const reply = await client.GetFederationToken({ Name: 'maichatasr',
-          Policy: encodeURIComponent(ASR_POLICY),
+        const reply = await client.GetFederationToken({ Name: sentence ? 'maichatsentence' : 'maichatasr',
+          Policy: encodeURIComponent(policy),
           DurationSeconds: CREDENTIAL_LIFETIME_SECONDS });
         const issued = { app_id: appId, secret_id: reply?.Credentials?.TmpSecretId,
           secret_key: reply?.Credentials?.TmpSecretKey, token: reply?.Credentials?.Token,

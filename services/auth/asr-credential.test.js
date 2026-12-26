@@ -128,3 +128,19 @@ test('unconfigured ASR stays disabled and partial configuration fails startup', 
   assert.throws(() => createAsrCredentialIssuer({ ...env,
     MAICHAT_ASR_SECRET_KEY: '' }), /credentials are invalid/);
 });
+
+test('sentence recognition is opt-in, independent and never grants realtime access', async () => {
+  assert.equal(createAsrCredentialIssuer(env, { sentence: true }), null);
+  const calls = [];
+  const make = sentence => createAsrCredentialIssuer({ ...env, MAICHAT_TENCENT_SENTENCE_ENABLED: '1' }, {
+    sentence, currentTime: () => start,
+    createClient: () => ({ async GetFederationToken(request) {
+      calls.push(JSON.parse(decodeURIComponent(request.Policy)).statement[0].action);
+      return certificate();
+    } })
+  });
+  const realtime = make(false), batch = make(true);
+  await realtime();
+  await Promise.all([batch(), batch()]);
+  assert.deepEqual(calls, [['name/asr:RealtimeRecognition'], ['name/asr:SentenceRecognition']]);
+});

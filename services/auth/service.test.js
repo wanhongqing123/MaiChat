@@ -1792,3 +1792,22 @@ test('relay configuration fails closed without reflecting secret material', () =
     [entry, { ...entry, host: '192.0.2.2' }], [{ ...entry, secret: 'short' }]])
     assert.throws(() => readIceNodes(JSON.stringify(bad)), { message: 'Invalid remote desktop ICE configuration' });
 });
+
+test('recorded ASR takes only authenticated empty requests and shares the provider quota', async () => {
+  const issued = { app_id: '1234567890', secret_id: 'fixture-session-id',
+    secret_key: 'temporary-test-only-key', token: 'temporary-test-only-token', expires_at: 1_780_001_800 };
+  let batch = 0;
+  const setup = fixture({ issueAsrCredential: async () => issued,
+    issueSentenceCredential: async () => { batch++; return issued; } });
+  try {
+    const path = '/v1/asr/sentence-credential';
+    const token = (await signInWithSms(setup)).body.access_token;
+    assert.equal((await setup.call('POST', path)).statusCode, 401);
+    assert.equal((await setup.call('POST', path, {audio:'ignored'}, token)).statusCode, 400);
+    assert.equal((await setup.call('POST','/v1/asr/credential',{},token)).body.sentence_enabled, true);
+    assert.equal(batch, 0);
+    for (let n=0; n<9; n++) assert.equal((await setup.call('POST',path,{},token)).statusCode, 200);
+    assert.equal((await setup.call('POST','/v1/asr/credential',{},token)).statusCode, 429);
+    assert.equal(batch, 9);
+  } finally { setup.db.close(); }
+});

@@ -22,7 +22,14 @@ Android 用临时密钥和 token 在本地为每轮新 `voice_id` 签名 WebSock
 子账号已有权限的交集。部署使用的子账号须允许申请 STS 和执行实时识别；永久密钥
 不得下发至 App。证书仅缓存在当前进程内，到期前 90 秒刷新，并合并并发 STS 请求。
 STS 失败或返回失效证书时返回 503，不回退到旧证书；响应均为 `Cache-Control: no-store`。
-唯一的 ASR 凭据接口限制每账号每分钟 10 次请求，包含上游失败的尝试，超过返回 429。
+各 ASR 凭据接口共享每账号每分钟 10 次请求的额度，包含上游失败的尝试，超过返回 429。
+
+### 录音完成后转文字
+
+iOS 右滑转文字使用录音文件，60 秒内整段提交，超过时限在低音量附近切段，按序拼接。按住文字输入框仍走实时识别。仅发送语音或取消时不向识别服务上传。录音直传供应商，账号服务不接收音频。
+
+- 阿里云复用现有 NLS 临时 Token，项目需支持[一句话识别](https://help.aliyun.com/zh/isi/user-guide/restful-api-2)。
+- 腾讯云[一句话识别](https://cloud.tencent.com/document/api/1093/35646)需要独立的 CAM 操作授权。确认子账号已有此权限及计费安排后才设置 `MAICHAT_TENCENT_SENTENCE_ENABLED=1`。此开关默认关闭，旧客户端实时凭据的授权不变。打开后实时凭据返回额外的 `sentence_enabled=true`，新版客户端按需调用 `POST /v1/asr/sentence-credential`。请求为已登录账号的空 JSON，响应格式同实时接口，使用单独缓存的仅含 `name/asr:SentenceRecognition` 权限的临时凭据。未启用时客户端继续使用腾讯实时 SDK。
 
 发布顺序：先部署具备 STS 接口及上述环境配置的后端并验证凭据响应，再发布使用 STS
 的新版 iOS 与 Android 客户端。本次正式停止 `POST /v1/asr/realtime-url`，该路径返回

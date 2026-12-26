@@ -84,7 +84,7 @@ function passwordDevice(body, requireDeviceSlot = false) {
 
 function createAuthService(options) {
   const { db, sms, secret, imSecret, sdkAppId, issueArkCredential,
-    issueBailianCredential, issueAccountModelKeys, issueAsrCredential, issueAliyunAsrCredential,
+    issueBailianCredential, issueAccountModelKeys, issueAsrCredential, issueSentenceCredential, issueAliyunAsrCredential,
     provisionTestImAccount } = options;
   if (!db || !sms || typeof sms.send !== 'function' ||
       typeof secret !== 'string' || secret.length < 32 ||
@@ -1137,13 +1137,15 @@ function createAuthService(options) {
       catch { return json(503, { error: 'Main chat model keys are unavailable' }); }
     }
     if (method === 'POST' &&
-        (path === '/v1/asr/credential' || path === '/v1/asr/aliyun-credential')) {
+        (path === '/v1/asr/credential' || path === '/v1/asr/aliyun-credential' ||
+         path === '/v1/asr/sentence-credential')) {
       if (!session) return json(401, { error: 'Authentication required' });
       if (!body || typeof body !== 'object' || Array.isArray(body) ||
           Object.keys(request).length)
         return json(400, { error: 'ASR request parameters are not accepted' });
       const aliyun = path === '/v1/asr/aliyun-credential';
-      const issue = aliyun ? issueAliyunAsrCredential : issueAsrCredential;
+      const sentence = path === '/v1/asr/sentence-credential';
+      const issue = aliyun ? issueAliyunAsrCredential : sentence ? issueSentenceCredential : issueAsrCredential;
       const validate = aliyun ? validAliyunAsrCredential : validAsrCredential;
       const unavailable = aliyun ? 'Aliyun speech recognition is unavailable' :
         'Speech recognition is unavailable';
@@ -1160,6 +1162,9 @@ function createAuthService(options) {
         const issued = await issue();
         if (!validate(issued, Math.floor(now() / 1000)))
           throw new Error('Invalid ASR authorization');
+        // A cached realtime credential never gains an additional permission.
+        if (!aliyun && !sentence && typeof issueSentenceCredential === 'function')
+          return json(200, { ...issued, sentence_enabled: true });
         return json(200, issued);
       } catch { return json(503, { error: unavailable }); }
     }

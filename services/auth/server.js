@@ -255,6 +255,7 @@ function start(env = process.env) {
     issueBailianCredential: createBailianCredentialIssuer(env),
     issueAccountModelKeys: createAccountModelKeyIssuer(env),
     issueAsrCredential: createAsrCredentialIssuer(env),
+    issueSentenceCredential: createAsrCredentialIssuer(env, { sentence: true }),
     issueAliyunAsrCredential: createAliyunAsrCredentialIssuer(env),
     socialVerifiers: createSocialVerifiers(env),
     sdkAppId: Number(env.MAICHAT_IM_SDK_APP_ID),
