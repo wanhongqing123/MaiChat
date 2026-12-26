@@ -20,7 +20,12 @@ option(MAI_SESSION_IM_BUILD_TESTS "Build owned portable routing tests" ${MAI_SES
 if(MAI_SESSION_IM_BUILD_TESTS)
     find_package(Threads REQUIRED)
     add_executable(mai_session_relay_test tests/MaiSessionRelayTest.cpp)
-    target_link_libraries(mai_session_relay_test PRIVATE mai_session_im)
+    # The public send contract obtains an operation ID from the SDK when
+    # the host has no persisted row. Link the same implementation as Qt.
+    if(NOT TARGET MaiIM::MaiIM)
+        add_subdirectory(../MaiIM maiim-test-sdk EXCLUDE_FROM_ALL)
+    endif()
+    target_link_libraries(mai_session_relay_test PRIVATE mai_session_im MaiIM::MaiIM)
     add_test(NAME mai_session_relay_test COMMAND mai_session_relay_test)
     add_executable(mai_session_im_router_test tests/MaiSessionIMRouterTest.cpp)
     target_link_libraries(mai_session_im_router_test PRIVATE mai_session_im Threads::Threads)

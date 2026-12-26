@@ -15,16 +15,24 @@ const lifetime = 7 * 86400 * 1000;
 function chatDirectory(groups = {}) {
   const directory = new Map();
   for (const [id,members] of Object.entries(groups)) {
-    if (!valid(id) || !Array.isArray(members) || !members.every(valid) ||
+    if (!valid(id) || id.startsWith('mig_') || !Array.isArray(members) || !members.every(valid) ||
         members.length < 2 || members.length > 256 || new Set(members).size !== members.length)
       throw Error('Invalid MaiIM trial group');
     directory.set(id, members.slice());
   }
-  return id => directory.get(id);
+  const members=id=>directory.get(id);
+  members.joined=user=>[...directory].filter(([,ids])=>ids.includes(user))
+    .map(([id,ids])=>({group_id:id,name:id,member_count:ids.length}));
+  return members;
 }
 
-function createChat({db,now,friendAccess,groupMembers}) {
+function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),storage}) {
+  const groups=require('./maiim-groups').groupDirectory(db,now,trial,friendAccess);
+  const groupMembers=groups.members;
   installDelivery(db,{fanout:true});
+  const {attachment,chatMedia}=require('./maiim-chat-media');
+  const media=chatMedia(db,now,storage,lifetime);
+  const history=require('./maiim-chat-history').chatHistory(db,now,groupMembers);
   const queue = deliveryQueue(db,now,{fanout:true});
   db.exec(`CREATE TABLE IF NOT EXISTS maiim_chat_receipts(
     owner TEXT, operation TEXT, digest TEXT NOT NULL, message TEXT NOT NULL, created INTEGER NOT NULL,
@@ -36,14 +44,18 @@ function createChat({db,now,friendAccess,groupMembers}) {
   const account = id => 'chat:' + id;
   const viewer = 'ordinary';
   const receipt = row => reply(200,{ok:true,id:row.message,created:row.created});
-  const publish = db.transaction((record,targets) => {
+  const conflict=()=>reply(409,{error:'Operation conflicts'});
+  const publish = db.transaction((record,targets,digest) => {
     const {sender,operation,group_id:group,receiver} = record;
-    const digest = createHash('sha256').update(JSON.stringify(record)).digest('hex');
     const prior = find.get(sender,operation);
     if (prior) return prior.digest===digest ? receipt(prior) : reply(409,{error:'Operation conflicts'});
     const message = 'mi_' + randomUUID(), created = now();
     const payload = JSON.stringify({...record,id:message,created});
+    if (record.file_id && !media.bind(record.file_id,digest,message,created+lifetime)) return conflict();
     save.run(sender,operation,digest,message,created);
+    // Keep the sender's history visible without delivering its message as input.
+    queue.publish({account:account(sender),viewer:'sent',room:group?'group:'+group:'direct:'+receiver,
+      message,payload,created,expires:created+lifetime});
     for (const id of targets) {
       queue.publish({account:account(id),viewer,room:group?'group:'+group:'direct:'+sender,
         message,payload,created,expires:created+lifetime});
@@ -56,12 +68,21 @@ function createChat({db,now,friendAccess,groupMembers}) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) return bad();
     const address = {account:account(sender),viewer,receiver:'chat-login:'+principal.loginSessionId};
     expire.run(now()-lifetime);
-    if (action==='send') {
-      const {operation,receiver='',group_id:group='',kind,content} = body;
-      if (!valid(operation) || typeof receiver!=='string' || typeof group!=='string' ||
-          (!!receiver===!!group) || !valid(receiver||group) || receiver===sender ||
-          !['text','custom'].includes(kind) || (group && kind!=='text') ||
-          typeof content!=='string' || !content.trim() || Buffer.byteLength(content)>10000) return bad();
+    history.sweep();
+    media.sweep();
+    if (action==='groups') return groups.list(sender);
+    if (action==='create-group') return groups.create(sender,body,headers);
+    if (action==='download') return valid(body.file_id) ? media.download(body.file_id,address.account) : bad();
+    if (action==='unread') return history.unread(address.account,sender);
+    if (action==='conversations') return history.conversations(body,address.account,sender);
+    if (action==='receipts') {
+      if (!Array.isArray(body.ids)||!body.ids.length||body.ids.length>100||!body.ids.every(valid)) return bad();
+      return history.receipts(body.ids,address.account,sender);
+    }
+    if (['send','upload','history','mark-read'].includes(action)) {
+      const {operation,receiver='',group_id:group='',kind,content='',quote}=body;
+      if (typeof receiver!=='string' || typeof group!=='string' ||
+          (!!receiver===!!group) || !valid(receiver||group) || receiver===sender) return bad();
       let targets;
       if (group) {
         const members = await groupMembers(group);
@@ -71,7 +92,40 @@ function createChat({db,now,friendAccess,groupMembers}) {
         if (!await friendAccess(headers,{action:'chat',peer_im_id:receiver})) return denied();
         targets = [receiver];
       }
-      return publish.immediate({sender,operation,receiver,group_id:group,kind,content},targets);
+      if (action==='history'||action==='mark-read')
+        return history.room(action,body,address.account,group?'group:'+group:'direct:'+receiver);
+
+      const file=['image','file','voice','video'].includes(kind);
+      if (!valid(operation) || (!file && !['text','custom'].includes(kind)) || (group && kind!=='text') ||
+          typeof content!=='string' || (!file && !content.trim()) || Buffer.byteLength(content)>10000 ||
+          (!file && (body.attachment!==undefined || body.file_id!==undefined || action==='upload'))) return bad();
+      const record={sender,operation,receiver,group_id:group,kind,content};
+      if (quote!==undefined) {
+        if (kind!=='text'||group||!quote||typeof quote.messageID!=='string'||quote.messageID.length>256||
+            !valid(quote.senderID)||![sender,receiver].includes(quote.senderID)||
+            !['text','image','file','voice','video'].includes(quote.kind)||
+            typeof quote.digest!=='string'||!quote.digest.trim()||Buffer.byteLength(quote.digest)>2048) return bad();
+        const {messageID,senderID,digest,kind:type}=quote;
+        record.quote={messageID,senderID,digest,kind:type};
+      }
+      if (file) {
+        record.attachment=attachment(body);
+        if (!record.attachment || (body.caption_above!==undefined && typeof body.caption_above!=='boolean')) return bad();
+        record.caption_above=body.caption_above===true;
+      }
+      const digest=createHash('sha256').update(JSON.stringify(record)).digest('hex');
+      const prior=find.get(sender,operation);
+      if (prior) {
+        if (prior.digest!==digest) return conflict();
+        return action==='upload'?reply(200,{accepted_id:prior.message,created:prior.created}):receipt(prior);
+      }
+      if (file) {
+        if (action==='send' && !valid(body.file_id)) return bad();
+        const result=await media.prepare(action,record,digest,principal.accountId,body.file_id);
+        if (result) return result;
+        record.file_id=body.file_id;
+      }
+      return publish.immediate(record,targets,digest);
     }
     if (action==='poll') {
       if (body.after!==undefined && !valid(body.after)) return bad();

@@ -546,6 +546,7 @@ function start(env = process.env) {
   } : null;
   // Opt-in parallel testing never changes existing Tencent conversations.
   const chat = env.MAIIM_CHAT_ENABLED === '1' ? {friendAccess,
+    storage:require('./storage-signer-client').studioStorageFromEnv(env),
     groupMembers:require('./maiim-chat').chatDirectory(JSON.parse(env.MAIIM_CHAT_GROUPS || '{}'))} : null;
   const service = createSessionSyncService({ db, authorize, friendAccess, studio, chat });
   // Roll back framing independently of the durable input/receipt ledger.

@@ -2989,10 +2989,7 @@ void RemoteIMApplicationTest::nativeTrialUsesSameChatEntryAndConfirmsAfterPersis
     auto client = std::make_unique<FakeRemoteIMClient>();
     auto* other = client.get();
     int sends = 0, acks = 0;
-    RemoteIMApplication app("owner", std::move(client), std::make_unique<LocalMessageDatabase>(path));
-    app.connectToService(123456, "unused");
-    app.addContact("peer", "Peer");
-    app.setChatPost([&](std::string op, std::string payload, MaiIM::ChatReply done) {
+    auto post = [&](std::string op, std::string payload, MaiIM::ChatReply done) {
         const auto body = QJsonDocument::fromJson(QByteArray::fromStdString(payload)).object();
         if (op == "send") {
             ++sends;
@@ -3007,7 +3004,11 @@ void RemoteIMApplicationTest::nativeTrialUsesSameChatEntryAndConfirmsAfterPersis
             ++acks;
             done(200, "{}");
         }
-    });
+    };
+    RemoteIMApplication app("owner", std::move(client), std::make_unique<LocalMessageDatabase>(path),
+                            nullptr, std::move(post));
+    app.connectToService(123456, "unused");
+    app.addContact("peer", "Peer");
     app.sendText("one");
     app.sendText("two");
     QCOMPARE(sends, 2);

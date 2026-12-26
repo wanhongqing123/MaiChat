@@ -1,0 +1,50 @@
+'use strict';
+
+const {randomUUID}=require('node:crypto');
+
+// Native memberships are independent of the directory used for scripted
+// groups. A requester never supplies another account's membership snapshot.
+function groupDirectory(db,now,trial,friendAccess) {
+  db.exec(`CREATE TABLE IF NOT EXISTS maiim_groups(
+      id TEXT PRIMARY KEY,owner TEXT NOT NULL,name TEXT NOT NULL,operation TEXT NOT NULL,
+      initial_members TEXT NOT NULL,created INTEGER NOT NULL,UNIQUE(owner,operation));
+    CREATE TABLE IF NOT EXISTS maiim_group_members(
+      group_id TEXT NOT NULL REFERENCES maiim_groups(id) ON DELETE CASCADE,
+      member TEXT NOT NULL, PRIMARY KEY(group_id,member));
+    CREATE INDEX IF NOT EXISTS maiim_joins ON maiim_group_members(member,group_id)`);
+  const roster=db.prepare('SELECT member FROM maiim_group_members WHERE group_id=? ORDER BY member');
+  const joined=db.prepare(`SELECT g.id,g.name FROM maiim_groups g JOIN maiim_group_members m
+    ON g.id=m.group_id AND m.member=? ORDER BY g.created DESC,g.id`);
+  const prior=db.prepare('SELECT * FROM maiim_groups WHERE owner=? AND operation=?');
+  const insert=db.prepare('INSERT INTO maiim_groups VALUES(?,?,?,?,?,?)');
+  const add=db.prepare('INSERT INTO maiim_group_members VALUES(?,?)');
+  const reply=(statusCode,body)=>({statusCode,body});
+  const describe=({id,name})=>({group_id:id,name,member_count:roster.all(id).length});
+  const create=db.transaction((user,operation,name,members)=>{
+    const existing=prior.get(user,operation);
+    const initial=JSON.stringify(members);
+    if (existing) return existing.initial_members===initial && existing.name===name ?
+      reply(200,describe(existing)) : reply(409,{error:'Operation conflicts'});
+    const id='mig_'+randomUUID();
+    insert.run(id,user,name,operation,initial,now());
+    for (const person of [user,...members]) add.run(id,person);
+    return reply(200,describe({id,name}));
+  });
+  return {
+    members:id=>id.startsWith('mig_')?roster.all(id).map(r=>r.member):trial(id),
+    list:user=>reply(200,{groups:[...joined.all(user).map(describe),...(trial.joined?.(user)||[])]}),
+    async create(user,body,headers) {
+      const {operation,members,name}=body;
+      const valid=id=>typeof id==='string' && /^[a-zA-Z0-9_@.:-]{1,128}$/.test(id);
+      if (!valid(operation)||typeof name!=='string'||!name.trim()||Buffer.byteLength(name)>100||
+          !Array.isArray(members)||members.length<1||members.length>19||!members.every(valid)||
+          members.includes(user)||new Set(members).size!==members.length)
+        return reply(400,{error:'Invalid group'});
+      // Check the live account relationship before creating any memberships.
+      for (const peer of members) if (!await friendAccess(headers,{action:'chat',peer_im_id:peer}))
+        return reply(403,{error:'Group member is not a friend'});
+      return create.immediate(user,operation,name.trim(),members.slice().sort());
+    }
+  };
+}
+module.exports={groupDirectory};

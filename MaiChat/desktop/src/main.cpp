@@ -51,6 +51,7 @@ QString messageDatabasePath(const QString& userId) {
 }  // namespace
 
 int main(int argc, char* argv[]) {
+    const auto chatRoute = maiim_chat_startup_route(qgetenv("MAICHAT_IM_TRANSPORT").constData());
     if (!configureDesktopAgentIdentity(MAICHAT_VERSION))
         qWarning("Could not initialize the desktop Agent product identity");
     // Qt 6 默认启用高 DPI；保留分数缩放，避免 150% 等比例被取整。
@@ -221,9 +222,20 @@ int main(int argc, char* argv[]) {
                 .arg(preparedStorage.error));
         return 1;
     }
+    // Manual trial selection is captured at startup, never changed by a timeout.
+    MaiIM::ChatPost chatPost;
+    if (chatRoute == MaiIMNative) {
+        chatPost = [&auth](std::string action, std::string body, MaiIM::ChatReply done) {
+            auth.chatRequest(QString::fromStdString(action),
+                QJsonDocument::fromJson(QByteArray::fromStdString(body)).object(),
+                [done](int status, QJsonObject result) {
+                    done(status, QJsonDocument(result).toJson(QJsonDocument::Compact).toStdString());
+                });
+        };
+    }
     RemoteIMApplication remoteIM(credential.userId,
                                  createDesktopRemoteIMClient(),
-                                 std::move(preparedStorage.store));
+                                 std::move(preparedStorage.store), nullptr, std::move(chatPost));
     remoteIM.setAccountProfileProvider([&auth] {
         RemoteIMApplication::AccountProfile profile;
         profile.accountId = auth.maiChatAccountId();
@@ -233,16 +245,6 @@ int main(int argc, char* argv[]) {
         profile.phoneMasked = auth.phoneMasked();
         return profile;
     });
-    // Manual trial selection is captured at startup, never changed by a timeout.
-    if (qEnvironmentVariable("MAICHAT_IM_TRANSPORT") == "maiim") {
-        remoteIM.setChatPost([&auth](std::string action, std::string body, MaiIM::ChatReply done) {
-            auth.chatRequest(QString::fromStdString(action),
-                QJsonDocument::fromJson(QByteArray::fromStdString(body)).object(),
-                [done](int status, QJsonObject result) {
-                    done(status, QJsonDocument(result).toJson(QJsonDocument::Compact).toStdString());
-                });
-        });
-    }
     remoteIM.setAvatarAccessProvider([&auth, access = auth.mediaServiceAccessProvider()] {
         const auto media = access();
         return RemoteIMApplication::AvatarAccess{

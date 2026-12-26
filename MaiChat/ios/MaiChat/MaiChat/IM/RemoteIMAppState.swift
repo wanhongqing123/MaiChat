@@ -197,8 +197,8 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     lazy var remoteDiagnostics = RemoteDiagnosticsCoordinator(appState: self)
 
     private let settingsStore: LocalSettingsStore
-    private lazy var messageManager = ConversationMessageManager(
-        client: client, account: accountAuth, native: ProcessInfo.processInfo.environment["MAICHAT_IM_TRANSPORT"] == "maiim")
+    // Capture before login and retain across credential/session changes.
+    private let messageManager: ConversationMessageManager
     private var chatPollTask: Task<Void, Never>?
     private var studioPollTask: Task<Void, Never>?
     let studioInbox = StudioInbox(storageRoot: StudioInbox.localStorage)
@@ -347,6 +347,9 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     ) {
         self.settingsStore = settingsStore
         self.client = client
+        let preference = ProcessInfo.processInfo.environment["MAICHAT_IM_TRANSPORT"] ?? "tencent"
+        self.messageManager = ConversationMessageManager(client: client, account: MaiChatAuthClient.shared,
+            native: maiim_chat_startup_route(preference) == MaiIMNative)
         self.historyDatabasePath = historyStore.persistentDatabasePath
         self.avatarUploader = avatarUploader
         self.friendRequestsLoader = friendRequestsLoader
@@ -2108,7 +2111,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             return nil
         }
         do {
-            let group = try await client.createGroup(name: name, memberUserIDs: memberUserIDs)
+            let group = try await messageManager.createGroup(name: name, memberUserIDs: memberUserIDs)
             guard remoteDiagnosticsIdentity == identity else { return nil }
             if !groups.contains(where: { $0.groupID == group.groupID }) {
                 groups.insert(group, at: 0)
@@ -2162,7 +2165,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             let pending = groupCreationRecovery ?? saved.first(where: \.pendingActivation).map {
                 RemoteIMGroup(groupID: $0.groupID, name: $0.name, memberCount: $0.memberCount)
             }
-            let joined = try await client.joinedGroups()
+            let joined = try await messageManager.joinedGroups()
             guard remoteDiagnosticsIdentity == identity,
                   groupRecoveryGeneration == recoveryGeneration else { return }
             var merged = joined
@@ -2215,6 +2218,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     func setGroupConversationVisible(groupID: String, visible: Bool) {
         if visible {
             visibleGroupID = groupID
+            markChatReadIfVisible(peer: "", group: groupID)
             startHistoryReserve(.group(groupID))
             unreadCountByGroupID[groupID] = nil
         } else if visibleGroupID == groupID {
@@ -2467,6 +2471,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         var shouldPersistSettings = false
         if visible {
             visibleConversationUserID = cleanUserID
+            markChatReadIfVisible(peer: cleanUserID, group: "")
             startHistoryReserve(.peer(cleanUserID))
             shouldPersistSettings = unreadCountByUserID.removeValue(forKey: cleanUserID) != nil
         } else if visibleConversationUserID == cleanUserID {
@@ -4214,6 +4219,9 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     }
 
     private func persistGroupMetadata() async throws {
+        // The trial refreshes its own directory on login. It cannot replace
+        // the production provider's cached group metadata or recovery rows.
+        guard !messageManager.native else { return }
         let pendingID = groupCreationRecovery?.groupID
         let records = groups.map {
             LocalChatHistoryGroup(
@@ -4814,9 +4822,10 @@ extension RemoteIMAppState {
                         for item in page.messages {
                             try Task.checkCancellation()
                             guard self.accountAuthenticationGeneration == generation else { return }
-                            let stored = try await self.storeChat(item)
-                            guard self.accountAuthenticationGeneration == generation else { return }
-                            try await self.accountAuth.settleChat(item.delivery_id, stored: stored)
+                            // One missing object or failed ACK must not starve the page.
+                            let stored = (try? await self.storeChat(item)) ?? false
+                            guard !Task.isCancelled, self.accountAuthenticationGeneration == generation else { return }
+                            try? await self.accountAuth.settleChat(item.delivery_id, stored: stored)
                         }
                         cursor = page.more ? page.next_cursor : nil
                     }
@@ -4828,22 +4837,76 @@ extension RemoteIMAppState {
 
     private func storeChat(_ item: MaiChatAuthClient.ChatDelivery) async throws -> Bool {
         let owner = chatState.ownerUserID
-        guard item.kind == "text", item.id.hasPrefix("mi_"), item.created > 0,
-              !item.sender.isEmpty, item.sender != owner, !item.content.isEmpty,
-              !RemoteDesktopSignal.isSignalText(item.content) else { return false }
+        guard item.id.hasPrefix("mi_"), item.created > 0,
+              !item.sender.isEmpty, item.sender != owner, !RemoteDesktopSignal.isSignalText(item.content)
+        else { return false }
         let created = Date(timeIntervalSince1970: Double(item.created)/1000)
         let sdk = chatHistorySDKAppID
-        if item.group_id.isEmpty {
-            guard item.receiver == owner else { return false }
-            await receive(IncomingRemoteIMText(fromUserID: item.sender, text: item.content,
-                remoteID: item.id, origin: .human, approvalRequest: nil, approvalDecision: nil, createdAt: created))
-        } else {
-            guard item.receiver.isEmpty, groups.contains(where: { $0.groupID == item.group_id }) else { return false }
+        let generation = accountAuthenticationGeneration
+        if try await historyPersistence.containsMessage(remoteID: item.id, sdkAppID: sdk, ownerUserID: owner) {
+            return true
+        }
+        guard accountAuthenticationGeneration == generation else { return false }
+        if !item.group_id.isEmpty {
+            guard item.kind == "text", !item.content.isEmpty, item.receiver.isEmpty else { return false }
+            if !groups.contains(where: { $0.groupID == item.group_id }) {
+                await refreshJoinedGroups()
+                guard generation == accountAuthenticationGeneration,
+                      groups.contains(where: { $0.groupID == item.group_id }) else { return false }
+            }
             await receive(IncomingRemoteIMGroupText(groupID: item.group_id, fromUserID: item.sender,
                 text: item.content, remoteID: item.id, createdAt: created))
-        }
+        } else if item.receiver != owner {
+            return false
+        } else if item.kind == "text" && !item.content.isEmpty {
+            await receive(IncomingRemoteIMText(fromUserID: item.sender, text: item.content,
+                remoteID: item.id, origin: .human, approvalRequest: nil, approvalDecision: nil,
+                quote: item.quote, createdAt: created))
+        } else if let info = item.attachment, info.kind == item.kind {
+            let url = try await accountAuth.downloadChat(item,owner:owner)
+            guard !Task.isCancelled, owner == chatState.ownerUserID, accountAuthenticationGeneration == generation
+            else { return false }
+            let caption = item.content.isEmpty ? nil : item.content
+            let above = item.caption_above ?? false
+            switch info.kind {
+            case "image":
+                await receive(IncomingRemoteIMImage(fromUserID:item.sender,fileURL:url,remoteID:item.id,
+                    width:nil,height:nil,sizeBytes:info.size,caption:caption,captionAbove:above,origin:.human,createdAt:created))
+            case "file":
+                await receive(IncomingRemoteIMFile(accountTag:remoteDiagnosticsAccountTag,fromUserID:item.sender,
+                    fileURL:url,fileName:info.name,mimeType:"application/octet-stream",remoteID:item.id,
+                    sizeBytes:info.size,caption:caption,captionAbove:above,origin:.human,createdAt:created))
+            case "voice":
+                await receive(IncomingRemoteIMVoice(fromUserID:item.sender,fileURL:url,
+                    durationSeconds:info.duration ?? 0,remoteID:item.id,origin:.human,createdAt:created))
+            case "video":
+                await receive(IncomingRemoteIMVideo(fromUserID:item.sender,videoFileURL:url,coverFileURL:nil,
+                    durationSeconds:info.duration ?? 0,width:0,height:0,sizeBytes:Int64(info.size),caption:caption,
+                    captionAbove:above,remoteID:item.id,origin:.human,createdAt:created,stage:.videoReady))
+            default: return false
+            }
+        } else { return false }
         guard owner == chatState.ownerUserID, sdk == chatHistorySDKAppID,
               await flushHistoryPersistence() else { return false }
-        return try await historyPersistence.containsMessage(remoteID: item.id, sdkAppID: sdk, ownerUserID: owner)
+        let committed = try await historyPersistence.containsMessage(remoteID: item.id, sdkAppID: sdk, ownerUserID: owner)
+        if committed && generation == accountAuthenticationGeneration {
+            markChatReadIfVisible(peer: item.group_id.isEmpty ? item.sender : "", group: item.group_id)
+        }
+        return committed
+    }
+
+    // A login may synchronize in the background. Only a visible conversation
+    // in the foreground reports user reads; never treat transport ACK as read.
+    private func markChatReadIfVisible(peer: String, group: String) {
+        guard messageManager.native, UIApplication.shared.applicationState == .active,
+              group.isEmpty ? visibleConversationUserID == peer : visibleGroupID == group else { return }
+        let rows = group.isEmpty ? chatState.messages(with: peer) : chatState.messages(inGroup: group)
+        guard let last = rows.last(where: { $0.fromUserID != chatState.ownerUserID && $0.remoteID?.hasPrefix("mi_") == true }),
+              let id = last.remoteID else { return }
+        let generation = accountAuthenticationGeneration
+        Task { [weak self] in
+            guard let self, self.accountAuthenticationGeneration == generation else { return }
+            try? await self.accountAuth.markChatRead(receiver: peer, group: group, through: id)
+        }
     }
 }

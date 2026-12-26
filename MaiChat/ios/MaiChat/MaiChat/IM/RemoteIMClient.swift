@@ -155,7 +155,7 @@ struct RemoteIMUserProfile: Equatable, Sendable {
     let avatarURL: String?
 }
 
-struct RemoteIMGroup: Equatable {
+struct RemoteIMGroup: Equatable, Sendable {
     let groupID: String
     let name: String
     let memberCount: Int
@@ -398,7 +398,7 @@ extension RemoteIMClient {
 
 // 业务层先落库一条待发消息，再由这一入口完成一次分派。原生 SDK 的消息对象
 // 只在适配器内部创建，发送失败或结果未知时不能尝试另一条通道。
-enum ConversationPayload {
+enum ConversationPayload: Sendable {
     case text(String, RemoteIMQuote?)
     case groupText(String)
     case image(RemoteIMImageFile, String?, Bool)
@@ -465,15 +465,17 @@ struct ConversationMessageManager {
     let account: MaiChatAuthClient
     let native: Bool
 
+    func createGroup(name: String, memberUserIDs: [String]) async throws -> RemoteIMGroup {
+        if !native { return try await client.createGroup(name: name, memberUserIDs: memberUserIDs) }
+        return try await account.createChatGroup(name: name, members: memberUserIDs)
+    }
+    func joinedGroups() async throws -> [RemoteIMGroup] {
+        if !native { return try await client.joinedGroups() }
+        return try await account.joinedChatGroups()
+    }
+
     func sendMessage(id: UUID, to peer: String, payload: ConversationPayload) async throws -> RemoteIMSendReceipt {
         if !native { return try await client.sendMessage(to: peer, payload: payload) }
-        switch payload {
-        case let .text(text, nil):
-            return try await account.sendChat(id: id, receiver: peer, group: "", text: text)
-        case let .groupText(text):
-            return try await account.sendChat(id: id, receiver: "", group: peer, text: text)
-        default:
-            throw RemoteIMClientError.operationFailed(code: -1, description: "当前线路不支持此消息")
-        }
+        return try await account.sendChat(id: id, to: peer, payload: payload)
     }
 }

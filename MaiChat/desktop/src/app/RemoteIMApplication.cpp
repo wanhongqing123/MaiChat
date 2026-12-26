@@ -3,6 +3,7 @@
 // 直接依赖：app/VideoCoverImage.h、im/VideoFileMetadata.h、remote/RemoteDesktopSignal.h；实现与这些接口协作。
 #include "app/RemoteIMApplication.h"
 #include "im/ConversationSender.h"
+#include "im/RemoteChatMedia.h"
 #include "MaiRemoteToolEvents.h"
 #include "ui/DesktopRasterImage.h"
 
@@ -324,13 +325,15 @@ RemoteIMContact RemoteIMApplication::selfProfile() const {
 RemoteIMApplication::RemoteIMApplication(QString ownerUserId,
                                          std::unique_ptr<RemoteIMClient> client,
                                          std::unique_ptr<LocalMessageDatabase> database,
-                                         QObject* parent)
-    : QObject(parent), state_(std::move(ownerUserId)), client_(std::move(client)), database_(std::move(database)),
+                                         QObject* parent, MaiIM::ChatPost post)
+    : QObject(parent), chatPost_(std::move(post)), chatTransport_(makeChatTransport()),
+      state_(std::move(ownerUserId)), client_(std::move(client)), database_(std::move(database)),
       toolPersistence_(std::make_shared<RemoteIMToolPersistenceState>()) {
     if (!client_) {
         throw std::invalid_argument("RemoteIMClient is required");
     }
     client_->setParent(this);
+    if (chatPost_) QTimer::singleShot(0, this, [this] { pollChat(); });
     connect(this, &QObject::destroyed, [generation = messageQueryGeneration_] {
         generation->fetch_add(1);
     });
@@ -914,7 +917,7 @@ void RemoteIMApplication::selectGroup(const QString& groupId) {
     if (supersedePreparation(pendingGroupHistory_, id)) discardGroupPreparation(id);
     loadRecentGroupHistory(id);
     groupUnreadCounts_.remove(id);
-    client_->markGroupRead(id, {});
+    if (!chatPost_) client_->markGroupRead(id, {});
     emit groupsChanged();
 }
 
@@ -926,12 +929,14 @@ void RemoteIMApplication::refreshGroups() {
     if (!connected_ || groupRefreshInFlight_) return;
     groupRefreshInFlight_ = true;
     const QPointer<RemoteIMApplication> self(this);
-    client_->joinedGroups([self](bool ok, const QString& error,
+    const auto generation = connectionGeneration_;
+    auto apply = [self, generation](bool ok, const QString& error,
                                  const QList<RemoteIMGroup>& joined) {
         if (!self) return;
-        QMetaObject::invokeMethod(self, [self, ok, error, joined] {
+        QMetaObject::invokeMethod(self, [self, generation, ok, error, joined] {
             if (!self) return;
             self->groupRefreshInFlight_ = false;
+            if (generation != self->connectionGeneration_) return;
             if (!ok) {
                 emit self->errorMessage(error.isEmpty() ? QStringLiteral("群列表加载失败") : error);
                 return;
@@ -947,7 +952,10 @@ void RemoteIMApplication::refreshGroups() {
                 const RemoteIMGroup& group = self->groups_[index];
                 if (ids.contains(group.groupId) || group.pendingActivation) continue;
                 if (self->selectedGroupId_ == group.groupId) self->selectedGroupId_.clear();
-                self->queueGroupPersistence([id = group.groupId](LocalMessageDatabase& writer) {
+                // Switching the trial directory must not erase the other
+                // provider's local group records.
+                if (!self->chatPost_ && !group.groupId.startsWith("mig_"))
+                    self->queueGroupPersistence([id = group.groupId](LocalMessageDatabase& writer) {
                     return LocalMessagePersistenceResult{writer.removeGroup(id), false, {}};
                 });
                 ++self->groupHistoryEpochs_[group.groupId];
@@ -963,6 +971,16 @@ void RemoteIMApplication::refreshGroups() {
             }
             emit self->groupsChanged();
         }, Qt::AutoConnection);
+    };
+    if (!chatPost_) return client_->joinedGroups(std::move(apply));
+    MaiIM::GroupManager(chatPost_).GetJoinedGroupList({
+        [apply](const auto& groups) {
+            QList<RemoteIMGroup> joined;
+            for (const auto& group : groups)
+                joined.append({QString::fromStdString(group.groupID), QString::fromStdString(group.name), int(group.memberCount)});
+            apply(true, {}, joined);
+        },
+        [apply](auto, const auto&) { apply(false, tr("群列表加载失败"), {}); }
     });
 }
 
@@ -992,13 +1010,13 @@ void RemoteIMApplication::createGroup(const QString& name, const QStringList& me
         return;
     }
     const QPointer<RemoteIMApplication> self(this);
-    client_->createGroup(name, memberIds,
-        [self, completion = std::move(completion)](bool ok, const QString& error,
+    const auto generation = connectionGeneration_;
+    auto apply = [self, generation, completion = std::move(completion)](bool ok, const QString& error,
                                                   const RemoteIMGroup& result) mutable {
         if (!self) return;
-        QMetaObject::invokeMethod(self, [self, ok, error, result,
+        QMetaObject::invokeMethod(self, [self, generation, ok, error, result,
                                          completion = std::move(completion)]() mutable {
-            if (!self) return;
+            if (!self || generation != self->connectionGeneration_) return;
             if (!result.groupId.isEmpty()) {
                 RemoteIMGroup group = result;
                 group.pendingActivation = !ok;
@@ -1008,6 +1026,16 @@ void RemoteIMApplication::createGroup(const QString& name, const QStringList& me
             }
             if (completion) completion(ok, error, result);
         }, Qt::AutoConnection);
+    };
+    if (!chatPost_) return client_->createGroup(name, memberIds, std::move(apply));
+    std::vector<std::string> ids;
+    for (const auto& id : members) ids.push_back(id.toStdString());
+    MaiIM::GroupManager(chatPost_).CreateGroup(name.trimmed().toStdString(), ids,
+        QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString(), {
+        [apply](const MaiIM::GroupInfo& group) mutable {
+            apply(true, {}, {QString::fromStdString(group.groupID), QString::fromStdString(group.name), int(group.memberCount)});
+        },
+        [apply](auto, const auto&) mutable { apply(false, tr("建群失败，请先刷新群列表"), {}); }
     });
 }
 
@@ -1253,7 +1281,7 @@ void RemoteIMApplication::ingestGroupMessages(const QList<RemoteIMGroupMessage>&
             }
             const QPointer<RemoteIMApplication> lifetime(this);
             for (const QString& group : markRead) {
-                client_->markGroupRead(group, {});
+                if (!chatPost_) client_->markGroupRead(group, {});
                 if (!lifetime) return;
             }
             if (changed) emit groupsChanged();
@@ -3165,12 +3193,13 @@ void RemoteIMApplication::bindClientSignals() {
     });
     connect(client_.get(), &RemoteIMClient::groupsReceived, this,
             [this](const QList<RemoteIMGroup>& groups) {
+        if (chatPost_) return;
         for (const RemoteIMGroup& group : groups) mergeGroup(group);
         emit groupsChanged();
     });
     connect(client_.get(), &RemoteIMClient::groupUnreadReceived, this,
             [this](const QString& groupId, int count) {
-        if (selectedGroupId_ == groupId) return;
+        if (chatPost_ || selectedGroupId_ == groupId) return;
         groupUnreadFromConversation_.insert(groupId);
         groupUnreadCounts_[groupId] = qMax(0, count);
         emit groupsChanged();
@@ -3496,11 +3525,23 @@ void RemoteIMApplication::sendCustomMessage(const QString& peer, const QString& 
         .SendMessage(std::move(draft), peer.toStdString(), {}, RemoteMessageTransport::callbacks(std::move(done)));
 }
 
-void RemoteIMApplication::setChatPost(MaiIM::ChatPost post) {
-    if (chatPost_ || !post) return;
-    chatPost_ = std::move(post);
-    chatTransport_ = MaiIM::ChatTransport(chatPost_);
-    QTimer::singleShot(0, this, [this] { pollChat(); });
+MaiIM::MessageManager::Transport RemoteIMApplication::makeChatTransport() {
+    if (!chatPost_) return {};
+    return [this](const MaiIM::OutgoingMessage& item, MaiIM::SendCallback done) {
+        const auto generation = connectionGeneration_;
+        const QPointer<RemoteIMApplication> guard(this);
+        RemoteChatMedia::prepare(this, item, [this, generation, guard, done](const MaiIM::OutgoingMessage& ready) {
+            if (!guard || connectionGeneration_ != generation || !connectionReady()) return;
+            // A completed PUT must never submit into a replacement login.
+            auto post = [guard, generation](std::string action, std::string body, MaiIM::ChatReply reply) {
+                if (!guard || !guard->connectionReady() || generation != guard->connectionGeneration_) return;
+                guard->chatPost_(action, body, [guard, generation, reply](int status, std::string data) {
+                    if (guard && guard->connectionGeneration_ == generation) reply(status, std::move(data));
+                });
+            };
+            MaiIM::ChatTransport(post, RemoteChatMedia::objects(this))(ready, done);
+        });
+    };
 }
 
 void RemoteIMApplication::pollChat(QString cursor) {
@@ -3537,7 +3578,7 @@ void RemoteIMApplication::pollChat(QString cursor) {
             const auto content = record["content"].toString();
             const auto created = record["created"].toInteger();
             if (delivery.isEmpty() || !id.startsWith("mi_") || sender.isEmpty() || sender == owner ||
-                created <= 0 || content.trimmed().isEmpty() || group.isEmpty() == receiver.isEmpty() ||
+                created <= 0 || (content.trimmed().isEmpty() && !record.contains("attachment")) || group.isEmpty() == receiver.isEmpty() ||
                 (group.isEmpty() && receiver != owner)) continue;
             const auto settle = [self, generation, owner, delivery](bool ok) {
                 if (!self || self->connectionGeneration_ != generation || !self->connectionReady() ||
@@ -3554,6 +3595,47 @@ void RemoteIMApplication::pollChat(QString cursor) {
                 self->customReceiver_(sender, content.toUtf8(), settle);
                 continue;
             }
+            if (group.isEmpty() && record["attachment"].isObject() && !RemoteDesktopSignals::isSignalText(content)) {
+                if (self->chatDownloads_.contains(delivery)) continue;
+                const auto info = record["attachment"].toObject();
+                const auto name = info["name"].toString();
+                if (name.isEmpty() || name != QFileInfo(name).fileName() || name == "." || name == "..") continue;
+                const auto root = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+                if (root.isEmpty()) continue;
+                const auto path = root + "/ChatFiles/" + RemoteChatMedia::digest(owner.toUtf8() + '/' + id.toUtf8()) + '/' + name;
+                self->chatDownloads_.insert(delivery);
+                MaiIM::DownloadFile(self->chatPost_, RemoteChatMedia::objects(self),
+                    QJsonDocument(record).toJson(QJsonDocument::Compact).toStdString(), path.toStdString(),
+                    [=](bool ok) {
+                        if (!self) return;
+                        self->chatDownloads_.remove(delivery);
+                        if (!ok || generation != self->connectionGeneration_ || !self->connectionReady()) return settle(false);
+                        RemoteIMMessage row;
+                        row.id = id;
+                        row.fromUserId = sender;
+                        row.toUserId = owner;
+                        row.createdAtMillis = created;
+                        row.origin = RemoteIMMessageOrigin::Human;
+                        row.text = content;
+                        row.captionAbove = record["caption_above"].toBool();
+                        const auto size = info["size"].toInteger();
+                        if (info["kind"] == "image") {
+                            row.hasImage = true;
+                            row.image = {path, 0, 0, size};
+                        } else if (info["kind"] == "voice") {
+                            row.hasVoice = true;
+                            row.voice = {path, info["duration"].toInt()};
+                        } else if (info["kind"] == "video") {
+                            row.hasVideo = true;
+                            row.video = {path, name, {}, info["duration"].toInt(), size};
+                        } else {
+                            row.hasFile = true;
+                            row.file = {path, name, QMimeDatabase().mimeTypeForFile(path).name(), size};
+                        }
+                        self->ingestMessages({row}, true, {}, settle);
+                    });
+                continue;
+            }
             if (record["kind"] != "text" || RemoteDesktopSignals::isSignalText(content)) {
                 settle(false);
                 continue;
@@ -3561,6 +3643,7 @@ void RemoteIMApplication::pollChat(QString cursor) {
             if (!group.isEmpty()) {
                 const auto& groups = self->groups_;
                 if (std::none_of(groups.cbegin(), groups.cend(), [&](const auto& g) { return g.groupId == group; })) {
+                    self->refreshGroups();
                     settle(false);
                     continue;
                 }
@@ -3580,7 +3663,43 @@ void RemoteIMApplication::pollChat(QString cursor) {
             row.text = content;
             row.createdAtMillis = created;
             row.origin = RemoteIMMessageOrigin::Human;
+            const auto quote = record["quote"].toObject();
+            if (!quote["digest"].toString().isEmpty()) {
+                row.hasQuote = true;
+                row.quote = {quote["messageID"].toString(), quote["senderID"].toString(),
+                             quote["digest"].toString(), quote["kind"].toString()};
+            }
             self->ingestMessages({row}, true, {}, settle);
         }
     });
+}
+
+// Delivery is per login. Reading through a message is per conversation and
+// must never be inferred from an ACK, a notification, or a background poll.
+void RemoteIMApplication::markVisibleConversationRead(const QString& peer, const QString& group) {
+    if (!chatPost_ || !connectionReady() || peer.isEmpty() == group.isEmpty()) return;
+    QString through;
+    if (!group.isEmpty()) {
+        const auto rows = groupMessages_.value(group);
+        for (auto it = rows.crbegin(); it != rows.crend(); ++it) {
+            if (!it->fromSelf && it->id.startsWith("mi_")) { through = it->id; break; }
+        }
+    } else {
+        const auto rows = state_.messagesWith(peer);
+        for (auto it = rows.crbegin(); it != rows.crend(); ++it) {
+            if (it->direction == RemoteIMMessageDirection::Incoming && it->id.startsWith("mi_")) {
+                through = it->id;
+                break;
+            }
+        }
+    }
+    const auto room = state_.ownerUserId() + "/" + (group.isEmpty() ? "direct/" + peer : "group/" + group);
+    if (through.isEmpty() || visibleReadThrough_.value(room) == through) return;
+    visibleReadThrough_.insert(room, through);
+    const QPointer<RemoteIMApplication> self(this);
+    MaiIM::MessageManager(chatTransport_, chatPost_).SendMessageReadReceipts(
+        peer.toStdString(), group.toStdString(), through.toStdString(), {{},
+            [self, room, through](MaiIM::SendError, const std::string&) {
+                if (self && self->visibleReadThrough_.value(room) == through) self->visibleReadThrough_.remove(room);
+            }});
 }

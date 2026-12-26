@@ -1,9 +1,10 @@
 #pragma once
 
-#include "MaiIMMessage.h"
+#include "MaiIMConversation.h"
 #include <atomic>
 #include <memory>
 #include <utility>
+#include <mutex>
 
 namespace MaiIM {
 
@@ -12,7 +13,14 @@ namespace MaiIM {
 class MessageManager final {
 public:
     using Transport = std::function<void(const OutgoingMessage&, SendCallback)>;
-    explicit MessageManager(Transport transport) : transport_(std::move(transport)) {}
+    explicit MessageManager(Transport transport, ChatPost queries = {})
+        : transport_(std::move(transport)), queries_(std::move(queries)) {}
+
+    void GetHistoryMessageList(const HistoryOption& option, ValueCallback<Page<ReceivedMessage>> callback) const;
+    void SendMessageReadReceipts(const std::string& receiver, const std::string& groupID,
+                                 const std::string& through, ValueCallback<bool> callback) const;
+    void GetMessageReadReceipts(const std::vector<std::string>& ids,
+                                ValueCallback<std::vector<MessageReadReceipt>> callback) const;
 
     static MessageDraft CreateTextMessage(std::string text) {
         MessageDraft draft;
@@ -39,36 +47,78 @@ public:
         return draft;
     }
 
+    static MessageDraft CreateSoundMessage(std::string path, std::uint32_t duration) {
+        auto draft = CreateImageMessage(std::move(path));
+        draft.kind = MessageKind::Sound;
+        draft.duration = duration;
+        return draft;
+    }
+    static MessageDraft CreateVideoMessage(std::string path, std::string type, std::uint32_t duration,
+                                           std::string snapshotPath) {
+        auto draft = CreateSoundMessage(std::move(path), duration);
+        draft.kind = MessageKind::Video;
+        draft.videoType = std::move(type);
+        draft.snapshotPath = std::move(snapshotPath);
+        return draft;
+    }
+    static MessageDraft CreateQuoteMessage(MessageDraft message, Quote quote) {
+        message.quote = std::move(quote);
+        return message;
+    }
+
     // As in V2TIM, set exactly one of receiver and groupID. Adapters must
     // copy any request data needed after they return. Callback copies share
     // a terminal guard even across synchronous errors and late completions.
-    void SendMessage(MessageDraft message, std::string receiver, std::string groupID,
+    std::string SendMessage(MessageDraft message, std::string receiver, std::string groupID,
                      SendCallback callback) const {
         if (receiver.empty() == groupID.empty() || !valid(message)) {
             if (callback.OnError) callback.OnError(SendError::InvalidArgument, "invalid_message");
-            return;
+            return {};
         }
         if (!transport_) {
             if (callback.OnError) callback.OnError(SendError::Unsupported, "unsupported");
-            return;
+            return {};
         }
-        auto finished = std::make_shared<std::atomic<bool>>(false);
+        // Caller-supplied IDs preserve a persisted outbox operation across retries.
+        if (message.clientID.empty()) message.clientID = NewMessageID();
+        const auto id = message.clientID;
+        struct State {
+            std::recursive_mutex lock;
+            bool finished = false;
+            int progress = -1;
+        };
+        auto state = std::make_shared<State>();
         SendCallback once{
-            [finished, success = std::move(callback.OnSuccess)](const SendReceipt& receipt) {
-                if (!finished->exchange(true) && success) success(receipt);
+            [state, success = std::move(callback.OnSuccess)](const SendReceipt& receipt) {
+                std::lock_guard<std::recursive_mutex> guard(state->lock);
+                if (!std::exchange(state->finished, true) && success) success(receipt);
             },
-            [finished, error = std::move(callback.OnError)](SendError code, const std::string& detail) {
-                if (!finished->exchange(true) && error) error(code, detail);
+            [state, error = std::move(callback.OnError)](SendError code, const std::string& detail) {
+                std::lock_guard<std::recursive_mutex> guard(state->lock);
+                if (!std::exchange(state->finished, true) && error) error(code, detail);
+            },
+            [state, progress = std::move(callback.OnProgress)](std::uint32_t percent) {
+                std::lock_guard<std::recursive_mutex> guard(state->lock);
+                if (!progress || state->finished || percent > 100 || int(percent) <= state->progress) return;
+                state->progress = int(percent);
+                progress(percent);
             }};
         transport_({std::move(message), std::move(receiver), std::move(groupID)}, std::move(once));
+        return id;
     }
 private:
+    static std::string NewMessageID();
     static bool valid(const MessageDraft& m) {
+        if (m.quote && (m.kind != MessageKind::Text || m.quote->senderID.empty() || m.quote->digest.empty()))
+            return false;
         switch (m.kind) {
         case MessageKind::Text:
             return !m.text.empty() && m.data.empty() && m.path.empty() && m.fileName.empty() && m.cloudCustomData.empty();
         case MessageKind::Custom:
             return !m.data.empty() && m.text.empty() && m.path.empty() && m.fileName.empty() && m.cloudCustomData.empty();
+        case MessageKind::Video:
+        case MessageKind::Sound:
+            return !m.path.empty() && m.data.empty() && m.duration <= 86400;
         case MessageKind::Image:
             return !m.path.empty() && m.fileName.empty() && m.data.empty();
         case MessageKind::File:
@@ -77,5 +127,6 @@ private:
         return false;
     }
     Transport transport_;
+    ChatPost queries_;
 };
 }

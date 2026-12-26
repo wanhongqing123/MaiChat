@@ -241,6 +241,7 @@ private:
     void highlightMessage(const QString& messageId);
     void clearMessageSearchHighlight();
     void showMessagesPage();
+    void updateVisibleReadCursor();
     // ---- 新消息系统通知 ----
     void setUpMessageNotifications();
     void handleIncomingMessageForNotification(const QString& peerId, const RemoteIMMessage& message);

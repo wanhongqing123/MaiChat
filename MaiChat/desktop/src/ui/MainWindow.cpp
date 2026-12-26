@@ -1728,6 +1728,7 @@ bool MainWindow::event(QEvent *event) {
     updateWindowChromeBackground(false);
   }
 #endif
+  if (event->type() == QEvent::WindowActivate) updateVisibleReadCursor();
   return handled;
 }
 
@@ -3765,10 +3766,11 @@ void MainWindow::bindSignals() {
           &QShortcut::activated, this, [this] { resetUiZoom(); });
 
   connect(&app_, &RemoteIMApplication::stateChanged, this,
-          [this] { refresh(); });
+          [this] { refresh(); updateVisibleReadCursor(); });
   connect(&app_, &RemoteIMApplication::groupsChanged, this, [this] {
     refreshContacts();
     refreshGroupConversation();
+    updateVisibleReadCursor();
   });
   connect(&app_, &RemoteIMApplication::selectionChanged, this,
           [this](const QString &) { refreshSelectedConversation(); });
@@ -6067,6 +6069,12 @@ void MainWindow::openConversationFromNotification(const QString &peerId) {
   notificationTracker_.clear(peerId);
 }
 
+void MainWindow::updateVisibleReadCursor() {
+  if (studioMode_ || !messagesPage_ || !messagesPage_->isVisible() || !appIsForegroundVisible()) return;
+  app_.markVisibleConversationRead(activeGroupId_.isEmpty() ? app_.chatState().selectedPeerId() : QString{},
+                                   activeGroupId_);
+}
+
 void MainWindow::showMessagesPage() {
   closeStudio();
   const auto peer = app_.chatState().selectedPeerId();
@@ -6077,6 +6085,7 @@ void MainWindow::showMessagesPage() {
   contentStack_->setCurrentWidget(messagesPage_);
   syncNavigationSelection();
   messageEditor_->setFocus();
+  updateVisibleReadCursor();
 }
 
 void MainWindow::showContactsPage() {

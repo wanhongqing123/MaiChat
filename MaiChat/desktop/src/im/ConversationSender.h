@@ -15,26 +15,30 @@ public:
             (row.hasVideo && !video) || (row.hasQuote && (row.hasImage || row.hasFile || row.hasVideo)))
             return unsupported(done);
 
-        if (transport_ && (row.hasQuote || row.hasVideo)) return unsupported(done);
 
         // Video has a platform-specific cover and metadata. Keep its existing
         // path until both providers can preserve the complete descriptor.
         const bool caption = !captionText.trimmed().isEmpty();
-        if (row.hasVideo) {
+        if (row.hasVideo && !transport_) {
             if (!caption) return client_.sendVideo(row.toUserId, *video, std::move(done));
             return client_.sendVideoWithText(row.toUserId, *video, captionText, row.captionAbove, std::move(done));
         }
-        auto draft = row.hasImage ? Manager::CreateImageMessage(row.image.localPath.toStdString())
+        auto draft = row.hasVideo ? Manager::CreateVideoMessage(video->videoPath.toStdString(),
+                video->videoType.toStdString(), video->durationSeconds, video->coverPath.toStdString())
+            : row.hasImage ? Manager::CreateImageMessage(row.image.localPath.toStdString())
             : row.hasFile ? Manager::CreateFileMessage(row.file.localPath.toStdString(), row.file.fileName.toStdString())
             : Manager::CreateTextMessage(row.text.toStdString());
         // Preview labels are not captions. Only an explicitly supplied
         // caption can be included in the same image/file message.
-        if ((row.hasImage || row.hasFile) && caption) {
+        if ((row.hasImage || row.hasFile || row.hasVideo) && caption) {
             draft.text = captionText.toStdString();
             draft.captionAbove = row.captionAbove;
         }
+        if (row.hasQuote && !row.quote.digest.isEmpty())
+            draft = Manager::CreateQuoteMessage(std::move(draft), {row.quote.msgId.toStdString(),
+                row.quote.senderId.toStdString(), row.quote.digest.toStdString(), row.quote.kind.toStdString()});
         draft.clientID = row.id.toStdString();
-        Manager(transport_ ? transport_ : RemoteMessageTransport::chat(client_, row.quote, row.hasQuote)).SendMessage(
+        Manager(transport_ ? transport_ : RemoteMessageTransport::chat(client_)).SendMessage(
             std::move(draft), row.toUserId.toStdString(), {}, RemoteMessageTransport::callbacks(std::move(done)));
     }
 

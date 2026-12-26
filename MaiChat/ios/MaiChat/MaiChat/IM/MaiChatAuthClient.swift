@@ -2,6 +2,7 @@
 // 阅读边界：本文件不保存长期模型密钥；安全存储由账号状态和系统存储层负责。
 // 封装手机号验证、账号登录、刷新令牌及服务端 IM 凭据请求。
 import Foundation
+import CryptoKit
 import UIKit
 import MaiChatCore
 
@@ -1414,7 +1415,16 @@ actor MaiChatAuthClient {
 // Only the account actor adds a bearer. A rotated login cannot acknowledge
 // messages from the previous user's inbox or adopt its send receipt.
 extension MaiChatAuthClient {
-    struct ChatDelivery: Decodable, Sendable {
+    struct ChatAttachment: Codable, Sendable {
+        let name, kind, sha256: String
+        let size: Int
+        let duration: Int?
+    }
+    struct ChatDelivery: Codable, Sendable {
+        let attachment: ChatAttachment?
+        let file_id: String?
+        let caption_above: Bool?
+        let quote: RemoteIMQuote?
         let id, sender, receiver, group_id, kind, content, delivery_id: String
         let created: Int64
     }
@@ -1422,11 +1432,6 @@ extension MaiChatAuthClient {
         let messages: [ChatDelivery]
         let more: Bool
         let next_cursor: String?
-    }
-    private struct ChatReceipt: Decodable {
-        let ok: Bool
-        let id: String
-        let created: Int64
     }
     private func chatPost(_ method: String, body: [String:Any]) async throws -> Data {
         let generation = sessionVersion
@@ -1439,24 +1444,149 @@ extension MaiChatAuthClient {
         guard status == 200 else { throw MaiChatAuthError.invalidServerResponse }
         return response
     }
-    func sendChat(id: UUID, receiver: String, group: String, text: String) async throws -> RemoteIMSendReceipt {
-        guard ![receiver, group, text].contains(where: { $0.utf8.contains(0) }),
-              let data = maiim_chat_create(id.uuidString, receiver, group, "text", text)
+    // The shared C++ stepper builds the wire request, checks the returned
+    // object binding and distinguishes a prior acceptance from a new PUT.
+    private func chatStep(_ action: String, _ message: [String:Any], _ reply: Data? = nil) throws -> [String:Any] {
+        var args: [String:Any] = ["action":action, "message":message]
+        if let reply { args["reply"] = try JSONSerialization.jsonObject(with: reply) }
+        let input = try JSONSerialization.data(withJSONObject: args)
+        guard let raw = String(decoding: input, as: UTF8.self).withCString({ maiim_chat_step($0) })
         else { throw MaiChatAuthError.invalidServerResponse }
-        defer { maiim_free(data) }
-        guard let body = try JSONSerialization.jsonObject(with: Data(String(cString: data).utf8)) as? [String:Any]
-        else { throw MaiChatAuthError.invalidServerResponse }
-        let response = try await chatPost("send", body: body)
-        let receipt = try JSONDecoder().decode(ChatReceipt.self, from: response)
-        guard receipt.ok, receipt.id.hasPrefix("mi_"), receipt.created > 0
-        else { throw MaiChatAuthError.invalidServerResponse }
-        return RemoteIMSendReceipt(remoteID: receipt.id, createdAt: Date(timeIntervalSince1970: Double(receipt.created)/1000))
+        defer { maiim_free(raw) }
+        guard let step = try JSONSerialization.jsonObject(with: Data(String(cString: raw).utf8)) as? [String:Any],
+              step["action"] is String else { throw MaiChatAuthError.invalidServerResponse }
+        return step
+    }
+
+    private nonisolated static func chatDigest(_ url: URL) throws -> String {
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func sendChat(id: UUID, to peer: String, payload: ConversationPayload) async throws -> RemoteIMSendReceipt {
+        let generation = sessionVersion
+        var request: [String:Any] = ["receiver":peer, "group_id":"", "operation":id.uuidString,
+                                    "kind":payload.kind, "content":""]
+        var source: URL?
+        var name: String?
+        var duration: Int?
+        switch payload {
+        case let .text(text, quote):
+            request["content"] = text
+            if let quote { request["quote"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(quote)) }
+        case let .groupText(text):
+            request["receiver"] = ""
+            request["group_id"] = peer
+            request["content"] = text
+        case let .image(image, caption, above):
+            source = image.fileURL
+            request["content"] = caption ?? ""
+            request["caption_above"] = above
+        case let .file(file, caption, above):
+            source = file.fileURL
+            name = file.fileName
+            request["content"] = caption ?? ""
+            request["caption_above"] = above
+        case let .voice(recording):
+            source = recording.fileURL
+            duration = recording.durationSeconds
+        case let .video(video, caption, above):
+            source = video.fileURL
+            duration = video.durationSeconds
+            request["content"] = caption ?? ""
+            request["caption_above"] = above
+        }
+        // Private snapshot prevents an edit between hashing and uploading.
+        var snapshot: StudioFile?
+        if let source {
+            let kind = payload.kind
+            let displayName = name ?? source.lastPathComponent
+            let file = try await RemoteIMBackgroundWork.file {
+                let values = try source.resourceValues(forKeys: [.fileSizeKey,.isRegularFileKey,.isSymbolicLinkKey])
+                guard source.isFileURL, values.isRegularFile == true, values.isSymbolicLink != true,
+                      let size = values.fileSize else { throw StudioFileError.invalid }
+                let copy = try StudioFile(.init(kind: kind == "image" ? "image" : "file", name: displayName, size: size))
+                try FileManager.default.copyItem(at: source, to: copy.url)
+                try copy.verify()
+                return copy
+            }
+            let hash = try await RemoteIMBackgroundWork.file { try Self.chatDigest(file.url) }
+            let info = ChatAttachment(name: displayName, kind: kind, sha256: hash, size: file.info.size, duration: duration)
+            request["attachment"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(info))
+            snapshot = file
+        }
+        var step = try chatStep("start", request)
+        // upload -> PUT -> send -> accepted. A duplicate may stop at upload.
+        for _ in 0..<4 {
+            try Task.checkCancellation()
+            guard generation == sessionVersion else { throw CancellationError() }
+            guard let action = step["action"] as? String else { break }
+            if action == "accepted", let remote = step["id"] as? String, let date = step["created"] as? Int64 {
+                return RemoteIMSendReceipt(remoteID: remote, createdAt: Date(timeIntervalSince1970: Double(date)/1000))
+            }
+            guard let body = step["body"] as? [String:Any] else { break }
+            if action == "PUT", let snapshot, let url = step["url"] as? String {
+                try await studioObject(url, snapshot.url, snapshot.info.size, uploading: true)
+                step = ["action":"send", "body":body]
+            } else if action == "send" || action == "upload" {
+                let reply = try await chatPost(action, body: body)
+                step = try chatStep(action, body, reply)
+            } else { break }
+        }
+        throw MaiChatAuthError.invalidServerResponse
+    }
+
+    func downloadChat(_ item: ChatDelivery, owner: String) async throws -> URL {
+        guard let info = item.attachment, let id = item.file_id else { throw StudioFileError.invalid }
+        let body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(item))
+        guard let message = body as? [String:Any] else { throw StudioFileError.invalid }
+        let reply = try await chatPost("download", body: ["file_id":id])
+        let step = try chatStep("download",message,reply)
+        guard step["action"] as? String == "GET", let url = step["url"] as? String else { throw StudioFileError.invalid }
+        let tmp = try StudioFile(.init(kind: info.kind == "image" ? "image" : "file", name: info.name, size: info.size))
+        try await studioObject(url,tmp.url,info.size,uploading:false)
+        return try await RemoteIMBackgroundWork.file {
+            try tmp.verify()
+            guard try Self.chatDigest(tmp.url) == info.sha256 else { throw StudioFileError.invalid }
+            let fm = FileManager.default
+            let key = SHA256.hash(data: Data((owner + "/" + item.id).utf8)).map { String(format: "%02x",$0) }.joined()
+            let root = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor:nil, create:true)
+                .appendingPathComponent("ChatFiles").appendingPathComponent(key)
+            try fm.createDirectory(at:root,withIntermediateDirectories:true)
+            let target = root.appendingPathComponent(info.name)
+            if fm.fileExists(atPath:target.path) {
+                guard try Self.chatDigest(target) == info.sha256 else { throw StudioFileError.invalid }
+            } else { try fm.moveItem(at:tmp.url,to:target) }
+            return target
+        }
     }
     func chatPage(after: String?) async throws -> ChatPage {
         let response = try await chatPost("poll", body: after.map { ["after": $0] } ?? [:])
         let page = try JSONDecoder().decode(ChatPage.self, from: response)
         guard page.messages.count <= 32 else { throw MaiChatAuthError.invalidServerResponse }
         return page
+    }
+    private struct GroupRecord: Decodable {
+        let group_id, name: String
+        let member_count: Int
+        func model() throws -> RemoteIMGroup {
+            guard !group_id.isEmpty, !name.isEmpty, (1...256).contains(member_count)
+            else { throw MaiChatAuthError.invalidServerResponse }
+            return RemoteIMGroup(groupID: group_id, name: name, memberCount: member_count)
+        }
+    }
+    func joinedChatGroups() async throws -> [RemoteIMGroup] {
+        struct Joined: Decodable { let groups: [GroupRecord] }
+        let response = try await chatPost("groups", body: [:])
+        return try JSONDecoder().decode(Joined.self, from: response).groups.map { try $0.model() }
+    }
+    func createChatGroup(name: String, members: [String]) async throws -> RemoteIMGroup {
+        let response = try await chatPost("create-group", body: [
+            "operation": UUID().uuidString, "name": name, "members": members])
+        return try JSONDecoder().decode(GroupRecord.self, from: response).model()
+    }
+    func markChatRead(receiver: String, group: String, through: String) async throws {
+        _ = try await chatPost("mark-read", body: ["receiver":receiver, "group_id":group, "through":through])
     }
     func settleChat(_ delivery: String, stored: Bool) async throws {
         _ = try await chatPost(stored ? "ack" : "defer", body: ["ids": [delivery]])

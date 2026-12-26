@@ -6,7 +6,13 @@
 
 using namespace MaiIM;
 
-int main() {
+int main(int argc, char**) {
+    // CTest runs this binary twice in separate processes. Only a restart
+    // can adopt the other preference, including after a connection failure.
+    const bool nativeFirst = argc > 1;
+    const auto selected = nativeFirst ? MaiIMNative : MaiIMTencent;
+    assert(maiim_chat_startup_route(nativeFirst ? "maiim" : nullptr) == selected);
+    assert(maiim_chat_startup_route(nativeFirst ? "tencent" : "maiim") == selected);
     using Manager = MessageManager;
     std::vector<OutgoingMessage> sent;
     std::vector<SendCallback> pending;
@@ -81,6 +87,7 @@ int main() {
     assert(posts == 1 && ok == 3);
     native.SendMessage(protocol, "B", "", cb);
     assert(posts == 2 && unknown == 2);
+    assert(maiim_chat_startup_route(nativeFirst ? "tencent" : "maiim") == selected);
     native.SendMessage(image, "B", "", cb);
     assert(unsupported == 2 && posts == 2);
     protocol.data = std::string("a\0b", 3);

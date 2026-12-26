@@ -77,7 +77,7 @@ public:
     RemoteIMApplication(QString ownerUserId,
                         std::unique_ptr<RemoteIMClient> client,
                         std::unique_ptr<LocalMessageDatabase> database = nullptr,
-                        QObject* parent = nullptr);
+                        QObject* parent = nullptr, MaiIM::ChatPost post = {});
     ~RemoteIMApplication() override;
 
     const ChatState& chatState() const;
@@ -86,8 +86,8 @@ public:
     // succeeds. Storage failures use the existing errorMessage channel.
     bool localMetadataReady() const { return !database_ || localMetadataReady_; }
     RemoteIMClient& client();
-    // Bind at login. An opted-in provider failure cannot re-select Tencent.
-    void setChatPost(MaiIM::ChatPost post);
+    // Only the foreground conversation may advance its account read cursor.
+    void markVisibleConversationRead(const QString& peer, const QString& group);
     // Receivers validate the share, claim it durably and only then return true.
     // With no registered receiver, a custom packet cannot trigger execution.
     using CustomReceiver = std::function<void(const QString&, const QByteArray&, std::function<void(bool)>)>;
@@ -368,8 +368,12 @@ private:
     // 的统一入库入口：upsert 联系人、按 id 去重落库、并入内存。
     void pollChat(QString cursor = {});
     CustomReceiver customReceiver_;
-    MaiIM::ChatPost chatPost_;
-    MaiIM::MessageManager::Transport chatTransport_;
+    QSet<QString> chatDownloads_;
+    QHash<QString, QString> visibleReadThrough_;
+    // Immutable constructor bindings. No runtime provider setter.
+    const MaiIM::ChatPost chatPost_;
+    const MaiIM::MessageManager::Transport chatTransport_;
+    MaiIM::MessageManager::Transport makeChatTransport();
     void ingestMessages(const QList<RemoteIMMessage>& messages, bool live,
                         std::shared_ptr<const QHash<QString, quint64>> peerEpochs = {},
                         std::function<void(bool)> committed = {});

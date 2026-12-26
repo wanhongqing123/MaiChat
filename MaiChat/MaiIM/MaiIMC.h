@@ -12,6 +12,9 @@ extern "C" {
 typedef enum MaiIMRoute {
     MaiIMUnsupported = 0, MaiIMTencent = 1, MaiIMNative = 2
 } MaiIMRoute;
+// The first ordinary IM preference is frozen for the lifetime of the process.
+// Reconnects, account changes and subsequent preference edits cannot rebind it.
+MaiIMRoute maiim_chat_startup_route(const char* preference);
 MaiIMRoute maiim_resolve_route(const char* scope, const char* transport, const char* kind,
                                int legacy_roster);
 typedef struct MaiIMClient MaiIMClient;
@@ -21,6 +24,9 @@ char* maiim_call(MaiIMClient* client, const char* request_json);
 // is invalid or unsupported. The caller owns the body until maiim_free.
 char* maiim_chat_create(const char* operation, const char* receiver, const char* group_id,
                         const char* kind, const char* content);
+// Shared ordinary-message steps. Supply action, message metadata and the
+// last HTTP reply. Results contain no credentials or local filesystem paths.
+char* maiim_chat_step(const char* request_json);
 void maiim_free(char* result_json);
 void maiim_destroy(MaiIMClient* client);
 #ifdef __cplusplus

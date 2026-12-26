@@ -27,10 +27,14 @@ inline MaiIM::SendCallback callbacks(RemoteIMSendCompletion done) {
 }
 
 // The ordinary adapter never accepts a workspace envelope as a chat row.
-inline Manager::Transport chat(RemoteIMClient& client, RemoteIMQuote quote = {}, bool quoted = false) {
-    return [&client, quote = std::move(quote), quoted](const MaiIM::OutgoingMessage& request,
+inline Manager::Transport chat(RemoteIMClient& client) {
+    return [&client](const MaiIM::OutgoingMessage& request,
                                                      MaiIM::SendCallback cb) {
         const auto& draft = request.message;
+        const bool quoted = draft.quote.has_value();
+        RemoteIMQuote quote;
+        if (quoted) quote = {QString::fromStdString(draft.quote->messageID), QString::fromStdString(draft.quote->senderID),
+                             QString::fromStdString(draft.quote->digest), QString::fromStdString(draft.quote->kind)};
         const bool group = !request.groupID.empty();
         if ((group && (draft.kind != Kind::Text || quoted)) ||
             !draft.cloudCustomData.empty() || (quoted && draft.kind != Kind::Text))
@@ -50,6 +54,7 @@ inline Manager::Transport chat(RemoteIMClient& client, RemoteIMQuote quote = {},
             if (text.isEmpty()) return client.sendImage(to, path, done);
             return client.sendImageWithText(to, path, text, draft.captionAbove, done);
         }
+        if (draft.kind != Kind::File) return cb.OnError(MaiIM::SendError::Unsupported, {});
         const auto name = QString::fromStdString(draft.fileName);
         if (text.isEmpty()) return client.sendFile(to, path, name, done);
         return client.sendFileWithText(to, path, name, text, draft.captionAbove, done);

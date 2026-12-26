@@ -1,0 +1,116 @@
+// Test the distributed C++ API against the actual Node message service.
+// Each line is a local transport operation; the harness holds the file bytes.
+#include <MaiIM.h>
+#include "../../../MaiAgent/third_party/nlohmann/json.hpp"
+#include <iostream>
+#include <stdexcept>
+#include <vector>
+using namespace MaiIM;
+using J = nlohmann::json;
+#define CHECK(c) do { if (!(c)) throw std::runtime_error(#c); } while (0)
+static J call(const std::string& user, const std::string& action, const J& body) {
+    std::cout << J{{"user",user},{"action",action},{"body",body}}.dump() << std::endl;
+    std::string reply;
+    CHECK(std::getline(std::cin,reply));
+    return J::parse(reply);
+}
+static ChatPost as(const std::string& user) {
+    return [user](std::string action,std::string data,ChatReply done) {
+        const auto reply=call(user,action,J::parse(data));
+        done(reply.at("statusCode"),reply.at("body").dump());
+    };
+}
+int main() {
+    const auto alice=as("alice"), bob=as("bob");
+    unsigned puts=0,gets=0,accepted=0;
+    const std::string hash(64,'a');
+    ChatTransfer transfer=[&](const std::string& method,const std::string& url,const std::string& path,
+                             std::uint64_t size,const std::string& sha,std::function<void(bool)> done) {
+        CHECK(url.find("https://fixture.oss-test.aliyuncs.com/studio-mail/alice/")==0);
+        CHECK(size==29 && sha==hash);
+        if (method=="PUT") {++puts; CHECK(path=="private/input.png");}
+        else {++gets; CHECK(path=="private/output.png");}
+        CHECK(call("media",method,{{"url",url},{"size",size}}).at("ok"));
+        done(true);
+        done(false); // late completion cannot submit twice
+    };
+    MessageManager source(ChatTransport(alice,transfer),alice);
+    MessageManager target(ChatTransport(bob,transfer),bob);
+    std::string first,remote;
+    std::vector<unsigned> progress;
+    SendCallback cb{[&](const SendReceipt& r) {
+        CHECK(r.timestampMillis>0 && r.messageID.find("mi_")==0);
+        remote=r.messageID;
+        ++accepted;
+    }, [](auto, const auto& error){throw std::runtime_error(error);},
+    [&](unsigned pct){progress.push_back(pct);}};
+    auto draft=source.CreateTextMessage("hello");
+    const auto clientID=source.SendMessage(draft,"bob","",cb);
+    CHECK(!clientID.empty() && accepted==1);
+    first=remote;
+    auto reply=source.CreateQuoteMessage(source.CreateTextMessage("more"),{first,"alice","hello","text"});
+    source.SendMessage(reply,"bob","",cb);
+    CHECK(accepted==2);
+    auto image=source.CreateImageMessage("private/input.png");
+    image.text="image caption";
+    image.captionAbove=true;
+    image.sizeBytes=29;
+    image.sha256=hash;
+    image.clientID="once";
+    source.SendMessage(image,"bob","",cb);
+    CHECK(accepted==3 && puts==1 && progress==std::vector<unsigned>({0,100}));
+    const auto imageID=remote;
+    source.SendMessage(image,"bob","",cb);
+    CHECK(accepted==4 && puts==1 && remote==imageID);
+    const auto inbox=call("bob","poll",J::object()).at("body").at("messages");
+    CHECK(inbox.size()==3);
+    CHECK(inbox[2]["content"]=="image caption" && inbox[2]["caption_above"]==true);
+    CHECK(inbox[2].dump().find("private/")==std::string::npos);
+    unsigned downloads=0;
+    DownloadFile(bob,transfer,inbox[2].dump(),"private/output.png",[&](bool ok){CHECK(ok);++downloads;});
+    CHECK(gets==1 && downloads==1);
+    for (const auto& item:inbox) CHECK(call("bob","ack",{{"ids",J::array({item["delivery_id"]})}})["statusCode"]==200);
+    CHECK(call("bob","poll",J::object())["body"]["messages"].empty());
+    unsigned queries=0;
+    auto error=[](auto,const auto& e){throw std::runtime_error(e);};
+    ConversationManager chats(bob);
+    chats.GetTotalUnreadMessageCount({[&](auto n){CHECK(n==3);++queries;},error});
+    chats.GetConversationList("",10,{[&](const auto& page){
+        CHECK(page.isFinished && page.items.size()==1 && page.items[0].unreadCount==3);
+        CHECK(page.items[0].lastMessage.messageID==imageID);
+        ++queries;
+    },error});
+    std::string next;
+    target.GetHistoryMessageList({"alice","","",2},{[&](const auto& page){
+        CHECK(!page.isFinished && page.items.size()==2);
+        CHECK(page.items[0].content.fileName=="input.png" && page.items[0].content.captionAbove);
+        CHECK(page.items[1].content.quote && page.items[1].content.quote->messageID==first);
+        next=page.nextCursor;
+        ++queries;
+    },error});
+    target.GetHistoryMessageList({"alice","",next,2},{[&](const auto& page){
+        CHECK(page.isFinished && page.items.size()==1 && page.items[0].messageID==first);
+        ++queries;
+    },error});
+    target.SendMessageReadReceipts("alice","",imageID,{[&](bool ok){CHECK(ok);++queries;},error});
+    chats.GetTotalUnreadMessageCount({[&](auto n){CHECK(n==0);++queries;},error});
+    source.GetMessageReadReceipts({first,imageID},{[&](const auto& items){
+        CHECK(items.size()==2 && items[0].readCount==1 && items[1].readAtMillis>0);
+        ++queries;
+    },error});
+    CHECK(queries==7);
+    GroupManager groups(alice);
+    std::string id;
+    groups.CreateGroup("My team", {"bob"}, "create-op", {[&](const auto& group){
+        CHECK(group.memberCount==2 && group.name=="My team");
+        id=group.groupID;
+    },error});
+    CHECK(id.find("mig_")==0);
+    GroupManager(bob).GetJoinedGroupList({[&](const auto& joined){
+        CHECK(joined.size()==2 && joined.front().groupID==id);
+        ++queries;
+    },error});
+    CHECK(queries==8);
+    source.SendMessage(source.CreateTextMessage("team"),"",id,cb);
+    CHECK(accepted==5 && call("bob","poll",J::object())["body"]["messages"][0]["group_id"]==id);
+}

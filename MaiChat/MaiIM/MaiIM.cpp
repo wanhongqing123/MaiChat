@@ -9,9 +9,18 @@
 #include <map>
 #include <mutex>
 #include <regex>
+#include <random>
 #include <set>
 #include <utility>
 #include <string_view>
+
+extern "C" MaiIMRoute maiim_chat_startup_route(const char* preference) {
+    // Each host passes its startup setting before constructing the IM layer.
+    // C++ local static initialization serializes concurrent startup calls.
+    static const auto selected = preference && std::string_view(preference) == "maiim"
+        ? MaiIMNative : MaiIMTencent;
+    return selected;
+}
 
 extern "C" MaiIMRoute maiim_resolve_route(const char* scope, const char* transport,
                                            const char* kind, int legacy) {
@@ -23,7 +32,7 @@ extern "C" MaiIMRoute maiim_resolve_route(const char* scope, const char* transpo
     if (domain=="group" && type=="text" && channel=="tencent") return MaiIMTencent;
     // Cross-account forwarding uses custom C2C. Only the application
     // validates a share and dispatches into an owner-scoped Session.
-    if (domain=="direct" && channel=="maiim" && (type=="text" || type=="custom")) return MaiIMNative;
+    if (domain=="direct" && channel=="maiim" && (basic || type=="voice" || type=="video")) return MaiIMNative;
     if (domain=="group" && channel=="maiim" && type=="text") return MaiIMNative;
     if (domain=="session" && basic && channel=="maiim") return MaiIMNative;
     if (domain=="session-sync" && channel=="maiim" && type=="sync") return MaiIMNative;
@@ -149,14 +158,17 @@ struct MaiIMClient {
     J post(const std::string& path,const J& body,const J& context=J::object()) {
         return next(path,context,{{"method","POST"},{"path",path},{"body",body}});
     }
-    bool resource(const std::string& url,const std::string& file) const {
+    static bool resource(const std::string& url,const std::string& file,int port) {
         if (url.empty()||url.size()>16384||url.find_first_of("\r\n#")!=std::string::npos) return false;
         if (port) {
             const auto prefix="http://127.0.0.1:"+std::to_string(port)+"/__test/object/";
             return url.compare(0,prefix.size(),prefix)==0 && std::regex_match(url.substr(prefix.size()),std::regex("[A-Za-z0-9_-]{43}"));
         }
         static const std::regex prefix(R"(^https://[a-z0-9-]{3,63}\.oss-[a-z0-9-]{1,48}\.aliyuncs\.com/studio-mail/[a-z0-9_-]{3,32}/[0-9a-f-]{36}\.bin\?)");
-        return std::regex_search(url,prefix) && url.find("/"+file+".bin?")!=std::string::npos;
+        const auto path = url.substr(0, url.find('?'));
+        const auto suffix = "/" + file + ".bin";
+        return std::regex_search(url,prefix) && path.size() >= suffix.size() &&
+            path.compare(path.size()-suffix.size(),suffix.size(),suffix)==0;
     }
     J complete(const J& call) {
         const auto it=tickets.find(str(call,"ticket"));
@@ -244,7 +256,7 @@ struct MaiIMClient {
             }
             if (put) m["file_id"]=body.at("file_id");
             const auto url=str(body,put?"upload_url":"read_url");
-            if (!key(str(m,"file_id")) || !resource(url,str(m,"file_id"))) return failure("invalid_url");
+            if (!key(str(m,"file_id")) || !resource(url,str(m,"file_id"),port)) return failure("invalid_url");
             if (!put && body.at("attachment")!=m.at("attachment")) return failure("invalid_attachment");
             const auto size=m["attachment"]["size"].get<long long>();
             J headers=J::object();
@@ -412,7 +424,8 @@ void Client::RemoveAdvancedMsgListener(Id id){
 
 extern "C" char* maiim_chat_create(const char* operation, const char* receiver, const char* group,
                                     const char* kind, const char* content) {
-    if (!operation || !receiver || !group || !kind || !content) return nullptr;
+    if (!operation || !receiver || !group || !kind || !content ||
+        (std::strcmp(kind,"text") && std::strcmp(kind,"custom"))) return nullptr;
     try {
         static const std::regex id("[A-Za-z0-9_@.:-]{1,128}");
         if (!std::regex_match(operation, id) || (!!*receiver == !!*group) ||
@@ -424,31 +437,304 @@ extern "C" char* maiim_chat_create(const char* operation, const char* receiver, 
     } catch (...) { return nullptr; }
 }
 
-MaiIM::MessageManager::Transport MaiIM::ChatTransport(ChatPost post) {
-    if (!post) return {};
-    return [post=std::move(post)](const OutgoingMessage& item, SendCallback done) {
-        const auto& m = item.message;
-        if (m.kind != MessageKind::Text && m.kind != MessageKind::Custom)
-            return done.OnError(SendError::Unsupported, "unsupported");
-        const bool custom = m.kind == MessageKind::Custom;
-        const auto& value = custom ? m.data : m.text;
-        // This JSON endpoint carries UTF-8 protocol data. Never truncate
-        // binary custom elements or addresses at a C string boundary.
-        for (const auto* field : {&value, &m.clientID, &item.receiver, &item.groupID})
-            if (field->find('\0') != std::string::npos)
-                return done.OnError(SendError::InvalidArgument, "invalid_message");
-        std::unique_ptr<char[], decltype(&maiim_free)> body(maiim_chat_create(m.clientID.c_str(),
-            item.receiver.c_str(), item.groupID.c_str(), custom ? "custom" : "text", value.c_str()), maiim_free);
-        if (!body) return done.OnError(SendError::InvalidArgument, "invalid_message");
-        post("send", body.get(), [done](int status, std::string response) {
-            if (status >= 400 && status < 500 && status != 408)
-                return done.OnError(SendError::Rejected, "message_rejected");
-            const auto data = J::parse(response, nullptr, false);
-            if (status != 200 || !data.is_object() || !data.contains("ok") || data["ok"] != true ||
-                !key(str(data,"id")) || !data.contains("created") || !data["created"].is_number_integer() ||
-                data["created"] <= 0 || data["created"] > 253402300799999LL)
-                return done.OnError(SendError::OutcomeUnknown, "outcome_unknown");
-            done.OnSuccess({str(data, "id"), data["created"].get<std::int64_t>()});
-        });
+std::string MaiIM::MessageManager::NewMessageID() {
+    // A transport correlation ID is not an account credential.
+    static thread_local std::mt19937_64 generator{std::random_device{}()};
+    return std::to_string(generator()) + "-" + std::to_string(generator());
+}
+
+namespace {
+bool chatFile(const J& info) {
+    const auto kind=str(info,"kind");
+    static const std::regex digest("[a-f0-9]{64}");
+    if (!std::regex_match(str(info,"sha256"),digest)) return false;
+    const bool timed=kind=="voice" || kind=="video";
+    if (timed && (!info.contains("duration") || !info["duration"].is_number_integer() ||
+        info["duration"]<0 || info["duration"]>86400)) return false;
+    if (!timed && kind!="image" && kind!="file") return false;
+    return info.size()==(timed?5:4) && fileInfo({{"kind",timed?"file":kind},
+        {"name",str(info,"name")},{"size",info.at("size")}});
+}
+
+J chatStep(const J& step) {
+    const auto action=str(step,"action");
+    auto m=step.at("message");
+    const auto kind=str(m,"kind");
+    const bool file=kind=="image" || kind=="file" || kind=="video" || kind=="voice";
+    if (file && (!chatFile(m.at("attachment")) || str(m["attachment"],"kind")!=kind))
+        return failure("invalid_attachment");
+    if (action=="start") {
+        const auto to=str(m,"receiver"),group=str(m,"group_id"),content=str(m,"content");
+        if (!key(str(m,"operation")) || to.empty()==group.empty() || !key(to.empty()?group:to) ||
+            maiim_resolve_route(to.empty()?"group":"direct","maiim",kind.c_str(),0)!=MaiIMNative ||
+            content.size()>10000 || (!file && content.empty()) || content.find('\0')!=std::string::npos)
+            return failure("invalid_message");
+        J request={{"receiver",to},{"group_id",group},{"kind",kind},{"operation",m["operation"]},{"content",content}};
+        if (m.contains("quote")) {
+            const auto& q=m["quote"];
+            if (kind!="text" || !group.empty() || !q.is_object() || q.size()!=4 || !q.at("messageID").is_string() ||
+                !key(str(q,"senderID")) || str(q,"digest").empty() || !key(str(q,"kind"))) return failure("invalid_quote");
+            request["quote"]=q;
+        }
+        if (file) {
+            request["attachment"]=m["attachment"];
+            request["caption_above"]=m.value("caption_above",false);
+        }
+        return {{"action",file?"upload":"send"},{"body",request}};
+    }
+    const auto& reply=step.at("reply");
+    if (action=="send" || (action=="upload" && reply.contains("accepted_id"))) {
+        const auto id=str(reply,action=="send"?"id":"accepted_id");
+        if ((action=="send" && !reply.value("ok",false)) || !key(id) ||
+            !reply.at("created").is_number_integer() || reply["created"]<=0 || reply["created"]>253402300799999LL)
+            return failure("outcome_unknown");
+        return {{"action","accepted"},{"id",id},{"created",reply["created"]}};
+    }
+    const bool put=action=="upload";
+    if (!file || (!put && action!="download")) return failure("invalid_operation");
+    const auto id=str(put?reply:m,"file_id");
+    static const std::regex object("[a-f0-9-]{36}");
+    if (!std::regex_match(id,object)) return failure("invalid_attachment");
+    m["file_id"]=id;
+    if (put && reply.value("uploaded",false)) return {{"action","send"},{"body",m}};
+    const auto url=str(reply,put?"upload_url":"read_url");
+    if (!MaiIMClient::resource(url,id,0)) return failure("invalid_url");
+    const auto& info=m.at("attachment");
+    const auto size=info.at("size").get<long long>();
+    if (put) {
+        const J expected={{"Content-Length",std::to_string(size)},{"Content-Type","application/octet-stream"},
+                          {"x-oss-forbid-overwrite","true"}};
+        if (reply.at("upload_headers")!=expected) return failure("invalid_headers");
+    } else if (reply.at("attachment")!=info) return failure("invalid_attachment");
+    return {{"action",put?"PUT":"GET"},{"url",url},{"size",size},{"sha256",info.at("sha256")},{"body",m}};
+}
+
+J stepOrError(const J& step) {
+    try { return chatStep(step); } catch (...) { return failure("invalid_response"); }
+}
+
+// One callback per stage, including the case where a late uploader completion
+// arrives after an error. Never submit the same object twice.
+template<class F> auto onceChat(F fn) {
+    return [guard=std::make_shared<std::atomic<bool>>(false),fn=std::move(fn)](auto&&... args) {
+        if (!guard->exchange(true)) fn(std::forward<decltype(args)>(args)...);
     };
+}
+void dispatchChat(MaiIM::ChatPost post,MaiIM::ChatTransfer transfer,const std::string& path,
+                  J step,MaiIM::SendCallback done) {
+    using Error=MaiIM::SendError;
+    const auto action=str(step,"action");
+    if (action=="accepted") return done.OnSuccess({str(step,"id"),step.at("created").get<std::int64_t>()});
+    if (action=="PUT") {
+        if (done.OnProgress) done.OnProgress(0);
+        return transfer("PUT",str(step,"url"),path,step.at("size"),str(step,"sha256"),
+            onceChat([=](bool ok){
+                if (!ok) return done.OnError(Error::Unavailable,"upload_failed");
+                if (done.OnProgress) done.OnProgress(100);
+                dispatchChat(post,transfer,path,{{"action","send"},{"body",step["body"]}},done);
+            }));
+    }
+    if (action!="upload" && action!="send") return done.OnError(Error::InvalidArgument,"invalid_message");
+    if (action=="upload" && !transfer) return done.OnError(Error::Unsupported,"unsupported");
+    post(action,step.at("body").dump(),onceChat([=](int status,const std::string& json) {
+        if (status>=400 && status<500 && status!=408) return done.OnError(Error::Rejected,"message_rejected");
+        const auto reply=J::parse(json,nullptr,false);
+        const auto next=stepOrError({{"action",action},{"message",step["body"]},{"reply",reply}});
+        if (status!=200 || !next.contains("action")) {
+            if (action=="send") return done.OnError(Error::OutcomeUnknown,"outcome_unknown");
+            return done.OnError(Error::Unavailable,"upload_failed");
+        }
+        dispatchChat(post,transfer,path,next,done);
+    }));
+}
+}
+
+extern "C" char* maiim_chat_step(const char* request) {
+    try { return request ? copyString(stepOrError(J::parse(request)).dump()) : nullptr; }
+    catch (...) { return nullptr; }
+}
+
+MaiIM::MessageManager::Transport MaiIM::ChatTransport(ChatPost post) {
+    return ChatTransport(std::move(post),{});
+}
+MaiIM::MessageManager::Transport MaiIM::ChatTransport(ChatPost post,ChatTransfer transfer) {
+    if (!post) return {};
+    return [post=std::move(post),transfer=std::move(transfer)](const OutgoingMessage& item, SendCallback done) {
+        const auto& m=item.message;
+        const char* kind=m.kind==MessageKind::Text?"text":m.kind==MessageKind::Custom?"custom":
+            m.kind==MessageKind::Sound?"voice":m.kind==MessageKind::Video?"video":m.kind==MessageKind::Image?"image":"file";
+        J message={{"operation",m.clientID},{"receiver",item.receiver},{"group_id",item.groupID},{"kind",kind},
+                   {"content",m.kind==MessageKind::Custom?m.data:m.text}};
+        if (m.quote) message["quote"]={{"messageID",m.quote->messageID},{"senderID",m.quote->senderID},
+            {"digest",m.quote->digest},{"kind",m.quote->kind}};
+        if (!m.path.empty()) {
+            if (!transfer || !m.cloudCustomData.empty() || !item.groupID.empty())
+                return done.OnError(SendError::Unsupported,"unsupported");
+            const auto name=m.fileName.empty()?m.path.substr(m.path.find_last_of("/\\")+1):m.fileName;
+            J info={{"kind",kind},{"name",name},{"size",m.sizeBytes},{"sha256",m.sha256}};
+            if (m.kind==MessageKind::Video || m.kind==MessageKind::Sound) info["duration"]=m.duration;
+            message["attachment"]=info;
+            message["caption_above"]=m.captionAbove;
+        }
+        // Reject invalid UTF-8 without silently changing the user's bytes.
+        try { (void)message.dump(); }
+        catch (const J::exception&) { return done.OnError(SendError::InvalidArgument,"invalid_message"); }
+        dispatchChat(post,transfer,m.path,stepOrError({{"action","start"},{"message",message}}),done);
+    };
+}
+
+void MaiIM::DownloadFile(ChatPost post,ChatTransfer transfer,const std::string& json,
+                         const std::string& path,std::function<void(bool)> done) {
+    const auto message=J::parse(json,nullptr,false);
+    if (!post || !transfer || !key(str(message,"file_id")) || path.empty()) return done(false);
+    post("download",J{{"file_id",message["file_id"]}}.dump(),onceChat([=](int status,const std::string& data) {
+        const auto step=stepOrError({{"action","download"},{"message",message},{"reply",J::parse(data,nullptr,false)}});
+        if (status!=200 || str(step,"action")!="GET") return done(false);
+        transfer("GET",str(step,"url"),path,step.at("size"),str(step,"sha256"),onceChat(done));
+    }));
+}
+
+namespace {
+using namespace MaiIM;
+
+// Invoke application callbacks outside the decoding try block. An exception
+// in a receiver must never produce a spurious second terminal event.
+template<class T,class Decoder>
+void queryChat(const ChatPost& post, const std::string& action, const J& body,
+               ValueCallback<T> callback, Decoder decode) {
+    if (!post) {
+        if (callback.OnError) callback.OnError(SendError::Unsupported,"unsupported");
+        return;
+    }
+    post(action,body.dump(),onceChat([=](int status,const std::string& data) {
+        std::optional<T> value;
+        if (status==200) {
+            try {value=decode(J::parse(data));} catch (const std::exception&) {}
+        }
+        if (value) {
+            if (callback.OnSuccess) callback.OnSuccess(*value);
+        } else if (callback.OnError) {
+            auto error=status==400?SendError::InvalidArgument:status==403?SendError::Rejected:SendError::Unavailable;
+            callback.OnError(error,status==200?"invalid_response":"query_failed");
+        }
+    }));
+}
+ReceivedMessage decodeChatMessage(const J& row) {
+    ReceivedMessage item;
+    item.messageID=row.at("id");
+    item.sender=row.at("sender");
+    item.receiver=row.at("receiver");
+    item.groupID=row.at("group_id");
+    item.timestampMillis=row.at("created");
+    if (!key(item.messageID) || !key(item.sender) || item.receiver.empty()==item.groupID.empty() ||
+        item.timestampMillis<=0) throw std::invalid_argument("invalid_address");
+    auto& draft=item.content;
+    draft.clientID=row.at("operation");
+    const auto kind=str(row,"kind");
+    if (kind=="custom") {
+        draft.kind=MessageKind::Custom;
+        draft.data=row.at("content");
+    } else {
+        draft.text=row.at("content");
+        if (kind!="text") {
+            const auto& info=row.at("attachment");
+            if (!chatFile(info) || str(info,"kind")!=kind) throw std::invalid_argument("invalid_attachment");
+            draft.kind=kind=="image"?MessageKind::Image:kind=="voice"?MessageKind::Sound:
+                kind=="video"?MessageKind::Video:MessageKind::File;
+            draft.fileName=info.at("name");
+            draft.sizeBytes=info.at("size");
+            draft.sha256=info.at("sha256");
+            draft.duration=info.value("duration",0);
+            draft.captionAbove=row.at("caption_above");
+            item.fileID=row.at("file_id");
+        }
+        if (row.contains("quote")) {
+            const auto& q=row.at("quote");
+            draft.quote=Quote{str(q,"messageID"),str(q,"senderID"),str(q,"digest"),str(q,"kind")};
+        }
+    }
+    return item;
+}
+template<class T,class Decoder>
+Page<T> decodeChatPage(const J& reply,const char* name,Decoder decode) {
+    const auto& rows=reply.at(name);
+    if (!rows.is_array() || rows.size()>100) throw std::invalid_argument("invalid_page");
+    Page<T> page;
+    page.isFinished=!reply.at("more").get<bool>();
+    if (!page.isFinished) {
+        page.nextCursor=reply.at("next_cursor");
+        if (!key(page.nextCursor)) throw std::invalid_argument("invalid_cursor");
+    }
+    for (const auto& row:rows) page.items.push_back(decode(row));
+    return page;
+}
+}
+
+void MaiIM::MessageManager::GetHistoryMessageList(const HistoryOption& option,
+                                                ValueCallback<Page<ReceivedMessage>> cb) const {
+    J body={{"receiver",option.userID},{"group_id",option.groupID},{"count",option.count}};
+    if (!option.before.empty()) body["before"]=option.before;
+    queryChat(queries_,"history",body,cb,[](const J& reply) {
+        return decodeChatPage<ReceivedMessage>(reply,"messages",decodeChatMessage);
+    });
+}
+void MaiIM::MessageManager::SendMessageReadReceipts(const std::string& receiver,const std::string& group,
+                                                   const std::string& through,ValueCallback<bool> cb) const {
+    queryChat(queries_,"mark-read",{{"receiver",receiver},{"group_id",group},{"through",through}},cb,
+        [](const J& reply) {
+            if (reply.at("ok")!=true) throw std::invalid_argument("read_failed");
+            return true;
+        });
+}
+void MaiIM::MessageManager::GetMessageReadReceipts(const std::vector<std::string>& ids,
+                                                   ValueCallback<std::vector<MessageReadReceipt>> cb) const {
+    queryChat(queries_,"receipts",{{"ids",ids}},cb,[ids](const J& reply) {
+        const auto& rows=reply.at("receipts");
+        if (!rows.is_array() || rows.size()!=ids.size()) throw std::invalid_argument("invalid_receipts");
+        std::vector<MessageReadReceipt> receipts;
+        for (const auto& row:rows) {
+            if (str(row,"id")!=ids[receipts.size()] || !row.at("read_count").is_number_unsigned())
+                throw std::invalid_argument("invalid_receipt");
+            receipts.push_back({str(row,"id"),row.at("read_count").get<std::uint64_t>(),
+                row.at("read_at").is_null()?0:row.at("read_at").get<std::int64_t>()});
+        }
+        return receipts;
+    });
+}
+void MaiIM::ConversationManager::GetConversationList(const std::string& cursor,std::uint32_t count,
+                                                       ValueCallback<Page<Conversation>> cb) const {
+    J body={{"count",count}};
+    if (!cursor.empty()) body["before"]=cursor;
+    queryChat(post_,"conversations",body,cb,[](const J& reply) {
+        return decodeChatPage<Conversation>(reply,"conversations",[](const J& row) {
+            return Conversation{str(row,"room"),decodeChatMessage(row.at("last")),row.at("unread").get<std::uint64_t>()};
+        });
+    });
+}
+void MaiIM::ConversationManager::GetTotalUnreadMessageCount(ValueCallback<std::uint64_t> cb) const {
+    queryChat(post_,"unread",J::object(),cb,[](const J& reply){
+        if (!reply.at("unread").is_number_unsigned()) throw std::invalid_argument("invalid_unread");
+        return reply.at("unread").get<std::uint64_t>();
+    });
+}
+
+namespace {
+MaiIM::GroupInfo chatGroup(const J& group) {
+    const auto id=str(group,"group_id"),name=str(group,"name");
+    if (!key(id) || name.empty() || !group.at("member_count").is_number_unsigned() ||
+        group["member_count"]<1 || group["member_count"]>256) throw std::invalid_argument("invalid_group");
+    return {id,name,group["member_count"].get<std::uint32_t>()};
+}
+}
+void MaiIM::GroupManager::GetJoinedGroupList(ValueCallback<std::vector<GroupInfo>> cb) const {
+    queryChat(post_,"groups",J::object(),cb,[](const J& body) {
+        if (!body.at("groups").is_array()) throw std::invalid_argument("invalid_group_list");
+        std::vector<GroupInfo> result;
+        for (const auto& group:body.at("groups")) result.push_back(chatGroup(group));
+        return result;
+    });
+}
+void MaiIM::GroupManager::CreateGroup(const std::string& name,const std::vector<std::string>& members,
+                                     const std::string& operation,ValueCallback<GroupInfo> cb) const {
+    queryChat(post_,"create-group",{{"name",name},{"members",members},{"operation",operation}},cb,chatGroup);
 }
