@@ -611,34 +611,6 @@ struct AIRemoteDevice: Decodable, Identifiable, Sendable, Equatable {
     }
 }
 
-private final class AIRemoteSocketSink: @unchecked Sendable {
-    private let lock = NSLock()
-    private weak var transport: AIRemoteSessionTransport?
-
-    init(_ transport: AIRemoteSessionTransport) { self.transport = transport }
-
-    func deliver(event: Int32, data: Data) {
-        lock.lock()
-        let target = transport
-        lock.unlock()
-        if let target { Task { await target.receive(event: event, data: data) } }
-    }
-
-    func invalidate() {
-        lock.lock()
-        transport = nil
-        lock.unlock()
-    }
-}
-
-private func aiRemoteSocketEvent(_ context: UnsafeMutableRawPointer?, _ event: Int32,
-                                 _ bytes: UnsafePointer<CChar>?, _ length: Int) {
-    guard let context else { return }
-    let sink = Unmanaged<AIRemoteSocketSink>.fromOpaque(context).takeUnretainedValue()
-    let data = bytes.map { Data(bytes: $0, count: length) } ?? Data()
-    sink.deliver(event: event, data: data)
-}
-
 private actor AIRemoteSessionTransport {
     private struct Catalog: Decodable {
         let sessions: [AIRemoteSession]
@@ -787,8 +759,9 @@ private actor AIRemoteSessionTransport {
         }
     }
 
-    private var socket: OpaquePointer?
-    private var socketSink: AIRemoteSocketSink?
+    private var socket: (any IMSessionProvider)?
+    // Queued events from a destroyed connection must never reach a new login.
+    private var providerGeneration: UInt64 = 0
     private var connected = false
     private var connectionGeneration = 0
     private var announcedGeneration: Int?
@@ -852,9 +825,9 @@ private actor AIRemoteSessionTransport {
         }
     }
 
-    func receive(event: Int32, data: Data) {
-        guard socket != nil else { return }
-        if event == 1 {
+    private func receive(event: IMSessionEvent, data: Data, generation: UInt64) {
+        guard socket != nil, providerGeneration == generation else { return }
+        if event == .connected {
             connected = true
             connectionGeneration += 1
             connectionEventSequence += 1
@@ -866,7 +839,7 @@ private actor AIRemoteSessionTransport {
             waiters.forEach { $0.resume() }
             return
         }
-        if event == 2 || event == 4 {
+        if event == .disconnected || event == .error {
             connected = false
             connectionEventSequence += 1
             connectionHandler?(false, connectionEventSequence)
@@ -884,7 +857,7 @@ private actor AIRemoteSessionTransport {
             waitingInbox = nil
             return
         }
-        guard event == 3,
+        guard event == .message,
               let frame = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let type = frame["type"] as? String else { return }
         if type == "desktop.signal", let from = frame["from"] as? String,
@@ -946,8 +919,7 @@ private actor AIRemoteSessionTransport {
         let token = try await MaiChatAuthClient.shared.sessionSyncAccessToken()
         let nodes = await MaiChatAuthClient.shared.sessionSyncRoutes(token)
         if let socket {
-            nodes.withCString { maiimSessionSetNodes(socket, $0) }
-            guard token.withCString({ maiimSessionUpdateBearer(socket, $0) }) == 1 else {
+            guard socket.renew(token: token, nodes: nodes) else {
                 throw AIBackendError(message: "设备同步凭据更新失败")
             }
         } else {
@@ -1006,28 +978,19 @@ private actor AIRemoteSessionTransport {
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try folder.setResourceValues(values)
-            let sink = AIRemoteSocketSink(self)
-            guard let created = maiimSessionCreate(aiRemoteSocketEvent,
-                Unmanaged.passUnretained(sink).toOpaque()) else {
-                throw AIBackendError(message: "设备同步连接初始化失败")
-            }
-            nodes.withCString { maiimSessionSetNodes(created, $0) }
-            folder.appendingPathComponent("messages.sqlite").path.withCString { maiimSessionSetCache(created, $0) }
-            let started = url.withCString { address in
-                token.withCString { bearer in
-                    certificate.withCString { pem in
-                        proxy.withCString { route in
-                            maiimSessionStart(created, address, bearer, pem, route)
-                        }
-                    }
-                }
-            }
-            guard started == 1 else {
-                maiimSessionDestroy(created)
+            providerGeneration &+= 1
+            let generation = providerGeneration
+            guard let created = IMSessionProviderFactory.make(listener: { [weak self] event, data in
+                Task { await self?.receive(event: event, data: data, generation: generation) }
+            }) else { throw AIBackendError(message: "设备同步连接初始化失败") }
+            let configuration = IMSessionConfiguration(
+                url: url, token: token, nodes: nodes, certificate: certificate, proxy: proxy,
+                cachePath: folder.appendingPathComponent("messages.sqlite").path)
+            guard created.start(configuration) else {
+                created.stop()
                 throw AIBackendError(message: "设备同步连接启动失败")
             }
             socket = created
-            socketSink = sink
             authorizedBearer = token
         }
         if !connected {
@@ -1188,10 +1151,7 @@ private actor AIRemoteSessionTransport {
         guard let socket else { throw AIBackendError(message: "设备同步连接已关闭") }
         return try await withCheckedThrowingContinuation { continuation in
             responses[id] = continuation
-            let sent = data.withUnsafeBytes { bytes in
-                maiimSessionRequest(socket, id, operation, bytes.baseAddress?.assumingMemoryBound(to: CChar.self), data.count)
-            }
-            if sent != 1 {
+            if !socket.request(id: id, operation: operation, body: data) {
                 responses.removeValue(forKey: id)?.resume(
                     throwing: AIBackendError(message: "设备同步连接中断"))
                 return
@@ -1406,10 +1366,9 @@ private actor AIRemoteSessionTransport {
     }
 
     func stop() {
-        socketSink?.invalidate()
-        if let socket { maiimSessionDestroy(socket) }
+        providerGeneration &+= 1
+        socket?.stop()
         socket = nil
-        socketSink = nil
         connected = false
         authorizedBearer = nil
         let failure = AIBackendError(message: "设备同步连接已关闭")
