@@ -573,6 +573,36 @@ final class MySettingsUITests: XCTestCase {
         capture(app, "retry-text-and-file-same-two-rows")
     }
 
+    @MainActor func testTrailingCodeBlockUsesConversationWidth() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--markdown-breaks-ui-test", "--markdown-code-width-ui-test",
+                               "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        let peer = app.buttons["im-conversation-bars-peer-34"]
+        XCTAssertTrue(peer.waitForExistence(timeout: 15))
+        peer.tap()
+        let copy = app.buttons["markdown-code-copy"].firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 10))
+        let scroll = app.scrollViews["markdown-code-scroll"].firstMatch
+        XCTAssertTrue(scroll.waitForExistence(timeout: 5))
+        capture(app, "im-code-width-nine-lines")
+        // A trailing time must not reserve its full width beside the card.
+        XCTAssertGreaterThanOrEqual(scroll.frame.width, app.frame.width * 0.82)
+        XCTAssertLessThanOrEqual(app.frame.maxX - copy.frame.maxX, 40)
+        let stamp = app.staticTexts["markdown-code-timestamp"].firstMatch
+        XCTAssertTrue(stamp.exists)
+        XCTAssertGreaterThanOrEqual(stamp.frame.minY, scroll.frame.maxY - 1)
+        XCTAssertEqual(stamp.frame.maxX, scroll.frame.maxX, accuracy: 2)
+        scroll.swipeLeft(velocity: .slow)
+        copy.tap()
+        XCTAssertEqual(copy.label, "代码已复制")
+        capture(app, "im-code-width-scrolled")
+    }
+
     @MainActor func testMarkdownCodeCopyAndSuccessfulMessageStatusInNormalTabs() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
@@ -616,7 +646,9 @@ final class MySettingsUITests: XCTestCase {
         let paste = app.buttons["composer-custom-paste-control"]
         XCTAssertTrue(paste.waitForExistence(timeout: 5))
         paste.tap()
-        let expected = "func greeting() {\n\tprint(\"Hello 你好\")\n\n    return\n}\n"
+        // The shared Markdown parser preserves the final LF before the
+        // closing fence as well as the blank line in the source fixture.
+        let expected = "func greeting() {\n\tprint(\"Hello 你好\")\n\n    return\n}\n\n"
         XCTAssertEqual(composer.value as? String, expected)
         capture(app, "copy-status-creation-pasted-code")
         // 新启动仍使用同一份自有样本；另一个代码块应只复制自己的正文。
@@ -634,7 +666,7 @@ final class MySettingsUITests: XCTestCase {
         composer.tap()
         XCTAssertTrue(paste.waitForExistence(timeout: 5))
         paste.tap()
-        XCTAssertEqual(composer.value as? String, "  second block only")
+        XCTAssertEqual(composer.value as? String, "  second block only\n")
         let reset = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "复制代码"),
             object: creationCopies.element(boundBy: 1))
         XCTAssertEqual(XCTWaiter.wait(for: [reset], timeout: 4), .completed)

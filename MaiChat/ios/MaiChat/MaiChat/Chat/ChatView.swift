@@ -5041,8 +5041,18 @@ private struct MarkdownPreparedBlocksView: View {
                 case .list(let list):
                     MarkdownListView(list: list, trailingTimestamp: timestamp)
                 case .code(let language, let code, let lineCount):
-                    MarkdownTrailingDate(timestamp: timestamp) {
+                    // The last code block needs the same width as earlier blocks.
+                    // Keep the date outside the horizontal scroller so a long
+                    // localized timestamp never takes a column from the code.
+                    VStack(alignment: .trailing, spacing: 4) {
                         MarkdownCodeBlock(language: language, code: code, lineCount: lineCount)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if let timestamp {
+                            Text(timestamp)
+                                .font(ChatTypography.metadata)
+                                .foregroundStyle(RemoteIMStyle.textSecondary)
+                                .accessibilityIdentifier("markdown-code-timestamp")
+                        }
                     }
                 case .table(let table):
                     MarkdownTrailingDate(timestamp: timestamp) { MarkdownTableView(table: table) }

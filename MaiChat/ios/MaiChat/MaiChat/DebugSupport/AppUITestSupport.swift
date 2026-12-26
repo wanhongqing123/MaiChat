@@ -725,6 +725,13 @@ private struct AppBarsLayoutUITestRoot: View {
                     messages.removeAll()
                     markdown = "查到 [Wine 公开实现](https://example.invalid/owned-link)，普通正文。\n\n**链接保留**，`code_literal` 与复制内容不变。"
                 }
+                if ProcessInfo.processInfo.arguments.contains("--markdown-code-width-ui-test"),
+                   markdown != nil, ProcessInfo.processInfo.environment["MAICHAT_AI_TEST_ID"].flatMap(UUID.init(uuidString:)) != nil {
+                    // A long, nine-line terminal code block with a date, as in a received IM.
+                    messages.removeAll()
+                    let rows = (1...9).map { "Line \($0)  long code block with a sample value and trailing content" }
+                    markdown = "Layout sample\n\n```text\n" + rows.joined(separator: "\n") + "\n```"
+                }
                 let ownsCopyStatusFixture = ProcessInfo.processInfo.arguments.contains("--markdown-copy-status-ui-test")
                     && markdown != nil
                     && ProcessInfo.processInfo.environment["MAICHAT_AI_TEST_ID"].flatMap(UUID.init(uuidString:)) != nil
