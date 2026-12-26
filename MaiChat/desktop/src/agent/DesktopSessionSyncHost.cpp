@@ -2,7 +2,6 @@
 #include "agent/DesktopSessionSyncHost.h"
 
 #include <QDir>
-#include <QDateTime>
 #include <QFileInfo>
 #include <QHash>
 #include <QJsonDocument>
@@ -19,6 +18,7 @@
 #include <unordered_map>
 #include <variant>
 
+#include "MaiTime.h"
 #include "MaiQuestionTranscript.h"
 #include "MaiSessionRecordCodec.h"
 #include "MaiCloudModelCatalog.h"
@@ -196,7 +196,9 @@ QJsonObject serializeMessage(const MaiMessage& message, bool busy, const std::st
 }  // namespace
 
 struct DesktopSessionSyncHost::Runtime {
-    const qint64 liveImagesSince = QDateTime::currentMSecsSinceEpoch();
+    // Match the core's millisecond truncation exactly. Mixing in the Qt
+    // wall clock can place a freshly submitted image 1 ms before this gate.
+    const MaiMillis liveImagesSince = MaiTime::getCurrentTime();
     QHash<QString, QHash<QString, QSet<QString>>> pendingLiveImages;
     QPointer<AgentController> subscribedController;
     std::atomic<std::uint64_t> questionRevision{1};
