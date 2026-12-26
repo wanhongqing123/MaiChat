@@ -25,7 +25,11 @@ class MaiSessionReplica {
     std::map<std::string,int> counts;
     std::set<std::string> hiddenChanges;
     std::string ownerSlot;
-    std::set<std::string> openedRooms;
+    std::set<std::string> subscriptionRooms;
+    // An unsolicited delivery may beat the directory for a newly created
+    // room. Keep only its route and fetch the unacknowledged mail once the
+    // authenticated catalog has established that exact incarnation.
+    std::map<std::string,std::pair<std::string,std::string>> earlyMail;
     std::map<std::string,std::set<std::string>> hiddenDeletes;
     std::map<std::string,std::set<std::string>> activeQuestions;
     std::map<std::string, Json> presences;
@@ -68,6 +72,9 @@ class MaiSessionReplica {
     }
     bool mailbox() const { return grant.is_object() && grant.value("maiim_mailbox",0)==1; }
     bool recovery() const { return grant.is_object() && grant.value("maiim_resume",0)==1; }
+    bool accountInbox() const {
+        return mailbox() && recovery() && grant.value("maiim_all_rooms",0)==1 && !ownerSlot.empty();
+    }
     void countChanged(const std::string& room,int count,bool notify) {
         if (counts[room]==count) return;
         const auto previous=counts[room];
@@ -111,15 +118,19 @@ class MaiSessionReplica {
             {"next",next},{"owner_slot",owner.at("device_slot")},{"owner_login",owner.at("login_session_id")},
             {"session_id",owner.at("id")},{"session_epoch",epochOf(owner)}}}}.dump());
     }
-    // Drain previously opened rooms in bounded batches. A large directory
+    // Drain pending mail and previously opened rooms in bounded batches. A large directory
     // must not exhaust the socket's per-minute frame allowance on reconnect.
     void restoreSubscriptions() {
         if (!recovery()) return;
         int budget=16;
-        for (const auto& room:openedRooms) {
-            if (following.count(room) || !directory.count(room) || (!mailbox() && !directory.at(room).value("online",true))) continue;
+        // Prefer outstanding deliveries over restoring idle UI state. In
+        // particular, a new connector may sort after thousands of old rooms.
+        for (bool pending:{true,false}) for (const auto& room:subscriptionRooms) {
+            if (following.count(room) || !directory.count(room)) continue;
+            const auto& item=directory.at(room);
+            if (item.value("pending_mail",false)!=pending || (!mailbox() && !item.value("online",true))) continue;
             followRoom(room);
-            if (!--budget) break;
+            if (!--budget) return;
         }
     }
     // Never retrieve an Agent transcript. The local journal contains only
@@ -161,7 +172,12 @@ class MaiSessionReplica {
     }
     void receiveLive(const std::string& room,const std::string& epoch,Json update) {
         if (!directory.count(room) || epoch.empty() || epochOf(directory.at(room))!=epoch ||
-            following[room]!=epoch || !update.is_object()) return;
+            !update.is_object()) return;
+        // Only a negotiated same-account inbox may deliver before first open.
+        // Do not subscribe to control events or mark the room read on receipt.
+        if ((!following.count(room) || following.at(room)!=epoch) &&
+            (!accountInbox() || field(directory.at(room),"device_slot")==ownerSlot ||
+             !update.contains("receipts") || update["receipts"].empty())) return;
         const auto& owner=directory.at(room);
         if (!update.contains("messages")) update["messages"]=Json::array();
         const auto scope=partition(owner);
@@ -212,7 +228,7 @@ class MaiSessionReplica {
             countChanged(room,0,false);
             hiddenChanges.erase(room);
             hiddenDeletes.erase(room);
-            openedRooms.insert(room);
+            subscriptionRooms.insert(room);
         }
         respond(id,page);
         if (before.empty()) {
@@ -236,7 +252,7 @@ class MaiSessionReplica {
                 counts.erase(old.first);
                 hiddenChanges.erase(old.first);
                 hiddenDeletes.erase(old.first);
-                openedRooms.erase(old.first);
+                subscriptionRooms.erase(old.first);
             } else if (!old.second.value("online",true) && next.at(old.first).value("online",true)) {
                 // A replaced host socket needs another resume request even
                 // when the authenticated login and room epoch did not change.
@@ -253,7 +269,17 @@ class MaiSessionReplica {
                 if (!counts.count(row.first)) {
                     const auto scope=partition(item);
                     counts[row.first]=timeline.unread(scope);
-                    if (timeline.cursor(scope)>=-1) openedRooms.insert(row.first);
+                    if (timeline.cursor(scope)>=-1) subscriptionRooms.insert(row.first);
+                }
+                if (accountInbox()) {
+                    const auto early=earlyMail.find(row.first);
+                    if (item.value("pending_mail",false) ||
+                        (early!=earlyMail.end() && early->second.first==field(item,"login_session_id") &&
+                         early->second.second==epochOf(item))) subscriptionRooms.insert(row.first);
+                    if (early!=earlyMail.end()) earlyMail.erase(early);
+                } else if (mailbox() && recovery() && !ownerSlot.empty()) {
+                    // Older relays only register a mailbox through room.follow.
+                    subscriptionRooms.insert(row.first);
                 }
                 if (counts.at(row.first)) item["unread_count"]=counts.at(row.first);
             }
@@ -291,13 +317,13 @@ public:
         if (op=="local.watch") {
             const auto key=roomKey(body), epoch=field(body,"session_epoch");
             if (body.value("visible",false)) {
-                if (!epoch.empty() && directory.count(key) && field(directory.at(key),"session_epoch")==epoch) {
+                if (!epoch.empty() && directory.count(key) && epochOf(directory.at(key))==epoch) {
                     watch=key;
                     watchedEpoch=epoch;
                     const auto& owner=directory.at(key);
                     const auto scope=partition(owner);
                     if (timeline.read(scope)) {
-                        openedRooms.insert(key);
+                        subscriptionRooms.insert(key);
                         countChanged(key,0,false);
                     }
                     follow();
@@ -337,6 +363,7 @@ public:
             body["maiim_local"]=1;
             body["maiim_resume"]=1;
             body["maiim_mailbox"]=1;
+            body["maiim_all_rooms"]=1;
             if (wire) body["maiim_wire"]=1;
             if (frame.dump().size()<=96*1024) return send(frame.dump());
         }
@@ -364,8 +391,12 @@ public:
         if (type=="room.resume") return resumeOwner(frame);
         if (type=="room.live") {
             auto room=field(frame,"owner_slot")+"/"+field(frame,"session_id");
-            if (directory.count(room) && field(frame,"owner_login")==field(directory.at(room),"login_session_id"))
+            if (directory.count(room) && field(frame,"owner_login")==field(directory.at(room),"login_session_id") &&
+                epochOf(directory.at(room))==field(frame,"session_epoch")) {
                 receiveLive(room,field(frame,"session_epoch"),frame["body"]);
+            } else if (accountInbox() && frame["body"].contains("receipts") && earlyMail.size()<4096) {
+                earlyMail[room]={field(frame,"owner_login"),field(frame,"session_epoch")};
+            }
             return;
         }
         if (type=="inbox" && actions->inbox(frame,send)) return deliver(frame.dump());

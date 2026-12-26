@@ -261,6 +261,11 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
   });
   const maiim = sessionReceipts({db, device, now, wake, validId, validWorkspacePath,
     onlineMs:ONLINE_TIMEOUT_MS, lifetimeMs:ENVELOPE_LIFETIME_MS, attachmentMs:ATTACHMENT_COMMAND_LIFETIME_MS, maxPending:MAX_PENDING});
+  // Peer-routed catalogs are maintained by a separate directory. They use
+  // explicit follows until the owner node can attest offline installations.
+  const wantsInbox=(principal,body)=>!principal.peerSenders && body.maiim_version===1 &&
+    body.maiim_sync===1 && body.maiim_local===1 && body.maiim_resume===1 &&
+    body.maiim_mailbox===1 && body.maiim_all_rooms===1;
   const updatePresence = db.transaction((principal, body) => {
     const previous = device.get(principal.accountId, principal.slot);
     // Only keep an epoch across a continuous grant for the same installation.
@@ -292,11 +297,13 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
         AND to_login_session_id=?`).run(principal.accountId, principal.slot,
         previous.login_session_id);
     }
-    db.prepare(`INSERT INTO sync_devices(account_id,slot,login_session_id,device_id,name,last_seen,invoke_epoch)
-      VALUES(?,?,?,?,?,?,?) ON CONFLICT(account_id,slot) DO UPDATE SET
+    db.prepare(`INSERT INTO sync_devices(account_id,slot,login_session_id,device_id,name,last_seen,invoke_epoch,all_room_viewer)
+      VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(account_id,slot) DO UPDATE SET
       login_session_id=excluded.login_session_id,device_id=excluded.device_id,
-      name=excluded.name,last_seen=excluded.last_seen,invoke_epoch=excluded.invoke_epoch`).run(principal.accountId,
-      principal.slot, principal.loginSessionId, body.device_id, body.name, now(),deviceEpoch);
+      name=excluded.name,last_seen=excluded.last_seen,invoke_epoch=excluded.invoke_epoch,
+      all_room_viewer=excluded.all_room_viewer`).run(principal.accountId,
+      principal.slot, principal.loginSessionId, body.device_id, body.name, now(),deviceEpoch,
+      wantsInbox(principal,body)?mailbox.viewer(principal,body):null);
     db.prepare('DELETE FROM sync_sessions WHERE account_id=? AND slot=?')
       .run(principal.accountId, principal.slot);
     const insert = db.prepare(`INSERT INTO sync_sessions(account_id,slot,login_session_id,
@@ -420,8 +427,16 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
         Number.isSafeInteger(version.through) && version.through>version.after)
       event.body.delivery={after:version.after,through:version.through};
     for (const viewer of observers.values()) {
-      if (viewer.principal.accountId!==accountId || !viewer.following.has(id) || !isCurrent(viewer.principal)) continue;
+      if (viewer.principal.accountId!==accountId || viewer.principal.slot===slot || !isCurrent(viewer.principal)) continue;
       const target=targets.get(viewer.principal.slot);
+      if (!viewer.following.has(id)) {
+        // Deliver committed display rows only. Approval prompts and live
+        // progress still require an explicit follow for this room.
+        if (target && device.get(accountId,viewer.principal.slot)?.all_room_viewer===target.viewer)
+          viewer.forward({...event,body:{ok:true,messages:changed.filter(m=>m.active!==true && ['user','assistant'].includes(m.role)),
+            deleted:event.body.deleted,receipts:target.receipts,...(event.body.delivery?{delivery:event.body.delivery}:{})}});
+        continue;
+      }
       if (target && target.viewer===viewer.viewer)
         viewer.forward({...event,body:{...event.body,receipts:target.receipts}});
       else viewer.forward(event);
@@ -664,9 +679,11 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
       publishCatalog(principal.accountId);
       return reply(200, { online: true, login_session_id: principal.loginSessionId,
         ...(body.maiim_version === 1 ? {maiim_version:1} : {}),
+        ...(wantsInbox(principal,body)?{maiim_all_rooms:1}:{}),
         ...(body.maiim_actions===1 && body.maiim_version===1 ? {maiim_actions:1}:{}) });
     }
     if (method === 'GET' && url.pathname === '/v1/session-sync/sessions') {
+      const pending=mailbox.pendingRooms(principal);
       const devices = db.prepare(`SELECT slot AS device_slot,name AS device_name,
         device_id,login_session_id,last_seen,invoke_epoch FROM sync_devices WHERE account_id=?
         ORDER BY slot`).all(principal.accountId);
@@ -686,6 +703,8 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
         .all(principal.accountId);
       return reply(200, { sessions: rows.map(({ last_seen, receipt_epoch, input_parts, controls, change_seq, attention, invoke_epoch, ...row }) => ({ ...row,
         ...(invoke_epoch ? {invoke_epoch}:{}),
+        ...(pending([principal.accountId,row.device_slot,row.login_session_id,row.id,receipt_epoch||invoke_epoch])
+          ? {pending_mail:true}:{}),
         ...(input_parts ? {maiim_parts:1} : {}),
         ...(controls ? {maiim_controls:1} : {}),
         ...(receipt_epoch ? {session_epoch:receipt_epoch, change_seq:String(change_seq || 0), attention:!!attention} : {}),

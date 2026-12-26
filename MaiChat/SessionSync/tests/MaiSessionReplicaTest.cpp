@@ -144,6 +144,71 @@ int main(int argc, char** argv) {
         assert(!disk.importHistory(other,source("first")));
         assert(disk.page(other,"",8)["messages"].empty());
     }
+    // A newly announced connector room has mail even though no view has
+    // opened it. A normal room can receive a live row without a view too.
+    {
+        MaiSessionReplica client("all-rooms",argv[1],send,deliver);
+        client.outgoing(presence.dump());
+        client.incoming(Json{{"type","response"},{"id","p"},{"status",200},
+            {"body",{{"maiim_sync",1},{"maiim_local",1},{"maiim_mailbox",1},{"maiim_resume",1},
+                {"maiim_all_rooms",1},{"owner_slot","ios_phone"},{"login_session_id","ios"},
+                {"timeline_scope","viewer-installation"}}}}.dump());
+        auto connector=row("hcx_owned",1);
+        connector.erase("session_epoch");
+        connector["invoke_epoch"]="connector-epoch";
+        connector["pending_mail"]=true;
+        auto a=row("A",1);
+        a["device_id"]=connector["device_id"]="host-device";
+        const auto before=sent.size();
+        client.incoming(Json{{"type","catalog"},{"revision","1"},{"devices",Json::array()},
+            {"sessions",Json::array({a,connector})}}.dump());
+        assert(sent.size()==before+1 && sent.back()["op"]=="room.follow");
+        assert(sent.back()["body"]["session_id"]=="hcx_owned" && sent.back()["body"]["mailbox"]==1);
+        const auto ticket=sent.back()["id"];
+        Json msg={{"id","one"},{"role","assistant"},{"parts",Json::array({{{"kind","text"},{"text","owned"}}})}};
+        Json mail={{"messages",Json::array({msg})},{"receipts",{"receipt"}},{"more",false},
+                   {"delivery",{{"replay",true},{"through",1}}}};
+        client.incoming(Json{{"type","response"},{"id",ticket},{"status",200},{"body",{{"mail",mail}}}}.dump());
+        assert(sent.back()["body"]["received"]==mail["receipts"]);
+        assert(received.back()["type"]=="room.unread" && received.back()["count"]==1 && !received.back()["notify"]);
+        assert(client.selection().first.empty());
+        client.incoming(Json{{"type","room.live"},{"owner_slot","mac"},{"owner_login","host"},
+            {"session_id","A"},{"session_epoch","A-epoch"},{"body",{{"receipts",{"live-receipt"}},
+            {"messages",Json::array({{{"id","two"},{"role","assistant"},{"text","live"}}})}}}}.dump());
+        select(client,"A",40);
+        assert(received.back()["body"]["messages"].at(0)["text"]=="live");
+        select(client,"hcx_owned",41);
+        assert(received.back()["body"]["messages"]==mail["messages"]);
+        assert(sent[before-1]["body"]["maiim_all_rooms"]==1);
+    }
+    // Legacy mailbox hosts do not advertise an account inbox. Follow both
+    // types in bounded batches, including a room that is currently offline.
+    {
+        MaiSessionReplica client("fallback",argv[1],send,deliver);
+        client.outgoing(presence.dump());
+        client.incoming(Json{{"type","response"},{"id","p"},{"status",200},
+            {"body",{{"maiim_sync",1},{"maiim_local",1},{"maiim_mailbox",1},{"maiim_resume",1},
+                {"owner_slot","ios_phone"},{"login_session_id","ios"}}}}.dump());
+        auto rows=Json::array();
+        auto offline=row("hcx_offline",1);
+        offline.erase("session_epoch");
+        offline["invoke_epoch"]="offline-epoch";
+        offline["online"]=false;
+        rows.push_back(offline);
+        auto own=row("ignored",1);
+        own["device_slot"]="ios_phone";
+        rows.push_back(own);
+        for (int n=0;n<17;++n) rows.push_back(row("room"+std::to_string(n),1));
+        const auto first=sent.size();
+        client.incoming(Json{{"type","catalog"},{"revision","1"},{"devices",Json::array()},{"sessions",rows}}.dump());
+        assert(sent.size()==first+16 && client.selection().first.empty());
+        client.outgoing(presence.dump());
+        assert(sent.back()["op"]=="heartbeat");
+        client.incoming(Json{{"type","response"},{"id","p"},{"status",200},{"body",Json::object()}}.dump());
+        assert(sent.size()==first+19);
+        for (size_t i=first;i<sent.size();++i)
+            if (sent[i]["op"]=="room.follow") assert(sent[i]["body"]["owner_slot"]=="mac");
+    }
     // Cold starts after a host sign-in must keep the viewer’s local messages.
     // The replacement grant still owns all control and delivery state.
     auto reopen=[&](const char* viewer,const char* device,const char* host,const char* epoch,

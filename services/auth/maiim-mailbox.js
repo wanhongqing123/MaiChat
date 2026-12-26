@@ -3,10 +3,13 @@
 const {createHash,randomUUID}=require('node:crypto');
 const lifetime=7*24*60*60*1000;
 
-// Only installations that have already opened the room are subscribers.
+// New installations opt into account delivery on authenticated presence.
+// Older clients retain per-room subscriptions until they upgrade.
 // Queue payloads are transient, never a user-searchable transcript. Epochs
 // prevent a reused session ID from acquiring an older installation’s backlog.
 function installMailbox(db) {
+  if (!db.pragma('table_info(sync_devices)').some(column=>column.name==='all_room_viewer'))
+    db.exec('ALTER TABLE sync_devices ADD COLUMN all_room_viewer TEXT');
   db.exec(`
     CREATE TABLE IF NOT EXISTS maiim_followers(
       account_id TEXT, owner_slot TEXT, owner_login TEXT, session_id TEXT, epoch TEXT,
@@ -33,6 +36,21 @@ function createMailbox(db,now) {
   const register=db.prepare('INSERT OR REPLACE INTO maiim_followers VALUES(?,?,?,?,?,?,?,?)');
   const subscribers=db.prepare(`SELECT viewer,viewer_slot FROM maiim_followers WHERE account_id=? AND
     owner_slot=? AND owner_login=? AND session_id=? AND epoch=? AND touched>?`);
+  // Use the current installation in each slot, including a disconnected one.
+  // Never derive recipients from an owner-supplied message or catalog.
+  const installations=db.prepare(`SELECT slot,all_room_viewer FROM sync_devices
+    WHERE account_id=? AND slot<>? AND all_room_viewer IS NOT NULL`);
+  const waiting=db.prepare(`SELECT DISTINCT room FROM maiim_pending WHERE account_id=? AND viewer=? AND expires>?`);
+  const currentInbox=db.prepare(`SELECT all_room_viewer FROM sync_devices
+    WHERE account_id=? AND slot=? AND login_session_id=?`);
+  // Directory metadata is scoped to this exact login. Never put another
+  // installation's delivery state or the queued transcript in a catalog.
+  function pendingRooms(principal) {
+    const current=currentInbox.get(principal.accountId,principal.slot,principal.loginSessionId);
+    if (!current?.all_room_viewer) return ()=>false;
+    const rooms=new Set(waiting.all(principal.accountId,current.all_room_viewer,now()).map(row=>row.room));
+    return route=>rooms.size>0 && rooms.has(digest(route));
+  }
   const put=db.prepare(`INSERT OR REPLACE INTO maiim_pending VALUES(?,?,?,?,?,?,?,?,?,?)`);
   const ack=db.prepare('DELETE FROM maiim_pending WHERE account_id=? AND viewer=? AND room=? AND receipt=?');
   const page=db.prepare(`SELECT message_id,receipt,payload,revision FROM maiim_pending WHERE account_id=?
@@ -84,7 +102,10 @@ function createMailbox(db,now) {
     for (const id of deleted) rows.push([id,null,0]);
     if (!rows.length) return targets;
     const revision=Number.isSafeInteger(delivery?.through) && delivery.through>0?delivery.through:0;
-    for (const {viewer,viewer_slot} of subscribers.all(...route,at-lifetime)) {
+    const recipients=new Map(subscribers.all(...route,at-lifetime).map(row=>[row.viewer_slot,row.viewer]));
+    // A new installation in the same slot supersedes any old room follow.
+    for (const row of installations.all(route[0],route[1])) recipients.set(row.slot,row.all_room_viewer);
+    for (const [viewer_slot,viewer] of recipients) {
       const receipts=[];
       for (const [id,payload,alert] of rows) {
         const receipt=randomUUID();
@@ -103,6 +124,6 @@ function createMailbox(db,now) {
     clearExpired.run(now());
     clearOld.run(now()-lifetime*4);
   }
-  return {publish,follow,viewer,revoke,cleanup};
+  return {publish,follow,viewer,revoke,cleanup,pendingRooms};
 }
 module.exports={installMailbox,createMailbox};

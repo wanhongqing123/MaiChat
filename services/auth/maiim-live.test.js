@@ -96,3 +96,52 @@ test('resume page is scoped, single use and never replays runtime state or comma
   for (const table of ['sync_room_messages','maiim_room_changes','sync_envelopes'])
     assert.equal(db.prepare('SELECT count(*) n FROM '+table).get().n,0);
 });
+
+test('a login receives ordinary and connector messages before first open, including rooms created offline',async t=>{
+  const db=openSessionSyncStore(':memory:');
+  t.after(()=>db.close());
+  const service=createSessionSyncService({db,authorize:async h=>h.user});
+  const who=(slot,loginSessionId=slot,accountId='owned')=>({slot,loginSessionId,accountId});
+  const mac=who('mac'),phone=who('ios_phone'),win=who('windows'),other=who('tablet','else','another');
+  const call=async(user,op,body={})=>{
+    const res=await service.handle({method:op==='sessions'?'GET':'POST',path:'/v1/session-sync/'+op,headers:{user},body});
+    assert.equal(res.statusCode,200,JSON.stringify(res.body));
+    return res.body;
+  };
+  const login=(user,sessions=[],installation=user.slot)=>call(user,'presence',{name:user.slot,device_id:installation,
+    maiim_sync:1,maiim_local:1,maiim_version:1,maiim_actions:1,maiim_resume:1,maiim_mailbox:1,maiim_all_rooms:1,
+    sessions:sessions.map(id=>({id,title:id,updated_at:1}))});
+  const sessions=['ordinary','hcx_connector'];
+  await login(phone);
+  await login(win);
+  await login(other);
+  await login(mac,sessions);
+  const events=[];
+  service.observe(win,event=>events.push(event));
+  service.observe(other,()=>assert.fail('cross-account message'));
+  service.observe(mac,()=>assert.fail('echo to owner'));
+  const publish=(id,n)=>call(mac,'room.live',{session_id:id,messages:[{
+    id:'msg'+n,role:'assistant',parts:[{id:'p',kind:'text',text:'owned '+n}]}]});
+  for(const id of sessions) await publish(id,1);
+  assert.deepEqual(events.map(e=>e.session_id),sessions);
+  assert.equal(events[0].body.receipts.length,1);
+  const again=who('ios_phone','phone-again');
+  assert.equal((await login(again)).maiim_all_rooms,1);
+  service.observe(again,()=>{});
+  const rows=(await call(again,'sessions')).sessions;
+  assert.equal(rows.filter(row=>row.pending_mail).length,2);
+  for(const row of rows){
+    const route={owner_slot:'mac',owner_login:'mac',session_id:row.id,
+      session_epoch:row.session_epoch||row.invoke_epoch,mailbox:1};
+    const {mail}=await call(again,'room.follow',route);
+    assert.equal(mail.messages[0].parts[0].text,'owned 1');
+    await call(again,'room.follow',{...route,received:mail.receipts});
+    assert.equal((await call(again,'room.follow',route)).mail,undefined);
+    assert.equal((await call(win,'room.follow',route)).mail.messages.length,1);
+  }
+  assert.equal((await call(again,'sessions')).sessions.some(row=>row.pending_mail),false);
+  const replaced=who('windows','replacement');
+  await login(replaced,[],'different-device');
+  assert.equal((await call(replaced,'sessions')).sessions.some(row=>row.pending_mail),false);
+  assert.equal(db.prepare('SELECT count(*) FROM sync_room_messages').pluck().get(),0);
+});

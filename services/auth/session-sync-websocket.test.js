@@ -769,3 +769,63 @@ test('desktop discover and device reply work with the confirmed friend list alon
     accounts.close();
   }
 });
+
+test('offline installation drains a newly created connector room on relogin before viewing it',async()=>{
+  const db=openSessionSyncStore(':memory:');
+  const accountId='owned-offline';
+  const authorize=async headers=>{
+    const token=headers.authorization?.slice(7);
+    if (token==='host') return {accountId,slot:'mac',loginSessionId:token};
+    if (token==='first'||token==='again') return {accountId,slot:'ios_phone',loginSessionId:token};
+  };
+  const server=createServer(createSessionSyncService({db,authorize}),authorize);
+  server.listen(0,'127.0.0.1'); await once(server,'listening');
+  const url='ws://127.0.0.1:'+server.address().port+'/v1/session-sync/ws';
+  const clients=[];
+  const open=async token=>{
+    const client=connected(url,token);
+    clients.push(client);
+    await once(client.socket,'open');
+    const host=token==='host';
+    const {body,status}=await client.request('login','presence',{
+      device_id:host?'mac-install':'phone-install',name:token,maiim_sync:1,maiim_version:1,maiim_actions:1,
+      maiim_local:1,maiim_mailbox:1,maiim_resume:1,maiim_all_rooms:1,
+      sessions:host?[{id:'hcx_new',title:'owned',updated_at:1}]:[]});
+    assert.equal(status,200);
+    assert.equal(body.maiim_all_rooms,1);
+    return client;
+  };
+  try {
+    const phone=await open('first');
+    phone.socket.close(); await once(phone.socket,'close');
+    const host=await open('host');
+    for(let index=0;index<23;index++){
+      const message={id:'msg'+index,role:'assistant',parts:[{id:'p',kind:'text',text:'owned '+index}]};
+      assert.equal((await host.request('send'+index,'room.live',{session_id:'hcx_new',messages:[message]})).status,200);
+    }
+    host.socket.close(); await once(host.socket,'close');
+    const again=await open('again');
+    const catalog=await again.next(frame=>frame.type==='catalog' && frame.sessions.length===1);
+    const room=catalog.sessions[0];
+    assert.equal(room.pending_mail,true);
+    assert.equal(room.id,'hcx_new');
+    const route={owner_slot:'mac',owner_login:'host',session_id:room.id,session_epoch:room.invoke_epoch,mailbox:1};
+    const first=(await again.request('pending','room.follow',route)).body.mail;
+    assert.equal(first.more,true);
+    const second=(await again.request('more','room.follow',{...route,received:first.receipts,next:true})).body;
+    assert.equal(second.more,false);
+    const all=first.messages.concat(second.messages);
+    assert.equal(new Set(all.map(row=>row.id)).size,23);
+    for(const row of all) assert.equal(row.parts[0].text,'owned '+row.id.slice(3));
+    await again.request('ack','room.follow',{...route,received:second.receipts});
+    assert.equal((await again.request('repeat','room.follow',route)).body.mail,undefined);
+  } finally {
+    for(const {socket} of clients) if(socket.readyState!==WebSocket.CLOSED) {
+      const closed=once(socket,'close'); socket.terminate(); await closed;
+    }
+    await new Promise(resolve=>server.close(resolve));
+    // HTTP close does not wait for the upgraded sockets' disconnect writes.
+    await server.drainSessions();
+    db.close();
+  }
+});
