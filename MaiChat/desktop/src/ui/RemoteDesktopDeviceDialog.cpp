@@ -114,8 +114,8 @@ void RemoteDesktopDeviceDialog::renderDevices() {
         searching_ ? QStringLiteral("正在查找在线的电脑…")
         : devices_->count() == 0
             ? (peerId_ == controller_->localUserId()
-                ? QStringLiteral("未发现其他在线电脑。请在另一台电脑上用同一账号登录麦作，再刷新。")
-                : QStringLiteral("未发现对方的电脑。请确认对方已在电脑上登录麦作，再刷新。"))
+                ? QStringLiteral("未发现其他在线电脑。请在另一台电脑上用同一账号登录 MaiChat，再刷新。")
+                : QStringLiteral("未发现对方的电脑。请确认对方已在电脑上登录 MaiChat，再刷新。"))
             : QStringLiteral("选择一台可用电脑，连接后仍按该电脑的授权设置确认。"));
 }
 

@@ -249,7 +249,7 @@ struct CloudDriveDialog::ImageReply {
 CloudDriveDialog::Reply CloudDriveDialog::request(const DesktopVideoCircleAccess& access,
     int action, const QJsonObject& payload, const MaiCloudDriveCancel* cancel) {
     Reply reply;
-    if (!access.isValid()) { reply.error = QStringLiteral("请先登录麦作。"); return reply; }
+    if (!access.isValid()) { reply.error = QStringLiteral("请先登录 MaiChat。"); return reply; }
     const QByteArray base = access.authBaseUrl.toUtf8();
     const QByteArray token = access.accountToken.toUtf8();
     const QByteArray proxy = access.proxyUrl.toUtf8();
@@ -424,7 +424,7 @@ void CloudDriveDialog::openDrive(const QString& suggestedVideo) {
         setBusy(false);
         quota_->setText(QStringLiteral("未连接"));
         quotaBar_->setValue(0);
-        setStatus(QStringLiteral("请先登录麦作。"), true);
+        setStatus(QStringLiteral("请先登录 MaiChat。"), true);
         show();
         return;
     }

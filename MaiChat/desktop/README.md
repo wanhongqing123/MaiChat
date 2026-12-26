@@ -192,13 +192,9 @@ MaiChat/desktop/scripts/package-macos.sh \
 ```
 
 `--build-dir` 和 `--out-dir` 可传绝对路径，或相对于 `MaiChat/desktop` 的路径。
-脚本不重新编译 App，默认读取 `build/bin/麦作.app`。`--app-only` 只输出旁挂依赖
+脚本不重新编译 App；默认读取 `build/bin/麦作.app`。`--app-only` 只输出旁挂依赖
 后的 App，不要求安装 Python 打包依赖。缺依赖时，DMG 打包会在修改 staging 前退出
 并提示安装命令。
-
-从旧版升级请先退出 MaiChat，按镜像中 `升级说明.txt` 的步骤将旧版改名为
-`麦作.app` 后再拖入替换。两个文件名不同，直接拖入可能保留两份使用同一数据目录的程序。
-Bundle ID、Qt 组织名和应用存储名保持不变。
 
 产出 `dist/MaiChat-macos-arm64/` 和
 `dist/MaiChat-macos-arm64-v<版本>-<日期>-<git短哈希>.dmg`。DMG 内包含应用和

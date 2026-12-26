@@ -735,7 +735,7 @@ void LoginDialogTest::passwordLoginReportsInputErrors() {
         message = error;
     };
     auth.loginWithPassword(QStringLiteral("invalid format"), QStringLiteral("wrong"), capture);
-    QTRY_COMPARE_WITH_TIMEOUT(message, QStringLiteral("请检查手机号或麦作账号 ID 的格式"), 5000);
+    QTRY_COMPARE_WITH_TIMEOUT(message, QStringLiteral("请检查手机号或 MaiChat 账号 ID 的格式"), 5000);
     message.clear();
     auth.loginWithPassword(QStringLiteral("13900000001"), QStringLiteral("wrong"), capture);
     QTRY_COMPARE_WITH_TIMEOUT(message, QStringLiteral("账号或密码错误"), 5000);

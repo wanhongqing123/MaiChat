@@ -76,8 +76,8 @@ void SharingIndicatorBar::stopSharing() {
 
 QString SharingIndicatorBar::accessibilityHelp() {
     // 系统可能仍显示旧构建的已授权条目，但当前进程并未获得授权。
-    return QStringLiteral("在「设备控制和数据访问」（旧版为「辅助功能」）中开启麦作。"
-                          "若开关已打开仍无法控制，请用「−」移除旧条目，再用「＋」添加当前的麦作.app。");
+    return QStringLiteral("在「设备控制和数据访问」（旧版为「辅助功能」）中开启 MaiChat。"
+                          "若开关已打开仍无法控制，请用「−」移除旧条目，再用「＋」添加当前的 MaiChat.app。");
 }
 
 void SharingIndicatorBar::setAccessibilityRequired(bool required) {

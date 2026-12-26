@@ -849,7 +849,7 @@ static QString modelFailureText(const std::string& code) {
         return QObject::tr("当前 OpenAI 组织已参加每月 API 赠额计划，无法通过 API 密钥使用 Codex。请切换模型提供商，或联系组织管理员。");
     if (code == "unsupported_effort") return QObject::tr("当前模型不支持所选思考强度，请在右上角更换强度后重试。");
     if (code == "overloaded") return QObject::tr("模型服务当前过载，请稍后重试。");
-    if (code == "unauthorized") return QObject::tr("模型凭据验证失败，请检查麦作账号的模型授权。");
+    if (code == "unauthorized") return QObject::tr("模型凭据验证失败，请检查 MaiChat 账号的模型授权。");
     if (code == "access_denied") return QObject::tr("当前账号没有访问此模型的权限。");
     if (code == "model_unavailable") return QObject::tr("当前模型不可用，请在右上角选择其他模型。");
     if (code == "quota") return QObject::tr("模型额度或预算已用尽，请检查账号额度。");

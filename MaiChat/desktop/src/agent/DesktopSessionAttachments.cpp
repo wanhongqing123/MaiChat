@@ -63,7 +63,7 @@ DesktopSessionAttachmentResult parse(MaiCloudDriveResult* raw) {
         reply.metadata = QJsonDocument::fromJson(QByteArray(raw->response_json_utf8,
             int(raw->response_bytes))).object();
     if (raw->status != MAI_CLOUD_DRIVE_OK)
-        reply.error = raw->http_status == 401 ? QStringLiteral("请重新登录麦作") :
+        reply.error = raw->http_status == 401 ? QStringLiteral("请重新登录 MaiChat") :
             raw->http_status == 413 ? QStringLiteral("附件超过大小限制或会话空间已满") :
             raw->http_status == 404 ? QStringLiteral("会话附件已不存在") :
             QStringLiteral("会话附件传输失败，请重试（%1）").arg(int(raw->status));
@@ -397,7 +397,7 @@ DesktopSessionAttachmentResult DesktopSessionAttachments::upload(
 DesktopSessionAttachmentResult DesktopSessionAttachments::download(
     const DesktopVideoCircleAccess& access, const DesktopSessionRoom& room,
     const QString& attachmentId) {
-    if (!access.isValid()) return {{}, {}, QStringLiteral("请先登录麦作")};
+    if (!access.isValid()) return {{}, {}, QStringLiteral("请先登录 MaiChat")};
     Call call(access, room);
     const QByteArray request = QJsonDocument(QJsonObject{
         {QStringLiteral("video_id"), attachmentId}}).toJson(QJsonDocument::Compact);
@@ -447,7 +447,7 @@ DesktopSessionAttachmentResult DesktopSessionAttachments::download(
 
 DesktopSessionAttachmentResult DesktopSessionAttachments::cleanupRoom(
     const DesktopVideoCircleAccess& access, const DesktopSessionRoom& room) {
-    if (!access.isValid()) return {{}, {}, QStringLiteral("请先登录麦作")};
+    if (!access.isValid()) return {{}, {}, QStringLiteral("请先登录 MaiChat")};
     Call call(access, room);
     MaiCloudDriveResult raw{};
     mai_cloud_drive_request(&call.options, MAI_SESSION_ATTACHMENT_CLEANUP_ROOM,

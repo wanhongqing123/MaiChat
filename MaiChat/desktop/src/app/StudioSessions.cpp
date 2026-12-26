@@ -97,7 +97,7 @@ QString StudioSessions::key(const QString& device, const QString& session) const
 }
 void StudioSessions::refresh() {
     if (root_.isEmpty() || !loader_) {
-        notice_ = tr("请先登录麦作");
+        notice_ = tr("请先登录 MaiChat");
         emit changed();
         return;
     }

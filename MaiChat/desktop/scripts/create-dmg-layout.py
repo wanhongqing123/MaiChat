@@ -36,8 +36,7 @@ ICONS = {
     "scrollPositionX": 0.0,
     "scrollPositionY": 0.0,
 }
-# Keep the upgrade note below the drag path and inside the fixed Finder window.
-POSITIONS = {"麦作.app": (150, 110), "Applications": (430, 110), "升级说明.txt": (290, 268)}
+POSITIONS = {"麦作.app": (150, 165), "Applications": (430, 165)}
 
 
 def verify(path: Path) -> None:
@@ -61,8 +60,6 @@ def main() -> None:
     volume = arguments.volume
     if not (volume / "麦作.app").is_dir():
         parser.error("volume must contain 麦作.app")
-    if not (volume / "升级说明.txt").is_file():
-        parser.error("volume must contain 升级说明.txt")
     applications = volume / "Applications"
     if not applications.is_symlink() or applications.readlink() != Path("/Applications"):
         parser.error("volume must contain an Applications symlink to /Applications")

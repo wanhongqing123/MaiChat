@@ -394,7 +394,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     form->addWidget(status);
     auto* start = new QPushButton(card);
     start->setObjectName("hostCodexConnect");
-    const auto description = tr("连接内置 Codex。新会话可使用麦作工具，联系人、群名和工具结果可能发给模型，发送消息需逐次确认。");
+    const auto description = tr("连接内置 Codex。新会话可使用 MaiChat 工具，联系人、群名和工具结果可能发给模型，发送消息需逐次确认。");
     start->setAccessibleDescription(description);
     start->setToolTip(description);
     start->setCursor(Qt::PointingHandCursor);
@@ -445,7 +445,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     body->addWidget(notice);
     auto* pages = pages_ = new QStackedWidget(detail);
     body->addWidget(pages, 1);
-    auto* empty = new QLabel(tr("选择麦作创建的会话，或新建对话"), pages);
+    auto* empty = new QLabel(tr("选择 MaiChat 创建的会话，或新建对话"), pages);
     empty->setAlignment(Qt::AlignCenter);
     empty->setWordWrap(true);
     empty->setObjectName("connectorHint");
@@ -581,11 +581,11 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     });
     connect(start, &QPushButton::clicked, this, [=] {
         if (connection->awaitingLogin()) return connection->disconnectHost();
-        if (account.isEmpty()) return showStatus(tr("请先登录麦作"));
+        if (account.isEmpty()) return showStatus(tr("请先登录 MaiChat"));
         const auto path = HostCodexTransport::locate();
         if (path.isEmpty()) {
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
-            showStatus(tr("缺少 Codex 连接器，请重新安装完整的麦作"));
+            showStatus(tr("缺少 Codex 连接器，请重新安装完整的 MaiChat"));
 #else
             showStatus(tr("未找到 Codex，请安装后重试"));
 #endif

@@ -1884,7 +1884,7 @@ void RemoteAgentPanel::bindSession(const QJsonObject& remote, bool cleared) {
         if (!connector && (!desktop || name == "models" || name == "model" || name == "interrupt")) {
             const auto ok = [reply](QString body) { reply({{"ok",true},{"text",body}}); };
             if (name == "status") {
-                QStringList lines{tr("### 麦作 Agent"),tr("- **设备**　%1").arg(target["device_name"].toString()),
+                QStringList lines{tr("### MaiChat Agent"),tr("- **设备**　%1").arg(target["device_name"].toString()),
                     tr("- **状态**　%1").arg(target["busy"].toBool() ? tr("运行中") : tr("空闲")),
                     tr("- **模型**　%1").arg(runtime_->modelValue->text()),
                     tr("- **思考强度**　%1").arg(runtime_->effortValue->text()),

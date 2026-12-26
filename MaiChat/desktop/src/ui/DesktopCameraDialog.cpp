@@ -79,7 +79,7 @@ bool DesktopCameraDialog::openPreview(QWidget* parent, const QString& sessionId,
                                       QString* error) {
     if (error) error->clear();
     if (!parent || sessionId.isEmpty()) {
-        if (error) *error = QStringLiteral("麦作窗口不可用");
+        if (error) *error = QStringLiteral("MaiChat 窗口不可用");
         return false;
     }
     const CameraPreviewState current = activePreviews().value(parent);

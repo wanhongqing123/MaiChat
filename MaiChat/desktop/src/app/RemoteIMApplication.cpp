@@ -2127,7 +2127,7 @@ void RemoteIMApplication::updateAvatar(const QString &path,
 bool RemoteIMApplication::updateNickname(const QString& nickname,
                                          RemoteIMCompletion completion) {
     if (!nicknameUpdater_) {
-        if (completion) completion(false, QStringLiteral("麦作账号资料不可用"));
+        if (completion) completion(false, QStringLiteral("MaiChat 账号资料不可用"));
         return false;
     }
     nicknameUpdater_(nickname, std::move(completion));

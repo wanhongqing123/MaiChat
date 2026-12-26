@@ -141,7 +141,7 @@ VideoCircleDialog::Reply VideoCircleDialog::request(const DesktopVideoCircleAcce
                                                     const MaiVideoCircleCancel* cancel) {
     Reply reply;
     if (!access.isValid()) {
-        reply.error = QStringLiteral("请先登录麦作。");
+        reply.error = QStringLiteral("请先登录 MaiChat。");
         return reply;
     }
     const QByteArray authBase = access.authBaseUrl.toUtf8();
@@ -210,7 +210,7 @@ VideoCircleDialog::VideoCircleDialog(AccessProvider access, AccountIdProvider ac
     connect(close, &QPushButton::clicked, this, &QDialog::close);
     header->addWidget(close);
     root->addLayout(header);
-    root->addWidget(textLabel(QStringLiteral("审核通过的视频对其他麦作用户可见。"), this, true));
+    root->addWidget(textLabel(QStringLiteral("审核通过的视频对其他 MaiChat 用户可见。"), this, true));
 
     pages_ = new QStackedWidget(this);
     root->addWidget(pages_, 1);

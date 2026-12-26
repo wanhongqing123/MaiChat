@@ -178,7 +178,7 @@ AXUIElementRef accessibilityWindow(const DesktopNativeWindow& window,
 MaiError accessPermission() {
     if (!AXIsProcessTrusted())
         return {MaiErrorCode::NotConfigured,
-                "grant 麦作 Accessibility permission in macOS Settings before computer actions"};
+                "grant MaiChat Accessibility permission in macOS Settings before computer actions"};
     return {};
 }
 
@@ -1345,7 +1345,7 @@ MaiResult<std::vector<DesktopNativeDisplay>> maiDesktopDisplays() {
 MaiResult<std::vector<DesktopNativeWindow>> maiDesktopWindows() {
     if (!CGPreflightScreenCaptureAccess())
         return {MaiErrorCode::NotConfigured,
-                "grant 麦作 Screen & System Audio Recording permission and restart it"};
+                "grant MaiChat Screen & System Audio Recording permission and restart it"};
     std::vector<DesktopNativeWindow> output;
     const auto minimizedDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
     unsigned minimizedLookups = 0;
