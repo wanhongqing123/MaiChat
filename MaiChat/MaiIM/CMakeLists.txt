@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
-project(MaiIM VERSION 1.1.0 LANGUAGES CXX)
+include("${CMAKE_CURRENT_LIST_DIR}/../MaiChatVersion.cmake")
+project(MaiIM VERSION ${MAICHAT_RELEASE_VERSION} LANGUAGES CXX)
 
 add_library(MaiIM STATIC MaiIM.cpp MaiIM.h)
 add_library(MaiIM::MaiIM ALIAS MaiIM)

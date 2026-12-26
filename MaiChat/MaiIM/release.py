@@ -12,6 +12,7 @@ from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parent
 ROOT = SOURCE.parents[1]
+VERSION_FILE = SOURCE.parent / 'VERSION'
 REPO = 'wanhongqing123/MaiChat'
 TARGETS = {'darwin-arm64': 'lib/libMaiIM.a', 'win32-x64': 'lib/MaiIM.lib'}
 COMMON = {'include/MaiIM.h': SOURCE / 'MaiIM.h', 'LICENSE.MaiChat': ROOT / 'LICENSE',
@@ -28,9 +29,19 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def host_version():
+    # Same X.Y.Z grammar as MaiChatVersion.cmake. Do not silently accept a
+    # missing file, an extra line or a version normalized by CMake.
+    value = VERSION_FILE.read_text(encoding='ascii').removesuffix('\n')
+    require(re.fullmatch(r'(?:0|[1-9][0-9]*)(?:[.](?:0|[1-9][0-9]*)){2}', value),
+            'expected one X.Y.Z version in MaiChat/VERSION')
+    return value
+
+
 def names(tag, target):
     require(re.fullmatch(r'v\d+\.\d+\.\d+(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?', tag),
             'expected vX.Y.Z or vX.Y.Z-prerelease')
+    require(tag[1:].split('-', 1)[0] == host_version(), 'tag must match MaiChat/VERSION')
     archive = f'MaiIM-SDK-{tag[1:]}-{target}.zip'
     return archive, archive + '.sha256'
 
@@ -42,7 +53,8 @@ def directory(tag):
 
 def revision():
     # Bind the library to the checkout actually built, even before creating a tag.
-    subprocess.run(['git', 'diff', '--quiet', 'HEAD', '--', 'MaiChat/MaiIM', 'LICENSE',
+    subprocess.run(['git', 'diff', '--quiet', 'HEAD', '--', 'MaiChat/MaiIM', 'MaiChat/VERSION',
+                    'MaiChat/MaiChatVersion.cmake', 'LICENSE',
                     'MaiAgent/third_party/nlohmann/json.hpp'], cwd=ROOT, check=True)
     return subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
 
@@ -79,7 +91,7 @@ def check_library(data, target):
 
 def sdk_manifest(target, files):
     system, arch = target.split('-')
-    return dict(name='MaiIM', version='1.1.0', abi=1, target=target, platform=system,
+    return dict(name='MaiIM', version=host_version(), abi=1, target=target, platform=system,
                 arch=arch, header='include/MaiIM.h', library=TARGETS[target],
                 source_sha256=sha((SOURCE / 'MaiIM.cpp').read_bytes()),
                 sha256={key: sha(value) for key, value in files.items()})

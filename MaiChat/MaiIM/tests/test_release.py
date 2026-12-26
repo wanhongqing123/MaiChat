@@ -12,7 +12,7 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import release as sdk
 
-TAG = 'v7.1.14-local.1'
+TAG = 'v' + sdk.host_version() + '-local.1'
 COMMIT = 'a' * 40
 
 
@@ -69,6 +69,29 @@ class ReleaseTest(unittest.TestCase):
     def publish(self, commit=COMMIT):
         with patch.object(sdk, 'api', self.api), patch('builtins.print'):
             sdk.publish(123, TAG, commit, True, False)
+
+    def test_version_is_shared_by_both_targets_and_both_tag_forms(self):
+        for target in sdk.TARGETS:
+            version = sdk.host_version()
+            self.assertEqual(sdk.sdk_manifest(target, {})['version'], version)
+            for suffix in ['', '-rc.2']:
+                tag = 'v' + version + suffix
+                self.assertEqual(sdk.names(tag, target)[0], f'MaiIM-SDK-{tag[1:]}-{target}.zip')
+        with self.assertRaisesRegex(ValueError, 'tag must match'):
+            sdk.names('v' + sdk.host_version() + '9', 'darwin-arm64')
+
+    def test_version_change_rejects_old_tag_and_invalid_versions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / 'VERSION'
+            with patch.object(sdk, 'VERSION_FILE', source):
+                source.write_bytes(b'99.12.0\r\n')
+                self.assertEqual(sdk.host_version(), '99.12.0')
+                with self.assertRaisesRegex(ValueError, 'tag must match'):
+                    sdk.names(TAG, 'win32-x64')
+                for invalid in ['', '7.1', '7.1.0.0', '07.1.0', '7.1.1\n7.1.2', '7.1.2\n\n']:
+                    source.write_text(invalid)
+                    with self.assertRaises(ValueError):
+                        sdk.host_version()
 
     def test_publish_once_with_both_downloads_and_notes(self):
         self.publish()

@@ -1,8 +1,10 @@
-# MaiIM SDK 1.1.0
+# MaiIM SDK
 
 Studio 的账号登录、设备授权和 UI 归宿主。此库处理消息创建、地址校验、附件步骤、异步请求关联、防止错误签名链接、设备名录、投递去重和确认。使用 C++17 标准库，编译时引用仓库固定版本的 nlohmann/json，消费端只需要 MaiIM.h、静态库和平台 C++ 运行库。
 
 ## 构建
+
+SDK 与 MaiChat 桌面版共用 [VERSION](../VERSION)，只在该文件维护三段数字版本。源码包须保留 `MaiChat/VERSION` 及 `MaiChat/MaiChatVersion.cmake`。SDK ABI、传输协议及移动端应用版本独立管理。Android 构建会检查 SDK 与宿主的 VERSION 完全一致。
 
 从主仓库根目录执行当前系统对应的命令。
 
@@ -15,7 +17,7 @@ python MaiChat/MaiIM/build-sdk.py --target win32-x64
 
 ## 随 MaiChat 发布
 
-[发布流程](../../docs/releases/README.md)要求两个平台使用同一标签和源码提交。消费端指定标签和平台，从 `https://github.com/wanhongqing123/MaiChat/releases/download/<标签>/` 下载 `MaiIM-SDK-<去掉前导 v 的版本>-<平台>.zip` 和同名 `.zip.sha256`。先核对外层校验文件，再按白名单解压。包内 `manifest.json` 的 `version` 是 SDK 版本，`release_tag` 和 `commit` 标识宿主版本和完整提交。核对目标平台、ABI、文件名和四项内容哈希后再缓存或链接。两份许可证随包保留。
+[发布流程](../../docs/releases/README.md)要求两个平台使用同一标签和源码提交。消费端指定标签和平台，从 `https://github.com/wanhongqing123/MaiChat/releases/download/<标签>/` 下载 `MaiIM-SDK-<去掉前导 v 的版本>-<平台>.zip` 和同名 `.zip.sha256`。先核对外层校验文件，再按白名单解压。包内 `manifest.json` 的 `version` 与 MaiChat 桌面版本一致，预发布后缀仅保留在标签和资产名中。`release_tag` 和 `commit` 标识宿主版本和完整提交。核对目标平台、ABI、文件名和四项内容哈希后再缓存或链接。两份许可证随包保留。
 
 ## 调用约定
 
@@ -26,7 +28,7 @@ python MaiChat/MaiIM/build-sdk.py --target win32-x64
 - 每次 HTTP 完成调用 Complete 或发送 `{op:"complete",ticket,status,body,size}`。POST 的 body 是 JSON 对象，文件步骤用实际字节数 size，网络错误传 status 0。每个 ticket 只结算一次，每实例至多 128 个在途操作。继续处理下一步 request，直到 ok 为 false 或得到 result。
 - send 的服务端接受、ack 的本地接收确认、业务 receipt 和 result 各自独立。断线后继续 poll，重发保留原 frame.id。接收端完成本地处理后才对该安装 ack，未确认的消息可能重投。若 needs_roster 为真，先处理本页已校验消息，再刷新名录并重拉。不要因未知来源确认整批。例见 tests/DeliveryTest.cpp。
 
-## 1.1.0 的同账号路由和收件
+## 同账号路由和收件
 
 保持 C ABI 1。普通聊天与群消息仍由已有适配器发送。Qt 和 Swift 用 `maiim_resolve_route` 判定已授权的目标，未知通道返回 `MaiIMUnsupported`。只有明确收到旧服务名录时才允许省略 transport。超时和其他发送失败不能触发换路。
 

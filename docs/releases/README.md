@@ -4,7 +4,7 @@
 
 ## 1. 冻结版本并在两端分别构建
 
-两机检出同一份已验收源码。使用 `vX.Y.Z` 或 `vX.Y.Z-预发布后缀`，后缀可用英文字母、数字、点和连字符。确保子模块提交可用。按平台运行一条构建命令，以下版本仅作示例。
+两机检出同一份已验收源码。使用 `vX.Y.Z` 或 `vX.Y.Z-预发布后缀`，后缀可用英文字母、数字、点和连字符。确保子模块提交可用。按平台运行一条构建命令，以下版本仅作示例，构建前应把两机的 MaiChat/VERSION 与标签的数字部分核对一致。
 
 ```bash
 python3 MaiChat/MaiIM/build-sdk.py --target darwin-arm64 --tag v7.1.14
@@ -21,7 +21,7 @@ python MaiChat/MaiIM/build-sdk.py --target win32-x64 --tag v7.1.14
 | macOS arm64，最低 11.0 | `MaiIM-SDK-7.1.14-darwin-arm64.zip` | `MaiIM-SDK-7.1.14-darwin-arm64.zip.sha256` |
 | Windows x64，MSVC Release /MD | `MaiIM-SDK-7.1.14-win32-x64.zip` | `MaiIM-SDK-7.1.14-win32-x64.zip.sha256` |
 
-标准 sha256sum 文件含一行小写十六进制摘要、两个空格、ZIP 基名和 LF。ZIP 无外层目录，只含 `include/MaiIM.h`、`lib/libMaiIM.a` 或 `lib/MaiIM.lib`、`LICENSE.MaiChat`、`LICENSE.nlohmann-json` 和 `manifest.json`。SDK 版本独立于应用标签。详见 [SDK 接入文档](../../MaiChat/MaiIM/README.md)。
+标准 sha256sum 文件含一行小写十六进制摘要、两个空格、ZIP 基名和 LF。ZIP 无外层目录，只含 `include/MaiIM.h`、`lib/libMaiIM.a` 或 `lib/MaiIM.lib`、`LICENSE.MaiChat`、`LICENSE.nlohmann-json` 和 `manifest.json`。SDK 和桌面应用共用 [MaiChat/VERSION](../../MaiChat/VERSION)。仅在该文件更新三段数字版本。SDK 清单的 `version` 和标签的数字部分必须一致。预发布后缀保留在 `release_tag` 和资产名。详见 [SDK 接入文档](../../MaiChat/MaiIM/README.md)。
 
 ## 2. 同一草稿接收应用及 SDK
 

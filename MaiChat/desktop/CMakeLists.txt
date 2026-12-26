@@ -13,7 +13,8 @@ endif()
 
 # C 用于 MaiAgent/third_party/md4c（Markdown 解析，纯 C 实现）。
 # Desktop release version; mobile product metadata is maintained independently.
-project(MaiChatDesktop VERSION 7.1.13 LANGUAGES C CXX)
+include("${CMAKE_CURRENT_LIST_DIR}/../MaiChatVersion.cmake")
+project(MaiChatDesktop VERSION ${MAICHAT_RELEASE_VERSION} LANGUAGES C CXX)
 if(MSVC AND MSVC_VERSION LESS 1930)
   message(FATAL_ERROR "The source Qt 6 desktop build requires MSVC 2022 or later")
 endif()

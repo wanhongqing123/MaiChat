@@ -67,6 +67,13 @@ case "$build_dir" in
   /*) build_path="$build_dir" ;;
   *) build_path="$project_root/$build_dir" ;;
 esac
+# Check the configured version before creating or modifying any staging files.
+release_version="$(cat "$project_root/../VERSION")"
+expected_version="$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' "$build_path/CMakeCache.txt" | head -1)"
+if [[ ! "$release_version" =~ ^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$ || "$expected_version" != "$release_version" ]]; then
+  echo "Reconfigure MaiChat before packaging. VERSION and CMake cache must match." >&2
+  exit 1
+fi
 app_name="麦作.app"
 source_app="$build_path/bin/$app_name"
 if [[ ! -d "$source_app" && -d "$build_path/$app_name" ]]; then
@@ -320,7 +327,6 @@ if [[ -z "$bundle_version" || -z "$short_version" ]]; then
 fi
 
 # 打包前核对 App 实际版本与本次 CMake 配置，避免把旧 bundle 当成新构建发布。
-expected_version="$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' "$build_path/CMakeCache.txt" | head -1)"
 if [[ -z "$expected_version" || "$bundle_version" != "$expected_version" ||
       "$short_version" != "$expected_version" ]]; then
   echo "App bundle version does not match the configured project version: $expected_version." >&2
