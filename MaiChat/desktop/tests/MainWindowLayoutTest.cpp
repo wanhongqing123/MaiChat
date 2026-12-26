@@ -552,11 +552,16 @@ void MainWindowLayoutTest::studioMaiIMUsesInstalledRouteAndAck() {
     const auto owner = QUuid::createUuid().toString(QUuid::WithoutBraces);
     QJsonArray incoming;
     int acked=0, sends=0;
+    QSet<QString> deferred;
     QJsonArray delayed;
     studio.setRelay([&](QString path,QJsonObject body,auto done) {
         if (path=="poll") {
-            done(200,{{"messages",incoming},{"more",false}});
+            done(200,{{"messages",incoming},{"more",false},{"delivery_version",2}});
+        } else if (path=="defer") {
+            for (auto id : body["ids"].toArray()) deferred.insert(id.toString());
+            done(200,{{"ok",true}});
         } else if (path=="ack") {
+            QVERIFY(!body["ids"].toArray().contains("needs-input"));
             acked+=body["ids"].toArray().size();
             done(200,{{"ok",true}});
         } else if (path=="send") {
@@ -585,7 +590,7 @@ void MainWindowLayoutTest::studioMaiIMUsesInstalledRouteAndAck() {
     studio.configure(owner,"local-owner",[&](StudioSessions::Reply reply){
         QJsonObject peer{{"device_id","pc"},{"device_name","Office"},{"platform","windows"},
                          {"im_user_id","ms_owned"},{"transport","maiim"},{"grant_id","v1"},{"expires",4102444800000LL}};
-        reply({{"app_id","maistudio"},{"owner_id",owner},{"human","local-owner"},{"devices",QJsonArray{peer}}},{});
+        reply({{"app_id","maistudio"},{"owner_id",owner},{"human","local-owner"},{"delivery_version",2},{"devices",QJsonArray{peer}}},{});
     });
     studio.refresh();
     studio.list("pc");
@@ -604,7 +609,13 @@ void MainWindowLayoutTest::studioMaiIMUsesInstalledRouteAndAck() {
     frame["from"]=target; frame["to"]=ownerAddress; frame["id"]="phone-result";
     frame["kind"]="result"; frame["replyTo"]="from-phone"; frame["text"]="done";
     incoming.append(QJsonObject{{"id","response"},{"sender","ms_owned"},{"frame",frame}});
+    // One unassociated result must not block a valid projection and reply
+    // on the same page, nor inherit another message's settlement.
+    frame["id"]="orphan";
+    frame["replyTo"]="not-yet-stored";
+    incoming.prepend(QJsonObject{{"id","needs-input"},{"sender","ms_owned"},{"frame",frame}});
     QTRY_COMPARE_WITH_TIMEOUT(acked,6,8000);
+    QCOMPARE(deferred, QSet<QString>{"needs-input"});
     QCOMPARE(studio.messages().size(),4);
     const int sentBefore = sends;
     QVERIFY(studio.send("lost-response", {}, false).isEmpty());

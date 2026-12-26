@@ -60,26 +60,17 @@ int requestRow(const QJsonArray& rows, const QString& id) {
 }
 } // namespace
 
-StudioSessions::StudioSessions(RemoteIMClient& client, QObject* parent) : QObject(parent), client_(client) {
-    connect(&client_, &RemoteIMClient::studioReceived, this,
-        [this](QString login,QString sender,QByteArray data,QString url,QString name,qint64 size) {
-            receive(login,sender,data,url,name,size);
-        });
+StudioSessions::StudioSessions(std::unique_ptr<WorkstationChannel> channel, QObject* parent)
+    : QObject(parent), channel_(std::move(channel)) {
+    channel_->subscribe([this](const auto& devices, const auto& error) { updateRoster(devices, error); },
+                        [this](const auto& item) { return receive(item); });
 }
 
 void StudioSessions::configure(QString owner, QString human, Loader loader) {
-    nextRoster_ = 0;
-    inbox_.reset();
-    nativePeers_ = {};
-    nativeGrants_ = {};
-    loader_ = std::move(loader);
     ++generation_;
-    ++refreshID_;
     owner_ = owner;
     human_ = human;
     pending_.clear();
-    waitingForRoster_.clear();
-    refreshing_ = false;
     devices_.clear();
     rooms_.clear();
     downloading_.clear();
@@ -89,13 +80,11 @@ void StudioSessions::configure(QString owner, QString human, Loader loader) {
     reading_ = false;
     root_.clear();
     const auto base = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-    if (owner.isEmpty() || human.isEmpty() || base.isEmpty())
-        return;
-    root_ = base + "/Studio/" + digest(owner + "/" + human);
-    if (!QDir().mkpath(root_))
-        root_.clear();
-    if (relay_ && loader_ && !root_.isEmpty())
-        QTimer::singleShot(1000,this,[this,g=generation_]{poll(g);});
+    if (!owner.isEmpty() && !human.isEmpty() && !base.isEmpty()) {
+        root_ = base + "/Studio/" + digest(owner + "/" + human);
+        if (!QDir().mkpath(root_)) root_.clear();
+    }
+    channel_->configure(owner, human, root_.isEmpty() ? Loader{} : std::move(loader));
 }
 
 bool StudioSessions::active(const QString& device) const {
@@ -108,69 +97,28 @@ QString StudioSessions::key(const QString& device, const QString& session) const
     return digest(owner_ + "/" + human_ + "/" + device + "/" + peer.im + "/" + session + suffix);
 }
 void StudioSessions::refresh() {
-    if (root_.isEmpty() || !loader_) {
-        notice_ = tr("请先登录 MaiChat");
-        emit changed();
-        return;
-    }
-    const auto serial = ++refreshID_;
-    refreshing_ = true;
     notice_ = tr("正在获取授权设备…");
     emit changed();
-    loader_([self = QPointer<StudioSessions>(this), serial](QJsonObject data, QString error) {
-        if (!self || self->refreshID_ != serial)
-            return;
-        self->refreshing_ = false;
-        const auto buffered = std::exchange(self->waitingForRoster_, {});
-        self->updateRoster(data, error);
-        for (const auto& resume : buffered) {
-            if (!self || self->refreshID_ != serial)
-                break;
-            resume();
-        }
-    });
+    channel_->refresh();
 }
 
-void StudioSessions::updateRoster(const QJsonObject& r, const QString& error) {
-    if (!error.isEmpty() || r["app_id"] != "maistudio" || r["owner_id"] != owner_ || r["human"] != human_ ||
-        r["mock"].toBool() || !r["devices"].isArray()) {
+void StudioSessions::updateRoster(const WorkstationChannel::Roster& fresh, const QString& error) {
+    if (!error.isEmpty()) {
         devices_.clear();
-        installRelay();
         pending_.clear();
         selected_.clear();
         device_.clear();
         rooms_.clear();
-        notice_ = error.isEmpty() ? tr("无法验证授权设备，请刷新") : error;
+        notice_ = error;
         emit changed();
         return;
     }
-    QMap<QString, Device> fresh;
-    QSet<QString> peers;
-    for (auto item : r["devices"].toArray()) {
-        const auto obj = item.toObject();
-        const auto id = obj["device_id"].toString(), im = obj["im_user_id"].toString();
-        const auto expires = obj["expires"].toInteger();
-        if (expires <= now())
-            continue;
-        const auto route=maiim_resolve_route("studio",obj["transport"].toString().toUtf8().constData(),"custom",0);
-        const auto grant=obj["grant_id"].toString();
-        if (route==MaiIMUnsupported || (r["delivery_version"].toInt()>=2 && !validId(grant)) ||
-            !validId(id) || !validId(im) || im == human_ ||
-            QStringList{"owner", "catalog", "inbox"}.contains(id) || fresh.contains(id) || peers.contains(im)) {
-            updateRoster({},tr("授权设备信息异常"));
-            return;
-        }
-        fresh.insert(id, {obj["device_name"].toString(), im, obj["platform"].toString(), expires, route==MaiIMNative, grant});
-        peers.insert(im);
-    }
     for (const auto& id : pending_.keys()) {
         if (!fresh.contains(id) || fresh.value(id).im != devices_.value(id).im ||
-            fresh.value(id).native != devices_.value(id).native || fresh.value(id).grant != devices_.value(id).grant)
+            fresh.value(id).grant != devices_.value(id).grant)
             pending_.remove(id);
     }
-    nextRoster_ = now() + 30000;
     devices_ = fresh;
-    installRelay();
     for (auto it = rooms_.begin(); it != rooms_.end();) {
         auto dev = it.value()["device"].toString();
         if (!active(dev) || devices_[dev].im != it.value()["im"].toString() || it.key()!=key(dev,it.value()["session"].toString()))
@@ -282,7 +230,7 @@ void StudioSessions::list(const QString& device) {
         }
     };
     QTimer::singleShot(12000, this, fail);
-    sendToDevice(device, encode(f), {}, {}, [fail](Submission status) {
+    channel_->send(device, encode(f), {}, {}, [fail](Submission status) {
         if (status != Submission::Accepted)
             fail();
     });
@@ -350,15 +298,16 @@ QJsonObject StudioSessions::draft() const {
     return rooms_.value(selected_)["draft"].toObject();
 }
 
-void StudioSessions::commitRows(const QString& id, QJsonArray rows, bool incoming) {
+bool StudioSessions::commitRows(const QString& id, QJsonArray rows, bool incoming) {
     if (!rooms_.contains(id))
-        return;
+        return false;
     auto& r = rooms_[id];
     r["rows"] = rows;
     if (incoming && (!reading_ || id != selected_))
         r["unread"] = r["unread"].toInt() + 1;
-    stored_ = persist(id);
+    const bool saved = persist(id);
     emit changed();
+    return saved;
 }
 
 QString StudioSessions::send(QString text, const QString& path, bool image) {
@@ -407,7 +356,7 @@ QString StudioSessions::send(QString text, const QString& path, bool image) {
             QFile::remove(owned);
         return tr("发送前无法保存会话");
     }
-    sendToDevice(
+    channel_->send(
         device_, data, owned, name,
         [self = QPointer<StudioSessions>(this), g = generation_, k, id](Submission status) {
             if (self && self->generation_ == g)
@@ -474,57 +423,52 @@ QList<RemoteIMMessage> StudioSessions::messages() const {
     return result;
 }
 
-void StudioSessions::receive(const QString& login, const QString& sender, const QByteArray& bytes,
-                             const QString& url, const QString& name, qint64 size, const QJsonObject& mail) {
-    if (human_.isEmpty() || login != human_ || bytes.size() > 10000 || !bytes.isValidUtf8())
-        return;
-    if (refreshing_ && devices_.isEmpty()) {
-        if (waitingForRoster_.size() < 128)
-            waitingForRoster_.push_back([this, login, sender, bytes, url, name, size, mail] {
-                receive(login, sender, bytes, url, name, size, mail);
-            });
-        return;
-    }
+StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delivery& item) {
+    const auto& bytes = item.data;
+    const auto& sender = item.sender;
+    const auto& name = item.name;
+    const auto size = item.size;
+    if (human_.isEmpty() || bytes.size() > 10000 || !bytes.isValidUtf8()) return Outcome::Retry;
     const auto payload = QJsonDocument::fromJson(bytes).object();
     const bool file = payload.contains("studio");
     const auto f = file ? payload["studio"].toObject() : payload;
     const auto from = f["from"].toObject(), to = f["to"].toObject();
     // A sibling installation's input is an outgoing timeline row. It can
     // never enter the workstation execution path or an ordinary chat.
-    const bool copy=mail["projection"].toBool();
+    const bool copy=item.projection;
     const auto endpoint=copy?to:from, ownerAddress=copy?from:to;
     const auto dev=endpoint["device"].toString(), session=endpoint["session"].toString();
     const auto id=f["id"].toString(), kind=f["kind"].toString(), text=f["text"].toString();
     const auto reply=f["replyTo"].toString();
     if (from.size()!=2 || to.size()!=2 || ownerAddress["device"]!="owner" || ownerAddress["session"]!="inbox" ||
         f["ns"]!="maistudio.session" || f["v"].toInt()!=1 || !validId(id) || !validId(session) ||
-        !active(dev) || devices_.value(dev).native!=!mail.isEmpty() ||
-        (copy ? (sender!=human_ || kind!="input" || mail["target_grant"]!=devices_[dev].grant)
+        !active(dev) ||
+        (copy ? (sender!=human_ || kind!="input")
               : devices_.value(dev).im!=sender) ||
         text.trimmed().isEmpty() || text.toUtf8().size()>8000 || (f.contains("replyTo") && !validId(reply))) {
-        stored_=false;
-        return;
+        return Outcome::Retry;
     }
     if (!file && kind == "changed" && reply.isEmpty() && session == "catalog") {
         if (dev == device_ && !pending_.contains(dev))
             list(dev);
-        return;
+        return Outcome::Stored;
     }
     if (!file && (kind == "session" || kind == "end")) {
         if (!pending_.contains(dev) || pending_[dev].id != reply)
-            return;
+            return Outcome::Stored;
         if (kind == "session") {
             if (session != "catalog")
                 pending_[dev].entries[session] = text.left(120);
-            return;
+            return Outcome::Stored;
         }
         if (session != "catalog")
-            return;
-        const auto entries = pending_.take(dev).entries;
+            return Outcome::Stored;
+        const auto entries = pending_[dev].entries;
+        bool saved = true;
         for (auto it = rooms_.begin(); it != rooms_.end(); ++it) {
             if (it.value()["device"] == dev && !entries.contains(it.value()["session"].toString())) {
                 it.value()["archived"] = true;
-                persist(it.key());
+                if (!persist(it.key())) saved = false;
             }
         }
         for (auto it = entries.cbegin(); it != entries.cend(); ++it) {
@@ -535,30 +479,28 @@ void StudioSessions::receive(const QString& login, const QString& sender, const 
             room["session"] = it.key();
             room["title"] = it.value();
             room["archived"] = false;
-            persist(k);
+            if (!persist(k)) saved = false;
         }
+        if (!saved) return Outcome::Retry;
+        pending_.remove(dev);
         if (dev == device_)
             notice_ = entries.isEmpty() ? tr("电脑上暂无会话") : QString();
         emit changed();
-        return;
+        return Outcome::Stored;
     }
     if (session == "catalog")
-        return;
+        return Outcome::Stored;
     const auto k = key(dev, session);
     auto rows = rooms_.value(k)["rows"].toArray();
     const int index = requestRow(rows, reply);
     if (!copy && index < 0 && !(file && !f.contains("replyTo"))) {
         // A result can beat an input whose attachment is still downloading.
-        stored_=false;
-        if (file && !mail.isEmpty()) postpone(mail["id"].toString());
-        return;
+        return Outcome::Retry;
     }
     for (auto entry : rows) {
         const auto item = entry.toObject();
         if ((item["out"].toBool()==copy && item["id"]==id) || item["lastEvent"]==id) {
-            stored_=persist(k);
-            if (file && !mail.isEmpty() && stored_) acknowledge(mail["id"].toString());
-            return;
+            return persist(k) ? Outcome::Stored : Outcome::Retry;
         }
     }
     QJsonObject incoming{{"id", id}, {"text", text}, {"time", now()}, {"replyTo", reply}};
@@ -569,29 +511,28 @@ void StudioSessions::receive(const QString& login, const QString& sender, const 
             if (!rooms_.contains(k))
                 rooms_[k]={{"device",dev},{"session",session},{"title",session},{"im",devices_[dev].im}};
             rows.append(incoming);
-            commitRows(k,rows,false);
-            return;
+            return commitRows(k,rows,false) ? Outcome::Stored : Outcome::Retry;
         }
     }
     if (file) {
         const auto info = payload["attachment"].toObject();
         const auto type = info["kind"].toString();
-        if ((!copy && kind != "attachment") || (mail.isEmpty() && bytes.size() > 1000) || payload["origin"] != (copy?"human":"machine") ||
+        if ((!copy && kind != "attachment") || payload["origin"] != (copy?"human":"machine") ||
             payload["namespace"] != "multi-ai-code" || payload["version"].toInt() != 2 ||
             info["name"] != name || info["size"].toInteger() != size || !validFile(name, size, type) ||
-            url.isEmpty())
-            return;
+            !item.download)
+            return Outcome::Retry;
         const auto token = k + "/" + digest(id);
         if (downloading_.contains(token))
-            return;
+            return Outcome::Retry;
         const auto target = root_ + "/" + token + "/" + name;
         if (!QDir().mkpath(QFileInfo(target).absolutePath()))
-            return;
+            return Outcome::Retry;
         downloading_.insert(token);
         incoming["path"] = target;
         incoming["attachment"] = info;
         auto finished = [self = QPointer<StudioSessions>(this), g = generation_, k, token, dev, sender, session, target,
-             name, type, size, incoming, mail, copy, grant=devices_[dev].grant](bool ok, const QString&) {
+             name, type, size, incoming, settle=item.settle, copy, grant=devices_[dev].grant](bool ok) {
                 if (!self || g != self->generation_)
                     return;
                 self->downloading_.remove(token);
@@ -600,7 +541,7 @@ void StudioSessions::receive(const QString& login, const QString& sender, const 
                 if (!ok || QFileInfo(target).size() != size ||
                     (type == "image" && !imageMatches(target, name))) {
                     QFile::remove(target);
-                    if (!mail.isEmpty()) self->postpone(mail["id"].toString());
+                    if (settle) settle(false);
                     else emit self->problem(tr("未能接收 MaiStudio 附件，请在电脑上重发"));
                     return;
                 }
@@ -609,34 +550,32 @@ void StudioSessions::receive(const QString& login, const QString& sender, const 
                     room = {{"device", dev}, {"session", session}, {"title", session}, {"im", self->devices_[dev].im}};
                 auto latest = room["rows"].toArray();
                 latest.append(incoming);
-                self->commitRows(k, latest, !copy);
-                if (!mail.isEmpty() && self->stored_) self->acknowledge(mail["id"].toString());
+                const bool stored = self->commitRows(k, latest, !copy);
+                if (settle) settle(stored);
             };
-        if (mail.isEmpty()) client_.downloadStudio(url,target,size,finished);
-        else if (inbox_) drive(inbox_->DownloadFile({encode(mail).toStdString()}),target,
-            [finished](QJsonObject,QString error){ finished(error.isEmpty(),error); });
-        return;
+        item.download(target, finished);
+        return Outcome::Downloading;
     }
     auto request = rows[index].toObject();
     const auto previous = request["status"].toString();
     if (previous == "result" || previous == "error")
-        return;
+        return Outcome::Stored;
     const bool terminal = kind == "result" || kind == "error";
     if (terminal) {
         request["status"] = kind;
         rows.append(incoming);
     } else if (kind == "receipt") {
         if (previous != "sending" && previous != "sent" && previous != "failed" && previous != "unknown")
-            return;
+            return Outcome::Stored;
         request["status"] = kind;
     } else if (kind == "progress") {
         const auto state = QJsonDocument::fromJson(text.toUtf8()).object()["state"].toString();
         if (!QStringList{"running", "item", "approval", "question"}.contains(state))
-            return;
+            return Outcome::Stored;
         request["status"] = state;
     } else
-        return;
+        return Outcome::Stored;
     request["lastEvent"] = id;
     rows[index] = request;
-    commitRows(k, rows, terminal);
+    return commitRows(k, rows, terminal) ? Outcome::Stored : Outcome::Retry;
 }
