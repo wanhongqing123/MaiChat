@@ -996,3 +996,22 @@ Qt 和 iOS 本地运行时显式设置 `MAICHAT_IM_TRANSPORT=maiim` 选择普通
 查询操作有 history、conversations、unread、mark-read 和 receipts。before 只接受本账号对应会话页内的消息 ID，through 为已读位置。upload 和 download 复用已有对象签发，客户端直传。消息服务只接收元数据及对象 ID。签发能力、前缀权限和存储生命周期需独立验证，消息历史有效期不保证对象仍可下载。
 
 执行 `node --test services/auth/maiim-chat*.test.js` 可以在内存库复测。将 MaiChat/MaiIM/tests/ChatRoundTrip.cpp 链接本机的 MaiIM 静态库，然后执行 `node services/auth/maiim-chat-roundtrip.js <本地测试程序路径>` 可对照两个账号的 SDK 请求与 SQLite 状态。生产开放前仍需接入正式群权限和账号数据清理流程、验证容量限制及联调各端，不能以本地测试替代。
+
+### 好友定向转交的本地验收
+
+默认关闭。测试账号服务需要提供 `POST /v1/friends/relationship`。该接口校验双方当前关系，返回好友账号 ID 和关系代次，删除后重新添加好友会更换代次。它不授予执行权限。旧的 `friends/session-access` 和 `session-sync/friend-session` 保持关闭。
+
+在独立消息进程配置 `MAIIM_SESSION_RELAY_ENABLED=1`，自研普通单聊同时使用 `MAIIM_CHAT_ENABLED=1`。Qt 和 iOS 测试启动时使用 `MAICHAT_SESSION_RELAY=1`，双方的 `MAICHAT_IM_TRANSPORT` 选同一条线路。运行中不切线。未配置这些开关的客户端和服务保持原行为。
+
+以下操作均使用登录账号向 `/v1/session-sync/im/relay/` 发送 POST，请求带启动时确定的 transport。登录、好友、目标和授权变化时重新校验。
+
+| 操作 | 用途 |
+| --- | --- |
+| grant / list / revoke | B 向好友 A 授权 15 分钟，限定单个转交安装、目标登录和会话代次。A 只看到别名、共享引用及到期时间。B 可撤销 |
+| prepare | A 提交稳定操作 ID、文字、共享引用和可选本机来源会话。只返回由 A 经单聊发给 B 的 input 包。重复请求不创建新任务 |
+| receive | 用单聊回调给出的真实发送者核对原始包。B 侧事务认领并复用 session.submit 或 session.invoke。A 侧的回程包只做展示 |
+| pending / confirm | B 查询待回传的 receipt、result 或 error，按相同单聊线路发送，成功后确认对应 ID。确认丢失按原 ID 去重 |
+
+输入只允许文字，结果只取与宿主确认的执行轮次相同、已完成的助手文字。无可靠轮次就不猜测结果。撤权时取消尚未被取走的输入，已经开始的工作不能由撤权推断成未执行。正式环境切换之前还需独立确认访问范围和账号数据维护。
+
+从仓库根目录执行 `node --test services/auth/maiim-relay.test.js services/auth/maiim-relay-process.test.js services/auth/account-friends.test.js`。进程测试使用回环 HTTP、隔离账号服务和 SQLite，不需要真实用户凭据。

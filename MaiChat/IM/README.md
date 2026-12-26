@@ -45,4 +45,6 @@ cmake --build .cache/im-contract
 ctest --test-dir .cache/im-contract --output-on-failure
 ```
 
-[目标类图](../../docs/design/im-contract-01.svg)描述完整规划。接口按能力逐项接入，例如当前桌面对接的第三方适配器尚未向统一接口提供完整的云历史和未读查询，调用会得到 Unsupported。现有本地历史读取仍由原有 SQLite 存储提供。
+[目标类图](../../docs/design/im-contract-01.svg)描述完整规划。桌面两种实现已提供会话页、总未读和历史读取。腾讯的翻页锚点只在当前登录和当前会话中有效，历史读取不触发实时消息、下载和会话执行。已读范围、媒体、好友和群管理仍有提供者差异，不支持的能力返回 Unsupported。
+
+[跨账号文字转交](../../docs/diagnostics/2026-12-27-session-relay.md)通过同一单聊接口传递自定义包。普通聊天和历史回放不会自动触发转交。账号侧校验好友关系，消息侧校验共享授权和队列认领。两边都要使用对应的服务版本。
