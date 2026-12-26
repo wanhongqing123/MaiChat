@@ -170,10 +170,14 @@ struct DesktopLoginApprovalView: View {
                 .frame(width: compact ? 70 : 96, height: compact ? 70 : 96)
                 .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 24))
             VStack(spacing: 8) {
-                Text(studio ? "确认登录 MaiStudio" : "确认电脑登录")
-                    .font((compact ? AppTypography.heading : AppTypography.title))
+                // The navigation title already names Studio. Prioritize the
+                // actual target and keep the grant duration beside its scope.
+                let platform = info.platform == "mac" ? "Mac" : info.platform.capitalized
+                Text(studio ? "\(info.deviceName ?? "") · \(platform)" : "确认电脑登录")
+                    .font(studio || compact ? AppTypography.heading : AppTypography.title)
+                    .multilineTextAlignment(.center)
                     .foregroundStyle(RemoteIMStyle.textPrimary)
-                Text(studio ? "\(info.deviceName ?? "") · \(info.platform == "mac" ? "Mac" : info.platform.capitalized)\n授权此设备通过 IM 收发 Studio 会话消息，有效期 1 小时。"
+                Text(studio ? "允许收发会话消息 1 小时"
                      : "正在登录 \(info.platform == "mac" ? "Mac" : "Windows") 版 MaiChat")
                     .multilineTextAlignment(.center)
                     .font(AppTypography.detail)
@@ -186,15 +190,18 @@ struct DesktopLoginApprovalView: View {
         info: MaiChatDesktopLoginRequestInfo, expiresAt: Date, compact: Bool
     ) -> some View {
         VStack(spacing: compact ? 6 : 12) {
-            Text("请比对电脑上显示的 6 位核对码")
-                .font(AppTypography.detail)
-                .foregroundStyle(RemoteIMStyle.textSecondary)
+            if !studio {
+                Text("请比对电脑上显示的 6 位核对码")
+                    .font(AppTypography.detail)
+                    .foregroundStyle(RemoteIMStyle.textSecondary)
+            }
             Text(info.displayCode)
                 .font((compact ? AppTypography.display : AppTypography.hero).monospaced())
                 .tracking(compact ? 3 : 5)
                 .foregroundStyle(RemoteIMStyle.textPrimary)
                 .accessibilityIdentifier("desktop-login-code")
-            Text("剩余 \(max(0, Int(ceil(expiresAt.timeIntervalSince(now))))) 秒")
+            let seconds = max(0, Int(ceil(expiresAt.timeIntervalSince(now))))
+            Text(studio ? "请与电脑核对 · 剩余 \(seconds) 秒" : "剩余 \(seconds) 秒")
                 .font(AppTypography.detail)
                 .foregroundStyle(RemoteIMStyle.textSecondary)
         }
@@ -225,7 +232,7 @@ struct DesktopLoginApprovalView: View {
             .disabled(isDeciding)
             .accessibilityIdentifier("desktop-login-approve")
 
-            Button("取消本次登录") {
+            Button(studio ? "取消登录" : "取消本次登录") {
                 decide(id: id, info: info, expiresAt: expiresAt, approve: false)
             }
             .font(AppTypography.body.weight(.medium))

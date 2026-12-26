@@ -631,6 +631,30 @@ final class AIAssistantUITests: XCTestCase {
         echo.name = "creator-video-echo"; echo.lifetime = .keepAlways; add(echo)
     }
 
+    @MainActor func testIMScreenshotQuickSendStillUsesSelectedPeer() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--owned-local-history-navigation-ui-test", "--composer-camera-test",
+                               "--owned-screenshot-quick-send", "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        let peer = app.buttons["im-conversation-sim-friend-a"]
+        XCTAssertTrue(peer.waitForExistence(timeout: 12))
+        peer.tap()
+        let capture = app.buttons["owned-take-screenshot"]
+        XCTAssertTrue(capture.waitForExistence(timeout: 6))
+        capture.tap()
+        let quick = app.buttons["发送刚刚的截图"]
+        XCTAssertTrue(quick.waitForExistence(timeout: 6))
+        let counter = app.staticTexts["owned-camera-delivery"]
+        XCTAssertEqual(counter.label, "0")
+        quick.tap()
+        let receipt = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == '1 sim-friend-a image'"),
+                                               object: counter)
+        XCTAssertEqual(XCTWaiter.wait(for: [receipt], timeout: 6), .completed)
+        XCTAssertTrue(quick.waitForNonExistence(timeout: 5))
+    }
+
     @MainActor func testCreatorScreenshotQuickSendPreservesDraft() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -1205,7 +1229,8 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertTrue(creator.waitForExistence(timeout: 15))
         creator.tap()
         let before = app.staticTexts["截图前的说明"]
-        let after = app.staticTexts["截图后的说明"]
+        // The last fragment shares its accessibility label with the timestamp.
+        let after = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "截图后的说明")).firstMatch
         XCTAssertTrue(before.waitForExistence(timeout: 10))
         let bubble = app.buttons["remote-im-message-image"]
         let rendered = bubble.waitForExistence(timeout: 8)
@@ -2075,6 +2100,7 @@ final class AIAssistantUITests: XCTestCase {
         image.tap()
         let fullScreen = app.images["agent-image-preview"]
         XCTAssertTrue(fullScreen.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3))
         fullScreen.tap()
         XCTAssertTrue(outgoing.waitForNonExistence(timeout: 12))
         XCTAssertTrue(app.buttons["remote-im-message-image"].firstMatch.waitForExistence(timeout: 5))

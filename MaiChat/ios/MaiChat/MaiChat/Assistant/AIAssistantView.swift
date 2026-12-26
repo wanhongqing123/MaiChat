@@ -446,6 +446,9 @@ struct AIAssistantView: View {
         .onPreferenceChange(AIImageSourceFramesKey.self) { if hostsImagePreview { imageSources.update($0) } }
         .statusBarHidden(hostsImagePreview && model.previewImage != nil)
         .onChange(of: model.previewImage?.filePath) { path in
+            // The full-screen layer shares the window with the keyboard.
+            // Resign on entry so it cannot cover the local image preview.
+            if path != nil && isActive { composerFocusController.dismiss() }
             MaiCloudDriveAgentPlaybackCache.shared.previewChanged(to: path)
         }
         .background {

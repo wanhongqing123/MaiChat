@@ -23,7 +23,9 @@ final class DesktopLoginUITests: XCTestCase {
         for approve in [false, true] {
             let bytes = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
             let base = ["app_id":"maistudio", "device_id":UUID().uuidString]
-            let r = try await post("request", base.merging(["platform":"mac", "device_name":"MacBook Pro",
+            let platform = approve ? "mac" : "windows"
+            let name = approve ? "MacBook Pro" : "Office PC"
+            let r = try await post("request", base.merging(["platform":platform, "device_name":name,
                 "code_challenge":b64(Data(SHA256.hash(data: bytes)))]) { _, b in b })
             let id = try XCTUnwrap(r["request_id"] as? String)
             let app = XCUIApplication()
@@ -38,8 +40,12 @@ final class DesktopLoginUITests: XCTestCase {
             let code = app.staticTexts["desktop-login-code"]
             guard code.waitForExistence(timeout: 10) else { XCTFail("code unavailable"); return }
             XCTAssertTrue(code.label == r["display_code"] as? String)
-            XCTAssertTrue(app.staticTexts["确认登录 MaiStudio"].exists)
+            XCTAssertFalse(app.staticTexts["确认登录 MaiStudio"].exists)
+            XCTAssertTrue(app.staticTexts[approve ? "MacBook Pro · Mac" : "Office PC · Windows"].exists)
+            XCTAssertTrue(app.staticTexts["允许收发会话消息 1 小时"].exists)
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "请与电脑核对")).firstMatch.exists)
             let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = "studio-approval-" + platform
             shot.lifetime = .keepAlways
             add(shot)
             app.buttons[approve ? "desktop-login-approve" : "desktop-login-deny"].tap()
