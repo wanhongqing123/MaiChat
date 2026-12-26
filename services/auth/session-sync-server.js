@@ -545,10 +545,13 @@ function start(env = process.env) {
     storage:require('./storage-signer-client').studioStorageFromEnv(env)
   } : null;
   // Opt-in parallel testing never changes existing Tencent conversations.
+  const trialAccounts=require('./maiim-trial').trialAccounts(env.MAIIM_TRIAL_ACCOUNTS);
+  if (trialAccounts && env.MAIIM_CHAT_GROUPS && env.MAIIM_CHAT_GROUPS!=='{}')
+    throw Error('Trial groups must be created by participating accounts');
   const chat = env.MAIIM_CHAT_ENABLED === '1' ? {friendAccess,
     storage:require('./storage-signer-client').studioStorageFromEnv(env),
     groupMembers:require('./maiim-chat').chatDirectory(JSON.parse(env.MAIIM_CHAT_GROUPS || '{}'))} : null;
-  const service = createSessionSyncService({ db, authorize, friendAccess, studio, chat,
+  const service = createSessionSyncService({ db, authorize, friendAccess, studio, chat, trialAccounts,
     relay:env.MAIIM_SESSION_RELAY_ENABLED==='1' ? {friendAccess} : null });
   // Roll back framing independently of the durable input/receipt ledger.
   const {sessionPush,appleProvider}=require('./maiim-push');

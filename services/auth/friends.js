@@ -6,7 +6,16 @@ const { randomUUID } = require('node:crypto');
 function json(statusCode, body) { return { statusCode, body }; }
 function pair(a, b) { return a < b ? [a, b] : [b, a]; }
 
-function createFriendService({ db, now, normalizePhone, lookupTimes }) {
+function createFriendService({ db, now, normalizePhone, lookupTimes,
+                               trialAccounts=require('./maiim-trial').trialAccounts(process.env.MAIIM_TRIAL_ACCOUNTS) }) {
+  // Some earlier installations predate the friendship generation table.
+  // Reuse the store schema without modifying any existing friendship.
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='friend_session_epochs'").get())
+    db.exec(`CREATE TABLE IF NOT EXISTS friend_session_epochs (
+      left_user_id TEXT NOT NULL, right_user_id TEXT NOT NULL, epoch TEXT NOT NULL UNIQUE,
+      PRIMARY KEY(left_user_id,right_user_id),
+      FOREIGN KEY(left_user_id,right_user_id) REFERENCES friendships(left_user_id,right_user_id)
+        ON DELETE CASCADE)`);
   function resolve(query) {
     if (typeof query !== 'string' || query.length > 64) return null;
     const phone = normalizePhone(query);
@@ -116,7 +125,7 @@ function createFriendService({ db, now, normalizePhone, lookupTimes }) {
   const relationship = db.transaction((owner,im)=>{
     if (typeof im!=='string' || !im || im.length>128) return json(400,{error:'Invalid peer'});
     const user=db.prepare('SELECT id, account_id FROM users WHERE im_user_id=? AND disabled_at IS NULL').get(im);
-    if (!user || user.id===owner) return json(404,{error:'Peer unavailable'});
+    if (!user || user.id===owner || (trialAccounts && !trialAccounts.has(user.account_id))) return json(404,{error:'Peer unavailable'});
     const ids=pair(owner,user.id);
     if (!db.prepare('SELECT 1 FROM friendships WHERE left_user_id=? AND right_user_id=?').get(...ids))
       return json(404,{error:'Peer unavailable'});
@@ -129,8 +138,10 @@ function createFriendService({ db, now, normalizePhone, lookupTimes }) {
 
   function handle(method, path, body, session) {
     // Disable the grant at the authority too, including requests from older sync nodes.
-    if (method==='POST' && path==='/v1/friends/relationship')
+    if (method==='POST' && path==='/v1/friends/relationship') {
+      if (trialAccounts && !trialAccounts.has(session.account_id)) return json(404,{error:'Peer unavailable'});
       return relationship.immediate(session.user_id,body?.peer_im_id);
+    }
     if (method === 'POST' && path === '/v1/friends/session-access') return json(404, {error:'Friend sessions are disabled'});
     if (method === 'GET' && path === '/v1/friends') return listFriends(session.user_id);
     if (method === 'GET' && path === '/v1/friends/requests')

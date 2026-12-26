@@ -125,7 +125,10 @@ function validQuestionMessages(value) {
       (part.error === undefined || typeof part.error === 'string')));
 }
 
-function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=false, onRoomChange,studio,chat,relay }) {
+function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=false, onRoomChange,studio,chat,relay,trialAccounts }) {
+  const {restrictTrial}=require('./maiim-trial');
+  chat=restrictTrial(chat,trialAccounts);
+  relay=restrictTrial(relay,trialAccounts);
   // One message database and writer for Session, connector and Studio.
   // Workstation grants are deliberately not normal account sessions.
   const ordinary = chat && require('./maiim-chat').createChat({
@@ -627,6 +630,8 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
       return reply(403, { error: 'An updated device login is required' });
     const url = new URL(path, 'http://localhost');
     cleanup();
+    if (url.pathname.startsWith('/v1/session-sync/im/') && trialAccounts && !trialAccounts.has(principal.accountId))
+      return reply(404,{error:'IM lane unavailable'});
     if (method==='POST' && url.pathname.startsWith('/v1/session-sync/im/relay/')) {
       if (!forwarding || principal.peerSource) return reply(404,{error:'Session relay unavailable'});
       return forwarding.handle(url.pathname.slice('/v1/session-sync/im/relay/'.length),body,principal,headers);
