@@ -144,6 +144,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     private static final int REQUEST_FRIEND_SCAN = 1011;
     private static final int REQUEST_SCREEN_SHARE = 1012;
     private static final int REQUEST_CLOUD_DRIVE_MEDIA = 1013;
+    private StudioDialog studioDialog;
     private static final int REQUEST_PICK_AVATAR = 1014;
     private static final String TAG = "MaiChat.notify";
     private static final String MESSAGE_CHANNEL_ID = "maichat-new-messages";
@@ -519,6 +520,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     @Override
     protected void onDestroy() {
         destroyed = true;
+        if (studioDialog != null) studioDialog.dismiss();
         if (networkRouter != null) networkRouter.close();
         clearAvatarSelection();
         closeSettingsSubpages();
@@ -632,13 +634,13 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         if (!activityInForeground) { pendingStateRefresh = true; return; }
         runOnUiThread(() -> {
             if (loginSubmitting) {
-                if (session.connectionState() == TencentIMClient.ConnectionState.CONNECTED) {
+                if (session.connectionState() == RemoteIMClient.ConnectionState.CONNECTED) {
                     loginSubmitting = false;
                     showInitialLogin = false;
                     loginError = "";
                     requestNotificationPermissionIfNeeded();
                     openPendingNotificationConversationIfPossible();
-                } else if (session.connectionState() == TencentIMClient.ConnectionState.FAILED) {
+                } else if (session.connectionState() == RemoteIMClient.ConnectionState.FAILED) {
                     loginSubmitting = false;
                     showInitialLogin = true;
                     loginError = session.connectionDetail();
@@ -686,6 +688,12 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == StudioDialog.PICK_FILE || requestCode == StudioDialog.PICK_PHOTO
+                || requestCode == StudioDialog.SAVE_FILE) {
+            if (studioDialog != null && studioDialog.isShowing())
+                studioDialog.picked(requestCode, resultCode == RESULT_OK && data != null ? data.getData() : null);
+            return;
+        }
         if (requestCode == REQUEST_PICK_AVATAR) {
             String identity = pendingAvatarIdentity;
             pendingAvatarIdentity = null;
@@ -2031,7 +2039,11 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             if (activeGroupId != null) session.setGroupConversationVisible(activeGroupId, false);
             activeGroupId = null;
             render();
-            if (tab == RemoteIMTab.CONTACTS) session.refreshAcceptedFriends();
+            if (tab == RemoteIMTab.CONTACTS) {
+                session.refreshAcceptedFriends();
+                StudioChannel studio = session.studio();
+                if (studio != null) studio.refresh();
+            }
         });
         return button;
     }
@@ -3619,6 +3631,19 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         rows.addView(requests, matchWrap());
         LinearLayout friends = new LinearLayout(this);
         friends.setOrientation(LinearLayout.VERTICAL);
+        StudioChannel studio = session.studio();
+        if (studio != null) {
+            String nickname = session.nickname().trim();
+            StudioContactRows devices = new StudioContactRows(this, studio,
+                nickname.isEmpty() ? session.accountId() : nickname, device -> {
+                    if (!studio.current() || studioDialog != null) return;
+                    StudioDialog next = new StudioDialog(this, studio);
+                    next.setOnDismissListener(ignored -> { if (studioDialog == next) studioDialog = null; });
+                    next.showDevice(device);
+                    if (next.isShowing()) studioDialog = next;
+                }, () -> renderContactRows(friends));
+            rows.addView(devices, 0, matchWrap());
+        }
         rows.addView(friends, matchWrap());
         ScrollView scroll = new ScrollView(this);
         scroll.addView(rows, matchWrap());
@@ -3636,9 +3661,20 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
 
     private void renderContactRows(LinearLayout rows) {
         rows.removeAllViews();
-        List<RemoteIMContact> contacts = session.acceptedFriends();
+        List<RemoteIMContact> contacts = new ArrayList<>(session.acceptedFriends());
+        StudioChannel studio = session.studio();
+        boolean hasDevices = false;
+        if (studio != null) {
+            // A managed device must never expose ordinary friend deletion or chat actions.
+            java.util.Set<String> peers = new java.util.HashSet<>();
+            for (StudioInbox.Device device : studio.inbox.devices.values()) {
+                peers.add(device.peer);
+                if (device.active()) hasDevices = true;
+            }
+            contacts.removeIf(contact -> peers.contains(contact.userId()));
+        }
         List<String> groups = session.chatState().contactGroups();
-        if (contacts.isEmpty() && groups.isEmpty()) {
+        if (contacts.isEmpty() && groups.isEmpty() && !hasDevices) {
             rows.addView(emptyState("◎", "暂无联系人", "添加好友账号后即可开始聊天。"), match(dp(280)));
             return;
         }
@@ -4717,7 +4753,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             && session.isAvatarChangeIdentityCurrent(avatarUploadIdentity);
         if (selfAvatarProgress != null) selfAvatarProgress.setVisibility(savingAvatar ? View.VISIBLE : View.GONE);
         if (selfAvatarRow != null) selfAvatarRow.setEnabled(!savingAvatar
-            && session.connectionState() == TencentIMClient.ConnectionState.CONNECTED);
+            && session.connectionState() == RemoteIMClient.ConnectionState.CONNECTED);
         if (selfNameLabel != null) selfNameLabel.setText(mePage == MePage.PROFILE
             ? (session.nickname().isEmpty() ? "未设置" : session.nickname()) : profile.displayName());
         if (selfAccountLabel != null) selfAccountLabel.setText(session.accountId());
@@ -4810,7 +4846,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     /** 只申请用户选中的图片 URI，避免为换头像索取整个相册权限。 */
     private void chooseAvatar() {
         if (destroyed || avatarUploadIdentity != null) return;
-        if (session.connectionState() != TencentIMClient.ConnectionState.CONNECTED) {
+        if (session.connectionState() != RemoteIMClient.ConnectionState.CONNECTED) {
             toast("消息连接恢复后可更换头像");
             return;
         }
@@ -6939,7 +6975,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             ViewGroup.LayoutParams.MATCH_PARENT
         ));
         if (!contact.avatarUrl().isEmpty()
-                && session.connectionState() == TencentIMClient.ConnectionState.CONNECTED) {
+                && session.connectionState() == RemoteIMClient.ConnectionState.CONNECTED) {
             ImageView image = new ImageView(this);
             image.setScaleType(ImageView.ScaleType.CENTER_CROP);
             image.setBackground(MaiChatTheme.rounded(Color.TRANSPARENT, 10, this));
@@ -6950,7 +6986,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             ));
             AvatarImageLoader.load(contact.avatarUrl(), image);
         }
-        if (session.presenceStatus(contact.userId()) == TencentIMClient.PresenceStatus.ONLINE) {
+        if (session.presenceStatus(contact.userId()) == RemoteIMClient.PresenceStatus.ONLINE) {
             View dot = new View(this);
             dot.setBackground(MaiChatTheme.bordered(MaiChatTheme.SUCCESS, Color.WHITE, 6, this));
             FrameLayout.LayoutParams dotParams =
@@ -6963,19 +6999,19 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     }
 
     private TextView presenceBadge(String userId) {
-        TencentIMClient.PresenceStatus status = session.presenceStatus(userId);
-        String text = status == TencentIMClient.PresenceStatus.ONLINE
+        RemoteIMClient.PresenceStatus status = session.presenceStatus(userId);
+        String text = status == RemoteIMClient.PresenceStatus.ONLINE
             ? "在线"
-            : status == TencentIMClient.PresenceStatus.OFFLINE ? "离线" : "";
+            : status == RemoteIMClient.PresenceStatus.OFFLINE ? "离线" : "";
         TextView badge = MaiChatTheme.label(
             this,
             text, MaiChatTypographyTokens.Role.METADATA,
-            status == TencentIMClient.PresenceStatus.ONLINE ? MaiChatTheme.SUCCESS : MaiChatTheme.SECONDARY
+            status == RemoteIMClient.PresenceStatus.ONLINE ? MaiChatTheme.SUCCESS : MaiChatTheme.SECONDARY
         );
         badge.setGravity(Gravity.CENTER);
         badge.setPadding(dp(7), 0, dp(7), 0);
         badge.setBackground(MaiChatTheme.rounded(
-            status == TencentIMClient.PresenceStatus.ONLINE
+            status == RemoteIMClient.PresenceStatus.ONLINE
                 ? MaiChatTheme.ACCENT_SOFT
                 : MaiChatTheme.PAGE,
             10,

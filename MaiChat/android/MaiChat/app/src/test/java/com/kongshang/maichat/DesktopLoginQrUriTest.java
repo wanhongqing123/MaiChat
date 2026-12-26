@@ -18,6 +18,16 @@ public class DesktopLoginQrUriTest {
         assertEquals(ID, DesktopLoginQrUri.requestId(URI));
     }
 
+    @Test public void studioAndDesktopCannotApproveEachOthersRequests() {
+        String studio = "maichat://auth/studio?request_id=" + ID;
+        assertEquals(ID, DesktopLoginQrUri.studioRequestId(studio));
+        assertEquals("", DesktopLoginQrUri.requestId(studio));
+        assertEquals("", DesktopLoginQrUri.studioRequestId(URI));
+        assertEquals("", DesktopLoginQrUri.studioRequestId(studio + "&request_id=" + ID));
+        assertEquals("", DesktopLoginQrUri.studioRequestId(studio + "#fragment"));
+        assertEquals("", DesktopLoginQrUri.studioRequestId(studio + "&display_code=000001"));
+    }
+
     @Test public void rejectsCredentialsAndAmbiguousQrCodes() {
         assertEquals("", DesktopLoginQrUri.requestId(URI + "&token=secret"));
         assertEquals("", DesktopLoginQrUri.requestId(URI + "&request_id=" + ID));

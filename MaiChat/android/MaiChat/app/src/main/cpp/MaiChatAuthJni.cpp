@@ -2,6 +2,8 @@
 // 账号、头像和云凭据共用受限的传输核心；各自的 URL 和业务错误仍由 Java 层处理。
 // 传输核心负责系统 CA/代理参数、响应上限、超时和禁止 POST 自动重放。
 #include <curl/curl.h>
+#include <unistd.h>
+#include <cerrno>
 #include <jni.h>
 
 #include <cstring>
@@ -52,6 +54,9 @@ struct CurlHeaders {
 };
 
 struct Transfer {
+    // Borrow the Java-owned descriptor for this curl call only.
+    int sourceFd = -1, destinationFd = -1;
+    size_t transferred = 0;
     const std::vector<unsigned char>* request = nullptr;
     size_t requestOffset = 0;
     size_t headerBytes = 0;
@@ -107,6 +112,13 @@ size_t readRequest(char* destination, size_t size, size_t count, void* opaque) {
     auto* transfer = static_cast<Transfer*>(opaque);
     if (count != 0 && size > SIZE_MAX / count) return CURL_READFUNC_ABORT;
     const size_t capacity = size * count;
+    if (transfer->sourceFd >= 0) {
+        ssize_t n;
+        do { n = read(transfer->sourceFd, destination, capacity); } while (n < 0 && errno == EINTR);
+        if (n < 0) return CURL_READFUNC_ABORT;
+        transfer->transferred += static_cast<size_t>(n);
+        return static_cast<size_t>(n);
+    }
     const size_t remaining = transfer->request->size() - transfer->requestOffset;
     const size_t length = capacity < remaining ? capacity : remaining;
     if (length > 0) {
@@ -123,6 +135,18 @@ size_t receiveBody(char* source, size_t size, size_t count, void* opaque) {
         return 0;
     }
     const size_t length = size * count;
+    if (transfer->destinationFd >= 0) {
+        if (length > transfer->responseLimit - transfer->transferred) return 0;
+        size_t offset = 0;
+        while (offset < length) {
+            const ssize_t n = write(transfer->destinationFd, source + offset, length - offset);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) return 0;
+            offset += static_cast<size_t>(n);
+        }
+        transfer->transferred += length;
+        return length;
+    }
     if (length > transfer->responseLimit - transfer->response.size()) {
         transfer->failure = kTooLarge;
         return 0;
@@ -282,6 +306,8 @@ int checkTransferCurrent(void* opaque, curl_off_t, curl_off_t, curl_off_t, curl_
 }
 
 struct RequestOptions {
+    int studioFd = -1;
+    size_t studioBytes = 0;
     size_t responseLimit = kMaxBodyBytes;
     size_t headerLimit = kMaxHeaderBytes;
     long connectTimeoutMs = 10000;
@@ -329,6 +355,14 @@ RequestResult performCurl(const std::string& url, const std::string& method,
         return {0, CURLE_OUT_OF_MEMORY, kSetup, {}};
 
     Transfer transfer;
+    if (options.studioFd >= 0) {
+        if (method == "PUT") {
+            transfer.sourceFd = options.studioFd;
+            if (!headers.append("x-oss-forbid-overwrite: true")) return {0, CURLE_OUT_OF_MEMORY, kSetup, {}};
+        } else {
+            transfer.destinationFd = options.studioFd;
+        }
+    }
     transfer.request = &request;
     transfer.responseLimit = options.responseLimit;
     transfer.headerLimit = options.headerLimit;
@@ -388,7 +422,7 @@ RequestResult performCurl(const std::string& url, const std::string& method,
         set(CURLOPT_UPLOAD, 1L);
         set(CURLOPT_READFUNCTION, readRequest);
         set(CURLOPT_READDATA, &transfer);
-        set(CURLOPT_INFILESIZE_LARGE, static_cast<curl_off_t>(request.size()));
+        set(CURLOPT_INFILESIZE_LARGE, static_cast<curl_off_t>(options.studioFd >= 0 ? options.studioBytes : request.size()));
     } else {
         set(CURLOPT_HTTPGET, 1L);
     }
@@ -396,6 +430,8 @@ RequestResult performCurl(const std::string& url, const std::string& method,
     // 传输回调一旦达到大小上限就停止接收；随后仍读取已得到的 HTTP 状态，
     // 让业务层能区分令牌被拒绝与成功响应过大。
     output.code = curl_easy_perform(handle.value);
+    if (options.studioFd >= 0 && output.code == CURLE_OK && transfer.transferred != options.studioBytes)
+        output.code = CURLE_PARTIAL_FILE;
     long status = 0;
     if (curl_easy_getinfo(handle.value, CURLINFO_RESPONSE_CODE, &status) == CURLE_OK &&
         status >= 100 && status <= 599)
@@ -552,5 +588,38 @@ extern "C" JNIEXPORT jobject JNICALL Java_com_kongshang_maichat_MaiChatBinaryHtt
     } catch (const std::exception&) {
         if (!env->ExceptionCheck()) throwIOException(env, "上传网络组件执行失败");
         return nullptr;
+    }
+}
+
+// Only the SDK-approved signed object step reaches this entry. No account
+// headers, redirects, buffered whole-file copies or path conversion via JNI.
+extern "C" JNIEXPORT jint JNICALL Java_com_kongshang_maichat_StudioObjects_nativeTransfer(
+    JNIEnv* env, jclass, jstring address, jboolean upload, jint fd, jint bytes,
+    jbyteArray pem, jint proxyType, jstring proxyName, jint proxyPort, jobject current) {
+    try {
+        std::string url, host;
+        std::vector<unsigned char> ca;
+        if (fd < 0 || bytes < 1 || bytes > 20 * 1024 * 1024 || !current ||
+            !copyString(env, address, &url) || url.rfind("https://", 0) != 0 || url.size() > 16384 ||
+            !copyString(env, proxyName, &host) || !copyBytes(env, pem, kMaxCaBytes, &ca) || ca.empty()) return 0;
+        auto cls = env->FindClass("java/util/function/BooleanSupplier");
+        if (!cls) return 0;
+        auto check = env->GetMethodID(cls, "getAsBoolean", "()Z");
+        if (!check) return 0;
+        RequestCancellation cancellation{env, current, check};
+        RequestOptions options;
+        options.accountHeaders = false;
+        options.studioFd = fd;
+        options.studioBytes = bytes;
+        options.cancellation = &cancellation;
+        options.responseLimit = upload ? 8192 : bytes;
+        options.contentType = "application/octet-stream";
+        options.totalTimeoutMs = 120000;
+        const auto result = performCurl(url, upload ? "PUT" : "GET", {}, {}, ca,
+                                        proxyType, host, proxyPort, options);
+        if (result.status >= 300) return static_cast<jint>(result.status);
+        return result.code == CURLE_OK ? static_cast<jint>(result.status) : 0;
+    } catch (...) {
+        return 0;
     }
 }

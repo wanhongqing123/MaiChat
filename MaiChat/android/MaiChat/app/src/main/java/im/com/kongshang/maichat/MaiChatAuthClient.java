@@ -228,12 +228,18 @@ public final class MaiChatAuthClient {
     }
 
     public static final class DesktopRequestInfo {
+        public final String deviceName;
         public final String platform;
         public final String displayCode;
         public final String status;
         public final int expiresIn;
 
         DesktopRequestInfo(String platform, String displayCode, String status, int expiresIn) {
+            this(platform, displayCode, status, expiresIn, "");
+        }
+
+        DesktopRequestInfo(String platform, String displayCode, String status, int expiresIn, String deviceName) {
+            this.deviceName = deviceName;
             this.platform = platform;
             this.displayCode = displayCode;
             this.status = status;
@@ -580,9 +586,55 @@ public final class MaiChatAuthClient {
         return token;
     }
 
+    // A Studio approval never issues or replaces the phone's desktop session.
+    StudioPhone studioPhone(String owner, long generation) {
+        return new StudioPhone((path, method, body) -> {
+            synchronized (MaiChatAuthClient.this) {
+                requireAccountSession(owner, generation);
+                JSONObject response = authenticatedRequest(path, method, body, owner);
+                requireAccountSession(owner, generation);
+                return response;
+            }
+        }, (operation, body) -> studioPost(owner, generation, operation, body));
+    }
+
+    // Auth refresh is scoped to this login. No slow poll holds the UI's
+    // account lock and no failed write is retried on another transport.
+    private StudioPhone.Reply studioPost(String owner, long generation, String operation, JSONObject body)
+            throws Exception {
+        if (!operation.matches("roster|send|poll|ack|defer|upload|download")) throw new IOException("不支持的消息操作");
+        URL endpoint = new URL(BASE_URL + "auth/studio/maiim/" + operation);
+        byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+        String rejected = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            synchronized (this) { requireAccountSession(owner, generation); }
+            String bearer = accessForRequest(owner, rejected);
+            synchronized (this) { requireAccountSession(owner, generation); }
+            MaiChatAuthTransport.Result raw = MaiChatAuthTransport.perform(endpoint, "POST", payload, bearer);
+            synchronized (this) { requireAccountSession(owner, generation); }
+            JSONObject result = new JSONObject();
+            try { result = new JSONObject(new String(raw.body, StandardCharsets.UTF_8)); }
+            catch (org.json.JSONException malformed) {
+                if (raw.status >= 200 && raw.status < 300) throw malformed;
+            }
+            SessionTerminatedException terminated = terminalSessionError(raw.status, result.optString("code"));
+            if (terminated != null) {
+                synchronized (this) {
+                    requireAccountSession(owner, generation);
+                    handleSessionTerminated(terminated);
+                }
+                throw terminated;
+            }
+            if (raw.status != 401 || attempt != 0) return new StudioPhone.Reply(raw.status, result);
+            rejected = bearer;
+        }
+        throw new IOException("登录已过期");
+    }
+
     public synchronized DesktopRequestInfo desktopRequestInfo(String requestId) throws Exception {
         String id = canonicalRequestId(requestId);
         JSONObject response = authenticatedRequest("auth/desktop/request/" + id, "GET", null);
+        if (response.has("app_id")) throw new IOException("电脑登录请求类型不匹配");
         DesktopRequestInfo info = new DesktopRequestInfo(response.getString("platform"),
             response.getString("display_code"), response.getString("status"),
             response.getInt("expires_in"));
@@ -606,7 +658,7 @@ public final class MaiChatAuthClient {
             throw new IOException("桌面登录结果无效，请重试");
     }
 
-    private static String canonicalRequestId(String requestId) throws IOException {
+    static String canonicalRequestId(String requestId) throws IOException {
         if (requestId == null || !requestId.matches(
             "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))
             throw new IOException("不是有效的桌面登录二维码");

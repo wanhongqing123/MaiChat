@@ -65,8 +65,8 @@ public final class DesktopLoginApprovalActivity extends MaiChatBaseActivity {
     private final ExecutorService cameraExecutor = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final AtomicBoolean frameInFlight = new AtomicBoolean();
-    private final BarcodeScanner barcodeScanner = BarcodeScanning.getClient(
-        new BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build());
+    // A QR already supplied by the friend scanner needs only the approval screen.
+    private BarcodeScanner barcodeScanner;
     private MaiChatAuthClient authClient;
     private ProcessCameraProvider cameraProvider;
     private boolean cameraProviderLoading;
@@ -75,6 +75,9 @@ public final class DesktopLoginApprovalActivity extends MaiChatBaseActivity {
     private TextView expiryLabel;
     private volatile State state = State.SCANNING;
     private String requestId = "";
+    private boolean studio;
+    private String deviceName = "";
+    private StudioPhone studioPhone;
     private String displayCode = "";
     private String platform = "";
     private String errorMessage = "";
@@ -112,7 +115,10 @@ public final class DesktopLoginApprovalActivity extends MaiChatBaseActivity {
         getWindow().getDecorView().setSystemUiVisibility(MaiChatTheme.isDark() ? 0
             : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         authClient = MaiChatAuthClient.shared(this);
+        studioPhone = authClient.studioPhone(authClient.accountId(), authClient.accountSessionGeneration());
         if (savedInstanceState != null) {
+            studio = savedInstanceState.getBoolean("studio");
+            deviceName = savedInstanceState.getString("studioDevice", "");
             requestId = savedInstanceState.getString(KEY_REQUEST_ID, "");
             displayCode = savedInstanceState.getString(KEY_DISPLAY_CODE, "");
             platform = savedInstanceState.getString(KEY_PLATFORM, "");
@@ -134,7 +140,7 @@ public final class DesktopLoginApprovalActivity extends MaiChatBaseActivity {
             }
         } else if (openedFromScanner()) {
             // 内部 Intent 仍须复验二维码；合法输入只加载详情，批准沿用原确认按钮。
-            requestId = DesktopLoginQrUri.requestId(getIntent().getStringExtra(EXTRA_QR_URI));
+            requestId = scanId(getIntent().getStringExtra(EXTRA_QR_URI));
             if (requestId.isEmpty()) {
                 state = State.ERROR;
                 errorMessage = "这不是 MaiChat 电脑登录二维码";
@@ -171,6 +177,8 @@ public final class DesktopLoginApprovalActivity extends MaiChatBaseActivity {
 
     @Override protected void onSaveInstanceState(Bundle out) {
         out.putString(KEY_REQUEST_ID, requestId);
+        out.putBoolean("studio", studio);
+        out.putString("studioDevice", deviceName);
         out.putString(KEY_DISPLAY_CODE, displayCode);
         out.putString(KEY_PLATFORM, platform);
         out.putLong(KEY_EXPIRES_AT, expiresAt);
@@ -185,7 +193,7 @@ public final class DesktopLoginApprovalActivity extends MaiChatBaseActivity {
         destroyed = true;
         main.removeCallbacks(tick);
         stopCamera();
-        barcodeScanner.close();
+        if (barcodeScanner != null) barcodeScanner.close();
         cameraExecutor.shutdown();
         io.shutdown();
         super.onDestroy();
@@ -200,7 +208,7 @@ public final class DesktopLoginApprovalActivity extends MaiChatBaseActivity {
             String id = requestId;
             String code = displayCode;
             io.execute(() -> {
-                try { authClient.decideDesktopRequest(id, code, false); }
+                try { submitDecision(id, code, false); }
                 catch (Exception ignored) { /* 未批准的请求会按服务端时限过期。 */ }
             });
         }
@@ -261,6 +269,8 @@ public final class DesktopLoginApprovalActivity extends MaiChatBaseActivity {
             || !hasCameraPermission()) return;
         try {
             cameraProvider.unbindAll();
+            if (barcodeScanner == null) barcodeScanner = BarcodeScanning.getClient(
+                new BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build());
             Preview preview = new Preview.Builder().build();
             preview.setSurfaceProvider(previewView.getSurfaceProvider());
             ImageAnalysis analysis = new ImageAnalysis.Builder()
@@ -302,11 +312,22 @@ public final class DesktopLoginApprovalActivity extends MaiChatBaseActivity {
         });
     }
 
+    private String scanId(String raw) {
+        String id = DesktopLoginQrUri.studioRequestId(raw);
+        studio = !id.isEmpty();
+        return studio ? id : DesktopLoginQrUri.requestId(raw);
+    }
+
+    private void submitDecision(String id, String code, boolean approve) throws Exception {
+        if (studio) studioPhone.decide(id, code, approve);
+        else authClient.decideDesktopRequest(id, code, approve);
+    }
+
     boolean acceptQrUri(String raw) {
         if (destroyed || !active || state != State.SCANNING) return false;
-        String id = DesktopLoginQrUri.requestId(raw);
+        String id = scanId(raw);
         if (id.isEmpty()) {
-            if (scannerHint != null) scannerHint.setText("请扫描 MaiChat 桌面端登录二维码");
+            if (scannerHint != null) scannerHint.setText("请扫描 MaiChat 或 MaiStudio 登录二维码");
             return false;
         }
         requestId = id;
@@ -321,7 +342,7 @@ public final class DesktopLoginApprovalActivity extends MaiChatBaseActivity {
         io.execute(() -> {
             MaiChatAuthClient.DesktopRequestInfo info = null;
             Exception error = null;
-            try { info = authClient.desktopRequestInfo(id); }
+            try { info = studio ? studioPhone.scan(id) : authClient.desktopRequestInfo(id); }
             catch (Exception failure) { error = failure; }
             MaiChatAuthClient.DesktopRequestInfo result = info;
             Exception failure = error;
@@ -348,6 +369,7 @@ public final class DesktopLoginApprovalActivity extends MaiChatBaseActivity {
                     return;
                 }
                 platform = result.platform;
+                deviceName = result.deviceName;
                 displayCode = result.displayCode;
                 expiresAt = SystemClock.elapsedRealtime() + result.expiresIn * 1000L;
                 errorMessage = "";
@@ -370,7 +392,7 @@ public final class DesktopLoginApprovalActivity extends MaiChatBaseActivity {
         String code = displayCode;
         io.execute(() -> {
             Exception error = null;
-            try { authClient.decideDesktopRequest(id, code, approve); }
+            try { submitDecision(id, code, approve); }
             catch (Exception failure) { error = failure; }
             Exception failure = error;
             main.post(() -> {
@@ -411,6 +433,8 @@ public final class DesktopLoginApprovalActivity extends MaiChatBaseActivity {
             return;
         }
         requestId = "";
+        studio = false;
+        deviceName = "";
         displayCode = "";
         platform = "";
         expiresAt = 0;
@@ -443,7 +467,8 @@ public final class DesktopLoginApprovalActivity extends MaiChatBaseActivity {
         back.setContentDescription(openedFromScanner() ? "关闭扫码登录" : "返回设置");
         header.addView(back, new LinearLayout.LayoutParams(dp(40), -1));
         back.setOnClickListener(view -> onBackPressed());
-        TextView title = MaiChatTheme.label(this, "扫码登录桌面端", MaiChatTypographyTokens.Role.HEADING3, MaiChatTheme.TEXT);
+        TextView title = MaiChatTheme.label(this, studio ? "扫码登录 MaiStudio" : "扫码登录桌面端",
+            MaiChatTypographyTokens.Role.HEADING3, MaiChatTheme.TEXT);
         title.setPadding(dp(8), 0, 0, 0);
         header.addView(title, new LinearLayout.LayoutParams(-1, -1));
 
@@ -478,7 +503,8 @@ public final class DesktopLoginApprovalActivity extends MaiChatBaseActivity {
         } else if (state == State.CONFIRM || state == State.DECIDING) {
             renderConfirmation(content);
         } else if (state == State.RESULT) {
-            addTitle(content, approved ? "已批准桌面登录" : "已拒绝桌面登录");
+            String product = studio ? " MaiStudio " : "桌面";
+            addTitle(content, (approved ? "已批准" : "已拒绝") + product + "登录");
             addDetail(content, approved ? "电脑正在完成登录。" : "该二维码已失效。");
             addButton(content, openedFromScanner() ? "完成" : "返回设置", true, this::finish);
         } else if (state == State.ERROR) {
@@ -516,7 +542,8 @@ public final class DesktopLoginApprovalActivity extends MaiChatBaseActivity {
     }
 
     private void renderConfirmation(LinearLayout content) {
-        addTitle(content, "确认电脑登录");
+        addTitle(content, studio ? "确认登录 MaiStudio" : "确认电脑登录");
+        if (studio) addDetail(content, "授权这台设备通过 IM 收发 Studio 会话消息，有效期 1 小时。");
         addDetail(content, "请核对电脑上显示的六位数字，完全一致后再批准。");
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -527,9 +554,12 @@ public final class DesktopLoginApprovalActivity extends MaiChatBaseActivity {
         cardParams.setMargins(0, dp(26), 0, dp(22));
         content.addView(card, cardParams);
         TextView target = MaiChatTheme.label(this,
-            platform.equals("mac") ? "Mac 桌面端" : "Windows 桌面端", MaiChatTypographyTokens.Role.BODY, MaiChatTheme.TEXT);
+            (studio ? deviceName + " · " : "") + (platform.equals("mac") ? "Mac" :
+                platform.equals("linux") ? "Linux" : "Windows") + " 桌面端",
+            MaiChatTypographyTokens.Role.BODY, MaiChatTheme.TEXT);
         target.setGravity(Gravity.CENTER);
-        card.addView(target, new LinearLayout.LayoutParams(-1, dp(36)));
+        target.setMinHeight(dp(36));
+        card.addView(target, new LinearLayout.LayoutParams(-1, -2));
         TextView code = MaiChatTheme.label(this, displayCode, MaiChatTypographyTokens.Role.HERO, MaiChatTheme.LINK);
         code.setGravity(Gravity.CENTER);
         code.setLetterSpacing(0.12f);

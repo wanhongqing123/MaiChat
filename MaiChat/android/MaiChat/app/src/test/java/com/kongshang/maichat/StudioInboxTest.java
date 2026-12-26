@@ -1,0 +1,169 @@
+package com.kongshang.maichat;
+
+import static org.junit.Assert.*;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Before;
+import org.junit.Test;
+
+public class StudioInboxTest {
+    final StudioInbox inbox = new StudioInbox();
+    StudioInbox.Device a, b;
+
+    private JSONObject device(String id, String peer) throws Exception {
+        return new JSONObject().put("device_id",id).put("im_user_id",peer).put("platform","windows")
+            .put("device_name","测试电脑").put("expires",System.currentTimeMillis()+60000);
+    }
+    private JSONObject roster(JSONObject... rows) throws Exception {
+        JSONArray array = new JSONArray();
+        for (JSONObject row : rows) array.put(row);
+        return new JSONObject().put("app_id","maistudio").put("owner_id","account")
+            .put("human","phone").put("devices",array);
+    }
+    @Before public void setup() throws Exception {
+        inbox.install(roster(device("a","im-a"),device("b","im-b")),"account","phone");
+        a = inbox.devices.get("a");
+        b = inbox.devices.get("b");
+    }
+    static JSONObject frame(String device, String session, String id, String kind, String reply, String text)
+        throws Exception {
+        JSONObject o = new JSONObject().put("ns","maistudio.session").put("v",1).put("id",id)
+            .put("kind",kind).put("text",text)
+            .put("from",new JSONObject().put("device",device).put("session",session))
+            .put("to",new JSONObject().put("device","owner").put("session","inbox"));
+        if (reply != null) o.put("replyTo",reply);
+        return o;
+    }
+    private static byte[] bytes(JSONObject o) { return o.toString().getBytes(StandardCharsets.UTF_8); }
+    private static StudioFrame text(JSONObject o) throws Exception { return StudioFrame.incoming(bytes(o),null,0); }
+    private boolean reply(String peer, JSONObject row) throws Exception {
+        return inbox.receive("phone",peer,text(row),null);
+    }
+    static JSONObject file(String id, String reply) throws Exception {
+        return new JSONObject().put("namespace","multi-ai-code").put("version",2).put("origin","machine")
+            .put("attachment",new JSONObject().put("name","图.png").put("kind","image").put("size",42))
+            .put("studio",frame("a","shared",id,"attachment",reply,"原图"));
+    }
+    private boolean receiveFile(String peer, JSONObject envelope) throws Exception {
+        return inbox.receive("phone",peer,StudioFrame.incoming(bytes(envelope),"图.png",42),
+            (dest,done) -> fail("The reducer must not start downloads"));
+    }
+
+    @Test public void catalogOnlyCommitsOnMatchingEndAndExpires() throws Exception {
+        StudioFrame request = a.list();
+        JSONObject sent = new JSONObject(new String(request.encode(),StandardCharsets.UTF_8));
+        assertEquals("list",sent.get("kind"));
+        assertEquals("sessions",sent.get("text"));
+        assertEquals("owner",sent.getJSONObject("from").get("device"));
+        assertEquals("inbox",sent.getJSONObject("from").get("session"));
+        assertEquals("catalog",sent.getJSONObject("to").get("session"));
+        JSONObject session = frame("a","shared","1","session",request.id,"工作");
+        assertFalse(reply("im-b",session));
+        assertFalse(inbox.receive("other","im-a",text(session),null));
+        assertTrue(reply("im-a",session));
+        assertFalse(reply("im-a",session));
+        assertFalse(reply("im-a",frame("a","catalog","2","end","unrelated","done")));
+        assertTrue(a.sessions.isEmpty());
+        assertTrue(reply("im-a",frame("a","catalog","2","end",request.id,"done")));
+        assertEquals("工作",a.sessions.get("shared"));
+        assertTrue(b.sessions.isEmpty());
+        StudioFrame next = a.list();
+        a.timeout(request.id);
+        assertEquals(next.id,a.listing);
+        a.timeout(next.id);
+        assertNull(a.listing);
+        assertEquals("工作",a.sessions.get("shared"));
+        assertTrue(reply("im-a",frame("a","catalog","3","changed",null,"update")));
+        a.expires = 1;
+        assertThrows(IOException.class,a::list);
+        assertFalse(reply("im-a",frame("a","catalog","4","changed",null,"update")));
+    }
+
+    @Test public void repliesRequireSenderAddressAndRequestAndCannotOverwriteCompletion() throws Exception {
+        StudioFrame input = StudioFrame.input("a","shared","第一行\n第二行",null);
+        assertEquals(input.text,new JSONObject(new String(input.encode(),StandardCharsets.UTF_8)).get("text"));
+        StudioInbox.Room room = a.room("shared");
+        StudioInbox.Turn turn = new StudioInbox.Turn(input);
+        room.turns.add(turn);
+        assertFalse(reply("im-b",frame("b","shared","p","result",input.id,"wrong device")));
+        assertFalse(reply("im-a",frame("a","other","p","result",input.id,"wrong session")));
+        assertFalse(reply("im-a",frame("a","shared","p","result","wrong","wrong request")));
+        assertTrue(reply("im-a",frame("a","shared","p","receipt",input.id,"ok")));
+        assertEquals("已接收",turn.status);
+        assertTrue(reply("im-a",frame("a","shared","q","progress",input.id,"{\"state\":\"approval\"}")));
+        assertEquals("请在电脑上审批",turn.status);
+        assertTrue(reply("im-a",frame("a","shared","r","result",input.id,"一\n二")));
+        assertFalse(reply("im-a",frame("a","shared","s","progress",input.id,"{\"state\":\"running\"}")));
+        assertEquals("一\n二",turn.response);
+        assertEquals("已完成",turn.status);
+        assertEquals(1,room.unread);
+        inbox.reading(room);
+        assertEquals(0,room.unread);
+        assertTrue(receiveFile("im-a",file("f",input.id)));
+        assertEquals(1,turn.files.size());
+        assertEquals("已完成",turn.status);
+        assertEquals(0,room.unread);
+    }
+
+    @Test public void sharesDoNotAcceptForeignSendersOrInvalidCorrelations() throws Exception {
+        JSONObject share = file("f",null);
+        assertFalse(receiveFile("im-b",share));
+        assertFalse(receiveFile("im-a",file("f","missing")));
+        assertTrue(a.rooms.isEmpty());
+        assertTrue(receiveFile("im-a",share));
+        assertFalse(receiveFile("im-a",share));
+        assertEquals(1,a.room("shared").unread);
+        assertNull(a.room("shared").turns.get(0).input);
+        assertEquals("电脑分享",a.room("shared").turns.get(0).status);
+        inbox.install(roster(device("a","new-id")),"account","phone");
+        assertFalse(inbox.current(a));
+        assertTrue(inbox.devices.get("a").rooms.isEmpty());
+        assertThrows(IOException.class,()->inbox.install(roster(device("a","new-id")),"foreign","phone"));
+        assertTrue(inbox.devices.isEmpty());
+    }
+
+    @Test public void rejectsAmbiguousRosterAndExpiredGrants() throws Exception {
+        assertThrows(IOException.class,()->inbox.install(roster(device("a","same"),device("b","same")),"account","phone"));
+        assertTrue(inbox.devices.isEmpty());
+        inbox.install(roster(device("b","im-b").put("expires",System.currentTimeMillis()/1000)),"account","phone");
+        assertTrue(inbox.devices.isEmpty());
+        assertThrows(IOException.class,()->inbox.install(roster(device("b","phone")),"account","phone"));
+    }
+
+    @Test public void byteLimitsOriginalsAndReservedMetadata() throws Exception {
+        assertTrue(StudioFrame.owns("{\"studio\":null}",null));
+        assertTrue(StudioFrame.owns("{\"studio\":",null));
+        assertFalse(StudioFrame.owns("{\"namespace\":\"multi-ai-code\",\"version\":2}",null));
+        assertTrue(StudioFrame.owns(null,bytes(frame("a","b","c","unknown",null,"d"))));
+        assertThrows(Exception.class,()->text(frame("a","b","c","receipt","d","x").put("replyTo",JSONObject.NULL)));
+        assertThrows(Exception.class,()->text(frame("a","b","c","attachment","d","hello")));
+        assertThrows(Exception.class,()->text(frame("a","b","c","receipt","d","x").put("v","1")));
+        assertThrows(Exception.class,()->text(frame("a","b","c","receipt","d","x").put("from",
+            new JSONObject().put("device","a").put("session","b").put("extra",1))));
+        assertThrows(Exception.class,()->StudioFrame.incoming(new byte[]{(byte)0xff},null,0));
+        assertThrows(Exception.class,()->StudioFrame.input("a","catalog","task",null));
+        assertThrows(Exception.class,()->StudioFrame.input("a","shared","中".repeat(2667),null));
+        assertThrows(Exception.class,()->StudioFrame.input("a","shared","\n".repeat(6000)+"x",null).encode());
+        assertTrue(StudioFrame.input("a","shared","x".repeat(8000),null).encode().length<10000);
+        StudioFrame.Attachment image = new StudioFrame.Attachment("图.png","image",StudioFrame.MAX_FILE);
+        assertThrows(Exception.class,()->StudioFrame.input("a","shared","中".repeat(300),image).encode());
+        byte[] data = StudioFrame.input("a","shared","",image).encode();
+        JSONObject cloud = new JSONObject(new String(data,StandardCharsets.UTF_8));
+        assertEquals("human",cloud.get("origin"));
+        assertEquals("请查看图片",cloud.getJSONObject("studio").get("text"));
+        assertEquals(StudioFrame.MAX_FILE,cloud.getJSONObject("attachment").get("size"));
+        assertThrows(Exception.class,()->StudioFrame.incoming(bytes(file("f",null)),"图.png",43));
+        assertThrows(Exception.class,()->StudioFrame.incoming(bytes(file("f",null)),"file.png",42));
+        for (String n : new String[]{"..","../x","a\\b","NUL.txt","cOm1.jpg","x.","中文".repeat(31)})
+            assertThrows(IOException.class,()->new StudioFrame.Attachment(n,"file",1));
+        assertThrows(IOException.class,()->new StudioFrame.Attachment("large","file",StudioFrame.MAX_FILE+1));
+        byte[] original = "original\n原件".getBytes(StandardCharsets.UTF_8);
+        ByteArrayOutputStream copy = new ByteArrayOutputStream();
+        StudioFiles.copy(new ByteArrayInputStream(original),copy);
+        assertArrayEquals(original,copy.toByteArray());
+    }
+}

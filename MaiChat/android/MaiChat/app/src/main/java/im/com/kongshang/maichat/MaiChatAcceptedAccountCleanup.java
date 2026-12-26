@@ -40,6 +40,11 @@ final class MaiChatAcceptedAccountCleanup {
 
     static void removeWorkspace(File noBackup, String owner) throws IOException {
         String key = accountKey(owner);
+        Path studio = guarded(noBackup, new File(new File(noBackup, "StudioInbox"), key));
+        if (Files.exists(studio, LinkOption.NOFOLLOW_LINKS)) {
+            preflight(noBackup, studio);
+            deleteTree(noBackup, studio);
+        }
         Path base = guarded(noBackup, new File(noBackup, "AIAssistant"));
         if (!Files.exists(base, LinkOption.NOFOLLOW_LINKS)) return;
         Path marker = guarded(noBackup, base.resolve("legacy-owner-user-id.txt").toFile());

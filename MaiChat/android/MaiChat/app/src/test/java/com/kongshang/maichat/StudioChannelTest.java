@@ -1,0 +1,315 @@
+package com.kongshang.maichat;
+
+import static org.junit.Assert.*;
+import android.app.Activity;
+import android.graphics.Bitmap;
+import android.os.Looper;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.EditText;
+import android.widget.TextView;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.Shadows;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
+
+@RunWith(RobolectricTestRunner.class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk=34, qualifiers="w400dp-h800dp-mdpi")
+public class StudioChannelTest {
+    private final List<StudioFrame> sent = new ArrayList<>();
+    private final List<Consumer<Boolean>> receipts = new ArrayList<>();
+    private final AtomicBoolean live = new AtomicBoolean(true);
+    private byte[] uploaded;
+    Activity activity;
+    StudioChannel channel;
+    StudioDialog dialog;
+    JSONObject roster;
+    StudioInbox.Device device;
+
+    @Before public void open() throws Exception {
+        activity = Robolectric.buildActivity(Activity.class).setup().get();
+        roster = new JSONObject().put("app_id","maistudio").put("owner_id","account").put("human","phone")
+            .put("devices",new JSONArray().put(new JSONObject().put("device_id","a").put("im_user_id","im-a")
+                .put("platform","windows").put("device_name","测试电脑")
+                .put("expires",System.currentTimeMillis()+60000)));
+        StudioPhone phone = new StudioPhone((path,method,body)-> {
+            assertEquals("auth/studio/devices",path);
+            assertEquals("GET",method);
+            return roster;
+        }, (operation,body) -> {
+            assertEquals("roster", operation);
+            return new StudioPhone.Reply(404, new JSONObject());
+        });
+        channel = new StudioChannel(phone,"account","phone",live::get,(login,peer,data,file,frame,allowed,done)->{
+            assertTrue(allowed.getAsBoolean());
+            assertEquals("phone",login);
+            assertEquals("im-a",peer);
+            assertFalse(channel.inbox.mock);
+            if (file != null) {
+                try {
+                    assertTrue(data.length <= 1000);
+                    JSONObject cloud = new JSONObject(new String(data, StandardCharsets.UTF_8));
+                    assertEquals("multi-ai-code",cloud.getString("namespace"));
+                    assertEquals(frame.id,cloud.getJSONObject("studio").getString("id"));
+                    assertEquals(frame.file.name,cloud.getJSONObject("attachment").getString("name"));
+                    uploaded = Files.readAllBytes(file.toPath());
+                } catch (Exception failure) { throw new AssertionError(failure); }
+            }
+            sent.add(frame);
+            receipts.add(done);
+        },activity.getCacheDir(),activity.getCacheDir(),Runnable::run,(scope,provider,kind,legacy) -> {
+            assertTrue(legacy);
+            assertEquals("",provider);
+            return StudioNative.TENCENT;
+        });
+    }
+
+    @Test public void contactNumbersAreScopedToEachPlatform() throws Exception {
+        JSONArray devices = new JSONArray();
+        String[] names = {"MacBook Pro", "Mac mini", "Windows 工作站", "Windows 笔记本"};
+        for (int i = 3; i >= 0; i--) devices.put(new JSONObject().put("device_id", "d" + i)
+            .put("device_name", names[i]).put("platform", i < 2 ? "mac" : "windows")
+            .put("im_user_id", "desktop" + i).put("expires", System.currentTimeMillis() + 60000));
+        roster.put("devices", devices);
+        StudioContactRows rows = new StudioContactRows(activity, channel, "小麦", device -> {}, () -> {});
+        activity.setContentView(rows);
+        idle();
+        assertEquals(8, rows.getChildCount());
+        for (int i = 0; i < 4; i++) {
+            ViewGroup row = (ViewGroup) rows.getChildAt(i * 2);
+            assertEquals("小麦 · " + names[i], ((TextView) row.getChildAt(1)).getText().toString());
+            assertEquals(String.valueOf(1 + i % 2),
+                ((TextView) ((ViewGroup) row.getChildAt(0)).getChildAt(1)).getText().toString());
+        }
+    }
+
+    @Test public void contactsListOnlyActiveDevicesAndOpenTheChosenCatalog() throws Exception {
+        List<StudioInbox.Device> taps = new ArrayList<>();
+        StudioContactRows rows = new StudioContactRows(activity, channel, "小麦", taps::add, () -> {});
+        activity.setContentView(rows);
+        idle();
+        assertEquals(2, rows.getChildCount()); // Device and inset separator.
+        assertEquals(0, sent.size());
+        rows.getChildAt(0).performClick();
+        assertSame(channel.inbox.devices.get("a"), taps.get(0));
+        dialog = new StudioDialog(activity, channel);
+        dialog.showDevice(taps.get(0));
+        assertEquals(1, sent.size());
+        dialog.onBackPressed();
+        assertFalse(dialog.isShowing());
+        roster.put("devices", new JSONArray());
+        channel.refresh();
+        idle();
+        assertEquals(0, rows.getChildCount());
+    }
+
+    @After public void close() {
+        if (dialog != null) dialog.dismiss();
+        channel.close();
+        activity.finish();
+    }
+
+    private void idle() { Shadows.shadowOf(Looper.getMainLooper()).idle(); }
+    private View find(View view, String name) {
+        if (view instanceof TextView && name.contentEquals(((TextView)view).getText())) return view;
+        if (view instanceof ViewGroup) {
+            ViewGroup parent = (ViewGroup)view;
+            for (int i=0;i<parent.getChildCount();i++) {
+                View result = find(parent.getChildAt(i),name);
+                if (result!=null) return result;
+            }
+        }
+        return null;
+    }
+    private void click(String name) {
+        View view = find(dialog.getWindow().getDecorView(),name);
+        assertNotNull(name,view);
+        while (!view.isClickable()) view = (View)view.getParent();
+        assertTrue(view.performClick());
+        idle();
+    }
+    private void snapshot(String name) throws Exception {
+        String dir = System.getenv("MAICHAT_STUDIO_CAPTURE");
+        if (dir == null) return;
+        View view = dialog.getWindow().getDecorView();
+        view.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY));
+        view.layout(0,0,400,800);
+        Bitmap image = Bitmap.createBitmap(400,800,Bitmap.Config.ARGB_8888);
+        view.draw(new android.graphics.Canvas(image));
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(new java.io.File(dir,name+".png"))) {
+            assertTrue(image.compress(Bitmap.CompressFormat.PNG,100,out));
+        } finally { image.recycle(); }
+    }
+    private void receive(String session, String kind, String id, String key, String text) throws Exception {
+        byte[] body=StudioInboxTest.frame("a",session,id,kind,key,text).toString().getBytes(StandardCharsets.UTF_8);
+        channel.receive("phone","im-a",StudioFrame.incoming(body,null,0),null);
+        idle();
+    }
+    @Test public void contactsThroughMenuPreservesMultilineTurnAndRejectsLateUpdates() throws Exception {
+        dialog = new StudioDialog(activity,channel);
+        dialog.show();
+        idle();
+        snapshot("devices");
+        click("测试电脑");
+        assertEquals(1,sent.size());
+        StudioFrame list = sent.get(0);
+        assertEquals("list",list.kind);
+        receive("shared","session","s",list.id,"项目周报");
+        receive("catalog","end","e",list.id,"done");
+        snapshot("sessions");
+        click("项目周报");
+        EditText input = org.robolectric.util.ReflectionHelpers.getField(dialog,"editor");
+        input.setText("请整理本周进度\n列出下一步计划");
+        click("发送");
+        StudioFrame task = sent.get(1);
+        assertEquals("shared",task.session);
+        assertEquals("请整理本周进度\n列出下一步计划",task.text);
+        receive("shared","result","r",task.id,"周报已生成。\n下一步是核对上线时间。");
+        receipts.get(1).accept(false);
+        idle();
+        assertNotNull(find(dialog.getWindow().getDecorView(),"已完成"));
+        snapshot("result");
+        dialog.onBackPressed();
+        click("刷新");
+        assertEquals("list",sent.get(2).kind);
+        live.set(false);
+        channel.close();
+        assertFalse(dialog.isShowing());
+    }
+
+    @Test public void mockOrExpiredPhoneNeverSends() throws Exception {
+        roster.put("mock",true);
+        channel.refresh(); idle();
+        assertTrue(channel.inbox.devices.isEmpty());
+        roster.remove("mock");
+        roster.put("im",new JSONObject().put("mock",true));
+        channel.refresh(); idle();
+        assertTrue(channel.inbox.devices.isEmpty());
+        roster.remove("im");
+        channel.refresh(); idle();
+        device = channel.inbox.devices.get("a");
+        live.set(false);
+        channel.list(device);
+        assertTrue(sent.isEmpty());
+    }
+
+    @Test public void originalAndMetadataTravelTogetherAndLateFilesDoNotReplaceResult() throws Exception {
+        channel.refresh(); idle();
+        device = channel.inbox.devices.get("a");
+        channel.list(device);
+        String request = sent.get(0).id;
+        receive("shared","session","s",request,"工作");
+        receive("catalog","end","e",request,"done");
+        StudioInbox.Room room = device.room("shared");
+        byte[] body = "原始字节\n第二行".getBytes(StandardCharsets.UTF_8);
+        StudioFiles source = new StudioFiles(channel.folder,new StudioFrame.Attachment("原件.txt","file",body.length));
+        Files.write(source.original.toPath(),body);
+        channel.submit(device,room,"",source);
+        assertArrayEquals(body,uploaded);
+        assertEquals("请查看文件",sent.get(1).text);
+        String input = sent.get(1).id;
+        receive("shared","result","final",input,"任务完成");
+        JSONObject envelope=StudioInboxTest.file("late",input);
+        envelope.put("attachment",new JSONObject().put("kind","file").put("name","副本.txt").put("size",body.length));
+        StudioFrame late=StudioFrame.incoming(envelope.toString().getBytes(StandardCharsets.UTF_8),"副本.txt",body.length);
+        channel.receive("phone","im-a",late,(target,done)->{
+            try { Files.write(target.toPath(),body); done.accept(true); }
+            catch (Exception failure) { throw new AssertionError(failure); }
+        });
+        idle();
+        assertEquals(1,room.turns.size());
+        assertEquals("任务完成",room.turns.get(0).response);
+        assertArrayEquals(body,Files.readAllBytes(room.turns.get(0).files.get(0).local.original.toPath()));
+    }
+
+    @Test public void systemPickerAndSaveRoundTripPreserveBytesWithoutAReportedSize() throws Exception {
+        byte[] bytes = "附件原件\n内容保持不变".getBytes(StandardCharsets.UTF_8);
+        ByteArrayOutputStream saved = new ByteArrayOutputStream();
+        android.content.ContentProvider provider = new android.content.ContentProvider() {
+            @Override public boolean onCreate() { return true; }
+            @Override public String getType(android.net.Uri uri) { return "text/plain"; }
+            @Override public android.database.Cursor query(android.net.Uri uri, String[] columns,
+                    String selection, String[] args, String sort) {
+                android.database.MatrixCursor names = new android.database.MatrixCursor(
+                    new String[]{android.provider.OpenableColumns.DISPLAY_NAME});
+                names.addRow(new Object[]{"报告.txt"});
+                return names;
+            }
+            @Override public int update(android.net.Uri uri,android.content.ContentValues values,
+                    String where,String[] args) { throw new AssertionError(); }
+            @Override public int delete(android.net.Uri uri,String where,String[] args) { throw new AssertionError(); }
+            @Override public android.net.Uri insert(android.net.Uri uri,android.content.ContentValues values) {
+                throw new AssertionError();
+            }
+        };
+        android.content.pm.ProviderInfo info = new android.content.pm.ProviderInfo();
+        info.authority = "owned.studio";
+        provider.attachInfo(activity,info);
+        org.robolectric.shadows.ShadowContentResolver.registerProviderInternal(info.authority,provider);
+        android.net.Uri uri = android.net.Uri.parse("content://owned.studio/report");
+        android.net.Uri destination = android.net.Uri.parse("content://owned.studio/save");
+        // A stream-only provider has neither a local path nor an advertised length.
+        Shadows.shadowOf(activity.getContentResolver()).registerInputStreamSupplier(uri,
+            () -> new java.io.ByteArrayInputStream(bytes));
+        Shadows.shadowOf(activity.getContentResolver()).registerOutputStream(destination, saved);
+        StudioFiles picked = StudioFiles.pick(channel.folder,activity.getContentResolver(),uri,false);
+        assertEquals(bytes.length,picked.info.size);
+        assertEquals("报告.txt",picked.info.name);
+        assertArrayEquals(bytes,Files.readAllBytes(picked.original.toPath()));
+        picked.export(activity.getContentResolver(),destination);
+        assertArrayEquals(bytes,saved.toByteArray());
+        assertThrows(java.io.IOException.class,
+            () -> StudioFiles.pick(channel.folder,activity.getContentResolver(),uri,true));
+    }
+
+    @Test public void attachmentIsAuthorizedBeforeDownloadAndRetryChecksOriginalBytes() throws Exception {
+        Bitmap bitmap = Bitmap.createBitmap(3,2,Bitmap.Config.ARGB_8888);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        bitmap.compress(Bitmap.CompressFormat.PNG,100,out);
+        bitmap.recycle();
+        byte[] png = out.toByteArray();
+        JSONObject share=StudioInboxTest.file("f",null);
+        share.getJSONObject("attachment").put("size",png.length);
+        StudioFrame decoded=StudioFrame.incoming(share.toString().getBytes(StandardCharsets.UTF_8),"图.png",png.length);
+        int[] downloads = {0};
+        StudioInbox.Download transfer=(file,done)->{
+            try {
+                downloads[0]++;
+                Files.write(file.toPath(),downloads[0]==1 ? new byte[png.length] : png);
+                done.accept(true);
+            } catch(Exception failure) { throw new AssertionError(failure); }
+        };
+        channel.receive("phone","stranger",decoded,transfer);
+        idle();
+        assertEquals(0,downloads[0]);
+        channel.receive("phone","im-a",decoded,transfer);
+        idle();
+        device=channel.inbox.devices.get("a");
+        StudioInbox.Shared entry=device.room("shared").turns.get(0).files.get(0);
+        assertNotNull(entry.error);
+        assertNull(entry.local);
+        channel.fetch(device,entry);
+        idle();
+        assertArrayEquals(png,Files.readAllBytes(entry.local.original.toPath()));
+        channel.receive("phone","im-a",decoded,transfer);
+        assertEquals(2,downloads[0]);
+        channel.close();
+        assertFalse(entry.local.original.exists());
+    }
+}

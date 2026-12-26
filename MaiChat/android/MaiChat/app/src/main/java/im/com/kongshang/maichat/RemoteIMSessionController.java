@@ -105,13 +105,33 @@ public final class RemoteIMSessionController {
     private final AndroidChatHistoryStore historyStore;
     private final AndroidIMIngressWriter ingressWriter;
     private final AndroidRemoteToolEvents toolEvents;
-    private final TencentIMClient client;
+    private final RemoteIMClient client;
+    private StudioChannel studio;
+
+    // Studio follows the same account generation as ordinary IM, not the selected friend.
+    StudioChannel studio() {
+        if (destroyed || !productionMode || requiresLogin() || accountId().isEmpty()) return null;
+        if (studio != null && !studio.current()) closeStudio();
+        if (studio == null) {
+            String account = accountId();
+            long generation = authClient.accountSessionGeneration();
+            studio = new StudioChannel(authClient.studioPhone(account, generation), account, settings.loginUserId(),
+                () -> generation == authClient.accountSessionGeneration() && account.equals(authClient.accountId()),
+                client::sendStudio, appContext.getCacheDir(), appContext.getNoBackupFilesDir(), ioExecutor);
+        }
+        return studio;
+    }
+
+    private void closeStudio() {
+        if (studio != null) studio.close();
+        studio = null;
+    }
     private final RemoteIMGroupCreationCoordinator groupCreation;
     private final RemoteDesktopController remoteDesktop;
     private final Listener listener;
     private final Handler mainHandler;
     private final Map<String, Integer> unreadByUserId = new HashMap<>();
-    private final Map<String, TencentIMClient.PresenceStatus> presenceByUserId = new HashMap<>();
+    private final Map<String, RemoteIMClient.PresenceStatus> presenceByUserId = new HashMap<>();
     private final Map<String, Boolean> hasEarlierByUserId = new HashMap<>();
     private final Map<String, Long> oldestLoadedCreatedAtByUserId = new HashMap<>();
     private final Map<String, String> oldestLoadedMessageIdByUserId = new HashMap<>();
@@ -188,7 +208,7 @@ public final class RemoteIMSessionController {
     private int groupMembershipRequest;
     private interface IOAction { void run() throws Exception; }
 
-    private TencentIMClient.ConnectionState connectionState = TencentIMClient.ConnectionState.DISCONNECTED;
+    private RemoteIMClient.ConnectionState connectionState = RemoteIMClient.ConnectionState.DISCONNECTED;
     private String connectionDetail = "未连接";
     private String visibleConversationUserId = "";
     private Runnable pendingStateNotification;
@@ -264,9 +284,9 @@ public final class RemoteIMSessionController {
             if (!requiresLogin()) switchAccount(RemoteIMSettings.empty());
             reportError(message);
         }));
-        this.client = new TencentIMClient(applicationContext, new ClientListener());
+        this.client = IMClients.ordinary(applicationContext, new ClientListener());
         this.groupCreation = new RemoteIMGroupCreationCoordinator((name,members,completion) ->
-            client.createGroup(name,members,new TencentIMClient.GroupCreationCompletion() {
+            client.createGroup(name,members,new RemoteIMClient.GroupCreationCompletion() {
                 @Override public void onCreated(RemoteIMGroup group,boolean activated,
                                                  String activationError) {
                     runOnMain(() -> completion.onCreated(group,activated,activationError));
@@ -354,6 +374,7 @@ public final class RemoteIMSessionController {
     }
 
     private void switchAccount(RemoteIMSettings next) {
+        closeStudio();
         // Revoke the old input path before replacing its owner, including
         // direct account switches that never pass through the login page.
         if (remoteDesktop != null && remoteDesktop.isActive()) remoteDesktop.stop();
@@ -402,7 +423,7 @@ public final class RemoteIMSessionController {
         scheduleSessionValidation();
         if (next.requiresLogin()) {
             client.disconnect(new EmptyOperationCompletion());
-            connectionState = TencentIMClient.ConnectionState.DISCONNECTED;
+            connectionState = RemoteIMClient.ConnectionState.DISCONNECTED;
             connectionDetail = "未连接";
         }
         enqueueIO(() -> {
@@ -434,7 +455,7 @@ public final class RemoteIMSessionController {
         if (!productionMode) return;
         String peer = clean(peerId);
         if (!active || !peer.equals(typingPeer)) stopHumanTyping();
-        if (!active || peer.isEmpty() || connectionState != TencentIMClient.ConnectionState.CONNECTED) return;
+        if (!active || peer.isEmpty() || connectionState != RemoteIMClient.ConnectionState.CONNECTED) return;
         long now = android.os.SystemClock.elapsedRealtime();
         if (typingId.isEmpty()) {
             typingId = "typing:" + java.util.UUID.randomUUID();
@@ -454,7 +475,7 @@ public final class RemoteIMSessionController {
         if (!productionMode) return;
         if (typingIdle != null) mainHandler.removeCallbacks(typingIdle);
         typingIdle = null;
-        if (!typingId.isEmpty() && connectionState == TencentIMClient.ConnectionState.CONNECTED) {
+        if (!typingId.isEmpty() && connectionState == RemoteIMClient.ConnectionState.CONNECTED) {
             client.sendActivity(typingPeer, new RemoteIMActivitySignal(typingId, ++typingSequence,
                 RemoteIMActivitySignal.Kind.HUMAN_TYPING, false, 1000));
         }
@@ -856,7 +877,7 @@ public final class RemoteIMSessionController {
                     String confirmedUrl = avatar;
                     client.setSelfAvatar(request.imUser, avatar, request::isCurrent,
                         request::accountIdentityIsCurrent, request::sdkSending,
-                        new TencentIMClient.OperationCompletion() {
+                        new RemoteIMClient.OperationCompletion() {
                             @Override public void onSuccess() {
                                 request.confirmAvatar(() -> {
                                     installSelfProfile(request.imUser, selfProfile().displayName(), confirmedUrl);
@@ -898,7 +919,7 @@ public final class RemoteIMSessionController {
         selfAvatarUrl = avatarUrl;
         selfProfileState.activate(owner, nickname());
         selfProfileState.accept(new RemoteIMContact(owner, displayName, avatarUrl));
-        if (connectionState == TencentIMClient.ConnectionState.CONNECTED)
+        if (connectionState == RemoteIMClient.ConnectionState.CONNECTED)
             AvatarImageLoader.prefetch(avatarUrl);
     }
 
@@ -995,7 +1016,7 @@ public final class RemoteIMSessionController {
 
     public boolean groupTransportReady() {
         return productionMode && !requiresLogin()
-            && connectionState == TencentIMClient.ConnectionState.CONNECTED
+            && connectionState == RemoteIMClient.ConnectionState.CONNECTED
             && client.isLoggedIn();
     }
 
@@ -1006,7 +1027,7 @@ public final class RemoteIMSessionController {
     }
 
     private void refreshGroupSenderNames(List<RemoteIMGroupMessage> messages) {
-        if (!productionMode || connectionState != TencentIMClient.ConnectionState.CONNECTED) return;
+        if (!productionMode || connectionState != RemoteIMClient.ConnectionState.CONNECTED) return;
         List<String> missing = new ArrayList<>();
         for (RemoteIMGroupMessage message : messages) {
             String sender = message.senderId();
@@ -1076,7 +1097,7 @@ public final class RemoteIMSessionController {
         int generation = accountGeneration;
         int request = ++groupMembershipRequest;
         String owner = chatState.ownerUserId();
-        client.joinedGroups(new TencentIMClient.GroupsCompletion() {
+        client.joinedGroups(new RemoteIMClient.GroupsCompletion() {
             @Override public void onSuccess(List<RemoteIMGroup> groups) {
                 runOnMain(() -> {
                     if (generation != accountGeneration || request != groupMembershipRequest
@@ -1151,7 +1172,7 @@ public final class RemoteIMSessionController {
         mergeGroupMessage(queued);
         persistGroupMessage(queued);
         notifyStateChanged();
-        client.sendGroupText(id, body, new TencentIMClient.SendCompletion() {
+        client.sendMessage(queued, new RemoteIMClient.SendCompletion() {
             @Override public void onSuccess(String remoteId, long createdAtMillis) {
                 runOnMain(() -> {
                     GroupSendCompletion waiter = groupSendWaiters.remove(queued.id());
@@ -1315,7 +1336,7 @@ public final class RemoteIMSessionController {
         return remoteDesktop;
     }
 
-    public TencentIMClient.ConnectionState connectionState() {
+    public RemoteIMClient.ConnectionState connectionState() {
         return connectionState;
     }
 
@@ -1325,13 +1346,14 @@ public final class RemoteIMSessionController {
 
     public void retryConnection() {
         if (productionMode && !requiresLogin()
-            && connectionState != TencentIMClient.ConnectionState.CONNECTING)
+            && connectionState != RemoteIMClient.ConnectionState.CONNECTING)
             connect();
     }
 
     public void setAppForeground(boolean foreground) {
         if (!productionMode || destroyed) return;
         appForeground = foreground;
+        if (studio != null) studio.foreground(foreground);
         scheduleSessionValidation();
     }
 
@@ -1551,7 +1573,7 @@ public final class RemoteIMSessionController {
         if (productionMode) {
             if (remoteDesktop != null) remoteDesktop.stop();
             client.disconnect(new EmptyOperationCompletion());
-            connectionState = TencentIMClient.ConnectionState.DISCONNECTED;
+            connectionState = RemoteIMClient.ConnectionState.DISCONNECTED;
             connectionDetail = "未连接";
             chatState = new ChatState(FALLBACK_OWNER_USER_ID);
         } else {
@@ -1830,7 +1852,7 @@ public final class RemoteIMSessionController {
         }
         String ownerUserId = chatState.ownerUserId();
         int clearGeneration = accountGeneration;
-        client.clearHistory(cleanUserId, new TencentIMClient.OperationCompletion() {
+        client.clearHistory(cleanUserId, new RemoteIMClient.OperationCompletion() {
             @Override
             public void onSuccess() {
                 runOnMain(() -> {
@@ -1875,13 +1897,7 @@ public final class RemoteIMSessionController {
         }
         persistMessage(message);
         notifyStateChanged();
-        client.sendText(
-            message.toUserId(),
-            message.text(),
-            RemoteIMOrigin.HUMAN,
-            quote,
-            sendCompletion(message)
-        );
+        client.sendMessage(message, sendCompletion(message));
         return message;
     }
 
@@ -1915,6 +1931,7 @@ public final class RemoteIMSessionController {
         }
 
         String ownerUserId = chatState.ownerUserId();
+        int sendGeneration = accountGeneration;
         BroadcastDeliveryTracker tracker = new BroadcastDeliveryTracker(
             queued.size(),
             (total, failed) -> {
@@ -1922,15 +1939,11 @@ public final class RemoteIMSessionController {
             }
         );
         for (RemoteIMMessage message : queued) {
-            client.sendText(
-                message.toUserId(),
-                message.text(),
-                RemoteIMOrigin.HUMAN,
-                new TencentIMClient.SendCompletion() {
+            client.sendMessage(message, new RemoteIMClient.SendCompletion() {
                     @Override
                     public void onSuccess(String remoteId, long createdAtMillis) {
                         runOnMain(() -> {
-                            if (!ownerUserId.equals(chatState.ownerUserId())) return;
+                            if (destroyed || sendGeneration != accountGeneration || !ownerUserId.equals(chatState.ownerUserId())) return;
                             chatState.updateMessageDelivery(message.id(), remoteId);
                             persistMessage(message);
                             notifyStateChanged();
@@ -1941,7 +1954,7 @@ public final class RemoteIMSessionController {
                     @Override
                     public void onError(int code, String description) {
                         runOnMain(() -> {
-                            if (!ownerUserId.equals(chatState.ownerUserId())) return;
+                            if (destroyed || sendGeneration != accountGeneration || !ownerUserId.equals(chatState.ownerUserId())) return;
                             chatState.updateMessageStatus(message.id(), RemoteIMMessage.Status.FAILED);
                             persistMessage(message);
                             notifyStateChanged();
@@ -1975,11 +1988,7 @@ public final class RemoteIMSessionController {
         persistMessage(message);
         notifyStateChanged();
         try {
-            client.sendApprovalDecision(
-                peerId,
-                message.approvalDecision(),
-                sendCompletion(message)
-            );
+            client.sendMessage(message, sendCompletion(message));
         } catch (RuntimeException error) {
             chatState.updateMessageStatus(message.id(), RemoteIMMessage.Status.FAILED);
             persistMessage(message);
@@ -2013,13 +2022,7 @@ public final class RemoteIMSessionController {
         }
         persistMessage(message);
         notifyStateChanged();
-        client.sendImage(
-            message.toUserId(),
-            localPath,
-            RemoteIMOrigin.HUMAN,
-            quote,
-            sendCompletion(message)
-        );
+        client.sendMessage(message, sendCompletion(message));
         return message;
     }
 
@@ -2041,14 +2044,7 @@ public final class RemoteIMSessionController {
         }
         persistMessage(message);
         notifyStateChanged();
-        client.sendVoice(
-            message.toUserId(),
-            localPath,
-            durationSeconds,
-            RemoteIMOrigin.HUMAN,
-            quote,
-            sendCompletion(message)
-        );
+        client.sendMessage(message, sendCompletion(message));
         return message;
     }
 
@@ -2081,14 +2077,7 @@ public final class RemoteIMSessionController {
         }
         persistMessage(message);
         notifyStateChanged();
-        client.sendFile(
-            message.toUserId(),
-            localPath,
-            fileName,
-            RemoteIMOrigin.HUMAN,
-            quote,
-            sendCompletion(message)
-        );
+        client.sendMessage(message, sendCompletion(message));
         return message;
     }
 
@@ -2102,7 +2091,7 @@ public final class RemoteIMSessionController {
         message.setQuote(quote);
         if (!productionMode) { markMessageSentAndSave(message); return message; }
         persistMessage(message); notifyStateChanged();
-        client.sendVideo(peer, attachment, RemoteIMOrigin.HUMAN, quote, sendCompletion(message));
+        client.sendMessage(message, sendCompletion(message));
         return message;
     }
 
@@ -2273,8 +2262,8 @@ public final class RemoteIMSessionController {
         return total;
     }
 
-    public TencentIMClient.PresenceStatus presenceStatus(String userId) {
-        return presenceByUserId.getOrDefault(clean(userId), TencentIMClient.PresenceStatus.UNKNOWN);
+    public RemoteIMClient.PresenceStatus presenceStatus(String userId) {
+        return presenceByUserId.getOrDefault(clean(userId), RemoteIMClient.PresenceStatus.UNKNOWN);
     }
 
     public void loadInitialMessages(String userId) { loadMessagePage(userId, true); }
@@ -2444,6 +2433,7 @@ public final class RemoteIMSessionController {
 
     public void destroy() {
         if (!productionMode) return;
+        closeStudio();
         for (java.util.concurrent.atomic.AtomicBoolean cancellation : conversationPageCancellations.values())
             cancellation.set(true);
         for (java.util.concurrent.atomic.AtomicBoolean cancellation : groupPageCancellations.values())
@@ -2471,7 +2461,10 @@ public final class RemoteIMSessionController {
         if (requiresLogin() || !productionMode) return;
         String expectedUser = settings.loginUserId();
         int generation = accountGeneration;
-        connectionState = TencentIMClient.ConnectionState.CONNECTING;
+        // Owner mail resumes even if Contacts has never been opened.
+        StudioChannel channel = studio();
+        if (channel != null) channel.refresh();
+        connectionState = RemoteIMClient.ConnectionState.CONNECTING;
         connectionDetail = "连接中";
         notifyStateChanged();
         ioExecutor.execute(() -> {
@@ -2494,7 +2487,7 @@ public final class RemoteIMSessionController {
                     if (!authClient.hasSession() || failureText.contains("不一致")) {
                         switchAccount(RemoteIMSettings.empty());
                     }
-                    connectionState = TencentIMClient.ConnectionState.FAILED;
+                    connectionState = RemoteIMClient.ConnectionState.FAILED;
                     connectionDetail = failureText;
                     reportError(failureText);
                     notifyStateChanged();
@@ -2504,7 +2497,7 @@ public final class RemoteIMSessionController {
                 try {
                     client.connect(signed.sdkAppId, expectedUser, signed.userSig);
                 } catch (RuntimeException failure) {
-                    connectionState = TencentIMClient.ConnectionState.FAILED;
+                    connectionState = RemoteIMClient.ConnectionState.FAILED;
                     connectionDetail = failure.getMessage() == null
                         ? "登录失败" : failure.getMessage();
                     reportError(connectionDetail);
@@ -2528,13 +2521,14 @@ public final class RemoteIMSessionController {
         client.refreshAndSubscribePresence(userIds);
     }
 
-    private TencentIMClient.SendCompletion sendCompletion(RemoteIMMessage message) {
+    private RemoteIMClient.SendCompletion sendCompletion(RemoteIMMessage message) {
+        int generation = accountGeneration;
         String ownerUserId = chatState.ownerUserId();
-        return new TencentIMClient.SendCompletion() {
+        return new RemoteIMClient.SendCompletion() {
             @Override
             public void onSuccess(String remoteId, long createdAtMillis) {
                 runOnMain(() -> {
-                    if (!ownerUserId.equals(chatState.ownerUserId())) return;
+                    if (destroyed || generation != accountGeneration || !ownerUserId.equals(chatState.ownerUserId())) return;
                     chatState.updateMessageDelivery(message.id(), remoteId);
                     persistMessage(message);
                     notifyStateChanged();
@@ -2544,7 +2538,7 @@ public final class RemoteIMSessionController {
             @Override
             public void onError(int code, String description) {
                 runOnMain(() -> {
-                    if (!ownerUserId.equals(chatState.ownerUserId())) return;
+                    if (destroyed || generation != accountGeneration || !ownerUserId.equals(chatState.ownerUserId())) return;
                     chatState.updateMessageStatus(message.id(), RemoteIMMessage.Status.FAILED);
                     persistMessage(message);
                     reportError(description == null || description.trim().isEmpty()
@@ -2685,7 +2679,7 @@ public final class RemoteIMSessionController {
         return saved;
     }
 
-    private void receiveTracked(RemoteIMMessage incoming, TencentIMClient.IncomingTicket ticket) {
+    private void receiveTracked(RemoteIMMessage incoming, RemoteIMClient.IncomingTicket ticket) {
         ticket.stored.whenComplete((receipt, failure) -> {
             if (failure != null || receipt == null || ingressWriter == null) return;
             java.util.function.BooleanSupplier current = () -> !destroyed && !requiresLogin() && receipt.isCurrent()
@@ -2702,7 +2696,7 @@ public final class RemoteIMSessionController {
         });
     }
 
-    private void receive(RemoteIMMessage incoming, TencentIMClient.IncomingTicket ticket) {
+    private void receive(RemoteIMMessage incoming, RemoteIMClient.IncomingTicket ticket) {
         if (incoming == null || !incoming.toolCardJson().isEmpty()) return;
         if (ticket != null) {
             receiveTracked(incoming, ticket);
@@ -2942,8 +2936,17 @@ public final class RemoteIMSessionController {
         return value == null ? "" : value.trim();
     }
 
-    private final class ClientListener implements TencentIMClient.Listener {
-        @Override public void onSelfProfileUpdated(TencentIMClient.SelfProfile profile) {
+    private final class ClientListener implements RemoteIMClient.Listener {
+        @Override public void onStudio(String login, String sender, StudioFrame frame, StudioInbox.Download download) {
+            int generation = accountGeneration;
+            runOnMain(() -> {
+                if (destroyed || generation != accountGeneration || !settings.loginUserId().equals(login)) return;
+                StudioChannel channel = studio();
+                if (channel != null) channel.receive(login, sender, frame, download);
+            });
+        }
+
+        @Override public void onSelfProfileUpdated(RemoteIMClient.SelfProfile profile) {
             final int generation = accountGeneration;
             runOnMain(() -> {
                 if (generation != accountGeneration || requiresLogin() ||
@@ -2955,31 +2958,31 @@ public final class RemoteIMSessionController {
         }
         @Override
         public void onConnectionStateChanged(
-            TencentIMClient.ConnectionState state,
+            RemoteIMClient.ConnectionState state,
             String detail
         ) {
             runOnMain(() -> {
-                if (state != TencentIMClient.ConnectionState.CONNECTED) {
+                if (state != RemoteIMClient.ConnectionState.CONNECTED) {
                     resetActivities();
                     if (listener != null) listener.onActivityChanged(visibleConversationUserId);
                 }
                 connectionState = state;
                 connectionDetail = detail;
-                if (state == TencentIMClient.ConnectionState.FAILED
+                if (state == RemoteIMClient.ConnectionState.FAILED
                     && "登录凭证已过期，请重新登录".equals(detail)
                     && authClient.hasSession()) {
                     retryConnection();
                     return;
                 }
-                if (state == TencentIMClient.ConnectionState.CONNECTED) {
+                if (state == RemoteIMClient.ConnectionState.CONNECTED) {
                     restoreToolHistory();
                     final int generation = accountGeneration;
                     final String owner = settings.loginUserId();
                     client.getSelfProfile(owner,
                         () -> !destroyed && generation == accountGeneration &&
                             owner.equals(settings.loginUserId()),
-                        new TencentIMClient.SelfProfileCompletion() {
-                            @Override public void onSuccess(TencentIMClient.SelfProfile profile) {
+                        new RemoteIMClient.SelfProfileCompletion() {
+                            @Override public void onSuccess(RemoteIMClient.SelfProfile profile) {
                                 if (generation == accountGeneration) onSelfProfileUpdated(profile);
                             }
                             @Override public void onError(int code, String message) { }
@@ -3064,7 +3067,7 @@ public final class RemoteIMSessionController {
                     && settings.loginUserId().equals(scope.ownerId)) reportError("本机消息元数据保存失败，请检查本机存储");
         }
 
-        @Override public void onIncomingMessage(RemoteIMMessage message, TencentIMClient.IncomingTicket ticket) {
+        @Override public void onIncomingMessage(RemoteIMMessage message, RemoteIMClient.IncomingTicket ticket) {
             runOnMain(() -> receive(message, ticket));
         }
 
@@ -3116,7 +3119,7 @@ public final class RemoteIMSessionController {
                     RemoteIMContact current = accountName == null ? contact :
                         chatState.setContactDisplayName(contact.userId(), accountName);
                     persistContact(current == null ? contact : current);
-                    if (connectionState == TencentIMClient.ConnectionState.CONNECTED)
+                    if (connectionState == RemoteIMClient.ConnectionState.CONNECTED)
                         AvatarImageLoader.prefetch(contact.avatarUrl());
                 }
                 notifyStateChanged();
@@ -3124,7 +3127,7 @@ public final class RemoteIMSessionController {
         }
 
         @Override
-        public void onPresenceUpdated(Map<String, TencentIMClient.PresenceStatus> statuses) {
+        public void onPresenceUpdated(Map<String, RemoteIMClient.PresenceStatus> statuses) {
             runOnMain(() -> {
                 presenceByUserId.putAll(statuses);
                 notifyStateChanged();
@@ -3132,7 +3135,7 @@ public final class RemoteIMSessionController {
         }
     }
 
-    private static final class EmptyOperationCompletion implements TencentIMClient.OperationCompletion {
+    private static final class EmptyOperationCompletion implements RemoteIMClient.OperationCompletion {
         @Override
         public void onSuccess() {
         }

@@ -48,7 +48,7 @@ final class MaiRemoteDiagnosticsTransport implements MaiRemoteDiagnosticsCoordin
     private boolean current(String expected, String targetPeer, String recipient) {
         return permission.isAllowed() && visible.getAsBoolean() && !activity.isFinishing() && !activity.isDestroyed()
             && identity.equals(expected) && identity.equals(currentIdentity())
-            && session.connectionState() == TencentIMClient.ConnectionState.CONNECTED
+            && session.connectionState() == RemoteIMClient.ConnectionState.CONNECTED
             && session.acceptsOutgoing(generation, owner, targetPeer)
             && session.acceptsOutgoing(generation, owner, recipient)
             && !owner.equals(recipient);

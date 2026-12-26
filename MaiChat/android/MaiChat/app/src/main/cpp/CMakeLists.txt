@@ -31,3 +31,21 @@ if(TARGET maiagent_obs_gles)
   add_dependencies(maichat_agent maiagent_obs_gles)
   target_link_libraries(maichat_agent PRIVATE maiagent_graphics)
 endif()
+
+# Android consumes the shared MaiIM 1.1.0+ target. Local validation
+# can point at an isolated SDK tree without copying the implementation here.
+set(MAIIM_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../MaiIM" CACHE PATH "MaiIM SDK source")
+if(DEFINED ENV{MAIIM_SDK_DIR})
+  file(TO_CMAKE_PATH "$ENV{MAIIM_SDK_DIR}" MAIIM_SDK_DIR)
+endif()
+# A missing policy library would also disable ordinary sends in a packaged app.
+if(NOT EXISTS "${MAIIM_SDK_DIR}/MaiIM.h")
+  message(FATAL_ERROR "Use the shared MaiChat/MaiIM source or set MAIIM_SDK_DIR to its SDK directory")
+endif()
+add_subdirectory("${MAIIM_SDK_DIR}" maiim)
+get_directory_property(MAIIM_VERSION DIRECTORY "${MAIIM_SDK_DIR}" DEFINITION PROJECT_VERSION)
+if(MAIIM_VERSION VERSION_LESS "1.1.0")
+  message(FATAL_ERROR "Android needs MaiIM 1.1.0 or newer for authenticated sessionRoute")
+endif()
+add_library(maichat_maiim SHARED MaiIMJni.cpp)
+target_link_libraries(maichat_maiim PRIVATE MaiIM::MaiIM)

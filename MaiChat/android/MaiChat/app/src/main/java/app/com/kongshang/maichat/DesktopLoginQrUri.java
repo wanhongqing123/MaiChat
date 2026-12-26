@@ -9,11 +9,19 @@ final class DesktopLoginQrUri {
     private DesktopLoginQrUri() { }
 
     static String requestId(String raw) {
+        return parse(raw, "/desktop");
+    }
+
+    static String studioRequestId(String raw) {
+        return parse(raw, "/studio");
+    }
+
+    private static String parse(String raw, String path) {
         if (raw == null || raw.length() > 256) return "";
         try {
             Uri uri = Uri.parse(raw);
             if (!"maichat".equals(uri.getScheme()) || !"auth".equals(uri.getHost())
-                || !"/desktop".equals(uri.getEncodedPath()) || uri.getPort() != -1
+                || !path.equals(uri.getEncodedPath()) || !"auth".equals(uri.getEncodedAuthority()) || uri.getPort() != -1
                 || uri.getUserInfo() != null || uri.getFragment() != null) return "";
             Set<String> names = uri.getQueryParameterNames();
             if (names.size() != 1 || !names.contains("request_id")

@@ -1,0 +1,282 @@
+package com.kongshang.maichat;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Consumer;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+// Main-thread state. A catalog is staged separately until its matching end.
+// Device replacement discards all old rows, replies, downloads and unread counts.
+final class StudioInbox {
+    interface Download { void start(File destination, Consumer<Boolean> done); }
+
+    static final class Shared {
+        final StudioFrame frame;
+        Download download;
+        StudioFiles local;
+        String error;
+        Shared(StudioFrame frame, Download download) {
+            this.frame = frame;
+            this.download = download;
+        }
+    }
+
+    static final class Turn {
+        final StudioFrame input;
+        final List<Shared> files = new ArrayList<>();
+        StudioFiles upload;
+        String status, response;
+        Turn(StudioFrame input) {
+            this.input = input;
+            status = input == null ? "电脑分享" : "发送中";
+        }
+    }
+
+    static final class Room {
+        final String id;
+        final List<Turn> turns = new ArrayList<>();
+        final Set<String> seen = new HashSet<>();
+        // A result from a second installation can precede its outgoing projection.
+        final Map<String,Map<String,StudioStore.Entry>> waiting = new LinkedHashMap<>();
+        final Map<String,String> pendingFiles = new LinkedHashMap<>();
+        int unread;
+        Room(String id) { this.id = id; }
+        Turn find(String id) {
+            for (Turn turn : turns) if (turn.input != null && turn.input.id.equals(id)) return turn;
+            return null;
+        }
+    }
+
+    static final class Device {
+        final String id, peer, transport, grant;
+        final boolean legacy;
+        String name, platform, error;
+        volatile long expires;
+        Map<String,String> sessions = new LinkedHashMap<>();
+        final Map<String,Room> rooms = new LinkedHashMap<>();
+        final Map<String,String> pending = new LinkedHashMap<>();
+        String listing;
+
+        Device(String id, String peer) { this(id, peer, "", "", true); }
+        Device(String id, String peer, String transport, String grant, boolean legacy) {
+            this.id = id;
+            this.peer = peer;
+            this.transport = transport;
+            this.grant = grant;
+            this.legacy = legacy;
+        }
+        boolean nativeDelivery() { return "maiim".equals(transport); }
+        boolean active() { return expires > System.currentTimeMillis(); }
+        Room room(String key) { return rooms.computeIfAbsent(key, Room::new); }
+
+        StudioFrame list() throws IOException {
+            if (!active() || listing != null) throw new IOException("设备不可用或正在刷新");
+            StudioFrame frame = StudioFrame.list(id);
+            pending.clear();
+            listing = frame.id;
+            error = null;
+            return frame;
+        }
+
+        void timeout(String id) {
+            if (!id.equals(listing)) return;
+            listing = null;
+            pending.clear();
+            error = "未收到会话列表，请确认电脑在线后刷新。";
+        }
+    }
+
+    final Map<String,Device> devices = new LinkedHashMap<>();
+    private String owner = "", human = "";
+    private Room visible;
+    boolean mock;
+
+    void reset() {
+        devices.clear();
+        visible = null;
+        mock = false;
+        owner = human = "";
+    }
+
+    // The production caller passes the authenticated endpoint provenance.
+    void install(JSONObject data, String account, String login) throws Exception {
+        install(data, account, login, !data.has("peers") && !data.has("delivery_version"));
+    }
+
+    void install(JSONObject data, String account, String login, boolean legacy) throws Exception {
+        try {
+            if (!legacy && (!login.equals(data.opt("self")) || data.optJSONObject("peers") == null
+                || data.optLong("expires") <= System.currentTimeMillis()))
+                throw new IOException("MaiIM 名录已失效");
+            if (account.isEmpty() || login.isEmpty() || !"maistudio".equals(data.opt("app_id"))
+                || !account.equals(data.opt("owner_id")) || !login.equals(data.opt("human")))
+                throw new IOException("MaiStudio 账号不匹配");
+            JSONObject im = data.optJSONObject("im");
+            boolean local = (data.has("mock") && !Boolean.FALSE.equals(data.opt("mock")))
+                || (im != null && im.has("mock") && !Boolean.FALSE.equals(im.opt("mock")));
+            if (!account.equals(owner) || !login.equals(human) || local != mock) reset();
+            owner = account;
+            human = login;
+            mock = local;
+            Map<String,Device> fresh = new LinkedHashMap<>();
+            Set<String> peers = new HashSet<>();
+            JSONArray roster = data.getJSONArray("devices");
+            for (int i = 0; i < roster.length(); ++i) {
+                JSONObject row = roster.getJSONObject(i);
+                Object expiry = row.opt("expires");
+                if (!(expiry instanceof Long || expiry instanceof Integer)) throw new IOException("设备授权时间无效");
+                long expires = ((Number) expiry).longValue();
+                if (expires <= System.currentTimeMillis()) continue;
+                String id = StudioFrame.string(row,"device_id"), peer = StudioFrame.string(row,"im_user_id");
+                if (!StudioFrame.validDevice(id) || !StudioFrame.validId(peer) || peer.equals(login)
+                    || fresh.containsKey(id) || !peers.add(peer)) throw new IOException("MaiStudio 设备身份无效");
+                String channel = row.has("transport") ? StudioFrame.string(row, "transport") : "";
+                String grant = row.has("grant_id") ? StudioFrame.string(row, "grant_id") : "";
+                if ("maiim".equals(channel)) {
+                    if (legacy || !peer.equals(data.getJSONObject("peers").opt(id))
+                        || (data.optInt("delivery_version") >= 2 && !StudioFrame.validId(grant))
+                        || (!grant.isEmpty() && !grant.equals(data.getJSONObject("grants").opt(id))))
+                        throw new IOException("设备通道或授权不匹配");
+                } else if (!"tencent".equals(channel) && !(legacy && channel.isEmpty())) {
+                    throw new IOException("不支持该设备的消息通道");
+                } else if (!legacy && data.getJSONObject("peers").has(id)) {
+                    throw new IOException("设备通道冲突");
+                }
+                Device device = devices.get(id);
+                if (device == null || !peer.equals(device.peer) || !device.active()
+                    || !channel.equals(device.transport) || !grant.equals(device.grant) || legacy != device.legacy)
+                    device = new Device(id, peer, channel, grant, legacy);
+                device.expires = expires;
+                device.name = StudioFrame.string(row,"device_name");
+                device.platform = StudioFrame.string(row,"platform");
+                if (device.name.trim().isEmpty() || !device.platform.matches("windows|mac|linux"))
+                    throw new IOException("MaiStudio 设备信息无效");
+                fresh.put(id, device);
+            }
+            devices.clear();
+            devices.putAll(fresh);
+        } catch (Exception failure) {
+            reset();
+            throw failure;
+        }
+    }
+
+    void reading(Room room) {
+        visible = room;
+        if (room != null) room.unread = 0;
+    }
+
+    boolean current(Device device) {
+        return device != null && device == devices.get(device.id) && device.active();
+    }
+
+    // The caller supplies SDK identities, never sender information inferred from metadata.
+    boolean receive(String login, String sender, StudioFrame f, Download download) {
+        Device d = devices.get(f.device);
+        if (!current(d) || d.nativeDelivery() || !human.equals(login) || !d.peer.equals(sender)) return false;
+        return apply(d, f, download);
+    }
+
+    // Only SDK-verified, already committed frames reach this projection.
+    // Owner input copies are display-only, never submitted to a local agent.
+    void project(Device device, StudioStore.Entry entry, boolean replay) {
+        StudioFrame f = entry.frame;
+        if (!current(device) || !device.nativeDelivery() || !device.id.equals(f.device)) return;
+        Room room = device.room(f.session);
+        room.pendingFiles.remove(f.id);
+        if (entry.outgoing) {
+            Turn turn = room.find(f.id);
+            if (turn == null) {
+                turn = new Turn(f);
+                turn.upload = entry.original;
+                turn.status = entry.status;
+                room.turns.add(turn);
+            }
+            if ("未确认送达".equals(turn.status) || "发送中".equals(turn.status)) turn.status = entry.status;
+            Map<String,StudioStore.Entry> pending = room.waiting.remove(f.id);
+            if (pending != null) for (StudioStore.Entry item : pending.values()) project(device, item, replay);
+            return;
+        }
+        if (room.seen.contains(f.id)) return;
+        if (f.replyTo != null && room.find(f.replyTo) == null) {
+            room.waiting.computeIfAbsent(f.replyTo, k -> new LinkedHashMap<>()).put(f.id, entry);
+            return;
+        }
+        int unread = room.unread;
+        if (!apply(device, f, null, entry.original)) return;
+        if (replay) room.unread = unread;
+    }
+
+    boolean apply(Device d, StudioFrame f, Download download) {
+        return apply(d, f, download, null);
+    }
+
+    private boolean apply(Device d, StudioFrame f, Download download, StudioFiles original) {
+        Room room = d.rooms.get(f.session);
+        if (room != null && room.seen.contains(f.id)) return false;
+        switch (f.kind) {
+            case "changed":
+                d.listing = null;
+                d.pending.clear();
+                break;
+            case "session":
+            case "end":
+                if (d.listing == null || !d.listing.equals(f.replyTo)) return false;
+                if ("end".equals(f.kind)) {
+                    d.sessions = new LinkedHashMap<>(d.pending);
+                    d.listing = null;
+                    d.pending.clear();
+                } else {
+                    d.pending.put(f.session, f.text.substring(0, f.text.offsetByCodePoints(0,
+                        Math.min(100, f.text.codePointCount(0, f.text.length())))));
+                }
+                break;
+            case "attachment":
+                if (f.file == null || (download == null && original == null)) return false;
+                if (room == null && f.replyTo != null) return false;
+                room = d.room(f.session);
+                Turn parent = f.replyTo == null ? new Turn(null) : room.find(f.replyTo);
+                if (parent == null) return false;
+                if (f.replyTo == null) room.turns.add(parent);
+                Shared shared = new Shared(f, download);
+                shared.local = original;
+                parent.files.add(shared);
+                if (visible != room) room.unread++;
+                break;
+            default:
+                Turn turn = room == null ? null : room.find(f.replyTo);
+                if (turn == null || turn.response != null) return false;
+                switch (f.kind) {
+                    case "receipt":
+                        if (turn.status.equals("发送中") || turn.status.equals("已发送，等待回执")
+                            || turn.status.equals("未确认送达")) turn.status = "已接收";
+                        break;
+                    case "progress":
+                        try {
+                            switch (new JSONObject(f.text).getString("state")) {
+                                case "running": case "item": turn.status = "执行中"; break;
+                                case "question": turn.status = "请在电脑上回答"; break;
+                                case "approval": turn.status = "请在电脑上审批"; break;
+                                default: return false;
+                            }
+                        } catch (Exception invalid) { return false; }
+                        break;
+                    case "result": case "error":
+                        turn.status = "result".equals(f.kind) ? "已完成" : "失败";
+                        turn.response = f.text;
+                        if (visible != room) room.unread++;
+                        break;
+                    default: return false;
+                }
+        }
+        d.room(f.session).seen.add(f.id);
+        return true;
+    }
+}
