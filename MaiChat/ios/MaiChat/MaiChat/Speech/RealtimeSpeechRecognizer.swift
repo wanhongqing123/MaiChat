@@ -27,11 +27,17 @@ final class RealtimeSpeechRecognizer: ObservableObject {
     @MainActor private enum Session {
         case tencent(TencentRealtimeSpeechRecognizer)
         case aliyun(AliyunRealtimeSpeechRecognizer)
+        #if DEBUG && targetEnvironment(simulator)
+        case localStudio
+        #endif
 
         var isRecognizing: Bool {
             switch self {
             case .tencent(let recognizer): return recognizer.isRecognizing
             case .aliyun(let recognizer): return recognizer.isRecognizing
+            #if DEBUG && targetEnvironment(simulator)
+            case .localStudio: return true
+            #endif
             }
         }
 
@@ -39,6 +45,9 @@ final class RealtimeSpeechRecognizer: ObservableObject {
             switch self {
             case .tencent(let recognizer): return try await recognizer.stop()
             case .aliyun(let recognizer): return try await recognizer.stop()
+            #if DEBUG && targetEnvironment(simulator)
+            case .localStudio: return "工作站转写样本"
+            #endif
             }
         }
 
@@ -46,6 +55,9 @@ final class RealtimeSpeechRecognizer: ObservableObject {
             switch self {
             case .tencent(let recognizer): recognizer.cancel()
             case .aliyun(let recognizer): recognizer.cancel()
+            #if DEBUG && targetEnvironment(simulator)
+            case .localStudio: break
+            #endif
             }
         }
     }
@@ -171,6 +183,16 @@ final class RealtimeSpeechRecognizer: ObservableObject {
             else { self.onFailure?(error, current) }
         }
 
+        #if DEBUG && targetEnvironment(simulator)
+        // Exercise the shared live gesture in the isolated Studio navigation
+        // fixture, without microphone access or a billable transcript.
+        if StudioContactUITest.enabled, recording == nil {
+            session = .localStudio
+            isRecognizing = true
+            onText("工作站转写样本", current)
+            return
+        }
+        #endif
         do {
             switch provider {
             case .tencent:

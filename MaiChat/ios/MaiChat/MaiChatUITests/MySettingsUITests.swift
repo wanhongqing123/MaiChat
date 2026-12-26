@@ -805,6 +805,33 @@ final class MySettingsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["personal-profile-entry"].exists)
     }
 
+    @MainActor func testStudioHoldToTextUsesCurrentConversation() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test", "--owned-studio-contacts",
+                               "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launch(); defer { app.terminate() }
+        let contacts = app.buttons["好友列表"].firstMatch
+        XCTAssertTrue(contacts.waitForExistence(timeout: 10)); contacts.tap()
+        for id in ["studio-friend-fixture-mac", "studio-session-owned"] {
+            let item = app.descendants(matching: .any)[id].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 6)); item.tap()
+        }
+        let input = app.textViews["studio-input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["studio-send"].exists)
+        input.press(forDuration: 1.2)
+        let echo = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "收到 工作站转写样本")).firstMatch
+        XCTAssertTrue(echo.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "已完成")).firstMatch.exists)
+        capture(app, "studio-long-press-sent")
+        app.buttons["展开更多功能"].tap()
+        for item in ["相册", "拍摄", "文件", "语音输入"] {
+            XCTAssertTrue(app.buttons[item].firstMatch.waitForExistence(timeout: 3), item)
+        }
+        capture(app, "studio-common-composer-panel")
+    }
+
     @MainActor func testStudioComposerFromContactsOwnsBottomEdge() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -823,15 +850,18 @@ final class MySettingsUITests: XCTestCase {
         capture(app, "studio-input-at-bottom")
         XCTAssertFalse(app.buttons["云盘"].exists)
         XCTAssertTrue(input.isHittable)
+        XCTAssertTrue(app.staticTexts["可按住 转文字"].exists)
+        XCTAssertFalse(send.exists)
         input.tap(); input.typeText("hello")
-        XCTAssertTrue(send.isHittable)
+        XCTAssertFalse(send.exists)
         if app.keyboards.firstMatch.exists {
             XCTAssertLessThanOrEqual(input.frame.maxY, app.keyboards.firstMatch.frame.minY + 1)
         }
         capture(app, "studio-input-typing")
-        send.tap()
+        input.typeText("\n")
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "收到 hello")).firstMatch.waitForExistence(timeout: 6))
-        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "已完成")).firstMatch.exists)
+        app.buttons["返回会话列表"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["studio-session-owned"].firstMatch.waitForExistence(timeout: 4))
         XCTAssertFalse(app.descendants(matching: .any)["studio-loading"].firstMatch.exists)
         capture(app, "studio-cached-no-spinner")
@@ -850,10 +880,10 @@ final class MySettingsUITests: XCTestCase {
         XCTAssertFalse(app.buttons["云盘"].exists)
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "收到 hello")).firstMatch.exists)
         input.tap(); input.typeText("again")
-        send.tap()
+        input.typeText("\n")
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "收到 again")).firstMatch.waitForExistence(timeout: 4))
         capture(app, "studio-recent-thread")
-        app.buttons["studio-recent-back"].tap()
+        app.buttons["返回会话列表"].tap()
         XCTAssertTrue(recent.waitForExistence(timeout: 4))
         XCTAssertTrue(recent.label.contains("收到 again"), recent.label)
         XCTAssertEqual(app.buttons.matching(identifier: "im-recent-studio/fixture-mac/owned").count, 1)

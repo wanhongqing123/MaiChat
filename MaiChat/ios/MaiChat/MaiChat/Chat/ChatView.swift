@@ -2288,6 +2288,7 @@ struct StudioComposerActions {
     let file: () -> Void
     let busy: Bool
     let hasAttachment: Bool
+    var capture: ((URL, Bool) async throws -> Void)? = nil
 }
 
 struct StudioIMDetail<Header: View>: View {
@@ -2994,16 +2995,16 @@ private struct VoiceTranscriptionHighlight: View {
 }
 
 
-private struct ChatDetailHeader: View {
-    let contact: RemoteIMContact
-    @Binding var activeContact: RemoteIMContact?
-    @ObservedObject var session: RemoteDesktopSession
-    let showRemoteDesktop: () -> Void
+// The same header owns title centering, back affordance and material in
+// ordinary IM and in either entry to a workstation conversation.
+struct ConversationPageHeader<Trailing: View>: View {
+    let title: String
+    let back: () -> Void
+    @ViewBuilder let trailing: Trailing
+
     var body: some View {
         HStack(spacing: 10) {
-            Button {
-                activeContact = nil
-            } label: {
+            Button(action: back) {
                 Image(systemName: "chevron.left")
                     .font(AppTypography.symbol(size: 18, weight: .semibold))
                     .frame(width: 36, height: 34)
@@ -3011,24 +3012,31 @@ private struct ChatDetailHeader: View {
             .buttonStyle(.plain)
             .foregroundStyle(AppNavigationIconStyle.gradient)
             .accessibilityLabel("返回会话列表")
-
-            Text(contact.displayName)
+            Text(verbatim: title)
                 .font(AppTypography.body.weight(.semibold))
                 .foregroundStyle(AppAppearance.text)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                // 两侧按钮等宽，标题中心不随左右内容长度偏移。
                 .frame(maxWidth: .infinity, alignment: .center)
                 .accessibilityIdentifier("im-conversation-title")
-
-            RemoteComputerButton(session: session, contact: contact, showRemoteDesktop: showRemoteDesktop)
+            trailing
         }
         .padding(.horizontal, 10)
         .frame(height: RemoteIMBarMetrics.headerHeight)
         .remoteIMBarGeometryProbe("im-chat-header-frame")
         .remoteIMBarBackground(edges: .top, opacity: RemoteIMStyle.conversationBarOpacity)
-        .overlay(alignment: .bottom) {
-            RemoteIMBarSeparator()
+        .overlay(alignment: .bottom) { RemoteIMBarSeparator() }
+    }
+}
+
+private struct ChatDetailHeader: View {
+    let contact: RemoteIMContact
+    @Binding var activeContact: RemoteIMContact?
+    @ObservedObject var session: RemoteDesktopSession
+    let showRemoteDesktop: () -> Void
+    var body: some View {
+        ConversationPageHeader(title: contact.displayName, back: { activeContact = nil }) {
+            RemoteComputerButton(session: session, contact: contact, showRemoteDesktop: showRemoteDesktop)
         }
     }
 }
@@ -6046,20 +6054,15 @@ private struct ComposerView: View {
 
             if isAttachmentPanelPresented {
                 Divider().background(RemoteIMStyle.border)
-                if let studio {
-                    ComposerAttachmentPanel(canSendImage: true, canSendVideo: false, canSendFile: true,
-                        canSendVoice: false, openLibrary: { isAttachmentPanelPresented = false; studio.photo() },
-                        openCamera: {}, openFile: { isAttachmentPanelPresented = false; studio.file() },
-                        openVoiceInput: {}, showsVoiceInput: false, usesWhiteIconTiles: true, showsCamera: false)
-                } else {
                 ComposerAttachmentPanel(
-                    canSendImage: appState.canSendImage,
-                    canSendVideo: appState.canSendVideo,
-                    canSendFile: appState.canSendFile,
-                    canSendVoice: appState.canSendVoice,
+                    canSendImage: studio == nil ? appState.canSendImage : canOpenAttachmentPanel,
+                    canSendVideo: studio == nil ? appState.canSendVideo : canOpenAttachmentPanel,
+                    canSendFile: studio == nil ? appState.canSendFile : canOpenAttachmentPanel,
+                    canSendVoice: canRecordVoice,
                     openLibrary: {
                         isAttachmentPanelPresented = false
-                        Task { await openPhotoPicker() }
+                        if let studio { studio.photo() }
+                        else { Task { await openPhotoPicker() } }
                     },
                     openCamera: {
                         isAttachmentPanelPresented = false
@@ -6067,15 +6070,14 @@ private struct ComposerView: View {
                     },
                     openFile: {
                         isAttachmentPanelPresented = false
-                        isFileImporterPresented = true
+                        if let studio { studio.file() }
+                        else { isFileImporterPresented = true }
                     },
-                    openVoiceInput: {
-                        setVoiceMode(true)
-                    },
-                    usesWhiteIconTiles: true
+                    openVoiceInput: { setVoiceMode(true) },
+                    usesWhiteIconTiles: true,
+                    showsCamera: studio == nil || studio?.capture != nil
                 )
                 .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
             }
         }
         .animation(.easeOut(duration: 0.18), value: isAttachmentPanelPresented)
@@ -6227,12 +6229,6 @@ private struct ComposerView: View {
                 textComposer
             }
             attachmentButton
-            if let studio {
-                Button(action: studio.submit) {
-                    Image(systemName: "arrow.up.circle.fill").font(.title).accessibilityLabel("发送")
-                }.accessibilityIdentifier("studio-send")
-                 .disabled(studio.busy || (!studio.hasAttachment && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-            }
         }
     }
 
@@ -6290,7 +6286,7 @@ private struct ComposerView: View {
                 onTypingActivityChanged: { active in
                     if studio == nil { appState.updateHumanTyping(active, to: peerUserID) }
                 },
-                voiceTranscriptionEnabled: studio == nil && appState.canSendVoice && draft.text.isEmpty,
+                voiceTranscriptionEnabled: canRecordVoice && draft.text.isEmpty,
                 onVoiceLongPressChanged: { translation, location in
                     handleVoicePressChanged(
                         translation: translation,
@@ -6315,7 +6311,7 @@ private struct ComposerView: View {
         // 提示只覆盖输入框，不参与测高；空框与底导航共用44pt控制高度。
         .overlay(alignment: .topLeading) {
             if draft.text.isEmpty {
-                Text(studio == nil ? textComposerPrompt : "发送至电脑会话")
+                Text(textComposerPrompt)
                     .font(ChatTypography.body.weight(isPressingVoice ? .semibold : .regular))
                     .foregroundStyle(textComposerPromptColor)
                     .padding(.horizontal, 13)
@@ -6420,6 +6416,30 @@ private struct ComposerView: View {
         guard let capture, cameraTargetIsCurrent(owner) else { return }
         Task {
             guard cameraTargetIsCurrent(owner) else { return }
+            if let studio {
+                guard let send = studio.capture else { return }
+                do {
+                    switch capture {
+                    case .photo(let image):
+                        let photo = RemoteIMImageEncodingInput(image: image)
+                        let url = try await RemoteIMBackgroundWork.file {
+                            guard let data = photo.image.jpegData(compressionQuality: 0.9) else {
+                                throw RemoteIMPickedMediaError.coverGenerationFailed
+                            }
+                            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jpg")
+                            try data.write(to: url, options: .atomic)
+                            return url
+                        }
+                        defer { try? FileManager.default.removeItem(at: url) }
+                        guard cameraTargetIsCurrent(owner) else { return }
+                        try await send(url, true)
+                    case .video(let movie):
+                        defer { withExtendedLifetime(movie) {} }
+                        try await send(movie.url, false)
+                    }
+                } catch { appState.showTransientError(error.localizedDescription) }
+                return
+            }
             switch capture {
             case .photo(let image): await sendCapturedPhoto(image, identity: owner)
             case .video(let movie): await sendCapturedVideo(movie, identity: owner)
@@ -6428,12 +6448,14 @@ private struct ComposerView: View {
     }
 
     private func cameraTargetIsCurrent(_ owner: String) -> Bool {
-        owner == appState.remoteDiagnosticsIdentity && appState.selectedContact?.userID == peerUserID
+        guard owner == appState.remoteDiagnosticsIdentity else { return false }
+        if let studio { return studio.capture != nil && !studio.busy && !studio.hasAttachment }
+        return appState.selectedContact?.userID == peerUserID
     }
 
     private func openCamera() async {
         let owner = appState.remoteDiagnosticsIdentity
-        guard appState.canSendImage, cameraTargetIsCurrent(owner) else { return }
+        guard studio != nil || appState.canSendImage, cameraTargetIsCurrent(owner) else { return }
         if !ComposerCamera.simulated {
             guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
                 appState.errorMessage = "当前设备不支持拍摄"
@@ -6679,10 +6701,13 @@ private struct ComposerView: View {
                 appState.showTransientError("没有识别到文字，未发送")
                 return
             }
-            if shouldEdit {
-                // 编辑只把文字放进输入框，不产生网络消息或清除既有会话。
+            // Keep the studio destination even when an ordinary contact was
+            // selected earlier. Editing only updates this conversation's draft.
+            if shouldEdit || studio != nil {
                 draft.text = text
-                composerFocusRequestGeneration &+= 1
+                studio?.changed()
+                if shouldEdit { composerFocusRequestGeneration &+= 1 }
+                else { studio?.submit() }
             } else {
                 await appState.sendText(text, to: peerUserID)
             }

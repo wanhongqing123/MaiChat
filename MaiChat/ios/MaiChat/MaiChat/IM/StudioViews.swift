@@ -193,16 +193,7 @@ struct StudioRecentDetail: View {
 
     var body: some View {
         if available {
-            NavigationStack {
-                StudioConversationView(inbox: inbox, address: item.address)
-                    .toolbar {
-                        ToolbarItem(placement: .navigationBarLeading) {
-                            Button(action: back) { Image(systemName: "chevron.left") }
-                                .accessibilityLabel("返回会话列表")
-                                .accessibilityIdentifier("studio-recent-back")
-                        }
-                    }
-            }
+            StudioConversationView(inbox: inbox, address: item.address, back: back)
         } else {
             Color.clear.onAppear(perform: back)
         }
@@ -263,9 +254,11 @@ private struct StudioSessionsView: View {
 }
 
 private struct StudioConversationView: View {
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var inbox: StudioInbox
     let address: StudioSessionFrame.Address
+    var back: (() -> Void)? = nil
     @State private var sending = false
     @State private var failure: String?
     @State private var pickedPhoto: PhotosPickerItem?
@@ -318,6 +311,22 @@ private struct StudioConversationView: View {
         }
     }
 
+    // The camera already asked for confirmation. Keep that file scoped to
+    // this installation and fail closed if the grant changes during import.
+    private func sendCapture(_ url: URL, image: Bool) async throws {
+        guard !sending, !preparing, attachment == nil,
+              let device = inbox.devices.first(where: { $0.id == address.device && $0.active })
+        else { throw StudioFileError.invalid }
+        preparing = true
+        defer { preparing = false }
+        let file = try await RemoteIMBackgroundWork.file { try StudioFile.importing(url, image: image) }
+        guard !Task.isCancelled, inbox.devices.contains(where: { $0.active && $0.sameAuthorization(device) })
+        else { throw StudioFileError.invalid }
+        attachment = file
+        preparing = false
+        send()
+    }
+
     // Keep the text draft intact when the user releases the voice button.
     // The recording follows the existing authenticated file route and receipt ID.
     private func sendVoice(_ recording: RemoteIMVoiceRecording) async {
@@ -358,13 +367,19 @@ private struct StudioConversationView: View {
             }
             let peer = address.device + "/" + address.session
             rows.append(.init(id: id, fromUserID: out ? "owner" : peer, toUserID: out ? peer : "owner",
-                              text: text, mediaCaption: file == nil ? nil : text,
+                              text: text, mediaCaption: file == nil || text.isEmpty || voice != nil ? nil : text,
                               voiceAttachment: voice, imageAttachment: photo, fileAttachment: document,
                               direction: out ? .outgoing : .incoming, status: out ? .sent : .received, createdAt: date))
         }
         for turn in inbox.turns[address] ?? [] {
             if !turn.standalone {
-                append(turn.localID, turn.input + "\n" + turn.status, turn.date, turn.upload, out: true)
+                // Protocol instructions and task status are not user text.
+                // Also project previously persisted voice turns as plain audio.
+                let hidden = turn.upload.map { file in
+                    file.voiceDuration != nil || (file.info.kind == "image" && turn.input == "请查看图片") ||
+                        (file.info.kind == "file" && turn.input == "请查看文件")
+                } ?? false
+                append(turn.localID, hidden ? "" : turn.input, turn.date, turn.upload, out: true)
             }
             for item in turn.attachments {
                 let suffix = item.file == nil ? "\n" + (item.error ?? "正在下载 " + item.info.name) : ""
@@ -381,15 +396,21 @@ private struct StudioConversationView: View {
                        actions: StudioComposerActions(
                         voice: sendVoice, submit: send, changed: saveDraft,
                         photo: { choosingPhoto = true }, file: { choosingFile = true },
-                        busy: sending || preparing, hasAttachment: attachment != nil)) {
+                        busy: sending || preparing, hasAttachment: attachment != nil, capture: sendCapture)) {
             VStack(spacing: 6) {
                 if preparing { ProgressView("正在读取原件") }
                 if let failure = failure ?? inbox.storageError {
                     Text(failure).font(.caption).foregroundStyle(.red)
                 }
+                if let pending = inbox.turns[address]?.last, pending.response == nil,
+                   ["未确认送达", "请在电脑上审批", "请在电脑上回答"].contains(pending.status) {
+                    Text(pending.status).font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
+                }
                 if let attachment {
                     HStack {
                         card(attachment)
+                        Button("发送", action: send).disabled(sending || preparing)
+                            .accessibilityIdentifier("studio-send")
                         Button { self.attachment = nil; failure = nil } label: {
                             Image(systemName: "xmark.circle").accessibilityLabel("移除附件")
                         }.disabled(sending)
@@ -424,7 +445,14 @@ private struct StudioConversationView: View {
                 #endif
             }.padding(.horizontal)
         }
-        .photosPicker(isPresented: $choosingPhoto, selection: $pickedPhoto, matching: .images,
+        .toolbar(.hidden, for: .navigationBar)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            ConversationPageHeader(title: inbox.sessions[address.device]?[address.session] ?? "MaiStudio",
+                back: { if let back { back() } else { dismiss() } }) {
+                Color.clear.frame(width: 36, height: 34).accessibilityHidden(true)
+            }
+        }
+        .photosPicker(isPresented: $choosingPhoto, selection: $pickedPhoto, matching: .any(of: [.images, .videos]),
                       preferredItemEncoding: .current)
         .quickLookPreview($preview)
         .sheet(item: $exporting) { StudioExport(file: $0) }
@@ -457,8 +485,6 @@ private struct StudioConversationView: View {
                 } catch { failure = error.localizedDescription }
             }
         }
-        .navigationTitle(inbox.sessions[address.device]?[address.session] ?? "MaiStudio")
-        .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             if !loaded {
                 let existing = inbox.draft(address)
@@ -483,6 +509,9 @@ private struct StudioOriginal: Transferable {
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(importedContentType: .image) { received in
             StudioOriginal(file: try StudioFile.importing(received.file, image: true))
+        }
+        FileRepresentation(importedContentType: .movie) { received in
+            StudioOriginal(file: try StudioFile.importing(received.file, image: false))
         }
     }
 }
