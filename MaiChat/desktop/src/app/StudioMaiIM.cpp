@@ -1,6 +1,7 @@
 // Qt adapter for the shared Studio SDK. The account client supplies POST
 // authorization; the object store never receives it.
 #include "app/StudioSessions.h"
+#include "im/ConversationSender.h"
 #include "MaiCurlDownload.h"
 #include <QFile>
 #include <QFutureWatcher>
@@ -37,15 +38,19 @@ bool transfer(const QJsonObject& req,const QString& path) {
 }
 
 void StudioSessions::installRelay() {
-    QJsonObject peers;
+    QJsonObject peers, grants;
     for (auto it=devices_.cbegin();it!=devices_.cend();++it)
-        if (it->native && active(it.key())) peers.insert(it.key(),it->im);
-    if (peers==nativePeers_ && inbox_ && inbox_->IsLoggedIn()) return;
+        if (it->native && active(it.key())) {
+            peers.insert(it.key(),it->im);
+            if (!it->grant.isEmpty()) grants.insert(it.key(),it->grant);
+        }
+    if (peers==nativePeers_ && grants==nativeGrants_ && inbox_ && inbox_->IsLoggedIn()) return;
     nativePeers_=peers;
+    nativeGrants_=grants;
     inbox_.reset();
     if (!relay_ || peers.isEmpty()) return;
     inbox_=std::make_shared<MaiIM::Client>(bytes({{"self",human_},{"human",human_},{"device","owner"},
-        {"peers",peers},{"expires",QDateTime::currentMSecsSinceEpoch()+86400000}}));
+        {"peers",peers},{"grants",grants},{"sync_inputs",true},{"expires",QDateTime::currentMSecsSinceEpoch()+86400000}}));
     inbox_->AddAdvancedMsgListener([this](const MaiIM::Message& message){ acceptMail(message); });
 }
 
@@ -100,6 +105,10 @@ void StudioSessions::acknowledge(const QString& id) {
     if (inbox_ && !id.isEmpty()) drive(inbox_->Ack({id.toStdString()}),{},[](QJsonObject,QString){});
 }
 
+void StudioSessions::postpone(const QString& id) {
+    if (inbox_ && !id.isEmpty()) drive(inbox_->Defer({id.toStdString()},3000),{},[](QJsonObject,QString){});
+}
+
 void StudioSessions::acceptMail(const MaiIM::Message& message) {
     const auto m=parse(message.json), frame=m["frame"].toObject(), a=m["attachment"].toObject();
     const auto sender=m["sender"].toString(), delivery=m["id"].toString();
@@ -107,8 +116,9 @@ void StudioSessions::acceptMail(const MaiIM::Message& message) {
         stored_ = true;
         receive(human_,sender,QByteArray::fromStdString(bytes(frame)),{},{},0,m);
         if (stored_) acknowledge(delivery);
+        else postpone(delivery);
     } else {
-        QJsonObject envelope{{"namespace","multi-ai-code"},{"version",2},{"origin","machine"},
+        QJsonObject envelope{{"namespace","multi-ai-code"},{"version",2},{"origin",m["projection"].toBool()?"human":"machine"},
                             {"studio",frame},{"attachment",a}};
         receive(human_,sender,QByteArray::fromStdString(bytes(envelope)),m["file_id"].toString(),
                 a["name"].toString(),a["size"].toInteger(),m);
@@ -119,11 +129,25 @@ void StudioSessions::sendToDevice(const QString& device,const QByteArray& data,c
                                   const QString& name,RemoteIMCompletion done) {
     if (!active(device)) return done(false,tr("授权已过期，请重新扫码"));
     const auto peer=devices_.value(device);
-    if (!peer.native) return client_.sendStudio(peer.im,data,path,name,done);
-    if (!inbox_) return done(false,tr("MaiIM 未连接"));
-    const auto payload=QJsonDocument::fromJson(data).object();
-    const auto message=path.isEmpty()?inbox_->CreateCustomMessage(data.toStdString()):
-        inbox_->CreateFileMessage(bytes(payload["studio"].toObject()),bytes(payload["attachment"].toObject()));
-    if (!message) return done(false,tr("消息或附件无效"));
-    drive(inbox_->SendMessage(message),path,[done](QJsonObject,QString error){done(error.isEmpty(),error);});
+    const auto route = maiim_resolve_route("studio", peer.native ? "maiim" : "tencent",
+                                           path.isEmpty() ? "custom" : "file", 0);
+    ConversationSender(client_).sendStudio(route,peer.im,data,path,name,std::move(done),
+        [this,&data,&path,&peer,&device](RemoteIMCompletion complete) {
+            if (!inbox_) return complete(false,tr("MaiIM 未连接"));
+            const auto payload=QJsonDocument::fromJson(data).object();
+            MaiIM::Message message;
+            if (!path.isEmpty()) {
+                message=inbox_->CreateFileMessage(bytes(payload["studio"].toObject()),bytes(payload["attachment"].toObject()));
+            } else if (payload["kind"]=="input" && !peer.grant.isEmpty()) {
+                // The active installation comes from the directory. Never use a display name.
+                const auto room=payload["to"].toObject()["session"].toString();
+                const MaiIM::SessionRoute target{{device.toStdString(),room.toStdString(),peer.grant.toStdString()},{}};
+                message=inbox_->CreateTextMessage(target,payload["text"].toString().toStdString(),
+                                                 payload["id"].toString().toStdString());
+            } else {
+                message=inbox_->CreateCustomMessage(data.toStdString());
+            }
+            if (!message) return complete(false,tr("消息或附件无效"));
+            drive(inbox_->SendMessage(message),path,[complete](QJsonObject,QString error){complete(error.isEmpty(),error);});
+        });
 }

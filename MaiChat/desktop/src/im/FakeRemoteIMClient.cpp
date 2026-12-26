@@ -117,9 +117,15 @@ QString FakeRemoteIMClient::lastFriendRequestId() const {
 }
 
 void FakeRemoteIMClient::sendText(const QString& peerId, const QString& text, RemoteIMSendCompletion completion) {
+    sendTextWithQuote(peerId, text, {}, false, std::move(completion));
+}
+
+void FakeRemoteIMClient::sendTextWithQuote(const QString& peerId, const QString& text,
+                                          const RemoteIMQuote& quote, bool hasQuote,
+                                          RemoteIMSendCompletion completion) {
     lastTextPeerId_ = peerId.trimmed();
     lastText_ = text.trimmed();
-    recordMessageMetadata(RemoteIMMessageOrigin::Human, {}, false, {}, false);
+    recordMessageMetadata(RemoteIMMessageOrigin::Human, {}, false, quote, hasQuote);
     completeSend(std::move(completion));
 }
 
@@ -193,9 +199,15 @@ void FakeRemoteIMClient::sendApprovalDecision(const QString& peerId,
 }
 
 void FakeRemoteIMClient::sendImage(const QString& peerId, const QString& localPath, RemoteIMSendCompletion completion) {
+    sendImageWithText(peerId, localPath, {}, false, std::move(completion));
+}
+
+// A caption and its attachment have one completion and one remote ID.
+void FakeRemoteIMClient::sendImageWithText(const QString& peerId, const QString& localPath,
+        const QString& text, bool captionAbove, RemoteIMSendCompletion completion) {
     lastImagePeerId_ = peerId.trimmed();
     lastImagePath_ = localPath.trimmed();
-    recordMessageMetadata(RemoteIMMessageOrigin::Human, {}, false, {}, false);
+    recordMessageMetadata(RemoteIMMessageOrigin::Human, text, captionAbove, {}, false);
     completeSend(std::move(completion));
 }
 
@@ -206,18 +218,30 @@ void FakeRemoteIMClient::sendVoice(const QString&, const QString&, int, RemoteIM
 
 void FakeRemoteIMClient::sendFile(const QString& peerId, const QString& localPath, const QString& fileName,
                                   RemoteIMSendCompletion completion) {
+    sendFileWithText(peerId, localPath, fileName, {}, false, std::move(completion));
+}
+
+// A caption and its attachment have one completion and one remote ID.
+void FakeRemoteIMClient::sendFileWithText(const QString& peerId, const QString& localPath, const QString& fileName,
+        const QString& text, bool captionAbove, RemoteIMSendCompletion completion) {
     lastFilePeerId_ = peerId.trimmed();
     lastFilePath_ = localPath.trimmed();
     lastFileName_ = fileName.trimmed();
-    recordMessageMetadata(RemoteIMMessageOrigin::Human, {}, false, {}, false);
+    recordMessageMetadata(RemoteIMMessageOrigin::Human, text, captionAbove, {}, false);
     completeSend(std::move(completion));
 }
 
 void FakeRemoteIMClient::sendVideo(const QString& peerId, const RemoteIMVideoPayload& video,
                                    RemoteIMSendCompletion completion) {
+    sendVideoWithText(peerId, video, {}, false, std::move(completion));
+}
+
+// A caption and its attachment have one completion and one remote ID.
+void FakeRemoteIMClient::sendVideoWithText(const QString& peerId, const RemoteIMVideoPayload& video,
+        const QString& text, bool captionAbove, RemoteIMSendCompletion completion) {
     lastVideoPeerId_ = peerId.trimmed();
     lastVideo_ = video;
-    recordMessageMetadata(RemoteIMMessageOrigin::Human, {}, false, {}, false);
+    recordMessageMetadata(RemoteIMMessageOrigin::Human, text, captionAbove, {}, false);
     completeSend(std::move(completion));
 }
 

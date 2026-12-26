@@ -51,6 +51,7 @@ class StudioSessions final : public QObject {
         QString name, im, platform;
         qint64 expires;
         bool native = false;
+        QString grant;
     };
     struct Catalog {
         QString id;
@@ -67,11 +68,12 @@ class StudioSessions final : public QObject {
                       const QString& name, RemoteIMCompletion done);
     void acceptMail(const MaiIM::Message& message);
     void acknowledge(const QString& id);
+    void postpone(const QString& id);
     Relay relay_;
     qint64 nextRoster_ = 0;
     bool stored_ = true;
     std::shared_ptr<MaiIM::Client> inbox_;
-    QJsonObject nativePeers_;
+    QJsonObject nativePeers_, nativeGrants_;
     void receive(const QString& login, const QString& sender, const QByteArray& bytes, const QString& url,
                  const QString& name, qint64 size, const QJsonObject& mail = {});
     void completed(const QString& key, const QString& id, bool ok);

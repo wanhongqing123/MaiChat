@@ -2,6 +2,7 @@
 // 主要入口：selfProfile、createContactGroup、renameContactGroup、deleteContactGroup。
 // 直接依赖：app/VideoCoverImage.h、im/VideoFileMetadata.h、remote/RemoteDesktopSignal.h；实现与这些接口协作。
 #include "app/RemoteIMApplication.h"
+#include "im/ConversationSender.h"
 #include "MaiRemoteToolEvents.h"
 #include "ui/DesktopRasterImage.h"
 
@@ -1029,7 +1030,7 @@ bool RemoteIMApplication::sendGroupText(const QString& groupId, const QString& t
     queueGroupPersistence([message](LocalMessageDatabase& writer) { return writer.persistGroupMessage(message); });
     emit groupsChanged();
     const QPointer<RemoteIMApplication> self(this);
-    client_->sendGroupText(id, content, [self, id, localId = message.id](
+    ConversationSender(*client_).sendMessage(message, [self, id, localId = message.id](
         bool ok, const QString& error, const RemoteIMSendReceipt& receipt) {
         if (!self) return;
         QMetaObject::invokeMethod(self, [self, id, localId, ok, error, receipt] {
@@ -2407,8 +2408,7 @@ bool RemoteIMApplication::sendTextTo(const QString& peerId, const QString& text,
     persistMessage(message);
     emit stateChanged();
 
-    client_->sendTextWithQuote(
-        message.toUserId, message.text, message.quote, message.hasQuote,
+    ConversationSender(*client_).sendMessage(message,
         [this, messageId = message.id](bool ok, const QString& error, const RemoteIMSendReceipt& receipt) {
             // 发送成功后内存与库采用 SDK 稳定 id，使自动离线投递或自发回声按主键去重。
             const QString effectiveId = adoptRemoteMessageId(messageId, ok ? receipt.remoteMessageId : QString());
@@ -2737,8 +2737,7 @@ void RemoteIMApplication::sendDiagnosticTo(const QString& peerId, const QString&
             if (completion) completion(ok);
         });
     };
-    if (path.isEmpty()) client_->sendText(peerId, text, std::move(done));
-    else client_->sendFile(peerId, path, info.fileName(), std::move(done));
+    ConversationSender(*client_).sendMessage(message, std::move(done));
 }
 
 // 作用：对选中的联系人发送同一条文本并汇总成功与失败数。
@@ -2773,7 +2772,7 @@ int RemoteIMApplication::broadcastText(const QStringList& peerIds, const QString
     const int total = queued.size();
 
     for (const RemoteIMMessage& message : queued) {
-        client_->sendText(message.toUserId, message.text,
+        ConversationSender(*client_).sendMessage(message,
                           [this, messageId = message.id, peerId = message.toUserId, remaining, failed, total]
                           (bool ok, const QString& error, const RemoteIMSendReceipt& receipt) {
             Q_UNUSED(error);
@@ -2830,12 +2829,7 @@ bool RemoteIMApplication::forwardMessage(const RemoteIMMessage& source,
         persistMessage(message);
         emit stateChanged();
         RemoteIMSendCompletion onDone = finish(message.id, QStringLiteral("图片转发失败"));
-        if (caption.isEmpty()) {
-            client_->sendImage(target, path, std::move(onDone));
-        } else {
-            client_->sendImageWithText(target, path, caption, source.captionAbove,
-                                       std::move(onDone));
-        }
+        ConversationSender(*client_).sendMessage(message, std::move(onDone), caption);
         return true;
     }
 
@@ -2858,12 +2852,7 @@ bool RemoteIMApplication::forwardMessage(const RemoteIMMessage& source,
         persistMessage(message);
         emit stateChanged();
         RemoteIMSendCompletion onDone = finish(message.id, QStringLiteral("文件转发失败"));
-        if (caption.isEmpty()) {
-            client_->sendFile(target, path, fileName, std::move(onDone));
-        } else {
-            client_->sendFileWithText(target, path, fileName, caption,
-                                      source.captionAbove, std::move(onDone));
-        }
+        ConversationSender(*client_).sendMessage(message, std::move(onDone), caption);
         return true;
     }
 
@@ -2884,7 +2873,7 @@ bool RemoteIMApplication::forwardMessage(const RemoteIMMessage& source,
     RemoteIMMessage message = state_.queueOutgoingTextTo(target, text);
     persistMessage(message);
     emit stateChanged();
-    client_->sendText(target, text, finish(message.id, QStringLiteral("消息转发失败")));
+    ConversationSender(*client_).sendMessage(message, finish(message.id, QStringLiteral("消息转发失败")));
     return true;
 }
 
@@ -2951,11 +2940,7 @@ bool RemoteIMApplication::sendImageTo(const QString& peerId, const QString& loca
         markMessage(effectiveId, ok ? RemoteIMMessageStatus::Sent : RemoteIMMessageStatus::Failed);
         if (!ok) emit errorMessage(error.isEmpty() ? QStringLiteral("图片消息发送失败") : error);
     };
-    if (caption.isEmpty()) {
-        client_->sendImage(message.toUserId, cleanPath, std::move(onDone));
-    } else {
-        client_->sendImageWithText(message.toUserId, cleanPath, caption, captionAbove, std::move(onDone));
-    }
+    ConversationSender(*client_).sendMessage(message, std::move(onDone), caption);
     return true;
 }
 
@@ -2992,11 +2977,7 @@ bool RemoteIMApplication::sendFileTo(const QString& peerId, const QString& local
         markMessage(effectiveId, ok ? RemoteIMMessageStatus::Sent : RemoteIMMessageStatus::Failed);
         if (!ok) emit errorMessage(error.isEmpty() ? QStringLiteral("文件消息发送失败") : error);
     };
-    if (caption.isEmpty()) {
-        client_->sendFile(message.toUserId, cleanPath, fileName, std::move(onDone));
-    } else {
-        client_->sendFileWithText(message.toUserId, cleanPath, fileName, caption, captionAbove, std::move(onDone));
-    }
+    ConversationSender(*client_).sendMessage(message, std::move(onDone), caption);
     return true;
 }
 
@@ -3067,11 +3048,7 @@ bool RemoteIMApplication::sendVideoTo(const QString& peerId, const QString& loca
         markMessage(effectiveId, ok ? RemoteIMMessageStatus::Sent : RemoteIMMessageStatus::Failed);
         if (!ok) emit errorMessage(error.isEmpty() ? QStringLiteral("视频消息发送失败") : error);
     };
-    if (caption.isEmpty()) {
-        client_->sendVideo(message.toUserId, payload, std::move(onDone));
-    } else {
-        client_->sendVideoWithText(message.toUserId, payload, caption, captionAbove, std::move(onDone));
-    }
+    ConversationSender(*client_).sendMessage(message, std::move(onDone), caption, &payload);
     return true;
 }
 

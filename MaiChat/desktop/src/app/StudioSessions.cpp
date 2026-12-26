@@ -71,6 +71,7 @@ void StudioSessions::configure(QString owner, QString human, Loader loader) {
     nextRoster_ = 0;
     inbox_.reset();
     nativePeers_ = {};
+    nativeGrants_ = {};
     loader_ = std::move(loader);
     ++generation_;
     ++refreshID_;
@@ -101,7 +102,10 @@ bool StudioSessions::active(const QString& device) const {
     return devices_.contains(device) && devices_.value(device).expires > now();
 }
 QString StudioSessions::key(const QString& device, const QString& session) const {
-    return digest(owner_ + "/" + human_ + "/" + device + "/" + devices_.value(device).im + "/" + session);
+    // A new authorization must not restore the previous grant's waiting jobs.
+    const auto peer=devices_.value(device);
+    const auto suffix=peer.grant.isEmpty()?QString():("/"+peer.grant);
+    return digest(owner_ + "/" + human_ + "/" + device + "/" + peer.im + "/" + session + suffix);
 }
 void StudioSessions::refresh() {
     if (root_.isEmpty() || !loader_) {
@@ -148,17 +152,20 @@ void StudioSessions::updateRoster(const QJsonObject& r, const QString& error) {
         const auto expires = obj["expires"].toInteger();
         if (expires <= now())
             continue;
-        if (!validId(id) || !validId(im) || im == human_ ||
+        const auto route=maiim_resolve_route("studio",obj["transport"].toString().toUtf8().constData(),"custom",0);
+        const auto grant=obj["grant_id"].toString();
+        if (route==MaiIMUnsupported || (r["delivery_version"].toInt()>=2 && !validId(grant)) ||
+            !validId(id) || !validId(im) || im == human_ ||
             QStringList{"owner", "catalog", "inbox"}.contains(id) || fresh.contains(id) || peers.contains(im)) {
-            notice_ = tr("授权设备信息异常");
-            emit changed();
+            updateRoster({},tr("授权设备信息异常"));
             return;
         }
-        fresh.insert(id, {obj["device_name"].toString(), im, obj["platform"].toString(), expires, obj["transport"]=="maiim"});
+        fresh.insert(id, {obj["device_name"].toString(), im, obj["platform"].toString(), expires, route==MaiIMNative, grant});
         peers.insert(im);
     }
     for (const auto& id : pending_.keys()) {
-        if (!fresh.contains(id) || fresh.value(id).im != devices_.value(id).im)
+        if (!fresh.contains(id) || fresh.value(id).im != devices_.value(id).im ||
+            fresh.value(id).native != devices_.value(id).native || fresh.value(id).grant != devices_.value(id).grant)
             pending_.remove(id);
     }
     nextRoster_ = now() + 30000;
@@ -166,7 +173,7 @@ void StudioSessions::updateRoster(const QJsonObject& r, const QString& error) {
     installRelay();
     for (auto it = rooms_.begin(); it != rooms_.end();) {
         auto dev = it.value()["device"].toString();
-        if (!active(dev) || devices_[dev].im != it.value()["im"].toString())
+        if (!active(dev) || devices_[dev].im != it.value()["im"].toString() || it.key()!=key(dev,it.value()["session"].toString()))
             it = rooms_.erase(it);
         else
             ++it;
@@ -478,14 +485,22 @@ void StudioSessions::receive(const QString& login, const QString& sender, const 
     const bool file = payload.contains("studio");
     const auto f = file ? payload["studio"].toObject() : payload;
     const auto from = f["from"].toObject(), to = f["to"].toObject();
-    const auto dev = from["device"].toString(), session = from["session"].toString();
-    const auto id = f["id"].toString(), kind = f["kind"].toString(), text = f["text"].toString();
-    const auto reply = f["replyTo"].toString();
-    if (from.size() != 2 || to.size() != 2 || to["device"] != "owner" || to["session"] != "inbox" ||
-        f["ns"] != "maistudio.session" || f["v"].toInt() != 1 || !validId(id) || !validId(session) ||
-        !active(dev) || devices_.value(dev).native != !mail.isEmpty() || devices_.value(dev).im != sender || text.trimmed().isEmpty() ||
-        text.toUtf8().size() > 8000 || (f.contains("replyTo") && !validId(reply)))
+    // A sibling installation's input is an outgoing timeline row. It can
+    // never enter the workstation execution path or an ordinary chat.
+    const bool copy=mail["projection"].toBool();
+    const auto endpoint=copy?to:from, ownerAddress=copy?from:to;
+    const auto dev=endpoint["device"].toString(), session=endpoint["session"].toString();
+    const auto id=f["id"].toString(), kind=f["kind"].toString(), text=f["text"].toString();
+    const auto reply=f["replyTo"].toString();
+    if (from.size()!=2 || to.size()!=2 || ownerAddress["device"]!="owner" || ownerAddress["session"]!="inbox" ||
+        f["ns"]!="maistudio.session" || f["v"].toInt()!=1 || !validId(id) || !validId(session) ||
+        !active(dev) || devices_.value(dev).native!=!mail.isEmpty() ||
+        (copy ? (sender!=human_ || kind!="input" || mail["target_grant"]!=devices_[dev].grant)
+              : devices_.value(dev).im!=sender) ||
+        text.trimmed().isEmpty() || text.toUtf8().size()>8000 || (f.contains("replyTo") && !validId(reply))) {
+        stored_=false;
         return;
+    }
     if (!file && kind == "changed" && reply.isEmpty() && session == "catalog") {
         if (dev == device_ && !pending_.contains(dev))
             list(dev);
@@ -527,27 +542,37 @@ void StudioSessions::receive(const QString& login, const QString& sender, const 
         return;
     const auto k = key(dev, session);
     auto rows = rooms_.value(k)["rows"].toArray();
-    // A phone and a PC share owner/inbox. Only the installation with the
-    // matching persisted request in this exact session owns a correlated reply.
     const int index = requestRow(rows, reply);
-    if (index < 0 && !(file && !f.contains("replyTo"))) {
-        // Another owner installation originated the request. No local
-        // attachment is needed, and the other device keeps its own receipt.
-        if (file && !mail.isEmpty()) acknowledge(mail["id"].toString());
+    if (!copy && index < 0 && !(file && !f.contains("replyTo"))) {
+        // A result can beat an input whose attachment is still downloading.
+        stored_=false;
+        if (file && !mail.isEmpty()) postpone(mail["id"].toString());
         return;
     }
     for (auto entry : rows) {
         const auto item = entry.toObject();
-        if ((!item["out"].toBool() && item["id"] == id) || item["lastEvent"] == id) {
-            if (file && !mail.isEmpty() && persist(k)) acknowledge(mail["id"].toString());
+        if ((item["out"].toBool()==copy && item["id"]==id) || item["lastEvent"]==id) {
+            stored_=persist(k);
+            if (file && !mail.isEmpty() && stored_) acknowledge(mail["id"].toString());
             return;
         }
     }
     QJsonObject incoming{{"id", id}, {"text", text}, {"time", now()}, {"replyTo", reply}};
+    if (copy) {
+        incoming["out"]=true;
+        incoming["status"]="sent";
+        if (!file) {
+            if (!rooms_.contains(k))
+                rooms_[k]={{"device",dev},{"session",session},{"title",session},{"im",devices_[dev].im}};
+            rows.append(incoming);
+            commitRows(k,rows,false);
+            return;
+        }
+    }
     if (file) {
         const auto info = payload["attachment"].toObject();
         const auto type = info["kind"].toString();
-        if (kind != "attachment" || bytes.size() > 1000 || payload["origin"] != "machine" ||
+        if ((!copy && kind != "attachment") || (mail.isEmpty() && bytes.size() > 1000) || payload["origin"] != (copy?"human":"machine") ||
             payload["namespace"] != "multi-ai-code" || payload["version"].toInt() != 2 ||
             info["name"] != name || info["size"].toInteger() != size || !validFile(name, size, type) ||
             url.isEmpty())
@@ -562,24 +587,25 @@ void StudioSessions::receive(const QString& login, const QString& sender, const 
         incoming["path"] = target;
         incoming["attachment"] = info;
         auto finished = [self = QPointer<StudioSessions>(this), g = generation_, k, token, dev, sender, session, target,
-             name, type, size, incoming, mail](bool ok, const QString&) {
+             name, type, size, incoming, mail, copy, grant=devices_[dev].grant](bool ok, const QString&) {
                 if (!self || g != self->generation_)
                     return;
                 self->downloading_.remove(token);
-                if (!self->active(dev) || self->devices_.value(dev).im != sender)
+                if (!self->active(dev) || self->devices_.value(dev).grant!=grant || (!copy && self->devices_.value(dev).im != sender))
                     return;
                 if (!ok || QFileInfo(target).size() != size ||
                     (type == "image" && !imageMatches(target, name))) {
                     QFile::remove(target);
-                    emit self->problem(tr("未能接收 MaiStudio 附件，请在电脑上重发"));
+                    if (!mail.isEmpty()) self->postpone(mail["id"].toString());
+                    else emit self->problem(tr("未能接收 MaiStudio 附件，请在电脑上重发"));
                     return;
                 }
                 auto& room = self->rooms_[k];
                 if (room.isEmpty())
-                    room = {{"device", dev}, {"session", session}, {"title", session}, {"im", sender}};
+                    room = {{"device", dev}, {"session", session}, {"title", session}, {"im", self->devices_[dev].im}};
                 auto latest = room["rows"].toArray();
                 latest.append(incoming);
-                self->commitRows(k, latest, true);
+                self->commitRows(k, latest, !copy);
                 if (!mail.isEmpty() && self->stored_) self->acknowledge(mail["id"].toString());
             };
         if (mail.isEmpty()) client_.downloadStudio(url,target,size,finished);

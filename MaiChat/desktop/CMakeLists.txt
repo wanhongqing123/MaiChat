@@ -553,6 +553,7 @@ if(WIN32)
 endif()
 
 add_subdirectory(../MaiIM maiim-sdk)
+target_link_libraries(remote_im_desktop_app PRIVATE MaiIM::MaiIM)
 add_library(remote_im_desktop_ui
   resources/resources.qrc
   src/app/DesktopPasswordChangeRequests.h

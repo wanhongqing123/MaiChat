@@ -1085,6 +1085,7 @@ void RemoteIMApplicationTest::sendsFileThroughClientAndMarksSent() {
     QCOMPARE(fakeClient->lastFilePeerId(), QStringLiteral("phone-user"));
     QCOMPARE(fakeClient->lastFilePath(), filePath);
     QCOMPARE(fakeClient->lastFileName(), QStringLiteral("report.md"));
+    QVERIFY(fakeClient->lastCaption().isEmpty());
     const QList<RemoteIMMessage> messages = app.chatState().messagesWith(QStringLiteral("phone-user"));
     QCOMPARE(messages.size(), 1);
     QVERIFY(messages.first().hasFile);
@@ -1172,6 +1173,8 @@ void RemoteIMApplicationTest::sendsVideoWithParsedMetadataAndGeneratedCover() {
     QVERIFY(!videoPath.isEmpty());
 
     app.sendVideo(videoPath, QStringLiteral("录屏在这"));
+    QCOMPARE(fakeClient->lastCaption(), QStringLiteral("录屏在这"));
+    QVERIFY(fakeClient->lastTextPeerId().isEmpty());
 
     QCOMPARE(fakeClient->lastVideoPeerId(), QStringLiteral("phone-user"));
     const RemoteIMVideoPayload sent = fakeClient->lastVideo();
@@ -2734,6 +2737,8 @@ void RemoteIMApplicationTest::forwardsDownloadedImageAndRejectsMissingAttachment
 
     QVERIFY(app.forwardMessage(source, QStringLiteral("bob")));
     QCOMPARE(fakeClient->lastImagePeerId(), QStringLiteral("bob"));
+    QCOMPARE(fakeClient->lastCaption(), source.text);
+    QVERIFY(fakeClient->lastCaptionAbove());
     QCOMPARE(fakeClient->lastImagePath(), imagePath);
     const QList<RemoteIMMessage> forwarded = app.chatState().messagesWith(QStringLiteral("bob"));
     QCOMPARE(forwarded.size(), 1);

@@ -38,6 +38,8 @@ public:
     void emitIncomingGroupText(const QString& groupId, const QString& senderId,
                                const QString& text, const QString& messageId);
     void removeGroupForTest(const QString& groupId);
+    void sendTextWithQuote(const QString& peerId, const QString& text, const RemoteIMQuote& quote,
+                           bool hasQuote, RemoteIMSendCompletion completion) override;
     void sendText(const QString& peerId, const QString& text, RemoteIMSendCompletion completion) override;
     void sendMachineText(const QString& peerId, const QString& text, RemoteIMSendCompletion completion) override;
     void sendMachineTextWithQuote(const QString& peerId, const QString& text,
@@ -64,6 +66,12 @@ public:
     void sendVideo(const QString& peerId, const RemoteIMVideoPayload& video,
                    RemoteIMSendCompletion completion) override;
 
+    void sendImageWithText(const QString& peerId, const QString& localPath,
+        const QString& text, bool captionAbove, RemoteIMSendCompletion completion) override;
+    void sendFileWithText(const QString& peerId, const QString& localPath, const QString& fileName,
+        const QString& text, bool captionAbove, RemoteIMSendCompletion completion) override;
+    void sendVideoWithText(const QString& peerId, const RemoteIMVideoPayload& video,
+        const QString& text, bool captionAbove, RemoteIMSendCompletion completion) override;
     QString connectedUserId() const;
     QString lastDeletedContactId() const;
     QString lastFriendRequestId() const;

@@ -138,14 +138,15 @@ public:
         if (completion) completion(false, QStringLiteral("当前 IM 客户端不支持活动状态"));
     }
 
-    // 带引用的文本发送。默认实现退化成普通发送并丢掉引用——这样实现方
-    // （测试用的 Fake、将来可能新增的后端）不必被迫实现它，而真正支持引用的
-    // TimSdkRemoteIMClient 覆写它。改动是加性的，不碰已有的 8 处 sendText 调用。
+    // 引用属于原消息语义，适配器不支持时禁止丢弃引用后继续投递。
     virtual void sendTextWithQuote(const QString& peerId, const QString& text,
                                    const RemoteIMQuote& quote, bool hasQuote,
                                    RemoteIMSendCompletion completion) {
         Q_UNUSED(quote);
-        Q_UNUSED(hasQuote);
+        if (hasQuote) {
+            if (completion) completion(false, QStringLiteral("当前客户端不支持引用消息"), {});
+            return;
+        }
         sendText(peerId, text, std::move(completion));
     }
     virtual void sendApprovalDecision(const QString& peerId,
@@ -221,32 +222,18 @@ public:
         Q_UNUSED(fileName);
         if (completion) completion(false, QStringLiteral("当前 IM 客户端不支持发送文件"), {});
     }
-    // 图片/文件 + 配文合并成「一条」多元素消息发送。默认降级为分两条发（图片/文件 + 文本），
-    // 仅 TimSdk 真正合并成一条。
-    // captionAbove 决定配文元素排在附件元素之前还是之后。消息本身就是一个元素数组，
-    // 顺序天然就是排版信息，不需要额外的协议字段。
+    // 带配文的附件必须由适配器原子发送。拆为两次发送会使回执、重试与未读失去对应关系。
     virtual void sendImageWithText(const QString& peerId, const QString& imagePath, const QString& text,
                                    bool captionAbove, RemoteIMSendCompletion completion) {
         if (text.trimmed().isEmpty()) { sendImage(peerId, imagePath, std::move(completion)); return; }
-        // 降级路径发的是两条消息，先后顺序就是它们在对方会话里的先后顺序。
-        if (captionAbove) {
-            sendText(peerId, text, {});
-            sendImage(peerId, imagePath, std::move(completion));
-            return;
-        }
-        sendImage(peerId, imagePath, {});
-        sendText(peerId, text, std::move(completion));
+        Q_UNUSED(captionAbove);
+        if (completion) completion(false, QStringLiteral("当前客户端不支持带配文的附件"), {});
     }
     virtual void sendFileWithText(const QString& peerId, const QString& localPath, const QString& fileName,
                                   const QString& text, bool captionAbove, RemoteIMSendCompletion completion) {
         if (text.trimmed().isEmpty()) { sendFile(peerId, localPath, fileName, std::move(completion)); return; }
-        if (captionAbove) {
-            sendText(peerId, text, {});
-            sendFile(peerId, localPath, fileName, std::move(completion));
-            return;
-        }
-        sendFile(peerId, localPath, fileName, {});
-        sendText(peerId, text, std::move(completion));
+        Q_UNUSED(captionAbove);
+        if (completion) completion(false, QStringLiteral("当前客户端不支持带配文的附件"), {});
     }
     // 发送视频。payload 里的时长/尺寸/封面必须由应用层备齐（见 RemoteIMVideoPayload），
     // 与 sendFile 一样默认不支持，只有 TimSdk 客户端真正实现。
@@ -259,13 +246,8 @@ public:
     virtual void sendVideoWithText(const QString& peerId, const RemoteIMVideoPayload& video, const QString& text,
                                    bool captionAbove, RemoteIMSendCompletion completion) {
         if (text.trimmed().isEmpty()) { sendVideo(peerId, video, std::move(completion)); return; }
-        if (captionAbove) {
-            sendText(peerId, text, {});
-            sendVideo(peerId, video, std::move(completion));
-            return;
-        }
-        sendVideo(peerId, video, {});
-        sendText(peerId, text, std::move(completion));
+        Q_UNUSED(captionAbove);
+        if (completion) completion(false, QStringLiteral("当前客户端不支持带配文的附件"), {});
     }
 
 signals:

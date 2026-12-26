@@ -950,7 +950,17 @@ void DesktopAuthClient::fetchStudioDevices(std::function<void(QJsonObject, QStri
     };
     authorizedRequest("auth/studio/maiim/roster","POST",{},[this,owner,human,accept](const HttpResult& response) {
         if (response.status==404 && owner==accountId_ && human==userId_)
-            return authorizedRequest("auth/studio/devices","GET",{},accept);
+            return authorizedRequest("auth/studio/devices","GET",{},[accept](HttpResult old){
+                // Only the authenticated legacy endpoint may omit transport.
+                auto rows=old.body["devices"].toArray();
+                for (int i=0;i<rows.size();++i) {
+                    auto device=rows[i].toObject();
+                    if (!device.contains("transport")) device["transport"]="tencent";
+                    rows[i]=device;
+                }
+                if (old.body["devices"].isArray()) old.body["devices"]=rows;
+                accept(old);
+            });
         accept(response);
     });
 }

@@ -575,7 +575,7 @@ void MainWindowLayoutTest::studioMaiIMUsesInstalledRouteAndAck() {
     });
     studio.configure(owner,"local-owner",[&](StudioSessions::Reply reply){
         QJsonObject peer{{"device_id","pc"},{"device_name","Office"},{"platform","windows"},
-                         {"im_user_id","ms_owned"},{"transport","maiim"},{"expires",4102444800000LL}};
+                         {"im_user_id","ms_owned"},{"transport","maiim"},{"grant_id","v1"},{"expires",4102444800000LL}};
         reply({{"app_id","maistudio"},{"owner_id",owner},{"human","local-owner"},{"devices",QJsonArray{peer}}},{});
     });
     studio.refresh();
@@ -585,6 +585,18 @@ void MainWindowLayoutTest::studioMaiIMUsesInstalledRouteAndAck() {
     QVERIFY(studio.send("hello",{},false).isEmpty());
     QTRY_COMPARE_WITH_TIMEOUT(acked,4,8000);
     QCOMPARE(studio.messages().size(),2);
+    // A sibling phone's input and its result refer to this same room.
+    const QJsonObject ownerAddress{{"device","owner"},{"session","inbox"}};
+    const QJsonObject target{{"device","pc"},{"session","room"}};
+    QJsonObject frame{{"ns","maistudio.session"},{"v",1},{"id","from-phone"},{"kind","input"},
+                      {"from",ownerAddress},{"to",target},{"text","phone input"}};
+    incoming={QJsonObject{{"id","mirror"},{"sender","local-owner"},{"projection",true},
+                           {"target_grant","v1"},{"frame",frame}}};
+    frame["from"]=target; frame["to"]=ownerAddress; frame["id"]="phone-result";
+    frame["kind"]="result"; frame["replyTo"]="from-phone"; frame["text"]="done";
+    incoming.append(QJsonObject{{"id","response"},{"sender","ms_owned"},{"frame",frame}});
+    QTRY_COMPARE_WITH_TIMEOUT(acked,6,8000);
+    QCOMPARE(studio.messages().size(),4);
     QVERIFY(legacy.last.isEmpty());
 }
 
@@ -620,7 +632,7 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
             QJsonArray devices;
             const auto add = [&](QString id, QString name, QString im, QString platform) {
                 devices.append(QJsonObject{{"device_id",id},{"device_name",name},{"im_user_id",im},
-                    {"platform",platform},{"expires",QDateTime::currentMSecsSinceEpoch()+60000}});
+                    {"platform",platform},{"transport","tencent"},{"expires",QDateTime::currentMSecsSinceEpoch()+60000}});
             };
             // Deliberately return the second computers first.
             add("win2","Windows 笔记本","ms_win2","windows");
