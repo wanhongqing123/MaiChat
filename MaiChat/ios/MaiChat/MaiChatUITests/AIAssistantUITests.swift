@@ -190,6 +190,39 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertTrue(body.exists)
     }
 
+    @MainActor func testVoiceMessageHoldSlideAndDuration() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--im-voice-hold-ui-test"]
+        app.launch(); defer { app.terminate() }
+        let mode = app.buttons["切换到语音"]
+        XCTAssertTrue(mode.waitForExistence(timeout: 8)); mode.tap()
+        let button = app.staticTexts["im-voice-hold"]
+        XCTAssertTrue(button.waitForExistence(timeout: 4))
+        let play = app.buttons["播放音频"]
+        let origin = button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        func slide(_ x: CGFloat) {
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.80))
+            origin.press(forDuration: 1.3, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.8)
+        }
+        slide(0.2)
+        XCTAssertFalse(play.exists)
+        origin.press(forDuration: 1.5)
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        XCTAssertEqual(play.value as? String, "1 秒")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "one-second-voice"; shot.lifetime = .keepAlways; add(shot)
+        play.tap()
+        // XCTest's first timed poll is after the one-second fixture finishes.
+        XCTAssertTrue(app.buttons["暂停音频"].exists)
+        XCTAssertFalse(app.progressIndicators["播放进度"].exists)
+        XCTAssertTrue(play.waitForExistence(timeout: 3))
+        slide(0.8)
+        XCTAssertTrue(mode.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "语音转写测试")).firstMatch.waitForExistence(timeout: 4))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "播放音频")).count, 1)
+    }
+
     @MainActor func testSharedAudioPausesAcrossOwnerAndResumesWithoutWarmReset() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -203,9 +236,16 @@ final class AIAssistantUITests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in predicate() }, object: nil)], timeout: 5), .completed)
         }
         let play = app.buttons["播放音频"], pause = app.buttons["暂停音频"]
-        XCTAssertTrue(play.waitForExistence(timeout: 5)); play.tap()
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        let original = play.frame
+        play.tap()
         wait { values().first == "true" && position() > 0.2 }
+        XCTAssertFalse(app.progressIndicators["播放进度"].exists)
+        XCTAssertEqual(pause.frame.width, original.width, accuracy: 1)
+        XCTAssertEqual(pause.frame.minY, original.minY, accuracy: 1)
         pause.tap(); wait { values().first == "false" }
+        XCTAssertFalse(app.progressIndicators["播放进度"].exists)
+        XCTAssertEqual(play.frame.minY, original.minY, accuracy: 1)
         let paused = position(); Thread.sleep(forTimeInterval: 0.4)
         XCTAssertEqual(position(), paused, accuracy: 0.08)
         play.tap(); wait { values().first == "true" && position() > paused + 0.2 }

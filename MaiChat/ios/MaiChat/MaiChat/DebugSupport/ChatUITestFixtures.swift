@@ -482,3 +482,46 @@ private struct OwnedPanLabel: View {
     }
 }
 #endif
+
+#if DEBUG && targetEnvironment(simulator)
+// The real composer, overlay and message renderer run without opening a mic,
+// requesting speech permission, sending IM or reading any account data.
+enum VoiceHoldFixture {
+    static var enabled: Bool { ProcessInfo.processInfo.arguments.contains("--im-voice-hold-ui-test") }
+    static let levels: [CGFloat] = [0.14, 0.26, 0.38, 0.86, 0.52, 0.21, 0.12, 0.69, 0.55, 0.24]
+    static func recording() throws -> RemoteIMVoiceRecording {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
+        let audio = try AVAudioFile(forWriting: url, settings: VoiceRecordingFormat.settings)
+        guard let samples = AVAudioPCMBuffer(pcmFormat: audio.processingFormat, frameCapacity: 16000)
+        else { throw CocoaError(.fileWriteUnknown) }
+        samples.frameLength = 16000
+        samples.floatChannelData?[0].update(repeating: 0, count: 16000)
+        try audio.write(from: samples)
+        return RemoteIMVoiceRecording(fileURL: url, durationSeconds: 1)
+    }
+}
+
+struct VoiceHoldUITestRoot: View {
+    @StateObject private var appState = RemoteIMAppState(loadedSettings: .empty)
+    @StateObject private var draft = RemoteIMDraftState()
+    @State private var panel = false
+    @State private var rows = [
+        RemoteIMMessage(fromUserID: "peer", toUserID: "owner", text: "方便发条语音吗？",
+                        direction: .incoming, status: .received, createdAt: Date())
+    ]
+    var body: some View {
+        StudioIMDetail(peer: "peer", messages: rows, draft: draft, panel: $panel,
+            actions: StudioComposerActions(voice: { recording in
+                rows.append(RemoteIMMessage(fromUserID: "owner", toUserID: "peer", text: "",
+                    voiceAttachment: .init(localFilePath: recording.fileURL.path, durationSeconds: recording.durationSeconds),
+                    direction: .outgoing, status: .sent, createdAt: Date()))
+            }, submit: {}, changed: {}, photo: {}, file: {}, busy: false, hasAttachment: false)) { EmptyView() }
+            .environmentObject(appState)
+            .onDisappear {
+                for row in rows {
+                    if let file = row.voiceAttachment?.localFilePath { try? FileManager.default.removeItem(atPath: file) }
+                }
+            }
+    }
+}
+#endif

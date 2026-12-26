@@ -262,7 +262,7 @@ struct ConversationMessageView: View {
                     }
                 }
             case .audio:
-                ConversationVoiceContent(media: media,
+                ConversationVoiceContent(media: media, outgoing: value.outgoing,
                     sourceKey: (actions.mediaOwnerID.isEmpty ? actions.bindingID : actions.mediaOwnerID) + "|" + value.id,
                     leaseID: actions.bindingID, isCurrent: actions.isCurrent)
             case .file:
@@ -489,6 +489,7 @@ struct ConversationMessageView: View {
 // native AVAudioPlayer owner. Metadata loading does not start playback.
 private struct ConversationVoiceContent: View {
     let media: ConversationMessagePresentation.Media
+    let outgoing: Bool
     let sourceKey: String
     let leaseID: String
     let isCurrent: @MainActor () -> Bool
@@ -496,30 +497,25 @@ private struct ConversationVoiceContent: View {
     @State private var measuredDuration: Int?
     @State private var lastSourceKey = ""
     private var playing: Bool { voice.sourceID == sourceKey && voice.isPlaying }
-    private var seconds: Int? {
-        if voice.sourceID == sourceKey && voice.duration > 0 { return Int(voice.duration) }
-        return measuredDuration ?? media.durationSeconds
-    }
+    // Keep the timestamp next to the compact waveform. Changing playback
+    // state must never add a row or change the message's proposed width.
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Button {
-                if isCurrent() { voice.toggle(source: sourceKey, path: media.path) }
-            } label: {
-                if let seconds {
-                    VoiceBubbleContent(attachment: RemoteIMVoiceAttachment(localFilePath: media.path,
-                        durationSeconds: seconds), isPlaying: playing)
-                } else {
-                    Label("音频", systemImage: playing ? "pause.fill" : "play.fill").font(ChatTypography.body)
-                }
-            }.buttonStyle(.plain).accessibilityLabel(playing ? "暂停音频" : "播放音频")
-            if voice.sourceID == sourceKey && voice.duration > 0 {
-                ProgressView(value: voice.position, total: voice.duration).accessibilityLabel("播放进度")
+        Button {
+            if isCurrent() { voice.toggle(source: sourceKey, path: media.path) }
+        } label: {
+            if let seconds = measuredDuration ?? media.durationSeconds {
+                VoiceBubbleContent(seconds: max(1, seconds), outgoing: outgoing, isPlaying: playing)
+            } else {
+                Label("音频", systemImage: playing ? "pause.fill" : "play.fill").font(ChatTypography.body)
             }
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(playing ? "暂停音频" : "播放音频")
+        .accessibilityValue((measuredDuration ?? media.durationSeconds).map { "\(max(1, $0)) 秒" } ?? "")
         .task(id: media.path) {
             let asset = AVURLAsset(url: URL(fileURLWithPath: media.path))
             if let value = try? await asset.load(.duration), value.seconds.isFinite, value.seconds > 0,
-               !Task.isCancelled, isCurrent() { measuredDuration = Int(value.seconds) }
+               !Task.isCancelled, isCurrent() { measuredDuration = max(1, Int(value.seconds.rounded())) }
         }
         .task(id: leaseID) {
             while !Task.isCancelled {

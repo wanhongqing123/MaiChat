@@ -14,6 +14,7 @@ import PhotosUI
 import QuickLook
 import QuartzCore
 import SwiftUI
+import Speech
 import UIKit
 import UniformTypeIdentifiers
 import WebKit
@@ -1812,10 +1813,17 @@ final class ConversationVoicePlayback: ObservableObject {
         }
     }
     private func startTimer() {
+        // Only playback regression fixtures observe the position. The normal
+        // bubble follows native play/pause/completion without 10 Hz redraws.
+        #if DEBUG && targetEnvironment(simulator)
+        let args = ProcessInfo.processInfo.arguments
+        guard args.contains("--common-message-audio-ui-test") ||
+              args.contains("--common-message-audio-tabs-ui-test") else { return }
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.poll() }
         }
+        #endif
     }
     private func poll() {
         let stamp = generation
@@ -2601,6 +2609,7 @@ final class VoiceTranscriptionPresentation: ObservableObject {
         var liveText = ""
     }
     @Published private var state = PresentationState()
+    fileprivate var recordingLevels: VoiceLevels?
     private(set) var gestureOrigin: CGPoint?
     var target: VoiceTranscriptionTarget? {
         get { state.target }
@@ -2657,8 +2666,114 @@ final class VoiceTranscriptionPresentation: ObservableObject {
         VoiceTranscriptionOverlayState.shared.hide(self)
         state = PresentationState()
         gestureOrigin = nil
+        recordingLevels = nil
         actionFrames = [:]
         firstLoggedSessionID = nil
+    }
+}
+
+// Recordings and live dictation share the window overlay. Only the waveform
+// observes metering so the message list stays still while the finger moves.
+@MainActor
+private final class VoiceLevels: ObservableObject {
+    @Published var bars = Array(repeating: CGFloat(0), count: 29)
+    func push(_ level: CGFloat) {
+        bars = Array(bars.dropFirst()) + [min(1, max(0, level))]
+    }
+}
+
+private struct RecordingArc: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: 0, y: rect.height))
+        p.addLine(to: CGPoint(x: 0, y: 34))
+        p.addQuadCurve(to: CGPoint(x: rect.width, y: 34), control: CGPoint(x: rect.midX, y: -24))
+        p.addLine(to: CGPoint(x: rect.width, y: rect.height))
+        p.closeSubpath()
+        return p
+    }
+}
+
+private struct VoiceHoldOverlay: View {
+    @ObservedObject var levels: VoiceLevels
+    let target: VoiceTranscriptionTarget
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var instruction: String {
+        switch target {
+        case .cancel: return "松手取消"
+        case .edit: return "松手转文字"
+        case .finishingEdit: return "正在转文字…"
+        default: return "松手发语音"
+        }
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width, h = geo.size.height
+            let compact = h < 520
+            let arcHeight = min(132, h * 0.15)
+            let y = h - arcHeight - (compact ? 36 : 47)
+            let fill = target == .cancel ? AppAppearance.danger : AppAppearance.cloudAction
+            ZStack {
+                Color.black.opacity(0.68)
+                VStack(spacing: 19) {
+                    Group {
+                        if target == .finishingEdit {
+                            ProgressView().tint(.white)
+                        } else {
+                            HStack(spacing: 2) {
+                                ForEach(levels.bars.indices, id: \.self) { i in
+                                    Capsule().fill(.white)
+                                        .frame(width: 2.5, height: 5 + levels.bars[i] * 36)
+                                }
+                            }
+                            .animation(reduceMotion ? nil : .linear(duration: 0.07), value: levels.bars)
+                        }
+                    }
+                    .frame(width: 174, height: compact ? 60 : 80)
+                    .background(fill, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .background(alignment: .bottom) {
+                        RoundedRectangle(cornerRadius: 3).fill(fill)
+                            .frame(width: 14, height: 14).rotationEffect(.degrees(45)).offset(y: 6)
+                    }
+                    Text(instruction).font(ChatTypography.body.weight(.semibold))
+                        .foregroundStyle(.white).accessibilityIdentifier("im-recording-hint")
+                }
+                .position(x: w / 2, y: min(h * 0.51, y - (compact ? 105 : 156)))
+                if target != .finishingEdit {
+                    let width = min(208, w * 0.435)
+                    choice(.cancel, "取消", width: width)
+                        .position(x: w / 2 - width / 2 - w * 0.04, y: y)
+                    choice(.edit, "滑到这里 转文字", width: width)
+                        .position(x: w / 2 + width / 2 + w * 0.04, y: y)
+                    RecordingArc().fill(Color(white: target == .send ? 0.82 : 0.55))
+                        .overlay(alignment: .top) {
+                            Image(systemName: "mic.fill").font(.title2)
+                                .foregroundStyle(.black.opacity(0.72)).padding(.top, 26)
+                        }
+                        .frame(height: arcHeight).position(x: w / 2, y: h - arcHeight / 2)
+                }
+            }
+        }
+        // The original drag stays captured by its composer. Block new touches
+        // from interacting with messages behind the recording controls.
+        .contentShape(Rectangle())
+    }
+
+    private func choice(_ kind: VoiceTranscriptionTarget, _ label: String, width: CGFloat) -> some View {
+        let active = target == kind
+        let highlight = kind == .cancel ? AppAppearance.danger : AppAppearance.cloudAction
+        return Text(label)
+            .font(ChatTypography.body.weight(.medium)).lineLimit(1).minimumScaleFactor(0.72)
+            .foregroundStyle(.white)
+            .frame(width: width, height: 62)
+            .background(active ? highlight : Color.white.opacity(0.18), in: Capsule())
+            .overlay(Capsule().stroke(.white.opacity(active ? 0.55 : 0.12), lineWidth: 1))
+            .rotationEffect(.degrees(kind == .cancel ? -10 : 10))
+            .background(GeometryReader { proxy in
+                Color.clear.preference(key: VoiceActionFramesKey.self, value: [kind: proxy.frame(in: .global)])
+            })
     }
 }
 
@@ -2667,7 +2782,11 @@ struct VoiceTranscriptionHighlightHost: View {
 
     var body: some View {
         Group {
-            if let target = presentation.target {
+            if let target = presentation.target, let levels = presentation.recordingLevels {
+                VoiceHoldOverlay(levels: levels, target: target)
+                    .transition(.opacity)
+                    .onPreferenceChange(VoiceActionFramesKey.self) { presentation.actionFrames = $0 }
+            } else if let target = presentation.target {
                 VoiceTranscriptionHighlight(
                     target: target,
                     transcript: presentation.liveText,
@@ -4795,27 +4914,28 @@ struct FileBubbleContent: View {
 }
 
 struct VoiceBubbleContent: View {
-    let attachment: RemoteIMVoiceAttachment
+    let seconds: Int
+    let outgoing: Bool
     let isPlaying: Bool
 
+    // Duration affects only the width up to a cap, leaving room for the date
+    // on narrow screens. The whole audio strip is one playback button.
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                .font(AppTypography.symbol(size: 13, weight: .bold))
-                .frame(width: 18)
-            HStack(spacing: 3) {
-                ForEach(0..<7, id: \.self) { index in
-                    Capsule()
-                        .fill(RemoteIMStyle.textPrimary.opacity(isPlaying ? 0.85 : 0.55))
-                        .frame(width: 3, height: CGFloat([8, 14, 10, 18, 12, 15, 9][index]))
-                }
-            }
-            Text("\(attachment.durationSeconds)s")
-                .font(AppTypography.detail.weight(.semibold))
+        HStack(spacing: 8) {
+            if outgoing { Spacer(minLength: 0) }
+            if outgoing { duration }
+            Image(systemName: isPlaying ? "pause.fill" : "speaker.wave.2.fill")
+                .font(AppTypography.symbol(size: 17, weight: .medium))
+                .frame(width: 23)
+            if !outgoing { duration; Spacer(minLength: 0) }
         }
         .foregroundStyle(RemoteIMStyle.textPrimary)
-        .frame(minWidth: 116, alignment: .leading)
+        .frame(width: 68 + CGFloat(min(30, seconds)) * 3, height: 24)
         .contentShape(Rectangle())
+    }
+    private var duration: some View {
+        Text("\(seconds)″").font(AppTypography.detail.weight(.semibold))
+            .monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
     }
 }
 
@@ -5392,10 +5512,18 @@ private struct AudioRecorderReference: @unchecked Sendable {
     let url: URL?
 }
 
+// Encode once on capture. Both IM providers and Studio send the same
+// short mono AAC file, matching the Android voice recording profile.
+enum VoiceRecordingFormat {
+    static var settings: [String: Any] {
+        [AVFormatIDKey: Int(kAudioFormatMPEG4AAC), AVSampleRateKey: 16_000,
+         AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 32_000]
+    }
+}
+
 private final class NativeVoiceRecorder: @unchecked Sendable {
     private var recorder: AVAudioRecorder?
     private var recordingURL: URL?
-    private var startedAt: TimeInterval?
     private var sessionID: UUID?
     deinit {
         guard let recorder else { return }
@@ -5421,22 +5549,30 @@ private final class NativeVoiceRecorder: @unchecked Sendable {
                     let url = RemoteIMMediaStorage.fileURL(category: .outgoingVoices,
                         stem: "remote-im-voice-\(UUID().uuidString)", pathExtension: "m4a")
                     pendingURL = url
-                    let settings: [String: Any] = [AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
-                        AVSampleRateKey: 16_000, AVNumberOfChannelsKey: 1,
-                        AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue]
-                    let next = try AVAudioRecorder(url: url, settings: settings)
+                    let next = try AVAudioRecorder(url: url, settings: VoiceRecordingFormat.settings)
+                    next.isMeteringEnabled = true
                     pendingRecorder = next
                     next.prepareToRecord()
                     guard next.record() else { throw VoiceRecorderError.startFailed }
                     try cancellation.check()
                     recorder = next; recordingURL = url
-                    startedAt = ProcessInfo.processInfo.systemUptime; sessionID = id
+                    sessionID = id
                     continuation.resume()
                 } catch {
                     pendingRecorder?.stop()
                     if let url = pendingURL { try? FileManager.default.removeItem(at: url) }
                     continuation.resume(throwing: error)
                 }
+            }
+        }
+    }
+
+    func level(id: UUID) async -> CGFloat {
+        await withCheckedContinuation { result in
+            RemoteIMBackgroundWork.audioQueue.async { [self] in
+                guard sessionID == id, let recorder else { result.resume(returning: 0); return }
+                recorder.updateMeters()
+                result.resume(returning: CGFloat((recorder.averagePower(forChannel: 0) + 55) / 50))
             }
         }
     }
@@ -5448,13 +5584,11 @@ private final class NativeVoiceRecorder: @unchecked Sendable {
                 guard sessionID == id, let recorder, let url = recordingURL else {
                     continuation.resume(returning: nil); return
                 }
+                // Match the encoded duration shown after download. Permission
+                // prompts and delayed stop callbacks must not count as speech.
+                let duration = max(1, Int(recorder.currentTime.rounded()))
                 recorder.stop()
-                let duration = max(
-                    1,
-                    Int(
-                        ceil(ProcessInfo.processInfo.systemUptime - (startedAt ?? ProcessInfo.processInfo.systemUptime))
-                    ))
-                self.recorder = nil; recordingURL = nil; startedAt = nil; sessionID = nil
+                self.recorder = nil; recordingURL = nil; sessionID = nil
                 continuation.resume(returning: RemoteIMVoiceRecording(fileURL: url, durationSeconds: duration))
             }
         }
@@ -5464,7 +5598,7 @@ private final class NativeVoiceRecorder: @unchecked Sendable {
     func cancel(id: UUID) {
         RemoteIMBackgroundWork.audioQueue.async { [self] in
             guard sessionID == id else { return }
-            recorder?.stop(); recorder = nil; sessionID = nil; startedAt = nil
+            recorder?.stop(); recorder = nil; sessionID = nil
             if let url = recordingURL { try? FileManager.default.removeItem(at: url) }
             recordingURL = nil
         }
@@ -5478,10 +5612,100 @@ private final class VoiceMessageRecorder: ObservableObject {
     private var sessionID: UUID?
     private var cancellation: RemoteIMBackgroundWork.Cancellation?
 
-    func start() async throws {
+    // Only inspect the finished file after a deliberate conversion gesture.
+    // Recording and cancellation never start recognition or open a second mic.
+    private var speechTask: SFSpeechRecognitionTask?
+    private var conversionURL: URL?
+    private var conversionID: UUID?
+    private var conversionTimeout: Task<Void, Never>?
+    private var meterTask: Task<Void, Never>?
+    var converting: Bool { conversionID != nil }
+
+    private func clearConversion() {
+        conversionID = nil
+        conversionTimeout?.cancel()
+        conversionTimeout = nil
+        speechTask?.cancel()
+        speechTask = nil
+        if let url = conversionURL { discard(url) }
+        conversionURL = nil
+    }
+
+    func discard(_ url: URL) {
+        RemoteIMBackgroundWork.audioQueue.async { try? FileManager.default.removeItem(at: url) }
+    }
+
+    func convert(_ recording: RemoteIMVoiceRecording, completion: @escaping @MainActor (String?, String?) -> Void) {
+        clearConversion()
+        let id = UUID()
+        conversionID = id
+        conversionURL = recording.fileURL
+        let finish: @MainActor @Sendable (String?, String?) -> Void = { [weak self] text, error in
+            guard let self, self.conversionID == id else { return }
+            self.clearConversion()
+            completion(text, error)
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        if VoiceHoldFixture.enabled { finish("语音转写测试", nil); return }
+        #endif
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")),
+              recognizer.supportsOnDeviceRecognition else {
+            finish(nil, "本机暂不支持离线语音识别，未发送")
+            return
+        }
+        SFSpeechRecognizer.requestAuthorization { [weak self] status in
+            Task { @MainActor in
+                guard let self, self.conversionID == id else { return }
+                guard status == .authorized else {
+                    finish(nil, "未获得语音识别权限，未发送")
+                    return
+                }
+                let request = SFSpeechURLRecognitionRequest(url: recording.fileURL)
+                request.requiresOnDeviceRecognition = true
+                request.shouldReportPartialResults = false
+                self.speechTask = recognizer.recognitionTask(with: request) { result, error in
+                    guard result?.isFinal == true || error != nil else { return }
+                    let text = result?.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let valid = error == nil && text?.isEmpty == false
+                    Task { @MainActor in finish(valid ? text : nil, valid ? nil : "没有识别到文字，未发送") }
+                }
+                self.conversionTimeout = Task {
+                    do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                    finish(nil, "语音识别超时，未发送")
+                }
+            }
+        }
+    }
+
+    private func meter(id: UUID, levels: VoiceLevels) {
+        meterTask = Task { [weak self] in
+            while !Task.isCancelled, let self, self.sessionID == id {
+                let level = await self.native.level(id: id)
+                guard self.sessionID == id else { return }
+                levels.push(level)
+                try? await Task.sleep(for: .milliseconds(70))
+            }
+        }
+    }
+    func start(levels: VoiceLevels) async throws {
         guard sessionID == nil else { return }
         let id = UUID(), cancellation = RemoteIMBackgroundWork.Cancellation()
         sessionID = id; self.cancellation = cancellation
+        #if DEBUG && targetEnvironment(simulator)
+        if VoiceHoldFixture.enabled {
+            isRecording = true
+            meterTask = Task {
+                while !Task.isCancelled {
+                    for value in VoiceHoldFixture.levels {
+                        guard !Task.isCancelled else { return }
+                        levels.push(value)
+                        try? await Task.sleep(for: .milliseconds(70))
+                    }
+                }
+            }
+            return
+        }
+        #endif
         do {
             let granted = await withCheckedContinuation { continuation in
                 AVAudioSession.sharedInstance().requestRecordPermission { continuation.resume(returning: $0) }
@@ -5491,6 +5715,7 @@ private final class VoiceMessageRecorder: ObservableObject {
             try await native.start(id: id, cancellation: cancellation)
             guard sessionID == id, !Task.isCancelled else { native.cancel(id: id); throw CancellationError() }
             isRecording = true
+            meter(id: id, levels: levels)
         } catch {
             native.cancel(id: id)
             if sessionID == id { sessionID = nil; self.cancellation = nil; isRecording = false }
@@ -5502,10 +5727,16 @@ private final class VoiceMessageRecorder: ObservableObject {
         guard let id = sessionID else { return nil }
         cancellation?.cancel(); cancellation = nil
         sessionID = nil; isRecording = false
+        meterTask?.cancel(); meterTask = nil
+        #if DEBUG && targetEnvironment(simulator)
+        if VoiceHoldFixture.enabled { return try? VoiceHoldFixture.recording() }
+        #endif
         return await native.stop(id: id)
     }
 
     func cancel() {
+        meterTask?.cancel(); meterTask = nil
+        clearConversion()
         cancellation?.cancel(); cancellation = nil
         guard let id = sessionID else { return }
         sessionID = nil; isRecording = false
@@ -5769,6 +6000,8 @@ private struct ComposerView: View {
     @StateObject private var voiceRecorder = VoiceMessageRecorder()
     @StateObject private var realtimeSpeechRecognizer = RealtimeSpeechRecognizer()
     @State private var isVoiceMode = false
+    @State private var holdID: UUID?
+    @Environment(\.scenePhase) private var scenePhase
     @State private var isPressingVoice = false
     @State private var isCancellingVoice = false
     @State private var realtimeStartTask: Task<Bool, Never>?
@@ -5904,6 +6137,10 @@ private struct ComposerView: View {
                 appState.errorMessage = "语音转文字失败，未发送：\(error.localizedDescription)"
             }
         }
+        .onChange(of: scenePhase) { phase in
+            if phase == .background { cancelVoiceLongPress() }
+        }
+        .onChange(of: peerUserID) { _ in cancelVoiceLongPress() }
         .onChange(of: appState.remoteDiagnosticsIdentity) { _ in
             // 账号更替连同等待中的凭据请求一起退出；迟到的识别结果不能写入新账号。
             cancelVoiceLongPress()
@@ -5915,11 +6152,7 @@ private struct ComposerView: View {
             realtimeSpeechRecognizer.onFailure = nil
             transcriptionPresentation.onCancel = nil
             transcriptionPresentation.onEdit = nil
-            realtimeStartTask?.cancel()
-            realtimeStartTask = nil
-            realtimeSpeechRecognizer.cancel()
-            voiceRecorder.cancel()
-            transcriptionPresentation.reset()
+            cancelVoiceLongPress()
             isAttachmentPanelPresented = false
         }
     }
@@ -5972,18 +6205,14 @@ private struct ComposerView: View {
                     isCancelling: isCancellingVoice,
                     isEnabled: canRecordVoice,
                     idleTitle: "按住 发语音",
-                    onChanged: { translation in
-                        handleVoicePressChanged(
-                            translation: translation,
-                            showsTranscriptionHighlight: false
-                        )
+                    onChanged: { drag in
+                        handleVoicePressChanged(translation: drag.translation,
+                            showsTranscriptionHighlight: false, location: drag.location)
                     },
-                    onEnded: { translation in
+                    onEnded: { drag in
                         Task {
-                            await handleVoicePressEnded(
-                                translation: translation,
-                                sendsVoiceDirectly: true
-                            )
+                            await handleVoicePressEnded(translation: drag.translation,
+                                sendsVoiceDirectly: true, location: drag.location)
                         }
                     }
                 )
@@ -6150,11 +6379,7 @@ private struct ComposerView: View {
             current: isVoiceMode,
             target: enabled
         ) else { return }
-        transcriptionPresentation.reset()
-        realtimeStartTask?.cancel()
-        realtimeStartTask = nil
-        realtimeSpeechRecognizer.cancel()
-        voiceRecorder.cancel()
+        cancelVoiceLongPress()
         isVoiceMode = enabled
     }
 
@@ -6280,7 +6505,7 @@ private struct ComposerView: View {
         showsTranscriptionHighlight: Bool,
         location: CGPoint? = nil
     ) {
-        guard canRecordVoice else { return }
+        guard canRecordVoice, !voiceRecorder.converting else { return }
         if !isPressingVoice {
             isPressingVoice = true
             if showsTranscriptionHighlight {
@@ -6299,7 +6524,16 @@ private struct ComposerView: View {
                     })
                 realtimeStartTask = Task { await startRealtimeTranscription() }
             } else {
-                Task { await startVoiceRecording() }
+                let id = UUID(), levels = VoiceLevels()
+                holdID = id
+                ConversationVoicePlayback.shared.stop()
+                transcriptionPresentation.reset()
+                transcriptionPresentation.recordingLevels = levels
+                transcriptionPresentation.target = .send
+                Task {
+                    guard holdID == id, isPressingVoice else { return }
+                    await startVoiceRecording(levels: levels, id: id)
+                }
             }
         }
         if showsTranscriptionHighlight {
@@ -6312,14 +6546,17 @@ private struct ComposerView: View {
                 transcriptionPresentation.target = target
             }
         } else {
-            let nextIsCancelling = translation.height < -70
-            if isCancellingVoice != nextIsCancelling {
-                isCancellingVoice = nextIsCancelling
-            }
-            if transcriptionPresentation.target != nil {
-                transcriptionPresentation.target = nil
-            }
+            let target = recordingTarget(translation, location)
+            isCancellingVoice = target == .cancel
+            transcriptionPresentation.target = target
         }
+    }
+
+    // A vertical swipe outside the choices retains the existing cancel
+    // gesture. Never turn a missed cancel into an accidental voice send.
+    private func recordingTarget(_ translation: CGSize, _ location: CGPoint?) -> VoiceTranscriptionTarget {
+        let target = transcriptionTarget(for: translation, location: location)
+        return target == .send && translation.height < -70 ? .cancel : target
     }
 
     /// 处理语音手势松开：区分直接发语音、转写取消、编辑和发送四条路径。
@@ -6335,18 +6572,37 @@ private struct ComposerView: View {
 
         // 直接语音与转写是两条独立链路；直接语音取消不能触发文本发送。
         if sendsVoiceDirectly {
-            transcriptionPresentation.target = nil
-            let shouldCancel = translation.height < -70
+            let target = recordingTarget(translation, location)
             isCancellingVoice = false
-            if shouldCancel {
-                voiceRecorder.cancel()
+            guard target != .cancel, canRecordVoice, let id = holdID else {
+                cancelVoiceLongPress()
                 return
             }
-            guard let recording = await voiceRecorder.stop() else { return }
-            if let studio {
-                await studio.voice(recording)
+            if target == .edit { transcriptionPresentation.target = .finishingEdit }
+            else { transcriptionPresentation.reset() }
+            guard let recording = await voiceRecorder.stop() else {
+                if holdID == id { cancelVoiceLongPress() }
+                return
+            }
+            guard holdID == id else { voiceRecorder.discard(recording.fileURL); return }
+            if target == .edit {
+                voiceRecorder.convert(recording) { text, error in
+                    guard holdID == id else { return }
+                    holdID = nil
+                    transcriptionPresentation.reset()
+                    guard let text else {
+                        appState.showTransientError(error ?? "没有识别到文字，未发送")
+                        return
+                    }
+                    setVoiceMode(false)
+                    draft.text += (draft.text.isEmpty ? "" : " ") + text
+                    studio?.changed()
+                    composerFocusRequestGeneration &+= 1
+                }
             } else {
-                await appState.sendVoiceRecording(recording, to: peerUserID)
+                holdID = nil
+                if let studio { await studio.voice(recording) }
+                else { await appState.sendVoiceRecording(recording, to: peerUserID) }
             }
             return
         }
@@ -6429,6 +6685,8 @@ private struct ComposerView: View {
     }
 
     private func cancelVoiceLongPress() {
+        holdID = nil
+        voiceRecorder.cancel()
         transcriptionPresentation.reset()
         isPressingVoice = false
         isCancellingVoice = false
@@ -6475,12 +6733,13 @@ private struct ComposerView: View {
         }
     }
 
-    private func startVoiceRecording() async {
+    private func startVoiceRecording(levels: VoiceLevels, id: UUID) async {
         do {
-            try await voiceRecorder.start()
+            try await voiceRecorder.start(levels: levels)
         } catch {
-            if error is CancellationError { return }
-            transcriptionPresentation.target = nil
+            if error is CancellationError || holdID != id { return }
+            holdID = nil
+            transcriptionPresentation.reset()
             isPressingVoice = false
             isCancellingVoice = false
             appState.errorMessage = error.localizedDescription
@@ -7425,8 +7684,8 @@ private struct PressToTalkButton: View {
     let isCancelling: Bool
     let isEnabled: Bool
     let idleTitle: String
-    let onChanged: (CGSize) -> Void
-    let onEnded: (CGSize) -> Void
+    let onChanged: (DragGesture.Value) -> Void
+    let onEnded: (DragGesture.Value) -> Void
 
     var body: some View {
         Text(title)
@@ -7440,14 +7699,15 @@ private struct PressToTalkButton: View {
             )
             .contentShape(Rectangle())
             .gesture(
-                DragGesture(minimumDistance: 0)
+                DragGesture(minimumDistance: 0, coordinateSpace: .global)
                     .onChanged { value in
-                        onChanged(value.translation)
+                        onChanged(value)
                     }
                     .onEnded { value in
-                        onEnded(value.translation)
+                        onEnded(value)
                     }
             )
+            .accessibilityIdentifier("im-voice-hold")
             .allowsHitTesting(isEnabled)
     }
 
