@@ -1,0 +1,23 @@
+# MaiIM SDK 1.0.0
+
+Studio 的账号登录、设备授权和 UI 归宿主。此库处理消息创建、地址校验、附件步骤、异步请求关联、防止错误签名链接、设备名录、投递去重和确认。使用 C++17 标准库，编译时引用仓库固定版本的 nlohmann/json，消费端只需要 MaiIM.h、静态库和平台 C++ 运行库。
+
+## 构建
+
+从主仓库根目录执行当前系统对应的命令。
+
+```sh
+python3 MaiChat/MaiIM/build-sdk.py --target darwin-arm64
+python MaiChat/MaiIM/build-sdk.py --target win32-x64
+```
+
+需 Python 3、CMake 3.22 或更高版本。Mac 使用 Apple Clang 和 libc++，部署目标为 macOS 11.0。Windows 使用 Visual Studio 的 x64 MSVC Release 动态 CRT。脚本先跑本机 CTest，再安装到 `.cache/maiim-sdk/<target>/`。跨仓消费者只编译自己的桥，链接 `manifest.json` 中指定的库。核对目标、ABI 1 和 sha256 各项，随包保留两份许可证。不要将平台账号凭据放进包或日志。
+
+## 调用约定
+
+- 每个已认证身份创建一个实例。工作站传入 `{device,self,human,peers,expires}`。device 是安装 ID，其他字段来自 claim 的 im。手机和 MaiChat 桌面代表主账号，device 为 owner，self 等于 human。peers 仅含已授权同通道的安装 ID 到 IM ID 映射。expires 为 Unix 毫秒。切换账号时停止回调并销毁实例。仅隔离测试可设置非零 loopback_port。
+- C++ 通过 `MaiIM::Client` 的 CreateCustomMessage 或 CreateFileMessage 传入原 v1 帧及可选附件描述的 JSON，SendMessage 返回 Step。Poll、Ack、GetDeviceList、DownloadFile 同样返回 Step。AddAdvancedMsgListener 接收原始投递，取消监听用 RemoveAdvancedMsgListener。回调发生在完成 Poll 的线程。不要在回调期间释放正在调用的实例。
+- C 接口使用 maiim_create、maiim_call、maiim_free、maiim_destroy。所有输入是 UTF-8 JSON，每个返回字符串由调用者释放。create 操作输入 frame 和可选 attachment，结果中 message 交给 send。poll、roster 无其他参数，ack 带 ids，download 带 poll 返回的完整 message。
+- 处理 Step 时，若有 request，按 method 发起请求。POST 将 path 拼接至同源的 /v1/auth/studio/maiim/ 下，传 body 和当前账号或安装的 Bearer。PUT 和 GET 只使用 SDK 核对后的 url 和 headers，不发送账号凭证，禁用重定向。PUT 发本地原文件，GET 写入私有临时文件，核对长度后才对用户可见。
+- 每次 HTTP 完成调用 Complete 或发送 `{op:"complete",ticket,status,body,size}`。POST 的 body 是 JSON 对象，文件步骤用实际字节数 size，网络错误传 status 0。每个 ticket 只结算一次，每实例至多 128 个在途操作。继续处理下一步 request，直到 ok 为 false 或得到 result。
+- send 的服务端接受、ack 的本地接收确认、业务 receipt 和 result 各自独立。断线后继续 poll，重发保留原 frame.id。接收端完成本地处理后才对该安装 ack，未确认的消息可能重投。若 needs_roster 为真，先处理本页已校验消息，再刷新名录并重拉。不要因未知来源确认整批。例见 tests/DeliveryTest.cpp。
