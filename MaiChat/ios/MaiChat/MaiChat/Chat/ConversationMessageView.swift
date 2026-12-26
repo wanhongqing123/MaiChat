@@ -279,12 +279,18 @@ struct ConversationMessageView: View {
     }
 
     private func toolView(_ tool: ConversationMessagePresentation.Tool) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let shell = ["Shell","shell","exec_command","commandExecution"].contains(tool.name)
+        let edit = ["fileChange","apply_patch"].contains(tool.name)
+        let command = tool.command
+        let title = edit ? "已编辑的文件" : shell && command != nil
+            ? (tool.completed ? "已运行 " : tool.running ? "正在运行 " : "Shell · ") + String((command ?? "").prefix(140).prefix { !$0.isNewline })
+            : tool.name
+        return VStack(alignment: .leading, spacing: 10) {
             Button {
                 if actions.isCurrent() { toolState.showsDetails.toggle() }
             } label: {
                 HStack(spacing: 8) {
-                    ToolRecordHeading(title: tool.name, status: tool.status,
+                    ToolRecordHeading(title: title, status: tool.status,
                         statusColor: tool.failed || tool.pending ? AppAppearance.danger : tool.running ? AppAppearance.link : tool.completed ? AppAppearance.success : AppAppearance.secondary)
                     ToolDisclosureIndicator(expanded: toolState.showsDetails, identifier: "conversation-tool-chevron-" + value.id)
                 }.frame(minHeight: 44).contentShape(Rectangle())
@@ -294,10 +300,36 @@ struct ConversationMessageView: View {
             if tool.incomplete { Text("记录不完整，部分事件可能尚未送达").font(AppTypography.metadata) }
             if tool.truncated { Text("输出已截断，仅显示已保留内容").font(AppTypography.metadata) }
             if toolState.showsDetails {
-                if !tool.metadata.isEmpty { Text(tool.metadata).font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary) }
-                ForEach(ConversationMessagePresentation.Tool.FieldKind.allCases, id: \.self) { kind in
-                    toolField(kind, tool: tool)
+                VStack(alignment: .leading, spacing: 8) {
+                    if shell {
+                        HStack {
+                            Text("Shell").foregroundStyle(AppAppearance.secondary)
+                            Spacer()
+                            if let command, !tool.incomplete {
+                                Button("复制命令") { if actions.isCurrent() { UIPasteboard.general.string = command } }
+                            }
+                        }.font(AppTypography.metadata)
+                    }
+                    ForEach(ConversationMessagePresentation.Tool.FieldKind.allCases, id: \.self) { kind in
+                        let field = tool.fields[kind]
+                        if edit && kind == .input, let field, field.loaded, !field.hasMore,
+                           !field.invalidUTF8, !field.text.isEmpty {
+                            ConversationPatch(source: field.text).id(field.text)
+                        } else if edit && (kind == .workingDirectory || (kind != .input && field?.text.isEmpty != false &&
+                                   field?.loading != true && field?.error == nil && tool.capturedOutputPages.isEmpty)) {
+                            EmptyView()
+                        } else if !(shell && kind == .error && field?.text.isEmpty == true && field?.error == nil && field?.loading != true) {
+                            toolField(kind, tool: tool, heading: !shell)
+                        }
+                    }
+                    if shell || !tool.metadata.isEmpty {
+                        Text([tool.metadata, shell ? tool.status : ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
                 }
+                .padding(shell ? 10 : 0)
+                .background(shell ? Color.secondary.opacity(0.09) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
                 if let restart = actions.restartTool {
                     Button("从头读取") { if actions.isCurrent() { restart() } }.font(AppTypography.detail)
                         .accessibilityIdentifier("tool-detail-restart-" + tool.partID)
@@ -307,10 +339,10 @@ struct ConversationMessageView: View {
     }
 
     @ViewBuilder private func toolField(_ kind: ConversationMessagePresentation.Tool.FieldKind,
-                                        tool: ConversationMessagePresentation.Tool) -> some View {
+                                        tool: ConversationMessagePresentation.Tool, heading: Bool) -> some View {
         let field = tool.fields[kind] ?? .init()
         VStack(alignment: .leading, spacing: 6) {
-            Text(kind.title).font(AppTypography.metadata.weight(.semibold))
+            if heading { Text(kind.title).font(AppTypography.metadata.weight(.semibold)) }
             if field.retainedFromOffset > 0 { Text("较早内容已收起，可从头读取。").font(AppTypography.metadata) }
             let pages = kind == .output ? tool.capturedOutputPages : []
             let page = min(max(toolState.outputPage, 0), max(0, pages.count - 1))
@@ -529,5 +561,89 @@ struct ConversationImageSourceFramesKey: PreferenceKey {
     static let defaultValue: [UUID: CGRect] = [:]
     static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
         value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
+    }
+}
+
+// This view only reads supplied patch text. A missing or partial payload
+// keeps the existing selectable field and continuation controls.
+private struct ConversationPatch: View {
+    let source: String
+    @State private var prepared: [Edit] = []
+    @State private var collapsed = Set<Int>()
+    private struct Edit: Sendable {
+        let name: String
+        var lines: [String]
+    }
+
+    private nonisolated static func parse(_ source: String) -> [Edit] {
+        guard source.utf8.count <= 512 * 1024 else { return [] }
+        let value = try? JSONSerialization.jsonObject(with: Data(source.utf8))
+        let object = value as? [String:Any]
+        let raw = object?["changes"] ?? value
+        var result: [Edit] = []
+        func append(_ path: String, _ item: [String:Any]) {
+            let kind = (item["kind"] as? [String:Any])?["type"] as? String ?? item["type"] as? String
+            guard let diff = item["diff"] as? String ?? item["unified_diff"] as? String ?? item["content"] as? String,
+                  !path.isEmpty else { return }
+            let prefix = kind == "add" ? "+" : kind == "delete" ? "-" : ""
+            var lines = diff.components(separatedBy: "\n")
+            if lines.last == "" { lines.removeLast() }
+            result.append(Edit(name: path, lines: lines.map { prefix + $0 }))
+        }
+        if let array = raw as? [[String:Any]] {
+            for item in array { append(item["path"] as? String ?? "", item) }
+        } else if let entries = raw as? [String:[String:Any]] {
+            for path in entries.keys.sorted() { if let entry = entries[path] { append(path,entry) } }
+        }
+        if result.isEmpty {
+            let patch = object?["patch"] as? String ?? object?["input"] as? String ?? source
+            guard patch.hasPrefix("*** Begin Patch") else { return [] }
+            for line in patch.components(separatedBy: "\n") {
+                if let marker = ["*** Update File: ","*** Add File: ","*** Delete File: "].first(where: { line.hasPrefix($0) }) {
+                    result.append(Edit(name: String(line.dropFirst(marker.count)), lines: []))
+                } else if !line.hasPrefix("*** "), !result.isEmpty {
+                    result[result.count - 1].lines.append(line)
+                }
+            }
+        }
+        return result.count <= 32 && result.reduce(0,{ $0 + $1.lines.count }) <= 5000 ? result : []
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if prepared.isEmpty { Text(verbatim: source).textSelection(.enabled).font(AppTypography.detailMonospaced) }
+            ForEach(prepared.indices, id: \.self) { index in
+                let edit = prepared[index]
+                Button {
+                    if !collapsed.insert(index).inserted { collapsed.remove(index) }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: collapsed.contains(index) ? "chevron.right" : "chevron.down")
+                        Text(verbatim: (edit.name as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Text("+\(edit.lines.filter { $0.hasPrefix("+") }.count)").foregroundStyle(AppAppearance.success)
+                        Text("−\(edit.lines.filter { $0.hasPrefix("-") }.count)").foregroundStyle(AppAppearance.danger)
+                    }.font(AppTypography.detail).frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityIdentifier("edited-file-\(index)")
+                if !collapsed.contains(index) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(edit.lines.indices, id: \.self) { row in
+                            let line = edit.lines[row]
+                            Text(verbatim: line).font(AppTypography.detailMonospaced)
+                                .padding(3).frame(maxWidth: .infinity, alignment: .leading)
+                                .background(line.hasPrefix("+") ? Color.green.opacity(0.15) :
+                                    line.hasPrefix("-") ? Color.red.opacity(0.15) : Color.clear)
+                        }
+                    }.textSelection(.enabled)
+                }
+            }
+        }
+        .task(id: source) {
+            let raw = source
+            let edits = await Task.detached(priority: .utility) { Self.parse(raw) }.value
+            guard !Task.isCancelled else { return }
+            prepared = edits
+            collapsed = []
+        }
     }
 }

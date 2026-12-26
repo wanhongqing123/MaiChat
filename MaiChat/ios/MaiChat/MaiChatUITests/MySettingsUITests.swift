@@ -33,6 +33,29 @@ final class MySettingsUITests: XCTestCase {
             "tool-detail-text-" + kind + "-", "\"owned-item-\(number)\"")).firstMatch
     }
 
+    @MainActor func testIMEditedFilesExpandIndependently() {
+        continueAfterFailure = false
+        let app = launchIMToolTimelineFixture(edits: true)
+        defer { app.terminate() }
+        let id = "6D672901-0000-4000-8000-000000000001"
+        let group = app.buttons["im-tool-group-" + id]
+        XCTAssertTrue(group.waitForExistence(timeout: 10))
+        bringIMToolElementIntoView(group, app: app, towardTop: true)
+        group.tap()
+        let card = app.buttons["conversation-tool-" + id]
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        bringIMToolElementIntoView(card, app: app, towardTop: true)
+        card.tap()
+        let first = app.buttons["edited-file-0"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["edited-file-1"].exists)
+        XCTAssertTrue(app.staticTexts["+new"].exists)
+        capture(app,"im-file-changes")
+        first.tap()
+        XCTAssertFalse(app.staticTexts["+new"].exists)
+        XCTAssertTrue(app.staticTexts["+owned"].exists)
+    }
+
     @MainActor func testIMStructuredToolParametersWorkingDirectoryAndOutput() {
         continueAfterFailure = false
         let app = launchIMToolTimelineFixture(structuredArguments: true)
@@ -241,9 +264,8 @@ final class MySettingsUITests: XCTestCase {
         XCTAssertEqual(toolField(app, "input", 10).label,
                        "printf 'owned command 10\\n'")
         XCTAssertEqual(toolField(app, "workingDirectory", 10).label, "/owned/workspace")
-        XCTAssertGreaterThan(app.staticTexts.matching(NSPredicate(format: "label == %@", "参数")).count, 0)
-        XCTAssertGreaterThan(app.staticTexts.matching(NSPredicate(format: "label == %@", "工作目录")).count, 0)
-        XCTAssertGreaterThan(app.staticTexts.matching(NSPredicate(format: "label == %@", "输出")).count, 0)
+        XCTAssertTrue(app.buttons["复制命令"].firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["工作目录"].exists)
         capture(app, "im-tools-body-boundary-and-standalone-card")
     }
 
@@ -1263,7 +1285,7 @@ final class MySettingsUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["我的"].exists)
     }
 
-    @MainActor private func launchIMToolTimelineFixture(largeRun: Bool = false, longCommand: Bool = false, structuredArguments: Bool = false) -> XCUIApplication {
+    @MainActor private func launchIMToolTimelineFixture(largeRun: Bool = false, longCommand: Bool = false, structuredArguments: Bool = false, edits: Bool = false) -> XCUIApplication {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launchArguments = ["--ai-ui-test", "--im-tool-timeline-ui-test",
@@ -1272,6 +1294,7 @@ final class MySettingsUITests: XCTestCase {
         app.launchEnvironment["MAICHAT_IM_TOOL_LARGE_RUN"] = largeRun ? "1" : "0"
         app.launchEnvironment["MAICHAT_IM_TOOL_LONG_COMMAND"] = longCommand ? "1" : "0"
         app.launchEnvironment["MAICHAT_IM_TOOL_ARGUMENTS"] = structuredArguments ? "1" : "0"
+        app.launchEnvironment["MAICHAT_IM_FILE_CHANGE"] = edits ? "1" : "0"
         app.launch()
         let peer = app.buttons["im-conversation-bars-peer-34"]
         XCTAssertTrue(peer.waitForExistence(timeout: 15))

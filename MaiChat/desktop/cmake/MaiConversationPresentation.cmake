@@ -32,6 +32,8 @@ add_library(maichat_conversation_presentation STATIC
   src/ui/MessageImageLoader.cpp
   src/agent/AgentToolGroupWidget.h
   src/agent/AgentToolGroupWidget.cpp
+  src/agent/EditedFilesView.h
+  src/agent/EditedFilesView.cpp
   src/agent/AgentToolDetailRow.h
   src/agent/AgentToolDetailRow.cpp
   src/agent/RemoteIMToolCardWidget.h

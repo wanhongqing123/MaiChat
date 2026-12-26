@@ -280,11 +280,20 @@ enum AICreatorMessageProjection {
             }
         }
         let name = part.tool == "commandExecution" ? "shell" : (part.tool ?? "工具")
+        // Only complete arguments can be copied. Never copy a bounded preview
+        // or append workdir and execution options to the shell command.
+        var command: String?
+        if ["shell","exec_command","commandExecution"].contains(part.tool ?? ""),
+           let original = completeInput ?? part.input, !original.isEmpty {
+            if let args = try? JSONSerialization.jsonObject(with: Data(original.utf8)) as? [String:Any] {
+                command = args["cmd"] as? String ?? args["command"] as? String
+            } else { command = original }
+        }
         return ConversationMessagePresentation.Tool(partID: part.id, name: name,
             status: failed ? "失败" : state == "completed" ? "已完成" : running ? "运行中"
                 : state == "pending" ? "等待授权" : ["canceled", "cancelled"].contains(state) ? "已取消" : "状态未知",
             running: running, failed: failed, pending: state == "pending", completed: state == "completed",
-            directoryIsRequested: fields.directoryIsRequested, fields: prepared, sourceRevision: part.toolDetailIdentity)
+            directoryIsRequested: fields.directoryIsRequested, fields: prepared, sourceRevision: part.toolDetailIdentity, command: command)
     }
 
     static func prepareMedia(path: String, type: String, name: String? = nil,

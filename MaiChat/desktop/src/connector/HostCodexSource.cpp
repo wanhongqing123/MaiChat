@@ -648,7 +648,8 @@ void HostCodexSource::rememberShell(const QJsonObject& item, MaiConversationMess
         message.parts.front().text = bytes(tr("MaiChat 工具"));
         return;
     }
-    if (item["type"] != "commandExecution") return;
+    const bool patch = item["type"] == "fileChange";
+    if (!patch && item["type"] != "commandExecution") return;
     auto& part = message.parts.front();
     const auto key = text(message.id);
     const auto* prior = shells_.object(key);
@@ -656,15 +657,20 @@ void HostCodexSource::rememberShell(const QJsonObject& item, MaiConversationMess
                              part.toolState == MaiConversationToolState::Running)) {
         part.detailRevision = prior->revision();
         part.toolState = prior->state;
-        part.text = bytes(QString::fromUtf8(prior->command).simplified().left(180));
+        if (!patch) part.text = bytes(QString::fromUtf8(prior->command).simplified().left(180));
         return;
     }
     auto* data = new Shell;
+    data->patch = patch;
     data->command = item["command"].isString() ? value(item,"command").toUtf8() : prior ? prior->command : QByteArray{};
     data->directory = item["cwd"].isString() ? value(item,"cwd").toUtf8() : prior ? prior->directory : QByteArray{};
     data->output = value(item,"aggregatedOutput").toUtf8();
     if (data->output.isEmpty() && prior) data->output = prior->output;
-    if (part.text.empty()) part.text = bytes(QString::fromUtf8(data->command).simplified().left(180));
+    // Keep file paths and hunks out of the room label and read patches only
+    // through the same bounded, revision-checked field cache as commands.
+    if (patch && (item["changes"].isArray() || item["changes"].isObject()))
+        data->command = QJsonDocument::fromVariant(item["changes"].toVariant()).toJson(QJsonDocument::Compact);
+    if (!patch && part.text.empty()) part.text = bytes(QString::fromUtf8(data->command).simplified().left(180));
     data->state = part.toolState;
     // Bound each display field independently and never cut a UTF-8 scalar.
     for (auto* field : {&data->command, &data->directory, &data->output}) {
@@ -686,7 +692,7 @@ void HostCodexSource::readShell(const std::string& request, const MaiConversatio
         return publish(MaiConversationFailure{request, "tool_unavailable", bytes(tr("此命令的详情不可用"))});
     QByteArray content;
     if (read.field == Field::Input) {
-        content = read.structuredInput
+        content = read.structuredInput && !data->patch
             ? QJsonDocument(QJsonObject{{"cmd", QString::fromUtf8(data->command)},
                                         {"workdir", QString::fromUtf8(data->directory)}}).toJson(QJsonDocument::Compact)
             : data->command;

@@ -1,5 +1,6 @@
 // 同一张卡片在原位置更新；折叠状态、已展开的输出页和所属消息行都不随增量重建。
 #include "agent/RemoteIMToolCardWidget.h"
+#include "agent/EditedFilesView.h"
 #include "agent/AgentToolDetailRow.h"
 
 #include <QJsonArray>
@@ -169,7 +170,13 @@ void RemoteIMToolCardWidget::refreshDetails() {
             {QStringLiteral("canLoad"), limit < text.size()}, {QStringLiteral("enabled"), true},
             {QStringLiteral("button"), QStringLiteral("显示更多")}});
     }
-    applyPresentation(AgentToolDetailRow::project(identity, presentation));
+    auto value = AgentToolDetailRow::project(identity, presentation);
+    if (card_["toolType"] == "commandExecution") {
+        value.toolName = "commandExecution";
+        value.displayName = prepared.fields.value("input").left(180).simplified();
+        if (card_["truncated"].toBool() || card_["incomplete"].toBool()) value.shellCommandLength = 0;
+    }
+    applyPresentation(value);
     updateGeometry();
 }
 
@@ -204,7 +211,8 @@ void RemoteIMToolCardWidget::applyPresentation(const ConversationToolPresentatio
     const QString name = value.displayName.isEmpty() ? agentToolDisplayName(value.toolName) : value.displayName;
     fullTitle_ =
         (name.isEmpty() ? QStringLiteral("工具调用") : name) + QStringLiteral(" · ") + agentToolStateText(value.state);
-    if (!captured_ && AgentToolDetailRow::commandTool(value.toolName))
+    if (EditedFilesView::supports(value.toolName)) fullTitle_ = tr("已编辑的文件");
+    if (AgentToolDetailRow::commandTool(value.toolName))
         fullTitle_ = AgentToolDetailRow::commandTitle(value);
     refreshSummary();
     applyDetail(detail_, value);

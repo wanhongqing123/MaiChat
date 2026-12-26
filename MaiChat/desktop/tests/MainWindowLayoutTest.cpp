@@ -324,6 +324,7 @@ class MainWindowLayoutTest : public QObject {
 
 private slots:
     void studioSessionsUseOrdinaryComposer();
+    void studioMaiIMUsesInstalledRouteAndAck();
     void ordinaryImDividersUseTheCommonRowPolicy();
     void imAttachmentDividerSpacing_data();
     void imAttachmentDividerSpacing();
@@ -342,6 +343,7 @@ private slots:
     void remoteImExternalToolsPreserveShellCount();
     void remoteImToolCommandsGroupAndCollapseByDefault();
     void remoteImSingleToolSummaryAndThreeDetailFields();
+    void editedFilesUseOneReadOnlyProjection();
     void remoteImToolGroupRetainsDisclosureAcrossIncrementalUpdates();
     void remoteImToolGroupsRespectTextTurnAndPeerBoundaries();
     void remoteImToolGroupExpansionMaterializesTheKnownRun();
@@ -541,6 +543,50 @@ public:
         emit studioReceived("local-owner",peer,QJsonDocument(f).toJson(QJsonDocument::Compact),path,name,size);
     }
 };
+
+// Only replace the HTTP transport. The roster, SDK, listener, acknowledgements
+// and the ordinary UI model are exactly those linked by the desktop client.
+void MainWindowLayoutTest::studioMaiIMUsesInstalledRouteAndAck() {
+    StudioFixture legacy;
+    StudioSessions studio(legacy);
+    const auto owner = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QJsonArray incoming;
+    int acked=0;
+    studio.setRelay([&](QString path,QJsonObject body,auto done) {
+        if (path=="poll") {
+            done(200,{{"messages",incoming},{"more",false}});
+        } else if (path=="ack") {
+            acked+=body["ids"].toArray().size();
+            done(200,{{"ok",true}});
+        } else if (path=="send") {
+            const auto sent=body["frame"].toObject();
+            QCOMPARE(sent["to"].toObject()["device"].toString(),"pc");
+            incoming={};
+            const auto push=[&](const char* kind,const char* session,const char* text) {
+                const auto id=QUuid::createUuid().toString(QUuid::WithoutBraces);
+                QJsonObject frame{{"ns","maistudio.session"},{"v",1},{"id",id},{"kind",kind},{"text",text},
+                    {"from",QJsonObject{{"device","pc"},{"session",session}}},{"to",sent["from"]},{"replyTo",sent["id"]}};
+                incoming.append(QJsonObject{{"id",id},{"sender","ms_owned"},{"frame",frame}});
+            };
+            if(sent["kind"]=="list"){push("session","room","Design");push("end","catalog","done");}
+            else {push("receipt","room","ok");push("result","room","finished");}
+            done(200,{{"ok",true},{"id","stored"}});
+        }
+    });
+    studio.configure(owner,"local-owner",[&](StudioSessions::Reply reply){
+        QJsonObject peer{{"device_id","pc"},{"device_name","Office"},{"platform","windows"},
+                         {"im_user_id","ms_owned"},{"transport","maiim"},{"expires",4102444800000LL}};
+        reply({{"app_id","maistudio"},{"owner_id",owner},{"human","local-owner"},{"devices",QJsonArray{peer}}},{});
+    });
+    studio.refresh();
+    studio.list("pc");
+    QTRY_COMPARE(studio.entries().size(),1);
+    QVERIFY(studio.select(studio.entries().first().key));
+    QVERIFY(studio.send("hello",{},false).isEmpty());
+    QTRY_COMPARE_WITH_TIMEOUT(acked,4,8000);
+    QCOMPARE(studio.messages().size(),2);
+    QVERIFY(legacy.last.isEmpty());
+}
 
 void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
     QTemporaryDir temp;
@@ -9066,7 +9112,7 @@ void MainWindowLayoutTest::remoteImToolCardUpdatesInPlaceAndRetainsDisclosure() 
     QCOMPARE(window.findChild<RemoteIMToolCardWidget*>(), card.data());
     QCOMPARE(output->selectedText(), selected);
     QVERIFY(card->isExpanded());
-    QVERIFY(card->disclosureButton()->text().contains(QStringLiteral("Shell · 失败")));
+    QVERIFY(card->disclosureButton()->text().contains(QStringLiteral("失败")));
     QVERIFY(card->findChild<QLabel*>("remoteAgentToolDetail")->text().contains(QStringLiteral("退出码 7")));
     QCOMPARE(app.chatState().messageCountWith("peer"), 1);
     QVERIFY(capture("tool-failed-expanded"));
@@ -9091,8 +9137,8 @@ void MainWindowLayoutTest::remoteImToolCardUpdatesInPlaceAndRetainsDisclosure() 
             {"item", QJsonObject{{"command", "echo a & <img src=file:///private/owned-fixture>"}}}})
         .toJson(QJsonDocument::Compact))));
     const QString tooltip = tooltipProbe.disclosureButton()->toolTip();
-    QVERIFY(tooltip.contains(QStringLiteral("Shell")));
-    QVERIFY(!tooltip.contains(QStringLiteral("&lt;img")));
+    QVERIFY(tooltip.contains(QStringLiteral("正在运行")));
+    QVERIFY(tooltip.contains(QStringLiteral("&lt;img")));
     QVERIFY(!tooltip.contains(QStringLiteral("<img")));
 }
 
@@ -9146,7 +9192,7 @@ QList<QPushButton*> currentImToolGroupSummaries(MainWindow& window) {
     return summaries;
 }
 
-bool captureImToolGroupFixture(MainWindow& window, const QString& name) {
+bool captureImToolGroupFixture(QWidget& window, const QString& name) {
     const QString directory = qEnvironmentVariable("MAICHAT_IM_TOOL_GROUP_CAPTURE_DIR");
     if (directory.isEmpty()) return true;
     QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
@@ -9157,6 +9203,38 @@ bool captureImToolGroupFixture(MainWindow& window, const QString& name) {
 }  // namespace
 
 // 普通 IM 的同轮命令默认只露出一个汇总；收起不删除原消息行或卡片，展开仍显示同一批对象。
+void MainWindowLayoutTest::editedFilesUseOneReadOnlyProjection() {
+    const QString changes = R"([{"path":"src/File.cpp","kind":{"type":"update"},"diff":"@@ -3,2 +3,2 @@\n-old\n+new\n kept"},{"path":"test.txt","kind":{"type":"add"},"diff":"line"}])";
+    RemoteIMToolCardWidget card("owned-files");
+    card.setPreparedCard(prepareRemoteIMToolCardPresentation(
+        QStringLiteral(R"({"toolType":"fileChange","phase":"completed","item":{"changes":%1}})").arg(changes)));
+    card.setExpanded(true);
+    card.resize(700,card.sizeHint().height());
+    card.show();
+    QTest::qWait(50);
+    const auto headers=card.findChildren<QToolButton*>("editedFileHeader");
+    QCOMPARE(headers.size(),2);
+    QVERIFY(headers.first()->text().contains("File.cpp"));
+    QCOMPARE(card.findChild<QLabel*>("editedLinesAdded")->text(),QString("+1"));
+    QCOMPARE(card.findChild<QLabel*>("editedLinesRemoved")->text(),QString("−1"));
+    const auto fields=card.findChildren<QPlainTextEdit*>("editedFileDiff");
+    QCOMPARE(fields.size(),2);
+    QVERIFY(fields.first()->isReadOnly());
+    QVERIFY(fields.first()->toPlainText().contains("- old"));
+    QVERIFY(fields.first()->toPlainText().contains("+ new"));
+    QVERIFY(captureImToolGroupFixture(card,QStringLiteral("edited-files")));
+    headers.first()->click();
+    QVERIFY(!fields.first()->isVisible() && fields.last()->isVisible());
+    ConversationToolPresentation native;
+    native.toolName="apply_patch";
+    native.partId="owned-patch";
+    native.state="completed";
+    native.fields[ConversationToolField::Input].text="*** Begin Patch\n*** Update File: Test.swift\n@@\n-x\n+y\n*** End Patch";
+    card.setPresentation(native);
+    card.setExpanded(true);
+    QCOMPARE(card.findChildren<QToolButton*>("editedFileHeader").size(),1);
+}
+
 void MainWindowLayoutTest::remoteImSingleToolSummaryAndThreeDetailFields() {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
@@ -9191,7 +9269,7 @@ void MainWindowLayoutTest::remoteImSingleToolSummaryAndThreeDetailFields() {
     QVERIFY(!card->isVisible());
     QTest::mouseClick(summary, Qt::LeftButton);
     QTRY_VERIFY(card->isVisible());
-    QVERIFY(!card->disclosureButton()->text().contains(command.left(10)));
+    QVERIFY(card->disclosureButton()->text().contains(QStringLiteral("已运行")));
     QTest::mouseClick(card->disclosureButton(), Qt::LeftButton);
     QTRY_VERIFY(card->isExpanded());
     const auto fields = [card] {
@@ -9204,7 +9282,9 @@ void MainWindowLayoutTest::remoteImSingleToolSummaryAndThreeDetailFields() {
     // Disclosure creates labels before the ordinary async field reads finish.
     // Await the original canonical values rather than sampling placeholders.
     QTRY_COMPARE(fields().value("input"), command);
-    QTRY_COMPARE(fields().value("cwd"), QStringLiteral("/owned/workspace"));
+    QVERIFY(!fields().contains("cwd"));
+    QVERIFY(card->findChild<QPushButton*>("hostShellCopy")->isEnabled());
+    QVERIFY(card->findChild<QLabel*>("hostShellStatus")->isVisible());
     QTRY_VERIFY(fields().value("output").contains(QStringLiteral("owned command output")));
     QVERIFY(captureImToolGroupFixture(window, QStringLiteral("single-summary-three-fields")));
     const QString input = QStringLiteral("{\"cmd\":\"echo owned\",\"workdir\":\"relative\",\"max_output_tokens\":256}");

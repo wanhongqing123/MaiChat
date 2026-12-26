@@ -86,13 +86,15 @@ public struct ConversationMessagePresentation: Identifiable, Equatable, Sendable
         public var fields: [FieldKind: Field]
         // Only the captured IM source uses local display pages. Core field
         // continuation remains owned by its actual backend and revision cursor.
+        public var command: String?
         public var capturedOutputPages: [String]
         public var sourceRevision: String
         public init(partID: String, name: String, status: String, running: Bool = false,
                     failed: Bool = false, pending: Bool = false, completed: Bool = false,
                     incomplete: Bool = false, truncated: Bool = false, metadata: String = "",
                     directoryIsRequested: Bool = false, fields: [FieldKind: Field] = [:],
-                    capturedOutputPages: [String] = [], sourceRevision: String = "") {
+                    capturedOutputPages: [String] = [], sourceRevision: String = "", command: String? = nil) {
+            self.command = command
             self.partID = partID; self.name = name; self.status = status; self.running = running
             self.failed = failed; self.pending = pending; self.completed = completed
             self.incomplete = incomplete; self.truncated = truncated; self.metadata = metadata

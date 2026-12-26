@@ -1,5 +1,6 @@
 // 共用工具详情的选择、折叠、字段分页行为；元数据与工具输出始终按PlainText显示。
 #include "agent/AgentToolDetailRow.h"
+#include "agent/EditedFilesView.h"
 
 #include <QHBoxLayout>
 #include <QLabel>
@@ -355,14 +356,16 @@ void AgentToolDetailRow::refresh(const QJsonObject& presentation) {
     refresh(project(tool_, presentation), presentation.value(QStringLiteral("expanded")).toBool());
 }
 
-void AgentToolDetailRow::refresh(const ConversationToolPresentation& presentation, bool expanded, bool captured) {
+void AgentToolDetailRow::refresh(const ConversationToolPresentation& presentation, bool expanded, bool /*captured*/) {
     // Keep tool_ intact for legacy source callbacks. Only its display metadata is
     // projected here; backend revision/availability identities are not discarded.
     auto metadata = tool_;
     metadata.insert(QStringLiteral("tool"), presentation.toolName);
     metadata.insert(QStringLiteral("state"), presentation.state);
     metadata.insert(QStringLiteral("detailSummary"), presentation.detailSummary);
-    const bool shell = !captured && commandTool(presentation.toolName);
+    const bool shell = commandTool(presentation.toolName);
+    const bool files = EditedFilesView::supports(presentation.toolName);
+    if (files) metadata.insert("commandTitle",tr("已编辑的文件"));
     if (shell) metadata.insert("commandTitle", commandTitle(presentation));
     // A retained row can be rebound to a different tool. Do not carry over
     // the previous layout, command or copy action into the new invocation.
@@ -381,6 +384,21 @@ void AgentToolDetailRow::refresh(const ConversationToolPresentation& presentatio
         return;
     }
     body_->setVisible(expanded);
+    // Preserve disclosure and scroll position when unrelated output updates.
+    auto* edits = body_->findChild<QWidget*>("editedFiles",Qt::FindDirectChildrenOnly);
+    const auto source = presentation.fields.value(ConversationToolField::Input);
+    const auto patch = files && !source.canLoad && !source.invalidUtf8 ? source.text : QString{};
+    if (edits && edits->property("source").toString() != patch) {
+        delete edits;
+        edits = nullptr;
+    }
+    if (!edits && expanded && !patch.isEmpty()) {
+        edits = EditedFilesView::create(patch,body_);
+        if (edits) {
+            edits->setProperty("source",patch);
+            static_cast<QVBoxLayout*>(body_->layout())->insertWidget(0,edits);
+        }
+    }
     if (auto* footer = body_->findChild<QLabel*>("hostShellStatus")) {
         metadata_->hide();
         body_->setToolTip(presentation.fields.value(ConversationToolField::WorkingDirectory).text.toHtmlEscaped());
@@ -398,6 +416,8 @@ void AgentToolDetailRow::refresh(const ConversationToolPresentation& presentatio
         // 普通IM可以省略没有内容的区段；远端Session未指定时保留既有分页占位。
         text->parentWidget()->setVisible(value.visible && (!shell || (presentation.fields.contains(*kind) &&
             (!value.text.isEmpty() || value.canLoad))));
+        if (edits && (*kind == ConversationToolField::Input || *kind == ConversationToolField::WorkingDirectory ||
+                      (value.text.isEmpty() && !value.canLoad))) text->parentWidget()->hide();
         if (shell && *kind == ConversationToolField::WorkingDirectory)
             text->parentWidget()->setVisible(false);
         // Keep command and output adjacent. Extra execution options are still

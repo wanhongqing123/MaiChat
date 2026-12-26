@@ -145,6 +145,7 @@ class HostCodexSource final : public QObject, public MaiConversationSource {
     void publishSettings();
     struct Shell {
         QByteArray command, directory, output;
+        bool patch = false;
         std::string revision() const;
         MaiConversationToolState state = MaiConversationToolState::Unknown;
     };

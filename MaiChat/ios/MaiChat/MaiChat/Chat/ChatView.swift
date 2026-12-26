@@ -3694,7 +3694,7 @@ private struct MessageBubbleView: View {
                 fields: [.input: .init(text: card.displayFields.parameters),
                          .workingDirectory: .init(text: card.displayFields.workingDirectory ?? "未提供"),
                          .output: .init(loading: !ready, loaded: ready), .error: .init(text: card.displayFields.error)],
-                capturedOutputPages: ready ? preparedPages : [], sourceRevision: toolRevision))
+                capturedOutputPages: ready ? preparedPages : [], sourceRevision: toolRevision, command: card.command))
         }
         if message.imageAttachment != nil || message.videoAttachment != nil || message.voiceAttachment != nil || message.fileAttachment != nil {
             let caption = message.fileAttachment == nil ? message.text : (message.mediaCaption ?? message.text)

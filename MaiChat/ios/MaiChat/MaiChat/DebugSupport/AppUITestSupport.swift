@@ -20,7 +20,7 @@ private struct StudioLoopbackScanner: View {
         Group {
             if ready {
                 NavigationStack {
-                    List { StudioFriendRows(nickname: "小麦", inbox: inbox) }
+                    List { StudioFriendRows(nickname: "小麦", inbox: ProcessInfo.processInfo.arguments.contains("--studio-maiim-test") ? app.studioInbox : inbox) }
                         .navigationTitle("好友列表")
                         .task(id: scan) {
                             guard !scan else { return }
@@ -48,6 +48,10 @@ private struct StudioLoopbackScanner: View {
     private func loadMockDevices() async throws {
         let r = try await MaiChatAuthClient.shared.studioDevices()
         guard r.mock == true else { throw StudioSessionFrame.InvalidFrame() }
+        if ProcessInfo.processInfo.arguments.contains("--studio-maiim-test") {
+            try await app.prepareStudioMailFixture(r)
+            return
+        }
         inbox.sendFile = { [weak inbox] login, peer, data, file in
             let e = try StudioFileEnvelope.decode(data)
             let f = e.studio
@@ -526,6 +530,13 @@ private enum IMToolTimelineUITestFixture {
                      "status": phase, "aggregatedOutput": output, "cwd": "/owned/workspace",
                      "durationMs": 120, "exitCode": failed ? 1 : 0],
         ]
+        if number == 1 && ProcessInfo.processInfo.environment["MAICHAT_IM_FILE_CHANGE"] == "1" {
+            value["toolType"] = "fileChange"
+            value["output"] = ""
+            value["item"] = ["id":itemID, "type":"fileChange", "status":"completed",
+                "changes":[["path":"src/Owned.cpp","kind":["type":"update"],"diff":"@@ -1 +1 @@\n-old\n+new"],
+                           ["path":"notes.txt","kind":["type":"add"],"diff":"owned"]]]
+        }
         if number == 1 && ProcessInfo.processInfo.environment["MAICHAT_IM_TOOL_ARGUMENTS"] == "1" {
             value["toolType"] = "dynamicToolCall"
             value["item"] = ["id": itemID, "type": "dynamicToolCall", "tool": "file_read",
