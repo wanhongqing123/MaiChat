@@ -1,5 +1,5 @@
 // 本地 TLS fixture 验证备用 IP 连接和断线后的操作不重放。
-#include "../../MaiIM/SessionClient.h"
+#include "../SessionClient.h"
 #include <MaiThread.h>
 #include <atomic>
 #include <chrono>

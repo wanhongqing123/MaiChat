@@ -1,7 +1,7 @@
 // POSIX UDP ingress for the Session service. OpenSSL owns TLS, packet recovery,
 // flow and congestion control. Each authenticated TLS connection gets a private
 // local stream to Node. Only Node can authorize a login or handle a Session.
-#include "../../MaiChat/SessionSync/MaiQuicFec.h"
+#include "../../MaiChat/MaiIM/MaiQuicFec.h"
 #include <arpa/inet.h>
 #include <cerrno>
 #include <csignal>

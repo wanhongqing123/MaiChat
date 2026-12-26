@@ -78,18 +78,18 @@ def main():
         binary = directory / 'test'
         include = ROOT / 'MaiAgent' / 'third_party'
         subprocess.run(['clang++', '-std=c++17', '-DASIO_STANDALONE', '-D_WEBSOCKETPP_CPP11_STRICT_',
-                        '-DMAICHAT_SESSION_SYNC_TEST', '-I' + str(ROOT / 'MaiChat/SessionSync'),
+                        '-DMAICHAT_SESSION_SYNC_TEST', '-I' + str(ROOT / 'MaiChat/MaiIM'),
                         '-I' + str(ROOT / 'MaiAgent/include'), '-I' + str(include / 'websocketpp'),
                         '-I' + str(include / 'asio/asio/include'), '-I/opt/homebrew/opt/openssl@3/include',
                         str(ROOT / 'MaiChat/MaiIM/SessionClient.cpp'),
-                        str(ROOT / 'MaiChat/SessionSync/tests/RoutedSocketTest.cpp'),
+                        str(ROOT / 'MaiChat/MaiIM/tests/RoutedSocketTest.cpp'),
                         '-L/opt/homebrew/opt/openssl@3/lib', '-lcurl', '-lssl', '-lcrypto', '-lsqlite3', '-o', str(binary)],
                        check=True)
         # Exercise the same replica class as the product on a disposable
         # database. Keeping the file between socket instances tests cold reads.
         replica = directory / 'replica'
         subprocess.run(['clang++', '-std=c++17', '-I/opt/homebrew/opt/openssl@3/include',
-                        str(ROOT / 'MaiChat/SessionSync/tests/MaiSessionReplicaTest.cpp'),
+                        str(ROOT / 'MaiChat/MaiIM/tests/MaiSessionReplicaTest.cpp'),
                         '-L/opt/homebrew/opt/openssl@3/lib', '-lcrypto', '-lsqlite3', '-o', str(replica)],
                        check=True)
         subprocess.run([str(replica), str(directory / 'recent.sqlite')], check=True)

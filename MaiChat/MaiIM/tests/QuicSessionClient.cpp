@@ -1,6 +1,6 @@
 // Local transport harness. The Node fixture simulates platform requests and
 // observes normal socket callbacks. It cannot change the destination host.
-#include "../../MaiIM/SessionClient.h"
+#include "../SessionClient.h"
 #include <MaiThread.h>
 #include <cstdlib>
 #include <fstream>

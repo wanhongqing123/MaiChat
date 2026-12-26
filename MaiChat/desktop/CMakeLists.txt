@@ -1025,7 +1025,7 @@ elseif(WIN32)
   target_compile_definitions(maichat_agent PRIVATE NOMINMAX)
   target_link_libraries(maichat_agent PRIVATE dxgi dwmapi uiautomationcore ole32 shell32 advapi32 propsys)
 endif()
-target_include_directories(maichat_agent PUBLIC src ../SessionSync)
+target_include_directories(maichat_agent PUBLIC src ../MaiIM)
 target_include_directories(maichat_agent PRIVATE ../Media ../MaiChatTools
   ../third_party/qrcodegen ../../MaiAgent/third_party/nlohmann
   ../../MaiAgent/third_party/sqlite

@@ -6,7 +6,7 @@ if(NOT TARGET MaiIM::Sessions)
   add_library(MaiIM::Sessions ALIAS maiim_native_sessions)
   target_compile_features(maiim_native_sessions INTERFACE cxx_std_17)
   target_include_directories(maiim_native_sessions INTERFACE
-    "${CMAKE_CURRENT_LIST_DIR}" "${CMAKE_CURRENT_LIST_DIR}/../SessionSync")
+    "${CMAKE_CURRENT_LIST_DIR}")
   target_sources(maiim_native_sessions INTERFACE
     "${CMAKE_CURRENT_LIST_DIR}/SessionClient.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/SessionBindings.cpp")

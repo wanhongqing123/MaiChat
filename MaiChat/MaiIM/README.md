@@ -46,3 +46,9 @@ C 接口的 create 可传 `sessionRoute.to={device,session,epoch}`、`id`、`tex
 - Poll 的扫描位置由 SDK 持有。宿主按 more 继续拉取，不能用最后处理的位置代替 ACK。原始监听和返回数组只选一个入口写入。
 - 已持久提交的项用 Ack 确认。临时失败项调用 `Defer(ids,3000)`，对应 `{"op":"defer","ids":["delivery-id"],"delay_ms":3000}`，只影响本接收者。旧服务不支持时保持未确认。
 - 同一附件操作必须沿用原始消息 ID 和内容。新服务若已受理会直接返回原收据。仅 PUT 完成但提交结果不明时，不要凭进度重新创建发送任务。SDK 不持久化本机凭据或文件路径。
+
+## 原生创作中心和连接器
+
+麦作客户端使用 `SessionClient.cmake` 中的 `MaiIM::Sessions`。C++ 入口为 `SessionClient.h` 的 `MaiIM::SessionClient::request`，C 入口为 `maiimSessionRequest`。两者使用相同的请求 ID、操作和 JSON 正文。SDK 统一完成封包和会话目录分页，授权与业务回执保持独立。连接、传输选择、按安装收件、版本确认和时间线都在本目录内。好友消息绑定到本地 Agent 的业务规则仍由 SessionIM 处理。
+
+独立分发的五件 SDK ZIP 供 MaiStudio 链接工作站接口。使用原生会话组件的宿主另外编译 SDK 的 Sessions 目标并提供现有的网络、TLS、SQLite 和线程依赖。两者均使用 MaiChat/VERSION，不能从工作站 ZIP 推断其中含原生会话组件或腾讯全量接口。

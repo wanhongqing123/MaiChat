@@ -106,9 +106,9 @@ if(WIN32)
   target_link_libraries(MaiNativeSystemProxyWindowsTests PRIVATE CURL::libcurl winhttp ws2_32)
   add_test(NAME MaiNativeSystemProxyWindowsTests COMMAND MaiNativeSystemProxyWindowsTests)
 endif()
-add_executable(MaiSessionSyncProxyTests ../SessionSync/tests/MaiSessionSyncProxyTests.cpp)
+add_executable(MaiSessionSyncProxyTests ../MaiIM/tests/MaiSessionSyncProxyTests.cpp)
 set_target_properties(MaiSessionSyncProxyTests PROPERTIES AUTOMOC OFF AUTORCC OFF)
-target_include_directories(MaiSessionSyncProxyTests PRIVATE ../SessionSync ../../MaiAgent/third_party/websocketpp
+target_include_directories(MaiSessionSyncProxyTests PRIVATE ../MaiIM ../../MaiAgent/third_party/websocketpp
   ../../MaiAgent/third_party/asio/asio/include ${OPENSSL_INCLUDE_DIR} ../../MaiAgent/third_party/openssl/include)
 target_compile_definitions(MaiSessionSyncProxyTests PRIVATE ASIO_STANDALONE _WEBSOCKETPP_CPP11_STRICT_)
 target_link_libraries(MaiSessionSyncProxyTests PRIVATE maiagent CURL::libcurl ${OPENSSL_SSL_LIBRARY} ${OPENSSL_CRYPTO_LIBRARY})

@@ -3,7 +3,7 @@
 #pragma once
 
 #include "../../MaiAgent/third_party/nlohmann/json.hpp"
-#include "../MaiIM/MaiIM.h"
+#include "MaiIM.h"
 #include "MaiSessionTimeline.h"
 #include "MaiSessionWire.h"
 #include "MaiSessionActions.h"
