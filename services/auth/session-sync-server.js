@@ -19,11 +19,14 @@ function createServer(service, authorize = async () => null, options = {}) {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
     try {
+      // Preserve the smaller Studio wire budgets on the message listener.
+      const studio=request.url.startsWith('/v1/auth/studio/maiim/');
+      const budget=studio ? (/\/(send|upload)$/.test(request.url)?12288:4096) : MAX_BODY_BYTES;
       let bytes = 0;
       const chunks = [];
       for await (const chunk of request) {
         bytes += chunk.length;
-        if (bytes > MAX_BODY_BYTES) {
+        if (bytes > budget) {
           response.writeHead(413);
           response.end(JSON.stringify({ error: 'Request is too large' }));
           return;
@@ -477,6 +480,29 @@ function createAccountAuthorizer(origin, fetcher = fetch) {
   };
 }
 
+// Every operation is authorized against the account process. A workstation
+// token is never promoted to a regular session or cached across a re-scan.
+function createStudioAuthorizer(origin,fetcher=fetch) {
+  const read=accountReader(origin,fetcher);
+  return async headers=>{
+    const bearer=headers?.authorization;
+    if (typeof bearer!=='string' || !/^Bearer (?:mi1_)?[a-zA-Z0-9_-]{43}$/.test(bearer)) return null;
+    try {
+      const response=await read('/internal/maiim/authority',{headers:{Authorization:bearer}});
+      if ([401,403].includes(response.status)) return null;
+      if (response.status!==200) throw Error();
+      const principal=await response.json();
+      if (!principal.account || !principal.receiver || !principal.sender || !principal.human ||
+          !Number.isSafeInteger(principal.expires) || !Array.isArray(principal.devices) ||
+          !Array.isArray(principal.copies) || !principal.device ||
+          (principal.device!=='owner' && !principal.grant_id)) throw Error();
+      return principal;
+    } catch {
+      throw Object.assign(Error('Account service unavailable'),{code:'AUTH_UNAVAILABLE'});
+    }
+  };
+}
+
 function createFriendAccess(origin, fetcher = fetch) {
   const read=accountReader(origin,fetcher);
   return async (headers, request) => {
@@ -514,7 +540,11 @@ function start(env = process.env) {
   const origins=configured(env,'MAIIM_AUTH_ORIGIN','MAIIM_AUTH_ORIGINS',`http://127.0.0.1:${authPort}`);
   const authorize = createAccountAuthorizer(origins);
   const friendAccess = createFriendAccess(origins);
-  const service = createSessionSyncService({ db, authorize, friendAccess });
+  const studio=env.MAICHAT_STUDIO_ENABLED==='1' ? {
+    authorize:createStudioAuthorizer(origins),
+    storage:require('./storage-signer-client').studioStorageFromEnv(env)
+  } : null;
+  const service = createSessionSyncService({ db, authorize, friendAccess, studio });
   // Roll back framing independently of the durable input/receipt ledger.
   const {sessionPush,appleProvider}=require('./maiim-push');
   const push=sessionPush(db,appleProvider(env));
@@ -544,7 +574,7 @@ function start(env = process.env) {
   return server;
 }
 
-module.exports = { createServer, attachWebSocket, createAccountAuthorizer, createFriendAccess, start };
+module.exports = { createServer, attachWebSocket, createAccountAuthorizer, createStudioAuthorizer, createFriendAccess, start };
 
 if (require.main === module) {
   // Never silently open an independent writer when cluster configuration

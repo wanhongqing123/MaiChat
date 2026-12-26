@@ -10,7 +10,7 @@ const validID = id => typeof id === 'string' && /^[A-Za-z0-9_:@.-]{1,96}$/.test(
   !['.', '..', '__proto__', 'constructor', 'prototype', 'catalog', 'owner', 'inbox'].includes(id);
 const validRequest = id => typeof id === 'string' && /^[a-f0-9-]{36}$/.test(id);
 function createStudio({ db, now, sdkAppId, imSecret, ipHash, validBase64Url32, mobile, json,
-  config: { provision, storage, mock = false, pollAfterMs = 5000 } }) {
+  config: { provision, mock = false, pollAfterMs = 5000 } }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS studio_requests (
       id TEXT PRIMARY KEY, app TEXT NOT NULL, device TEXT NOT NULL, name TEXT NOT NULL,
@@ -27,7 +27,7 @@ function createStudio({ db, now, sdkAppId, imSecret, ipHash, validBase64Url32, m
   const gone = () => json(410, { status: 'expired' });
   const bad = () => json(400, { error: 'Invalid Studio request' });
   const forbidden = () => json(403, { error: 'Studio authorization required' });
-  const inbox = require('./studio-maiim').createStudioMaiIM({db, now, json, roster:owner=>roster(owner), storage, mock});
+  const authority = require('./studio-authority').createStudioAuthority({db,now,roster:owner=>roster(owner),mock});
   const roster = owner => db.prepare(`SELECT device AS device_id, name AS device_name,
     platform, im AS im_user_id, expires, transport, grant_id FROM studio_devices
     WHERE owner=? AND app=? AND expires>? ORDER BY device`).all(owner, app, now());
@@ -150,18 +150,17 @@ function createStudio({ db, now, sdkAppId, imSecret, ipHash, validBase64Url32, m
       if (!self) return unavailable();
       const issued = Math.floor(now() / 1000);
       const expires = (issued + lifetime) * 1000;
-      const native = current.maiim_version===1 ? inbox.issue() : null;
+      const native = current.maiim_version===1 ? authority.issue() : null;
       const transport = native ? 'maiim' : 'tencent';
       // Grant identity is public routing metadata, distinct from the actual credential.
       const generation=randomUUID();
       const credentials = native ? {transport,token:native.token,nickname:user.nickname||'',
         delivery_version:2,grant_id:generation} :
         {sdkAppId,sig:mock?'mock-only':createUserSig(sdkAppId,self,imSecret,issued,lifetime),...(mock?{mock:true}:{})};
-      inbox.retire(user.id,row.device);
       db.prepare(`UPDATE studio_devices SET name=?,platform=?,expires=?,transport=?,token_hash=?,grant_id=?
         WHERE owner=? AND app=? AND device=?`).run(row.name,row.platform,expires,transport,native?.digest||null,generation,user.id,app,row.device);
       db.prepare("UPDATE studio_requests SET state='consumed' WHERE id=?").run(row.id);
-      if (native) credentials.grants=inbox.grants(roster(user.id),row.device);
+      if (native) credentials.grants=authority.grants(roster(user.id),row.device);
       const peers = Object.fromEntries(roster(user.id).filter(d => d.device_id !== row.device && d.transport===transport)
         .map(d => [d.device_id, d.im_user_id]));
       return json(200, { app_id: app, device_id: row.device, owner_id: user.account_id,
@@ -169,11 +168,7 @@ function createStudio({ db, now, sdkAppId, imSecret, ipHash, validBase64Url32, m
     }).immediate();
   }
 
-  return async (method, path, b, ip, session, authorization) => {
-    if (method==='POST' && path.startsWith('maiim/')) {
-      const token=typeof authorization==='string' && authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
-      return inbox.handle(path.slice(6),b,session,token);
-    }
+  const handle=async (method,path,b,ip,session)=>{
     if ((method === 'GET' && (path.startsWith('request/') || path === 'devices')) ||
         (method === 'POST' && ['approve','deny'].includes(path))) {
       if (!session) return json(401, { error: 'Authentication required' });
@@ -204,5 +199,6 @@ function createStudio({ db, now, sdkAppId, imSecret, ipHash, validBase64Url32, m
     }
     return claim(row);
   };
+  return {handle,authorize:authority.authorize};
 }
 module.exports = { createStudio };

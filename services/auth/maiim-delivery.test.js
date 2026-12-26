@@ -69,14 +69,18 @@ test('legacy receipt survives cutover, unversioned commands are never replayed',
     from:{device:'owner',session:'inbox'},to:{device:'pc',session:'work'}};
   db.prepare("INSERT INTO studio_mail VALUES(1,'delivered','owner','owner','pc','human','op1',?,5000)")
     .run(JSON.stringify({frame}));
-  const boot=db=>createStudioMaiIM({db,now:()=>1000,json:(status,body)=>({status,body})});
-  boot(db);
-  const next=open();
-  const relay=boot(next);
+  db.prepare("UPDATE users SET account_id='mapped' WHERE id='owner'").run();
+  const {importReceipts}=require('./migrate-studio-receipts');
+  const next=require('./session-sync-store').openSessionSyncStore(':memory:');
+  t.after(()=>next.close());
+  const phone={account:'mapped',device:'owner',sender:'human',receiver:'login:first',expires:5000};
+  const relay=createStudioMaiIM({db:next,now:()=>1000,json:(status,body)=>({status,body}),authorize:async()=>phone});
+  assert.equal(importReceipts(db,next,1000),1);
+  assert.equal(importReceipts(db,next,1000),0);
+  assert.equal(db.prepare('SELECT count(*) n FROM studio_mail').get().n,1);
   assert.equal(next.prepare('SELECT count(*) n FROM maiim_pending').get().n,1);
   assert.equal(next.prepare('SELECT count(*) n FROM maiim_delivery_marks').get().n,1);
   assert.equal(next.prepare('SELECT viewer FROM maiim_pending').get().viewer,'retired:delivered');
-  const phone={user_id:'owner',im_user_id:'human',id:'first',device_slot:'ios_phone',refresh_expires_at:5000};
   return relay.handle('send',{frame},phone).then(result=>{
     assert.equal(result.body.id,'delivered');
     assert.equal(next.prepare('SELECT count(*) n FROM maiim_pending').get().n,1);

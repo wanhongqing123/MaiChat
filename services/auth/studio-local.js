@@ -2,8 +2,10 @@
 'use strict';
 const { randomBytes, createHash, randomUUID } = require('node:crypto');
 const { openStore } = require('./store');
-const { createServer } = require('./server');
+const { createServer } = require('./session-sync-server');
 const { createAuthService } = require('./service');
+const { openSessionSyncStore } = require('./session-sync-store');
+const { createSessionSyncService } = require('./session-sync-service');
 
 function localStudio() {
   const db = openStore(':memory:');
@@ -26,7 +28,12 @@ function localStudio() {
   };
   const service = createAuthService({ db, secret: key(), imSecret: key(), sdkAppId: 1,
     sms: { async send(_, value) { code = value; } },
-    studio: { mock: true, storage, provision: async () => true } });
+    studio: { mock: true, provision: async () => true } });
+  // Colocate only the test listeners. They still use independent stores and
+  // the same message handler and authority boundary as the two processes.
+  const messages=openSessionSyncStore(':memory:');
+  const sync=createSessionSyncService({db:messages,authorize:async()=>null,
+    studio:{authorize:service.authorizeStudio,storage}});
   let phone;
   async function login() {
     const post = (path, body) => service.handle({ method: 'POST', ip: '127.0.0.1',
@@ -65,6 +72,7 @@ function localStudio() {
     if (['/__test/phone', '/v1/test/studio-phone'].includes(req.path) && req.method === 'POST') return phone ??= login();
     if (req.path==='/__test/sibling' && req.method==='POST') return sibling ??= loginSibling();
     if (!req.path.startsWith('/v1/auth/studio/')) return { statusCode: 404, body: {} };
+    if (req.path.startsWith('/v1/auth/studio/maiim/')) return sync.handle(req);
     return service.handle({ ...req, ip: '127.0.0.1' });
   } });
   const server=require('node:http').createServer(async(req,res)=>{
@@ -90,7 +98,7 @@ function localStudio() {
     objects.set(slot.id,data);
     res.writeHead(200);res.end();
   });
-  server.on('close' , () => db.close());
+  server.on('close', () => { messages.close(); db.close(); });
   return server;
 }
 if (require.main === module) {

@@ -24,6 +24,7 @@ function main(args = process.argv.slice(2), env = process.env) {
   const sync = new Database(env.MAICHAT_SESSION_SYNC_DB_PATH,
     { timeout: 5000, fileMustExist: true });
   try {
+    sync.pragma('foreign_keys = ON');
     // The purge utility must also work before the additive MaiIM migration.
     const exists = sync.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");
     // A preview directory is an independent store. Operational cleanup runs
@@ -37,7 +38,10 @@ function main(args = process.argv.slice(2), env = process.env) {
     const counts = Object.fromEntries(tables.map(table => [table,
       sync.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE account_id=?`)
         .get(request.account_id).count]));
+    if (exists.get('studio_files'))
+      counts.studio_files=sync.prepare('SELECT COUNT(*) n FROM studio_files WHERE owner=?').get(request.account_id).n;
     if (execute) sync.transaction(() => {
+      if (exists.get('studio_files')) sync.prepare('DELETE FROM studio_files WHERE owner=?').run(request.account_id);
       for (const table of tables)
         sync.prepare(`DELETE FROM ${table} WHERE account_id=?`).run(request.account_id);
     })();

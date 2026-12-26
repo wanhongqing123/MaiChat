@@ -998,8 +998,7 @@ function createAuthService(options) {
       return claimDesktopRequest(request);
     const session = authenticate(headers);
     if (studio && path.startsWith('/v1/auth/studio/'))
-      return studio(method, path.slice('/v1/auth/studio/'.length), request, ip, session,
-        headers?.authorization || headers?.Authorization);
+      return studio.handle(method, path.slice('/v1/auth/studio/'.length), request, ip, session);
     if (path.startsWith('/v1/video-circle/')) {
       if (!videoCircle) return json(404, { error: 'Not found' });
       if (!session) return authenticationFailure(headers);
@@ -1221,7 +1220,13 @@ function createAuthService(options) {
     return json(404, { error: 'Not found' });
   }
 
-  return { handle, normalizePhone, authenticate, cleanupExpiredRecords,
+  // Called only by the internal account endpoint or isolated test harness.
+  function authorizeStudio(headers) {
+    const bearer=headers?.authorization || headers?.Authorization || '';
+    if (!studio || typeof bearer!=='string' || !bearer.startsWith('Bearer ')) return null;
+    return studio.authorize(authenticate(headers),bearer.slice(7));
+  }
+  return { handle, normalizePhone, authenticate, authorizeStudio, cleanupExpiredRecords,
     createTestAccount, disableTestAccount, videoCircleAdmin: videoCircle,
     cleanupCloudDrive:cloudDrive?.sweep,
     cleanupSessionAttachments:sessionAttachments?.sweep };

@@ -8,7 +8,7 @@ const {randomUUID}=require('node:crypto');
 function installDelivery(db,{fanout=false}={}) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS maiim_pending(
-      account_id TEXT ${fanout?'REFERENCES users(id) ON DELETE CASCADE':''},
+      account_id TEXT,
       viewer TEXT, room TEXT, message_id TEXT, receipt TEXT NOT NULL,
       payload TEXT, revision INTEGER NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, alert INTEGER NOT NULL,
       PRIMARY KEY(account_id,viewer,room,message_id));
@@ -34,8 +34,9 @@ function deliveryQueue(db,now,{fanout=false}={}) {
   const expire=db.prepare('DELETE FROM maiim_pending WHERE expires<=?');
   // Projection recipients read the very same version as the target, but
   // cannot claim, confirm or defer it on behalf of the target installation.
-  const audience=fanout?`(p.viewer=@viewer OR p.receipt IN
-    (SELECT receipt FROM maiim_copies WHERE receiver=@receiver))`:'p.viewer=@viewer';
+  const copyScope='p.receipt IN (SELECT receipt FROM maiim_copies WHERE receiver=@receiver)';
+  const audience=fanout?`(p.viewer=@viewer OR ${copyScope})`:'p.viewer=@viewer';
+  const scan=fanout?`(p.viewer=@viewer OR (@copies AND ${copyScope}))`:audience;
   const scope=`p.account_id=@account AND ${audience} AND p.receipt=@receipt AND p.expires>@now`;
   const settle=db.prepare(fanout ?
     `INSERT INTO maiim_delivery_marks(receipt,receiver,retry_at)
@@ -44,7 +45,7 @@ function deliveryQueue(db,now,{fanout=false}={}) {
      WHERE maiim_delivery_marks.retry_at IS NOT NULL` :
     `DELETE FROM maiim_pending AS p WHERE ${scope} AND room=@room`);
   const query=db.prepare(`SELECT p.viewer,p.receipt,p.message_id,p.payload,p.revision
-    FROM maiim_pending p WHERE p.account_id=@account AND ${fanout?"(p.viewer=@viewer OR (@copies AND "+audience+"))":audience} AND p.expires>@now
+    FROM maiim_pending p WHERE p.account_id=@account AND ${scan} AND p.expires>@now
     ${fanout?`AND p.rowid>@after AND NOT EXISTS(SELECT 1 FROM maiim_delivery_marks m
       WHERE m.receipt=p.receipt AND m.receiver=@receiver AND (m.retry_at IS NULL OR m.retry_at>@now))`:
       'AND p.room=@room'}

@@ -125,7 +125,12 @@ function validQuestionMessages(value) {
       (part.error === undefined || typeof part.error === 'string')));
 }
 
-function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=false, onRoomChange }) {
+function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=false, onRoomChange,studio }) {
+  // One message database and writer for Session, connector and Studio.
+  // Workstation grants are deliberately not normal account sessions.
+  const workstation=studio && require('./studio-maiim').createStudioMaiIM({
+    db,now,json:reply,authorize:studio.authorize,storage:studio.storage
+  });
   if (!db || typeof authorize !== 'function') throw new Error('Sync service needs a store and auth');
   const waiters = new Map();
   const mailboxes = new Map();
@@ -234,6 +239,7 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
   });
   function cleanup() {
     mailbox.cleanup();
+    workstation?.sweep();
     db.prepare('DELETE FROM sync_envelopes WHERE expires_at<=? OR acked_at<=?')
       .run(now(), now() - 60_000);
     db.prepare('DELETE FROM maiim_session_receipts WHERE created_at<=?').run(now() - RECEIPT_LIFETIME_MS);
@@ -595,6 +601,10 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
   }
 
   async function handle({ method, path, body = {}, headers = {} }) {
+    if (method==='POST' && path.startsWith('/v1/auth/studio/maiim/')) {
+      if (!workstation) return reply(404,{error:'Not found'});
+      return workstation.handle(path.slice('/v1/auth/studio/maiim/'.length),body,headers);
+    }
     const principal = await authorize(headers);
     if (!principal) return reply(401, { error: 'Authentication required' });
     if (!validId(principal.accountId, 64) || !DEVICE_SLOTS.has(principal.slot) ||

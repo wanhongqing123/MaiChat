@@ -5,6 +5,8 @@ const assert = require('node:assert/strict');
 const { randomUUID, randomBytes, createHash } = require('node:crypto');
 const { openStore } = require('./store');
 const { createAuthService } = require('./service');
+const {openSessionSyncStore}=require('./session-sync-store');
+const {createSessionSyncService}=require('./session-sync-service');
 const { localStudio } = require('./studio-local');
 
 function proof(device = randomUUID()) {
@@ -23,7 +25,11 @@ function fixture(t, options = {}) {
     secret:randomBytes(32).toString('hex'), imSecret:randomBytes(32).toString('hex'),
     sms:{ async send(_,value) {code=value;} },
     studio:{ provision:async id=>{imports.push(id);return true;},...options } });
-  const call = (path,body,token) => service.handle({ path:'/v1/auth/'+path,
+  const messages=openSessionSyncStore(':memory:');
+  t.after(()=>messages.close());
+  const sync=createSessionSyncService({db:messages,now:()=>clock,authorize:async()=>null,
+    studio:{authorize:service.authorizeStudio,storage:options.storage}});
+  const call = (path,body,token) => (path.startsWith('studio/maiim/')?sync:service).handle({ path:'/v1/auth/'+path,
     method:body?'POST':'GET', body, ip:'127.0.0.1', headers:token?{authorization:'Bearer '+token}:{} });
   async function login(phone='13900000001') {
     const b={phone,age_confirmed_14_plus:true};
