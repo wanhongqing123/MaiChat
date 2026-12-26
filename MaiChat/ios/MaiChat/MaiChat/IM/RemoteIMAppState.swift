@@ -85,8 +85,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             if oldValue != masterUserID {
                 chatPollTask?.cancel()
                 chatPollTask = nil
-                studioPollTask?.cancel()
-                studioPollTask = nil
+                workstation.stop()
                 studioInbox.reset()
                 cancelAvatarMutations()
                 refreshPersistedIMQueryAdmission()
@@ -146,8 +145,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             if oldValue != hasUnifiedAccount {
                 chatPollTask?.cancel()
                 chatPollTask = nil
-                studioPollTask?.cancel()
-                studioPollTask = nil
+                workstation.stop()
                 studioInbox.reset()
                 if hasUnifiedAccount { startStudioPolling() }
                 refreshPersistedIMQueryAdmission()
@@ -200,7 +198,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     // Capture before login and retain across credential/session changes.
     private let messageManager: ConversationMessageManager
     private var chatPollTask: Task<Void, Never>?
-    private var studioPollTask: Task<Void, Never>?
+    private let workstation: any WorkstationChannel
     let studioInbox = StudioInbox(storageRoot: StudioInbox.localStorage)
     private let accountAuth = MaiChatAuthClient.shared
     private var accountInvalidationObservers: AccountInvalidationObservers?
@@ -347,6 +345,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     ) {
         self.settingsStore = settingsStore
         self.client = client
+        self.workstation = InstalledWorkstationChannel(client: client, account: .shared, inbox: studioInbox)
         let preference = ProcessInfo.processInfo.environment["MAICHAT_IM_TRANSPORT"] ?? "tencent"
         self.messageManager = ConversationMessageManager(client: client, account: MaiChatAuthClient.shared,
             native: maiim_chat_startup_route(preference) == MaiIMNative)
@@ -421,44 +420,11 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                 totalUnreadCount: self.totalUnreadCount
             )
         )
-        studioInbox.send = { [weak self] login, peer, data in
-            guard let self, self.hasUnifiedAccount, self.masterUserID == login,
-                  let device = self.studioInbox.devices.first(where: { $0.active && $0.imUserId == peer })
-            else { throw MaiChatAuthError.sessionExpired }
-            try await self.client.sendMessage(to: device, login: login, frame: data, file: nil,
-                legacyConnected: self.connectionState == .connected, account: self.accountAuth)
-        }
-        studioInbox.sendFile = { [weak self] login, peer, data, file in
-            guard let self, self.hasUnifiedAccount, self.masterUserID == login,
-                  let device = self.studioInbox.devices.first(where: { $0.active && $0.imUserId == peer })
-            else { throw MaiChatAuthError.sessionExpired }
-            try await self.client.sendMessage(to: device, login: login, frame: data, file: file,
-                legacyConnected: self.connectionState == .connected, account: self.accountAuth)
-        }
-        self.client.onStudioFile = { [weak self] login, sender, envelope, download in
-            guard let self, self.hasUnifiedAccount, self.masterUserID == login else { return }
-            let inbox = self.studioInbox
-            if inbox.devices.contains(where: { $0.active && $0.imUserId == sender && $0.transport == "tencent" }) {
-                inbox.receiveFile(login: login, sender: sender, envelope: envelope, download: download)
-            } else if sender.hasPrefix("ms_") {
-                // 未进入设备列表也允许本人电脑主动分享，先向账号服务确认真实身份。
-                Task { [weak self] in
-                    guard let self, (try? await self.refreshStudioDevices()) != nil, self.studioInbox.devices.contains(where: { $0.imUserId == sender && $0.active && $0.transport == "tencent" }) else { return }
-                    inbox.receiveFile(login: login, sender: sender, envelope: envelope, download: download)
-                }
-            }
-        }
-        self.client.onStudioFrame = { [weak self] login, sender, frame in
-            guard let self, self.hasUnifiedAccount, self.masterUserID == login else { return }
-            if self.studioInbox.devices.contains(where: { $0.imUserId == sender && $0.active && $0.transport == "tencent" }) {
-                self.studioInbox.receive(login: login, sender: sender, frame: frame)
-            } else if sender.hasPrefix("ms_") {
-                Task { [weak self] in
-                    guard let self, (try? await self.refreshStudioDevices()) != nil, self.studioInbox.devices.contains(where: { $0.imUserId == sender && $0.active && $0.transport == "tencent" }) else { return }
-                    self.studioInbox.receive(login: login, sender: sender, frame: frame)
-                }
-            }
-        }
+        workstation.subscribe(identity: { [weak self] in
+            guard let self, self.hasUnifiedAccount else { return nil }
+            return WorkstationAccount(owner: self.maiChatAccountID, login: self.masterUserID,
+                                      generation: self.accountAuthenticationGeneration)
+        }, connected: { [weak self] in self?.connectionState == .connected })
         self.client.onIncomingMetadata = { [weak self] metadata in
             await self?.persistIncomingMetadata(metadata)
         }
@@ -1062,98 +1028,13 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     }
     #endif
 
-    // Poll once per signed-in account, not per open chat. Preserve a single
-    // inbox for both transports and fence all callbacks at the login boundary.
     private func startStudioPolling() {
         if hasUnifiedAccount && messageManager.native && chatPollTask == nil { startChatPolling() }
-        guard studioPollTask == nil, hasUnifiedAccount else { return }
-        let generation = accountAuthenticationGeneration
-        studioPollTask = Task { @MainActor [weak self] in
-            var refresh = Date.distantPast
-            while !Task.isCancelled {
-                var delay = 2
-                do {
-                    guard let self, self.hasUnifiedAccount, self.accountAuthenticationGeneration == generation else { return }
-                    if Date() >= refresh {
-                        try await self.refreshStudioDevices()
-                        refresh = Date().addingTimeInterval(30)
-                    }
-                    if self.studioInbox.devices.contains(where: { $0.active && $0.transport == "maiim" }) {
-                        if try await self.receiveStudioMail(generation) { delay = 0 }
-                    } else { delay = 5 }
-                } catch { delay = 5 }
-                try? await Task.sleep(for: .seconds(delay))
-            }
-        }
-    }
-
-    private func receiveStudioMail(_ generation: UInt64) async throws -> Bool {
-        let login = masterUserID
-        let page = try await accountAuth.studioPoll()
-        var received: [String] = [], retry: [String] = []
-        for item in page.messages {
-            try Task.checkCancellation()
-            guard generation == accountAuthenticationGeneration, login == masterUserID else { throw CancellationError() }
-            do {
-                if try await storeStudioItem(item, login: login, generation: generation) {
-                    received.append(item.id)
-                } else { retry.append(item.id) }
-            } catch is CancellationError { throw CancellationError() }
-            catch { retry.append(item.id) }
-        }
-        guard generation == accountAuthenticationGeneration, login == masterUserID else { throw CancellationError() }
-        if !received.isEmpty { try await accountAuth.studioAck(received) }
-        if !retry.isEmpty && (page.deliveryVersion ?? 1) >= 2 { try await accountAuth.postponeStudio(retry) }
-        if page.needsRoster { try await refreshStudioDevices() }
-        return page.more && (!received.isEmpty || (page.deliveryVersion ?? 1) >= 2)
-    }
-
-    // 接收端仅负责持久化。服务分页和跨设备副本由共享核心校验。
-    private func storeStudioItem(_ item: MaiChatAuthClient.StudioDelivery, login: String,
-                                 generation: UInt64) async throws -> Bool {
-        let frame = item.frame
-        let copy = item.projection == true
-        let address = copy ? frame.to : frame.from
-        guard let peer = studioInbox.devices.first(where: { $0.id == address.device && $0.active && $0.transport == "maiim" }),
-              copy ? (login == item.sender && peer.grantId != nil && peer.grantId == item.targetGrant)
-                   : (peer.imUserId == item.sender && (item.sourceGrant == nil || peer.grantId == item.sourceGrant))
-        else { return false }
-        // 旧腾讯文件信封有独立的校验规则。原生 attachment 不属于普通文字帧，
-        // 已由共享 SDK 校验地址与附件，避免按文字帧拒绝工作站返回的文件。
-        if item.attachment == nil || copy { _ = try frame.encoded() }
-        if !copy && !studioInbox.canAssociate(frame) { return false }
-        var cached: StudioFile?
-        if let info = item.attachment {
-            cached = try await accountAuth.studioDownload(item, info: info)
-            guard generation == accountAuthenticationGeneration, login == masterUserID,
-                  studioInbox.devices.contains(peer), peer.active else { throw CancellationError() }
-        }
-        if copy { return studioInbox.mirror(frame, file: cached) }
-        if let info = item.attachment, let cached {
-            let envelope = StudioFileEnvelope(namespace: "multi-ai-code", version: 2, origin: "machine",
-                                              attachment: info, studio: frame)
-            studioInbox.receiveFile(login: login, sender: item.sender, envelope: envelope, cached: cached)
-        } else {
-            studioInbox.receive(login: login, sender: item.sender, frame: frame)
-        }
-        return studioInbox.confirmStored(address)
+        if hasUnifiedAccount { workstation.start() }
     }
 
     func refreshStudioDevices() async throws {
-        let epoch = accountAuthenticationGeneration
-        let owner = maiChatAccountID
-        let login = masterUserID
-        guard hasUnifiedAccount else { throw MaiChatAuthError.sessionExpired }
-        var roster = try await accountAuth.studioDevices()
-        #if DEBUG && targetEnvironment(simulator)
-        if ProcessInfo.processInfo.arguments.contains("--studio-maiim-test"), roster.mock == true {
-            roster = StudioRoster(appId: roster.appId, ownerId: roster.ownerId, human: roster.human,
-                                  devices: roster.devices, mock: nil)
-        }
-        #endif
-        guard hasUnifiedAccount, epoch == accountAuthenticationGeneration,
-              owner == maiChatAccountID, login == masterUserID else { throw CancellationError() }
-        try studioInbox.install(roster, owner: owner, login: login)
+        try await workstation.refresh()
         startStudioPolling()
     }
 
@@ -1397,7 +1278,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         // 所有调用点均在 password/SMS/social/bind/reset 成功 adopt 后进入，普通 refresh 不调用此处。
         // 在首次 await 前推进，让旧账号密码/PDF request 即刻失效；不触发整套聊天状态重置。
         cancelAvatarMutations()
-        studioPollTask?.cancel(); studioPollTask = nil
+        workstation.stop()
         accountAuthenticationGeneration &+= 1
         let credential = try await accountAuth.credentialIfAvailable(
             expectedUserID: session.user.imUserId

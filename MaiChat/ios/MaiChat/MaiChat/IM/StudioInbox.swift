@@ -14,6 +14,10 @@ struct StudioRoster: Decodable, Sendable {
         var transport: String? = nil
         var grantId: String? = nil
         var id: String { deviceId }
+        // 展示名称和到期时间可更新，授权身份不可更换。
+        func sameAuthorization(_ other: Device) -> Bool {
+            id == other.id && imUserId == other.imUserId && grantId == other.grantId && transport == other.transport
+        }
         var avatarPlatform: String {
             let value = platform.lowercased()
             return value == "macos" ? "mac" : value
@@ -190,7 +194,7 @@ final class StudioInbox: ObservableObject {
         self.owner = owner
         human = login
         // 设备名可改，IM 身份改变则旧请求不能移交给新设备。
-        for old in devices where !current.contains(where: { $0.id == old.id && $0.imUserId == old.imUserId && $0.grantId == old.grantId && $0.transport == old.transport }) {
+        for old in devices where !current.contains(where: { $0.sameAuthorization(old) }) {
             sessions[old.id] = nil
             catalogs[old.id] = nil
             errors[old.id] = nil
@@ -199,7 +203,7 @@ final class StudioInbox: ObservableObject {
             seen = seen.filter { $0.key.device != old.id }
             unread = unread.filter { $0.key.device != old.id }
         }
-        for peer in current where !devices.contains(where: { $0.id == peer.id && $0.imUserId == peer.imUserId && $0.grantId == peer.grantId && $0.transport == peer.transport }) {
+        for peer in current where !devices.contains(where: { $0.sameAuthorization(peer) }) {
             try restore(peer)
         }
         devices = current
@@ -321,7 +325,7 @@ final class StudioInbox: ObservableObject {
     func mirror(_ frame: StudioSessionFrame, file: StudioFile?) -> Bool {
         let address = frame.to
         guard frame.kind == "input", frame.from == StudioSessionFrame.phone,
-              devices.contains(where: { $0.id == address.device && $0.active && $0.transport == "maiim" })
+              devices.contains(where: { $0.id == address.device && $0.active })
         else { return false }
         if indexOf(frame.id, address) == nil {
             if sessions[address.device]?[address.session] == nil {
@@ -346,7 +350,8 @@ final class StudioInbox: ObservableObject {
         guard let row = turns[a]?.firstIndex(where: { $0.attachments.contains { $0.id == id } }),
               let item = turns[a]?[row].attachments.firstIndex(where: { $0.id == id }),
               let entry = turns[a]?[row].attachments[item], let download = entry.retry else { return }
-        guard devices.contains(where: { $0.id == a.device && $0.active }) else {
+        // 下载过程中可能撤权或重新扫码，不能把旧授权的文件放入新会话。
+        guard let authorization = devices.first(where: { $0.id == a.device && $0.active }) else {
             turns[a]?[row].attachments[item].error = "授权已过期，请重新扫码。"
             return
         }
@@ -358,7 +363,9 @@ final class StudioInbox: ObservableObject {
             download(target.url) { [weak self] ok in
                 let valid = ok && (try? target.verify()) != nil
                 Task { @MainActor in
-                    guard let self, self.generation == epoch, let rows = self.turns[a],
+                    guard let self, self.generation == epoch, authorization.active,
+                          self.devices.contains(where: { $0.active && $0.sameAuthorization(authorization) }),
+                          let rows = self.turns[a],
                           rows.indices.contains(row), rows[row].attachments.indices.contains(item),
                           rows[row].attachments[item].id == id else { return }
                     defer { self.save(a.device) }

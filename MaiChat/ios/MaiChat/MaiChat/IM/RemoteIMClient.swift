@@ -440,21 +440,6 @@ extension RemoteIMClient {
             return try await sendVoice(to: peer, recording: recording, origin: .human)
         }
     }
-
-    // 名录已按登录和授权代次核验。工作站帧只能发送给这一安装。
-    func sendMessage(to device: StudioRoster.Device, login: String, frame: Data, file: StudioFile?,
-                     legacyConnected: Bool, account: MaiChatAuthClient) async throws {
-        let route = maiim_resolve_route("studio", device.transport ?? "", file == nil ? "custom" : "file", 0)
-        if route == MaiIMNative {
-            return try await account.studioSend(frame, file: file, expectedGrant: device.grantId)
-        }
-        guard route == MaiIMTencent, legacyConnected else { throw MaiChatAuthError.sessionExpired }
-        if let file {
-            try await sendStudioFile(login: login, to: device.imUserId, data: frame, file: file)
-        } else {
-            try await sendStudio(login: login, to: device.imUserId, data: frame)
-        }
-    }
 }
 
 // Bind once per process for manual trials. Never re-select a provider on a

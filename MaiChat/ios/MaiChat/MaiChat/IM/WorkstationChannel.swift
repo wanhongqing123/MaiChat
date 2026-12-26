@@ -1,0 +1,205 @@
+// 工作站和普通消息独立装配。收件箱沿用原来的目录、回执和附件持久化规则。
+import Foundation
+
+struct WorkstationAccount: Equatable {
+    let owner: String
+    let login: String
+    let generation: UInt64
+}
+
+@MainActor
+protocol WorkstationChannel: AnyObject {
+    func subscribe(identity: @escaping () -> WorkstationAccount?, connected: @escaping () -> Bool)
+    func start()
+    func stop()
+    func refresh() async throws
+    // list、input、带配文附件均使用原帧，禁止在失败后切换线路。
+    func send(login: String, peer: String, frame: Data, file: StudioFile?) async throws
+}
+
+@MainActor
+final class InstalledWorkstationChannel: WorkstationChannel {
+    private let client: RemoteIMClient
+    private let accountAuth: MaiChatAuthClient
+    private let studioInbox: StudioInbox
+    private let pin: String?
+    private var identity: () -> WorkstationAccount? = { nil }
+    private var connected: () -> Bool = { false }
+    private var studioPollTask: Task<Void, Never>?
+    private var refreshID: UInt64 = 0
+
+    init(client: RemoteIMClient, account: MaiChatAuthClient, inbox: StudioInbox,
+         pin: String? = ProcessInfo.processInfo.environment["MAICHAT_STUDIO_TRANSPORT"]) {
+        self.client = client
+        accountAuth = account
+        studioInbox = inbox
+        self.pin = pin == "auto" || pin == "" ? nil : pin
+    }
+
+    func subscribe(identity: @escaping () -> WorkstationAccount?, connected: @escaping () -> Bool) {
+        self.identity = identity
+        self.connected = connected
+        studioInbox.send = { [weak self] login, peer, frame in
+            guard let self else { throw CancellationError() }
+            try await self.send(login: login, peer: peer, frame: frame, file: nil)
+        }
+        studioInbox.sendFile = { [weak self] login, peer, frame, file in
+            guard let self else { throw CancellationError() }
+            try await self.send(login: login, peer: peer, frame: frame, file: file)
+        }
+        client.onStudioFile = { [weak self] login, sender, envelope, download in
+            self?.legacy(login, sender) { inbox in
+                inbox.receiveFile(login: login, sender: sender, envelope: envelope, download: download)
+            }
+        }
+        client.onStudioFrame = { [weak self] login, sender, frame in
+            self?.legacy(login, sender) { inbox in
+                inbox.receive(login: login, sender: sender, frame: frame)
+            }
+        }
+    }
+
+    // 首次主动分享可能早于名录。只刷新未知设备，不能把已知设备改投另一条线路。
+    private func legacy(_ login: String, _ sender: String, deliver: @escaping (StudioInbox) -> Void) {
+        guard let context = identity(), context.login == login, pin == nil || pin == "tencent" else { return }
+        if let device = studioInbox.devices.first(where: { $0.imUserId == sender && $0.active }) {
+            if device.transport == "tencent" { deliver(studioInbox) }
+        } else if sender.hasPrefix("ms_") {
+            Task { [weak self] in
+                guard let self, self.identity() == context, (try? await self.refresh()) != nil,
+                      self.identity() == context, self.studioInbox.devices.contains(where: {
+                          $0.imUserId == sender && $0.active && $0.transport == "tencent"
+                      }) else { return }
+                deliver(self.studioInbox)
+            }
+        }
+    }
+
+    func send(login: String, peer: String, frame: Data, file: StudioFile?) async throws {
+        guard identity()?.login == login,
+              let device = studioInbox.devices.first(where: { $0.active && $0.imUserId == peer }),
+              pin == nil || pin == device.transport else { throw MaiChatAuthError.sessionExpired }
+        let route = maiim_resolve_route("studio", device.transport ?? "", file == nil ? "custom" : "file", 0)
+        if route == MaiIMNative {
+            return try await accountAuth.studioSend(frame, file: file, expectedGrant: device.grantId)
+        }
+        guard route == MaiIMTencent, connected() else { throw MaiChatAuthError.sessionExpired }
+        if let file {
+            try await client.sendStudioFile(login: login, to: device.imUserId, data: frame, file: file)
+        } else {
+            try await client.sendStudio(login: login, to: device.imUserId, data: frame)
+        }
+    }
+
+    func stop() {
+        refreshID &+= 1
+        studioPollTask?.cancel()
+        studioPollTask = nil
+    }
+
+    // 一个账号共用一个轮询器。逐条保存，成功集合确认，暂失败集合独立延期。
+    func start() {
+        guard studioPollTask == nil, let context = identity() else { return }
+        studioPollTask = Task { @MainActor [weak self] in
+            var refresh = Date.distantPast
+            while !Task.isCancelled {
+                var delay = 2
+                do {
+                    guard let self, self.identity() == context else { return }
+                    if Date() >= refresh {
+                        try await self.refresh()
+                        refresh = Date().addingTimeInterval(30)
+                    }
+                    if self.studioInbox.devices.contains(where: { $0.active && $0.transport == "maiim" }) {
+                        if try await self.receiveStudioMail(context) { delay = 0 }
+                    } else { delay = 5 }
+                } catch { delay = 5 }
+                try? await Task.sleep(for: .seconds(delay))
+            }
+        }
+    }
+
+    private func receiveStudioMail(_ context: WorkstationAccount) async throws -> Bool {
+        let login = context.login
+        let page = try await accountAuth.studioPoll()
+        var received: [String] = [], retry: [String] = []
+        for item in page.messages {
+            try Task.checkCancellation()
+            guard identity() == context else { throw CancellationError() }
+            do {
+                if try await storeStudioItem(item, login: login, context: context) {
+                    received.append(item.id)
+                } else { retry.append(item.id) }
+            } catch {
+                // 单项下载被取消也可能只是这一台设备换了授权，仍需处理其余设备。
+                try Task.checkCancellation()
+                guard identity() == context else { throw CancellationError() }
+                retry.append(item.id)
+            }
+        }
+        guard identity() == context else { throw CancellationError() }
+        if !received.isEmpty { try await accountAuth.studioAck(received) }
+        // An ACK can suspend through logout. Never defer items on the next account.
+        guard identity() == context else { throw CancellationError() }
+        if !retry.isEmpty && (page.deliveryVersion ?? 1) >= 2 { try await accountAuth.postponeStudio(retry) }
+        guard identity() == context else { throw CancellationError() }
+        if page.needsRoster { try await refresh() }
+        return page.more && (!received.isEmpty || (page.deliveryVersion ?? 1) >= 2)
+    }
+
+    // 接收端仅负责持久化。服务分页和跨设备副本由共享核心校验。
+    private func storeStudioItem(_ item: MaiChatAuthClient.StudioDelivery, login: String,
+                                 context: WorkstationAccount) async throws -> Bool {
+        let frame = item.frame
+        let copy = item.projection == true
+        let address = copy ? frame.to : frame.from
+        guard let peer = studioInbox.devices.first(where: { $0.id == address.device && $0.active && $0.transport == "maiim" }),
+              copy ? (login == item.sender && peer.grantId != nil && peer.grantId == item.targetGrant)
+                   : (peer.imUserId == item.sender && (item.sourceGrant == nil || peer.grantId == item.sourceGrant))
+        else { return false }
+        // 旧腾讯文件信封有独立的校验规则。原生 attachment 不属于普通文字帧，
+        // 已由共享 SDK 校验地址与附件，避免按文字帧拒绝工作站返回的文件。
+        if item.attachment == nil || copy { _ = try frame.encoded() }
+        if !copy && !studioInbox.canAssociate(frame) { return false }
+        var cached: StudioFile?
+        if let info = item.attachment {
+            cached = try await accountAuth.studioDownload(item, info: info)
+            guard identity() == context,
+                  studioInbox.devices.contains(where: { $0.active && $0.sameAuthorization(peer) }), peer.active else { throw CancellationError() }
+        }
+        if copy { return studioInbox.mirror(frame, file: cached) }
+        if let info = item.attachment, let cached {
+            let envelope = StudioFileEnvelope(namespace: "multi-ai-code", version: 2, origin: "machine",
+                                              attachment: info, studio: frame)
+            studioInbox.receiveFile(login: login, sender: item.sender, envelope: envelope, cached: cached)
+        } else {
+            studioInbox.receive(login: login, sender: item.sender, frame: frame)
+        }
+        return studioInbox.confirmStored(address)
+    }
+
+    func refresh() async throws {
+        guard let context = identity() else { throw MaiChatAuthError.sessionExpired }
+        refreshID &+= 1
+        let request = refreshID
+        var roster = try await accountAuth.studioDevices()
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--studio-maiim-test"), roster.mock == true {
+            roster = StudioRoster(appId: roster.appId, ownerId: roster.ownerId, human: roster.human,
+                                  devices: roster.devices, mock: nil)
+        }
+        #endif
+        guard request == refreshID, context == identity() else { throw CancellationError() }
+        // A diagnostic pin can narrow an authorized roster, never rewrite its route.
+        if let pin {
+            let active = roster.devices.filter(\.active)
+            guard Set(active.map(\.id)).count == active.count,
+                  Set(active.map(\.imUserId)).count == active.count else {
+                studioInbox.reset()
+                throw StudioSessionFrame.InvalidFrame()
+            }
+            roster.devices.removeAll { $0.transport != pin }
+        }
+        try studioInbox.install(roster, owner: context.owner, login: context.login)
+    }
+}
