@@ -766,6 +766,9 @@ if(WIN32)
   set_target_properties(maichat PROPERTIES WIN32_EXECUTABLE TRUE)
   # 应用图标（任务栏/资源管理器/快捷方式）。
   enable_language(RC)
+  # Explorer version metadata follows the same version as the installer.
+  set_property(SOURCE resources/windows/app.rc APPEND PROPERTY COMPILE_DEFINITIONS
+    "MAICHAT_RC_VERSION=${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0")
   target_sources(maichat PRIVATE resources/windows/app.rc)
   # Ninja 增量构建也要随 ICO 变化重编资源，避免安装器和主程序显示不同图标。
   set_property(SOURCE resources/windows/app.rc APPEND PROPERTY OBJECT_DEPENDS
@@ -838,8 +841,9 @@ if(APPLE)
   target_sources(maichat PRIVATE "${APP_ICON_MACOS}")
   set_target_properties(maichat PROPERTIES
     MACOSX_BUNDLE TRUE
-    OUTPUT_NAME "MaiChat"
-    MACOSX_BUNDLE_BUNDLE_NAME "MaiChat"
+    OUTPUT_NAME "麦作"
+    MACOSX_BUNDLE_BUNDLE_NAME "麦作"
+    MACOSX_BUNDLE_INFO_STRING "麦作 ${PROJECT_VERSION}"
     MACOSX_BUNDLE_GUI_IDENTIFIER "com.kongshang.maichat"
     MACOSX_BUNDLE_ICON_FILE "AppIcon.icns"
     MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
@@ -2488,7 +2492,8 @@ add_test(NAME qt_build_space_preflight_test
 if(APPLE AND MAICHAT_LOCAL_PREVIEW)
   set_target_properties(maichat PROPERTIES
     MACOSX_BUNDLE_GUI_IDENTIFIER "com.kongshang.maichat.preview"
-    MACOSX_BUNDLE_BUNDLE_NAME "MaiChat Preview")
+    MACOSX_BUNDLE_BUNDLE_NAME "麦作 本地测试版"
+    MACOSX_BUNDLE_INFO_STRING "麦作 本地测试版 ${PROJECT_VERSION}")
 endif()
 
 # A real output stamp makes a changed selection dirty in the same Ninja build.

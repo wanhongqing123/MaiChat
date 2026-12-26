@@ -35,7 +35,9 @@ ManifestDPIAware true
   !define APP_VERSION_NUM "0.0.0.0"
 !endif
 
-!define APP_NAME "MaiChat"
+!define APP_NAME "麦作"
+; Physical paths and registration keys must continue to locate previous installs.
+!define LEGACY_NAME "MaiChat"
 !define APP_EXE "maichat.exe"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\MaiChat"
 
@@ -48,7 +50,7 @@ OutFile "${OUT_FILE}"
 RequestExecutionLevel admin
 ; 应用是 64 位（build-msvc2019_64），但 makensis 产出的安装器本身是 32 位，
 ; $PROGRAMFILES 会给出 "Program Files (x86)"，所以这里必须用 $PROGRAMFILES64。
-InstallDir "$PROGRAMFILES64\${APP_NAME}"
+InstallDir "$PROGRAMFILES64\${LEGACY_NAME}"
 ; 这里不用 InstallDirRegKey：它在 .onInit 之前就被处理，读不到 SetRegView 64
 ; 设定的注册表视图，覆盖安装时会读空而退回默认目录。改为在 .onInit 里手读。
 
@@ -105,13 +107,13 @@ Function CleanupLegacyPerUserInstall
   ; $LOCALAPPDATA 受 SetShellVarContext 影响（all 上下文下会变成 ProgramData），
   ; 取旧目录前必须切回 current。
   SetShellVarContext current
-  StrCpy $R0 "$LOCALAPPDATA\Programs\${APP_NAME}"
+  StrCpy $R0 "$LOCALAPPDATA\Programs\${LEGACY_NAME}"
   IfFileExists "$R0\${APP_EXE}" 0 legacy_done
   ; 用户在目录页手动选回了老路径 —— 那是本次要装进去的目录，不能删。
   StrCmp $R0 "$INSTDIR" legacy_done 0
   DetailPrint "清理旧的按用户安装：$R0"
-  Delete "$SMPROGRAMS\${APP_NAME}.lnk"
-  Delete "$DESKTOP\${APP_NAME}.lnk"
+  Delete "$SMPROGRAMS\${LEGACY_NAME}.lnk"
+  Delete "$DESKTOP\${LEGACY_NAME}.lnk"
   RMDir /r "$R0"
   DeleteRegKey HKCU "${UNINST_KEY}"
 legacy_done:
@@ -136,6 +138,11 @@ Section "安装"
   Pop $0
 
   Call CleanupLegacyPerUserInstall
+  ; An in-place upgrade should not leave a second launcher with the old name.
+  IfFileExists "$INSTDIR\${APP_EXE}" 0 shortcuts_done
+  Delete "$SMPROGRAMS\${LEGACY_NAME}.lnk"
+  Delete "$DESKTOP\${LEGACY_NAME}.lnk"
+shortcuts_done:
 
   SetOutPath "$INSTDIR"
   File /r "${STAGING_DIR}\*.*"

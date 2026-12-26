@@ -33,6 +33,7 @@
 #include <shobjidl.h>
 #endif
 #include "ui/LoginDialog.h"
+#include "ui/DesktopBrand.h"
 #include "ui/AppMessageDialog.h"
 #include "ui/MainWindow.h"
 
@@ -83,11 +84,12 @@ int main(int argc, char* argv[]) {
     // 与其它应用的数据树分开。
     QApplication::setApplicationName(QStringLiteral("Desktop IM"));
     QApplication::setOrganizationName(QStringLiteral("MaiChat"));
+    QApplication::setApplicationDisplayName(DesktopBrand::displayName());
 #ifdef MAICHAT_LOCAL_PREVIEW
     // 本地预览使用独立资料与 INI 设置；不读取正式版的账号令牌、消息库或字体偏好。
     // 仅 CFFIXED_USER_HOME 不会隔离 macOS CFPreferences，因此不能靠启动环境变量替代。
     QApplication::setApplicationName(QStringLiteral("Desktop IM Preview"));
-    QApplication::setApplicationDisplayName(QStringLiteral("MaiChat 本地测试版"));
+    QApplication::setApplicationDisplayName(DesktopBrand::displayName() + QStringLiteral(" 本地测试版"));
     QApplication::setOrganizationName(QStringLiteral("MaiChatPreview"));
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope,

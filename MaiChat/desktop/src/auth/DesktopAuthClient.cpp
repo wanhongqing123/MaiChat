@@ -765,7 +765,7 @@ void DesktopAuthClient::loginWithPassword(const QString& accountId,
                                           const QString& password, Completion completion) {
     const QString cleanAccount = accountId.trimmed();
     if (cleanAccount.isEmpty() || password.isEmpty()) {
-        completion(false, QStringLiteral("请输入 MaiChat 账号和密码"));
+        completion(false, QStringLiteral("请输入麦作账号和密码"));
         return;
     }
     // Match the mobile login contract. Keep ordinary account IDs (including
@@ -788,7 +788,7 @@ void DesktopAuthClient::loginWithPassword(const QString& accountId,
                 message = QStringLiteral("账号或密码错误");
             else if (result.status == 400 && result.body.value(QStringLiteral("error")).toString()
                      == QStringLiteral("Invalid login request"))
-                message = QStringLiteral("请检查手机号或 MaiChat 账号 ID 的格式");
+                message = QStringLiteral("请检查手机号或麦作账号 ID 的格式");
             completion(false, message);
             return;
         }
@@ -873,7 +873,7 @@ void DesktopAuthClient::authorizedRequest(const QString& path, const QByteArray&
     }
     if (loggingOut_ || userId_.isEmpty()) {
         HttpResult failed;
-        failed.error = QStringLiteral("请先登录 MaiChat");
+        failed.error = QStringLiteral("请先登录麦作");
         completion(failed);
         return;
     }
@@ -1050,7 +1050,7 @@ void DesktopAuthClient::advanceAccountGeneration() {
 void DesktopAuthClient::fetchAccountModelKeysResult(AccountModelKeysResultCompletion completion) {
     if (loggingOut_ || userId_.isEmpty()) {
         if (completion) completion({AccountModelKeysStatus::SessionInvalid, {},
-                                    QStringLiteral("请先登录 MaiChat"), authenticatedSessionIdentity()});
+                                    QStringLiteral("请先登录麦作"), authenticatedSessionIdentity()});
         return;
     }
     if (completion) accountModelKeysCallbacks_.push_back(std::move(completion));
@@ -1146,7 +1146,7 @@ void DesktopAuthClient::resolveFriendPhoneImpl(const QString& phone,
                                                FriendResolveCompletion completion,
                                                bool retryAfterUnauthorized) {
     if (loggingOut_ || userId_.isEmpty()) {
-        if (completion) completion({}, QStringLiteral("请先登录 MaiChat"));
+        if (completion) completion({}, QStringLiteral("请先登录麦作"));
         return;
     }
     if (refreshInFlight_ || accessToken_.isEmpty() ||
@@ -1174,7 +1174,7 @@ void DesktopAuthClient::resolveFriendPhoneImpl(const QString& phone,
         if (result.status != 200) {
             if (result.status == 401) invalidateSession(responseError(result));
             const QString error = result.status == 404 ?
-                QStringLiteral("这个手机号尚未注册 MaiChat") :
+                QStringLiteral("这个手机号尚未注册麦作") :
                 result.status == 429 ? QStringLiteral("查找好友过于频繁，请稍后再试") :
                 result.status == 400 ? QStringLiteral("手机号无效或不能添加自己") :
                 responseError(result);
@@ -1194,7 +1194,7 @@ void DesktopAuthClient::resolveFriendPhoneImpl(const QString& phone,
 void DesktopAuthClient::fetchFriendQrImpl(FriendQrCompletion completion,
                                           bool retryAfterUnauthorized) {
     if (loggingOut_ || userId_.isEmpty()) {
-        if (completion) completion({}, {}, QStringLiteral("请先登录 MaiChat"));
+        if (completion) completion({}, {}, QStringLiteral("请先登录麦作"));
         return;
     }
     if (refreshInFlight_ || accessToken_.isEmpty() ||

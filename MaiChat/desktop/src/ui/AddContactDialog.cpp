@@ -147,7 +147,7 @@ void AddContactDialog::buildUi() {
         }
         const QString accountId = maiChatAccountIdFromQrImage(decoded.image);
         if (accountId.isEmpty()) {
-            scanStatusLabel_->setText(QStringLiteral("没有识别到 MaiChat 好友二维码"));
+            scanStatusLabel_->setText(QStringLiteral("没有识别到麦作好友二维码"));
         } else {
             setUserId(accountId);
             scanStatusLabel_->setText(QStringLiteral("已识别好友账号，请确认后发送申请"));

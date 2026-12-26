@@ -5714,7 +5714,7 @@ void MainWindowLayoutTest::profileAndPreferencesHaveSeparateNavigation() {
     QVERIFY(!settingsNav->property("selected").toBool());
     QCOMPARE(stack->currentWidget(), profile);
     QCOMPARE(profile->findChild<QLabel*>(QStringLiteral("selfProfileId"))->text(),
-             QStringLiteral("MaiChat 账号  m_profile_fixture"));
+             QStringLiteral("麦作账号  m_profile_fixture"));
     auto* messages = window.findChild<QPushButton*>(QStringLiteral("messagesNavButton"));
     QVERIFY(messages);
     QTest::mouseClick(messages, Qt::LeftButton);
@@ -5757,7 +5757,7 @@ void MainWindowLayoutTest::settingsNavigationShowsAccountWithoutDiagnostics() {
     QVERIFY(accountValue != nullptr);
     QVERIFY(nicknameValue != nullptr);
     QVERIFY(nicknameButton != nullptr);
-    QCOMPARE(accountValue->text(), QStringLiteral("MaiChat 账号  desktop-user"));
+    QCOMPARE(accountValue->text(), QStringLiteral("麦作账号  desktop-user"));
     QCOMPARE(nicknameValue->text(), QStringLiteral("昵称测试"));
     QVERIFY(nicknameButton->isEnabled());
     const QByteArray capture = qgetenv("MAICHAT_CAPTURE_SETTINGS");
@@ -6235,7 +6235,7 @@ void MainWindowLayoutTest::removesRedundantChromeLabels() {
 
     MainWindow window(app);
 
-    QVERIFY(window.windowTitle().trimmed().isEmpty());
+    QCOMPARE(window.windowTitle(), QStringLiteral("麦作"));
     QVERIFY(window.findChild<QLabel*>(QStringLiteral("accountMark")) == nullptr);
     QVERIFY(window.findChild<QLabel*>(QStringLiteral("accountLabel")) == nullptr);
 }
@@ -7086,7 +7086,7 @@ void MainWindowLayoutTest::selfAvatarOpensProfileSettings() {
     QTest::mouseClick(avatarButton, Qt::LeftButton);
     QCOMPARE(stack->currentWidget(), settingsPage);
     QCOMPARE(profileName->text(), QStringLiteral("我的昵称"));
-    QCOMPARE(profileId->text(), QStringLiteral("MaiChat 账号  m_desktop"));
+    QCOMPARE(profileId->text(), QStringLiteral("麦作账号  m_desktop"));
     QVERIFY(!profileAvatar->pixmap().isNull());
     QCOMPARE(app.chatState().selectedPeerId(), QStringLiteral("phone-user"));
     const QByteArray capture = qgetenv("MAICHAT_CAPTURE_SELF_PROFILE");

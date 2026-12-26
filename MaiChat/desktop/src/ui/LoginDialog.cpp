@@ -3,6 +3,7 @@
 // 对外边界：切换或关闭扫码页时废弃旧 verifier，不接受过期的异步登录结果。
 // 直接依赖：Qt Widgets、DesktopAuthClient 和现有 MaiChat 视觉资源。
 #include "ui/UiZoom.h"
+#include "ui/DesktopBrand.h"
 #include "ui/DesktopRasterImage.h"
 #include "ui/LoginDialog.h"
 
@@ -38,7 +39,7 @@ LoginDialog::LoginDialog(DesktopAuthClient* auth, QWidget* parent)
 
 // 两种登录表单留在同一面板中，切换时只改变可见性，不重建已输入的内容。
 void LoginDialog::buildUi() {
-    setWindowTitle(QStringLiteral("MaiChat"));
+    setWindowTitle(DesktopBrand::displayName());
     setModal(true);
     setMinimumSize(480, 440);
     resize(520, 480);
@@ -111,7 +112,7 @@ void LoginDialog::buildUi() {
     passwordLayout->setSpacing(0);
     accountInput_ = new QLineEdit(passwordPane_);
     accountInput_->setObjectName(QStringLiteral("accountLoginId"));
-    accountInput_->setPlaceholderText(QStringLiteral("手机号或 MaiChat 账号 ID"));
+    accountInput_->setPlaceholderText(QStringLiteral("手机号或麦作账号 ID"));
     accountInput_->setMaxLength(36);
     passwordLayout->addWidget(accountInput_);
     passwordLayout->addSpacing(7);
@@ -312,7 +313,7 @@ void LoginDialog::loginWithPassword() {
     const QString accountId = accountInput_->text().trimmed();
     const QString password = passwordInput_->text();
     if (accountId.isEmpty() || password.isEmpty()) {
-        passwordErrorLabel_->setText(QStringLiteral("请输入 MaiChat 账号和密码"));
+        passwordErrorLabel_->setText(QStringLiteral("请输入麦作账号和密码"));
         passwordErrorLabel_->show();
         return;
     }

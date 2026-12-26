@@ -11,7 +11,7 @@ Usage:
   MaiChat/desktop/scripts/package-macos.sh [--build-dir build] [--out-dir dist] [--app-only] [--macdeployqt /path/to/macdeployqt] [--python /path/to/python3]
 
 The script expects a built macOS bundle:
-  <build-dir>/bin/MaiChat.app
+  <build-dir>/bin/麦作.app
 Build/output paths may be absolute or relative to MaiChat/desktop.
 DMG layout needs Python 3.10+ and scripts/requirements-dmg.txt; --app-only does not.
 
@@ -67,7 +67,7 @@ case "$build_dir" in
   /*) build_path="$build_dir" ;;
   *) build_path="$project_root/$build_dir" ;;
 esac
-app_name="MaiChat.app"
+app_name="麦作.app"
 source_app="$build_path/bin/$app_name"
 if [[ ! -d "$source_app" && -d "$build_path/$app_name" ]]; then
   source_app="$build_path/$app_name"
@@ -300,6 +300,14 @@ ditto "$sdk_source" "$sdk_target_dir/ImSDKForMac_Plus.framework"
 
 # 使用标准拖拽安装布局，用户可把 App 拖进“应用程序”。
 ln -s /Applications "$staging/Applications"
+# Finder 按文件名替换，改名后的安装包无法直接覆盖旧版。只提供迁移说明，不操作本机应用。
+cat > "$staging/升级说明.txt" <<'UPGRADE'
+首次安装时，把“麦作”拖入“应用程序”即可。
+
+从 MaiChat 升级时，请先完全退出旧版，然后在“应用程序”中把 MaiChat 改名为“麦作”，保留 .app 扩展名。
+再把镜像中的“麦作”拖入“应用程序”，选择“替换”。若已同时安装两个版本，请先退出两者并单独移走旧的 MaiChat.app。
+新版沿用原有账号和数据目录。请保留应用数据，避免同时打开新旧两个版本。
+UPGRADE
 
 # 临时签名保证内嵌 Framework 可加载，不要求 Developer ID。
 if command -v codesign >/dev/null 2>&1; then
@@ -333,7 +341,7 @@ if [[ -z "$git_hash" ]]; then
 fi
 
 if [[ "$app_only" == true ]]; then
-  echo "MaiChat macOS portable app: $staged_app"
+  echo "麦作 macOS portable app: $staged_app"
   echo "Version: $short_version ($bundle_version)"
   exit 0
 fi
@@ -354,7 +362,7 @@ trap cleanup EXIT
 
 rm -f "$dmg_path" "$rw_dmg"
 hdiutil create \
-  -volname "MaiChat" \
+  -volname "麦作" \
   -srcfolder "$staging" \
   -ov \
   -format UDRW \

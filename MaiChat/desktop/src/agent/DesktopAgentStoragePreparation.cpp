@@ -1,5 +1,6 @@
 #include "storage/LocalMessageDatabase.h"
 #include "agent/DesktopAgentStoragePreparation.h"
+#include "ui/DesktopBrand.h"
 #include "agent/DesktopSessionDatabaseUseCheck.h"
 #include "ui/UiPalette.h"
 
@@ -33,7 +34,7 @@ public:
     explicit StoragePreparationDialog(QWidget* parent)
         : QDialog(parent, Qt::Dialog | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint) {
         setObjectName(QStringLiteral("agentStoragePreparation"));
-        setWindowTitle(QStringLiteral("MaiChat"));
+        setWindowTitle(DesktopBrand::displayName());
         setWindowModality(Qt::ApplicationModal);
         setAttribute(Qt::WA_QuitOnClose, false);
         setAttribute(Qt::WA_TranslucentBackground);

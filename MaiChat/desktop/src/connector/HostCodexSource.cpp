@@ -645,7 +645,7 @@ void HostCodexSource::rememberShell(const QJsonObject& item, MaiConversationMess
         connection_->isHostTool_(thread_, item["tool"].toString())) {
         // Label only the registered tools in this managed account. Do not
         // expose arguments, local paths or the tool's result in the timeline.
-        message.parts.front().text = bytes(tr("MaiChat 工具"));
+        message.parts.front().text = bytes(tr("麦作工具"));
         return;
     }
     if (item["type"] != "commandExecution") return;

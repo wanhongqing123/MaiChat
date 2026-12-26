@@ -5,6 +5,7 @@
 // 直接依赖：diagnostics/PerformanceLog.h、model/ContactGroups.h、model/MessageNotification.h、model/MessageQuote.h；实现与这些接口协作。
 #include "ui/UiPalette.h"
 #include "connector/HostCodexPage.h"
+#include "ui/DesktopBrand.h"
 #include "ui/MainWindow.h"
 #include "../../../Presentation/MaiStudioSessionIcon.h"
 #include "MaiCodexCredentialBridge.h"
@@ -2125,9 +2126,9 @@ void MainWindow::buildUi() {
   // 自绘完整的窗口标题栏；窗口控制与下方业务标题分行，保留 Windows 原生拖动/缩放。
   setWindowFlag(Qt::FramelessWindowHint);
 #endif
-  // 单个空格而不是空串：空标题时 Qt 会回退显示 applicationDisplayName
-  // （"MaiChat"），飞书风格的标题栏不显示文字。
-  setWindowTitle(QStringLiteral(" "));
+  // Name the native window for the OS switcher without adding a second
+  // title label to the custom toolbar.
+  setWindowTitle(DesktopBrand::displayName());
   resize(UiZoom::s(1280), UiZoom::s(820));
   setMinimumSize(UiZoom::s(980), UiZoom::s(640));
 
@@ -2864,7 +2865,7 @@ void MainWindow::buildUi() {
   auto *accountLayout = new QVBoxLayout(accountCard);
   accountLayout->setContentsMargins(UiZoom::s(18), UiZoom::s(14),
                                     UiZoom::s(18), UiZoom::s(14));
-  auto *accountTitle = new QLabel(QStringLiteral("MaiChat ID"), accountCard);
+  auto *accountTitle = new QLabel(QStringLiteral("麦作 ID"), accountCard);
   accountTitle->setObjectName(QStringLiteral("contactProfileAccountTitle"));
   accountLayout->addWidget(accountTitle);
   auto *accountLine = new QHBoxLayout;
@@ -3024,7 +3025,7 @@ void MainWindow::buildUi() {
     if (!maiChatNicknameUpdater_) return;
     AppTextInputDialog::Options options;
     options.title = QStringLiteral("修改昵称");
-    options.description = QStringLiteral("最多 32 个字符；留空后显示 MaiChat ID。");
+    options.description = QStringLiteral("最多 32 个字符；留空后显示 麦作 ID。");
     options.placeholder = QStringLiteral("昵称");
     options.initialText = nicknameDraftPending_ ? pendingNicknameDraft_ :
         (maiChatNicknameProvider_ ? maiChatNicknameProvider_() : QString());
@@ -3086,7 +3087,7 @@ void MainWindow::buildUi() {
     if (!logoutHandler_) return;
     if (!AppMessageDialog::confirm(
             this, QStringLiteral("退出登录"),
-            QStringLiteral("将撤销此电脑的登录并关闭 MaiChat。下次打开可重新登录。"),
+            QStringLiteral("将撤销此电脑的登录并关闭麦作。下次打开可重新登录。"),
             QStringLiteral("退出登录"), true))
       return;
     settingsLogoutButton_->setEnabled(false);
@@ -4915,7 +4916,7 @@ void MainWindow::refreshSettings() {
       QString();
   const QString profileName = nickname.isEmpty() ? app_.selfProfile().displayName : nickname;
   settingsProfileName_->setText(profileName.isEmpty() ? accountId : profileName);
-  settingsProfileId_->setText(QStringLiteral("MaiChat 账号  ") + accountId);
+  settingsProfileId_->setText(QStringLiteral("麦作账号  ") + accountId);
   static_cast<AccountAvatarLabel *>(settingsProfileAvatar_)->setProfile(app_.selfProfile());
 }
 
@@ -5194,7 +5195,7 @@ void MainWindow::setSessionSyncCoordinator(DesktopSessionSyncCoordinator* coordi
       if (!guard->trayIcon_ || guard->appIsForegroundVisible() || MessageNotification::doNotDisturbEnabled()) return;
       guard->lastNotifiedPeerId_.clear();
       guard->lastNotifiedSession_ = session;
-      guard->trayIcon_->showMessage(tr("MaiChat 远端会话"), tr("收到新回复，当前会话有 %1 条未读消息")
+      guard->trayIcon_->showMessage(tr("麦作远端会话"), tr("收到新回复，当前会话有 %1 条未读消息")
           .arg(session["unread_count"].toInt()), QSystemTrayIcon::Information, 5000);
       return;
     }
@@ -5936,7 +5937,7 @@ void MainWindow::setUpMessageNotifications() {
     return;
   }
   trayIcon_ = new QSystemTrayIcon(trayImage, this);
-  trayIcon_->setToolTip(QStringLiteral("MaiChat"));
+  trayIcon_->setToolTip(DesktopBrand::displayName());
   trayIcon_->show();
 
   connect(trayIcon_, &QSystemTrayIcon::messageClicked, this,
@@ -8798,7 +8799,7 @@ QWidget *MainWindow::buildRemoteDesktopSettingsPanel(QWidget *parent) {
       "人不在电脑前时弹窗没人应答，等于让无人值守失效。");
 #ifdef Q_OS_MAC
   remoteControlHelp += QStringLiteral(
-      " 在 Mac 上点「去授权」，在系统设置中开启 MaiChat。");
+      " 在 Mac 上点「去授权」，在系统设置中开启麦作。");
 #endif
   auto *controlRow =
       createSettingsRow(QStringLiteral("允许远程控制"),
@@ -9121,7 +9122,7 @@ void MainWindow::setupRemoteDesktop() {
               "鼠标键盘也点不动，需要有人在那台电脑前操作一下。");
         }
         if (noticeCode == QLatin1String(RemoteDesktopSignals::NoticeCodes::kMacAccessibilityDenied))
-          text = QStringLiteral("目前只能观看。请在被控 Mac 的共享提示条点击「去授权」，在系统设置中开启 MaiChat。");
+          text = QStringLiteral("目前只能观看。请在被控 Mac 的共享提示条点击「去授权」，在系统设置中开启麦作。");
         // 离开安全桌面或恢复授权时撤下提示。
         remoteDesktopView_->setNoticeText(QString(), text);
       });

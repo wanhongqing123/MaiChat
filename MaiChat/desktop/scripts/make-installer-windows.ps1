@@ -30,14 +30,14 @@ if (-not (Test-Path (Join-Path $staging 'maichat.exe'))) {
 
 # 2) 覆盖使用说明为安装版文案（staging 里默认是绿色版文案）
 $readme = @"
-MaiChat 桌面客户端（Windows）
+麦作桌面客户端（Windows）
 =================================
 
 - 从开始菜单或桌面快捷方式启动。
-- 首次启动请用已登录的 MaiChat 手机扫描桌面二维码，并在手机上确认登录。
+- 首次启动请用已登录麦作的手机扫描桌面二维码，并在手机上确认登录。
 - 创作中心主模型凭据在登录后由账号服务提供，无需手动填写主模型服务地址或令牌。
 - 聊天记录等本地数据存放于 %APPDATA%\MaiChat\Desktop IM，卸载时不会删除。
-- 卸载：设置 → 应用 → 已安装的应用 → MaiChat。
+- 卸载：设置 → 应用 → 已安装的应用 → 麦作。
 - vendor\ 目录存放腾讯 IM SDK 动态库，请勿移动或删除。
 - PortraitModels\、MaiAgentModels\ 与 onnxruntime*.dll 是本地人像/视频处理资源，请勿移动或删除。
 "@

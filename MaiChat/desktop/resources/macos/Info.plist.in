@@ -10,6 +10,7 @@
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleLongVersionString</key><string>${MACOSX_BUNDLE_LONG_VERSION_STRING}</string>
   <key>CFBundleName</key><string>${MACOSX_BUNDLE_BUNDLE_NAME}</string>
+  <key>CFBundleDisplayName</key><string>${MACOSX_BUNDLE_BUNDLE_NAME}</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${MACOSX_BUNDLE_SHORT_VERSION_STRING}</string>
   <key>CFBundleSignature</key><string>????</string>
@@ -18,6 +19,6 @@
   <key>CSResourcesFileMapped</key><true/>
   <key>NSHumanReadableCopyright</key><string>${MACOSX_BUNDLE_COPYRIGHT}</string>
   <key>NSCameraUsageDescription</key>
-  <string>MaiChat 使用摄像头拍照，照片只在你确认后加入当前创作。</string>
+  <string>麦作使用摄像头拍照，照片只在你确认后加入当前创作。</string>
 </dict>
 </plist>
