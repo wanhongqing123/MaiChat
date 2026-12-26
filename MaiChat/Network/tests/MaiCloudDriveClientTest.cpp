@@ -1,4 +1,5 @@
 #include "MaiCloudDriveClient.h"
+#include "MaiCurlDownload.h"
 #include "MaiFirstPartyRouteInternal.h"
 
 #include <curl/curl.h>
@@ -943,7 +944,10 @@ int main(int argc, char** argv) {
         "/notes.maicloud.json";
     {
         std::ofstream document(documentPath, std::ios::binary);
-        document << "Session attachment transport fixture";
+        // Two complete parts plus a distinct short tail catch reordered or
+        // truncated Session transfers independently of personal drive tests.
+        document << std::string(kPartBytes, 'a') << std::string(kPartBytes, 'b')
+                 << "Session attachment transport fixture";
     }
     MaiCloudDriveOptions session = author;
     session.owner_device_slot_utf8 = "mac";
@@ -963,6 +967,20 @@ int main(int argc, char** argv) {
     require(documentLink.status == MAI_CLOUD_DRIVE_OK &&
             documentLink.body.find("mac:session_a") != std::string::npos,
             "Session file could not refresh its signed read link");
+    const auto link = nlohmann::json::parse(documentLink.body);
+    const auto signedUrl = link.at("read_url").get<std::string>();
+    const auto destination = std::string(argv[4]) + "/received-notes.pdf";
+    MaiDownloadOptions receive{};
+    receive.url_utf8 = signedUrl.c_str();
+    receive.target_path_utf8 = destination.c_str();
+    receive.ca_path_utf8 = argv[2];
+    receive.proxy_url_utf8 = "";
+    receive.max_bytes = link.at("size_bytes").get<uint64_t>();
+    MaiDownloadResult received{};
+    mai_download_file(&receive, nullptr, &received);
+    require(received.status == MAI_DOWNLOAD_OK && received.bytes == receive.max_bytes &&
+            received.bytes > 2 * kPartBytes && readFile(destination) == readFile(documentPath),
+            "Session multipart attachment did not round-trip through its signed OSS link");
     require(request(session, MAI_SESSION_ATTACHMENT_CLEANUP_ROOM).status ==
             MAI_CLOUD_DRIVE_OK,
             "Session room cleanup did not reach the separate API");
