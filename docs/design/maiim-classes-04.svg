@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="2000" viewBox="0 0 1100 2000"><title>同账号 Session 互发与多端同步</title><defs><marker id="b" markerWidth="11" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" stroke="#1858b3" fill="none" stroke-width="1.6"/></marker><marker id="isb" markerWidth="12" markerHeight="13" refX="11" refY="6" orient="auto"><path d="M1 1L11 6L1 11Z" stroke="#1858b3" fill="white" stroke-width="1.3"/></marker><marker id="hasb" markerWidth="13" markerHeight="10" refX="0" refY="5" orient="auto"><path d="M0 5L6 1L12 5L6 9Z" fill="#1858b3"/></marker><marker id="t" markerWidth="11" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" stroke="#087463" fill="none" stroke-width="1.6"/></marker><marker id="ist" markerWidth="12" markerHeight="13" refX="11" refY="6" orient="auto"><path d="M1 1L11 6L1 11Z" stroke="#087463" fill="white" stroke-width="1.3"/></marker><marker id="hast" markerWidth="13" markerHeight="10" refX="0" refY="5" orient="auto"><path d="M0 5L6 1L12 5L6 9Z" fill="#087463"/></marker><marker id="a" markerWidth="11" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" stroke="#a55213" fill="none" stroke-width="1.6"/></marker><marker id="isa" markerWidth="12" markerHeight="13" refX="11" refY="6" orient="auto"><path d="M1 1L11 6L1 11Z" stroke="#a55213" fill="white" stroke-width="1.3"/></marker><marker id="hasa" markerWidth="13" markerHeight="10" refX="0" refY="5" orient="auto"><path d="M0 5L6 1L12 5L6 9Z" fill="#a55213"/></marker><marker id="p" markerWidth="11" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" stroke="#6844a0" fill="none" stroke-width="1.6"/></marker><marker id="isp" markerWidth="12" markerHeight="13" refX="11" refY="6" orient="auto"><path d="M1 1L11 6L1 11Z" stroke="#6844a0" fill="white" stroke-width="1.3"/></marker><marker id="hasp" markerWidth="13" markerHeight="10" refX="0" refY="5" orient="auto"><path d="M0 5L6 1L12 5L6 9Z" fill="#6844a0"/></marker><marker id="s" markerWidth="11" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" stroke="#557089" fill="none" stroke-width="1.6"/></marker><marker id="iss" markerWidth="12" markerHeight="13" refX="11" refY="6" orient="auto"><path d="M1 1L11 6L1 11Z" stroke="#557089" fill="white" stroke-width="1.3"/></marker><marker id="hass" markerWidth="13" markerHeight="10" refX="0" refY="5" orient="auto"><path d="M0 5L6 1L12 5L6 9Z" fill="#557089"/></marker></defs><style>text{font-family:"PingFang SC","Microsoft YaHei",sans-serif}.c{font-family:Menlo,Consolas,"PingFang SC",monospace}</style>
+<rect x="0" y="0" width="1100" height="2000" fill="#f5f8fc" rx="0" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="0" y="0" width="1100" height="181" fill="#102a43" rx="0" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="43" y="43" font-size="25" font-weight="650" fill="#a8cfef" text-anchor="start" class="">麦作  /  IM 客户端架构       04    /    04</text>
+<text x="43" y="108" font-size="49" font-weight="750" fill="#ffffff" text-anchor="start" class="">同账号 Session 互发与多端同步</text>
+<text x="44" y="154" font-size="26" font-weight="500" fill="#d6e8fc" text-anchor="start" class="">创作中心与连接器共用会话扩展。现在只有自研实现，可以增加其他实现。</text>
+<path d="M48 230h57" fill="none" stroke="#557089" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#s)" />
+<text x="120" y="239" font-size="24" font-weight="500" fill="#557089" text-anchor="start" class="">调用</text>
+<path d="M236 230h64" fill="none" stroke="#557089" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-start="url(#hass)" />
+<text x="318" y="239" font-size="24" font-weight="500" fill="#557089" text-anchor="start" class="">持有</text>
+<path d="M440 230h59" fill="none" stroke="#557089" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#iss)" />
+<text x="519" y="239" font-size="24" font-weight="500" fill="#557089" text-anchor="start" class="">继承</text>
+<path d="M646 230h55" fill="none" stroke="#a55213" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#a)" stroke-dasharray="9 8"/>
+<text x="722" y="239" font-size="24" font-weight="500" fill="#a55213" text-anchor="start" class="">待接入</text>
+<text x="866" y="239" font-size="24" font-weight="500" fill="#557089" text-anchor="start" class="">+ 公开   − 内部</text>
+<rect x="40" y="275" width="482" height="241" fill="#ffffff" rx="17" stroke="#1858b3" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="42" y="277" width="478" height="87" fill="#e7f0ff" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="61" y="309" font-size="23" font-weight="650" fill="#1858b3" text-anchor="start" class="">桌面 · Qt 业务协调</text>
+<text x="61" y="346" font-size="25" font-weight="700" fill="#102a43" text-anchor="start" class="c">DesktopSessionSyncCoordinator</text>
+<path d="M40 365h482" fill="none" stroke="#1858b3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="60" y="404" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ requestRemoteHistory(...)</text>
+<text x="60" y="446" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ acceptInbox(messages)</text>
+<text x="60" y="488" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">通过宿主注入请求通道</text>
+<rect x="581" y="275" width="479" height="241" fill="#ffffff" rx="17" stroke="#1858b3" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="583" y="277" width="475" height="87" fill="#e7f0ff" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="602" y="309" font-size="23" font-weight="650" fill="#1858b3" text-anchor="start" class="">移动端 · Swift / JNI 绑定</text>
+<text x="602" y="346" font-size="31" font-weight="700" fill="#102a43" text-anchor="start" class="c">MaiIMSessionHandle</text>
+<path d="M581 365h479" fill="none" stroke="#1858b3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="601" y="404" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">maiimSessionCreate(...)</text>
+<text x="601" y="446" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">maiimSessionRequest(...)</text>
+<text x="601" y="488" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">maiimSessionDestroy(...)</text>
+<path d="M281 516V602" fill="none" stroke="#1858b3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#b)" />
+<rect x="187" y="541" width="188" height="35" fill="#f5f8fc" rx="7" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="281" y="566" font-size="23" font-weight="600" fill="#1858b3" text-anchor="middle" class="">请求与收件回调</text>
+<rect x="40" y="605" width="482" height="199" fill="#ffffff" rx="17" stroke="#1858b3" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="42" y="607" width="478" height="87" fill="#e7f0ff" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="61" y="639" font-size="23" font-weight="650" fill="#1858b3" text-anchor="start" class="">Qt · 会话调用通道</text>
+<text x="61" y="676" font-size="29" font-weight="700" fill="#102a43" text-anchor="start" class="c">DesktopSessionSyncChannel</text>
+<path d="M40 695h482" fill="none" stroke="#1858b3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="60" y="734" font-size="21" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ request(path, method, body, cb)</text>
+<text x="60" y="776" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ setInboxHandler(handler)</text>
+<rect x="581" y="605" width="479" height="199" fill="#ffffff" rx="17" stroke="#1858b3" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="583" y="607" width="475" height="87" fill="#e7f0ff" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="602" y="639" font-size="23" font-weight="650" fill="#1858b3" text-anchor="start" class="">C 接口 · 每个实例独立持有</text>
+<text x="602" y="676" font-size="27" font-weight="700" fill="#102a43" text-anchor="start" class="c">MaiIMSessionHandle::socket</text>
+<path d="M581 695h479" fill="none" stroke="#1858b3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="601" y="734" font-size="25" font-weight="500" fill="#334e68" text-anchor="start" class="c">unique_ptr&lt;SessionTransport&gt;</text>
+<text x="601" y="776" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">事件通过 callback 回到宿主</text>
+<path d="M820 516V602" fill="none" stroke="#1858b3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-start="url(#hasb)" />
+<rect x="786" y="541" width="68" height="35" fill="#f5f8fc" rx="7" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="820" y="566" font-size="23" font-weight="600" fill="#1858b3" text-anchor="middle" class="">成员</text>
+<path d="M281 804V901" fill="none" stroke="#1858b3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-start="url(#hasb)" />
+<rect x="191" y="834.5" width="180" height="35" fill="#f5f8fc" rx="7" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="281" y="859.5" font-size="23" font-weight="600" fill="#1858b3" text-anchor="middle" class="">持有 socket_</text>
+<path d="M820 804V901" fill="none" stroke="#1858b3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-start="url(#hasb)" />
+<rect x="738" y="834.5" width="164" height="35" fill="#f5f8fc" rx="7" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="820" y="859.5" font-size="23" font-weight="600" fill="#1858b3" text-anchor="middle" class="">持有扩展实现</text>
+<rect x="40" y="904" width="1020" height="304" fill="#ffffff" rx="17" stroke="#1858b3" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="42" y="906" width="1016" height="87" fill="#e7f0ff" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="61" y="938" font-size="23" font-weight="650" fill="#1858b3" text-anchor="start" class="">公共抽象类 · C++ 纯虚接口</text>
+<text x="61" y="975" font-size="31" font-weight="700" fill="#102a43" text-anchor="start" class="c">MaiIM::SessionTransport</text>
+<path d="M40 994h1020" fill="none" stroke="#1858b3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="60" y="1033" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">Handler(Event, detail)    连接、断开、消息、错误</text>
+<path d="M59 1057h982" fill="none" stroke="#557089" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="9 8"/>
+<text x="60" y="1096" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ start(configuration) → bool</text>
+<text x="60" y="1138" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ request(id, operation, body) → Status</text>
+<text x="60" y="1180" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ updateBearer(token) / setNodes(json) / stop()</text>
+<path d="M281 1325V1211" fill="none" stroke="#087463" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ist)" />
+<rect x="211" y="1250" width="140" height="35" fill="#f5f8fc" rx="7" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="281" y="1275" font-size="23" font-weight="600" fill="#087463" text-anchor="middle" class="">继承并实现</text>
+<path d="M820 1325V1211" fill="none" stroke="#a55213" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#isa)" stroke-dasharray="9 8"/>
+<rect x="750" y="1250" width="140" height="35" fill="#f5f8fc" rx="7" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="820" y="1275" font-size="23" font-weight="600" fill="#a55213" text-anchor="middle" class="">预留扩展位</text>
+<rect x="40" y="1327" width="482" height="304" fill="#ffffff" rx="17" stroke="#087463" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="42" y="1329" width="478" height="87" fill="#e0f6ed" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="61" y="1361" font-size="23" font-weight="650" fill="#087463" text-anchor="start" class="">现有实现 · C++</text>
+<text x="61" y="1398" font-size="31" font-weight="700" fill="#102a43" text-anchor="start" class="c">MaiIM::SessionClient</text>
+<path d="M40 1417h482" fill="none" stroke="#087463" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="60" y="1456" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">− mRuntime : Runtime</text>
+<path d="M59 1480h444" fill="none" stroke="#557089" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="9 8"/>
+<text x="60" y="1519" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">管理连接并接收服务端事件</text>
+<text x="60" y="1561" font-size="24" font-weight="500" fill="#334e68" text-anchor="start" class="">Runtime 持有 MaiSessionReplica</text>
+<text x="60" y="1603" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">本地合并、补收和逐项确认</text>
+<rect x="581" y="1327" width="479" height="283" fill="#ffffff" rx="17" stroke="#a55213" stroke-width="2.6" stroke-dasharray="10 8"/>
+<rect x="583" y="1329" width="475" height="87" fill="#fff1de" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="602" y="1361" font-size="23" font-weight="650" fill="#a55213" text-anchor="start" class="">未来实现 · 尚未接入</text>
+<text x="602" y="1398" font-size="31" font-weight="700" fill="#102a43" text-anchor="start" class="c">«可选»  其他 SDK</text>
+<path d="M581 1417h479" fill="none" stroke="#a55213" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="601" y="1456" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">需支持同账号 Session 寻址，</text>
+<text x="601" y="1498" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">还要支持多设备同步。</text>
+<text x="601" y="1540" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">暂不支持就明确返回，</text>
+<text x="601" y="1582" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">不改投另一台同名设备。</text>
+<rect x="40" y="1696" width="1020" height="145" fill="#e0f6ed" rx="18" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="63" y="1736" font-size="29" font-weight="700" fill="#087463" text-anchor="start" class="">例子   /   iPhone 向 Windows 的 Session 3 发输入</text>
+<text x="63" y="1779" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="">投递只交给 Session 3 的宿主执行。其他已授权设备只同步有权查看的消息。</text>
+<text x="63" y="1817" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="">request 返回 Queued 只代表本机已排队，执行状态由后续回执更新。</text>
+<text x="43" y="1963" font-size="23" font-weight="550" fill="#557089" text-anchor="start" class="">MaiChat  /  MaiIM     ·     客户端类与接口     ·     2026.12.26</text>
+<text x="965" y="1963" font-size="24" font-weight="650" fill="#102a43" text-anchor="start" class="">04 / 04</text>
+</svg>

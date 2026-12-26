@@ -989,8 +989,10 @@ Session 的每安装版本确认保留七天上限，Studio 仍受授权与一�
 
 ### 普通消息本地试验
 
-消息进程默认关闭自研普通消息。仅在隔离配置中设置 `MAIIM_CHAT_ENABLED=1`，需要测试群时由服务维护 `MAIIM_CHAT_GROUPS`，示例为 `{"trial":["user_a","user_b"]}`，各值为测试账号的 IM ID。群及成员须与客户端测试目录一致。尚未与正式群成员变更、禁言和退群事件同步，不能直接用于生产。单聊按账号服务的好友关系判定。工作站凭据不能当作普通登录使用。
+消息进程默认关闭自研普通消息。仅在隔离配置中设置 `MAIIM_CHAT_ENABLED=1`，需要测试群时由服务维护 `MAIIM_CHAT_GROUPS`，示例为 `{"trial":["user_a","user_b"]}`，各值为测试账号的 IM ID。预设群只供隔离联调。create-group 另可创建自研群，逐人核对已接受好友，groups 按当前登录返回群名录。尚未与正式群成员变更、禁言和退群事件同步，不能直接用于生产。单聊按账号服务的好友关系判定。工作站凭据不能当作普通登录使用。
 
 Qt 和 iOS 本地运行时显式设置 `MAICHAT_IM_TRANSPORT=maiim` 选择普通消息试验线路，默认保持腾讯。线路选择只作用于本次启动。授权账号向消息进程 `/v1/session-sync/im/{send,poll,ack,defer}` 发 POST 请求。发送体使用 operation、receiver、group_id、kind、content，身份由服务核定。重复操作和内容一致时返回原收据，内容不一致返回 409。试验消息及去重记录最长保留七天，收件按登录分别确认。仅对持久化完成的项确认，不以扫描位置代替确认。原有 Session 和工作站路由独立于普通消息试验选项。
 
-执行 `node --test services/auth/maiim-chat.test.js` 可以在内存库复测。生产开放前仍需接入正式群权限和账号数据清理流程、验证容量限制及联调各端，不能以本地测试替代。
+查询操作有 history、conversations、unread、mark-read 和 receipts。before 只接受本账号对应会话页内的消息 ID，through 为已读位置。upload 和 download 复用已有对象签发，客户端直传。消息服务只接收元数据及对象 ID。签发能力、前缀权限和存储生命周期需独立验证，消息历史有效期不保证对象仍可下载。
+
+执行 `node --test services/auth/maiim-chat*.test.js` 可以在内存库复测。将 MaiChat/MaiIM/tests/ChatRoundTrip.cpp 链接本机的 MaiIM 静态库，然后执行 `node services/auth/maiim-chat-roundtrip.js <本地测试程序路径>` 可对照两个账号的 SDK 请求与 SQLite 状态。生产开放前仍需接入正式群权限和账号数据清理流程、验证容量限制及联调各端，不能以本地测试替代。

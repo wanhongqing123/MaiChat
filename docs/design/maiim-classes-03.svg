@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="2000" viewBox="0 0 1100 2000"><title>跨账号请求怎样交给指定 Session</title><defs><marker id="b" markerWidth="11" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" stroke="#1858b3" fill="none" stroke-width="1.6"/></marker><marker id="isb" markerWidth="12" markerHeight="13" refX="11" refY="6" orient="auto"><path d="M1 1L11 6L1 11Z" stroke="#1858b3" fill="white" stroke-width="1.3"/></marker><marker id="hasb" markerWidth="13" markerHeight="10" refX="0" refY="5" orient="auto"><path d="M0 5L6 1L12 5L6 9Z" fill="#1858b3"/></marker><marker id="t" markerWidth="11" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" stroke="#087463" fill="none" stroke-width="1.6"/></marker><marker id="ist" markerWidth="12" markerHeight="13" refX="11" refY="6" orient="auto"><path d="M1 1L11 6L1 11Z" stroke="#087463" fill="white" stroke-width="1.3"/></marker><marker id="hast" markerWidth="13" markerHeight="10" refX="0" refY="5" orient="auto"><path d="M0 5L6 1L12 5L6 9Z" fill="#087463"/></marker><marker id="a" markerWidth="11" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" stroke="#a55213" fill="none" stroke-width="1.6"/></marker><marker id="isa" markerWidth="12" markerHeight="13" refX="11" refY="6" orient="auto"><path d="M1 1L11 6L1 11Z" stroke="#a55213" fill="white" stroke-width="1.3"/></marker><marker id="hasa" markerWidth="13" markerHeight="10" refX="0" refY="5" orient="auto"><path d="M0 5L6 1L12 5L6 9Z" fill="#a55213"/></marker><marker id="p" markerWidth="11" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" stroke="#6844a0" fill="none" stroke-width="1.6"/></marker><marker id="isp" markerWidth="12" markerHeight="13" refX="11" refY="6" orient="auto"><path d="M1 1L11 6L1 11Z" stroke="#6844a0" fill="white" stroke-width="1.3"/></marker><marker id="hasp" markerWidth="13" markerHeight="10" refX="0" refY="5" orient="auto"><path d="M0 5L6 1L12 5L6 9Z" fill="#6844a0"/></marker><marker id="s" markerWidth="11" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" stroke="#557089" fill="none" stroke-width="1.6"/></marker><marker id="iss" markerWidth="12" markerHeight="13" refX="11" refY="6" orient="auto"><path d="M1 1L11 6L1 11Z" stroke="#557089" fill="white" stroke-width="1.3"/></marker><marker id="hass" markerWidth="13" markerHeight="10" refX="0" refY="5" orient="auto"><path d="M0 5L6 1L12 5L6 9Z" fill="#557089"/></marker></defs><style>text{font-family:"PingFang SC","Microsoft YaHei",sans-serif}.c{font-family:Menlo,Consolas,"PingFang SC",monospace}</style>
+<rect x="0" y="0" width="1100" height="2000" fill="#f5f8fc" rx="0" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="0" y="0" width="1100" height="181" fill="#102a43" rx="0" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="43" y="43" font-size="25" font-weight="650" fill="#a8cfef" text-anchor="start" class="">麦作  /  IM 客户端架构       03    /    04</text>
+<text x="43" y="108" font-size="49" font-weight="750" fill="#ffffff" text-anchor="start" class="">跨账号请求怎样交给指定 Session</text>
+<text x="44" y="154" font-size="26" font-weight="500" fill="#d6e8fc" text-anchor="start" class="">A → B 走单聊。B 的麦作负责转交，新版 MaiStudio 仍只接 MaiIM。</text>
+<path d="M48 230h57" fill="none" stroke="#557089" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#s)" />
+<text x="120" y="239" font-size="24" font-weight="500" fill="#557089" text-anchor="start" class="">调用</text>
+<path d="M236 230h64" fill="none" stroke="#557089" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-start="url(#hass)" />
+<text x="318" y="239" font-size="24" font-weight="500" fill="#557089" text-anchor="start" class="">持有</text>
+<path d="M440 230h59" fill="none" stroke="#557089" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#iss)" />
+<text x="519" y="239" font-size="24" font-weight="500" fill="#557089" text-anchor="start" class="">继承</text>
+<path d="M646 230h55" fill="none" stroke="#a55213" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#a)" stroke-dasharray="9 8"/>
+<text x="722" y="239" font-size="24" font-weight="500" fill="#a55213" text-anchor="start" class="">待接入</text>
+<text x="866" y="239" font-size="24" font-weight="500" fill="#557089" text-anchor="start" class="">+ 公开   − 内部</text>
+<rect x="40" y="275" width="482" height="241" fill="#ffffff" rx="17" stroke="#1858b3" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="42" y="277" width="478" height="87" fill="#e7f0ff" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="61" y="309" font-size="23" font-weight="650" fill="#1858b3" text-anchor="start" class="">发送方 A · 麦作</text>
+<text x="61" y="346" font-size="31" font-weight="700" fill="#102a43" text-anchor="start" class="c">RemoteIMApplication</text>
+<path d="M40 365h482" fill="none" stroke="#1858b3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="60" y="404" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ sendCustomMessage(...)</text>
+<text x="60" y="446" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">创建带 requestID 的协议包</text>
+<text x="60" y="488" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">外层接收人填 B 的用户 ID</text>
+<rect x="581" y="275" width="479" height="241" fill="#ffffff" rx="17" stroke="#1858b3" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="583" y="277" width="475" height="87" fill="#e7f0ff" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="602" y="309" font-size="23" font-weight="650" fill="#1858b3" text-anchor="start" class="">接收方 B · 麦作</text>
+<text x="602" y="346" font-size="31" font-weight="700" fill="#102a43" text-anchor="start" class="c">RemoteIMApplication</text>
+<path d="M581 365h479" fill="none" stroke="#1858b3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="601" y="404" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ setCustomReceiver(...)</text>
+<text x="601" y="446" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">传入实际发件人和协议数据</text>
+<text x="601" y="488" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">自定义包不当普通文字展示</text>
+<path d="M522 419H578" fill="none" stroke="#1858b3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#b)" />
+<path d="M281 516v48H820v-46" fill="none" stroke="#1858b3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="343" y="548" width="418" height="35" fill="#f5f8fc" rx="7" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="552" y="573" font-size="23" font-weight="600" fill="#1858b3" text-anchor="middle" class="">公共单聊接口   ·   腾讯或 MaiIM</text>
+<path d="M820 565V657" fill="none" stroke="#a55213" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#a)" stroke-dasharray="9 8"/>
+<rect x="714" y="593" width="212" height="35" fill="#f5f8fc" rx="7" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="820" y="618" font-size="23" font-weight="600" fill="#a55213" text-anchor="middle" class="">业务接收者待注册</text>
+<rect x="40" y="660" width="1020" height="304" fill="#ffffff" rx="17" stroke="#a55213" stroke-width="2.6" stroke-dasharray="10 8"/>
+<rect x="42" y="662" width="1016" height="87" fill="#fff1de" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="61" y="694" font-size="23" font-weight="650" fill="#a55213" text-anchor="start" class="">策略代码已测试 · 尚未接入正式转交</text>
+<text x="61" y="731" font-size="31" font-weight="700" fill="#102a43" text-anchor="start" class="c">MaiSessionRelay  /  plan · admit</text>
+<path d="M40 750h1020" fill="none" stroke="#a55213" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="60" y="789" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">Grant         发送人、接收人、共享引用、授权代次、有效期、转交安装</text>
+<text x="60" y="831" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">Delivery      实际来源、本机账号和安装、请求 ID、实际线路、是否实时输入</text>
+<path d="M59 855h982" fill="none" stroke="#557089" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="9 8"/>
+<text x="60" y="894" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ plan(policy, state, pinned) → Decision</text>
+<text x="60" y="936" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ admit(grant, delivery, expected, now) → Admission</text>
+<path d="M550 964V1060" fill="none" stroke="#a55213" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#a)" stroke-dasharray="9 8"/>
+<rect x="420" y="994" width="260" height="35" fill="#f5f8fc" rx="7" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="550" y="1019" font-size="23" font-weight="600" fill="#a55213" text-anchor="middle" class="">仅指定安装可申请执行</text>
+<rect x="40" y="1063" width="1020" height="241" fill="#ffffff" rx="17" stroke="#a55213" stroke-width="2.6" stroke-dasharray="10 8"/>
+<rect x="42" y="1065" width="1016" height="87" fill="#fff1de" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="61" y="1097" font-size="23" font-weight="650" fill="#a55213" text-anchor="start" class="">待实现 · B 侧持久化认领与回程关联</text>
+<text x="61" y="1134" font-size="31" font-weight="700" fill="#102a43" text-anchor="start" class="c">«业务职责»  请求记录</text>
+<path d="M40 1153h1020" fill="none" stroke="#a55213" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="60" y="1192" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">唯一键为 B 账号、A 账号、原请求 ID。两条线路共用同一份记录。</text>
+<text x="60" y="1234" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">匹配授权和原始内容后，关联 B 的安装、Session、转交消息 ID。</text>
+<text x="60" y="1276" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">结果按原 ID 回 A。历史、副本、进度和回执都不能触发下一次执行。</text>
+<path d="M550 1304v30H281v73" fill="none" stroke="#a55213" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#a)" stroke-dasharray="9 8"/>
+<path d="M550 1334H821v73" fill="none" stroke="#a55213" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#a)" stroke-dasharray="9 8"/>
+<rect x="166" y="1341" width="230" height="35" fill="#f5f8fc" rx="7" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="281" y="1366" font-size="23" font-weight="600" fill="#a55213" text-anchor="middle" class="">目标是 B 的工作站</text>
+<rect x="694" y="1341" width="254" height="35" fill="#f5f8fc" rx="7" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="821" y="1366" font-size="23" font-weight="600" fill="#a55213" text-anchor="middle" class="">目标是 B 的麦作会话</text>
+<rect x="40" y="1411" width="482" height="241" fill="#ffffff" rx="17" stroke="#087463" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="42" y="1413" width="478" height="87" fill="#e0f6ed" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="61" y="1445" font-size="23" font-weight="650" fill="#087463" text-anchor="start" class="">已有 · 工作站路径</text>
+<text x="61" y="1482" font-size="31" font-weight="700" fill="#102a43" text-anchor="start" class="c">StudioSessions</text>
+<path d="M40 1501h482" fill="none" stroke="#087463" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="60" y="1540" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">− sendToDevice(...)</text>
+<text x="60" y="1582" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">− drive(step, path, done)</text>
+<text x="60" y="1624" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">通过 MaiIM::Client 发往宿主</text>
+<rect x="581" y="1411" width="479" height="241" fill="#ffffff" rx="17" stroke="#087463" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="583" y="1413" width="475" height="87" fill="#e0f6ed" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="602" y="1445" font-size="23" font-weight="650" fill="#087463" text-anchor="start" class="">已有 · 创作中心和连接器</text>
+<text x="602" y="1482" font-size="31" font-weight="700" fill="#102a43" text-anchor="start" class="c">SessionTransport</text>
+<path d="M581 1501h479" fill="none" stroke="#087463" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="601" y="1540" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ request(id, op, body)</text>
+<text x="601" y="1582" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">按当前会话授权定向投递</text>
+<text x="601" y="1624" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">详情见第 4 张</text>
+<rect x="40" y="1704" width="1020" height="145" fill="#fff1de" rx="18" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="63" y="1744" font-size="29" font-weight="700" fill="#a55213" text-anchor="start" class="">怎样判断已经执行</text>
+<text x="63" y="1787" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="">发送被服务端受理、B 收到消息、目标开始执行、返回结果是不同事件。</text>
+<text x="63" y="1825" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="">这两条底层路径已有实现。橙色部分未贯通，尚不能验收跨账号自动执行。</text>
+<text x="43" y="1963" font-size="23" font-weight="550" fill="#557089" text-anchor="start" class="">MaiChat  /  MaiIM     ·     客户端类与接口     ·     2026.12.26</text>
+<text x="965" y="1963" font-size="24" font-weight="650" fill="#102a43" text-anchor="start" class="">03 / 04</text>
+</svg>

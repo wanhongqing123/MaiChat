@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="2000" viewBox="0 0 1100 2000"><title>公共层以下  /  谁来实现接口</title><defs><marker id="b" markerWidth="11" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" stroke="#1858b3" fill="none" stroke-width="1.6"/></marker><marker id="isb" markerWidth="12" markerHeight="13" refX="11" refY="6" orient="auto"><path d="M1 1L11 6L1 11Z" stroke="#1858b3" fill="white" stroke-width="1.3"/></marker><marker id="hasb" markerWidth="13" markerHeight="10" refX="0" refY="5" orient="auto"><path d="M0 5L6 1L12 5L6 9Z" fill="#1858b3"/></marker><marker id="t" markerWidth="11" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" stroke="#087463" fill="none" stroke-width="1.6"/></marker><marker id="ist" markerWidth="12" markerHeight="13" refX="11" refY="6" orient="auto"><path d="M1 1L11 6L1 11Z" stroke="#087463" fill="white" stroke-width="1.3"/></marker><marker id="hast" markerWidth="13" markerHeight="10" refX="0" refY="5" orient="auto"><path d="M0 5L6 1L12 5L6 9Z" fill="#087463"/></marker><marker id="a" markerWidth="11" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" stroke="#a55213" fill="none" stroke-width="1.6"/></marker><marker id="isa" markerWidth="12" markerHeight="13" refX="11" refY="6" orient="auto"><path d="M1 1L11 6L1 11Z" stroke="#a55213" fill="white" stroke-width="1.3"/></marker><marker id="hasa" markerWidth="13" markerHeight="10" refX="0" refY="5" orient="auto"><path d="M0 5L6 1L12 5L6 9Z" fill="#a55213"/></marker><marker id="p" markerWidth="11" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" stroke="#6844a0" fill="none" stroke-width="1.6"/></marker><marker id="isp" markerWidth="12" markerHeight="13" refX="11" refY="6" orient="auto"><path d="M1 1L11 6L1 11Z" stroke="#6844a0" fill="white" stroke-width="1.3"/></marker><marker id="hasp" markerWidth="13" markerHeight="10" refX="0" refY="5" orient="auto"><path d="M0 5L6 1L12 5L6 9Z" fill="#6844a0"/></marker><marker id="s" markerWidth="11" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" stroke="#557089" fill="none" stroke-width="1.6"/></marker><marker id="iss" markerWidth="12" markerHeight="13" refX="11" refY="6" orient="auto"><path d="M1 1L11 6L1 11Z" stroke="#557089" fill="white" stroke-width="1.3"/></marker><marker id="hass" markerWidth="13" markerHeight="10" refX="0" refY="5" orient="auto"><path d="M0 5L6 1L12 5L6 9Z" fill="#557089"/></marker></defs><style>text{font-family:"PingFang SC","Microsoft YaHei",sans-serif}.c{font-family:Menlo,Consolas,"PingFang SC",monospace}</style>
+<rect x="0" y="0" width="1100" height="2000" fill="#f5f8fc" rx="0" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="0" y="0" width="1100" height="181" fill="#102a43" rx="0" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="43" y="43" font-size="25" font-weight="650" fill="#a8cfef" text-anchor="start" class="">麦作  /  公共 IM 架构方案       03    /    03</text>
+<text x="43" y="108" font-size="49" font-weight="750" fill="#ffffff" text-anchor="start" class="">公共层以下  /  谁来实现接口</text>
+<text x="44" y="154" font-size="26" font-weight="500" fill="#d6e8fc" text-anchor="start" class="">应用启动时只装配一次。配置变更在下次启动时生效，重连不会更换实现。</text>
+<path d="M48 230h57" fill="none" stroke="#557089" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#s)" />
+<text x="120" y="239" font-size="24" font-weight="500" fill="#557089" text-anchor="start" class="">依赖</text>
+<path d="M236 230h64" fill="none" stroke="#557089" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-start="url(#hass)" />
+<text x="318" y="239" font-size="24" font-weight="500" fill="#557089" text-anchor="start" class="">组合</text>
+<path d="M440 230h59" fill="none" stroke="#557089" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#iss)" stroke-dasharray="9 8"/>
+<text x="519" y="239" font-size="24" font-weight="500" fill="#557089" text-anchor="start" class="">实现</text>
+<path d="M646 230h55" fill="none" stroke="#087463" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="9 8"/>
+<text x="722" y="239" font-size="24" font-weight="500" fill="#087463" text-anchor="start" class="">分层边界</text>
+<text x="866" y="239" font-size="24" font-weight="500" fill="#557089" text-anchor="start" class="">+ 公开   − 内部</text>
+<rect x="40" y="278" width="1020" height="199" fill="#ffffff" rx="17" stroke="#1858b3" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="42" y="280" width="1016" height="87" fill="#e7f0ff" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="61" y="312" font-size="23" font-weight="650" fill="#1858b3" text-anchor="start" class="">«interface»   业务只接收这个对象</text>
+<text x="61" y="349" font-size="31" font-weight="700" fill="#102a43" text-anchor="start" class="c">IIMClient</text>
+<path d="M40 368h1020" fill="none" stroke="#1858b3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="60" y="407" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ Messages() / Conversations() / Friends() / Groups()</text>
+<text x="60" y="449" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ Sessions() / Events() / GetCapabilities(target)</text>
+<path d="M281 598V481" fill="none" stroke="#1858b3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#isb)" stroke-dasharray="9 8"/>
+<rect x="199" y="528" width="164" height="35" fill="#f5f8fc" rx="7" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="281" y="553" font-size="23" font-weight="600" fill="#1858b3" text-anchor="middle" class="">实现公共入口</text>
+<path d="M40 539H124M444 539H1060" fill="none" stroke="#087463" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="9 8"/>
+<rect x="605" y="514" width="332" height="35" fill="#f5f8fc" rx="7" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="771" y="539" font-size="23" font-weight="600" fill="#087463" text-anchor="middle" class="">以下仅启动装配与实现层可见</text>
+<rect x="40" y="600" width="470" height="304" fill="#ffffff" rx="17" stroke="#1858b3" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="42" y="602" width="466" height="87" fill="#e7f0ff" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="61" y="634" font-size="23" font-weight="650" fill="#1858b3" text-anchor="start" class="">«class»   对外统一实现</text>
+<text x="61" y="671" font-size="31" font-weight="700" fill="#102a43" text-anchor="start" class="c">IMClient</text>
+<path d="M40 690h470" fill="none" stroke="#1858b3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="60" y="729" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">− chat : IChatProvider</text>
+<text x="60" y="771" font-size="24" font-weight="500" fill="#334e68" text-anchor="start" class="c">− session : ISessionProvider</text>
+<path d="M59 795h432" fill="none" stroke="#557089" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="9 8"/>
+<text x="60" y="834" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">统一消息模型、回调、错误</text>
+<text x="60" y="876" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">无对应能力时返回不支持</text>
+<rect x="590" y="600" width="470" height="283" fill="#ffffff" rx="17" stroke="#557089" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="592" y="602" width="466" height="87" fill="#e8eef5" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="611" y="634" font-size="23" font-weight="650" fill="#557089" text-anchor="start" class="">«factory»   启动时执行一次</text>
+<text x="611" y="671" font-size="31" font-weight="700" fill="#102a43" text-anchor="start" class="c">IMClientFactory</text>
+<path d="M590 690h470" fill="none" stroke="#557089" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="610" y="729" font-size="24" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ Create(config) → IIMClient</text>
+<text x="610" y="771" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">读取启动配置、构造实现</text>
+<text x="610" y="813" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">绑定本次运行的提供者</text>
+<text x="610" y="855" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">不向业务暴露切换方法</text>
+<path d="M590 740H514" fill="none" stroke="#557089" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#s)" />
+<path d="M275 904V1010" fill="none" stroke="#1858b3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-start="url(#hasb)" />
+<path d="M421 904v51H825v55" fill="none" stroke="#087463" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-start="url(#hast)" />
+<rect x="239" y="941" width="68" height="35" fill="#f5f8fc" rx="7" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="273" y="966" font-size="23" font-weight="600" fill="#1858b3" text-anchor="middle" class="">持有</text>
+<rect x="626" y="930" width="68" height="35" fill="#f5f8fc" rx="7" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="660" y="955" font-size="23" font-weight="600" fill="#087463" text-anchor="middle" class="">持有</text>
+<rect x="40" y="1012" width="470" height="283" fill="#ffffff" rx="17" stroke="#1858b3" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="42" y="1014" width="466" height="87" fill="#e7f0ff" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="61" y="1046" font-size="23" font-weight="650" fill="#1858b3" text-anchor="start" class="">«interface»   普通 IM 能力</text>
+<text x="61" y="1083" font-size="31" font-weight="700" fill="#102a43" text-anchor="start" class="c">IChatProvider</text>
+<path d="M40 1102h470" fill="none" stroke="#1858b3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="60" y="1141" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ SendMessage(...)</text>
+<text x="60" y="1183" font-size="25" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ GetHistoryMessageList(...)</text>
+<text x="60" y="1225" font-size="24" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ AddAdvancedMsgListener(...)</text>
+<text x="60" y="1267" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">会话、好友、群和回执</text>
+<rect x="590" y="1012" width="470" height="283" fill="#ffffff" rx="17" stroke="#087463" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="592" y="1014" width="466" height="87" fill="#e0f6ed" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="611" y="1046" font-size="23" font-weight="650" fill="#087463" text-anchor="start" class="">«interface»   同账号会话能力</text>
+<text x="611" y="1083" font-size="31" font-weight="700" fill="#102a43" text-anchor="start" class="c">ISessionProvider</text>
+<path d="M590 1102h470" fill="none" stroke="#087463" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="610" y="1141" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ ListSessions(...)</text>
+<text x="610" y="1183" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ SendInput(...)</text>
+<text x="610" y="1225" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ Subscribe(...)</text>
+<text x="610" y="1267" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ Resume(...)</text>
+<path d="M192 1444V1298" fill="none" stroke="#6844a0" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#isp)" stroke-dasharray="9 8"/>
+<path d="M545 1444V1367H398V1298" fill="none" stroke="#087463" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ist)" stroke-dasharray="9 8"/>
+<path d="M611 1444V1367H708V1298" fill="none" stroke="#087463" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ist)" stroke-dasharray="9 8"/>
+<path d="M929 1444V1298" fill="none" stroke="#557089" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#iss)" stroke-dasharray="9 8"/>
+<rect x="158" y="1368" width="68" height="35" fill="#f5f8fc" rx="7" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="192" y="1393" font-size="23" font-weight="600" fill="#6844a0" text-anchor="middle" class="">实现</text>
+<rect x="440" y="1309" width="212" height="35" fill="#f5f8fc" rx="7" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="546" y="1334" font-size="23" font-weight="600" fill="#087463" text-anchor="middle" class="">同时实现两种能力</text>
+<rect x="871" y="1368" width="116" height="35" fill="#f5f8fc" rx="7" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="929" y="1393" font-size="23" font-weight="600" fill="#557089" text-anchor="middle" class="">未来扩展</text>
+<rect x="40" y="1447" width="305" height="241" fill="#ffffff" rx="17" stroke="#6844a0" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="42" y="1449" width="301" height="87" fill="#f0ebff" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="61" y="1481" font-size="23" font-weight="650" fill="#6844a0" text-anchor="start" class="">腾讯实现</text>
+<text x="61" y="1518" font-size="31" font-weight="700" fill="#102a43" text-anchor="start" class="c">TencentAdapter</text>
+<path d="M40 1537h305" fill="none" stroke="#6844a0" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="60" y="1576" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">调用腾讯 IM SDK</text>
+<text x="60" y="1618" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">处理普通 IM</text>
+<text x="60" y="1660" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">不接同账号会话</text>
+<rect x="373" y="1447" width="354" height="241" fill="#ffffff" rx="17" stroke="#087463" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="375" y="1449" width="350" height="87" fill="#e0f6ed" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="394" y="1481" font-size="23" font-weight="650" fill="#087463" text-anchor="start" class="">自研实现</text>
+<text x="394" y="1518" font-size="31" font-weight="700" fill="#102a43" text-anchor="start" class="c">MaiIMProvider</text>
+<path d="M373 1537h354" fill="none" stroke="#087463" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="393" y="1576" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">直接实现公共契约</text>
+<text x="393" y="1618" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">普通 IM 和 Session</text>
+<text x="393" y="1660" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">复用一套消息核心</text>
+<rect x="755" y="1447" width="305" height="241" fill="#ffffff" rx="17" stroke="#557089" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="757" y="1449" width="301" height="87" fill="#e8eef5" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="776" y="1481" font-size="23" font-weight="650" fill="#557089" text-anchor="start" class="">扩展示例</text>
+<text x="776" y="1518" font-size="31" font-weight="700" fill="#102a43" text-anchor="start" class="c">OtherProvider</text>
+<path d="M755 1537h305" fill="none" stroke="#557089" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="775" y="1576" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">仅在支持时接入</text>
+<text x="775" y="1618" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">按能力实现接口</text>
+<text x="775" y="1660" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">无需修改业务</text>
+<rect x="40" y="1730" width="1020" height="145" fill="#e7f0ff" rx="18" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="63" y="1770" font-size="29" font-weight="700" fill="#1858b3" text-anchor="start" class="">线路选择与业务分离</text>
+<text x="63" y="1813" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="">普通 IM 及跨账号单聊可选腾讯或自研。同账号会话目前固定用自研。</text>
+<text x="63" y="1851" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="">不自动跨线路重发。换供应商只改装配和底层实现，业务仍使用 IIMClient。</text>
+<text x="43" y="1963" font-size="23" font-weight="550" fill="#557089" text-anchor="start" class="">目标类图   ·   接口名为设计建议   ·   2026.12.26</text>
+<text x="965" y="1963" font-size="24" font-weight="650" fill="#102a43" text-anchor="start" class="">03 / 03</text>
+</svg>

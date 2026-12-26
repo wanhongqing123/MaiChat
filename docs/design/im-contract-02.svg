@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="2000" viewBox="0 0 1100 2000"><title>公共数据类型  /  消息与会话</title><defs><marker id="b" markerWidth="11" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" stroke="#1858b3" fill="none" stroke-width="1.6"/></marker><marker id="isb" markerWidth="12" markerHeight="13" refX="11" refY="6" orient="auto"><path d="M1 1L11 6L1 11Z" stroke="#1858b3" fill="white" stroke-width="1.3"/></marker><marker id="hasb" markerWidth="13" markerHeight="10" refX="0" refY="5" orient="auto"><path d="M0 5L6 1L12 5L6 9Z" fill="#1858b3"/></marker><marker id="t" markerWidth="11" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" stroke="#087463" fill="none" stroke-width="1.6"/></marker><marker id="ist" markerWidth="12" markerHeight="13" refX="11" refY="6" orient="auto"><path d="M1 1L11 6L1 11Z" stroke="#087463" fill="white" stroke-width="1.3"/></marker><marker id="hast" markerWidth="13" markerHeight="10" refX="0" refY="5" orient="auto"><path d="M0 5L6 1L12 5L6 9Z" fill="#087463"/></marker><marker id="a" markerWidth="11" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" stroke="#a55213" fill="none" stroke-width="1.6"/></marker><marker id="isa" markerWidth="12" markerHeight="13" refX="11" refY="6" orient="auto"><path d="M1 1L11 6L1 11Z" stroke="#a55213" fill="white" stroke-width="1.3"/></marker><marker id="hasa" markerWidth="13" markerHeight="10" refX="0" refY="5" orient="auto"><path d="M0 5L6 1L12 5L6 9Z" fill="#a55213"/></marker><marker id="p" markerWidth="11" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" stroke="#6844a0" fill="none" stroke-width="1.6"/></marker><marker id="isp" markerWidth="12" markerHeight="13" refX="11" refY="6" orient="auto"><path d="M1 1L11 6L1 11Z" stroke="#6844a0" fill="white" stroke-width="1.3"/></marker><marker id="hasp" markerWidth="13" markerHeight="10" refX="0" refY="5" orient="auto"><path d="M0 5L6 1L12 5L6 9Z" fill="#6844a0"/></marker><marker id="s" markerWidth="11" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" stroke="#557089" fill="none" stroke-width="1.6"/></marker><marker id="iss" markerWidth="12" markerHeight="13" refX="11" refY="6" orient="auto"><path d="M1 1L11 6L1 11Z" stroke="#557089" fill="white" stroke-width="1.3"/></marker><marker id="hass" markerWidth="13" markerHeight="10" refX="0" refY="5" orient="auto"><path d="M0 5L6 1L12 5L6 9Z" fill="#557089"/></marker></defs><style>text{font-family:"PingFang SC","Microsoft YaHei",sans-serif}.c{font-family:Menlo,Consolas,"PingFang SC",monospace}</style>
+<rect x="0" y="0" width="1100" height="2000" fill="#f5f8fc" rx="0" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="0" y="0" width="1100" height="181" fill="#102a43" rx="0" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="43" y="43" font-size="25" font-weight="650" fill="#a8cfef" text-anchor="start" class="">麦作  /  公共 IM 架构方案       02    /    03</text>
+<text x="43" y="108" font-size="49" font-weight="750" fill="#ffffff" text-anchor="start" class="">公共数据类型  /  消息与会话</text>
+<text x="44" y="154" font-size="26" font-weight="500" fill="#d6e8fc" text-anchor="start" class="">业务只传账号、会话地址和内容，接收统一回执，不接触任何第三方类型。</text>
+<path d="M48 230h57" fill="none" stroke="#557089" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#s)" />
+<text x="120" y="239" font-size="24" font-weight="500" fill="#557089" text-anchor="start" class="">依赖</text>
+<path d="M236 230h64" fill="none" stroke="#557089" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-start="url(#hass)" />
+<text x="318" y="239" font-size="24" font-weight="500" fill="#557089" text-anchor="start" class="">组合</text>
+<path d="M440 230h59" fill="none" stroke="#557089" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#iss)" stroke-dasharray="9 8"/>
+<text x="519" y="239" font-size="24" font-weight="500" fill="#557089" text-anchor="start" class="">实现</text>
+<path d="M646 230h55" fill="none" stroke="#087463" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="9 8"/>
+<text x="722" y="239" font-size="24" font-weight="500" fill="#087463" text-anchor="start" class="">分层边界</text>
+<text x="866" y="239" font-size="24" font-weight="500" fill="#557089" text-anchor="start" class="">+ 公开   − 内部</text>
+<rect x="40" y="282" width="482" height="283" fill="#ffffff" rx="17" stroke="#1858b3" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="42" y="284" width="478" height="87" fill="#e7f0ff" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="61" y="316" font-size="23" font-weight="650" fill="#1858b3" text-anchor="start" class="">«interface»  普通单聊、群聊</text>
+<text x="61" y="353" font-size="31" font-weight="700" fill="#102a43" text-anchor="start" class="c">IMessageManager</text>
+<path d="M40 372h482" fill="none" stroke="#1858b3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="60" y="411" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ CreateTextMessage(text)</text>
+<text x="60" y="453" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ CreateCustomMessage(data)</text>
+<text x="60" y="495" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ SendMessage(msg, userID,</text>
+<text x="60" y="537" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">             groupID, cb)</text>
+<rect x="578" y="282" width="482" height="283" fill="#ffffff" rx="17" stroke="#087463" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="580" y="284" width="478" height="87" fill="#e0f6ed" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="599" y="316" font-size="23" font-weight="650" fill="#087463" text-anchor="start" class="">«interface»  同账号操作</text>
+<text x="599" y="353" font-size="31" font-weight="700" fill="#102a43" text-anchor="start" class="c">ISessionManager</text>
+<path d="M578 372h482" fill="none" stroke="#087463" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="598" y="411" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ SendInput(to, msg, cb)</text>
+<text x="598" y="453" font-size="24" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ SendFrom(from, to, msg, cb)</text>
+<text x="598" y="495" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ Subscribe(to, listener)</text>
+<text x="598" y="537" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ GetReceipt(requestID)</text>
+<path d="M281 565V666" fill="none" stroke="#1858b3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#b)" />
+<rect x="223" y="597.5" width="116" height="35" fill="#f5f8fc" rx="7" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="281" y="622.5" font-size="23" font-weight="600" fill="#1858b3" text-anchor="middle" class="">创建内容</text>
+<path d="M819 565V666" fill="none" stroke="#087463" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#t)" />
+<rect x="737" y="597.5" width="164" height="35" fill="#f5f8fc" rx="7" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="819" y="622.5" font-size="23" font-weight="600" fill="#087463" text-anchor="middle" class="">指定宿主会话</text>
+<rect x="40" y="668" width="482" height="325" fill="#ffffff" rx="17" stroke="#1858b3" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="42" y="670" width="478" height="87" fill="#e7f0ff" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="61" y="702" font-size="23" font-weight="650" fill="#1858b3" text-anchor="start" class="">«value»  消息草稿</text>
+<text x="61" y="739" font-size="31" font-weight="700" fill="#102a43" text-anchor="start" class="c">MessageDraft</text>
+<path d="M40 758h482" fill="none" stroke="#1858b3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="60" y="797" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">clientID  ·  本地稳定操作 ID</text>
+<text x="60" y="839" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">kind  ·  文字、自定义、媒体</text>
+<text x="60" y="881" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">text / data / attachment</text>
+<text x="60" y="923" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">quote  ·  可选的引用快照</text>
+<text x="60" y="965" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">创建时不需要 Session 地址</text>
+<rect x="578" y="668" width="482" height="325" fill="#ffffff" rx="17" stroke="#087463" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="580" y="670" width="478" height="87" fill="#e0f6ed" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="599" y="702" font-size="23" font-weight="650" fill="#087463" text-anchor="start" class="">«value»  同账号会话地址</text>
+<text x="599" y="739" font-size="31" font-weight="700" fill="#102a43" text-anchor="start" class="c">SessionAddress</text>
+<path d="M578 758h482" fill="none" stroke="#087463" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="598" y="797" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">installationID  ·  宿主安装</text>
+<text x="598" y="839" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">sessionID  ·  会话标识</text>
+<text x="598" y="881" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">epoch  ·  当前授权或会话代次</text>
+<text x="598" y="923" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">由账号目录解析具体地址</text>
+<text x="598" y="965" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">同名会话不可互相替代</text>
+<path d="M281 993V1090" fill="none" stroke="#1858b3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#b)" />
+<rect x="223" y="1023.5" width="116" height="35" fill="#f5f8fc" rx="7" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="281" y="1048.5" font-size="23" font-weight="600" fill="#1858b3" text-anchor="middle" class="">发送回调</text>
+<path d="M819 993V1090" fill="none" stroke="#087463" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#t)" />
+<rect x="761" y="1023.5" width="116" height="35" fill="#f5f8fc" rx="7" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="819" y="1048.5" font-size="23" font-weight="600" fill="#087463" text-anchor="middle" class="">业务事件</text>
+<rect x="40" y="1092" width="482" height="325" fill="#ffffff" rx="17" stroke="#1858b3" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="42" y="1094" width="478" height="87" fill="#e7f0ff" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="61" y="1126" font-size="23" font-weight="650" fill="#1858b3" text-anchor="start" class="">«callback»  一次发送</text>
+<text x="61" y="1163" font-size="31" font-weight="700" fill="#102a43" text-anchor="start" class="c">SendCallback</text>
+<path d="M40 1182h482" fill="none" stroke="#1858b3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="60" y="1221" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ OnProgress(percent)</text>
+<text x="60" y="1263" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ OnSuccess(receipt)</text>
+<text x="60" y="1305" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ OnError(code, detail)</text>
+<text x="60" y="1347" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">成功或失败只回调一次</text>
+<text x="60" y="1389" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">成功表示服务端已受理</text>
+<rect x="578" y="1092" width="482" height="325" fill="#ffffff" rx="17" stroke="#087463" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="580" y="1094" width="478" height="87" fill="#e0f6ed" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="599" y="1126" font-size="23" font-weight="650" fill="#087463" text-anchor="start" class="">«listener»  后续状态</text>
+<text x="599" y="1163" font-size="31" font-weight="700" fill="#102a43" text-anchor="start" class="c">ISessionListener</text>
+<path d="M578 1182h482" fill="none" stroke="#087463" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="598" y="1221" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ OnReceipt(requestID)</text>
+<text x="598" y="1263" font-size="24" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ OnProgress(requestID, state)</text>
+<text x="598" y="1305" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ OnResult(requestID, data)</text>
+<text x="598" y="1347" font-size="25" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ OnError(requestID, reason)</text>
+<text x="598" y="1389" font-size="27" font-weight="500" fill="#334e68" text-anchor="start" class="">只有宿主报告任务执行结果</text>
+<rect x="40" y="1477" width="1020" height="199" fill="#ffffff" rx="17" stroke="#1858b3" stroke-width="2.6" stroke-dasharray="none"/>
+<rect x="42" y="1479" width="1016" height="87" fill="#e7f0ff" rx="15" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="61" y="1511" font-size="23" font-weight="650" fill="#1858b3" text-anchor="start" class="">«listener»  统一收件事件   ·   由 IIMEvents 管理订阅</text>
+<text x="61" y="1548" font-size="31" font-weight="700" fill="#102a43" text-anchor="start" class="c">IMessageListener</text>
+<path d="M40 1567h1020" fill="none" stroke="#1858b3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="60" y="1606" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ OnRecvNewMessage(message)  /  OnMessageUpdated(id, changes)</text>
+<text x="60" y="1648" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="c">+ OnReadReceipts(receipts)  /  OnUnreadCountChanged(count)</text>
+<rect x="40" y="1724" width="1020" height="145" fill="#e0f6ed" rx="18" stroke="none" stroke-width="2.6" stroke-dasharray="none"/>
+<text x="63" y="1764" font-size="29" font-weight="700" fill="#087463" text-anchor="start" class="">跨账号的 Session 复用普通单聊</text>
+<text x="63" y="1807" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="">A 用 CreateCustomMessage 创建带共享引用的请求，SendMessage 发给 B。</text>
+<text x="63" y="1845" font-size="26" font-weight="500" fill="#334e68" text-anchor="start" class="">B 验权、去重后调用自己的 ISessionManager。A 不需要拿到 B 的设备目录。</text>
+<text x="43" y="1963" font-size="23" font-weight="550" fill="#557089" text-anchor="start" class="">目标类图   ·   接口名为设计建议   ·   2026.12.26</text>
+<text x="965" y="1963" font-size="24" font-weight="650" fill="#102a43" text-anchor="start" class="">02 / 03</text>
+</svg>

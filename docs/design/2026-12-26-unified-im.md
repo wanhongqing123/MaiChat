@@ -2,13 +2,19 @@
 
 2026-12-26 · 第一版 `30631da3a` · 第二版基线 `bd583cc08` · 本地接口试验，未启用跨账号执行
 
+## 公共抽象层与代码现状
+
+从业务调用侧阅读[公共接口](im-contract-01.svg)、[消息与事件](im-contract-02.svg)和[启动装配](im-contract-03.svg)。三张图是目标设计。IIMClient 及全部子接口尚未作为统一入口落地。工作站独立接口由 MaiStudio 协作者负责。
+
+现有结构按[发送入口](maiim-classes-01.svg)、[适配器](maiim-classes-02.svg)、[跨账号转交](maiim-classes-03.svg)、[同账号会话](maiim-classes-04.svg)查看。代码定位见 [MaiIM 目录](../../MaiChat/MaiIM/README.md)。这组图记录分层改造过程，后续 iOS 将会话句柄从 AIAssistantModel 抽到了 IMSessionProvider 的原生实现里。
+
 ## 本地开发进度与四种场景
 
 ![客户端类图](maiim-client-classes.svg)
 
 | 场景 | 公共调用 | 可选实现与限制 |
 | --- | --- | --- |
-| 普通 IM | 创建草稿，SendMessage 时传好友或群 | 默认腾讯。自研试验可发好友文字、自定义消息与测试群文字 |
+| 普通 IM | 创建草稿，SendMessage 时传好友或群 | 默认腾讯。自研试验覆盖好友文字、引用、自定义消息、附件与群文字。自定义回调的应用接入范围因端而异 |
 | 跨账号向 Session 发输入 | A 到 B 走 C2C 自定义消息，B 校验授权后按目标安装转交 | 外层可选腾讯或 MaiIM。新版 MaiStudio 仅接收 B 自己的 MaiIM 投递 |
 | Session 向 Session 发送 | 不同账号沿用上一行，另记请求来源。同账号通过 SessionTransport 定向请求 | 同账号仅装配 MaiIM。来源不会扩大目标授权范围 |
 | 同账号 Session 同步 | SessionTransport 收取时间线事件并补收 | 目前只装配 MaiIM。所有获准设备可以展示，仅指定宿主执行 |

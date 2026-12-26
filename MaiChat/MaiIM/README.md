@@ -4,6 +4,10 @@ Studio 的账号登录、设备授权和 UI 归宿主。此库处理消息创建
 
 ## 公共接口与线路
 
+- 通用发送入口为 [MessageManager](MaiIMMessageManager.h)，数据类型见 [MaiIMMessage.h](MaiIMMessage.h) 和 [MaiIMConversation.h](MaiIMConversation.h)。GroupManager 支持建群与列出加入的群。ConversationManager 查询会话页与总未读。历史、已读与回执查询由 MessageManager 提供。操作 ID 与远端 ID 分开，ACK 只抑制当前登录的重投。
+- Qt 的 [RemoteIMClient](../desktop/src/im/RemoteIMClient.h) 及 iOS 的 [RemoteIMClient](../ios/MaiChat/MaiChat/IM/RemoteIMClient.swift) 承担各平台现有抽象。[SessionTransport](SessionClient.h) 与 [IMSessionProvider](../ios/MaiChat/MaiChat/IM/IMSessionProvider.swift) 面向创作中心和连接器。目标 IIMClient 入口和具体实现仍有差异。
+- 进程第一次调用 maiim_chat_startup_route 时锁定普通聊天实现，之后修改偏好需完全退出并重启。默认腾讯。工作站授权和同账号 Session 不使用该偏好。
+
 [客户端类图](../../docs/design/maiim-client-classes.svg)中，应用装配时选择一个发送器。普通好友和群聊默认腾讯。调用方在创建时只提供内容，在发送时选择收件人。工作站协议和普通聊天各自检查消息类型。
 
 ```cpp
@@ -15,7 +19,7 @@ messages.SendMessage(message, recipientID, {}, callbacks);
 ```
 
 - [MaiIMMessage.h](MaiIMMessage.h) 定义草稿、投递收据、错误和回调。[MaiIMMessageManager.h](MaiIMMessageManager.h) 校验单聊和群聊地址互斥，确保同一次发送最多报告一个终态。回调在适配器完成线程上执行。
-- [MaiIMChat.h](MaiIMChat.h) 的 ChatTransport 接受登录作用域内的 POST 函数，支持好友文字、UTF-8 自定义消息和测试群文字。未实现的附件和引用必须在发送前拒绝。网络结果不确定时保留原操作 ID。
+- [MaiIMChat.h](MaiIMChat.h) 的 ChatTransport 接受登录作用域内的 POST 函数，支持好友文字、引用、UTF-8 自定义消息和群文字。传入 ChatTransfer 及摘要和字节数后支持图片、文件、语音和视频。单个对象最大 20 MiB。宿主负责校验传输前后的字节摘要。网络结果不确定时保留原操作 ID。
 - [MaiIMStudioClient.h](MaiIMStudioClient.h) 的 Client 负责工作站授权、收件、附件和确认。旧的三参数 CreateTextMessage 仍兼容，新代码使用 CreateSessionTextMessage 明示用途。
 - [MaiIMC.h](MaiIMC.h) 提供 C ABI，maiim_chat_create 只生成普通发送请求体，由宿主发送给同一账号消息服务。静态库分发时按引用顺序合并成单个 MaiIM.h，仓库内源码按职责拆分。独立的原生会话组件 [SessionClient.h](SessionClient.h) 通过 SessionTransport 承接创作中心和连接器，未随工作站静态库打包。
 - 目前没有等价实现腾讯的全部好友、群管理、漫游、未读、推送和媒体接口。自研聊天仍依赖原有联系人、群目录和登录流程。自定义消息承载的是应用数据，不能凭好友关系授权执行。
