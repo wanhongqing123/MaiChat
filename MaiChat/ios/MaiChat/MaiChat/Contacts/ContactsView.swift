@@ -563,6 +563,7 @@ private struct FriendProfileView: View {
     let userID: String
     let onMessage: () -> Void
     let onDeleted: () -> Void
+    @State private var showsSessionSharing = false
     @State private var showsDeleteConfirmation = false
     @State private var showsBlockConfirmation = false
     @State private var showsReport = false
@@ -617,6 +618,18 @@ private struct FriendProfileView: View {
                 }
                 .buttonStyle(FriendMessageButtonStyle())
                 .accessibilityIdentifier("friend-profile-message")
+
+                if let channel = appState.sessionSharing, appState.acceptedFriendIMIDs.contains(userID),
+                   !appState.blockedIMUserIDs.contains(userID) {
+                    Button("共享会话") { showsSessionSharing = true }
+                        .font(AppTypography.body)
+                        .accessibilityIdentifier("friend-profile-share-session")
+                        .sheet(isPresented: $showsSessionSharing) {
+                            NavigationStack {
+                                SharedSessionView(channel:channel,peer:userID,name:profile.displayName)
+                            }
+                        }
+                }
 
                 // 字体落在实际按钮标签上，避免原生 ButtonStyle 覆盖统一正文环境。
                 Button(role: .destructive) {
@@ -1177,5 +1190,115 @@ private struct EmptyContacts: View {
                 .foregroundStyle(RemoteIMStyle.textSecondary)
         }
         .frame(maxWidth: .infinity)
+    }
+}
+
+// A friend sees only the label deliberately shared with them. Only the owner
+// receives the target device and session list, never the other account.
+private struct SharedSessionView: View {
+    let channel: SessionSharing
+    let peer: String
+    let name: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var available: [RelayGrant] = []
+    @State private var shared: [RelayGrant] = []
+    @State private var targets: [AIRemoteSession] = []
+    @State private var selected: AIRemoteSession?
+    @State private var recipient: RelayGrant?
+    @State private var alias = ""
+    @State private var message = ""
+    @State private var status = ""
+    @State private var busy = false
+
+    var body: some View {
+        List {
+            Section("好友共享给我") {
+                if available.isEmpty { Text("暂无可用会话").foregroundStyle(.secondary) }
+                ForEach(available) { grant in
+                    Button(grant.label) { recipient = grant; message = "" }
+                }
+            }
+            Section("我共享给好友") {
+                ForEach(shared) { grant in
+                    HStack {
+                        Text(grant.label)
+                        Spacer()
+                        Button("撤销", role:.destructive) {
+                            perform("已撤销。已开始的任务不会自动停止。") {
+                                try await channel.revoke(peer:peer,grant:grant)
+                            }
+                        }
+                    }
+                }
+                if shared.isEmpty { Text("尚未授权").foregroundStyle(.secondary) }
+            }
+            Section {
+                ForEach(targets) { target in
+                    Button {
+                        alias = ""
+                        selected = target
+                    } label: {
+                        VStack(alignment:.leading) {
+                            Text(target.displayTitle)
+                            Text(target.deviceName).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if targets.isEmpty { Text("暂无在线的其他设备会话").foregroundStyle(.secondary) }
+            } header: { Text("选择要共享的会话") } footer: {
+                Text("授权后请保持本机在线。好友只能发送文字并收到该轮文字回复。")
+            }
+            if !status.isEmpty { Text(status).font(.callout) }
+        }
+        .disabled(busy)
+        .navigationTitle("共享会话")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { Button("完成") { dismiss() } }
+        .task { await refresh() }
+        .refreshable { await refresh() }
+        .alert("授权给" + name, isPresented: Binding(get:{selected != nil},set:{if !$0 { selected=nil }}),
+               presenting:selected) { room in
+            TextField("好友可见的别名",text:$alias)
+            Button("授权 15 分钟") {
+                let label = alias.trimmingCharacters(in:.whitespacesAndNewlines)
+                guard !label.isEmpty else { status = "请先填写会话别名"; return }
+                perform("已授权 15 分钟") { try await channel.grant(peer:peer,target:room,label:label) }
+            }
+            Button("取消",role:.cancel) {}
+        } message: { room in Text("允许好友向“" + room.displayTitle + "”发送文字并获得本轮回复。请只共享可信会话。") }
+        .alert("发送文字", isPresented: Binding(get:{recipient != nil},set:{if !$0 { recipient=nil }}),
+               presenting:recipient) { grant in
+            TextField("输入消息",text:$message)
+            Button("发送") {
+                let text = message.trimmingCharacters(in:.whitespacesAndNewlines)
+                guard !text.isEmpty else { status = "请先输入消息"; return }
+                perform("已提交，回执和结果将在私聊中显示。") { try await channel.send(peer:peer,grant:grant,text:text) }
+            }
+            Button("取消",role:.cancel) {}
+        } message: { grant in Text("由好友设备转交给“" + grant.label + "”。") }
+    }
+
+    private func refresh() async {
+        do {
+            let page = try await channel.grants(peer:peer)
+            available = page.grants ?? []
+            shared = page.mine ?? []
+            targets = try await channel.targets()
+        } catch {
+            targets = []
+            status = "暂时无法刷新授权，请检查连接。"
+        }
+    }
+    private func perform(_ success: String, _ work: @escaping @MainActor () async throws -> Void) {
+        guard !busy else { return }
+        busy = true
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                try await work()
+                status = success
+                await refresh()
+            } catch { status = "尚未确认，请先核对原请求，避免重复发送。" }
+        }
     }
 }

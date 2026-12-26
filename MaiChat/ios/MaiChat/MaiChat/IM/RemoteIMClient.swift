@@ -210,6 +210,8 @@ typealias IncomingStudioFile = (String, String, StudioFileEnvelope, @escaping St
 
 @MainActor
 protocol RemoteIMClient: AnyObject {
+    var onRelayPacket: ((String, Data) -> Void)? { get set }
+    func sendRelayPacket(login: String, peer: String, data: Data) async throws
     var onStudioFile: IncomingStudioFile? { get set }
     func sendStudioFile(login: String, to userID: String, data: Data, file: StudioFile) async throws
     var onStudioFrame: ((String, String, StudioSessionFrame) -> Void)? { get set }
@@ -280,6 +282,10 @@ protocol RemoteIMClient: AnyObject {
 }
 
 extension RemoteIMClient {
+    var onRelayPacket: ((String, Data) -> Void)? { get { nil } set {} }
+    func sendRelayPacket(login: String, peer: String, data: Data) async throws {
+        throw RemoteIMClientError.operationFailed(code: -1, description: "当前线路不支持会话转交")
+    }
     var onStudioFile: IncomingStudioFile? { get { nil } set {} }
     func sendStudioFile(login: String, to userID: String, data: Data, file: StudioFile) async throws {
         throw RemoteIMClientError.operationFailed(code: -1, description: "未连接腾讯 IM")

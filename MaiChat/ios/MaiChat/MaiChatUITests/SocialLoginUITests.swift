@@ -2,6 +2,34 @@
 import XCTest
 
 final class SocialLoginUITests: XCTestCase {
+    @MainActor func testRelayProfileRequiresExplicitStartupOption() {
+        continueAfterFailure = false
+        for enabled in [false, true] {
+            let app = XCUIApplication()
+            // The contact fixture supplies a real profile model without
+            // requiring the network-only block list from a logged-out SDK.
+            app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test", "--app-bars-layout-ui-test",
+                                   "--typography-ui-test", "--contacts-profile-ui-test"]
+            app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+            app.launchEnvironment["MAICHAT_SESSION_RELAY"] = enabled ? "1" : "0"
+            app.launch()
+            defer { app.terminate() }
+            let contacts = app.buttons["好友列表"]
+            XCTAssertTrue(contacts.waitForExistence(timeout: 20))
+            contacts.tap()
+            let peer = app.buttons["friend-profile-bars-peer-0"]
+            XCTAssertTrue(peer.waitForExistence(timeout: 8))
+            peer.tap()
+            XCTAssertTrue(app.buttons["friend-profile-message"].waitForExistence(timeout: 5))
+            XCTAssertEqual(app.buttons["friend-profile-share-session"].exists, enabled)
+            XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "IM 操作失败")).firstMatch.exists)
+            let capture = XCTAttachment(screenshot: app.screenshot())
+            capture.name = enabled ? "relay-profile-enabled" : "relay-profile-default"
+            capture.lifetime = .keepAlways
+            add(capture)
+        }
+    }
+
     @MainActor func testSessionBindingConsumesActivityAndApprovalWireV2() {
         continueAfterFailure = false
         let app = XCUIApplication()

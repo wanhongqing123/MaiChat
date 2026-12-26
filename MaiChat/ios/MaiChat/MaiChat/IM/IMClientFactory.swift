@@ -27,6 +27,9 @@ private struct PlatformMessages: IIMClient {
     func sendMessage(id: UUID, to peer: String, payload: ConversationPayload) async throws -> RemoteIMSendReceipt {
         try await client.sendMessage(to: peer, payload: payload)
     }
+    func sendCustomMessage(id: String, login: String, peer: String, data: Data) async throws {
+        try await client.sendRelayPacket(login: login, peer: peer, data: data)
+    }
     // The platform already publishes typed push callbacks and manages reads.
     func subscribe(_ sink: IMInboxSink) -> Task<Void, Never>? { nil }
     func supportsReadReceipt(for id: String) -> Bool { false }
@@ -45,6 +48,9 @@ private struct AccountMessages: IIMClient {
     func joinedGroups() async throws -> [RemoteIMGroup] { try await account.joinedChatGroups() }
     func sendMessage(id: UUID, to peer: String, payload: ConversationPayload) async throws -> RemoteIMSendReceipt {
         try await account.sendChat(id: id, to: peer, payload: payload)
+    }
+    func sendCustomMessage(id: String, login: String, peer: String, data: Data) async throws {
+        try await account.sendChatCustom(id: id, peer: peer, data: data)
     }
     func supportsReadReceipt(for id: String) -> Bool { id.hasPrefix("mi_") }
     func markRead(peer: String, group: String, through id: String) async throws {
@@ -77,6 +83,10 @@ private struct AccountMessages: IIMClient {
         guard item.id.hasPrefix("mi_"), item.created > 0,
               !item.sender.isEmpty, item.sender != owner, !RemoteDesktopSignal.isSignalText(item.content)
         else { return false }
+        if item.kind == "custom" {
+            guard item.group_id.isEmpty, item.receiver == owner, item.content.utf8.count <= 10000 else { return false }
+            return await sink.custom(item.sender, Data(item.content.utf8))
+        }
         if try await sink.contains(item.id) { return true }
         guard !Task.isCancelled, sink.owner() == owner else { return false }
         let created = Date(timeIntervalSince1970: Double(item.created)/1000)
@@ -116,5 +126,143 @@ private struct AccountMessages: IIMClient {
             }
         } else { return false }
         return try await sink.commit(item.id, item.sender, item.group_id, event)
+    }
+}
+
+struct RelayGrant: Codable, Identifiable, Sendable {
+    var id: String { share }
+    let share, label: String
+    let expires: Int64
+}
+
+struct RelayPacket: Codable, Sendable {
+    let ns, kind, share, id, text: String
+    let v: Int
+    let replyTo: String?
+}
+
+struct RelayRequest: Encodable, Sendable {
+    struct Target: Encodable, Sendable { let slot, login, session, epoch: String }
+    var peer: String?
+    var share: String?
+    var id: String?
+    var text: String?
+    var label: String?
+    var target: Target?
+    var allow_text_result: Bool?
+    var frame: RelayPacket?
+    var source_session: String?
+}
+
+struct RelayResponse: Decodable, Sendable {
+    struct Reply: Decodable, Sendable { let peer: String; let frame: RelayPacket }
+    var grants: [RelayGrant]?
+    var mine: [RelayGrant]?
+    var pending: [Reply]?
+    var frame: RelayPacket?
+    var accepted: Bool?
+    var display: Bool?
+    var replyTo: String?
+}
+
+@MainActor
+final class SessionSharing {
+    private let messages: any IIMClient
+    private let transport: String
+    private let account = MaiChatAuthClient.shared
+    private var task: Task<Void, Never>?
+    private var identity: ((String) -> String?)?
+    private var commit: ((String, String, String) async throws -> Bool)?
+    private var generation = 0
+
+    init?(messages: any IIMClient, platform: RemoteIMClient) {
+        guard ProcessInfo.processInfo.environment["MAICHAT_SESSION_RELAY"] == "1" else { return nil }
+        self.messages = messages
+        transport = maiim_chat_startup_route(nil) == MaiIMNative ? "maiim" : "tencent"
+        if transport == "tencent" {
+            platform.onRelayPacket = { [weak self] peer, data in
+                Task { @MainActor in _ = try? await self?.receive(peer, data) }
+            }
+        }
+    }
+
+    func start(identity: @escaping (String) -> String?,
+               commit: @escaping (String,String,String) async throws -> Bool) {
+        guard task == nil else { return }
+        self.identity = identity
+        self.commit = commit
+        task = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard self != nil else { return }
+                try? await self?.flush()
+                try? await Task.sleep(for: .milliseconds(2500))
+            }
+        }
+    }
+
+    func stop() {
+        generation &+= 1
+        task?.cancel()
+        task = nil
+        identity = nil
+        commit = nil
+    }
+
+    private func call(_ action: String, _ input: RelayRequest) async throws -> RelayResponse {
+        let current = generation
+        let peer = input.peer ?? ""
+        guard let login = identity?(peer) else { throw CancellationError() }
+        let result = try await account.sessionRelay(action, input, transport: transport)
+        guard generation == current, login == identity?(peer) else { throw CancellationError() }
+        return result
+    }
+    func grants(peer: String) async throws -> RelayResponse { try await call("list", .init(peer:peer)) }
+    func targets() async throws -> [AIRemoteSession] { try await account.relayTargets() }
+    func grant(peer: String, target: AIRemoteSession, label: String) async throws {
+        guard let epoch = target.sessionID.hasPrefix("hcx_") ? target.invokeEpoch : target.sessionEpoch
+        else { throw MaiChatAuthError.invalidServerResponse }
+        _ = try await call("grant", .init(peer:peer,label:label,
+            target:.init(slot:target.deviceSlot,login:target.loginSessionID,session:target.sessionID,epoch:epoch),
+            allow_text_result:true))
+    }
+    func revoke(peer: String, grant: RelayGrant) async throws {
+        _ = try await call("revoke", .init(peer:peer,share:grant.share))
+    }
+    func send(peer: String, grant: RelayGrant, text: String, from source: String? = nil) async throws {
+        let id = UUID().uuidString
+        let response = try await call("prepare",.init(peer:peer,share:grant.share,id:id,text:text,source_session:source))
+        guard let frame = response.frame, frame.kind=="input", frame.id==id, frame.share==grant.share,
+              let login = identity?(peer) else { throw MaiChatAuthError.invalidServerResponse }
+        try await messages.sendCustomMessage(id:id,login:login,peer:peer,data:JSONEncoder().encode(frame))
+    }
+    func receive(_ peer: String, _ data: Data) async throws -> Bool {
+        let frame = try JSONDecoder().decode(RelayPacket.self,from:data)
+        guard frame.ns=="maichat.session.relay", frame.v==1, data.count <= 10000 else { return false }
+        let response = try await call("receive",.init(peer:peer,share:frame.share,frame:frame))
+        if frame.kind=="input" { return response.accepted == true }
+        guard response.display == true, let reply = frame.replyTo, reply == response.replyTo,
+              let commit else { return false }
+        let text: String
+        switch frame.kind {
+        case "receipt": text = "对方会话已接收"
+        case "result": text = "会话回复\n" + frame.text
+        case "error": text = "会话未返回结果，请核对原请求"
+        default: return false
+        }
+        return try await commit("relay-" + frame.id,peer,text)
+    }
+    private func flush() async throws {
+        let current = generation
+        let page = try await call("pending",.init())
+        for row in page.pending ?? [] {
+            guard current == generation, !Task.isCancelled else { return }
+            guard let login = identity?(row.peer), row.frame.kind != "input" else { continue }
+            do {
+                try await messages.sendCustomMessage(id:row.frame.id,login:login,peer:row.peer,
+                                                     data:JSONEncoder().encode(row.frame))
+                guard current == generation else { return }
+                _ = try await call("confirm",.init(peer:row.peer,share:row.frame.share,id:row.frame.id))
+            } catch { continue }
+        }
     }
 }

@@ -1592,3 +1592,42 @@ extension MaiChatAuthClient {
         _ = try await chatPost(stored ? "ack" : "defer", body: ["ids": [delivery]])
     }
 }
+
+// The ordinary IM transport carries only the bounded custom packet. The
+// account API independently checks grants and the original operation.
+extension MaiChatAuthClient {
+    func sendChatCustom(id: String, peer: String, data: Data) async throws {
+        guard data.count <= 10000, let content = String(data: data, encoding: .utf8),
+              let raw = maiim_chat_create(id, peer, "", "custom", content) else {
+            throw MaiChatAuthError.invalidServerResponse
+        }
+        defer { maiim_free(raw) }
+        guard let body = try JSONSerialization.jsonObject(with: Data(String(cString: raw).utf8)) as? [String:Any]
+        else { throw MaiChatAuthError.invalidServerResponse }
+        let response = try await chatPost("send", body: body)
+        guard let receipt = try JSONSerialization.jsonObject(with: response) as? [String:Any],
+              receipt["ok"] as? Bool == true, receipt["id"] is String else {
+            throw MaiChatAuthError.invalidServerResponse
+        }
+    }
+    func sessionRelay(_ action: String, _ input: RelayRequest, transport: String) async throws -> RelayResponse {
+        let encoded = try JSONEncoder().encode(input)
+        guard var body = try JSONSerialization.jsonObject(with: encoded) as? [String:Any] else {
+            throw MaiChatAuthError.invalidServerResponse
+        }
+        body["transport"] = transport
+        let reply = try await chatPost("relay/" + action, body: body)
+        return try JSONDecoder().decode(RelayResponse.self, from: reply)
+    }
+    func relayTargets() async throws -> [AIRemoteSession] {
+        struct Page: Decodable { let sessions: [AIRemoteSession] }
+        let generation = sessionVersion
+        let token = try await currentAccessToken()
+        guard generation == sessionVersion else { throw CancellationError() }
+        let (reply, status) = try await requestData("session-sync/sessions", method: "GET", bearer: token)
+        guard generation == sessionVersion, status == 200 else { throw MaiChatAuthError.invalidServerResponse }
+        return try JSONDecoder().decode(Page.self, from: reply).sessions.filter {
+            $0.online && ($0.sessionID.hasPrefix("hcx_") ? $0.invokeEpoch : $0.sessionEpoch) != nil
+        }
+    }
+}

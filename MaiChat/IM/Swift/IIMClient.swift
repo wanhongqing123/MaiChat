@@ -17,6 +17,7 @@ struct IMInboxSink {
     let accountTag: () -> String
     let contains: (String) async throws -> Bool
     let commit: (String, String, String, IMReceivedContent) async throws -> Bool
+    let custom: (String, Data) async -> Bool
 }
 
 @MainActor
@@ -25,6 +26,7 @@ protocol IIMClient {
     func createGroup(name: String, memberUserIDs: [String]) async throws -> RemoteIMGroup
     func joinedGroups() async throws -> [RemoteIMGroup]
     func sendMessage(id: UUID, to peer: String, payload: ConversationPayload) async throws -> RemoteIMSendReceipt
+    func sendCustomMessage(id: String, login: String, peer: String, data: Data) async throws
     func subscribe(_ sink: IMInboxSink) -> Task<Void, Never>?
     func supportsReadReceipt(for id: String) -> Bool
     func markRead(peer: String, group: String, through id: String) async throws

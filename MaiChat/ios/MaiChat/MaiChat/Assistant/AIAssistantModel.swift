@@ -5185,7 +5185,7 @@ final class AIAssistantModel: ObservableObject {
         return AIMessage(id: message.id, role: message.role,
                          created: message.created, completed: message.completed,
                          active: message.active, parts: parts, sessionId: message.sessionId,
-                         questionProjection: message.questionProjection)
+                         questionProjection: message.questionProjection, turnId: message.turnId)
     }
 
     private func remoteHistoryPayload(_ state: AIResponse) throws -> [String: Any] {

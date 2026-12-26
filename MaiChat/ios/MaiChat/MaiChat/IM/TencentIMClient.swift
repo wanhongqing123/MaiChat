@@ -153,6 +153,7 @@ final class TencentIMClient:
     private nonisolated let rawIngressLock = NSLock()
     var onIncomingToolFrame: ((IncomingRemoteIMToolFrame) async -> RemoteIMToolFrameReceipt)?
     nonisolated private let toolPeerGeneration = ToolPeerGeneration()
+    var onRelayPacket: ((String, Data) -> Void)?
     var onIncomingText: ((IncomingRemoteIMText) -> Void)?
     var onIncomingActivity: ((IncomingRemoteIMActivity) -> Void)?
     var onIncomingVoice: ((IncomingRemoteIMVoice) -> Void)?
@@ -912,8 +913,14 @@ final class TencentIMClient:
         try await sendControl(to: userID, data: data, login: login)
     }
 
+    func sendRelayPacket(login: String, peer: String, data: Data) async throws {
+        guard !login.isEmpty, peer != login, !peer.isEmpty, !data.isEmpty, data.count <= 10000,
+              profileAccountSnapshot.load().userID == login else { throw CancellationError() }
+        try await sendControl(to: peer, data: data, login: login, onlineOnly: false)
+    }
+
     // 沿用 SDK 串行队列与登录代际，控制消息不进入普通聊天的未读与摘要。
-    private func sendControl(to userID: String, data: Data, login: String?) async throws {
+    private func sendControl(to userID: String, data: Data, login: String?, onlineOnly: Bool = true) async throws {
         let loginGeneration = profileAccountSnapshot.load().generation
         guard let message = try await Self.makeMessage({
             V2TIMManager.sharedInstance().createCustomMessage(data: data)
@@ -939,7 +946,7 @@ final class TencentIMClient:
                     receiver: userID,
                     groupID: nil,
                     priority: V2TIMMessagePriority(rawValue: 0)!,
-                    onlineUserOnly: true,
+                    onlineUserOnly: onlineOnly,
                     offlinePushInfo: nil,
                     progress: nil,
                     succ: { continuation.resume() },
@@ -1679,6 +1686,21 @@ final class TencentIMClient:
                 guard let self, self.profileAccountSnapshot.load() == login,
                       account == Self.diagnosticAccountSnapshot.load() else { return }
                 self.onStudioFrame?(owner, sender, frame)
+            }
+            return
+        }
+        // A relay packet is always exclusive to the authenticated C2C
+        // callback, even if the host cannot currently admit the request.
+        if let data = msg.customElem?.data, data.count <= 10000,
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           json["ns"] as? String == "maichat.session.relay" {
+            guard direct, let sender = Self.nonEmpty(msg.sender), let owner = login.userID, sender != owner,
+                  V2TIMManager.sharedInstance().getLoginUser() == owner, msg.customElem?.next() == nil
+            else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.profileAccountSnapshot.load() == login,
+                      account == Self.diagnosticAccountSnapshot.load() else { return }
+                self.onRelayPacket?(sender, data)
             }
             return
         }

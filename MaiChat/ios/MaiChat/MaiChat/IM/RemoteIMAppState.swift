@@ -83,6 +83,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     @Published var masterUserID = "" {
         didSet {
             if oldValue != masterUserID {
+                sessionSharing?.stop()
                 chatPollTask?.cancel()
                 chatPollTask = nil
                 workstation.stop()
@@ -143,6 +144,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     @Published private(set) var hasUnifiedAccount = false {
         didSet {
             if oldValue != hasUnifiedAccount {
+                sessionSharing?.stop()
                 chatPollTask?.cancel()
                 chatPollTask = nil
                 workstation.stop()
@@ -197,6 +199,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     private let settingsStore: LocalSettingsStore
     // Capture before login and retain across credential/session changes.
     private let messageManager: any IIMClient
+    let sessionSharing: SessionSharing?
     private var chatPollTask: Task<Void, Never>?
     private let workstation: any WorkstationChannel
     let studioInbox = StudioInbox(storageRoot: StudioInbox.localStorage)
@@ -346,7 +349,9 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         self.settingsStore = settingsStore
         self.client = client
         self.workstation = InstalledWorkstationChannel(client: client, account: .shared, inbox: studioInbox)
-        self.messageManager = IMClientFactory.messages(client: client)
+        let manager = IMClientFactory.messages(client: client)
+        self.messageManager = manager
+        self.sessionSharing = SessionSharing(messages: manager, platform: client)
         self.historyDatabasePath = historyStore.persistentDatabasePath
         self.avatarUploader = avatarUploader
         self.friendRequestsLoader = friendRequestsLoader
@@ -4691,6 +4696,18 @@ extension RemoteIMAppState {
     // existing app state only admits events and commits the resulting rows.
     private func startChatPolling() {
         let generation = accountAuthenticationGeneration
+        sessionSharing?.start(identity: { [weak self] peer in
+            guard let self, self.accountAuthenticationGeneration == generation,
+                  self.connectionState == .connected, !self.chatState.ownerUserID.isEmpty,
+                  peer.isEmpty || (self.acceptedFriendIMIDs.contains(peer) && !self.blockedIMUserIDs.contains(peer))
+            else { return nil }
+            return self.chatState.ownerUserID
+        }, commit: { [weak self] id, sender, text in
+            guard let self, self.accountAuthenticationGeneration == generation else { return false }
+            return try await self.commitChat(id, sender: sender, group: "", event: .text(.init(
+                fromUserID:sender,text:text,remoteID:id,origin:.machine,approvalRequest:nil,
+                approvalDecision:nil,createdAt:Date())))
+        })
         chatPollTask = messageManager.subscribe(IMInboxSink(
             owner: { [weak self] in
                 guard let self, self.accountAuthenticationGeneration == generation,
@@ -4706,6 +4723,10 @@ extension RemoteIMAppState {
             commit: { [weak self] id, sender, group, event in
                 guard let self, self.accountAuthenticationGeneration == generation else { return false }
                 return try await self.commitChat(id, sender: sender, group: group, event: event)
+            },
+            custom: { [weak self] peer, data in
+                guard let self, self.accountAuthenticationGeneration == generation else { return false }
+                return (try? await self.sessionSharing?.receive(peer, data)) ?? false
             }))
     }
 
