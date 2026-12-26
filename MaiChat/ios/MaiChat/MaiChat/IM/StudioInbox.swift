@@ -12,6 +12,7 @@ struct StudioRoster: Decodable, Sendable {
         let imUserId: String
         let expires: Int64
         var transport: String? = nil
+        var grantId: String? = nil
         var id: String { deviceId }
         var avatarPlatform: String {
             let value = platform.lowercased()
@@ -22,8 +23,9 @@ struct StudioRoster: Decodable, Sendable {
     let appId: String
     let ownerId: String
     let human: String
-    let devices: [Device]
+    var devices: [Device]
     let mock: Bool?
+    var deliveryVersion: Int? = nil
 }
 
 @MainActor
@@ -100,7 +102,7 @@ final class StudioInbox: ObservableObject {
     // pending requests. The path is derived from trusted roster fields only.
     private func directory(_ device: StudioRoster.Device) -> URL? {
         guard let storageRoot, !owner.isEmpty, !human.isEmpty else { return nil }
-        let key = [owner,human,device.id,device.imUserId].joined(separator: "\u{0}")
+        let key = ([owner,human,device.id,device.imUserId] + [device.grantId].compactMap { $0 }).joined(separator: "\u{0}")
         let hash = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
         return storageRoot.appendingPathComponent(hash, isDirectory: true)
     }
@@ -188,7 +190,7 @@ final class StudioInbox: ObservableObject {
         self.owner = owner
         human = login
         // 设备名可改，IM 身份改变则旧请求不能移交给新设备。
-        for old in devices where !current.contains(where: { $0.id == old.id && $0.imUserId == old.imUserId }) {
+        for old in devices where !current.contains(where: { $0.id == old.id && $0.imUserId == old.imUserId && $0.grantId == old.grantId && $0.transport == old.transport }) {
             sessions[old.id] = nil
             catalogs[old.id] = nil
             errors[old.id] = nil
@@ -197,7 +199,7 @@ final class StudioInbox: ObservableObject {
             seen = seen.filter { $0.key.device != old.id }
             unread = unread.filter { $0.key.device != old.id }
         }
-        for peer in current where !devices.contains(where: { $0.id == peer.id && $0.imUserId == peer.imUserId }) {
+        for peer in current where !devices.contains(where: { $0.id == peer.id && $0.imUserId == peer.imUserId && $0.grantId == peer.grantId && $0.transport == peer.transport }) {
             try restore(peer)
         }
         devices = current
@@ -315,6 +317,27 @@ final class StudioInbox: ObservableObject {
         if cached == nil { fetch(a, id: f.id) }
     }
 
+    // 同账号其他设备发出的输入只用于展示和关联回复，绝不再次调用发送或任务执行入口。
+    func mirror(_ frame: StudioSessionFrame, file: StudioFile?) -> Bool {
+        let address = frame.to
+        guard frame.kind == "input", frame.from == StudioSessionFrame.phone,
+              devices.contains(where: { $0.id == address.device && $0.active && $0.transport == "maiim" })
+        else { return false }
+        if indexOf(frame.id, address) == nil {
+            if sessions[address.device]?[address.session] == nil {
+                sessions[address.device, default: [:]][address.session] = address.session
+            }
+            turns[address, default: []].append(Turn(id: frame.id, input: frame.text,
+                status: "已发送，等待回执", upload: file))
+        }
+        return save(address.device)
+    }
+
+    func canAssociate(_ frame: StudioSessionFrame) -> Bool {
+        guard let request = frame.replyTo, !["session","end"].contains(frame.kind) else { return true }
+        return indexOf(request,frame.from) != nil
+    }
+
     func confirmStored(_ address: Address) -> Bool {
         storageError == nil || save(address.device)
     }
@@ -382,6 +405,8 @@ final class StudioInbox: ObservableObject {
             }
         default:
             guard let key = frame.replyTo, let index = indexOf(key, a) else { return }
+            // 乱序的进度和重复结果都不能覆盖已经落库的终态。
+            if turns[a]?[index].response != nil { return }
             switch frame.kind {
             case "receipt":
                 if ["发送中", "已发送，等待回执", "未确认送达"].contains(turns[a]?[index].status ?? "") {

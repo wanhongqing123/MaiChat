@@ -415,38 +415,36 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             guard let self, self.hasUnifiedAccount, self.masterUserID == login,
                   let device = self.studioInbox.devices.first(where: { $0.active && $0.imUserId == peer })
             else { throw MaiChatAuthError.sessionExpired }
-            if device.transport == "maiim" { return try await self.accountAuth.studioSend(data) }
-            guard self.connectionState == .connected else { throw MaiChatAuthError.sessionExpired }
-            try await self.client.sendStudio(login: login, to: peer, data: data)
+            try await self.client.sendMessage(to: device, login: login, frame: data, file: nil,
+                legacyConnected: self.connectionState == .connected, account: self.accountAuth)
         }
         studioInbox.sendFile = { [weak self] login, peer, data, file in
             guard let self, self.hasUnifiedAccount, self.masterUserID == login,
                   let device = self.studioInbox.devices.first(where: { $0.active && $0.imUserId == peer })
             else { throw MaiChatAuthError.sessionExpired }
-            if device.transport == "maiim" { return try await self.accountAuth.studioSend(data, file: file) }
-            guard self.connectionState == .connected else { throw MaiChatAuthError.sessionExpired }
-            try await self.client.sendStudioFile(login: login, to: peer, data: data, file: file)
+            try await self.client.sendMessage(to: device, login: login, frame: data, file: file,
+                legacyConnected: self.connectionState == .connected, account: self.accountAuth)
         }
         self.client.onStudioFile = { [weak self] login, sender, envelope, download in
             guard let self, self.hasUnifiedAccount, self.masterUserID == login else { return }
             let inbox = self.studioInbox
-            if inbox.devices.contains(where: { $0.active && $0.imUserId == sender && $0.transport != "maiim" }) {
+            if inbox.devices.contains(where: { $0.active && $0.imUserId == sender && $0.transport == "tencent" }) {
                 inbox.receiveFile(login: login, sender: sender, envelope: envelope, download: download)
             } else if sender.hasPrefix("ms_") {
                 // 未进入设备列表也允许本人电脑主动分享，先向账号服务确认真实身份。
                 Task { [weak self] in
-                    guard let self, (try? await self.refreshStudioDevices()) != nil, self.studioInbox.devices.contains(where: { $0.imUserId == sender && $0.active && $0.transport != "maiim" }) else { return }
+                    guard let self, (try? await self.refreshStudioDevices()) != nil, self.studioInbox.devices.contains(where: { $0.imUserId == sender && $0.active && $0.transport == "tencent" }) else { return }
                     inbox.receiveFile(login: login, sender: sender, envelope: envelope, download: download)
                 }
             }
         }
         self.client.onStudioFrame = { [weak self] login, sender, frame in
             guard let self, self.hasUnifiedAccount, self.masterUserID == login else { return }
-            if self.studioInbox.devices.contains(where: { $0.imUserId == sender && $0.active && $0.transport != "maiim" }) {
+            if self.studioInbox.devices.contains(where: { $0.imUserId == sender && $0.active && $0.transport == "tencent" }) {
                 self.studioInbox.receive(login: login, sender: sender, frame: frame)
             } else if sender.hasPrefix("ms_") {
                 Task { [weak self] in
-                    guard let self, (try? await self.refreshStudioDevices()) != nil, self.studioInbox.devices.contains(where: { $0.imUserId == sender && $0.active && $0.transport != "maiim" }) else { return }
+                    guard let self, (try? await self.refreshStudioDevices()) != nil, self.studioInbox.devices.contains(where: { $0.imUserId == sender && $0.active && $0.transport == "tencent" }) else { return }
                     self.studioInbox.receive(login: login, sender: sender, frame: frame)
                 }
             }
@@ -1081,34 +1079,53 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     private func receiveStudioMail(_ generation: UInt64) async throws -> Bool {
         let login = masterUserID
         let page = try await accountAuth.studioPoll()
-        var received: [String] = []
+        var received: [String] = [], retry: [String] = []
         for item in page.messages {
             try Task.checkCancellation()
             guard generation == accountAuthenticationGeneration, login == masterUserID else { throw CancellationError() }
-            let frame = item.frame
-            if !studioInbox.devices.contains(where: { $0.id == frame.from.device && $0.imUserId == item.sender && $0.active && $0.transport == "maiim" }) {
-                try await refreshStudioDevices()
-            }
-            guard studioInbox.devices.contains(where: { $0.id == frame.from.device && $0.imUserId == item.sender && $0.active && $0.transport == "maiim" }) else { continue }
-            if let info = item.attachment, item.fileId != nil {
-                let envelope = StudioFileEnvelope(namespace: "multi-ai-code", version: 2, origin: "machine", attachment: info, studio: frame)
-                _ = try envelope.encoded()
-                // A temporary download failure leaves this delivery unacknowledged
-                // but must not starve later text or other devices in the page.
-                guard let cached = try? await accountAuth.studioDownload(item, info: info) else { continue }
-                guard generation == accountAuthenticationGeneration, login == masterUserID else { throw CancellationError() }
-                studioInbox.receiveFile(login: login, sender: item.sender, envelope: envelope, cached: cached)
-            } else {
-                _ = try frame.encoded()
-                studioInbox.receive(login: login, sender: item.sender, frame: frame)
-            }
-            if studioInbox.confirmStored(frame.from) { received.append(item.id) }
+            do {
+                if try await storeStudioItem(item, login: login, generation: generation) {
+                    received.append(item.id)
+                } else { retry.append(item.id) }
+            } catch is CancellationError { throw CancellationError() }
+            catch { retry.append(item.id) }
         }
-        if !received.isEmpty, generation == accountAuthenticationGeneration, login == masterUserID {
-            try await accountAuth.studioAck(received)
-        }
+        guard generation == accountAuthenticationGeneration, login == masterUserID else { throw CancellationError() }
+        if !received.isEmpty { try await accountAuth.studioAck(received) }
+        if !retry.isEmpty && (page.deliveryVersion ?? 1) >= 2 { try await accountAuth.postponeStudio(retry) }
         if page.needsRoster { try await refreshStudioDevices() }
-        return page.more && !received.isEmpty
+        return page.more && (!received.isEmpty || (page.deliveryVersion ?? 1) >= 2)
+    }
+
+    // 接收端仅负责持久化。服务分页和跨设备副本由共享核心校验。
+    private func storeStudioItem(_ item: MaiChatAuthClient.StudioDelivery, login: String,
+                                 generation: UInt64) async throws -> Bool {
+        let frame = item.frame
+        let copy = item.projection == true
+        let address = copy ? frame.to : frame.from
+        guard let peer = studioInbox.devices.first(where: { $0.id == address.device && $0.active && $0.transport == "maiim" }),
+              copy ? (login == item.sender && peer.grantId != nil && peer.grantId == item.targetGrant)
+                   : (peer.imUserId == item.sender && (item.sourceGrant == nil || peer.grantId == item.sourceGrant))
+        else { return false }
+        // 旧腾讯文件信封有独立的校验规则。原生 attachment 不属于普通文字帧，
+        // 已由共享 SDK 校验地址与附件，避免按文字帧拒绝工作站返回的文件。
+        if item.attachment == nil || copy { _ = try frame.encoded() }
+        if !copy && !studioInbox.canAssociate(frame) { return false }
+        var cached: StudioFile?
+        if let info = item.attachment {
+            cached = try await accountAuth.studioDownload(item, info: info)
+            guard generation == accountAuthenticationGeneration, login == masterUserID,
+                  studioInbox.devices.contains(peer), peer.active else { throw CancellationError() }
+        }
+        if copy { return studioInbox.mirror(frame, file: cached) }
+        if let info = item.attachment, let cached {
+            let envelope = StudioFileEnvelope(namespace: "multi-ai-code", version: 2, origin: "machine",
+                                              attachment: info, studio: frame)
+            studioInbox.receiveFile(login: login, sender: item.sender, envelope: envelope, cached: cached)
+        } else {
+            studioInbox.receive(login: login, sender: item.sender, frame: frame)
+        }
+        return studioInbox.confirmStored(address)
     }
 
     func refreshStudioDevices() async throws {
@@ -2298,7 +2315,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             messageID = queued.id
             onQueued?(queued.id)
             enqueueHistoryUpsert(queued)
-            let receipt = try await client.sendGroupText(to: groupID, text: queued.text)
+            let receipt = try await client.sendMessage(to: groupID, payload: .groupText(queued.text))
             guard remoteDiagnosticsIdentity == identity else { return false }
             try chatState.reconcileOutgoingGroupDelivery(
                 id: queued.id, remoteID: receipt.remoteID, createdAt: receipt.createdAt
@@ -3049,12 +3066,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     func sendText(_ text: String, quote: RemoteIMQuote? = nil, to recipient: String? = nil,
                   canDispatch: (@MainActor () -> Bool)? = nil) async -> Bool {
         await sendQueuedText(text, quote: quote, to: recipient, canDispatch: canDispatch) { [client] userID, queuedText in
-            try await client.sendText(
-                to: userID,
-                text: queuedText,
-                origin: .human,
-                quote: quote
-            )
+            try await client.sendMessage(to: userID, payload: .text(queuedText, quote))
         }
     }
 
@@ -3396,7 +3408,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             queuedMessageID = message.id
             locallyQueuedMessageID = message.id
             enqueueHistoryUpsert(message)
-            let receipt = try await client.sendVoice(to: message.toUserID, recording: recording)
+            let receipt = try await client.sendMessage(to: message.toUserID, payload: .voice(recording))
             guard remoteDiagnosticsIdentity == identity else { return false }
             try chatState.updateMessageDelivery(
                 id: message.id,
@@ -3439,8 +3451,8 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             queuedMessageID = message.id
             locallyQueuedMessageID = message.id
             enqueueHistoryUpsert(message)
-            let receipt = try await client.sendImage(to: message.toUserID, image: image,
-                caption: caption, captionAbove: captionAbove, origin: .human)
+            let receipt = try await client.sendMessage(to: message.toUserID,
+                payload: .image(image, caption, captionAbove))
             guard remoteDiagnosticsIdentity == identity else { return false }
             try chatState.updateMessageDelivery(
                 id: message.id,
@@ -3485,8 +3497,8 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             queuedMessageID = message.id
             locallyQueuedMessageID = message.id
             enqueueHistoryUpsert(message)
-            let receipt = try await client.sendVideo(to: message.toUserID, video: video,
-                caption: caption, captionAbove: captionAbove, origin: .human)
+            let receipt = try await client.sendMessage(to: message.toUserID,
+                payload: .video(video, caption, captionAbove))
             guard remoteDiagnosticsIdentity == identity else { return false }
             try chatState.updateMessageDelivery(
                 id: message.id,
@@ -3529,8 +3541,8 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             queuedMessageID = message.id
             locallyQueuedMessageID = message.id
             enqueueHistoryUpsert(message)
-            let receipt = try await client.sendFile(to: message.toUserID, file: file,
-                caption: caption, captionAbove: captionAbove, origin: .human)
+            let receipt = try await client.sendMessage(to: message.toUserID,
+                payload: .file(file, caption, captionAbove))
             guard remoteDiagnosticsIdentity == identity else { return false }
             try chatState.updateMessageDelivery(
                 id: message.id,

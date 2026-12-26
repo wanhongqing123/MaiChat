@@ -552,9 +552,13 @@ actor MaiChatAuthClient {
         let frame: StudioSessionFrame
         let attachment: StudioAttachment?
         let fileId: String?
+        let projection: Bool?
+        let targetGrant: String?
+        let sourceGrant: String?
     }
     struct StudioPage: Decodable, Sendable {
         let needsRoster: Bool
+        let deliveryVersion: Int?
         let messages: [StudioDelivery]
         let more: Bool
     }
@@ -563,12 +567,14 @@ actor MaiChatAuthClient {
     private final class StudioSDK {
         let handle: OpaquePointer
         let peers: [String:String]
+        let grants: [String:String]
         let login: String
-        init(_ roster: StudioRoster, peers: [String:String], port: Int) throws {
+        init(_ roster: StudioRoster, peers: [String:String], grants: [String:String], port: Int) throws {
+            self.grants = grants
             self.peers = peers
             login = roster.human
             let value: [String:Any] = ["device":"owner", "self":login, "human":login, "peers":peers,
-                "expires": Int64.max, "loopback_port": port]
+                "grants":grants, "sync_inputs":true, "expires": Int64.max, "loopback_port": port]
             let data = try JSONSerialization.data(withJSONObject: value)
             guard let pointer = String(decoding: data, as: UTF8.self).withCString({ maiim_create($0) }) else {
                 throw MaiChatAuthError.invalidServerResponse
@@ -624,11 +630,15 @@ actor MaiChatAuthClient {
         try decodeResponse(await studioRun(["op":"poll"]))
     }
 
+    func postponeStudio(_ ids: [String]) async throws {
+        _ = try await studioRun(["op":"defer", "ids":ids, "delay_ms":3000])
+    }
+
     func studioAck(_ ids: [String]) async throws {
         _ = try await studioRun(["op":"ack", "ids":ids])
     }
 
-    func studioSend(_ data: Data, file: StudioFile? = nil) async throws {
+    func studioSend(_ data: Data, file: StudioFile? = nil, expectedGrant: String? = nil) async throws {
         guard let sdk = studioSDK else { throw MaiChatAuthError.sessionExpired }
         var create: [String:Any] = ["op":"create"]
         if let file {
@@ -637,15 +647,28 @@ actor MaiChatAuthClient {
             create["frame"] = try JSONSerialization.jsonObject(with: envelope.studio.encoded())
             create["attachment"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(file.info))
         } else { create["frame"] = try JSONSerialization.jsonObject(with: data) }
+        // 目录查询继续使用原帧，文字和附件共用 SDK 的同账号地址校验。
+        if let expectedGrant, let frame = create["frame"] as? [String:Any] {
+            if frame["kind"] as? String == "input", var target = frame["to"] as? [String:String] {
+                target["epoch"] = expectedGrant
+                create.removeValue(forKey: "frame")
+                create["sessionRoute"] = ["to":target]
+                create["id"] = frame["id"]
+                create["text"] = frame["text"]
+            } else { create["target_grant"] = expectedGrant }
+        }
         guard let message = try sdk.call(create)["message"] else { throw StudioFileError.invalid }
         _ = try await studioRun(["op":"send", "message":message], file:file)
     }
 
     func studioDownload(_ item: StudioDelivery, info: StudioAttachment) async throws -> StudioFile {
         guard let id = item.fileId else { throw StudioFileError.invalid }
-        let message: [String:Any] = ["id":item.id, "sender":item.sender, "file_id":id,
+        var message: [String:Any] = ["id":item.id, "sender":item.sender, "file_id":id,
             "frame":try JSONSerialization.jsonObject(with: JSONEncoder().encode(item.frame)),
             "attachment":try JSONSerialization.jsonObject(with: JSONEncoder().encode(info))]
+        message["projection"] = item.projection
+        message["target_grant"] = item.targetGrant
+        message["source_grant"] = item.sourceGrant
         let file = try StudioFile(info)
         _ = try await studioRun(["op":"download","message":message],file:file)
         try file.verify()
@@ -677,27 +700,39 @@ actor MaiChatAuthClient {
         }
     }
 
+    private struct LegacyStudioEndpoint: Error {}
+
     func studioDevices() async throws -> StudioRoster {
         let token = try await currentAccessToken()
-        let roster: StudioRoster
+        var roster: StudioRoster
+        var legacy = false
         do {
             if studioSDK != nil {
                 roster = try decodeResponse(await studioRun(["op":"roster"]))
             } else {
                 roster = try await request("auth/studio/maiim/roster", method:"POST", body:[:], bearer:token)
             }
-        } catch where studioSDK == nil && !Task.isCancelled {
+        } catch is LegacyStudioEndpoint where studioSDK == nil && !Task.isCancelled {
+            legacy = true
             // An older service only advertises the Tencent installation list.
             roster = try await request("auth/studio/devices", method:"GET", bearer:token)
         }
-        var peers: [String:String] = [:]
-        for device in roster.devices where device.transport == "maiim" && device.active {
+        var peers: [String:String] = [:], grants: [String:String] = [:]
+        for index in roster.devices.indices where roster.devices[index].active {
+            let device = roster.devices[index]
+            // 仅确认过的旧名录允许省略通道，网络错误不允许改投其他通道。
+            let route = maiim_resolve_route("studio",device.transport ?? "","custom",legacy ? 1 : 0)
+            guard route != MaiIMUnsupported else { throw StudioFileError.invalid }
+            if route == MaiIMTencent { roster.devices[index].transport = "tencent"; continue }
             guard peers.updateValue(device.imUserId, forKey:device.id) == nil else { throw StudioFileError.invalid }
+            if let grant = device.grantId, StudioSessionFrame.validID(grant) {
+                grants[device.id] = grant
+            } else if (roster.deliveryVersion ?? 1) >= 2 { throw StudioFileError.invalid }
         }
         if peers.isEmpty { studioSDK = nil }
-        else if studioSDK?.peers != peers || studioSDK?.login != roster.human {
-            let port = baseURL.host == "127.0.0.1" ? baseURL.port ?? 0 : 0
-            studioSDK = try StudioSDK(roster, peers:peers, port:port)
+        else if studioSDK?.peers != peers || studioSDK?.login != roster.human || studioSDK?.grants != grants {
+            let port = baseURL.host == "127.0.0.1" ? (baseURL.port ?? 0) : 0
+            studioSDK = try StudioSDK(roster, peers:peers, grants:grants, port:Int(port))
         }
         return roster
     }
@@ -1289,6 +1324,7 @@ actor MaiChatAuthClient {
                 body: requestBody ?? Data(), caBundlePath: caBundlePath)
         }
         guard let (data, statusCode) = reply else { throw MaiChatAuthError.invalidServerResponse }
+        if path == "auth/studio/maiim/roster" && statusCode == 404 { throw LegacyStudioEndpoint() }
         guard (200..<300).contains(statusCode) else {
             let serverError = try? JSONDecoder().decode(MaiChatAuthServerError.self, from: data)
             if statusCode == 401,

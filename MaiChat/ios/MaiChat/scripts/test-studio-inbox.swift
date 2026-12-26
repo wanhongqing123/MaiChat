@@ -160,6 +160,31 @@ struct StudioInboxTest {
             let restored = try Data(contentsOf: require(item.file).url)
             precondition(restored == bytes)
         }
+        // A separate viewer receives only a projection. Replayed progress
+        // must not reopen a completed turn or create another unread row.
+        let observer = StudioInbox(storageRoot: root)
+        var viewerRoster = roster
+        viewerRoster.devices[0].transport = "maiim"
+        viewerRoster.devices[0].grantId = "first-grant"
+        try observer.install(viewerRoster, owner: "account", login: "phone")
+        let projection = Frame.input(device: "a", session: "shared", text: "from Mac")
+        precondition(observer.mirror(projection, file: nil))
+        precondition(observer.mirror(projection, file: nil))
+        func observed(_ kind: String, _ text: String) {
+            let event = Frame(ns: Frame.namespace, v: 1, id: UUID().uuidString, kind: kind,
+                              from: projection.to, to: Frame.phone, text: text, replyTo: projection.id)
+            observer.receive(login: "phone", sender: "im-a", frame: event)
+        }
+        observed("result", "complete")
+        observed("progress", #"{"state":"running"}"#)
+        observed("result", "duplicate")
+        precondition(observer.turns[projection.to]?.count == 1)
+        precondition(observer.turns[projection.to]?.first?.response == "complete")
+        precondition(observer.turns[projection.to]?.first?.status == "已完成")
+        precondition(observer.unread[projection.to] == 1)
+        viewerRoster.devices[0].grantId = "renewed-grant"
+        try observer.install(viewerRoster, owner: "account", login: "phone")
+        precondition(observer.turns[projection.to] == nil)
         let foreign = StudioRoster(appId: "maistudio", ownerId: "other", human: "phone", devices: peers, mock: nil)
         try reopened.install(foreign, owner: "other", login: "phone")
         precondition(reopened.turns.isEmpty && reopened.draft(a).text.isEmpty && reopened.unread.isEmpty)

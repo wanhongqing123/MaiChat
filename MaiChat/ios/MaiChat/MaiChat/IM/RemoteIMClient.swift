@@ -395,3 +395,64 @@ extension RemoteIMClient {
                            captionAbove: false, origin: .human)
     }
 }
+
+// 业务层先落库一条待发消息，再由这一入口完成一次分派。原生 SDK 的消息对象
+// 只在适配器内部创建，发送失败或结果未知时不能尝试另一条通道。
+enum ConversationPayload {
+    case text(String, RemoteIMQuote?)
+    case groupText(String)
+    case image(RemoteIMImageFile, String?, Bool)
+    case file(RemoteIMFile, String?, Bool)
+    case video(RemoteIMVideoFile, String?, Bool)
+    case voice(RemoteIMVoiceRecording)
+
+    var kind: String {
+        switch self {
+        case .text, .groupText: return "text"
+        case .image: return "image"
+        case .file: return "file"
+        case .video: return "video"
+        case .voice: return "voice"
+        }
+    }
+}
+
+@MainActor
+extension RemoteIMClient {
+    func sendMessage(to peer: String, payload: ConversationPayload) async throws -> RemoteIMSendReceipt {
+        let scope: String
+        if case .groupText = payload { scope = "group" } else { scope = "direct" }
+        guard maiim_resolve_route(scope, "tencent", payload.kind, 0) == MaiIMTencent else {
+            throw RemoteIMClientError.operationFailed(code: -1, description: "当前会话不支持此消息")
+        }
+        switch payload {
+        case let .text(text, quote):
+            return try await sendText(to: peer, text: text, origin: .human, quote: quote)
+        case let .groupText(text):
+            return try await sendGroupText(to: peer, text: text)
+        case let .image(image, caption, above):
+            return try await sendImage(to: peer, image: image, caption: caption, captionAbove: above, origin: .human)
+        case let .file(file, caption, above):
+            return try await sendFile(to: peer, file: file, caption: caption, captionAbove: above, origin: .human)
+        case let .video(video, caption, above):
+            return try await sendVideo(to: peer, video: video, caption: caption, captionAbove: above, origin: .human)
+        case let .voice(recording):
+            return try await sendVoice(to: peer, recording: recording, origin: .human)
+        }
+    }
+
+    // 名录已按登录和授权代次核验。工作站帧只能发送给这一安装。
+    func sendMessage(to device: StudioRoster.Device, login: String, frame: Data, file: StudioFile?,
+                     legacyConnected: Bool, account: MaiChatAuthClient) async throws {
+        let route = maiim_resolve_route("studio", device.transport ?? "", file == nil ? "custom" : "file", 0)
+        if route == MaiIMNative {
+            return try await account.studioSend(frame, file: file, expectedGrant: device.grantId)
+        }
+        guard route == MaiIMTencent, legacyConnected else { throw MaiChatAuthError.sessionExpired }
+        if let file {
+            try await sendStudioFile(login: login, to: device.imUserId, data: frame, file: file)
+        } else {
+            try await sendStudio(login: login, to: device.imUserId, data: frame)
+        }
+    }
+}
