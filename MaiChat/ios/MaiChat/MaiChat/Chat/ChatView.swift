@@ -6537,6 +6537,7 @@ private struct ComposerView: View {
                     }
                     do {
                         let text = try await realtimeSpeechRecognizer.transcribeRecording(recording.fileURL,
+                            sentenceCredentialProvider: { try await appState.asrCredential(sentence: true) },
                             tencentCredentialProvider: { try await appState.asrCredential() },
                             aliyunCredentialProvider: { try await appState.aliyunASRCredential() }
                         ).trimmingCharacters(in: .whitespacesAndNewlines)

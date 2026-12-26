@@ -1,4 +1,4 @@
-// 文件作用：让 iOS 自有头像和旧模型凭据共用 libcurl/OpenSSL 请求通道。
+// 文件作用：让 iOS 头像、语音转写和旧模型凭据共用 libcurl/OpenSSL 请求通道。
 // 安全边界：HTTPS 校验证书和域名；代理无效即停止，不跳转或重试带凭据请求。
 // 资源边界：响应按调用方上限接收，取消标记终止传输。
 #include "MaiChatHttpTransport.h"
@@ -147,15 +147,34 @@ bool validUrl(const char* value, bool* secure) {
     return accepted;
 }
 
+struct SpeechAuthorization {
+    const char* token;
+    const char* authorization;
+    int64_t timestamp;
+};
+
 bool validateRequest(const char* url, const char* method, const char* bearer, const char* contentType,
                      const uint8_t* requestBody, size_t requestLength, size_t maximumResponseBytes,
-                     long timeoutMilliseconds, const char* caBundlePath) {
+                     long timeoutMilliseconds, const char* caBundlePath, const SpeechAuthorization* speech) {
     bool secure = false;
     if (!validUrl(url, &secure) || method == nullptr || !printableHeaderValue(bearer) ||
         !printableHeaderValue(contentType) || maximumResponseBytes == 0 ||
         maximumResponseBytes > kMaximumSupportedResponseBytes || timeoutMilliseconds < 1000 ||
         timeoutMilliseconds > 900000 || (secure && (caBundlePath == nullptr || caBundlePath[0] == '\0')))
         return false;
+    if (speech) {
+        if (!secure || !requestBody || !requestLength || !printableHeaderValue(speech->token) ||
+            !speech->token[0] || !speech->authorization) return false;
+        if (!speech->authorization[0]) {
+            constexpr char prefix[] = "https://nls-gateway-cn-shanghai.aliyuncs.com/stream/v1/asr?";
+            return !std::strncmp(url, prefix, sizeof(prefix) - 1) && requestLength <= 1920000;
+        }
+        const auto auth = speech->authorization;
+        if (std::strlen(auth) > 2048 || std::strncmp(auth, "TC3-HMAC-SHA256 ", 16) != 0) return false;
+        for (const char* p = auth; *p; ++p) if (*p < 32 || *p > 126) return false;
+        return !std::strcmp(url, "https://asr.tencentcloudapi.com/") &&
+               speech->timestamp > 0 && requestLength <= 3000000;
+    }
     const bool get = std::strcmp(method, "GET") == 0;
     const bool post = std::strcmp(method, "POST") == 0;
     const bool put = std::strcmp(method, "PUT") == 0;
@@ -183,7 +202,7 @@ bool configureCurl(CURL* curl, const char* url, const char* method, const char* 
                    const char* contentType, const uint8_t* requestBody, size_t requestLength,
                    size_t maximumResponseBytes, long timeoutMilliseconds, const char* caBundlePath,
                    const maiChatNetwork::SystemProxy& proxy, MaiChatHttpCancellation* cancellation,
-                   ResponseCollector* collector, curl_slist** headers) {
+                   ResponseCollector* collector, curl_slist** headers, const SpeechAuthorization* speech) {
     CURLcode setup = CURLE_OK;
     auto set = [&](CURLoption option, auto value) {
         if (setup == CURLE_OK) setup = curl_easy_setopt(curl, option, value);
@@ -233,6 +252,15 @@ bool configureCurl(CURL* curl, const char* url, const char* method, const char* 
                               (bearer[0] == '\0' ||
                                addHeader(headers, std::string("Authorization: Bearer ") + bearer));
     if (!validHeaders) return false;
+    if (speech) {
+        if (speech->authorization[0]) {
+            if (!addHeader(headers, std::string("Authorization: ") + speech->authorization) ||
+                !addHeader(headers, std::string("X-TC-Token: ") + speech->token) ||
+                !addHeader(headers, "X-TC-Timestamp: " + std::to_string(speech->timestamp)) ||
+                !addHeader(headers, "X-TC-Action: SentenceRecognition") ||
+                !addHeader(headers, "X-TC-Version: 2019-06-14")) return false;
+        } else if (!addHeader(headers, std::string("X-NLS-Token: ") + speech->token)) return false;
+    }
     set(CURLOPT_HTTPHEADER, *headers);
     return setup == CURLE_OK;
 }
@@ -252,15 +280,16 @@ extern "C" void maiChatHttpFreeCancellation(MaiChatHttpCancellation* cancellatio
 }
 
 // 请求在 Swift 指定的后台队列执行；调用返回前释放 headers 和 easy handle。
-extern "C" void maiChatHttpPerform(const char* url, const char* method, const char* bearer,
+static void performRequest(const char* url, const char* method, const char* bearer,
                                     const char* contentType, const uint8_t* requestBody, size_t requestLength,
                                     size_t maximumResponseBytes, long timeoutMilliseconds, const char* caBundlePath,
-                                    MaiChatHttpCancellation* cancellation, MaiChatHttpResult* result) {
+                                    MaiChatHttpCancellation* cancellation, MaiChatHttpResult* result,
+                                    const SpeechAuthorization* speech) {
     if (result == nullptr) return;
     *result = {};
     // 先做请求与协议校验，再检查取消；出错时不创建网络连接。
     if (cancellation == nullptr || !validateRequest(url, method, bearer, contentType, requestBody, requestLength,
-                                                    maximumResponseBytes, timeoutMilliseconds, caBundlePath)) {
+                                                    maximumResponseBytes, timeoutMilliseconds, caBundlePath, speech)) {
         result->transportCode = -1;
         return;
     }
@@ -290,7 +319,7 @@ extern "C" void maiChatHttpPerform(const char* url, const char* method, const ch
     curl_slist* headers = nullptr;
     const bool configured = configureCurl(curl.get(), url, method, bearer, contentType, requestBody,
                                           requestLength, maximumResponseBytes, timeoutMilliseconds,
-                                          caBundlePath, proxy, cancellation, &collector, &headers);
+                                          caBundlePath, proxy, cancellation, &collector, &headers, speech);
     if (!configured) {
         curl_slist_free_all(headers);
         result->transportCode = -4;
@@ -348,4 +377,21 @@ extern "C" void maiChatHttpFreeResult(MaiChatHttpResult* result) {
     std::free(result->responseBody);
     std::free(result->redirectLocation);
     *result = {};
+}
+
+extern "C" void maiChatHttpPerform(const char* url, const char* method, const char* bearer,
+                                    const char* contentType, const uint8_t* requestBody, size_t requestLength,
+                                    size_t maximumResponseBytes, long timeoutMilliseconds, const char* caBundlePath,
+                                    MaiChatHttpCancellation* cancellation, MaiChatHttpResult* result) {
+    performRequest(url, method, bearer, contentType, requestBody, requestLength, maximumResponseBytes,
+                   timeoutMilliseconds, caBundlePath, cancellation, result, nullptr);
+}
+
+extern "C" void maiChatHttpPerformSpeech(const char* url, const char* token, const char* authorization,
+                                         int64_t timestamp, const uint8_t* body, size_t length, const char* caBundlePath,
+                                         MaiChatHttpCancellation* cancellation, MaiChatHttpResult* result) {
+    const SpeechAuthorization speech{token, authorization, timestamp};
+    const char* type = authorization && *authorization ? "application/json" : "application/octet-stream";
+    performRequest(url, "POST", "", type, body, length, 128 * 1024, 30000,
+                   caBundlePath, cancellation, result, &speech);
 }

@@ -275,11 +275,20 @@ final class AIAssistantUITests: XCTestCase {
         }
     }
 
-    @MainActor private func verifyVoiceHold(provider: String, label: String, port: UInt16? = nil) {
+    @MainActor func testAliyunMinuteUsesSingleRequest() {
+        verifyVoiceHold(provider: "aliyun", label: "阿里云", batch: true)
+    }
+
+    @MainActor func testTencentMinuteUsesSingleRequest() {
+        verifyVoiceHold(provider: "tencent", label: "腾讯云", batch: true)
+    }
+
+    @MainActor private func verifyVoiceHold(provider: String, label: String, port: UInt16? = nil, batch: Bool = false) {
         continueAfterFailure = false
         let app = XCUIApplication()
         if let port { app.launchEnvironment["MAICHAT_NUI_LOOPBACK"] = String(port) }
         app.launchArguments = ["--ai-ui-test", "--im-voice-hold-ui-test", "-maichat.speech.provider", provider]
+        if batch { app.launchArguments.append("--sentence-request-ui-test") }
         app.launch(); defer { app.terminate() }
         let mode = app.buttons["切换到语音"]
         XCTAssertTrue(mode.waitForExistence(timeout: 8)); mode.tap()

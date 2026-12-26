@@ -61,12 +61,13 @@ final class RealtimeSpeechRecognizer: ObservableObject {
     // The release gesture is the consent boundary. No file audio reaches a
     // provider while holding, cancelling or sending the original voice message.
     func transcribeRecording(_ url: URL,
+                             sentenceCredentialProvider: @MainActor () async throws -> MaiChatASRCredential,
                              tencentCredentialProvider: @MainActor () async throws -> MaiChatASRCredential,
                              aliyunCredentialProvider: @MainActor () async throws -> MaiChatAliyunASRCredential
     ) async throws -> String {
         let provider = SpeechRecognitionProvider.selected()
         let generation = sequence
-        let source = try await RemoteIMBackgroundWork.file {
+        let pcm = try await RemoteIMBackgroundWork.file {
             // NativeVoiceRecorder writes 16 kHz mono AAC. Give the SDKs
             // decoded PCM, never the M4A container or a second microphone.
             let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatInt16, interleaved: true)
@@ -78,15 +79,51 @@ final class RealtimeSpeechRecognizer: ObservableObject {
             try file.read(into: buffer)
             guard buffer.frameLength > 0, let samples = buffer.int16ChannelData?[0]
             else { throw SpeechRecognitionError.service("未能读取录音") }
-            return MCRecordedSpeechSource(pcm: Data(bytes: samples, count: Int(buffer.frameLength) * 2))
+            return Data(bytes: samples, count: Int(buffer.frameLength) * 2)
         }
         try Task.checkCancellation()
         guard generation == sequence else { throw CancellationError() }
+
         #if DEBUG && targetEnvironment(simulator)
-        if VoiceHoldFixture.enabled, provider == .tencent {
-            return try await VoiceHoldFixture.recognize(source, provider: provider)
+        if VoiceHoldFixture.enabled {
+            if ProcessInfo.processInfo.arguments.contains("--sentence-request-ui-test") {
+                return try await VoiceHoldFixture.batch(pcm, provider: provider)
+            }
+            if provider == .tencent {
+                return try await VoiceHoldFixture.recognize(MCRecordedSpeechSource(pcm: pcm), provider: provider)
+            }
+            return try await transcribeStream(pcm, provider: provider,
+                tencentCredentialProvider: tencentCredentialProvider, aliyunCredentialProvider: aliyunCredentialProvider)
         }
         #endif
+        let destination: RecordedSpeechRequest.Provider
+        switch provider {
+        case .aliyun:
+            destination = .aliyun(try await aliyunCredentialProvider())
+        case .tencent:
+            // Only request sentence-scoped STS when the account service offers it.
+            // Preserve existing realtime support on older deployments.
+            let existing = try await tencentCredentialProvider()
+            try Task.checkCancellation()
+            guard generation == sequence else { throw CancellationError() }
+            guard existing.sentenceEnabled == true else {
+                return try await transcribeStream(pcm, provider: provider,
+                    tencentCredentialProvider: { existing }, aliyunCredentialProvider: aliyunCredentialProvider)
+            }
+            destination = .tencent(try await sentenceCredentialProvider())
+        }
+        try Task.checkCancellation()
+        guard generation == sequence else { throw CancellationError() }
+        let result = try await RecordedSpeechRequest.recognize(pcm, provider: destination)
+        guard generation == sequence, !Task.isCancelled else { throw CancellationError() }
+        return result
+    }
+
+    private func transcribeStream(_ pcm: Data, provider: SpeechRecognitionProvider,
+                                  tencentCredentialProvider: @MainActor () async throws -> MaiChatASRCredential,
+                                  aliyunCredentialProvider: @MainActor () async throws -> MaiChatAliyunASRCredential
+    ) async throws -> String {
+        let source = MCRecordedSpeechSource(pcm: pcm)
         try await start(diagnosticFields: ["mode": "recorded"], provider: provider, recording: source,
                         tencentCredentialProvider: tencentCredentialProvider,
                         aliyunCredentialProvider: aliyunCredentialProvider)

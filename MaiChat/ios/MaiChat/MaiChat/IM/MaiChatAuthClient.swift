@@ -335,6 +335,7 @@ actor MaiChatAuthClient {
     private var sessionVersion: UInt64 = 0
     // STS 凭据与当前账号共用认证代际；不写入 Keychain、配置、诊断或聊天记录。
     private var asrCredentialCache = MaiChatASRCredentialCache()
+    private var sentenceCache = MaiChatASRCredentialCache()
     private var asrCredentialTask: (
         sessionVersion: UInt64, id: UUID, task: Task<MaiChatASRCredential, Error>
     )?
@@ -961,16 +962,28 @@ actor MaiChatAuthClient {
         return credential
     }
 
+    // A sentence credential never replaces the live microphone credential.
+    func sentenceCredential() async throws -> MaiChatASRCredential {
+        let version = sessionVersion
+        if let existing = sentenceCache.credential(for: version) { return existing }
+        let credential = try await requestASRCredential(expectedSessionVersion: version, sentence: true)
+        try Task.checkCancellation()
+        guard sentenceCache.store(credential, for: version, currentSessionVersion: sessionVersion)
+        else { throw MaiChatAuthError.invalidServerResponse }
+        return credential
+    }
+
     private func requestASRCredential(
-        expectedSessionVersion: UInt64
+        expectedSessionVersion: UInt64, sentence: Bool = false
     ) async throws -> MaiChatASRCredential {
+        let route = sentence ? "asr/sentence-credential" : "asr/credential"
         let token = try await currentAccessToken()
         guard sessionVersion == expectedSessionVersion else {
             throw MaiChatAuthError.identityMismatch
         }
         do {
             return try await request(
-                "asr/credential", method: "POST", body: [:], bearer: token
+                route, method: "POST", body: [:], bearer: token
             )
         } catch MaiChatAuthError.requestFailed("Authentication required") {
             guard sessionVersion == expectedSessionVersion else {
@@ -983,7 +996,7 @@ actor MaiChatAuthClient {
                 throw MaiChatAuthError.identityMismatch
             }
             return try await request(
-                "asr/credential", method: "POST", body: [:], bearer: renewed
+                route, method: "POST", body: [:], bearer: renewed
             )
         }
     }
@@ -1156,6 +1169,7 @@ actor MaiChatAuthClient {
         studioSDK = nil
         sessionVersion &+= 1
         asrCredentialCache.clear()
+        sentenceCache.clear()
         asrCredentialTask?.task.cancel()
         asrCredentialTask = nil
         aliyunASRCredentialCache.clear()

@@ -489,6 +489,41 @@ private struct OwnedPanLabel: View {
 enum VoiceHoldFixture {
     static var enabled: Bool { ProcessInfo.processInfo.arguments.contains("--im-voice-hold-ui-test") }
     static let levels: [CGFloat] = [0.14, 0.26, 0.38, 0.86, 0.52, 0.21, 0.12, 0.69, 0.55, 0.24]
+    // Test a full minute without a real login, cloud transfer or microphone.
+    // A second POST, wrong target or missing audio makes the gesture test fail.
+    static func batch(_ sample: Data, provider: SpeechRecognitionProvider) async throws -> String {
+        guard sample.count >= 30000 else { throw SpeechRecognitionError.unavailable }
+        var pcm = Data()
+        while pcm.count < 1_920_000 { pcm.append(sample) }
+        let minute = Data(pcm.prefix(1_920_000))
+        let expires = Int(Date().timeIntervalSince1970) + 900
+        let destination: RecordedSpeechRequest.Provider = provider == .aliyun
+            ? .aliyun(.init(appKey: "fixture", token: "fixture", expiresAt: expires))
+            : .tencent(.init(appId: "1234567890", secretId: "fixture-identity",
+                secretKey: "fixture-signing-material", token: "test-only-session-token", expiresAt: expires))
+        let text = provider.title + "语音转写测试"
+        let result = try await RecordedSpeechRequest.recognize(minute, provider: destination) { request in
+            let reply: [String: Any]
+            switch provider {
+            case .aliyun:
+                guard request.body == minute, request.url.path == "/stream/v1/asr",
+                      request.auth.token == "fixture" else { throw SpeechRecognitionError.unavailable }
+                reply = ["status": 20000000, "result": text]
+            case .tencent:
+                guard request.url.host == "asr.tencentcloudapi.com",
+                      request.auth.authorization.hasPrefix("TC3-HMAC-SHA256 "),
+                      let json = try JSONSerialization.jsonObject(with: request.body) as? [String: Any],
+                      let encoded = json["Data"] as? String, Data(base64Encoded: encoded) == minute,
+                      json["DataLen"] as? Int == minute.count else { throw SpeechRecognitionError.unavailable }
+                reply = ["Response": ["Result": text]]
+            }
+            return MaiChatHttpResponse(body: try JSONSerialization.data(withJSONObject: reply),
+                                       statusCode: 200, redirectLocation: nil)
+        }
+        guard result == text else { throw SpeechRecognitionError.unavailable }
+        return result
+    }
+
     // Consume the decoded audio on a background queue, as the pull SDKs do.
     // Only the network response is synthetic. Missing or truncated PCM fails
     // the UI check rather than substituting a transcript for an empty file.

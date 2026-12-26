@@ -1,4 +1,4 @@
-// 文件作用：为 iOS 自有头像和旧模型凭据请求提供统一的异步 curl 接口。
+// 文件作用：为 iOS 头像、语音转写和旧模型凭据请求提供统一的异步 curl 接口。
 // 传输由 MaiChatHttpTransport.cpp 执行；本层负责证书路径、任务取消和响应所有权。
 // 不把服务令牌写入日志，也不让同步的 curl 操作占用 SwiftUI 主线程。
 import Foundation
@@ -40,19 +40,27 @@ private final class MaiChatHttpCancellationHandle: @unchecked Sendable {
     func cancel() { maiChatHttpCancel(pointer) }
 }
 
+struct SpeechRequestAuth: Sendable {
+    let token: String
+    var authorization = ""
+    var timestamp: Int64 = 0
+}
+
 enum MaiChatHttpClient {
     /// URL 的原始查询串保持不变，避免改变头像 CDN 地址中的签名参数。
     /// curl 在后台队列执行，请求取消时共享原子标记会中断正在进行的传输。
     static func request(
         url: URL, method: String, bearer: String? = nil, contentType: String = "",
         body: Data = Data(), maximumResponseBytes: Int,
-        timeoutMilliseconds: Int = 30_000, followSafeGetRedirects: Bool = false
+        timeoutMilliseconds: Int = 30_000, followSafeGetRedirects: Bool = false,
+        speech: SpeechRequestAuth? = nil
     ) async throws -> MaiChatHttpResponse {
         // 只有公开头像 GET 可以逐跳重定向；带令牌的 JSON POST 永远只请求原始 URL。
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               ["http", "https"].contains(components.scheme?.lowercased() ?? ""),
               components.host?.isEmpty == false,
               components.user == nil, components.password == nil, components.fragment == nil,
+              speech == nil || (method == "POST" && !followSafeGetRedirects && bearer == nil),
               !followSafeGetRedirects ||
                   (method == "GET" && bearer == nil && contentType.isEmpty &&
                    body.isEmpty) else {
@@ -91,6 +99,16 @@ enum MaiChatHttpClient {
                                     contentType.withCString { typePointer in
                                         certificatePath.withCString { certificatePointer in
                                             body.withUnsafeBytes { bytes in
+                                                if let speech {
+                                                    speech.token.withCString { token in
+                                                        speech.authorization.withCString { auth in
+                                                            maiChatHttpPerformSpeech(urlPointer, token, auth,
+                                                                speech.timestamp, bytes.bindMemory(to: UInt8.self).baseAddress,
+                                                                body.count, certificatePointer, cancellation.pointer, &nativeResult)
+                                                        }
+                                                    }
+                                                    return
+                                                }
                                                 maiChatHttpPerform(
                                                     urlPointer, methodPointer, bearerPointer, typePointer,
                                                     body.isEmpty ? nil :

@@ -22,7 +22,7 @@ typedef struct MaiChatHttpResult {
 MaiChatHttpCancellation* maiChatHttpCreateCancellation(void);
 void maiChatHttpCancel(MaiChatHttpCancellation* cancellation);
 void maiChatHttpFreeCancellation(MaiChatHttpCancellation* cancellation);
-// 仅支持公开 GET 和 JSON POST。HTTPS 始终验证 CA 和域名，不自动跟随跳转。
+// 通用路径支持公开 GET、头像 PUT 和 JSON POST。HTTPS 始终验证 CA 和域名，不自动跟随跳转。
 // HTTP 仅允许没有凭据的公开 GET，以兼容既有 IM 头像地址。
 // transportCode=0 表示已收到 HTTP 响应；POST 的 4xx/5xx 正文过大时只返回状态、丢弃正文。
 // 成功响应正文过大仍返回限额错误；负值表示本地错误，正值为 CURLcode。
@@ -30,6 +30,11 @@ void maiChatHttpPerform(const char* url, const char* method, const char* bearer,
                         const uint8_t* requestBody, size_t requestLength, size_t maximumResponseBytes,
                         long timeoutMilliseconds, const char* caBundlePath,
                         MaiChatHttpCancellation* cancellation, MaiChatHttpResult* result);
+// Fixed ASR provider destinations, single POST, no redirect or retry.
+// Tencent uses TC3 plus the STS token. NLS uses the token header only.
+void maiChatHttpPerformSpeech(const char* url, const char* token, const char* authorization,
+                              int64_t timestamp, const uint8_t* body, size_t length, const char* caBundlePath,
+                              MaiChatHttpCancellation* cancellation, MaiChatHttpResult* result);
 void maiChatHttpFreeResult(MaiChatHttpResult* result);
 // Resolves the current iOS system route for an HTTPS URL. An empty result means
 // direct access; a nonempty result is an HTTP CONNECT proxy URL. Unsupported

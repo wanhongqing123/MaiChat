@@ -21,6 +21,8 @@ struct MaiChatASRCredential: Decodable, Sendable, MaiChatExpiringASRCredential {
     let secretKey: String
     let token: String
     let expiresAt: Int
+    // Old servers issue realtime-only credentials and omit this capability.
+    var sentenceEnabled: Bool? = nil
 
     /// 与服务端相同地提前 90 秒领取下一份凭据，避免录音启动时刚好过期。
     func isReusable(at date: Date = Date()) -> Bool {

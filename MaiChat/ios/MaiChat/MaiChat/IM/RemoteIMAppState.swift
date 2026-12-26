@@ -948,10 +948,10 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     }
 
     /// 领取账号临时 ASR 凭据；两处输入栏共用账号会话，不创建独立密钥来源。
-    func asrCredential() async throws -> MaiChatASRCredential {
+    func asrCredential(sentence: Bool = false) async throws -> MaiChatASRCredential {
         let identity = remoteDiagnosticsIdentity
         guard hasUnifiedAccount else { throw MaiChatAuthError.sessionExpired }
-        let credential = try await accountAuth.asrCredential()
+        let credential = try await (sentence ? accountAuth.sentenceCredential() : accountAuth.asrCredential())
         try Task.checkCancellation()
         guard hasUnifiedAccount, remoteDiagnosticsIdentity == identity else {
             throw MaiChatAuthError.identityMismatch
