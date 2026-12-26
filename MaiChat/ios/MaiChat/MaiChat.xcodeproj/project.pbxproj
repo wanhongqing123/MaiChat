@@ -184,6 +184,7 @@
 		E3C2CC60308E48F64E9A0F9A /* AILocalInferenceRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = F36518C296550A8DBD857F56 /* AILocalInferenceRuntime.swift */; };
 		E44DBB9A1A87C51D55D00A3B /* ChatUITestFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06A685726E0637CAE9E0E783 /* ChatUITestFixtures.swift */; };
 		E5A62F260F43A84B46EA7A8F /* ConversationMessageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A48DF14D8E8591C9F18141F /* ConversationMessageView.swift */; };
+		A2137EFCC28B0037F9C8AB41 /* ConversationTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34AC21259C042D4C81FA70C4 /* ConversationTimeline.swift */; };
 		E5BF3394A45A4DA77030A3E9 /* RemoteDesktopSignalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF3AA66C952DF0D15005D6BE /* RemoteDesktopSignalTests.swift */; };
 		E5FB8A9EA66B3B9094AD2DE2 /* AIPrimaryModelUITestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04A1DB55011531B9A3C95610 /* AIPrimaryModelUITestSupport.swift */; };
 		E614ECA45B50A47575FB9B82 /* DesktopLoginUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F3E7E371D631DE55D3D718C /* DesktopLoginUITests.swift */; };
@@ -334,6 +335,7 @@
 		58C5F7FC7D5E65C5F1F3D849 /* AppPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPreferences.swift; sourceTree = "<group>"; };
 		59C1F4DABEBD721F3CB32385 /* LocalChatHistoryStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalChatHistoryStoreTests.swift; sourceTree = "<group>"; };
 		5A48DF14D8E8591C9F18141F /* ConversationMessageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiChat/Chat/ConversationMessageView.swift; sourceTree = SOURCE_ROOT; };
+		34AC21259C042D4C81FA70C4 /* ConversationTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaiChat/Chat/ConversationTimeline.swift; sourceTree = SOURCE_ROOT; };
 		5AB076E66623E4B1D6D04FE9 /* AIMobileBrowserTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIMobileBrowserTools.swift; sourceTree = "<group>"; };
 		5CF89D1E5551CD9CA33C43A4 /* MobileSMSInboxTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileSMSInboxTests.swift; sourceTree = "<group>"; };
 		5E39DA374FF7DA67FA1D1A60 /* AIPrimaryModelDeviceProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIPrimaryModelDeviceProbe.swift; sourceTree = "<group>"; };
@@ -667,6 +669,7 @@
 			children = (
 				A781F92B5DE618E07394EA0C /* ChatView.swift */,
 				5A48DF14D8E8591C9F18141F /* ConversationMessageView.swift */,
+				34AC21259C042D4C81FA70C4 /* ConversationTimeline.swift */,
 				B7BF36240DD67CACE7D7D315 /* AICreatorMessageProjection.swift */,
 				9E1B5BC313F5831BB4CD86EF /* ConversationMessageMenuHost.swift */,
 				C6A026111600000000000002 /* DocumentFileCard.swift */,
@@ -1314,6 +1317,7 @@
 				E44DBB9A1A87C51D55D00A3B /* ChatUITestFixtures.swift in Sources */,
 				0877D888456B3E24B13A6ED3 /* ChatView.swift in Sources */,
 				E5A62F260F43A84B46EA7A8F /* ConversationMessageView.swift in Sources */,
+				A2137EFCC28B0037F9C8AB41 /* ConversationTimeline.swift in Sources */,
 				53B9770E67E991F4040855DA /* AICreatorMessageProjection.swift in Sources */,
 				8E3D3EFEF9D6534F7FC3EE79 /* ConversationMessageMenuHost.swift in Sources */,
 				C6A026111600000000000001 /* DocumentFileCard.swift in Sources */,

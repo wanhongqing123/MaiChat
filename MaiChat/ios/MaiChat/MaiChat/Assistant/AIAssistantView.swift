@@ -222,7 +222,7 @@ struct AIAssistantView: View {
                             .padding(.vertical, 8)
                             .accessibilityIdentifier("ai-remote-session-loading")
                         }
-                        AIAssistantMessageList(
+                        CreatorConversationMessages(
                             model: model,
                             modelID: ObjectIdentifier(model),
                             appState: appState,
@@ -599,7 +599,7 @@ struct AIAssistantView: View {
     private var visibleStoppableRemote: AIRemoteSession? {
         guard let target = model.stoppableRemote else { return nil }
         return !model.visibleOutgoingRows.isEmpty || !model.permissions.isEmpty || !model.questions.isEmpty ||
-            AIAssistantMessageList.hasTurnPrompt(model.visibleMessages, turn: target.turnId) ? target : nil
+            CreatorConversationMessages.hasTurnPrompt(model.visibleMessages, turn: target.turnId) ? target : nil
     }
 
     private var sessionActionsBlocked: Bool {
@@ -1246,16 +1246,13 @@ private struct AIConnectorCreationSheet: View {
 }
 
 private final class AIMessageViewportLog {
-    private let state = MessageScrollViewportState()
     private var session = ""
     private var visibleHeight = -1
     private var lastReportedNearBottom: Bool?
-    var nearBottom: Bool { state.nearBottom }
 
     func record(session: String, content: CGFloat, visible: CGFloat,
                 offset: CGFloat, remaining: CGFloat, nearBottom: Bool) {
         let height = Int(visible.rounded())
-        state.record(visible: visible, nearBottom: nearBottom)
         guard self.session != session || visibleHeight != height ||
             lastReportedNearBottom != nearBottom else {
             return
@@ -1271,14 +1268,7 @@ private final class AIMessageViewportLog {
         )
     }
 
-    func nearBottomBeforeKeyboard(opening: Bool) -> Bool {
-        state.nearBottomBeforeKeyboard(opening: opening)
-    }
-
-    func finishKeyboardTransition() { state.finishKeyboardTransition() }
-
     func reset() {
-        state.reset()
         session = ""
         visibleHeight = -1
         lastReportedNearBottom = nil
@@ -1304,9 +1294,8 @@ private struct AICreatorExecutionLine: View {
     }
 }
 
-// 管理创作中心消息视口：数据刷新只提供稳定消息 ID，
-// 键盘尺寸变化和流式片段都不替换用户当前的阅读位置意图。
-private struct AIAssistantMessageList: View, Equatable {
+// 本地及远端创作会话的显示适配。仅拼装业务行与动作，视口和分页由 ConversationTimeline 管理。
+private struct CreatorConversationMessages: View, Equatable {
     // 与 IM 的 StableIMTextRow 一样只传普通引用。好友进度、其他会话未读、
     // 云盘上传进度都不应成为每一条 Markdown 消息的刷新来源。
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
@@ -1330,21 +1319,7 @@ private struct AIAssistantMessageList: View, Equatable {
     // 横向侧滑只移动外层页面，消息列表不能同时消费手指的纵向分量或产生惯性滚动。
     let blocksVerticalScrolling: Bool
     @StateObject private var scrollIntent = MessageScrollIntent()
-    private var followsLatest: Bool {
-        get { !scrollIntent.userBrowsedHistory }
-        nonmutating set {
-            if newValue { scrollIntent.followLatest() }
-            else { scrollIntent.userDidScroll() }
-        }
-    }
-    @State private var loadingEarlier = false
-    @State private var historyRequestID: UUID?
-    @StateObject private var historyAnchors = MessageHistoryAnchors()
     @State private var viewportLog = AIMessageViewportLog()
-    @State private var keyboardFollowIntent: Bool?
-    @State private var lastViewportHeight: CGFloat = 0
-    @State private var keyboardTransitionOpening: Bool?
-    @State private var bottomCorrectionRequest = 0
 
     static func hasTurnPrompt(_ messages: [AIMessage], turn: String?) -> Bool {
         let target = turn ?? ""
@@ -1378,128 +1353,99 @@ private struct AIAssistantMessageList: View, Equatable {
         // Use the same turn and message projection as the remote menu.
         let promptVisible = !outgoing.isEmpty || Self.hasTurnPrompt(displayedMessages, turn: turn)
         let showWelcome = displayedMessages.isEmpty && outgoing.isEmpty && model.historyLoaded && !model.busy
-        GeometryReader { geometry in
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: MessageBubbleMetrics.messageSpacing) {
-                        if showWelcome {
-                            welcome
-                        }
-                        if hasBrowserEntryInCurrentSession && browser.sourceMessageID.isEmpty {
-                            // 没有前置消息的普通 App 调用留在时间线起点，不随后来消息移动。
-                            browserEntry
-                        }
-                        if !displayedMessages.isEmpty {
-                            MessageHistoryStack(items: displayedMessages, id: \.displayIdentity) { message in
-                                let hasInlineBrowser = hasBrowserEntryInCurrentSession &&
-                                    browser.sourceMessageID == message.id && !browser.sourcePartID.isEmpty
-                                VStack(alignment: .leading, spacing: 16) {
-                                    AIMessageRow(sourceModel: model, sourceBindingID: model.messagePresentationBindingID,
-                                                 detailSnapshots: model.toolDetailSnapshotsForPresentation(message),
-                                                 appState: appState, accountID: accountID, canUploadVideo: canUploadVideo,
-                                                 actionsAllowed: actionsAllowed, presentMenu: presentMenu, message: message,
-                                                 workspacePath: model.selectedRemote == nil ? model.workspacePath : "",
-                                                 remoteImageOwner: model.remoteImageOwner,
-                                                 remoteToolStates: model.remoteToolDetailStates(for: message),
-                                                 questionAnswerEchoes: model.questionAnswerEchoes(for: message),
-                                                 quote: {
-                                                     guard message.questionProjection != true else { return }
-                                                     model.quotedMessage = model.messages.first { $0.id == message.id } ?? message
-                                                     focusController.focus()
-                                                 },
-                                                 canPublishVideo:
-                                                    videoCircle.availability == .available &&
-                                                    videoCircle.canPublishFromThisBuild,
-                                                 imagePreviewSourceID: model.previewImage?.sourceID,
-                                                 browserSessionID: hasInlineBrowser ? model.selected : nil,
-                                                 browserPartID: hasInlineBrowser ? browser.sourcePartID : nil,
-                                                 browserNeedsConfirmation: hasInlineBrowser &&
-                                                    (!model.permissions.isEmpty || !model.questions.isEmpty),
-                                                 openBrowser: openBrowser)
-                                        .equatable()
-                                    if hasBrowserEntryInCurrentSession && browser.sourceMessageID == message.id &&
-                                        browser.sourcePartID.isEmpty && message.isLastDisplayFragment {
-                                        // 普通 App 调用没有工具片段，挂在调用当时的消息之后。
-                                        browserEntry
-                                    }
-                                }
-                                // 先标正文位置。前插历史时原首条增加分隔线，定位仍跟随正文。
-                                .background(MessageHistoryRowMarker(anchors: historyAnchors, keys: [message.displayIdentity]))
-                                .messageDivider(visible: message.displayIdentity != displayedMessages.first?.displayIdentity)
-                                .id(message.displayIdentity)
-                            }
-                        }
-                        ForEach(outgoing) { row in
-                            let owner = model.messagePresentationBindingID
-                            AIOutgoingMessageRowView(row: row, retry: { model.retryOutgoingMessage(row.id) },
-                                isCurrent: { model.messagePresentationBindingID == owner })
-                                .messageDivider(visible: !displayedMessages.isEmpty || row.id != outgoing.first?.id)
-                                .id("outgoing-" + row.entry.requestID)
-                        }
-                        if isActive && promptVisible && model.busy && model.modelRetry == nil &&
-                            model.permissions.isEmpty && model.questions.isEmpty {
-                            AICreatorExecutionLine(messages: displayedMessages)
-                                .id(model.messagePresentationBindingID + "-execution-" + (turn ?? ""))
-                        }
-                        ForEach(model.permissions) { permission in
-                            AIPermissionCard(permission: permission, model: model)
-                                .messageDivider(visible: !displayedMessages.isEmpty || !outgoing.isEmpty ||
-                                    permission.id != model.permissions.first?.id)
-                                .id(permission.id)
-                        }
-                    }
-                    .padding(.horizontal, showWelcome ? 24 : MessageBubbleMetrics.horizontalInset)
-                    .padding(.top, 18)
-                    .padding(.bottom, 24)
-                    // Measure the actual rows before the bottom-alignment frame adds empty space.
-                    .background(alignment: .bottom) {
-                        MessageScrollPositionReader(
-                            restoreInitialScrollableHistory: isActive && followsLatest &&
-                                !displayedMessages.isEmpty,
-                            // 键盘过渡期间不让阅读器按视口变化做无动画底部校正，
-                            // 否则会和键盘动画/系统避让叠加出现跳动；等 didShow 后统一校正。
-                            allowsBottomFollowing: isActive && followsLatest &&
-                                !displayedMessages.isEmpty && keyboardTransitionOpening == nil,
-                            bottomCorrectionRequest: bottomCorrectionRequest,
-                            userScrollAwayThreshold: 60,
-                            minimumOlderDragDistance: 24,
-                            olderPrefetchDistance: 1,
-                            historyPrefetchScreens: 1.5,
-                            historyAnchors: historyAnchors,
-                            historyScope: model.messagePresentationBindingID,
-                            historyHead: displayedMessages.first?.displayIdentity ?? "",
-                            historyIsLoading: loadingEarlier,
-                            canLoadEarlier: isActive && model.hasOlderVisibleMessages && !loadingEarlier,
-                            historyFill: model.selectedRemote == nil ? .disabled : .marker,
-                            deferOffscreenPrepend: true,
-                            onUserInteractionBegan: { model.cancelOlderRead() },
-                            onUserScroll: {
-                                logAIHistoryEvent("user-scroll session=\(model.selected)")
-                                followsLatest = false
-                            },
-                            onPrepareEarlier: { model.prepareOlderMessages() },
-                            onUserReachedTop: {
-                                requestOlderMessages()
-                            },
-                            onViewportMeasured: { content, viewport, offset, remaining, nearBottom in
-                                viewportLog.record(session: model.selected, content: content,
-                                                   visible: viewport, offset: offset,
-                                                   remaining: remaining, nearBottom: nearBottom)
-                            }
-                        ) { nearBottom in
-                            if nearBottom && keyboardFollowIntent != false {
-                                followsLatest = true
-                            }
-                        }
-                    }
-                    .frame(
-                        minHeight: geometry.size.height,
-                        alignment: showWelcome ? .center : .bottom
-                    )
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        let owner = model.messagePresentationBindingID
+        ConversationTimeline(
+            items: displayedMessages, identity: \.displayIdentity,
+            conversation: model.messagePresentationMediaOwnerID, accessibilityID: "ai-message-timeline",
+            intent: scrollIntent,
+            history: ConversationHistoryPage(
+                scope: owner, head: displayedMessages.first?.displayIdentity ?? "",
+                hasEarlier: model.hasOlderVisibleMessages, fillShortPage: model.selectedRemote != nil,
+                prepare: { model.prepareOlderMessages() },
+                load: {
+                    guard model.messagePresentationBindingID == owner else { return }
+                    await model.loadOlderMessages()
+                }),
+            active: isActive, shortPageAlignment: showWelcome ? .center : .bottom,
+            horizontalInset: showWelcome ? 24 : MessageBubbleMetrics.horizontalInset, bottomInset: 24,
+            blocksScrolling: blocksVerticalScrolling,
+            onInteraction: { model.cancelOlderRead() },
+            onMeasure: { content, visible, offset, remaining, nearBottom in
+                viewportLog.record(session: model.selected, content: content, visible: visible,
+                                   offset: offset, remaining: remaining, nearBottom: nearBottom)
+            },
+            ownsKeyboard: { focusController.textView?.isFirstResponder == true },
+            dismissInput: { _ in
+                focusController.dismiss()
+                isAttachmentPanelPresented = false
+            },
+            anchorKeys: { [$0.displayIdentity] },
+            header: {
+                if showWelcome {
+                    welcome
                 }
-                .accessibilityIdentifier("ai-message-timeline")
-                .overlay(alignment: .topLeading) {
+                if hasBrowserEntryInCurrentSession && browser.sourceMessageID.isEmpty {
+                    // 没有前置消息的普通 App 调用留在时间线起点，不随后来消息移动。
+                    browserEntry
+                }
+            },
+            row: { message in
+                let hasInlineBrowser = hasBrowserEntryInCurrentSession &&
+                    browser.sourceMessageID == message.id && !browser.sourcePartID.isEmpty
+                VStack(alignment: .leading, spacing: 16) {
+                    AIMessageRow(sourceModel: model, sourceBindingID: model.messagePresentationBindingID,
+                                 detailSnapshots: model.toolDetailSnapshotsForPresentation(message),
+                                 appState: appState, accountID: accountID, canUploadVideo: canUploadVideo,
+                                 actionsAllowed: actionsAllowed, presentMenu: presentMenu, message: message,
+                                 workspacePath: model.selectedRemote == nil ? model.workspacePath : "",
+                                 remoteImageOwner: model.remoteImageOwner,
+                                 remoteToolStates: model.remoteToolDetailStates(for: message),
+                                 questionAnswerEchoes: model.questionAnswerEchoes(for: message),
+                                 quote: {
+                                     guard message.questionProjection != true else { return }
+                                     model.quotedMessage = model.messages.first { $0.id == message.id } ?? message
+                                     focusController.focus()
+                                 },
+                                 canPublishVideo:
+                                    videoCircle.availability == .available &&
+                                    videoCircle.canPublishFromThisBuild,
+                                 imagePreviewSourceID: model.previewImage?.sourceID,
+                                 browserSessionID: hasInlineBrowser ? model.selected : nil,
+                                 browserPartID: hasInlineBrowser ? browser.sourcePartID : nil,
+                                 browserNeedsConfirmation: hasInlineBrowser &&
+                                    (!model.permissions.isEmpty || !model.questions.isEmpty),
+                                 openBrowser: openBrowser)
+                        .equatable()
+                    if hasBrowserEntryInCurrentSession && browser.sourceMessageID == message.id &&
+                        browser.sourcePartID.isEmpty && message.isLastDisplayFragment {
+                        // 普通 App 调用没有工具片段，挂在调用当时的消息之后。
+                        browserEntry
+                    }
+                }
+            },
+            footer: {
+                ForEach(outgoing) { row in
+                    let owner = model.messagePresentationBindingID
+                    AIOutgoingMessageRowView(row: row, retry: { model.retryOutgoingMessage(row.id) },
+                        isCurrent: { model.messagePresentationBindingID == owner })
+                        .messageDivider(visible: !displayedMessages.isEmpty || row.id != outgoing.first?.id)
+                        .id("outgoing-" + row.entry.requestID)
+                }
+                if isActive && promptVisible && model.busy && model.modelRetry == nil &&
+                    model.permissions.isEmpty && model.questions.isEmpty {
+                    AICreatorExecutionLine(messages: displayedMessages)
+                        .id(model.messagePresentationBindingID + "-execution-" + (turn ?? ""))
+                }
+                ForEach(model.permissions) { permission in
+                    AIPermissionCard(permission: permission, model: model)
+                        .messageDivider(visible: !displayedMessages.isEmpty || !outgoing.isEmpty ||
+                            permission.id != model.permissions.first?.id)
+                        .id(permission.id)
+                }
+            },
+            overlay: { _ in
+                ZStack(alignment: .topLeading) {
+                    Color.clear.allowsHitTesting(false)
                     if isActive, let retry = model.modelRetry {
                         HStack(spacing: 8) {
                             ProgressView()
@@ -1517,128 +1463,19 @@ private struct AIAssistantMessageList: View, Equatable {
                         .accessibilityIdentifier("conversation-model-retry-status")
                     }
                 }
-                .scrollDisabled(blocksVerticalScrolling)
-                .modifier(MessageInitialScrollAnchor(
-                    startsAtLatest: !displayedMessages.isEmpty))
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    focusController.dismiss()
-                    isAttachmentPanelPresented = false
-                }
-                .onAppear {
-                    if followsLatest && browser.isOpen && browser.ownerSessionID == model.selected {
-                        bottomCorrectionRequest += 1
-                    }
-                    logAIHistoryEvent(
-                        """
-                        message-list appear session=\(model.selected) count=\(model.visibleMessages.count) \
-                        first=\(model.visibleMessages.first?.displayIdentity ?? "none") \
-                        last=\(model.visibleMessages.last?.displayIdentity ?? "none")
-                        """
-                    )
-                }
-                .onChange(of: browser.isPresented) { presented in
-                    guard !presented, followsLatest, browser.isOpen,
-                          browser.ownerSessionID == model.selected else { return }
-                    // 全屏页返回后，按包含工具入口的完整消息高度重新布局。
-                    // 只在跟随最新时校正底部；阅读历史中的入口不改变原来的滚动意图。
-                    bottomCorrectionRequest += 1
-                }
-                .onChange(of: displayedMessages.last?.displayIdentity) { latestID in
-                    guard isActive, followsLatest, !loadingEarlier,
-                          let latestID else { return }
-                    // 新的用户或助手消息在当前页完成布局后再定位；
-                    // 不能沿用发消息前的像素偏移，否则小视口可能停在空白区域。
-                    DispatchQueue.main.async {
-                        guard isActive, followsLatest,
-                              model.visibleMessages.last?.displayIdentity == latestID else { return }
-                        // 新消息到达时只请求阅读器做一次统一底部校正，不再叠加
-                        // position(anchor: .bottom)；两个目标位置不同会来回闪。
-                        bottomCorrectionRequest += 1
-                    }
-                }
-                .onChange(of: model.scrollRequest) { _ in
-                    historyAnchors.cancelPendingPrepend()
-                    followsLatest = true
-                    // 会话切换先拿最新一条、再补前面的历史；这里显式定位最新消息，
-                    // 之后的布局修正继续跟随底部，不能继承上一个会话的阅读位置。
-                    if let latestID = model.visibleMessages.last?.displayIdentity {
-                        position(at: latestID, proxy: proxy, anchor: .bottom)
-                    }
-                    bottomCorrectionRequest += 1
-                    logAIHistoryEvent("follow-latest session=\(model.selected)")
-                }
-                .onChange(of: model.selected) { _ in
-                    historyRequestID = nil
-                    loadingEarlier = false
-                    followsLatest = true
-                    keyboardFollowIntent = nil
-                    keyboardTransitionOpening = nil
-                    viewportLog.reset()
-                }
-                .onChange(of: geometry.size.height) { height in
-                    // 键盘和旋转会改变消息视口。保留用户主动上滑的阅读位置；
-                    // 原本跟随最新消息时，在新的可见高度完成布局后重新校正底部。
-                    AppDiagnosticLog.shared.record(
-                        level: .info,
-                        category: "assistant-viewport",
-                        event: "resized",
-                        fields: [
-                            "height": String(format: "%.1f", height),
-                            "message_count": String(model.messages.count),
-                            "visible_count": String(model.visibleMessages.count),
-                            "history_loaded": String(model.historyLoaded),
-                            "follows_latest": String(followsLatest)
-                        ]
-                    )
-                    // 键盘弹出/收起同样会改变视口高度；过渡期间不做无动画定位，
-                    // 统一由 keyboardDidShow/Hide 的 bottomCorrectionRequest 校正底部，
-                    // 避免和键盘动画叠加导致消息列表跳动。
-                    if keyboardTransitionOpening != nil { return }
-                    // 输入法候选栏/输入框行数变化会造成小幅视口变化（<44pt），
-                    // 这类变化不重新定位，避免打字时消息列表一行一行地来回跳。
-                    let previousHeight = lastViewportHeight
-                    lastViewportHeight = height
-                    if previousHeight > 0 && abs(height - previousHeight) < 44 { return }
-                    guard isActive, followsLatest,
-                          let latestID = model.visibleMessages.last?.displayIdentity else { return }
-                    // 视口收缩或恢复后定位真实消息行；不能只按旧的像素偏移
-                    // 推算底部，否则播放器与键盘改变高度时可能落进空白。
-                    DispatchQueue.main.async {
-                        guard isActive, followsLatest,
-                              model.visibleMessages.last?.displayIdentity == latestID else { return }
-                        position(at: latestID, proxy: proxy, anchor: .bottom)
-                        bottomCorrectionRequest += 1
-                    }
-                }
-                .onChange(of: isActive) { active in
-                    guard active else { return }
-                    followsLatest = true
-                }
-                .onReceive(NotificationCenter.default.publisher(
-                    for: UIResponder.keyboardWillShowNotification)) { _ in
-                    captureKeyboardFollowIntent(opening: true)
-                }
-                .onReceive(NotificationCenter.default.publisher(
-                    for: UIResponder.keyboardWillHideNotification)) { _ in
-                    captureKeyboardFollowIntent(opening: false)
-                }
-                .onReceive(NotificationCenter.default.publisher(
-                    for: UIResponder.keyboardDidShowNotification)) { _ in
-                    if keyboardFollowIntent == true { bottomCorrectionRequest += 1 }
-                    viewportLog.finishKeyboardTransition()
-                    keyboardFollowIntent = nil
-                    keyboardTransitionOpening = nil
-                }
-                .onReceive(NotificationCenter.default.publisher(
-                    for: UIResponder.keyboardDidHideNotification)) { _ in
-                    if keyboardFollowIntent == true { bottomCorrectionRequest += 1 }
-                    viewportLog.finishKeyboardTransition()
-                    keyboardFollowIntent = nil
-                    keyboardTransitionOpening = nil
-                }
+            }
+        )
+        .onAppear {
+            if !scrollIntent.userBrowsedHistory && hasBrowserEntryInCurrentSession {
+                scrollIntent.requestLatest()
             }
         }
+        .onChange(of: browser.isPresented) { presented in
+            guard !presented, !scrollIntent.userBrowsedHistory, hasBrowserEntryInCurrentSession else { return }
+            scrollIntent.requestLatest()
+        }
+        .onChange(of: model.scrollRequest) { _ in scrollIntent.requestLatest() }
+        .onChange(of: model.selected) { _ in viewportLog.reset() }
     }
 
     private var browserEntry: some View {
@@ -1656,46 +1493,6 @@ private struct AIAssistantMessageList: View, Equatable {
 
     private var hasBrowserEntryInCurrentSession: Bool {
         browser.isOpen && browser.ownerSessionID == model.selected && model.selectedRemote == nil
-    }
-
-    private func position(at id: String, proxy: ScrollViewProxy, anchor: UnitPoint) {
-        logAIHistoryEvent(
-            """
-            scroll-request session=\(model.selected) target=\(id) \
-            first=\(model.visibleMessages.first?.displayIdentity ?? "none") \
-            last=\(model.visibleMessages.last?.displayIdentity ?? "none")
-            """
-        )
-        var transaction = Transaction(animation: nil)
-        transaction.disablesAnimations = true
-        withTransaction(transaction) { proxy.scrollTo(id, anchor: anchor) }
-    }
-
-    private func requestOlderMessages() -> Bool {
-        guard !loadingEarlier, model.hasOlderVisibleMessages else { return false }
-        let requestID = UUID()
-        let owner = model.messagePresentationBindingID
-        historyRequestID = requestID
-        loadingEarlier = true
-        Task {
-            defer {
-                // A delayed old-room completion cannot end a fresh room's load.
-                if historyRequestID == requestID { historyRequestID = nil; loadingEarlier = false }
-            }
-            guard historyRequestID == requestID, model.messagePresentationBindingID == owner else { return }
-            await model.loadOlderMessages()
-        }
-        return true
-    }
-
-    private func captureKeyboardFollowIntent(opening: Bool) {
-        guard isActive else { return }
-        if keyboardTransitionOpening == opening { return }
-        keyboardTransitionOpening = opening
-        let nearBottom = viewportLog.nearBottomBeforeKeyboard(opening: opening)
-        keyboardFollowIntent = nearBottom
-        followsLatest = nearBottom
-        logAIHistoryEvent("keyboard session=\(model.selected) opening=\(opening) nearBottomBefore=\(nearBottom)")
     }
 
     private var welcome: some View {

@@ -296,6 +296,56 @@ final class MySettingsUITests: XCTestCase {
         capture(app, "im-tools-other-peer-keeps-separate-state")
     }
 
+    // 三种数据来源必须遵循同一视口契约。仅用合成会话，不发送消息或访问线上服务。
+    @MainActor func testSharedConversationTimelineKeepsLatestThroughKeyboard() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        for (name, flags) in [
+            ("im", ["--owned-local-history-navigation-ui-test"]),
+            ("local", ["--ai-history-ui-test"]),
+            ("remote", ["--ai-remote-tool-details-ui-test", "--native-tool-run-test",
+                        "--connector-layout-test", "--folded-remote-history"])
+        ] {
+            let app = XCUIApplication()
+            app.launchArguments = ["--ai-ui-test", "-maichat.notification-preprompt-dismissed", "YES"] + flags
+            app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+            app.launch()
+            defer { app.terminate() }
+            let im = name == "im"
+            if im {
+                let peer = app.buttons["im-conversation-sim-friend-a"]
+                XCTAssertTrue(peer.waitForExistence(timeout: 15))
+                peer.tap()
+            }
+            let timeline = app.scrollViews[im ? "im-message-timeline" : "ai-message-timeline"].firstMatch
+            let editor = app.textViews[im ? "message-composer-text-view" : "ai-composer"].firstMatch
+            let latest = name == "remote" ? app.buttons["agent-tool-group-cx_17"].firstMatch :
+                app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@",
+                    im ? "OWNED LOCAL HISTORY 19" : "历史消息 79")).firstMatch
+            XCTAssertTrue(timeline.waitForExistence(timeout: 15), name)
+            XCTAssertTrue(latest.waitForExistence(timeout: 8), name)
+            XCTAssertTrue(editor.waitForExistence(timeout: 6), name)
+            func checkLatest(_ phase: String) {
+                let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    latest.isHittable && latest.frame.maxY <= editor.frame.minY + 1
+                }, object: latest)
+                XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 5), .completed, "\(name) \(phase)")
+                capture(app, "shared-timeline-\(name)-\(phase)")
+            }
+            checkLatest("open")
+            editor.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), name)
+            editor.typeText("draft 123")
+            checkLatest("typing")
+            timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.45)).tap()
+            let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
+                                                  object: app.keyboards.firstMatch)
+            XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 5), .completed, name)
+            XCTAssertEqual(editor.value as? String, "draft 123", name)
+            checkLatest("dismissed")
+        }
+    }
+
     // 按实际软键盘的相邻键和连续重复键。只检查选词前的输入，选词结果由
     // 系统语言、个人词典和纠错设置决定，不能硬编码某个候选词。
     @MainActor func testComposersPreserveAdjacentAndRepeatedKeys() throws {

@@ -45,6 +45,8 @@ struct ConversationMessageView: View {
     let value: ConversationMessagePresentation
     let actions: ConversationMessageActions
     @Binding var toolState: ConversationToolCardState
+    // 纯文本来源保留系统选择能力，不把用户输入解释为 Markdown。
+    var literalText = false
     var document: DocumentFileCardRequest? = nil
     var mediaRevision: UInt64 = 0
     var activeImagePreviewSourceID: UUID? = nil
@@ -71,7 +73,7 @@ struct ConversationMessageView: View {
         return value.permission
     }
     private var inlineTime: Bool {
-        if case .text = value.content { return value.permission == nil }; return false
+        if case .text = value.content { return !literalText && value.permission == nil }; return false
     }
 
     var body: some View {
@@ -195,9 +197,16 @@ struct ConversationMessageView: View {
     @ViewBuilder private var content: some View {
         switch value.content {
         case .text:
-            MarkdownLikeText(value.text, trailingTimestamp: inlineTime ? value.timestamp : nil,
-                             retainsPreviousWhilePreparing: true, bodyFont: ChatTypography.body, assistantTypography: true)
-                .foregroundStyle(RemoteIMStyle.textPrimary)
+            if literalText {
+                Text(verbatim: value.text)
+                    .font(AppTypography.detail)
+                    .foregroundStyle(RemoteIMStyle.textPrimary)
+                    .textSelection(.enabled)
+            } else {
+                MarkdownLikeText(value.text, trailingTimestamp: inlineTime ? value.timestamp : nil,
+                                 retainsPreviousWhilePreparing: true, bodyFont: ChatTypography.body, assistantTypography: true)
+                    .foregroundStyle(RemoteIMStyle.textPrimary)
+            }
         case .media(let media): mediaView(media)
         case .tool(let tool): toolView(tool)
         case .permission(let permission):
