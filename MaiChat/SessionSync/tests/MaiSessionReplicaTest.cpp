@@ -36,6 +36,17 @@ int main(int argc, char** argv) {
     {
         MaiSessionReplica client("fixture",argv[1],send,deliver);
         start(client,"viewer");
+        // A stale input must not go to a reused slot, even before the
+        // service performs its independent authorization check.
+        Json submit={{"op","session.submit"},{"id","bound-input"},{"body",{
+            {"session_id","A"},{"session_epoch","old"},{"to_slot","mac"},
+            {"to_login_session_id","host"},{"request_id","one"},{"text","hello"}}}};
+        const auto beforeSend=sent.size();
+        client.outgoing(submit.dump());
+        assert(sent.size()==beforeSend && received.back()["status"]==409);
+        submit["body"]["session_epoch"]="A-epoch";
+        client.outgoing(submit.dump());
+        assert(sent.size()==beforeSend+1 && sent.back()==submit);
         select(client,"A",1);
         assert(sent.back()["op"]=="room.follow" && received.back()["body"]["messages"].empty());
         auto count=sent.size();

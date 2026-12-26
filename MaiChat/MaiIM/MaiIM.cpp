@@ -11,6 +11,22 @@
 #include <regex>
 #include <set>
 #include <utility>
+#include <string_view>
+
+extern "C" MaiIMRoute maiim_resolve_route(const char* scope, const char* transport,
+                                           const char* kind, int legacy) {
+    if (!scope || !transport || !kind) return MaiIMUnsupported;
+    const std::string_view domain(scope), channel(transport), type(kind);
+    const bool basic = type=="text" || type=="custom" || type=="image" || type=="file";
+    if (domain=="direct" && (basic || type=="voice" || type=="video") && channel=="tencent")
+        return MaiIMTencent;
+    if (domain=="group" && type=="text" && channel=="tencent") return MaiIMTencent;
+    if (domain=="session" && basic && channel=="maiim") return MaiIMNative;
+    if (domain!="studio" || !basic) return MaiIMUnsupported;
+    if (channel=="maiim" && !legacy) return MaiIMNative;
+    if (channel=="tencent" || (legacy && channel.empty())) return MaiIMTencent;
+    return MaiIMUnsupported;
+}
 
 namespace {
 using J = nlohmann::json;
@@ -79,7 +95,10 @@ struct Pending {
 struct MaiIMClient {
     std::mutex mutex;
     std::string device, self, human;
-    J peers;
+    J peers, grants;
+    std::string grantId, cursor;
+    Id lastPage=0;
+    bool canDefer=false, syncInputs=false;
     long long expires;
     int port;
     Id serial=0, lastRoster=0;
@@ -89,15 +108,30 @@ struct MaiIMClient {
     std::set<std::string> delivered;
     explicit MaiIMClient(const J& config)
         : device(str(config,"device")),self(str(config,"self")),human(str(config,"human")),
-          peers(config.value("peers",J::object())),expires(config.at("expires").get<long long>()),
+          peers(config.value("peers",J::object())),grants(config.value("grants",J::object())),
+          grantId(str(config,"grant_id")),expires(config.at("expires").get<long long>()),
           port(config.value("loopback_port",0)) {
-        if (!key(device)||!key(self)||!key(human)||!peers.is_object()||port<0||port>65535 ||
+        syncInputs=device=="owner" && config.value("sync_inputs",false);
+        if (!key(device)||!key(self)||!key(human)||!peers.is_object()||!grants.is_object()||port<0||port>65535 ||
             (device=="owner")!=(self==human) || expires<=now()) throw std::invalid_argument("identity");
     }
     bool route(const J& m,bool incoming) const {
         const auto& f=m.at("frame");
+        // Copies are outbound history for a second authorized owner login.
+        // A workstation must never receive them as an execution request.
+        if (incoming && m.value("projection",false)) {
+            const auto target=str(f.at("to"),"device");
+            const auto id=str(grants,target.c_str());
+            return syncInputs && f["kind"]=="input" && f["from"]["device"]=="owner" &&
+                str(m,"sender")==human && key(str(peers,target.c_str())) &&
+                key(id) && str(m,"target_grant")==id;
+        }
         const auto other=str(f.at(incoming?"from":"to"),"device");
         if (str(f.at(incoming?"to":"from"),"device")!=device) return false;
+        if (!incoming && m.contains("target_grant") &&
+            str(m,"target_grant")!=str(grants,other.c_str())) return false;
+        if (incoming && m.contains("source_grant") && grants.contains(other) &&
+            str(m,"source_grant")!=str(grants,other.c_str())) return false;
         const auto expected=other=="owner"?human:str(peers,other.c_str());
         return key(expected) && (!incoming || str(m,"sender")==expected);
     }
@@ -130,6 +164,7 @@ struct MaiIMClient {
         if (status==401) return failure("unauthorized");
         if (status==403) return failure("forbidden");
         if (status==409) return failure("conflict");
+        if (status==429) return failure("throttled");
         if (status<200||status>=300) return failure("transport");
         if (op=="PUT" || op=="GET") {
             if (call.value("size",-1LL)!=m.at("attachment").at("size")) return failure("size_mismatch");
@@ -143,10 +178,20 @@ struct MaiIMClient {
                 !body.at("devices").is_array()) return failure("identity_mismatch");
             if (pending.sequence<lastRoster) return failure("stale_roster");
             lastRoster=pending.sequence;
+            if (!grantId.empty() && str(body,"grant_id")!=grantId) return failure("expired");
+            auto fresh=body.value("grants",J::object());
+            if (!fresh.is_object() || (!grants.empty() && !body.contains("grants")))
+                return failure("invalid_response");
+            grants=std::move(fresh);
             peers=body["peers"];
+            canDefer=body.value("delivery_version",0)>=2;
             return success(body);
         }
         if (op=="poll") {
+            // A late response cannot rewind a newer scan, even with parallel tickets.
+            if (pending.sequence<lastPage) return failure("stale_page");
+            const auto nextCursor=str(body,"next_cursor");
+            if (body.contains("next_cursor") && !key(nextCursor)) return failure("invalid_response");
             auto out=J::array();
             if (!body.at("messages").is_array() || body["messages"].size()>32) return failure("invalid_response");
             bool stale=false;
@@ -162,6 +207,9 @@ struct MaiIMClient {
             }
             body["messages"]=std::move(out);
             body["needs_roster"]=stale;
+            lastPage=pending.sequence;
+            cursor=nextCursor;
+            canDefer=body.value("delivery_version",0)>=2;
             return success(body);
         }
         if (!body.value("ok",false)) return failure("invalid_response");
@@ -171,10 +219,17 @@ struct MaiIMClient {
                 delivered.erase(s);acknowledged.push_back(s);
                 if (acknowledged.size()>512) acknowledged.pop_front();
             }
+        } else if (op=="defer") {
+            for (const auto& id:m.at("ids")) delivered.erase(id.get<std::string>());
         } else if (op=="send") {
             if (!key(str(body,"id"))) return failure("invalid_response");
         } else if (op=="upload" || op=="download") {
             const bool put=op=="upload";
+            if (put && body.contains("accepted_id")) {
+                const auto prior=str(body,"accepted_id");
+                if (!key(prior)) return failure("invalid_response");
+                return success({{"ok",true},{"id",prior}});
+            }
             if (put) m["file_id"]=body.at("file_id");
             const auto url=str(body,put?"upload_url":"read_url");
             if (!key(str(m,"file_id")) || !resource(url,str(m,"file_id"))) return failure("invalid_url");
@@ -190,19 +245,51 @@ struct MaiIMClient {
         }
         return success(body);
     }
+    // Resolve a typed input once. Both the public C++ method and the JSON
+    // bindings share the legacy frame encoder and the same send validation.
+    J createInput(const J& in) {
+        const auto& route=in.at("sessionRoute");
+        const auto& to=route.at("to");
+        const auto target=str(to,"device"), room=str(to,"session");
+        const MaiIM::SessionAddress address{target,room,str(to,"epoch")};
+        if (to.size()!=3 || !key(room) || room=="catalog" ||
+            !address.matches({target,room,str(grants,target.c_str())})) return failure("refresh_roster");
+        const auto source=str(route,"source_session");
+        if ((device=="owner" && !source.empty()) ||
+            (device!="owner" && (!key(source) || source=="catalog"))) return failure("invalid_route");
+        J frame={{"ns","maistudio.session"},{"v",1},{"kind","input"},{"id",str(in,"id")},
+            {"text",str(in,"text")},{"from",{{"device",device},{"session",device=="owner"?"inbox":source}}},
+            {"to",{{"device",target},{"session",room}}}};
+        J request={{"op","create"},{"frame",std::move(frame)}};
+        if (in.contains("attachment")) request["attachment"]=in["attachment"];
+        return call(request);
+    }
     J call(const J& in) {
         if (now()>=expires) return failure("expired");
         for(auto it=tickets.begin();it!=tickets.end();)
             if (it->second.deadline<Clock::now()) it=tickets.erase(it); else ++it;
         const auto op=str(in,"op");
         if(op=="complete") return complete(in);
-        if(op=="roster"||op=="poll") return post(op,J::object());
-        if(op=="ack") {
+        if(op=="create" && in.contains("sessionRoute")) return createInput(in);
+        if(op=="roster") return post(op,J::object());
+        if(op=="poll") {
+            J body=J::object();
+            if (syncInputs && !grants.empty()) body["sync_inputs"]=true;
+            if (!cursor.empty()) body["after"]=cursor;
+            return post(op,body);
+        }
+        if(op=="ack"||op=="defer") {
             const auto& ids=in.at("ids");
             if(!ids.is_array()||ids.size()>32) return failure("invalid_ack");
             for(const auto& id:ids) if(!id.is_string()||!delivered.count(id.get<std::string>())) return failure("invalid_ack");
             J body={{"ids",ids}};
-            return post("ack",body,body);
+            if(op=="defer") {
+                if (!canDefer) return failure("unsupported");
+                const int delay=in.value("delay_ms",3000);
+                if (delay<1000 || delay>60000) return failure("invalid_delay");
+                body["delay_ms"]=delay;
+            }
+            return post(op,body,body);
         }
         if(op=="create"||op=="send"||op=="download") {
             const auto& item=op=="create"?in:in.at("message");
@@ -214,9 +301,20 @@ struct MaiIMClient {
                     !delivered.count(str(item,"id")) || !key(str(item,"file_id"))) return failure("invalid_attachment");
                 return post("download",{{"file_id",item["file_id"]}},item);
             }
+            // Pin the grant at creation, not at the end of an attachment PUT.
+            const auto target=str(message["frame"]["to"],"device");
+            if(item.contains("target_grant")) message["target_grant"]=item["target_grant"];
+            else if(grants.contains(target)) message["target_grant"]=grants[target];
             if(!route(message,false)) return failure("refresh_roster");
             if(op=="create") return {{"ok",true},{"message",message}};
-            if(message.contains("attachment")) return post("upload",{{"attachment",message["attachment"]}},message);
+            if(message.contains("attachment")) {
+                J request={{"attachment",message["attachment"]}};
+                if (!grants.empty() || !grantId.empty() || canDefer) {
+                    request["frame"]=message["frame"];
+                    if (message.contains("target_grant")) request["target_grant"]=message["target_grant"];
+                }
+                return post("upload",request,message);
+            }
             return post("send",message);
         }
         return failure("invalid_operation");
@@ -268,6 +366,13 @@ static Message create(MaiIMClient* client,const std::string& frame,const std::st
     try {auto reply=run(client,op);return {reply.contains("message")?reply["message"].dump():""};}
     catch(...) {return {};}
 }
+Message Client::CreateTextMessage(const SessionRoute& route,const std::string& text,const std::string& id) {
+    const auto& to=route.to;
+    const J address={{"device",to.installation},{"session",to.session},{"epoch",to.epoch}};
+    const J target={{"to",address},{"source_session",route.sourceSession}};
+    const auto result=run(state_.get(),{{"op","create"},{"sessionRoute",target},{"text",text},{"id",id}});
+    return {result.contains("message")?result.at("message").dump():""};
+}
 Message Client::CreateCustomMessage(const std::string& frame){return create(state_.get(),frame,{});}
 Message Client::CreateFileMessage(const std::string& frame,const std::string& info){return create(state_.get(),frame,info);}
 Step Client::SendMessage(const Message& m){return {run(state_.get(),{{"op","send"},{"message",J::parse(m.json,nullptr,false)}}).dump()};}
@@ -275,6 +380,9 @@ Step Client::DownloadFile(const Message& m){return {run(state_.get(),{{"op","dow
 Step Client::GetDeviceList(){return {run(state_.get(),{{"op","roster"}}).dump()};}
 Step Client::Poll(){return {run(state_.get(),{{"op","poll"}}).dump()};}
 Step Client::Ack(const std::vector<std::string>& ids){return {run(state_.get(),{{"op","ack"},{"ids",ids}}).dump()};}
+Step Client::Defer(const std::vector<std::string>& ids,int delayMs) {
+    return {run(state_.get(),{{"op","defer"},{"ids",ids},{"delay_ms",delayMs}}).dump()};
+}
 Step Client::Complete(const std::string& ticket,int status,const std::string& body,long long size){
     try {return {run(state_.get(),{{"op","complete"},{"ticket",ticket},{"status",status},{"size",size},{"body",J::parse(body,nullptr,false)}}).dump()};}
     catch(...) {return {failure("invalid_response").dump()};}

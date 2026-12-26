@@ -3,6 +3,7 @@
 #pragma once
 
 #include "../../MaiAgent/third_party/nlohmann/json.hpp"
+#include "../MaiIM/MaiIM.h"
 #include "MaiSessionTimeline.h"
 #include "MaiSessionWire.h"
 #include "MaiSessionActions.h"
@@ -52,6 +53,19 @@ class MaiSessionReplica {
     static std::string epochOf(const Json& row) {
         auto epoch=field(row,"session_epoch");
         return epoch.empty()?field(row,"invoke_epoch"):epoch;
+    }
+    // Older directories expose a slot and login instead of an installation
+    // ID. Only resolve it from that directory, never from the active panel.
+    static MaiIM::SessionAddress endpoint(const Json& owner) {
+        auto installation=field(owner,"device_id");
+        if (installation.empty()) installation=field(owner,"device_slot");
+        return {installation,field(owner,"id"),epochOf(owner)};
+    }
+    static bool matchesEndpoint(const Json& owner, const std::string& login,
+                                const std::string& session, const std::string& epoch) {
+        const auto current=endpoint(owner);
+        return !login.empty() && login==field(owner,"login_session_id") &&
+            current.matches({current.installation,session,epoch});
     }
     std::string partition(const Json& owner) const {
         const auto scope=field(grant,"timeline_scope");
@@ -348,6 +362,13 @@ public:
             }
             return respond(id,Json::object());
         }
+        if (op=="session.submit" || op=="session.control") {
+            const auto key=field(body,"to_slot")+"/"+field(body,"session_id");
+            const auto target=directory.find(key);
+            if (target==directory.end() || !matchesEndpoint(target->second,field(body,"to_login_session_id"),
+                    field(body,"session_id"),field(body,"session_epoch")))
+                return respond(id,{{"error","Session replaced"}},409);
+        }
         if (op=="session.invoke" || op=="session.resolve") {
             if (!grant.is_object() || grant.value("maiim_actions",0)!=1) return respond(id,{{"error","Session actions unavailable"}},409);
             return actions->outgoing(frame,send);
@@ -391,8 +412,8 @@ public:
         if (type=="room.resume") return resumeOwner(frame);
         if (type=="room.live") {
             auto room=field(frame,"owner_slot")+"/"+field(frame,"session_id");
-            if (directory.count(room) && field(frame,"owner_login")==field(directory.at(room),"login_session_id") &&
-                epochOf(directory.at(room))==field(frame,"session_epoch")) {
+            if (directory.count(room) && matchesEndpoint(directory.at(room),field(frame,"owner_login"),
+                    field(frame,"session_id"),field(frame,"session_epoch"))) {
                 receiveLive(room,field(frame,"session_epoch"),frame["body"]);
             } else if (accountInbox() && frame["body"].contains("receipts") && earlyMail.size()<4096) {
                 earlyMail[room]={field(frame,"owner_login"),field(frame,"session_epoch")};

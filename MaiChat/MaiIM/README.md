@@ -1,4 +1,4 @@
-# MaiIM SDK 1.0.0
+# MaiIM SDK 1.1.0
 
 Studio 的账号登录、设备授权和 UI 归宿主。此库处理消息创建、地址校验、附件步骤、异步请求关联、防止错误签名链接、设备名录、投递去重和确认。使用 C++17 标准库，编译时引用仓库固定版本的 nlohmann/json，消费端只需要 MaiIM.h、静态库和平台 C++ 运行库。
 
@@ -25,3 +25,22 @@ python MaiChat/MaiIM/build-sdk.py --target win32-x64
 - 处理 Step 时，若有 request，按 method 发起请求。POST 将 path 拼接至同源的 /v1/auth/studio/maiim/ 下，传 body 和当前账号或安装的 Bearer。PUT 和 GET 只使用 SDK 核对后的 url 和 headers，不发送账号凭证，禁用重定向。PUT 发本地原文件，GET 写入私有临时文件，核对长度后才对用户可见。
 - 每次 HTTP 完成调用 Complete 或发送 `{op:"complete",ticket,status,body,size}`。POST 的 body 是 JSON 对象，文件步骤用实际字节数 size，网络错误传 status 0。每个 ticket 只结算一次，每实例至多 128 个在途操作。继续处理下一步 request，直到 ok 为 false 或得到 result。
 - send 的服务端接受、ack 的本地接收确认、业务 receipt 和 result 各自独立。断线后继续 poll，重发保留原 frame.id。接收端完成本地处理后才对该安装 ack，未确认的消息可能重投。若 needs_roster 为真，先处理本页已校验消息，再刷新名录并重拉。不要因未知来源确认整批。例见 tests/DeliveryTest.cpp。
+
+## 1.1.0 的同账号路由和收件
+
+保持 C ABI 1。普通聊天与群消息仍由已有适配器发送。Qt 和 Swift 用 `maiim_resolve_route` 判定已授权的目标，未知通道返回 `MaiIMUnsupported`。只有明确收到旧服务名录时才允许省略 transport。超时和其他发送失败不能触发换路。
+
+Studio 的新版名录带 `delivery_version:2` 和每个安装的 `grant_id`。构造客户端时传同通道的 `peers`、`grants` 字典，工作站另传本机 `grant_id`。主账号设置 `sync_inputs:true` 后可获得其他已登录端发起的 `projection:true` 副本。按 `frame.to` 和 `frame.id` 合并为已发消息，不向执行入口转交。接收结果按 `replyTo` 关联这条输入。跨授权重建实例并隔离待处理记录。
+
+```cpp
+// deviceID, roomID and grantID come from the authenticated directory.
+MaiIM::SessionRoute route{{deviceID, roomID, grantID}, {}};
+auto message = client.CreateTextMessage(route, text, requestID);
+if (message) drive(client.SendMessage(message));
+```
+
+C 接口的 create 可传 `sessionRoute.to={device,session,epoch}`、`id`、`text` 和可选的 `attachment`。Studio v1 使用安装授权代次，源为工作站时还需传 `sessionRoute.source_session`。原生 Session 仍由 MaiSessionReplica 以目录里的登录、会话和 session_epoch 校验，不能互换两种代次。
+
+- Poll 的扫描位置由 SDK 持有。宿主按 more 继续拉取，不能用最后处理的位置代替 ACK。原始监听和返回数组只选一个入口写入。
+- 已持久提交的项用 Ack 确认。临时失败项调用 `Defer(ids,3000)`，对应 `{"op":"defer","ids":["delivery-id"],"delay_ms":3000}`，只影响本接收者。旧服务不支持时保持未确认。
+- 同一附件操作必须沿用原始消息 ID 和内容。新服务若已受理会直接返回原收据。仅 PUT 完成但提交结果不明时，不要凭进度重新创建发送任务。SDK 不持久化本机凭据或文件路径。

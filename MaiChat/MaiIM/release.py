@@ -79,7 +79,7 @@ def check_library(data, target):
 
 def sdk_manifest(target, files):
     system, arch = target.split('-')
-    return dict(name='MaiIM', version='1.0.0', abi=1, target=target, platform=system,
+    return dict(name='MaiIM', version='1.1.0', abi=1, target=target, platform=system,
                 arch=arch, header='include/MaiIM.h', library=TARGETS[target],
                 source_sha256=sha((SOURCE / 'MaiIM.cpp').read_bytes()),
                 sha256={key: sha(value) for key, value in files.items()})

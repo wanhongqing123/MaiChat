@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(MaiIM VERSION 1.0.0 LANGUAGES CXX)
+project(MaiIM VERSION 1.1.0 LANGUAGES CXX)
 
 add_library(MaiIM STATIC MaiIM.cpp MaiIM.h)
 add_library(MaiIM::MaiIM ALIAS MaiIM)
