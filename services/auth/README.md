@@ -968,3 +968,12 @@ Studio 不领取 MaiChat access/refresh 会话，不挤占 mac/windows 名额。
 手机从「扫一扫」确认后，每台已授权电脑在桌面和手机的好友列表各显示为一位「昵称 · 电脑名」好友。昵称来自扫码授权的主账号，可在 MaiChat「我的 → 个人资料 → 昵称」修改，未设置时显示公开账号 ID。电脑名由 MaiStudio 在申请扫码时提供。点选好友直接打开该电脑的会话目录。同名电脑按安装 ID 排序编号，名称不参与路由。使用腾讯 C2C 自定义数据的 `maistudio.session` v1 协议，`owner/inbox` 向设备的 `catalog` 查询目录，向实际会话发送 input。按真实发件人、设备、会话、replyTo 校验响应。历史、草稿与未读在当前终端按账号、电脑和会话保存，不保证离线补拉。实时进度只显示状态，审批和提问仍需在电脑处理。
 
 回归可在本目录运行 `node --test studio.test.js service.test.js server.test.js`。手机侧在 `MaiChat/ios/MaiChat` 目录按 `scripts/test-studio-inbox.swift` 文件头命令编译运行。模拟器 UI 用例 `DesktopLoginUITests/testStudioLoopbackScanner` 需要给测试进程指定 `MAICHAT_STUDIO_TEST_PORT` 为上述端口，仅 Debug 模拟器支持注入扫码结果和隔离回执。
+
+### MaiIM 共享投递模块 1.1
+
+账号和 Session 两个进程均需随包带上 `maiim-delivery.js`。两个现有数据库分别加载同一投递代码，保持原事务归属。Session 的每安装版本确认保留七天上限，Studio 仍受授权与一小时上限约束。单端 ACK 不推进其他端收件进度。新客户端以 `delivery_version:2` 识别 Studio 增量能力。
+
+- `poll` 的 `after` 只用于扫描，响应 `next_cursor` 在有下一页时返回。临时失败项可用 `defer` 提交 `ids` 和 `delay_ms`，每次最多 32 项、延迟 1–60 秒。旧 ACK 不影响新版本。旧端可以继续按原协议请求。
+- `sync_inputs:true` 为已登录的其他主账号安装返回仅显示的输入副本，不能当作工作站命令。工作站的实际收件资格绑定 `grant_id`。重新扫码使旧队列失去执行资格，旧操作 ID 在有效期内仍可核对原收据。未确认来源或授权不匹配不得退回其他通道。
+- `upload` 允许传原始 frame 和 target_grant，已提交的同一帧和附件元数据返回 accepted_id，无须再次 PUT。对已提交的操作 ID 不得更改原件。服务在提交前按原协议核验对象元数据。
+- 迁移前备份并隔离旧写入者。首次启动在事务内迁移旧 studio_mail 与 studio_ack，保留收据，无法验证代次的旧输入隔离为只读去重记录，迁移完成会清空旧表。不可让旧版本与新版本同时写同一库。回退前核对新收据与待处理记录，不能直接恢复旧快照重放命令。此流程仅在本地合成数据上验证。

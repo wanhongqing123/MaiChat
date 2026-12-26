@@ -2,6 +2,7 @@
 // each installation token is stored. No caller can select its own principal.
 'use strict';
 const {createHash,randomBytes,randomUUID}=require('node:crypto');
+const {installDelivery,deliveryQueue}=require('./maiim-delivery');
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const key=value=>typeof value==='string' && /^[A-Za-z0-9_:@.-]{1,96}$/.test(value) &&
   !['.','..','__proto__','prototype','constructor'].includes(value);
@@ -41,7 +42,7 @@ function createStudioMaiIM({db,now,json,roster,storage,mock}) {
   // mistaken for a provisioned Tencent account when switching back.
   for (const [table,columns] of Object.entries({
     studio_requests:{maiim_version:'INTEGER NOT NULL DEFAULT 0',maiim_required:'INTEGER NOT NULL DEFAULT 0'},
-    studio_devices:{transport:"TEXT NOT NULL DEFAULT 'tencent'",token_hash:'TEXT',provisioned:'INTEGER NOT NULL DEFAULT 1'}
+    studio_devices:{grant_id:'TEXT',transport:"TEXT NOT NULL DEFAULT 'tencent'",token_hash:'TEXT',provisioned:'INTEGER NOT NULL DEFAULT 1'}
   })) {
     const present=new Set(db.pragma('table_info('+table+')').map(row=>row.name));
     for (const [column,type] of Object.entries(columns))
@@ -49,23 +50,25 @@ function createStudioMaiIM({db,now,json,roster,storage,mock}) {
   }
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS studio_grant ON studio_devices(token_hash);
-    CREATE TABLE IF NOT EXISTS studio_mail(
-      seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      source TEXT NOT NULL, dest TEXT NOT NULL, sender TEXT NOT NULL, message TEXT NOT NULL, payload TEXT NOT NULL,
-      file_id TEXT UNIQUE, expires INTEGER NOT NULL, UNIQUE(owner,source,message));
-    CREATE INDEX IF NOT EXISTS studio_inbox ON studio_mail(owner,dest,seq);
-    CREATE INDEX IF NOT EXISTS studio_expiry ON studio_mail(expires);
-    CREATE TABLE IF NOT EXISTS studio_ack(
-      id TEXT REFERENCES studio_mail(id) ON DELETE CASCADE, receiver TEXT, PRIMARY KEY(id,receiver));
     CREATE TABLE IF NOT EXISTS studio_files(
       id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       source TEXT NOT NULL, metadata TEXT NOT NULL, bytes INTEGER NOT NULL, expires INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS studio_files_owner ON studio_files(owner,expires);
   `);
-  const grant=db.prepare(`SELECT d.owner,d.device,d.im,d.expires,u.account_id,u.im_user_id,u.nickname
+  // An updated login never inherits an earlier installation's command queue.
+  // Keep the old source + frame ID index until expiry to answer retries.
+  installDelivery(db,{fanout:true});
+  const queue=deliveryQueue(db,now,{fanout:true});
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS maiim_operation ON maiim_pending(account_id,room,message_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS maiim_object ON maiim_pending(json_extract(payload,'$.file_id'))
+      WHERE json_extract(payload,'$.file_id') IS NOT NULL;
+    UPDATE studio_devices SET grant_id=lower(hex(randomblob(16))) WHERE grant_id IS NULL;`);
+  const grants=(devices,self)=>Object.fromEntries(devices.filter(d=>d.transport==='maiim' && d.device_id!==self)
+    .map(d=>[d.device_id,d.grant_id]));
+  const grant=db.prepare(`SELECT d.owner,d.device,d.im,d.expires,d.grant_id,u.account_id,u.im_user_id,u.nickname
     FROM studio_devices d JOIN users u ON d.owner=u.id WHERE token_hash=? AND d.transport='maiim'
     AND d.expires>? AND u.disabled_at IS NULL`);
-  const destination=db.prepare("SELECT expires FROM studio_devices WHERE owner=? AND app='maistudio' AND device=? AND transport='maiim' AND expires>?");
+  const destination=db.prepare("SELECT expires,grant_id FROM studio_devices WHERE owner=? AND app='maistudio' AND device=? AND transport='maiim' AND expires>?");
   const invalid=()=>json(400,{error:'Invalid Studio delivery'});
   const forbidden=()=>json(403,{error:'Studio route unavailable'});
   const unavailable=()=>json(503,{error:'Studio storage unavailable'});
@@ -78,30 +81,63 @@ function createStudioMaiIM({db,now,json,roster,storage,mock}) {
     if (!/^mi1_[a-zA-Z0-9_-]{43}$/.test(token)) return;
     const d=grant.get(hash(token),now());
     if (d) return {owner:d.owner,account:d.account_id,device:d.device,sender:d.im,human:d.im_user_id,
-      nickname:d.nickname,receiver:'studio:'+d.device,expires:d.expires};
+      nickname:d.nickname,receiver:'studio:'+d.grant_id,grant_id:d.grant_id,expires:d.expires};
   }
-  const mail=db.prepare('SELECT * FROM studio_mail WHERE owner=? AND source=? AND message=?');
-  const pending=db.prepare(`SELECT id,sender,payload FROM studio_mail m WHERE m.owner=? AND m.dest=? AND m.expires>?
-    AND NOT EXISTS(SELECT 1 FROM studio_ack a WHERE a.id=m.id AND receiver=?) ORDER BY seq LIMIT 33`);
-  const confirm=db.prepare(`INSERT OR IGNORE INTO studio_ack SELECT id,? FROM studio_mail
-    WHERE owner=? AND dest=? AND id=? AND expires>?`);
+  const mail=db.prepare('SELECT receipt,payload FROM maiim_pending WHERE account_id=? AND room=? AND message_id=?');
+  const fileUse=db.prepare("SELECT account_id,viewer,expires,receipt FROM maiim_pending WHERE json_extract(payload,'$.file_id')=?");
+  const addCopies=db.prepare(`INSERT OR IGNORE INTO maiim_copies(receipt,receiver)
+    SELECT ?, 'login:'||id FROM sessions WHERE user_id=? AND revoked_at IS NULL
+    AND refresh_expires_at>? AND device_slot IN ('ios_phone','android_phone','tablet','mac','windows')
+    AND 'login:'||id<>?`);
+  // Keep the original operation key until expiry. Rotation removes access
+  // to both directions, including copies, without releasing the dedup key.
+  function retire(owner,device) {
+    const prior=db.prepare("SELECT grant_id FROM studio_devices WHERE owner=? AND device=? AND app='maistudio'").get(owner,device);
+    if (!prior?.grant_id) return;
+    const viewer=inboxId(prior.grant_id);
+    db.prepare(`DELETE FROM maiim_copies WHERE receipt IN
+      (SELECT receipt FROM maiim_pending WHERE account_id=? AND (viewer=? OR room=?))`).run(owner,viewer,device);
+    db.prepare(`UPDATE maiim_pending SET viewer='retired:'||receipt
+      WHERE account_id=? AND (viewer=? OR room=?)`).run(owner,viewer,device);
+  }
+  const inboxId=generation=>generation?'studio:'+generation:'owner';
+  // Existing installations predate grant IDs. Never execute an unversioned
+  // command under a newly issued grant. Keep its immutable receipt for lookup.
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='studio_mail'").get()) {
+    db.transaction(()=>{
+      const rows=db.prepare('SELECT * FROM studio_mail WHERE expires>? ORDER BY seq').all(now());
+      for (const row of rows) {
+        const viewer=row.dest==='owner'?'owner':'retired:'+row.id;
+        queue.publish({account:row.owner,viewer,room:row.source,message:row.message,
+          payload:JSON.stringify({...JSON.parse(row.payload),sender:row.sender}),expires:row.expires,receipt:row.id});
+      }
+      db.exec(`INSERT OR IGNORE INTO maiim_delivery_marks(receipt,receiver,retry_at)
+        SELECT a.id,a.receiver,NULL FROM studio_ack a JOIN maiim_pending p ON p.receipt=a.id;
+        DELETE FROM studio_ack;
+        DELETE FROM studio_mail;`);
+    }).immediate();
+  }
   const stored=db.prepare('SELECT * FROM studio_files WHERE id=? AND owner=? AND expires>?');
   const sweep=db.transaction(()=>{
-    db.prepare('DELETE FROM studio_mail WHERE expires<=?').run(now());
+    queue.cleanup();
     db.prepare('DELETE FROM studio_files WHERE expires<=?').run(now());
   });
   let nextSweep=0;
-  function deliver(who,frame,payload,fileId) {
+  function deliver(who,frame,body) {
     const {owner,device,sender}=who;
+    const {attachment,file_id:fileId,target_grant:expected}=body;
     const prior=mail.get(owner,device,frame.id);
-    if (prior) return prior.payload===payload ? ok({id:prior.id}):conflict();
-    const target=frame.to.device==='owner'?who:destination.get(owner,frame.to.device,now());
+    const payload=JSON.stringify({sender,frame,attachment,file_id:fileId},wireOrder);
+    if (prior) return JSON.stringify(JSON.parse(prior.payload),wireOrder)===payload ?
+      ok({id:prior.receipt}):conflict();
+    const target=frame.to.device==='owner'?{expires:who.expires}:destination.get(owner,frame.to.device,now());
     if (!target || target.expires<=now() || who.expires<=now()) return forbidden();
+    if (expected!==undefined && expected!==target.grant_id) return conflict();
+    if (fileId && fileUse.get(fileId)) return conflict();
     const expires=Math.min(who.expires,target.expires,now()+3600000);
-    const id=randomUUID();
-    if (fileId && db.prepare('SELECT 1 FROM studio_mail WHERE file_id=?').get(fileId)) return conflict();
-    db.prepare(`INSERT INTO studio_mail(id,owner,source,dest,sender,message,payload,file_id,expires)
-      VALUES(?,?,?,?,?,?,?,?,?)`).run(id,owner,device,frame.to.device,sender,frame.id,payload,fileId,expires);
+    const id=queue.publish({account:owner,viewer:inboxId(target.grant_id),room:device,
+      message:frame.id,payload,expires});
+    if (device==='owner' && frame.kind==='input') addCopies.run(id,owner,now(),who.receiver);
     return ok({id});
   }
   async function handle(op,b,session,token) {
@@ -109,37 +145,72 @@ function createStudioMaiIM({db,now,json,roster,storage,mock}) {
     if (!who) return json(401,{error:'Studio authorization required'});
     if (nextSweep<=now()) { sweep(); nextSweep=now()+60000; }
     const {owner,device,receiver,account}=who;
+    const address={account:owner,viewer:inboxId(who.grant_id),receiver};
     if (op==='roster') {
       const devices=roster(owner).filter(d=>device==='owner'||d.transport==='maiim');
       return json(200,{...(mock && device==='owner'?{mock:true}:{}),app_id:'maistudio',owner_id:account,self:who.sender,human:who.human,nickname:who.nickname||'',
-        expires:who.expires,devices,peers:Object.fromEntries(devices.filter(d=>d.device_id!==device && d.transport==='maiim')
+        expires:who.expires,delivery_version:2,grant_id:who.grant_id,grants:grants(devices,device),devices,peers:Object.fromEntries(devices.filter(d=>d.device_id!==device && d.transport==='maiim')
           .map(d=>[d.device_id,d.im_user_id]))});
     }
     if (op==='poll') {
-      const rows=pending.all(owner,device,now(),receiver);
-      return json(200,{messages:rows.slice(0,32).map(r=>({id:r.id,sender:r.sender,...JSON.parse(r.payload)})),more:rows.length>32});
+      if (b.after!==undefined && !key(b.after)) return invalid();
+      const {rows,more,next}=queue.page(address,{after:b.after,limit:32,copies:device==='owner' && b.sync_inputs===true});
+      return json(200,{messages:rows.map(row=>{
+        const item={id:row.receipt,...JSON.parse(row.payload)};
+        if (row.viewer!==address.viewer) {
+          item.projection=true;
+          item.target_grant=row.viewer.slice('studio:'.length);
+        } else if (device==='owner') {
+          item.source_grant=destination.get(owner,item.frame.from.device,now())?.grant_id;
+        }
+        return item;
+      }),more,
+        ...(next?{next_cursor:next}:{}),delivery_version:2});
     }
-    if (op==='ack') {
+    if (op==='ack' || op==='defer') {
       if (!Array.isArray(b.ids)||b.ids.length>32||!b.ids.every(key)) return invalid();
-      db.transaction(()=>{for (const id of b.ids) confirm.run(receiver,owner,device,id,now());})();
+      const delay=op==='defer'?b.delay_ms:0;
+      if (op==='defer' && (!Number.isSafeInteger(delay)||delay<1000||delay>60000)) return invalid();
+      queue.confirm(address,b.ids,delay);
       return ok();
     }
     if (op==='upload') {
       if (!validFile(b.attachment)) return invalid();
+      // An immutable frame ID survives an app restart. Resolve an accepted
+      // retry before allocating a second object or charging quota again.
+      if (b.frame!==undefined) {
+        const frame=b.frame;
+        if (!validFrame(frame,b.attachment) || frame.from.device!==device || frame.to.device===device)
+          return invalid();
+        const prior=mail.get(owner,device,frame.id);
+        if (prior) {
+          const sent=JSON.parse(prior.payload);
+          if (!sent.file_id || JSON.stringify([frame,b.attachment],wireOrder)!==
+              JSON.stringify([sent.frame,sent.attachment],wireOrder)) return conflict();
+          return ok({accepted_id:prior.receipt});
+        }
+        if (frame.to.device!=='owner') {
+          const target=destination.get(owner,frame.to.device,now());
+          if (!target) return forbidden();
+          if (b.target_grant!==undefined && b.target_grant!==target.grant_id) return conflict();
+        }
+      }
       if (!storage) return unavailable();
       const {size}=b.attachment;
       const total=db.prepare('SELECT sum(bytes) AS n FROM studio_files WHERE owner=? AND expires>?').get(owner,now()).n||0;
       if (total+size>512*1024*1024) return json(429,{error:'Studio upload quota'});
       const id=randomUUID();
-      db.prepare('INSERT INTO studio_files VALUES(?,?,?,?,?,?)').run(id,owner,device,JSON.stringify(b.attachment,wireOrder),size,now()+3600000);
+      db.prepare('INSERT INTO studio_files VALUES(?,?,?,?,?,?)').run(id,owner,who.grant_id?receiver:device,JSON.stringify(b.attachment,wireOrder),size,now()+3600000);
       try { return ok({file_id:id,...await storage.upload(account,id,size)}); }
       catch { db.prepare('DELETE FROM studio_files WHERE id=?').run(id); return unavailable(); }
     }
     if (op==='download') {
       if (!key(b.file_id)) return invalid();
       const file=stored.get(b.file_id,owner,now());
-      if (!file || !db.prepare('SELECT 1 FROM studio_mail WHERE owner=? AND dest=? AND file_id=? AND expires>?')
-        .get(owner,device,b.file_id,now())) return forbidden();
+      const use=fileUse.get(b.file_id);
+      if (!file || !use || use.account_id!==owner || use.expires<=now()) return forbidden();
+      if (use.viewer!==address.viewer && !db.prepare('SELECT 1 FROM maiim_copies WHERE receipt=? AND receiver=?')
+          .get(use.receipt,receiver)) return forbidden();
       try { return ok({attachment:JSON.parse(file.metadata),read_url:await storage.read(account,file.id)}); }
       catch { return unavailable(); }
     }
@@ -150,18 +221,17 @@ function createStudioMaiIM({db,now,json,roster,storage,mock}) {
     if (attachment!==undefined) {
       if (!validFile(attachment)||!key(fileId)) return invalid();
       const file=stored.get(fileId,owner,now());
-      if (!file || file.source!==device || file.metadata!==JSON.stringify(attachment,wireOrder)) return forbidden();
+      if (!file || file.source!==(who.grant_id?receiver:device) || file.metadata!==JSON.stringify(attachment,wireOrder)) return forbidden();
       try { if (!await storage.verify(account,file.id,file.bytes)) return conflict(); }
       catch { return unavailable(); }
       if (actor(session,token)?.receiver!==receiver) return forbidden();
     }
-    const payload=JSON.stringify({frame,attachment,file_id:fileId},wireOrder);
-    return db.transaction(()=>deliver(who,frame,payload,fileId||null)).immediate();
+    return db.transaction(()=>deliver(who,frame,b)).immediate();
   }
   function issue() {
     const token='mi1_'+randomBytes(32).toString('base64url');
     return {token,digest:hash(token)};
   }
-  return {issue,handle};
+  return {issue,handle,grants,retire};
 }
 module.exports={createStudioMaiIM};

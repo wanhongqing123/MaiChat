@@ -289,3 +289,107 @@ test('a required native desktop never imports a legacy identity after an old pho
   assert.equal(result.body.errorCode,'studio_maiim_required');
   assert.deepEqual(imports,[]);
 });
+
+// Acknowledging delivery is independent from paging and from refreshing the
+// grant for the same installation. Run through the real auth service in memory.
+async function deliveryFixture(t,options={}) {
+  const {call,login,advance,authorize}=fixture(t,options);
+  const phone=await login();
+  async function issue(device='pc') {
+    const {start,poll}=proof(device);
+    const {request_id,display_code}=(await call('studio/request',{...start,maiim_version:1,maiim_required:true})).body;
+    await call('studio/request/'+request_id,null,phone);
+    await call('studio/approve',{request_id,display_code,maiim_version:1},phone);
+    return (await call('studio/claim',{...poll,request_id})).body.im;
+  }
+  const pc=await issue();
+  const api=async (token,op,body={})=>call('studio/maiim/'+op,body,token);
+  const frame=id=>({ns:'maistudio.session',v:1,kind:'input',id,text:'owned',
+    from:{device:'owner',session:'inbox'},to:{device:'pc',session:id==='m33'?'room2':'room1'}});
+  return {api,frame,issue,advance,pc,phone,authorize};
+}
+
+test('MaiIM scans beyond 32 unconfirmed items and retries only the gap',async t=>{
+  const {api,phone,pc,frame,advance}=await deliveryFixture(t);
+  const ids=[];
+  for(let i=1;i<=33;i++) ids.push((await api(phone,'send',{frame:frame('m'+i)})).body.id);
+  const first=(await api(pc.token,'poll')).body;
+  assert.equal(first.more,true);
+  const last=(await api(pc.token,'poll',{after:first.next_cursor})).body;
+  assert.deepEqual(last.messages.map(m=>m.id),ids.slice(32));
+  assert.equal((await api(pc.token,'defer',{ids:[ids[0]],delay_ms:3000})).statusCode,200);
+  assert.equal((await api(pc.token,'ack',{ids:ids.slice(1)})).statusCode,200);
+  assert.deepEqual((await api(pc.token,'poll')).body.messages,[]);
+  advance(3001);
+  assert.deepEqual((await api(pc.token,'poll')).body.messages.map(m=>m.id),[ids[0]]);
+});
+
+test('MaiIM reauthorization isolates old input, late sends and stale retries',async t=>{
+  const {api,phone,pc,frame,issue}=await deliveryFixture(t);
+  const original=await api(phone,'send',{frame:frame('first')});
+  const fresh=await issue();
+  assert.deepEqual((await api(fresh.token,'poll')).body.messages,[]);
+  assert.ok(fresh.grant_id && fresh.grant_id!==pc.grant_id);
+  assert.equal((await api(phone,'send',{frame:frame('late'),target_grant:pc.grant_id})).statusCode,409);
+  assert.equal((await api(phone,'send',{frame:frame('first')})).body.id,original.body.id);
+  assert.deepEqual((await api(fresh.token,'poll')).body.messages,[]);
+  const roster=(await api(phone,'roster')).body;
+  assert.equal(roster.grants.pc,fresh.grant_id);
+  assert.equal(roster.devices[0].grant_id,fresh.grant_id);
+  assert.equal((await api(phone,'send',{frame:frame('new'),target_grant:fresh.grant_id})).statusCode,200);
+  assert.equal((await api(fresh.token,'poll')).body.messages.length,1);
+});
+
+test('owner inputs are display-only on sibling installations, receipts remain independent',async t=>{
+  const {api,frame,pc,phone,authorize,issue}=await deliveryFixture(t);
+  const mac=(await authorize(phone,'mac-reader','desktop')).access_token;
+  const input=frame('one');
+  const poll=async token=>(await api(token,'poll',{sync_inputs:true})).body.messages;
+  const id=(await api(phone,'send',{frame:input,target_grant:pc.grant_id})).body.id;
+  assert.deepEqual(await poll(phone),[]);
+  assert.deepEqual((await api(mac,'poll')).body.messages,[]);
+  const copy=await poll(mac);
+  assert.equal(copy.length,1);
+  assert.equal(copy[0].projection,true);
+  assert.equal(copy[0].target_grant,pc.grant_id);
+  await api(mac,'ack',{ids:[id]});
+  assert.deepEqual(await poll(mac),[]);
+  const commands=await poll(pc.token);
+  assert.equal(commands.length,1);
+  assert.equal(commands[0].projection,undefined);
+  const result={...input,id:'reply',kind:'result',from:input.to,to:input.from,replyTo:input.id};
+  const reply=(await api(pc.token,'send',{frame:result})).body;
+  assert.equal((await poll(mac))[0].source_grant,pc.grant_id);
+  await api(mac,'ack',{ids:[reply.id]});
+  assert.equal((await poll(phone))[0].id,reply.id);
+  await issue();
+  assert.deepEqual(await poll(phone),[]);
+});
+
+test('a lost attachment send response reuses the original receipt without a second PUT',async t=>{
+  let uploads=0;
+  const storage={
+    upload:()=>{++uploads;return {upload_url:'mock',upload_headers:{}};},
+    verify:()=>true,
+    read:()=> 'mock'
+  };
+  const {api,frame,phone,pc,authorize}=await deliveryFixture(t,{storage});
+  const mac=(await authorize(phone,'copy-reader','desktop')).access_token;
+  const message=frame('object-op');
+  const attachment={name:'a.txt',size:10,kind:'file'};
+  const begin={attachment,frame:message,target_grant:pc.grant_id};
+  const put=await api(phone,'upload',begin);
+  const send={...begin,file_id:put.body.file_id};
+  const first=await api(phone,'send',send);
+  assert.equal(first.statusCode,200);
+  const retry=await api(phone,'upload',begin);
+  assert.deepEqual(retry.body,{ok:true,accepted_id:first.body.id});
+  assert.equal(uploads,1);
+  const changed={...begin,frame:{...message,text:'changed'}};
+  assert.equal((await api(phone,'upload',changed)).statusCode,409);
+  assert.equal((await api(pc.token,'poll')).body.messages.length,1);
+  const mirror=(await api(mac,'poll',{sync_inputs:true})).body.messages;
+  assert.equal(mirror[0].file_id,put.body.file_id);
+  assert.equal((await api(mac,'download',{file_id:put.body.file_id})).statusCode,200);
+  assert.equal(uploads,1);
+});

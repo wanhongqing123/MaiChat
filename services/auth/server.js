@@ -188,7 +188,8 @@ function createServer(service, routes = () => undefined) {
         return;
       }
       // Limit the larger body to the existing 10 kB Studio frame plus its envelope.
-      const budget = request.url === '/v1/auth/studio/maiim/send' ? 12288 : MAX_BODY_BYTES;
+      const budget = ['/v1/auth/studio/maiim/send','/v1/auth/studio/maiim/upload'].includes(request.url)
+        ? 12288 : MAX_BODY_BYTES;
       let bytes = 0;
       const chunks = [];
       for await (const chunk of request) {
