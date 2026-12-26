@@ -295,7 +295,7 @@ add_dependencies(maichat_mobile maichat_ffmpeg_build)
 target_include_directories(maichat_mobile PRIVATE "${ffmpeg_build}/install/include")
 target_include_directories(maichat_mobile PRIVATE
   "${ffmpeg_source}/fftools" ../../MaiAgent/include)
-target_include_directories(maichat_mobile PUBLIC . ../MaiChatTools ../Media ../SessionSync
+target_include_directories(maichat_mobile PUBLIC . ../MaiChatTools ../Media
   PRIVATE ../third_party/qrcodegen ../../MaiAgent/third_party/nlohmann
     ../../MaiAgent/third_party/sqlite
     ../../MaiAgent/third_party/websocketpp
