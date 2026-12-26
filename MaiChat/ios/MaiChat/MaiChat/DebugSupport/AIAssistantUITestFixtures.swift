@@ -783,6 +783,18 @@ struct AISessionRevealUITestRoot: View {
             #if targetEnvironment(simulator)
             // Use the same scene-level rotation fixture as the app bar tests.
             .background(OwnedSceneOrientationFixture())
+            // 模拟器没有可靠的重力传感器。用实际窗口请求旋转，保留原页面和正在编辑的草稿。
+            .overlay(alignment: .top) {
+                if ProcessInfo.processInfo.arguments.contains("--session-rotation-probe") {
+                    Button("切换方向") {
+                        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                            .first(where: { $0.activationState == .foregroundActive }) else { return }
+                        let mask: UIInterfaceOrientationMask = scene.interfaceOrientation.isLandscape ? .portrait : .landscapeLeft
+                        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
+                    }
+                    .accessibilityIdentifier("session-rotate-test")
+                }
+            }
             #endif
             .safeAreaInset(edge: .top, spacing: 0) {
                 if AIPrimaryModelUITestSupport.isRequested { AIPrimaryModelUITestStatus() }

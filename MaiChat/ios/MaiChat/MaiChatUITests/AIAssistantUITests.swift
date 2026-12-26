@@ -7787,7 +7787,7 @@ final class AIAssistantUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         defer { XCUIDevice.shared.orientation = .portrait }
         let app = XCUIApplication()
-        app.launchArguments = ["--ai-ui-test", "--ai-session-reveal-ui-test"]
+        app.launchArguments = ["--ai-ui-test", "--ai-session-reveal-ui-test", "--session-rotation-probe"]
         app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
         app.launchEnvironment["MAICHAT_DRAWER_PERF_TRACE"] = "1"
         app.launch()
@@ -7873,13 +7873,13 @@ final class AIAssistantUITests: XCTestCase {
 
         open.tap()
         settledOpen()
-        XCUIDevice.shared.orientation = .landscapeLeft
+        app.buttons["session-rotate-test"].tap()
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "hittable == true"), object: editor)], timeout: 8), .completed)
         XCTAssertFalse(close.exists, "宽屏使用固定侧栏，不保留窄屏模态卡片")
         XCTAssertLessThan(drawer.frame.maxX, editor.frame.minX)
         capture("landscape-sidebar")
-        XCUIDevice.shared.orientation = .portrait
+        app.buttons["session-rotate-test"].tap()
         settledClosed()
         XCTAssertEqual(editor.value as? String, draft)
         capture("portrait-restored")
