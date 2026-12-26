@@ -78,7 +78,7 @@ extension AIAssistantModel {
                 uiTestSupport.screenFrameAccountID = "owned-native"
                 let peer = AIRemoteSession(sessionID: "native-room", title: "远端工具", updatedAt: nil, busy: false,
                     deviceSlot: "windows", deviceName: "Office PC", deviceID: "owned-pc",
-                    loginSessionID: "owned-login", online: true)
+                    loginSessionID: "owned-login", online: true, invokeEpoch: "owned-native-epoch")
                 if ProcessInfo.processInfo.arguments.contains("--folded-remote-history") {
                     // The newest eight records collapse into five rows. The next eight
                     // join the first group without adding height. Only page three has text.
@@ -110,21 +110,33 @@ extension AIAssistantModel {
                 let revision = String(repeating: "a", count: 64)
                 let rows: [[String: Any]] = (1...4).map { index in
                     let id = "cx_" + String(index)
-                    let part: [String: Any] = ["id": id, "kind": "tool", "state": "completed",
+                    var part: [String: Any] = ["id": id, "kind": "tool", "state": "completed",
                         "tool": ["exec_command", "write_stdin", "maichat_get_messages", "maichat_session_task_list"][index - 1],
                         "detailsAvailable": true, "detailRevision": revision]
+                    // 同一轮的前三条有完整字段，最后一条仅有版本与摘要。
+                    if index < 4 {
+                        part["input"] = #"{"cmd":"echo sample","workdir":"/work/owned"}"#
+                        part["output"] = "inline output"
+                        part["error"] = ""
+                    }
                     return ["id": id, "sessionId": peer.sessionID, "turnId": "turn", "role": "assistant",
                         "created": 1000 + index, "completed": 2000 + index, "active": false, "parts": [part]]
                 }
                 uiTestSupport.toolDetailCommandHandler = { [weak self] owner, id, query in
-                    guard let self, query.messageID == "cx_4", query.partID == "cx_4" else { throw CancellationError() }
+                    guard let self else { throw CancellationError() }
                     self.uiTestSupport.toolDetailCommandCount += 1
+                    guard query.messageID == "cx_4", query.partID == "cx_4" else { throw CancellationError() }
                     let text = query.field == .output ? "已返回 1 个任务" : query.field == .input ? String(repeating: "参数 sample ", count: 38) + "limit=10" : ""
                     let result: [String: Any] = ["ok": true, "tool": "maichat_session_task_list", "state": "completed",
                         "requestId": query.requestID, "messageId": query.messageID, "partId": query.partID,
                         "sessionId": owner.sessionID, "field": query.field.rawValue, "offset": 0, "detailRevision": revision,
                         "text": text, "sourceBytesRead": text.utf8.count, "totalBytes": text.utf8.count,
                         "nextOffset": 0, "hasMore": false, "textIsValidUtf8": true]
+                    // 不允许回调 ID 冒充查询 ID；错误外层编号不能先结算正确载荷。
+                    var wrong = result
+                    wrong["ok"] = false
+                    wrong["error"] = "错误请求编号被接受"
+                    await self.deliverToolDetailUITestReceipt(owner: owner, id: id, result: wrong, outerRequestID: id)
                     await self.deliverToolDetailUITestReceipt(owner: owner, id: id, result: result)
                 }
                 applyUITestMutation(.remoteSessions([peer]))
@@ -151,7 +163,7 @@ extension AIAssistantModel {
                 func roomRow(_ id: String, _ title: String) -> AIRemoteSession {
                     AIRemoteSession(sessionID: id, title: title, updatedAt: now, busy: false, deviceSlot: "mac",
                         deviceName: "MacBook Pro", deviceID: "owned-detail-device",
-                        loginSessionID: "owned-detail-login", online: true)
+                        loginSessionID: "owned-detail-login", online: true, invokeEpoch: "owned-connector-epoch")
                 }
                 let remote = roomRow(room, "Codex · 查看当前分支")
                 let native = roomRow("native-room", "整理项目文档")

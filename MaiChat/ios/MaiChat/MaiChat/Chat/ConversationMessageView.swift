@@ -314,10 +314,13 @@ struct ConversationMessageView: View {
             if field.retainedFromOffset > 0 { Text("较早内容已收起，可从头读取。").font(AppTypography.metadata) }
             let pages = kind == .output ? tool.capturedOutputPages : []
             let page = min(max(toolState.outputPage, 0), max(0, pages.count - 1))
-            Text(verbatim: !pages.isEmpty ? pages[page] : field.loaded ? (field.text.isEmpty ? "（空）" : field.text) : "尚未读取")
-                .font(AppTypography.detailMonospaced).textSelection(.enabled)
-                .accessibilityIdentifier("tool-detail-text-" + kind.rawValue + "-" + tool.partID)
-                .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            // 等待或出错时由下方进度和错误提示说明状态，保留已经显示的分页正文。
+            if field.loaded || !pages.isEmpty || (!field.loading && field.error == nil) {
+                Text(verbatim: !pages.isEmpty ? pages[page] : field.loaded ? (field.text.isEmpty ? "（空）" : field.text) : "尚未读取")
+                    .font(AppTypography.detailMonospaced).textSelection(.enabled)
+                    .accessibilityIdentifier("tool-detail-text-" + kind.rawValue + "-" + tool.partID)
+                    .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            }
             if kind == .workingDirectory && tool.directoryIsRequested {
                 Text("参数指定的目录，实际执行目录未回传。").font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
             }

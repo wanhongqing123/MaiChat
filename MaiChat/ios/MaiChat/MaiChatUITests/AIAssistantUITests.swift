@@ -1333,10 +1333,13 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertTrue(header.waitForExistence(timeout: 15))
         XCTAssertTrue(header.label.contains("Shell 执行 2 次"))
         XCTAssertFalse(app.buttons["agent-tool-group-cx_2"].exists)
+        // 整个工具组仍折叠时，缺失的参数、输出和错误首屏应已请求。
+        let loaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "只读请求 3"),
+                                               object: app.staticTexts["tool-detail-request-count"])
+        XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 5), .completed)
         header.tap()
         let member = app.buttons["conversation-tool-cx_4"]
         XCTAssertTrue(member.waitForExistence(timeout: 6))
-        XCTAssertEqual(app.staticTexts["tool-detail-request-count"].label, "只读请求 0")
         // Both the tool name and disclosure arrow follow the group title's
         // content margins, including after an orientation change.
         func assertAligned() {
@@ -1349,6 +1352,12 @@ final class AIAssistantUITests: XCTestCase {
         let shell = app.buttons["conversation-tool-cx_1"]
         XCTAssertTrue(shell.waitForExistence(timeout: 3))
         XCTAssertEqual(shell.label, "Shell，已完成")
+        shell.tap()
+        XCTAssertTrue(app.staticTexts["tool-detail-text-output-cx_1"].waitForExistence(timeout: 4))
+        XCTAssertEqual(app.staticTexts["tool-detail-text-output-cx_1"].label, "inline output")
+        XCTAssertFalse(app.buttons["tool-detail-restart-cx_1"].exists)
+        shell.tap()
+        XCTAssertEqual(app.staticTexts["tool-detail-request-count"].label, "只读请求 3")
         XCTAssertEqual(app.buttons["conversation-tool-cx_2"].label, "Shell，已完成")
         XCTAssertEqual(app.buttons["conversation-tool-cx_3"].label, "maichat_get_messages，已完成")
         XCTAssertEqual(shell.frame.minX, header.frame.minX, accuracy: 1)
@@ -1403,10 +1412,13 @@ final class AIAssistantUITests: XCTestCase {
         let group = app.buttons.matching(NSPredicate(format: "label == %@", "Shell 执行 1 次 · 已完成")).firstMatch
         XCTAssertTrue(group.waitForExistence(timeout: 6))
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "git branch")).firstMatch.exists)
+        // 整个工具组仍折叠时，缺失的参数、输出和错误首屏应已请求。
+        let loaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "只读请求 3"),
+                                               object: app.staticTexts["tool-detail-request-count"])
+        XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 5), .completed)
         group.tap()
         let command = app.buttons["Shell，已完成"]
         XCTAssertTrue(command.waitForExistence(timeout: 10), policy.label)
-        XCTAssertEqual(app.staticTexts["tool-detail-request-count"].label, "只读请求 0")
         command.tap()
         let directory = app.staticTexts.matching(NSPredicate(format: "label == %@", "/work/project")).firstMatch
         XCTAssertTrue(directory.waitForExistence(timeout: 8))

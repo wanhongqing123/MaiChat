@@ -246,19 +246,28 @@ enum AICreatorMessageProjection {
         let completeOutput = details?.fields[.output].flatMap { value in
             value.loaded && !value.hasMore && value.retainedFromOffset == 0 && !value.containsInvalidUtf8 ? value.text : nil
         }
+        // 桌面命令摘要可先显示，但只有完整参数可以解析成工作目录。
+        let preview = part.tool == "commandExecution" ? part.text : nil
         let fields = ToolCallDisplayFields(toolName: part.tool ?? "", input: completeInput ?? part.input,
                                           output: completeOutput ?? part.output)
         let state = details?.state ?? part.state ?? "unknown"
         let failed = state == "error" || state == "failed"
         let running = state == "running"
         var prepared: [ConversationMessagePresentation.Tool.FieldKind: ConversationMessagePresentation.Tool.Field] = [
-            .input: .init(text: fields.parameters, loaded: part.input != nil),
+            .input: .init(text: part.input == nil ? (preview ?? "") : fields.parameters, loaded: part.input != nil || preview?.isEmpty == false),
             .workingDirectory: .init(text: fields.workingDirectory ?? (completeInput == nil && part.input == nil ? "尚未读取完整参数" : "未提供")),
             .output: .init(text: displayOutput(part), loaded: part.output != nil), .error: .init(text: part.error ?? "")]
         if let details {
             for source in AIRemoteToolDetailField.allCases {
                 let kind: ConversationMessagePresentation.Tool.FieldKind = source == .input ? .input : source == .output ? .output : .error
                 let field = details.fields[source] ?? AIRemoteToolDetailFieldState()
+                if !field.loaded, var inline = prepared[kind], inline.loaded, !inline.text.isEmpty {
+                    // 网络慢或所属设备离线时，已到达的字段仍然可读。
+                    inline.loading = field.loading
+                    inline.error = field.error
+                    prepared[kind] = inline
+                    continue
+                }
                 var text = source == .input && completeInput != nil ? fields.parameters : field.text
                 if source == .output, let completeOutput {
                     var copy = part; copy.output = completeOutput; text = displayOutput(copy)

@@ -1651,7 +1651,7 @@ struct AIPart: Codable, Identifiable, Sendable, Equatable {
     var filename: String? = nil
     var remotePartID: String? = nil
     var remoteImage: AIRemoteImageMetadata? = nil
-    // 普通工具正文仍留在所属端；这些可选元数据只用于按需读取和版本失效。
+    // 同步行可以直接包含详情。仅有摘要时，按所属端的版本读取并缓存字段页。
     var callID: String? = nil
     var detailRevision: String? = nil
     var detailsAvailable: Bool? = nil
@@ -1664,8 +1664,10 @@ struct AIPart: Codable, Identifiable, Sendable, Equatable {
     }
 
     var usesRemoteToolDetails: Bool {
-        kind == "tool" && tool != "question" &&
-            (detailsAvailable == true || (input == nil && output == nil && error?.isEmpty != false))
+        guard kind == "tool", tool != "question" else { return false }
+        // 完整内联结果优先；不能因为仍携带版本或读取能力就用空缓存覆盖它。
+        if input != nil && output != nil && (error != nil || state == "completed") { return false }
+        return detailsAvailable == true || (input == nil && output == nil && error?.isEmpty != false)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -2993,6 +2995,16 @@ final class AIAssistantModel: ObservableObject {
         var timeout: Task<Void, Never>?
     }
     private var pendingToolDetails: [String: PendingToolDetail] = [:]
+    // 只排队当前设备会话的原始消息/片段 ID，不复制长输出。展开、刷新和同步共用详情缓存。
+    private struct ToolPreviewRead: Equatable {
+        let owner: AIRemoteImageOwner
+        let generation: Int
+        let messageID: String
+        let partID: String
+        let identity: String
+    }
+    private var toolPreviewQueue: [ToolPreviewRead] = []
+    private var toolPreviewReads: [UUID: (read: ToolPreviewRead, task: Task<Void, Never>)] = [:]
     private struct PendingSessionTaskOperation {
         let fence: AISessionTaskAttemptFence
         let request: AISessionTaskRequest
@@ -3334,14 +3346,25 @@ final class AIAssistantModel: ObservableObject {
                                        outerRequestID: String? = nil) async {
         guard ProcessInfo.processInfo.arguments.contains("--ai-remote-tool-details-ui-test") else { return }
         var payload: [String: Any] = ["type": "command_result", "command_id": id, "result": result]
-        if let outerRequestID { payload["request_id"] = outerRequestID }
-        let value: [String: Any] = ["id": 1, "kind": "event", "session_id": owner.sessionID,
+        // 回放 MaiSessionActions::result 发往 iOS 的事件。详情请求 ID 和回调 ID 独立。
+        var value: [String: Any] = ["id": 0, "kind": "event", "session_id": owner.sessionID,
             "client_message_id": id, "from_slot": owner.deviceSlot,
-            "from_login_session_id": owner.loginSessionID, "payload": payload]
+            "from_login_session_id": owner.loginSessionID]
+        if let epoch = owner.invokeEpoch {
+            value["invoke_epoch"] = epoch
+            payload["request_id"] = result["requestId"]
+        }
+        if let outerRequestID { payload["request_id"] = outerRequestID }
+        value["payload"] = payload
         guard let data = try? JSONSerialization.data(withJSONObject: value),
-              let envelope = try? JSONDecoder().decode(AIRemoteSessionTransport.Envelope.self, from: data),
+              var envelope = try? JSONDecoder().decode(AIRemoteSessionTransport.Envelope.self, from: data),
               let content = try? JSONSerialization.data(withJSONObject: payload) else { return }
-        await applyRemotePayload(content, envelope: envelope)
+        if owner.invokeEpoch != nil {
+            envelope.inlineResult = content
+            await handleRemoteEnvelope(envelope)
+        } else {
+            await applyRemotePayload(content, envelope: envelope)
+        }
     }
 
     func readToolDetailUITestOwner(session: String, payload: [String: Any]) async throws -> [String: Any] {
@@ -3715,6 +3738,8 @@ final class AIAssistantModel: ObservableObject {
         if !active { discardHistoryPreparation() }
         pageActive = active
         messagePresentationPageGeneration &+= 1
+        if active { prepareRecentToolPreviews() }
+        else { cancelToolPreviews() }
     }
     func setPageActive(_ active: Bool) {
         if let room = selectedRemote, pageActive != active {
@@ -3785,6 +3810,9 @@ final class AIAssistantModel: ObservableObject {
                $0.id == selected.id && $0.loginSessionID == selected.loginSessionID
            }) {
             selectedRemote = updated
+            if updated.online && (!selected.online || updated.invokeEpoch != selected.invokeEpoch) {
+                prepareRecentToolPreviews()
+            }
             // The socket may reconnect before the fresh catalog marks this owner online.
             // Retry only the idempotent config read; never replay a model mutation.
             if updated.online && updated.model == nil {
@@ -3835,7 +3863,10 @@ final class AIAssistantModel: ObservableObject {
         if var remote = selectedRemote {
             remote.model = nil; remote.reasoningEffort = nil; remote.supportedReasoningEfforts = nil; remote.defaultReasoningEffort = nil; remote.wire = nil
             selectedRemote = remote
-            if connected { await requestRemoteConfiguration(remote) }
+            if connected {
+                prepareRecentToolPreviews()
+                await requestRemoteConfiguration(remote)
+            }
         }
     }
 
@@ -4188,8 +4219,15 @@ final class AIAssistantModel: ObservableObject {
            pendingToolDetails[id] != nil || (result["requestId"] != nil && result["field"] != nil) {
             // Unknown/late detail receipts are read-only side data, never a
             // history page or a business-command error for the current room.
-            if object["request_id"] == nil || object["request_id"] as? String == id,
-               let bytes = try? JSONSerialization.data(withJSONObject: result) {
+            // MaiSessionActions 将 command_id 还原为本次回调 ID，request_id 仍是
+            // 详情查询的原请求 ID。旧分片事件可以没有外层 request_id，或回显回调 ID。
+            guard let pending = pendingToolDetails[id] else { return }
+            if envelope.invokeEpoch != nil {
+                guard object["request_id"] as? String == pending.query.requestID else { return }
+            } else if let outer = object["request_id"] {
+                guard outer as? String == id else { return }
+            }
+            if let bytes = try? JSONSerialization.data(withJSONObject: result) {
                 applyToolDetailReceipt(bytes, commandID: id, envelope: envelope)
             }
             return
@@ -4463,6 +4501,10 @@ final class AIAssistantModel: ObservableObject {
         }
         reconcileQuestionAnswerEchoes()
         reconcileRemoteToolDetailRevisions()
+        if selectedRemote?.sameRoom(as: source) == true {
+            // 对新消息和翻入的历史页均在接收阶段准备，折叠时也不依赖视图点击。
+            prepareToolPreviews(displayMessages)
+        }
         Task { @MainActor [weak self] in await self?.outgoingPump?.publish() }
     }
 
@@ -4636,7 +4678,7 @@ final class AIAssistantModel: ObservableObject {
     func toolDetailSnapshotsForPresentation(_ message: AIMessage) -> [String: AIRemoteToolDetailsState] {
         guard let owner = remoteImageOwner else { return [:] }
         var result: [String: AIRemoteToolDetailsState] = [:]
-        for part in message.parts where part.kind == "tool" {
+        for part in message.parts where part.usesRemoteToolDetails {
             if let value = remoteToolDetailState(owner: owner, messageID: message.sourceMessageID(for: part), partID: part.id) { result[part.id] = value }
         }
         return result
@@ -4827,7 +4869,7 @@ final class AIAssistantModel: ObservableObject {
     func remoteToolDetailStates(for message: AIMessage) -> [String: String] {
         guard let owner = remoteImageOwner else { return [:] }
         return Dictionary((message.sourceParts ?? message.parts).compactMap { part -> (String, String)? in
-            guard part.kind == "tool",
+            guard part.usesRemoteToolDetails,
                   let cached = remoteToolDetailState(owner: owner, messageID: message.sourceMessageID(for: part), partID: part.id),
                   cached.metadataIdentity == part.toolDetailIdentity, let state = cached.state else { return nil }
             return (part.id, state)
@@ -4841,10 +4883,16 @@ final class AIAssistantModel: ObservableObject {
     }
 
     private func cancelAllToolDetailRequests() {
+        cancelToolPreviews()
         for id in Array(pendingToolDetails.keys) { finishToolDetail(id, result: .failure(CancellationError())) }
     }
 
-    func cancelRemoteToolDetails(owner: AIRemoteImageOwner, messageID: String, partID: String) {
+    func cancelRemoteToolDetails(owner: AIRemoteImageOwner, messageID: String, partID: String,
+                                 rowDisappeared: Bool = false) {
+        // 折叠分组或滚出屏幕只取消该行发起的读取。首批同步由会话持有，切换会话时统一取消。
+        if rowDisappeared, toolPreviewReads.values.contains(where: {
+            $0.read.owner == owner && $0.read.messageID == messageID && $0.read.partID == partID
+        }) { return }
         let key = toolDetailKey(owner, messageID: messageID, partID: partID)
         let ids = pendingToolDetails.filter { $0.value.cacheKey == key }.map(\.key)
         for id in ids {
@@ -4884,6 +4932,61 @@ final class AIAssistantModel: ObservableObject {
                     _ = prepareToolDetails(owner: owner, messageID: message.id, part: part)
                 }
             }
+        }
+    }
+
+    private func cancelToolPreviews() {
+        toolPreviewQueue.removeAll()
+        for entry in toolPreviewReads.values { entry.task.cancel() }
+        toolPreviewReads.removeAll()
+    }
+
+    private func prepareRecentToolPreviews() {
+        prepareToolPreviews(Array(messages.suffix(Self.remoteHistoryPageCount)), retryFailures: true)
+    }
+
+    private func prepareToolPreviews(_ rows: [AIMessage], retryFailures: Bool = false) {
+        guard pageActive, pendingRemoteSelection == nil, let remote = selectedRemote,
+              remote.invokeEpoch != nil, remoteIsOnline(remote), let owner = remoteImageOwner else { return }
+        // 仅对支持版本化详情的同账号设备做首屏同步。旧通道和剩余大页仍可手动读取。
+        for message in rows where message.role == "assistant" {
+            for part in message.parts where part.detailsAvailable == true && part.usesRemoteToolDetails {
+                guard part.detailRevision?.isEmpty == false else { continue }
+                let messageID = message.sourceMessageID(for: part)
+                if let existing = remoteToolDetailState(owner: owner, messageID: messageID, partID: part.id),
+                   existing.metadataIdentity == part.toolDetailIdentity {
+                    if existing.fields.values.contains(where: { $0.loading || (!retryFailures && $0.error != nil) }) { continue }
+                    if AIRemoteToolDetailField.allCases.allSatisfy({ existing.fields[$0]?.loaded == true }) { continue }
+                }
+                let read = ToolPreviewRead(owner: owner, generation: submissionGeneration,
+                                           messageID: messageID, partID: part.id, identity: part.toolDetailIdentity)
+                guard !toolPreviewQueue.contains(read), !toolPreviewReads.values.contains(where: { $0.read == read }) else { continue }
+                toolPreviewQueue.append(read)
+            }
+        }
+        // 与 64 条详情缓存相同的上界，避免恢复长历史时挤占输入和发送。
+        if toolPreviewQueue.count > 64 { toolPreviewQueue.removeFirst(toolPreviewQueue.count - 64) }
+        startToolPreviews()
+    }
+
+    private func startToolPreviews() {
+        while toolPreviewReads.count < 3, !toolPreviewQueue.isEmpty {
+            let read = toolPreviewQueue.removeFirst()
+            let token = UUID()
+            let task = Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer {
+                    self.toolPreviewReads[token] = nil
+                    self.startToolPreviews()
+                }
+                guard !Task.isCancelled, self.pageActive, self.pendingRemoteSelection == nil,
+                      self.submissionGeneration == read.generation, self.isCurrentToolDetailOwner(read.owner),
+                      let remote = self.selectedRemote, remote.invokeEpoch != nil, self.remoteIsOnline(remote),
+                      let part = self.toolDetailPart(messageID: read.messageID, partID: read.partID),
+                      part.toolDetailIdentity == read.identity, part.usesRemoteToolDetails else { return }
+                await self.loadRemoteToolDetails(owner: read.owner, messageID: read.messageID, part: part)
+            }
+            toolPreviewReads[token] = (read, task)
         }
     }
 
@@ -4984,8 +5087,10 @@ final class AIAssistantModel: ObservableObject {
 
     func loadRemoteToolDetails(owner: AIRemoteImageOwner, messageID: String, part: AIPart,
                                refresh: Bool = false) async {
-        guard isCurrentToolDetailOwner(owner), isCurrentToolDetailPart(messageID: messageID, part: part) else { return }
+        guard !Task.isCancelled, isCurrentToolDetailOwner(owner), isCurrentToolDetailPart(messageID: messageID, part: part) else { return }
         let key = prepareToolDetails(owner: owner, messageID: messageID, part: part)
+        // 用户在首批读取到达前展开时只订阅同一份状态，避免重复发送字段请求。
+        if !refresh, remoteToolDetails[key]?.fields.values.contains(where: { $0.loading }) == true { return }
         if refresh, let remote = selectedRemote, !remoteIsOnline(remote),
            var cached = remoteToolDetails[key], cached.fields.values.contains(where: \.loaded) {
             // An offline refresh cannot replace readable warm pages with an

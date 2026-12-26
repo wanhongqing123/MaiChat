@@ -2176,7 +2176,10 @@ struct AIMessageRow: View, Equatable {
                 Task { await sourceModel.loadMoreRemoteToolDetail(owner: owner, messageID: fragment.value.messageID, part: part, field: actual) }
             }
             actions.restartTool = { guard current() else { return }; Task { await sourceModel.loadRemoteToolDetails(owner: owner, messageID: fragment.value.messageID, part: part, refresh: true) } }
-            actions.cancelTool = { sourceModel.cancelRemoteToolDetails(owner: owner, messageID: fragment.value.messageID, partID: part.id) }
+            actions.cancelTool = {
+                sourceModel.cancelRemoteToolDetails(owner: owner, messageID: fragment.value.messageID,
+                                                    partID: part.id, rowDisappeared: true)
+            }
         }
         if fragment.part?.id == browserPartID, let session = browserSessionID {
             actions.additional.append(.init(id: "browser-" + session, title: "打开浏览器任务", symbol: "globe", action: openBrowser))
