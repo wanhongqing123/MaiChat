@@ -953,6 +953,11 @@ node --test account-model-keys.test.js service.test.js server.test.js
 4. Electron 以 `app_id/device_id/request_id/verifier` 调用 `POST /v1/auth/studio/claim` 或 `cancel`。202 的 status 为 pending、scanned 或 denied，denied 终止轮询。超时、取消及已消费返回 410。200 仅领取一次，返回 `app_id/device_id/owner_id` 和 `im`，包含 `sdkAppId/self/human/peers/sig/expires`，expires 为 Unix 毫秒。peers 是其他有效 Studio 设备 ID 到 IM 身份的映射。隔离服务额外返回 `im.mock=true`，设备列表顶层也带 `mock=true`，严禁连接腾讯。
 5. 真实账号服务默认关闭此功能。独立测试环境需事先准备 HTTPS 测试域名、隔离数据库、专用腾讯 IM 应用和测试主账号。在该环境配置 `MAICHAT_STUDIO_ENABLED=1` 才会启用真实适配器，使用现有的服务端腾讯账号导入、双向好友和签名配置。两端必须指向同一测试环境。真机当前的账号地址仍需为测试构建单独指定，手机上的 127.0.0.1 不指向开发电脑。不要在生产环境运行隔离脚本。
 
+领取时若腾讯双向加好友明确返回数值错误码 30010 或 30014，`claim` 返回 HTTP 409 和
+`errorCode=studio_im_friend_limit`。当前二维码停止轮询，不签发设备授权。若先收到 202，
+下一次轮询可取回相同的满额结论。核实双方好友额度并处理后请重新扫码。账号导入失败、
+网络异常或一般同步错误仍返回 503。响应中不附带腾讯原始错误文本和账号信息。
+
 Studio 不领取 MaiChat access/refresh 会话，不挤占 mac/windows 名额。设备按主账号、应用和安装 ID 复用托管 IM 身份，授权一小时。首次导入和好友同步较慢时 claim 返回 scanned，下次轮询再领取。授权到期后需重新扫码，桌面 peers 在领取时生成，不做自动续期、即时撤销或好友清理。多实例并行注册与外部 IM 操作失败后的补偿尚未做预发验证。
 
 手机从「扫一扫」确认后，每台已授权电脑在桌面和手机的好友列表各显示为一位「昵称 · 电脑名」好友。昵称来自扫码授权的主账号，可在 MaiChat「我的 → 个人资料 → 昵称」修改，未设置时显示公开账号 ID。电脑名由 MaiStudio 在申请扫码时提供。点选好友直接打开该电脑的会话目录。同名电脑按安装 ID 排序编号，名称不参与路由。使用腾讯 C2C 自定义数据的 `maistudio.session` v1 协议，`owner/inbox` 向设备的 `catalog` 查询目录，向实际会话发送 input。按真实发件人、设备、会话、replyTo 校验响应。历史、草稿与未读在当前终端按账号、电脑和会话保存，不保证离线补拉。实时进度只显示状态，审批和提问仍需在电脑处理。

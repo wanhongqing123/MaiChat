@@ -4,6 +4,7 @@
 const { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } = require('node:crypto');
 const { generatePngQrCode } = require('@juit/qrcode');
 const { createUserSig } = require('./usersig');
+const { TencentFriendLimitError } = require('./tim-friend-sync');
 const app = 'maistudio';
 const lifetime = 3600;
 const validID = id => typeof id === 'string' && /^[A-Za-z0-9_:@.-]{1,96}$/.test(id) &&
@@ -67,12 +68,12 @@ function createStudio({ db, now, sdkAppId, imSecret, ipHash, validBase64Url32, m
       db.prepare(`UPDATE studio_requests SET scanner=?,state='scanned' WHERE id=? AND state='pending'`)
         .run(session.id,id);
       return json(200, { app_id: app, device_id: row.device, device_name: row.name,
-        platform: row.platform, display_code: row.code, status: row.state === 'prepared' ? 'approved' : lookup.get(id).state,
+        platform: row.platform, display_code: row.code, status: ['prepared','friend_limit'].includes(row.state) ? 'approved' : lookup.get(id).state,
         expires_in: Math.ceil((row.expires-now())/1000) });
     }
     if (!row.scanner || row.code !== b.display_code) return forbidden();
     const status = path === 'approve' ? 'approved' : 'denied';
-    if (row.state === 'prepared' && status === 'approved') return json(200, { status });
+    if (['prepared','friend_limit'].includes(row.state) && status === 'approved') return json(200, { status });
     if (row.state !== 'scanned' && row.state !== status) return json(409, { error: 'Already decided' });
     db.prepare('UPDATE studio_requests SET state=? WHERE id=?').run(status,id);
     return json(200, { status });
@@ -86,6 +87,7 @@ function createStudio({ db, now, sdkAppId, imSecret, ipHash, validBase64Url32, m
   }
 
   const waiting = () => json(202, { status: 'scanned' });
+  const friendLimit = () => json(409, { error: 'Studio IM friend limit reached', errorCode: 'studio_im_friend_limit' });
   const unavailable = () => json(503, { error: 'Studio IM unavailable' });
   const identity = db.prepare('SELECT im FROM studio_devices WHERE owner=? AND app=? AND device=?');
 
@@ -108,7 +110,20 @@ function createStudio({ db, now, sdkAppId, imSecret, ipHash, validBase64Url32, m
       const others = roster(user.id).filter(d => d.device_id !== row.device);
       for (const to of [user.im_user_id, ...others.map(d => d.im_user_id)]) {
         if (expired(lookup.get(row.id)) || !approver(row)) return gone();
-        await friend({ action: 'add', from: self, to });
+        try {
+          await friend({ action: 'add', from: self, to });
+        } catch (error) {
+          // A capacity conflict needs user action. Keep the device unissued
+          // and leave all transport, import and malformed responses as 503.
+          if (error instanceof TencentFriendLimitError) {
+            // The poll may have returned 202 already. Bind the final result to
+            // this QR only, without reviving a canceled or expired request.
+            if (!approver(row) || !db.prepare(`UPDATE studio_requests SET state='friend_limit'
+                WHERE id=? AND state='approved' AND expires>?`).run(row.id, now()).changes) return gone();
+            return friendLimit();
+          }
+          throw error;
+        }
       }
       if (!db.prepare(`UPDATE studio_requests SET state='prepared'
           WHERE id=? AND state='approved' AND expires>?`).run(row.id, now()).changes) return gone();
@@ -123,6 +138,7 @@ function createStudio({ db, now, sdkAppId, imSecret, ipHash, validBase64Url32, m
     if (row.state === 'pending' || row.state === 'scanned') return json(202, { status: row.state });
     const user = approver(row);
     if (!user) return forbidden();
+    if (row.state === 'friend_limit') return friendLimit();
     // Slow Tencent calls must not consume the one-time claim behind the
     // client's 10 s HTTP timeout. Only a live poll signs and returns a grant.
     if (row.state === 'approved') {

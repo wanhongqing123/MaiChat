@@ -174,3 +174,77 @@ test('revoking the scanning phone or failing mutual friendship prevents grant',a
   await call('logout',{},a);
   assert.equal((await call('studio/claim',poll)).statusCode,403);
 });
+
+test('Studio reports only verified friend_add capacity codes as a conflict, with no issued grant',async t=>{
+  const {createTencentFriendWriter}=require('./tim-friend-sync');
+  let response;
+  const friend=createTencentFriendWriter({sdkAppId:1,imSecret:randomBytes(32).toString('hex'),
+    fetchImpl:async(url,options)=>{
+      assert.equal(url.pathname,'/v4/sns/friend_add');
+      const body=JSON.parse(options.body);
+      assert.equal(body.AddType,'Add_Type_Both');
+      const to=body.AddFriendItem[0].To_Account;
+      return {ok:true,text:async()=>JSON.stringify(response(to))};
+    }});
+  const {call,login,scan}=fixture(t,{friend});
+  const phone=await login();
+  const start=async()=>{
+    const {decision,poll}=await scan(phone,'owned-workstation','studio','windows');
+    assert.equal((await call('studio/approve',decision,phone)).statusCode,200);
+    return poll;
+  };
+  const item=(code,wrong=false)=>to=>({ActionStatus:'OK',ErrorCode:0,
+    ResultItem:[{To_Account:wrong?'not-the-recipient':to,ResultCode:code,ResultInfo:'private diagnostics'}]});
+  for (const failure of [item(30010),item(30014),()=>({ActionStatus:'FAIL',ErrorCode:30014})]) {
+    response=failure;
+    const poll=await start();
+    const result=await call('studio/claim',poll);
+    assert.equal(result.statusCode,409);
+    assert.equal((await call('studio/claim',poll)).statusCode,409);
+    assert.deepEqual(result.body,{error:'Studio IM friend limit reached',errorCode:'studio_im_friend_limit'});
+  }
+  const poll=await start();
+  for (const failure of [item(30007),item('30014'),item(30010,true),()=>({ActionStatus:'FAIL',ErrorCode:30008})]) {
+    response=failure;
+    const result=await call('studio/claim',poll);
+    assert.equal(result.statusCode,503);
+    assert.deepEqual(result.body,{error:'Studio IM unavailable'});
+  }
+  assert.deepEqual((await call('studio/devices',null,phone)).body.devices,[]);
+  response=item(0);
+  assert.equal((await call('studio/claim',poll)).statusCode,200);
+  assert.equal((await call('studio/claim',poll)).statusCode,410);
+});
+
+test('an untyped error string cannot turn an import or transport failure into a friend limit',async t=>{
+  for(const stage of ['provision','friend']){
+    const {call,login,scan}=fixture(t,{[stage]:async()=>{throw new Error('IM error 30014');}});
+    const phone=await login();
+    const {decision,poll}=await scan(phone,'owned-'+stage);
+    await call('studio/approve',decision,phone);
+    const result=await call('studio/claim',poll);
+    assert.equal(result.statusCode,503);
+    assert.deepEqual(result.body,{error:'Studio IM unavailable'});
+  }
+});
+
+test('a late friend limit survives the 202 poll without repeating the friend write',async t=>{
+  const {TencentFriendLimitError}=require('./tim-friend-sync');
+  let finish, calls=0;
+  const {call,login,scan,advance}=fixture(t,{pollAfterMs:5,friend:()=>{
+    ++calls;
+    return new Promise((_,reject)=>{finish=reject;});
+  }});
+  const phone=await login();
+  const {decision,poll}=await scan(phone,'owned-slow');
+  await call('studio/approve',decision,phone);
+  assert.equal((await call('studio/claim',poll)).statusCode,202);
+  finish(new TencentFriendLimitError('IM error 30014'));
+  await new Promise(resolve=>setImmediate(resolve));
+  const result=await call('studio/claim',poll);
+  assert.equal(result.statusCode,409);
+  assert.equal(result.body.errorCode,'studio_im_friend_limit');
+  assert.equal(calls,1);
+  advance(120001);
+  assert.equal((await call('studio/claim',poll)).statusCode,410);
+});
