@@ -14,6 +14,29 @@ enum AICameraUITestSupport {
             (ProcessInfo.processInfo.arguments.contains("--ai-manual-camera-ui-test") || isManualToolRequested)
     }
 
+    static var ownedMediaRoom: String? {
+        guard isManualRequested else { return nil }
+        if ProcessInfo.processInfo.arguments.contains("--owned-attachment-remote") { return "owned-photo-room" }
+        if ProcessInfo.processInfo.arguments.contains("--owned-video-connector") { return "hcx_owned-video-room" }
+        return nil
+    }
+
+    // Use the actual outbox and history projection. Only OSS and the owner
+    // are simulated. The echo carries an opaque ID and never a local path.
+    @MainActor static func echo(_ payload: AIOutgoingMessagePayload, model: AIAssistantModel,
+                                 remote: AIRemoteSession) async throws -> String {
+        guard remote.sessionID == ownedMediaRoom, payload.files.count == 1,
+              let id = payload.remoteAttachmentIDs.first, let file = payload.files.first else { throw CancellationError() }
+        let part: [String: Any] = ["kind": file.isImage ? "image" : "video", "id": "owned-part",
+                                  "attachment_id": id, "name": "remote-copy", "mimeType": file.mimeType]
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let row: [String: Any] = ["id": "owned-echo", "sessionId": remote.sessionID, "role": "user",
+                                  "active": false, "created": now, "completed": now, "parts": [part]]
+        let data = try JSONSerialization.data(withJSONObject: ["ok": true, "messages": [row]])
+        model.applyUITestMutation(.remoteImagePage(data, remote))
+        return "owned-echo"
+    }
+
     @MainActor private(set) static var manualFixtureWorkspace: URL?
 
     static var isRequested: Bool {
@@ -38,6 +61,14 @@ enum AICameraUITestSupport {
                 do {
                     try await model.prepareManualCameraImportForUITesting(workspace)
                     guard model === AIAssistantModel.shared else { return }
+                    if let room = ownedMediaRoom {
+                        let owner = AIRemoteSession(sessionID: room, title: "远端媒体测试", updatedAt: nil, busy: false,
+                            deviceSlot: "mac", deviceName: "Mac", deviceID: "owned-device", loginSessionID: "owned-login",
+                            online: true, invokeEpoch: "owned-epoch")
+                        model.applyUITestMutation(.remoteSessions([owner]))
+                        let page = try JSONSerialization.data(withJSONObject: ["ok": true, "messages": []])
+                        model.applyUITestMutation(.remoteImagePage(page, owner))
+                    }
                     model.ready = true
                 } catch { model.showTransientError("合成相机测试导入目录不可用") }
             }

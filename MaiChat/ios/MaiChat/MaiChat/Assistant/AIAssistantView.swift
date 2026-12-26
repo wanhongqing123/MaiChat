@@ -246,6 +246,18 @@ struct AIAssistantView: View {
                         .background(AppAppearance.color(0xffffff, AppTypographyTokens.pageDarkColor))
                     }
                 }
+                // Attach above the composer so keyboard, draft and attachment
+                // panel height changes never cover the one-tap screenshot.
+                .overlay {
+                    if isActive && scenePhase == .active && !conversationActionsBlocked &&
+                        !browser.isPresented && model.pendingRemoteSelection == nil && model.previewImage == nil {
+                        let owner = model.messagePresentationBindingID
+                        ConversationScreenshotQuickSend(bottomInset: 12, keepsSentFile: false,
+                            send: { await model.sendScreenshot($0, owner: owner) },
+                            report: { model.showTransientError($0) })
+                            .id(owner)
+                    }
+                }
                 .safeAreaInset(edge: .top, spacing: 0) {
                     AIHeader(
                         openSessions: {
@@ -1427,7 +1439,9 @@ private struct CreatorConversationMessages: View, Equatable {
                 ForEach(outgoing) { row in
                     let owner = model.messagePresentationBindingID
                     AIOutgoingMessageRowView(row: row, retry: { model.retryOutgoingMessage(row.id) },
-                        isCurrent: { model.messagePresentationBindingID == owner })
+                        isCurrent: { isActive && model.messagePresentationBindingID == owner },
+                        previewImage: { model.previewImage = $0 },
+                        previewVideo: { appState.agentVideoPresentation = MaiFfplayPresentation(path: $0) })
                         .messageDivider(visible: !displayedMessages.isEmpty || row.id != outgoing.first?.id)
                         .id("outgoing-" + row.entry.requestID)
                 }
@@ -2664,12 +2678,8 @@ private struct AIDraftAttachmentTile: View {
         .frame(width: 96)
         .task(id: filePath) {
             guard file.mimeType.hasPrefix("video/"), !filePath.isEmpty else { return }
-            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: URL(fileURLWithPath: filePath)))
-            generator.appliesPreferredTrackTransform = true
-            generator.maximumSize = CGSize(width: 240, height: 200)
-            if let frame = try? await generator.image(at: .zero), !Task.isCancelled {
-                videoCover = UIImage(cgImage: frame.image)
-            }
+            let frame = await ConversationVideoPoster.load(path: filePath)
+            if !Task.isCancelled { videoCover = frame?.image }
         }
     }
 }

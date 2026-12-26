@@ -2818,6 +2818,7 @@ final class AIAssistantModel: ObservableObject {
         let model = shared
         model.outgoingPermanentlyInvalidated = true
         model.remoteImageFiles.removeAll()
+        model.clearSentAttachmentURLs()
         await model.remoteImageCache.invalidate(accountID: model.screenFrameCurrentAccountID)
         model.clearQuestionConversationState()
         model.outgoingPump?.stop()
@@ -2889,6 +2890,18 @@ final class AIAssistantModel: ObservableObject {
     @Published private var outgoingRetryAttempts: [UUID: Int] = [:]
     private static let outgoingFailureNotice = "本次未发送成功，内容已保留，下次发送时会按顺序补发。"
     private var newestOutgoingInputSequence: UInt64 = 0
+    // 只保留工作区文件的引用。上传后的回显使用账号、房间和服务端附件 ID 匹配，
+    // 避免把远端的同名文件误当本机文件，或在换成正式消息时重新下载。
+    private var outgoingFileURLs: [String: URL] = [:]
+    private struct SentAttachment: Hashable {
+        let account: String
+        let slot: String
+        let login: String
+        let session: String
+        let id: String
+    }
+    private var sentAttachmentURLs: [SentAttachment: URL] = [:]
+    private var sentAttachmentOrder: [SentAttachment] = []
     private var outgoingQueue: AIOutgoingMessageQueue?
     private(set) var outgoingPump: AIOutgoingMessagePump?
     private var outgoingPermanentlyInvalidated = false
@@ -3575,6 +3588,7 @@ final class AIAssistantModel: ObservableObject {
         pendingRenameOwners.removeAll()
         pendingModelOwners.removeAll()
         remoteImageFiles.removeAll()
+        clearSentAttachmentURLs()
         remotePoll?.cancel()
         remotePoll = nil
         remotePushTask?.cancel()
@@ -6646,20 +6660,36 @@ final class AIAssistantModel: ObservableObject {
             if payload.questionID != nil, entry.state == .accepted, acceptedQuestionAnswers[entry.id] != nil { return nil }
             return AIOutgoingMessageRow(entry: entry, payload: payload,
                 allowsRetry: retryAttempt == 0 && entry.allowsExplicitRetry(hostEpoch: outgoingCurrentEpoch),
-                automaticRetryAttempt: retryAttempt)
+                automaticRetryAttempt: retryAttempt, localURLs: outgoingFileURLs)
         }
     }
 
+    // The screenshot is a separate send. A switch during import must not
+    // redirect it, or consume the text, quote or attachments in either draft.
+    func sendScreenshot(_ screenshot: RemoteIMImageFile, owner: String) async -> Bool {
+        guard pageActive, messagePresentationBindingID == owner, ready, pendingRemoteSelection == nil else { return false }
+        let target = importTarget()
+        let file = selectedRemote == nil ? await importFile(screenshot.fileURL) : await importSessionFile(screenshot.fileURL)
+        guard let file else { return false }
+        guard pageActive, messagePresentationBindingID == owner, importTarget() == target,
+              pendingRemoteSelection == nil, !Task.isCancelled else {
+            discardImportedFile(file)
+            return false
+        }
+        let accepted = await enqueueMessage("", expectedSession: selected, standaloneImage: file).value
+        if !accepted { discardImportedFile(file) }
+        return accepted
+    }
+
     /// 在点击的 MainActor 调用栈中捕获目标和顺序；收据只确认本地已持久入队，不冒充模型接收。
-    func enqueueMessage(_ text: String, expectedSession: String? = nil) -> Task<Bool, Never> {
+    func enqueueMessage(_ text: String, expectedSession: String? = nil,
+                        standaloneImage: AIImportedFile? = nil) -> Task<Bool, Never> {
         let session = selected
-        let draftFiles = pendingAttachments[selectedRemote.map(remoteDraftKey) ?? session] ?? []
+        let draftFiles = standaloneImage.map { [$0] } ?? pendingAttachments[selectedRemote.map(remoteDraftKey) ?? session] ?? []
         guard !outgoingPermanentlyInvalidated, ready, expectedSession == nil || expectedSession == session,
               !screenFrameCurrentAccountID.isEmpty, !workspacePath.isEmpty,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftFiles.isEmpty else {
             return Task { false }
-        }
-        if selectedRemote == nil {
         }
         let intakeID = UUID()
         let conversation = outgoingConversationID(session: session, remote: selectedRemote)
@@ -6690,7 +6720,7 @@ final class AIAssistantModel: ObservableObject {
         for file in files { outgoingIntakeProtection[file.relativePath, default: 0] += 1 }
         outgoingIntakes.append(OutgoingIntake(id: intakeID, account: screenFrameCurrentAccountID,
             workspace: workspacePath, session: session, remote: selectedRemote, emptyToken: emptyDraftToken,
-            text: text, quote: question == nil ? quotedMessage?.id ?? "" : "", files: files,
+            text: text, quote: question == nil && standaloneImage == nil ? quotedMessage?.id ?? "" : "", files: files,
             questionID: question?.id, question: question, result: answer))
         if outgoingIntakeTask == nil {
             outgoingIntakeTask = Task { @MainActor [weak self] in await self?.receiveOutgoingIntakes() }
@@ -6904,10 +6934,27 @@ final class AIAssistantModel: ObservableObject {
             (try? JSONDecoder().decode(AIOutgoingMessagePayload.self, from: $0.payloadData)
                 .importedFiles(workspace: workspacePath)) ?? []
         }
-        let files = entries.flatMap {
-            (try? JSONDecoder().decode(AIOutgoingMessagePayload.self, from: $0.payloadData)
-                .importedFiles(workspace: workspacePath)) ?? []
+        var files: [AIImportedFile] = []
+        var localURLs: [String: URL] = [:]
+        for entry in entries where entry.owner.accountID == screenFrameCurrentAccountID {
+            guard let payload = try? JSONDecoder().decode(AIOutgoingMessagePayload.self, from: entry.payloadData),
+                  let imported = try? payload.importedFiles(workspace: workspacePath) else { continue }
+            files.append(contentsOf: imported)
+            for (index, file) in imported.enumerated() {
+                let url = URL(fileURLWithPath: workspacePath, isDirectory: true).appendingPathComponent(file.relativePath)
+                localURLs[file.relativePath] = url
+                guard let remote = payload.remote, payload.remoteAttachmentIDs.indices.contains(index) else { continue }
+                let key = SentAttachment(account: entry.owner.accountID, slot: remote.slot, login: remote.login,
+                                         session: remote.session, id: payload.remoteAttachmentIDs[index])
+                if sentAttachmentURLs.updateValue(url, forKey: key) == nil {
+                    sentAttachmentOrder.append(key)
+                    if sentAttachmentOrder.count > 128 {
+                        sentAttachmentURLs.removeValue(forKey: sentAttachmentOrder.removeFirst())
+                    }
+                }
+            }
         }
+        outgoingFileURLs = localURLs
         outgoingEntries = entries
         let confirmed = entries.filter(outgoingEntryHasCanonicalHistory)
         if !confirmed.isEmpty, let pump = outgoingPump {
@@ -6992,6 +7039,15 @@ final class AIAssistantModel: ObservableObject {
                       FileManager.default.fileExists(atPath: url.path) else {
                     throw AIBackendError(message: "排队附件已丢失")
                 }
+                #if DEBUG && targetEnvironment(simulator)
+                if AICameraUITestSupport.ownedMediaRoom == remote.session {
+                    // Keep the local bubble visible while the synthetic upload is outstanding.
+                    try await Task.sleep(for: .seconds(6))
+                    payload.remoteAttachmentIDs.append(UUID().uuidString)
+                    try await persistPreparedOutgoing(entry, payload: payload)
+                    continue
+                }
+                #endif
                 let uploaded = try await MaiCloudDriveClient.shared.uploadSessionAttachment(
                     fileURL: url, displayName: url.lastPathComponent, room: room)
                 payload.remoteAttachmentIDs.append(uploaded.attachmentId)
@@ -7094,6 +7150,11 @@ final class AIAssistantModel: ObservableObject {
             if !payload.remoteAttachmentIDs.isEmpty {
                 command["attachments"] = payload.remoteAttachmentIDs.map { ["attachment_id": $0] }
             }
+            #if DEBUG && targetEnvironment(simulator)
+            if AICameraUITestSupport.ownedMediaRoom == owner.sessionID {
+                return try await AICameraUITestSupport.echo(payload, model: self, remote: owner)
+            }
+            #endif
             return try await sendRemoteSteering(to: owner, payload: command, onForwarded: { [weak self] in
                 guard let self else { return }
                 if counting { counting = false; self.outgoingDeliveryCount -= 1; self.isSubmitting = self.outgoingDeliveryCount > 0 }
@@ -7464,12 +7525,23 @@ final class AIAssistantModel: ObservableObject {
             selectionGeneration: selectionGeneration)
     }
 
+    private func clearSentAttachmentURLs() {
+        outgoingFileURLs.removeAll()
+        sentAttachmentURLs.removeAll()
+        sentAttachmentOrder.removeAll()
+    }
+
     // Immutable cache references only; the source preparation worker validates
     // regular-file metadata before these become shared-row Ready values.
     func remoteImageURLsForPresentation(owner: AIRemoteImageOwner, message: AIMessage) -> [String: URL] {
         guard remoteImageOwner == owner else { return [:] }
         var result: [String: URL] = [:]
         for part in message.parts {
+            if message.role == "user", part.remoteImage == nil, let id = part.attachmentID {
+                result[part.id] = sentAttachmentURLs[SentAttachment(account: owner.accountID, slot: owner.slot,
+                    login: owner.loginSessionID, session: owner.sessionID, id: id)]
+                continue
+            }
             guard let request = AIRemoteImageRequest(owner: owner, messageID: message.id, part: part),
                   let file = remoteImageFiles[request.signature] else { continue }
             result[part.id] = file

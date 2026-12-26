@@ -103,7 +103,8 @@ enum AICreatorMessageProjection {
                     appendMedia(part.id + "-diagnostic", part: part, path: log.url.path, type: "file", file: log)
                 }
             } else if part.remoteImage != nil || part.attachmentID != nil {
-                if let path = downloaded[part.id] {
+                // 本地已发送的副本被清理时，仍可用原 OSS 附件引用走正常下载。
+                if let path = downloaded[part.id], FileManager.default.fileExists(atPath: path.path) {
                     appendMedia(part.id + "-media", part: part, path: path.path, type: part.kind)
                 } else {
                     let kind = ConversationMessagePresentation.Media.Kind(rawValue: part.kind) ?? .file

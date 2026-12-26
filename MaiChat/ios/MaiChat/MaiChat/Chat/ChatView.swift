@@ -2079,6 +2079,130 @@ private struct RemoteIMScreenshotQuickSendView: View {
     }
 }
 
+// One screenshot listener and candidate lifetime for a visible conversation.
+// IM retains its outgoing file. Creator imports a private workspace copy.
+struct ConversationScreenshotQuickSend: View {
+    let bottomInset: CGFloat
+    let keepsSentFile: Bool
+    let send: @MainActor (RemoteIMImageFile) async -> Bool
+    let report: @MainActor (String) -> Void
+    @State private var visible = false
+    @State private var screenshotCandidate: RemoteIMScreenshotCandidate?
+    @State private var isSendingScreenshot = false
+    @State private var screenshotTask: Task<Void, Never>?
+    @State private var screenshotDismissTask: Task<Void, Never>?
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            Color.clear.allowsHitTesting(false)
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("--owned-screenshot-quick-send") {
+                Button("测试截屏") {
+                    NotificationCenter.default.post(name: UIApplication.userDidTakeScreenshotNotification, object: nil)
+                }.accessibilityIdentifier("owned-take-screenshot")
+            }
+            #endif
+            if let screenshotCandidate {
+                RemoteIMScreenshotQuickSendView(
+                    image: screenshotCandidate.image,
+                    isSending: isSendingScreenshot,
+                    send: { sendScreenshot(screenshotCandidate) },
+                    dismiss: discardScreenshot
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                .padding(.leading, 14)
+                .padding(.bottom, bottomInset)
+                .transition(.move(edge: .leading).combined(with: .opacity))
+            }
+        }
+        .onAppear { visible = true }
+        .onDisappear {
+            visible = false
+            screenshotTask?.cancel()
+            if !isSendingScreenshot { discardScreenshot() }
+        }
+        .animation(.easeOut(duration: 0.2), value: screenshotCandidate?.id)
+        .onReceive(NotificationCenter.default.publisher(
+            for: UIApplication.userDidTakeScreenshotNotification
+        )) { _ in
+            prepareScreenshotCandidate(at: Date())
+        }
+    }
+
+    private func prepareScreenshotCandidate(at screenshotDate: Date) {
+        guard visible, !isSendingScreenshot else { return }
+        screenshotTask?.cancel()
+        screenshotDismissTask?.cancel()
+        discardScreenshot()
+        guard let fallback = RemoteIMScreenshotLoader.captureVisibleApplication() else { return }
+        screenshotTask = Task { @MainActor in
+            let exact = await RemoteIMScreenshotLoader.recentScreenshot(after: screenshotDate)
+            guard !Task.isCancelled else { return }
+            let image = exact ?? fallback
+            do {
+                let input = RemoteIMImageEncodingInput(image: image)
+                let file = try await RemoteIMBackgroundWork.file {
+                    guard let data = input.image.pngData() else {
+                        throw RemoteIMPickedMediaError.coverGenerationFailed
+                    }
+                    return try makeRemoteIMImageFile(
+                        data: data,
+                        contentTypes: [.png],
+                        stem: "remote-im-screenshot-\(UUID().uuidString)"
+                    )
+                }
+                guard !Task.isCancelled else {
+                    try? await RemoteIMBackgroundWork.file { try FileManager.default.removeItem(at: file.fileURL) }
+                    return
+                }
+                screenshotCandidate = RemoteIMScreenshotCandidate(image: image, file: file)
+                scheduleScreenshotDismissal()
+            } catch {
+                report("截图处理失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func sendScreenshot(_ candidate: RemoteIMScreenshotCandidate) {
+        guard visible, !isSendingScreenshot else { return }
+        screenshotDismissTask?.cancel()
+        isSendingScreenshot = true
+        Task { @MainActor in
+            let sent = await send(candidate.file)
+            isSendingScreenshot = false
+            if sent || !visible { clearScreenshotCandidate(removingFile: !(sent && keepsSentFile)) }
+            else { scheduleScreenshotDismissal() }
+        }
+    }
+
+    private func discardScreenshot() {
+        clearScreenshotCandidate(removingFile: true)
+    }
+
+    private func clearScreenshotCandidate(removingFile: Bool) {
+        screenshotDismissTask?.cancel()
+        screenshotDismissTask = nil
+        let fileURL = screenshotCandidate?.file.fileURL
+        withAnimation(.easeOut(duration: 0.16)) { screenshotCandidate = nil }
+        if removingFile, let fileURL {
+            Task {
+                _ = try? await RemoteIMBackgroundWork.file {
+                    try? FileManager.default.removeItem(at: fileURL)
+                }
+            }
+        }
+    }
+
+    private func scheduleScreenshotDismissal() {
+        screenshotDismissTask?.cancel()
+        screenshotDismissTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(12))
+            guard !Task.isCancelled, !isSendingScreenshot else { return }
+            discardScreenshot()
+        }
+    }
+}
+
 // Studio supplies only the scoped rows and send actions. IM owns rendering,
 // keyboard, native image browsing, file preview and the real composer.
 struct StudioComposerActions {
@@ -2151,11 +2275,6 @@ private struct ChatDetailView: View {
     @State private var selectingMessageID: UUID?
     @State private var forwardingMessage: RemoteIMMessage?
     @State private var reportingMessage: RemoteIMMessage?
-    @State private var screenshotCandidate: RemoteIMScreenshotCandidate?
-    @State private var isSendingScreenshot = false
-    @State private var screenshotTask: Task<Void, Never>?
-    @State private var screenshotDismissTask: Task<Void, Never>?
-
     private var visibleSearchTargetMessageID: UUID? {
         guard let target = quoteTargetMessageID ?? searchTargetMessageID else { return nil }
         return appState.visibleMessages(with: contact.userID).contains(where: { $0.id == target })
@@ -2277,19 +2396,11 @@ private struct ChatDetailView: View {
                 .zIndex(30)
             }
 
-            if let screenshotCandidate {
-                RemoteIMScreenshotQuickSendView(
-                    image: screenshotCandidate.image,
-                    isSending: isSendingScreenshot,
-                    send: { sendScreenshot(screenshotCandidate) },
-                    dismiss: discardScreenshot
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                .padding(.leading, 14)
-                .padding(.bottom, 78)
-                .transition(.move(edge: .leading).combined(with: .opacity))
+            ConversationScreenshotQuickSend(bottomInset: 78, keepsSentFile: true,
+                send: { await appState.sendImageFile($0, to: contact.userID) },
+                report: { appState.errorMessage = $0 })
+                .id(contact.userID)
                 .zIndex(25)
-            }
 
             if let forwardingMessage {
                 ForwardMessageDialog(
@@ -2352,9 +2463,6 @@ private struct ChatDetailView: View {
             selectingMessageID = nil
             forwardingMessage = nil
             reportingMessage = nil
-            screenshotTask?.cancel()
-            screenshotDismissTask?.cancel()
-            discardScreenshot()
         }
         .task(id: contact.userID) {
             // A failed preview read already offers the same explicit retry button.
@@ -2374,82 +2482,6 @@ private struct ChatDetailView: View {
                     "duration_ms": String(Int((elapsed * 1_000).rounded())),
                 ]
             )
-        }
-        .animation(.easeOut(duration: 0.2), value: screenshotCandidate?.id)
-        .onReceive(NotificationCenter.default.publisher(
-            for: UIApplication.userDidTakeScreenshotNotification
-        )) { _ in
-            prepareScreenshotCandidate(at: Date())
-        }
-    }
-
-    private func prepareScreenshotCandidate(at screenshotDate: Date) {
-        guard !isSendingScreenshot else { return }
-        screenshotTask?.cancel()
-        screenshotDismissTask?.cancel()
-        discardScreenshot()
-        guard let fallback = RemoteIMScreenshotLoader.captureVisibleApplication() else { return }
-        screenshotTask = Task { @MainActor in
-            let exact = await RemoteIMScreenshotLoader.recentScreenshot(after: screenshotDate)
-            guard !Task.isCancelled else { return }
-            let image = exact ?? fallback
-            do {
-                let input = RemoteIMImageEncodingInput(image: image)
-                let file = try await RemoteIMBackgroundWork.file {
-                    guard let data = input.image.pngData() else {
-                        throw RemoteIMPickedMediaError.coverGenerationFailed
-                    }
-                    return try makeRemoteIMImageFile(
-                        data: data,
-                        contentTypes: [.png],
-                        stem: "remote-im-screenshot-\(UUID().uuidString)"
-                    )
-                }
-                guard !Task.isCancelled else { return }
-                screenshotCandidate = RemoteIMScreenshotCandidate(image: image, file: file)
-                scheduleScreenshotDismissal()
-            } catch {
-                appState.errorMessage = "截图处理失败：\(error.localizedDescription)"
-            }
-        }
-    }
-
-    private func sendScreenshot(_ candidate: RemoteIMScreenshotCandidate) {
-        guard !isSendingScreenshot else { return }
-        screenshotDismissTask?.cancel()
-        isSendingScreenshot = true
-        Task { @MainActor in
-            let sent = await appState.sendImageFile(candidate.file, to: contact.userID)
-            isSendingScreenshot = false
-            if sent { clearScreenshotCandidate(removingFile: false) }
-            else { scheduleScreenshotDismissal() }
-        }
-    }
-
-    private func discardScreenshot() {
-        clearScreenshotCandidate(removingFile: true)
-    }
-
-    private func clearScreenshotCandidate(removingFile: Bool) {
-        screenshotDismissTask?.cancel()
-        screenshotDismissTask = nil
-        let fileURL = screenshotCandidate?.file.fileURL
-        withAnimation(.easeOut(duration: 0.16)) { screenshotCandidate = nil }
-        if removingFile, let fileURL {
-            Task {
-                _ = try? await RemoteIMBackgroundWork.file {
-                    try? FileManager.default.removeItem(at: fileURL)
-                }
-            }
-        }
-    }
-
-    private func scheduleScreenshotDismissal() {
-        screenshotDismissTask?.cancel()
-        screenshotDismissTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(12))
-            guard !Task.isCancelled, !isSendingScreenshot else { return }
-            discardScreenshot()
         }
     }
 
@@ -4529,12 +4561,29 @@ struct RemoteIMVideoButton: View {
     }
 }
 
+// Imported videos already have a playable local file. Generate only a
+// bounded poster from it when no SDK-supplied cover is available.
+enum ConversationVideoPoster {
+    static func load(path: String) async -> (image: UIImage, seconds: Int)? {
+        guard !path.isEmpty else { return nil }
+        let asset = AVURLAsset(url: URL(fileURLWithPath: path))
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 540, height: 540)
+        guard let frame = try? await generator.image(at: .zero), !Task.isCancelled else { return nil }
+        let duration = (try? await asset.load(.duration))?.seconds ?? 0
+        let seconds = duration > 0 ? Int(exactly: duration.rounded(.up)) ?? 0 : 0
+        return (UIImage(cgImage: frame.image), seconds)
+    }
+}
+
 private struct VideoBubbleContent: View {
     let attachment: RemoteIMVideoAttachment
     let isIncoming: Bool
     let fileState: RemoteIMVideoFileState
     @EnvironmentObject private var appState: RemoteIMAppState
     @State private var coverSize: CGSize?
+    @State private var poster: (path: String, image: UIImage, seconds: Int)?
 
     var body: some View {
         ZStack {
@@ -4553,6 +4602,11 @@ private struct VideoBubbleContent: View {
                 .clipped()
                 .accessibilityLabel("视频封面")
                 .accessibilityIdentifier("remote-im-video-cover")
+            } else if let poster, poster.path == attachment.localPath {
+                Image(uiImage: poster.image).resizable().scaledToFit()
+                    .frame(width: previewSize.width, height: previewSize.height)
+                    .accessibilityLabel("视频封面")
+                    .accessibilityIdentifier("remote-im-video-cover")
             } else {
                 ZStack {
                     LinearGradient(
@@ -4611,19 +4665,27 @@ private struct VideoBubbleContent: View {
         .frame(width: previewSize.width, height: previewSize.height)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .contentShape(Rectangle())
+        .task(id: fileState.isPlayable && attachment.coverPath == nil ? attachment.localPath : "") {
+            poster = nil
+            guard fileState.isPlayable, attachment.coverPath == nil,
+                  let frame = await ConversationVideoPoster.load(path: attachment.localPath),
+                  !Task.isCancelled else { return }
+            poster = (attachment.localPath, frame.image, frame.seconds)
+        }
     }
 
     private var previewSize: CGSize {
         VideoBubbleSize.fitted(
-            coverSize
+            (poster?.path == attachment.localPath ? poster?.image.size : coverSize)
                 ?? CGSize(
                     width: attachment.width,
                     height: attachment.height))
     }
 
     private var durationText: String {
-        let minutes = attachment.durationSeconds / 60
-        let seconds = attachment.durationSeconds % 60
+        let duration = attachment.durationSeconds > 0 ? attachment.durationSeconds : (poster?.seconds ?? 0)
+        let minutes = duration / 60
+        let seconds = duration % 60
         return String(format: "%d:%02d", minutes, seconds)
     }
 }

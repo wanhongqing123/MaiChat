@@ -581,7 +581,7 @@ final class AIAssistantUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["--ai-ui-test", "--ai-session-reveal-ui-test", "--ai-manual-camera-ui-test",
-                               "--composer-camera-test", "-maichat.notification-preprompt-dismissed", "YES"]
+                               "--composer-camera-test", "--owned-video-connector", "-maichat.notification-preprompt-dismissed", "YES"]
         app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
         app.launch()
         defer { app.terminate() }
@@ -604,6 +604,68 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertTrue(pending.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "预览视频")).firstMatch.exists)
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "creator-video-draft"; shot.lifetime = .keepAlways; add(shot)
+        let editor = app.textViews["ai-composer"]
+        editor.tap()
+        let send = app.keyboards.buttons.matching(NSPredicate(
+            format: "label ==[c] %@ OR label == %@ OR identifier ==[c] %@", "send", "发送", "send")).firstMatch
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        send.tap()
+        let movie = app.buttons["remote-im-video-bubble"].firstMatch
+        XCTAssertTrue(movie.waitForExistence(timeout: 8))
+        XCTAssertTrue(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "enabled == true"), object: movie)], timeout: 6) == .completed)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "[附件] ")).firstMatch.exists)
+        let queue = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier BEGINSWITH %@", "outgoing-message-")).firstMatch
+        XCTAssertTrue(queue.exists)
+        let sent = XCTAttachment(screenshot: app.screenshot())
+        sent.name = "creator-queued-video"; sent.lifetime = .keepAlways; add(sent)
+        movie.tap()
+        let close = app.buttons["ffplay-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 6))
+        close.tap()
+        XCTAssertTrue(queue.waitForNonExistence(timeout: 12))
+        XCTAssertTrue(movie.waitForExistence(timeout: 5))
+        XCTAssertTrue(movie.isEnabled)
+        let echo = XCTAttachment(screenshot: app.screenshot())
+        echo.name = "creator-video-echo"; echo.lifetime = .keepAlways; add(echo)
+    }
+
+    @MainActor func testCreatorScreenshotQuickSendPreservesDraft() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--ai-session-reveal-ui-test", "--ai-manual-camera-ui-test",
+                               "--owned-screenshot-quick-send", "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        let tab = app.buttons["创作中心"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 12))
+        tab.tap()
+        let editor = app.textViews["ai-composer"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        editor.tap()
+        editor.typeText("draft 123")
+        let capture = app.buttons["owned-take-screenshot"]
+        let quick = app.buttons["发送刚刚的截图"]
+        XCTAssertTrue(capture.waitForExistence(timeout: 5))
+        capture.tap()
+        XCTAssertTrue(quick.waitForExistence(timeout: 6))
+        app.buttons["关闭截图快捷发送"].tap()
+        XCTAssertTrue(quick.waitForNonExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["remote-im-message-image"].exists)
+        capture.tap()
+        XCTAssertTrue(quick.waitForExistence(timeout: 6))
+        let preview = XCTAttachment(screenshot: app.screenshot())
+        preview.name = "creator-screenshot-preview"; preview.lifetime = .keepAlways; add(preview)
+        quick.tap()
+        let bubble = app.buttons["remote-im-message-image"].firstMatch
+        XCTAssertTrue(bubble.waitForExistence(timeout: 8))
+        XCTAssertTrue(quick.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String, "draft 123")
+        XCTAssertEqual(app.buttons.matching(identifier: "remote-im-message-image").count, 1)
+        let sent = XCTAttachment(screenshot: app.screenshot())
+        sent.name = "creator-screenshot-sent"; sent.lifetime = .keepAlways; add(sent)
     }
 
     @MainActor func testIMPreviewOpensAtLatestPage() {
@@ -1946,7 +2008,7 @@ final class AIAssistantUITests: XCTestCase {
         #if DEBUG && targetEnvironment(simulator)
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["--ai-ui-test", "--ai-session-reveal-ui-test", "--ai-manual-camera-ui-test",
+        app.launchArguments = ["--ai-ui-test", "--ai-session-reveal-ui-test", "--ai-manual-camera-ui-test", "--owned-attachment-remote",
             "-maichat.notification-preprompt-dismissed", "YES"]
         app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
         app.launch()
@@ -1992,12 +2054,14 @@ final class AIAssistantUITests: XCTestCase {
         add(draft)
         keyboardSend.tap()
 
-        // 该现有 fixture 只准备导入目录，不配置 Agent；验证本地入队，不冒充模型接收或回复。
+        // 模拟 OSS 仍在上传，此时尚无远端回执。
         let outgoing = app.descendants(matching: .any).matching(NSPredicate(
             format: "identifier BEGINSWITH %@", "outgoing-message-")).firstMatch
         XCTAssertTrue(outgoing.waitForExistence(timeout: 8), "键盘发送必须生成真实持久队列消息")
-        // The shared queue row renders the complete attachment label, including its prefix.
-        XCTAssertTrue(outgoing.staticTexts["[附件] " + filename].exists, "队列消息必须保留实际导入照片的文件名")
+        // No remote ACK or model is available. A local image bubble must
+        // already exist while the durable queue still owns this request.
+        XCTAssertTrue(app.buttons["remote-im-message-image"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(outgoing.staticTexts["[附件] " + filename].exists)
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "exists == false"), object: pending)], timeout: 8), .completed,
             "本地持久入队后，照片应从输入草稿转移到队列消息")
@@ -2007,6 +2071,15 @@ final class AIAssistantUITests: XCTestCase {
         queued.name = "attachment-only-keyboard-send-persisted-queue"
         queued.lifetime = .keepAlways
         add(queued)
+        let image = app.buttons["remote-im-message-image"].firstMatch
+        image.tap()
+        let fullScreen = app.images["agent-image-preview"]
+        XCTAssertTrue(fullScreen.waitForExistence(timeout: 5))
+        fullScreen.tap()
+        XCTAssertTrue(outgoing.waitForNonExistence(timeout: 12))
+        XCTAssertTrue(app.buttons["remote-im-message-image"].firstMatch.waitForExistence(timeout: 5))
+        let echo = XCTAttachment(screenshot: app.screenshot())
+        echo.name = "creator-image-echo"; echo.lifetime = .keepAlways; add(echo)
         #else
         throw XCTSkip("仅在 Debug 模拟器使用现有合成快门、真实导入和本地持久队列")
         #endif

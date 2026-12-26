@@ -91,6 +91,8 @@ struct AIOutgoingMessageRow: Identifiable {
     let payload: AIOutgoingMessagePayload
     let allowsRetry: Bool
     var automaticRetryAttempt = 0
+    // Only paths validated against this outbox's workspace, never peer paths.
+    var localURLs: [String: URL] = [:]
     var id: UUID { entry.id }
     var status: String {
         if automaticRetryAttempt > 0, [.queued, .dispatching, .failed].contains(entry.state) {
