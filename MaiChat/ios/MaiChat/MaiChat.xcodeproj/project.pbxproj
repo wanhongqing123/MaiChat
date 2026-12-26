@@ -191,6 +191,7 @@
 		E6827C0322D4694D998F2551 /* RemoteIMClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F156552A73C378980D11946 /* RemoteIMClient.swift */; };
 		0C34F2A1AAFD3199F00A171D /* StudioSessionFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60C88C1F89A01965737FBC44 /* StudioSessionFrame.swift */; };
 		944588240B4D839DF8692BBF /* StudioInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32B16F7BAD0C97AE2D65B5A6 /* StudioInbox.swift */; };
+		CE4B416320DC4D9892BC9A01 /* IMSessionProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE4B416320DC4D9892BC9A02 /* IMSessionProvider.swift */; };
 		166E6BECA61E7D991541D215 /* StudioViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7216BC14788ADA0D5D2BFAAD /* StudioViews.swift */; };
 		E7A82FA7EABE783674FD7D56 /* AIMobileCameraCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E15712F302EEB2AF10ECCF2 /* AIMobileCameraCapture.swift */; };
 		EA00C27B7280EF805853CF84 /* MaiChatCore.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 771AB137E6961E2B9187CFEB /* MaiChatCore.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
@@ -274,6 +275,7 @@
 		0F156552A73C378980D11946 /* RemoteIMClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteIMClient.swift; sourceTree = "<group>"; };
 		60C88C1F89A01965737FBC44 /* StudioSessionFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioSessionFrame.swift; sourceTree = "<group>"; };
 		32B16F7BAD0C97AE2D65B5A6 /* StudioInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioInbox.swift; sourceTree = "<group>"; };
+		CE4B416320DC4D9892BC9A02 /* IMSessionProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IMSessionProvider.swift; sourceTree = "<group>"; };
 		7216BC14788ADA0D5D2BFAAD /* StudioViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioViews.swift; sourceTree = "<group>"; };
 		10452DFEC44A265F1B1DF758 /* ScreenCaptureUITestFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenCaptureUITestFixtures.swift; sourceTree = "<group>"; };
 		131DCE635A48A9FA78E58E2E /* LocalChatHistoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalChatHistoryStore.swift; sourceTree = "<group>"; };
@@ -604,6 +606,7 @@
 				0F156552A73C378980D11946 /* RemoteIMClient.swift */,
 				60C88C1F89A01965737FBC44 /* StudioSessionFrame.swift */,
 				32B16F7BAD0C97AE2D65B5A6 /* StudioInbox.swift */,
+				CE4B416320DC4D9892BC9A02 /* IMSessionProvider.swift */,
 				7216BC14788ADA0D5D2BFAAD /* StudioViews.swift */,
 				C74D63C0AABABA134584A252 /* TencentIMClient.swift */,
 			);
@@ -1373,6 +1376,7 @@
 				E6827C0322D4694D998F2551 /* RemoteIMClient.swift in Sources */,
 				0C34F2A1AAFD3199F00A171D /* StudioSessionFrame.swift in Sources */,
 				944588240B4D839DF8692BBF /* StudioInbox.swift in Sources */,
+				CE4B416320DC4D9892BC9A01 /* IMSessionProvider.swift in Sources */,
 				166E6BECA61E7D991541D215 /* StudioViews.swift in Sources */,
 				0C3D673C246BAE33893EFDCD /* RootView.swift in Sources */,
 				36AECCDEE38C852333CCC79C /* ScreenCaptureUITestFixtures.swift in Sources */,
