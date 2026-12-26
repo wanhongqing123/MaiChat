@@ -20,6 +20,25 @@ COMMON = {'include/MaiIM.h': SOURCE / 'MaiIM.h', 'LICENSE.MaiChat': ROOT / 'LICE
 MAX_BYTES = 64 * 1024 * 1024
 
 
+def public_header():
+    """Expand only SDK-local API headers, once, for the five-file binary distribution."""
+    seen = set()
+
+    def expand(name):
+        if name in seen:
+            return ''
+        seen.add(name)
+        code = (SOURCE / name).read_text(encoding='utf-8')
+        code = code.replace('#pragma once\n', '')
+        return re.sub(r'^#include "(MaiIM[A-Za-z]*[.]h)"$', lambda m: expand(m[1]), code, flags=re.M)
+
+    return ('#pragma once\n' + expand('MaiIM.h')).encode('utf-8')
+
+
+def common_bytes(name):
+    return public_header() if name == 'include/MaiIM.h' else COMMON[name].read_bytes()
+
+
 def require(ok, reason):
     if not ok:
         raise ValueError(reason)
@@ -111,8 +130,8 @@ def verify(tag, target, commit, data, checksum):
     manifest = json.loads(files.pop('manifest.json'))
     metadata = dict(sdk_manifest(target, files), release_tag=tag, commit=commit)
     require(manifest == metadata, 'manifest mismatch for ' + archive)
-    for name, path in COMMON.items():
-        require(files[name] == path.read_bytes(), 'wrong SDK input ' + name)
+    for name in COMMON:
+        require(files[name] == common_bytes(name), 'wrong SDK input ' + name)
     check_library(files[library], target)
 
 

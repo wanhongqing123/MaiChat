@@ -551,7 +551,8 @@ void MainWindowLayoutTest::studioMaiIMUsesInstalledRouteAndAck() {
     StudioSessions studio(legacy);
     const auto owner = QUuid::createUuid().toString(QUuid::WithoutBraces);
     QJsonArray incoming;
-    int acked=0;
+    int acked=0, sends=0;
+    QJsonArray delayed;
     studio.setRelay([&](QString path,QJsonObject body,auto done) {
         if (path=="poll") {
             done(200,{{"messages",incoming},{"more",false}});
@@ -559,6 +560,7 @@ void MainWindowLayoutTest::studioMaiIMUsesInstalledRouteAndAck() {
             acked+=body["ids"].toArray().size();
             done(200,{{"ok",true}});
         } else if (path=="send") {
+            ++sends;
             const auto sent=body["frame"].toObject();
             QCOMPARE(sent["to"].toObject()["device"].toString(),"pc");
             incoming={};
@@ -570,6 +572,13 @@ void MainWindowLayoutTest::studioMaiIMUsesInstalledRouteAndAck() {
             };
             if(sent["kind"]=="list"){push("session","room","Design");push("end","catalog","done");}
             else {push("receipt","room","ok");push("result","room","finished");}
+            // The host has received this request. Lose the response and
+            // hold both events until the sender observes the timeout.
+            if (sent["text"] == "lost-response") {
+                delayed = incoming;
+                incoming = {};
+                return done(503, {});
+            }
             done(200,{{"ok",true},{"id","stored"}});
         }
     });
@@ -597,6 +606,17 @@ void MainWindowLayoutTest::studioMaiIMUsesInstalledRouteAndAck() {
     incoming.append(QJsonObject{{"id","response"},{"sender","ms_owned"},{"frame",frame}});
     QTRY_COMPARE_WITH_TIMEOUT(acked,6,8000);
     QCOMPARE(studio.messages().size(),4);
+    const int sentBefore = sends;
+    QVERIFY(studio.send("lost-response", {}, false).isEmpty());
+    QCOMPARE(sends, sentBefore + 1);
+    QCOMPARE(studio.messages().last().status, RemoteIMMessageStatus::Pending);
+    QVERIFY(studio.messages().last().text.contains("发送结果未知"));
+    QCOMPARE(delayed.size(), 2);
+    incoming = delayed;
+    QTRY_COMPARE_WITH_TIMEOUT(acked, 8, 8000);
+    QCOMPARE(studio.messages().size(), 6);
+    QVERIFY(studio.messages().at(4).text.contains("已完成"));
+    QCOMPARE(sends, sentBefore + 1);
     QVERIFY(legacy.last.isEmpty());
 }
 

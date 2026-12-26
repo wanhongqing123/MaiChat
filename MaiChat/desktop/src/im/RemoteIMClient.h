@@ -124,6 +124,10 @@ public:
         if (completion) completion(false, QStringLiteral("当前 IM 客户端不支持好友申请"));
     }
     // Studio envelopes never share the ordinary text/file fallbacks.
+    // Custom C2C bytes are never downgraded to ordinary human text.
+    virtual void sendCustomMessage(const QString&, const QByteArray&, RemoteIMSendCompletion done) {
+        if (done) done(false, QStringLiteral("当前线路不支持自定义消息"), {});
+    }
     virtual void sendStudio(const QString&, const QByteArray&, const QString&, const QString&, RemoteIMCompletion done) {
         done(false, tr("当前 IM 不支持 MaiStudio"));
     }
@@ -272,6 +276,7 @@ signals:
     // completes only after every supported element's metadata signal returned.
     void liveMetadataBatchFinished(quint64 sequence, bool parsed, quint64 rawGeneration = 0);
     void activityReceived(const QString& fromUserId, const RemoteIMActivitySignal& signal);
+    void customMessageReceived(const QString& sender, const QByteArray& data);
     void studioReceived(const QString& login, const QString& sender, const QByteArray& frame,
                         const QString& url, const QString& fileName, qint64 size);
     void incomingText(const QString& fromUserId, const QString& text);

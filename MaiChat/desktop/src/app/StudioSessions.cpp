@@ -282,8 +282,8 @@ void StudioSessions::list(const QString& device) {
         }
     };
     QTimer::singleShot(12000, this, fail);
-    sendToDevice(device, encode(f), {}, {}, [fail](bool ok, const QString&) {
-        if (!ok)
+    sendToDevice(device, encode(f), {}, {}, [fail](Submission status) {
+        if (status != Submission::Accepted)
             fail();
     });
 }
@@ -409,15 +409,15 @@ QString StudioSessions::send(QString text, const QString& path, bool image) {
     }
     sendToDevice(
         device_, data, owned, name,
-        [self = QPointer<StudioSessions>(this), g = generation_, k, id](bool ok, const QString&) {
+        [self = QPointer<StudioSessions>(this), g = generation_, k, id](Submission status) {
             if (self && self->generation_ == g)
-                self->completed(k, id, ok);
+                self->completed(k, id, status);
         });
     emit changed();
     return {};
 }
 
-void StudioSessions::completed(const QString& k, const QString& id, bool ok) {
+void StudioSessions::completed(const QString& k, const QString& id, Submission status) {
     if (!rooms_.contains(k))
         return;
     auto rows = rooms_[k]["rows"].toArray();
@@ -427,7 +427,10 @@ void StudioSessions::completed(const QString& k, const QString& id, bool ok) {
     auto row = rows.at(index).toObject();
     if (row["status"] != "sending")
         return;
-    row["status"] = ok ? "sent" : "failed";
+    // A missing send response can be followed by a receipt or result.
+    // Never offer an automatic resend for the same uncertain operation.
+    row["status"] = status == Submission::Accepted ? "sent" :
+                    status == Submission::Unknown ? "unknown" : "failed";
     rows[index] = row;
     commitRows(k, rows, false);
 }
@@ -438,7 +441,7 @@ QList<RemoteIMMessage> StudioSessions::messages() const {
         {"sending", tr("等待确认")},      {"sent", tr("等待回执")}, {"receipt", tr("已接收")},
         {"running", tr("执行中")},        {"item", tr("执行中")},   {"approval", tr("请在电脑审批")},
         {"question", tr("请在电脑回答")}, {"result", tr("已完成")}, {"error", tr("执行失败")},
-        {"failed", tr("发送失败")}};
+        {"failed", tr("发送失败")}, {"unknown", tr("发送结果未知")}};
     for (const auto& entry : rooms_.value(selected_)["rows"].toArray()) {
         const auto r = entry.toObject();
         RemoteIMMessage m;
@@ -449,6 +452,7 @@ QList<RemoteIMMessage> StudioSessions::messages() const {
         m.direction = out ? RemoteIMMessageDirection::Outgoing : RemoteIMMessageDirection::Incoming;
         m.status = !out                      ? RemoteIMMessageStatus::Received
                    : r["status"] == "failed" ? RemoteIMMessageStatus::Failed
+                   : r["status"] == "unknown" ? RemoteIMMessageStatus::Pending
                                              : RemoteIMMessageStatus::Sent;
         m.origin = out ? RemoteIMMessageOrigin::Human : RemoteIMMessageOrigin::Machine;
         m.text = r["text"].toString();
@@ -622,7 +626,7 @@ void StudioSessions::receive(const QString& login, const QString& sender, const 
         request["status"] = kind;
         rows.append(incoming);
     } else if (kind == "receipt") {
-        if (previous != "sending" && previous != "sent" && previous != "failed")
+        if (previous != "sending" && previous != "sent" && previous != "failed" && previous != "unknown")
             return;
         request["status"] = kind;
     } else if (kind == "progress") {

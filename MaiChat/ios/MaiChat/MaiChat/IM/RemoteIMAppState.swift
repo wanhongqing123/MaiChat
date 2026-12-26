@@ -83,6 +83,8 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     @Published var masterUserID = "" {
         didSet {
             if oldValue != masterUserID {
+                chatPollTask?.cancel()
+                chatPollTask = nil
                 studioPollTask?.cancel()
                 studioPollTask = nil
                 studioInbox.reset()
@@ -142,6 +144,8 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     @Published private(set) var hasUnifiedAccount = false {
         didSet {
             if oldValue != hasUnifiedAccount {
+                chatPollTask?.cancel()
+                chatPollTask = nil
                 studioPollTask?.cancel()
                 studioPollTask = nil
                 studioInbox.reset()
@@ -193,6 +197,9 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     lazy var remoteDiagnostics = RemoteDiagnosticsCoordinator(appState: self)
 
     private let settingsStore: LocalSettingsStore
+    private lazy var messageManager = ConversationMessageManager(
+        client: client, account: accountAuth, native: ProcessInfo.processInfo.environment["MAICHAT_IM_TRANSPORT"] == "maiim")
+    private var chatPollTask: Task<Void, Never>?
     private var studioPollTask: Task<Void, Never>?
     let studioInbox = StudioInbox(storageRoot: StudioInbox.localStorage)
     private let accountAuth = MaiChatAuthClient.shared
@@ -1055,6 +1062,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     // Poll once per signed-in account, not per open chat. Preserve a single
     // inbox for both transports and fence all callbacks at the login boundary.
     private func startStudioPolling() {
+        if hasUnifiedAccount && messageManager.native && chatPollTask == nil { startChatPolling() }
         guard studioPollTask == nil, hasUnifiedAccount else { return }
         let generation = accountAuthenticationGeneration
         studioPollTask = Task { @MainActor [weak self] in
@@ -2315,7 +2323,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             messageID = queued.id
             onQueued?(queued.id)
             enqueueHistoryUpsert(queued)
-            let receipt = try await client.sendMessage(to: groupID, payload: .groupText(queued.text))
+            let receipt = try await messageManager.sendMessage(id: queued.id, to: groupID, payload: .groupText(queued.text))
             guard remoteDiagnosticsIdentity == identity else { return false }
             try chatState.reconcileOutgoingGroupDelivery(
                 id: queued.id, remoteID: receipt.remoteID, createdAt: receipt.createdAt
@@ -3015,7 +3023,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             let message = try chatState.queueOutgoingText(to: peerID, text: text)
             messageID = message.id
             enqueueHistoryUpsert(message)
-            let receipt = try await client.sendText(to: peerID, text: text, origin: .human, quote: nil)
+            let receipt = try await messageManager.sendMessage(id: message.id, to: peerID, payload: .text(text, nil))
             guard remoteDiagnosticsIdentity == identity else { return false }
             try chatState.updateMessageDelivery(
                 id: message.id, remoteID: receipt.remoteID, createdAt: receipt.createdAt)
@@ -3044,9 +3052,9 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             let queued = try chatState.queueForwardedMessage(source, to: recipient.userID)
             messageID = queued.id
             enqueueHistoryUpsert(queued)
-            let receipt = try await client.sendFile(to: recipient.userID,
-                file: RemoteIMFile(
-                    fileURL: file, fileName: file.lastPathComponent, mimeType: "text/markdown", sizeBytes: nil))
+            let receipt = try await messageManager.sendMessage(id: queued.id, to: recipient.userID,
+                payload: .file(RemoteIMFile(
+                    fileURL: file, fileName: file.lastPathComponent, mimeType: "text/markdown", sizeBytes: nil), nil, false))
             guard remoteDiagnosticsIdentity == identity else { return false }
             try chatState.updateMessageDelivery(id: queued.id, remoteID: receipt.remoteID, createdAt: receipt.createdAt)
             enqueueCurrentMessage(id: queued.id)
@@ -3065,8 +3073,8 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     @discardableResult
     func sendText(_ text: String, quote: RemoteIMQuote? = nil, to recipient: String? = nil,
                   canDispatch: (@MainActor () -> Bool)? = nil) async -> Bool {
-        await sendQueuedText(text, quote: quote, to: recipient, canDispatch: canDispatch) { [client] userID, queuedText in
-            try await client.sendMessage(to: userID, payload: .text(queuedText, quote))
+        await sendQueuedText(text, quote: quote, to: recipient, canDispatch: canDispatch) { [messageManager] userID, queuedText, id in
+            try await messageManager.sendMessage(id: id, to: userID, payload: .text(queuedText, quote))
         }
     }
 
@@ -3100,30 +3108,30 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                 receipt = try await client.sendApprovalDecision(to: message.toUserID,
                     token: decision.token, action: decision.action)
             } else if let image = message.imageAttachment {
-                receipt = try await client.sendImage(to: message.toUserID,
-                    image: RemoteIMImageFile(fileURL: try localFile(image.localFilePath),
+                receipt = try await messageManager.sendMessage(id: message.id, to: message.toUserID,
+                    payload: .image(RemoteIMImageFile(fileURL: try localFile(image.localFilePath),
                         width: image.width, height: image.height, sizeBytes: image.sizeBytes),
-                    caption: message.mediaCaption, captionAbove: message.captionAbove, origin: .human)
+                    message.mediaCaption, message.captionAbove))
             } else if let video = message.videoAttachment {
                 let url = try localFile(video.localPath)
-                receipt = try await client.sendVideo(to: message.toUserID,
-                    video: RemoteIMVideoFile(fileURL: url,
+                receipt = try await messageManager.sendMessage(id: message.id, to: message.toUserID,
+                    payload: .video(RemoteIMVideoFile(fileURL: url,
                         coverFileURL: try localFile(video.coverPath ?? ""),
                         fileType: url.pathExtension, durationSeconds: video.durationSeconds,
                         width: video.width, height: video.height, sizeBytes: video.sizeBytes),
-                    caption: message.mediaCaption, captionAbove: message.captionAbove, origin: .human)
+                    message.mediaCaption, message.captionAbove))
             } else if let voice = message.voiceAttachment {
-                receipt = try await client.sendVoice(to: message.toUserID,
-                    recording: RemoteIMVoiceRecording(fileURL: try localFile(voice.localFilePath),
-                                                       durationSeconds: voice.durationSeconds), origin: .human)
+                receipt = try await messageManager.sendMessage(id: message.id, to: message.toUserID,
+                    payload: .voice(RemoteIMVoiceRecording(fileURL: try localFile(voice.localFilePath),
+                                                       durationSeconds: voice.durationSeconds)))
             } else if let file = message.fileAttachment {
-                receipt = try await client.sendFile(to: message.toUserID,
-                    file: RemoteIMFile(fileURL: try localFile(file.localFilePath),
+                receipt = try await messageManager.sendMessage(id: message.id, to: message.toUserID,
+                    payload: .file(RemoteIMFile(fileURL: try localFile(file.localFilePath),
                         fileName: file.fileName, mimeType: file.mimeType, sizeBytes: file.sizeBytes),
-                    caption: message.mediaCaption, captionAbove: message.captionAbove, origin: .human)
+                    message.mediaCaption, message.captionAbove))
             } else {
-                receipt = try await client.sendText(to: message.toUserID, text: message.text,
-                                                   origin: .human, quote: message.quote)
+                receipt = try await messageManager.sendMessage(id: message.id, to: message.toUserID,
+                                                               payload: .text(message.text, message.quote))
             }
             // 切号、清空或删除消息后，迟到回执不能写回另一个账号/重新创建原行。
             guard remoteDiagnosticsIdentity == identity,
@@ -3165,7 +3173,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         var delivery = RemoteIMBroadcastDeliveryTracker(total: queued.count)
         for item in queued {
             do {
-                let receipt = try await client.sendText(to: item.userID, text: cleanText)
+                let receipt = try await messageManager.sendMessage(id: item.messageID, to: item.userID, payload: .text(cleanText, nil))
                 try chatState.updateMessageDelivery(
                     id: item.messageID,
                     remoteID: receipt.remoteID,
@@ -3208,7 +3216,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             queuedMessageID = queued.id
             locallyQueuedMessageID = queued.id
             enqueueHistoryUpsert(queued)
-            let receipt = try await deliverForwardedMessage(source, to: targetUserID)
+            let receipt = try await deliverForwardedMessage(source, to: targetUserID, id: queued.id)
             try chatState.updateMessageDelivery(
                 id: queued.id,
                 remoteID: receipt.remoteID,
@@ -3251,51 +3259,40 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     /// 发送失败应保留来源与目标信息供重试，不把未确认发送当作成功。
     private func deliverForwardedMessage(
         _ message: RemoteIMMessage,
-        to targetUserID: String
+        to targetUserID: String, id: UUID
     ) async throws -> RemoteIMSendReceipt {
         if let attachment = message.imageAttachment {
-            return try await client.sendImage(
-                to: targetUserID,
-                image: RemoteIMImageFile(
+            return try await messageManager.sendMessage(id: id, to: targetUserID,
+                payload: .image(RemoteIMImageFile(
                     fileURL: URL(fileURLWithPath: attachment.localFilePath),
                     width: attachment.width,
                     height: attachment.height,
                     sizeBytes: attachment.sizeBytes
                 ),
-                caption: message.mediaCaptionForForwarding,
-                captionAbove: message.captionAbove,
-                origin: .human
-            )
+                message.mediaCaptionForForwarding, message.captionAbove))
         }
         if let attachment = message.fileAttachment {
-            return try await client.sendFile(
-                to: targetUserID,
-                file: RemoteIMFile(
+            return try await messageManager.sendMessage(id: id, to: targetUserID,
+                payload: .file(RemoteIMFile(
                     fileURL: URL(fileURLWithPath: attachment.localFilePath),
                     fileName: attachment.fileName,
                     mimeType: attachment.mimeType,
                     sizeBytes: attachment.sizeBytes
                 ),
-                caption: message.mediaCaptionForForwarding,
-                captionAbove: message.captionAbove,
-                origin: .human
-            )
+                message.mediaCaptionForForwarding, message.captionAbove))
         }
         if let attachment = message.voiceAttachment {
-            return try await client.sendVoice(
-                to: targetUserID,
-                recording: RemoteIMVoiceRecording(
+            return try await messageManager.sendMessage(id: id, to: targetUserID,
+                payload: .voice(RemoteIMVoiceRecording(
                     fileURL: URL(fileURLWithPath: attachment.localFilePath),
                     durationSeconds: attachment.durationSeconds
-                )
-            )
+                )))
         }
         if let attachment = message.videoAttachment,
            let coverPath = attachment.coverPath
         {
-            return try await client.sendVideo(
-                to: targetUserID,
-                video: RemoteIMVideoFile(
+            return try await messageManager.sendMessage(id: id, to: targetUserID,
+                payload: .video(RemoteIMVideoFile(
                     fileURL: URL(fileURLWithPath: attachment.localPath),
                     coverFileURL: URL(fileURLWithPath: coverPath),
                     fileType: URL(fileURLWithPath: attachment.localPath).pathExtension,
@@ -3304,15 +3301,10 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                     height: attachment.height,
                     sizeBytes: attachment.sizeBytes
                 ),
-                caption: message.mediaCaptionForForwarding,
-                captionAbove: message.captionAbove,
-                origin: .human
-            )
+                message.mediaCaptionForForwarding, message.captionAbove))
         }
-        return try await client.sendText(
-            to: targetUserID,
-            text: message.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        )
+        return try await messageManager.sendMessage(id: id, to: targetUserID,
+            payload: .text(message.text.trimmingCharacters(in: .whitespacesAndNewlines), nil))
     }
 
     @discardableResult
@@ -3328,7 +3320,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         return await sendQueuedText(
             action.decisionDisplayText,
             approvalDecision: decision
-        ) { [client] userID, _ in
+        ) { [client] userID, _, _ in
             try await client.sendApprovalDecision(
                 to: userID,
                 token: request.token,
@@ -3343,7 +3335,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         quote: RemoteIMQuote? = nil,
         to recipient: String? = nil,
         canDispatch: (@MainActor () -> Bool)? = nil,
-        deliver: (String, String) async throws -> RemoteIMSendReceipt
+        deliver: (String, String, UUID) async throws -> RemoteIMSendReceipt
     ) async -> Bool {
         // Check the ordinary caller admission before queueing any local or SDK effect.
         guard canDispatch?() != false, let peerID = outgoingRecipient(recipient) else { return false }   // 连接 + 已选联系人；正文非空由调用方保证
@@ -3365,7 +3357,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             // Markdown preparation suspends; a revoked Agent call cannot send afterward.
             if canDispatch?() == false { throw CancellationError() }
             locallyQueuedMessageID = message.id
-            let receipt = try await deliver(message.toUserID, message.text)
+            let receipt = try await deliver(message.toUserID, message.text, message.id)
             guard remoteDiagnosticsIdentity == identity else { return false }
             try chatState.updateMessageDelivery(
                 id: message.id,
@@ -3408,7 +3400,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             queuedMessageID = message.id
             locallyQueuedMessageID = message.id
             enqueueHistoryUpsert(message)
-            let receipt = try await client.sendMessage(to: message.toUserID, payload: .voice(recording))
+            let receipt = try await messageManager.sendMessage(id: message.id, to: message.toUserID, payload: .voice(recording))
             guard remoteDiagnosticsIdentity == identity else { return false }
             try chatState.updateMessageDelivery(
                 id: message.id,
@@ -3451,7 +3443,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             queuedMessageID = message.id
             locallyQueuedMessageID = message.id
             enqueueHistoryUpsert(message)
-            let receipt = try await client.sendMessage(to: message.toUserID,
+            let receipt = try await messageManager.sendMessage(id: message.id, to: message.toUserID,
                 payload: .image(image, caption, captionAbove))
             guard remoteDiagnosticsIdentity == identity else { return false }
             try chatState.updateMessageDelivery(
@@ -3497,7 +3489,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             queuedMessageID = message.id
             locallyQueuedMessageID = message.id
             enqueueHistoryUpsert(message)
-            let receipt = try await client.sendMessage(to: message.toUserID,
+            let receipt = try await messageManager.sendMessage(id: message.id, to: message.toUserID,
                 payload: .video(video, caption, captionAbove))
             guard remoteDiagnosticsIdentity == identity else { return false }
             try chatState.updateMessageDelivery(
@@ -3541,7 +3533,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             queuedMessageID = message.id
             locallyQueuedMessageID = message.id
             enqueueHistoryUpsert(message)
-            let receipt = try await client.sendMessage(to: message.toUserID,
+            let receipt = try await messageManager.sendMessage(id: message.id, to: message.toUserID,
                 payload: .file(file, caption, captionAbove))
             guard remoteDiagnosticsIdentity == identity else { return false }
             try chatState.updateMessageDelivery(
@@ -4804,5 +4796,54 @@ extension RemoteIMAppState {
             if remoteDiagnosticsIdentity == identity { errorMessage = "本地消息保存失败，请重试" }
             return nil
         }
+    }
+}
+
+extension RemoteIMAppState {
+    // One poll per login. A page cursor never substitutes for a committed
+    // history row. A replay after an ACK failure reuses the original ID.
+    private func startChatPolling() {
+        let generation = accountAuthenticationGeneration
+        chatPollTask = Task { @MainActor [weak self] in
+            var cursor: String?
+            while !Task.isCancelled {
+                do {
+                    guard let self, self.accountAuthenticationGeneration == generation else { return }
+                    if self.connectionState == .connected {
+                        let page = try await self.accountAuth.chatPage(after: cursor)
+                        for item in page.messages {
+                            try Task.checkCancellation()
+                            guard self.accountAuthenticationGeneration == generation else { return }
+                            let stored = try await self.storeChat(item)
+                            guard self.accountAuthenticationGeneration == generation else { return }
+                            try await self.accountAuth.settleChat(item.delivery_id, stored: stored)
+                        }
+                        cursor = page.more ? page.next_cursor : nil
+                    }
+                } catch { cursor = nil }
+                try? await Task.sleep(for: .milliseconds(cursor == nil ? 2000 : 200))
+            }
+        }
+    }
+
+    private func storeChat(_ item: MaiChatAuthClient.ChatDelivery) async throws -> Bool {
+        let owner = chatState.ownerUserID
+        guard item.kind == "text", item.id.hasPrefix("mi_"), item.created > 0,
+              !item.sender.isEmpty, item.sender != owner, !item.content.isEmpty,
+              !RemoteDesktopSignal.isSignalText(item.content) else { return false }
+        let created = Date(timeIntervalSince1970: Double(item.created)/1000)
+        let sdk = chatHistorySDKAppID
+        if item.group_id.isEmpty {
+            guard item.receiver == owner else { return false }
+            await receive(IncomingRemoteIMText(fromUserID: item.sender, text: item.content,
+                remoteID: item.id, origin: .human, approvalRequest: nil, approvalDecision: nil, createdAt: created))
+        } else {
+            guard item.receiver.isEmpty, groups.contains(where: { $0.groupID == item.group_id }) else { return false }
+            await receive(IncomingRemoteIMGroupText(groupID: item.group_id, fromUserID: item.sender,
+                text: item.content, remoteID: item.id, createdAt: created))
+        }
+        guard owner == chatState.ownerUserID, sdk == chatHistorySDKAppID,
+              await flushHistoryPersistence() else { return false }
+        return try await historyPersistence.containsMessage(remoteID: item.id, sdkAppID: sdk, ownerUserID: owner)
     }
 }

@@ -125,9 +125,10 @@ function validQuestionMessages(value) {
       (part.error === undefined || typeof part.error === 'string')));
 }
 
-function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=false, onRoomChange,studio }) {
+function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=false, onRoomChange,studio,chat }) {
   // One message database and writer for Session, connector and Studio.
   // Workstation grants are deliberately not normal account sessions.
+  const ordinary = chat && require('./maiim-chat').createChat({db,now,...chat});
   const workstation=studio && require('./studio-maiim').createStudioMaiIM({
     db,now,json:reply,authorize:studio.authorize,storage:studio.storage
   });
@@ -612,6 +613,10 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
       return reply(403, { error: 'An updated device login is required' });
     const url = new URL(path, 'http://localhost');
     cleanup();
+    if (method === 'POST' && url.pathname.startsWith('/v1/session-sync/im/')) {
+      if (!ordinary) return reply(404,{error:'IM lane unavailable'});
+      return ordinary(url.pathname.slice('/v1/session-sync/im/'.length),body,principal,headers);
+    }
     if (method === 'POST' && url.pathname === '/v1/session-sync/authorize-attachment') {
       if (!['create','read','cleanup-room'].includes(body.operation) || !DEVICE_SLOTS.has(body.owner_slot) ||
           !validId(body.owner_login_session_id) || !validId(body.session_id) ||

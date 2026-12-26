@@ -44,7 +44,9 @@ void maiimSessionDestroy(MaiIMSessionHandle* handle);
 #include <string>
 
 namespace MaiIM {
-class SessionClient final {
+// Provider-neutral interface used by creator, connector and Session-to-Session
+// operations. A provider can support chat without implementing this extension.
+class SessionTransport {
 public:
     struct Configuration {
         std::string url;
@@ -59,11 +61,24 @@ public:
     enum class Event { Connected, Disconnected, Message, Error };
     using Handler = std::function<void(Event, const std::string&)>;
 
+    enum class Status { Queued, Invalid, TooLarge, Disconnected };
+    virtual ~SessionTransport() = default;
+    virtual bool start(Configuration configuration) = 0;
+    virtual bool updateBearer(std::string bearer) = 0;
+    virtual void setNodes(const std::string& json) = 0;
+    virtual Status request(const std::string& id, const std::string& operation, const std::string& body) = 0;
+    virtual bool send(std::string message) = 0;
+    virtual void stop() = 0;
+    virtual bool isConnected() const = 0;
+};
+
+class SessionClient final : public SessionTransport {
+public:
     // The handler runs on the socket thread. Callers must dispatch UI work and
     // must not destroy the socket from inside the handler. No callback runs
     // after stop() returns. A stopped instance may be started again.
     explicit SessionClient(Handler handler);
-    ~SessionClient();
+    ~SessionClient() override;
 
     SessionClient(const SessionClient&) = delete;
     SessionClient& operator=(const SessionClient&) = delete;
@@ -71,19 +86,18 @@ public:
     // The wss:// URL supplies the trusted service origin for all transports.
     // A configured HTTP CONNECT proxy always selects WSS.
     // Returns false if the configuration is invalid or already running.
-    bool start(Configuration configuration);
+    bool start(Configuration configuration) override;
     // Supplies a refreshed account access token for the next connection.
-    bool updateBearer(std::string bearer);
+    bool updateBearer(std::string bearer) override;
     // Only a trusted login or renewal response may update the next dial.
     // This does not disrupt an established, authenticated connection.
-    void setNodes(const std::string& json);
+    void setNodes(const std::string& json) override;
     // Queues one text frame only while connected. Delivery requires a server
     // response; true does not mean the device executed the request.
-    enum class Status { Queued, Invalid, TooLarge, Disconnected };
-    Status request(const std::string& id, const std::string& operation, const std::string& body);
-    bool send(std::string message);
-    void stop();
-    bool isConnected() const;
+    Status request(const std::string& id, const std::string& operation, const std::string& body) override;
+    bool send(std::string message) override;
+    void stop() override;
+    bool isConnected() const override;
 
 private:
     bool enqueue(std::vector<std::string> frames);

@@ -924,6 +924,16 @@ std::function<QString()> DesktopAuthClient::sessionSyncAccessTokenProvider() con
     };
 }
 
+// Only the active account may submit or confirm its ordinary IM inbox.
+void DesktopAuthClient::chatRequest(QString action, QJsonObject body, std::function<void(int,QJsonObject)> done) {
+    const auto generation = accountGeneration_;
+    authorizedRequest("session-sync/im/" + action, "POST", body,
+        [this, generation, done](const HttpResult& r) {
+            if (generation != accountGeneration_) return done(401, {});
+            done(r.status, r.body);
+        });
+}
+
 // The account transport alone supplies the bearer. Signed object links
 // are processed separately by the shared transfer library.
 void DesktopAuthClient::studioRequest(QString action,QJsonObject body,std::function<void(int,QJsonObject)> done) {

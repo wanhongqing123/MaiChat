@@ -1410,3 +1410,55 @@ actor MaiChatAuthClient {
         return .requestFailed("\(message)（curl \(code)）")
     }
 }
+
+// Only the account actor adds a bearer. A rotated login cannot acknowledge
+// messages from the previous user's inbox or adopt its send receipt.
+extension MaiChatAuthClient {
+    struct ChatDelivery: Decodable, Sendable {
+        let id, sender, receiver, group_id, kind, content, delivery_id: String
+        let created: Int64
+    }
+    struct ChatPage: Decodable, Sendable {
+        let messages: [ChatDelivery]
+        let more: Bool
+        let next_cursor: String?
+    }
+    private struct ChatReceipt: Decodable {
+        let ok: Bool
+        let id: String
+        let created: Int64
+    }
+    private func chatPost(_ method: String, body: [String:Any]) async throws -> Data {
+        let generation = sessionVersion
+        let token = try await currentAccessToken()
+        try Task.checkCancellation()
+        guard generation == sessionVersion else { throw CancellationError() }
+        let (response, status) = try await requestData("session-sync/im/" + method,
+                                                      method: "POST", body: body, bearer: token)
+        guard generation == sessionVersion else { throw CancellationError() }
+        guard status == 200 else { throw MaiChatAuthError.invalidServerResponse }
+        return response
+    }
+    func sendChat(id: UUID, receiver: String, group: String, text: String) async throws -> RemoteIMSendReceipt {
+        guard ![receiver, group, text].contains(where: { $0.utf8.contains(0) }),
+              let data = maiim_chat_create(id.uuidString, receiver, group, "text", text)
+        else { throw MaiChatAuthError.invalidServerResponse }
+        defer { maiim_free(data) }
+        guard let body = try JSONSerialization.jsonObject(with: Data(String(cString: data).utf8)) as? [String:Any]
+        else { throw MaiChatAuthError.invalidServerResponse }
+        let response = try await chatPost("send", body: body)
+        let receipt = try JSONDecoder().decode(ChatReceipt.self, from: response)
+        guard receipt.ok, receipt.id.hasPrefix("mi_"), receipt.created > 0
+        else { throw MaiChatAuthError.invalidServerResponse }
+        return RemoteIMSendReceipt(remoteID: receipt.id, createdAt: Date(timeIntervalSince1970: Double(receipt.created)/1000))
+    }
+    func chatPage(after: String?) async throws -> ChatPage {
+        let response = try await chatPost("poll", body: after.map { ["after": $0] } ?? [:])
+        let page = try JSONDecoder().decode(ChatPage.self, from: response)
+        guard page.messages.count <= 32 else { throw MaiChatAuthError.invalidServerResponse }
+        return page
+    }
+    func settleChat(_ delivery: String, stored: Bool) async throws {
+        _ = try await chatPost(stored ? "ack" : "defer", body: ["ids": [delivery]])
+    }
+}

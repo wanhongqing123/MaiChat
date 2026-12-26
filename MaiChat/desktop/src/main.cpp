@@ -1,3 +1,4 @@
+#include <QJsonDocument>
 // 文件作用：桌面端应用功能；main 负责桌面程序入口、服务初始化和事件循环，本文件给出其实现。
 // 直接依赖：app/RemoteIMApplication.h、auth/DesktopAuthClient.h、logging/AppLog.h。
 #include "ui/UiZoom.h"
@@ -232,6 +233,16 @@ int main(int argc, char* argv[]) {
         profile.phoneMasked = auth.phoneMasked();
         return profile;
     });
+    // Manual trial selection is captured at startup, never changed by a timeout.
+    if (qEnvironmentVariable("MAICHAT_IM_TRANSPORT") == "maiim") {
+        remoteIM.setChatPost([&auth](std::string action, std::string body, MaiIM::ChatReply done) {
+            auth.chatRequest(QString::fromStdString(action),
+                QJsonDocument::fromJson(QByteArray::fromStdString(body)).object(),
+                [done](int status, QJsonObject result) {
+                    done(status, QJsonDocument(result).toJson(QJsonDocument::Compact).toStdString());
+                });
+        });
+    }
     remoteIM.setAvatarAccessProvider([&auth, access = auth.mediaServiceAccessProvider()] {
         const auto media = access();
         return RemoteIMApplication::AvatarAccess{

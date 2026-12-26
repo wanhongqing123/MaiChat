@@ -64,8 +64,11 @@ class StudioSessions final : public QObject {
     void installRelay();
     void poll(quint64 generation);
     void drive(MaiIM::Step step, QString path, Reply done);
+    MaiIM::MessageManager::Transport studioTransport(const QString& device, const Device& peer);
+    enum class Submission { Accepted, Failed, Unknown };
+    using Submitted = std::function<void(Submission)>;
     void sendToDevice(const QString& device, const QByteArray& data, const QString& path,
-                      const QString& name, RemoteIMCompletion done);
+                      const QString& name, Submitted done);
     void acceptMail(const MaiIM::Message& message);
     void acknowledge(const QString& id);
     void postpone(const QString& id);
@@ -76,7 +79,7 @@ class StudioSessions final : public QObject {
     QJsonObject nativePeers_, nativeGrants_;
     void receive(const QString& login, const QString& sender, const QByteArray& bytes, const QString& url,
                  const QString& name, qint64 size, const QJsonObject& mail = {});
-    void completed(const QString& key, const QString& id, bool ok);
+    void completed(const QString& key, const QString& id, Submission status);
     void load(const QString& key);
     void commitRows(const QString& key, QJsonArray rows, bool incoming);
     RemoteIMClient& client_;

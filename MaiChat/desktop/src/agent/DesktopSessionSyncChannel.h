@@ -43,14 +43,14 @@ private:
     void openConnection(const QString& proxy);
     void sendReauthorization(const QByteArray& token);
     void resetConnection(const QString& error);
-    void consume(MaiIM::SessionClient::Event event, const QByteArray& bytes);
+    void consume(MaiIM::SessionTransport::Event event, const QByteArray& bytes);
     void failPending(const QString& error);
 
     QUrl url_;
     std::function<QString()> bearerProvider_;
     std::function<QByteArray()> nodesProvider_;
     QByteArray trustedCaPem_;
-    std::unique_ptr<MaiIM::SessionClient> socket_;
+    std::unique_ptr<MaiIM::SessionTransport> socket_;
     QTimer retryTimer_;
     QTimer tokenTimer_;
     QHash<QString, Completion> pending_;

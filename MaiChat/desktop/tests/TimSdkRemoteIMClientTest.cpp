@@ -300,6 +300,7 @@ private slots:
     void sendsMachineApprovalRequestAndResolutionAsV2CloudInteractions();
     void refusesInvalidMachineApprovalBeforeSdkDispatch();
     void studioPacketsBypassOrdinaryHistory();
+    void customC2CUsesAuthenticatedSenderAndBypassesChat();
     void sendsImageWithTextAsSingleMultiElemMessage();
     void explainsTencentMediaSizeErrors();
     void sendsVideoWithEverySdkRequiredField();
@@ -2364,3 +2365,26 @@ void TimSdkRemoteIMClientTest::incompleteAndRepeatedToolDeliveryNeverRequestsMis
 
 QTEST_MAIN(TimSdkRemoteIMClientTest)
 #include "TimSdkRemoteIMClientTest.moc"
+
+void TimSdkRemoteIMClientTest::customC2CUsesAuthenticatedSenderAndBypassesChat() {
+    auto api = std::make_unique<FakeTimSdkApi>();
+    auto* fake = api.get();
+    TimSdkRemoteIMClient client(std::move(api));
+    client.connectToService(123456, "owner", "test-sig", {});
+    QSignalSpy custom(&client, &RemoteIMClient::customMessageReceived);
+    QSignalSpy chat(&client, &RemoteIMClient::liveMessagesReceived);
+    const QByteArray data = R"({"ns":"maichat.session.relay","v":1,"requestID":"r"})";
+    bool ok = false;
+    client.sendCustomMessage("peer", data, [&](bool accepted, const QString&, const RemoteIMSendReceipt&) {ok = accepted;});
+    QVERIFY(ok);
+    QCOMPARE(fake->lastConversationId, "peer");
+    const auto elem = firstElement(fake->lastJsonMessage);
+    QCOMPARE(elem["elem_type"].toInt(), 3);
+    QJsonObject wire{{"message_conv_type",1},{"message_sender","peer"},{"message_conv_id","peer"},
+                     {"message_elem_array",QJsonArray{elem}}};
+    fake->emitPayload(QString::fromUtf8(QJsonDocument(QJsonArray{wire}).toJson()));
+    QTRY_COMPARE(custom.size(),1);
+    QCOMPARE(custom.first()[0].toString(),"peer");
+    QCOMPARE(custom.first()[1].toByteArray(),data);
+    QVERIFY(chat.isEmpty());
+}

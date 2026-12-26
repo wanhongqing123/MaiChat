@@ -1396,6 +1396,24 @@ void TimSdkRemoteIMClient::sendMachineFileWithText(const QString& peerId, const 
                         std::move(completion));
 }
 
+// C2C relay packets carry their own request ID. The SDK's stable ID
+// remains a transport receipt and cannot authorize execution.
+void TimSdkRemoteIMClient::sendCustomMessage(const QString& peer, const QByteArray& data, RemoteIMSendCompletion done) {
+    if (!connected_ || peer.isEmpty() || data.isEmpty() || data.size() > 10000 ||
+        QString::fromUtf8(data).toUtf8() != data) {
+        if (done) done(false, tr("自定义消息无效或未连接"), {});
+        return;
+    }
+    const QJsonObject elem{{"elem_type", kElemCustom}, {"custom_elem_data", QString::fromUtf8(data)},
+                           {"custom_elem_desc", ""}, {"custom_elem_ext", ""}};
+    const QJsonObject wire{{"message_elem_array", QJsonArray{elem}}, {"message_is_excluded_from_unread_count", true},
+                           {"message_excluded_from_last_message", true}};
+    api_->sendMessage(peer, kConversationTypeC2C, compactJson(wire),
+        [done](int code, const QString& detail, const QString& result) {
+            if (done) done(code == 0, detail, code ? RemoteIMSendReceipt{} : sentMessageReceipt(result));
+        });
+}
+
 void TimSdkRemoteIMClient::sendStudio(const QString& peer, const QByteArray& payload,
                                       const QString& path, const QString& name, RemoteIMCompletion done) {
     if (!connected_ || peer.isEmpty() || payload.isEmpty() || payload.size() > (path.isEmpty() ? 10000 : 1000))
@@ -1868,6 +1886,16 @@ void TimSdkRemoteIMClient::handleIncomingMessage(const QJsonObject& message) {
     // SDK callback can dispatch a session command.
     if (elems.size() == 1 && elems.first().toObject()["elem_type"].toInt() == kElemCustom) {
         const auto bytes = elems.first().toObject()["custom_elem_data"].toString().toUtf8();
+        if (bytes.contains("maichat.session.relay") &&
+            QJsonDocument::fromJson(bytes).object()["ns"] == "maichat.session.relay") {
+            // Never infer authority from a conversation ID or a field in the frame.
+            const auto sender = message["message_sender"].toString();
+            if (bytes.size() <= 10000 && !sender.isEmpty() && sender != currentUserId_ &&
+                message["message_conv_type"].toInt() == kConversationTypeC2C &&
+                message["message_conv_id"].toString() == sender)
+                emit customMessageReceived(sender, bytes);
+            return;
+        }
         if (bytes.contains("maichat-friend-session") &&
             QJsonDocument::fromJson(bytes).object()["namespace"] == "maichat-friend-session") return;
     }

@@ -2,7 +2,8 @@ cmake_minimum_required(VERSION 3.22)
 include("${CMAKE_CURRENT_LIST_DIR}/../MaiChatVersion.cmake")
 project(MaiIM VERSION ${MAICHAT_RELEASE_VERSION} LANGUAGES CXX)
 
-add_library(MaiIM STATIC MaiIM.cpp MaiIM.h)
+set(MAIIM_API MaiIM.h MaiIMC.h MaiIMMessage.h MaiIMMessageManager.h MaiIMChat.h MaiIMStudioClient.h)
+add_library(MaiIM STATIC MaiIM.cpp ${MAIIM_API})
 add_library(MaiIM::MaiIM ALIAS MaiIM)
 target_compile_features(MaiIM PUBLIC cxx_std_17)
 target_include_directories(MaiIM PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>")
@@ -23,7 +24,21 @@ if(PROJECT_IS_TOP_LEVEL)
     target_compile_options(MaiIMSessionRequestsTest PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/UNDEBUG,-UNDEBUG>)
     add_test(NAME session_requests COMMAND MaiIMSessionRequestsTest)
     install(TARGETS MaiIM ARCHIVE DESTINATION lib)
-    install(FILES MaiIM.h DESTINATION include)
+    # Only standalone packaging needs Python. Embedded builds keep their
+    # existing toolchains and consume the same modular headers directly.
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/include/MaiIM.h"
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/export-header.py"
+                "${CMAKE_CURRENT_BINARY_DIR}/include/MaiIM.h"
+        DEPENDS ${MAIIM_API} release.py export-header.py VERBATIM)
+    add_custom_target(MaiIMHeader ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/include/MaiIM.h")
+    add_executable(MaiIMMessageManagerTest tests/MessageManagerTest.cpp)
+    add_dependencies(MaiIMMessageManagerTest MaiIMHeader)
+    target_include_directories(MaiIMMessageManagerTest BEFORE PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/include")
+    target_link_libraries(MaiIMMessageManagerTest PRIVATE MaiIM::MaiIM)
+    target_compile_options(MaiIMMessageManagerTest PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/UNDEBUG,-UNDEBUG>)
+    add_test(NAME message_manager COMMAND MaiIMMessageManagerTest)
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/include/MaiIM.h" DESTINATION include)
     install(FILES ../../LICENSE DESTINATION . RENAME LICENSE.MaiChat)
     install(FILES LICENSE.nlohmann-json DESTINATION .)
 endif()

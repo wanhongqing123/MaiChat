@@ -1030,7 +1030,7 @@ bool RemoteIMApplication::sendGroupText(const QString& groupId, const QString& t
     queueGroupPersistence([message](LocalMessageDatabase& writer) { return writer.persistGroupMessage(message); });
     emit groupsChanged();
     const QPointer<RemoteIMApplication> self(this);
-    ConversationSender(*client_).sendMessage(message, [self, id, localId = message.id](
+    ConversationSender(*client_, chatTransport_).sendMessage(message, [self, id, localId = message.id](
         bool ok, const QString& error, const RemoteIMSendReceipt& receipt) {
         if (!self) return;
         QMetaObject::invokeMethod(self, [self, id, localId, ok, error, receipt] {
@@ -2408,7 +2408,7 @@ bool RemoteIMApplication::sendTextTo(const QString& peerId, const QString& text,
     persistMessage(message);
     emit stateChanged();
 
-    ConversationSender(*client_).sendMessage(message,
+    ConversationSender(*client_, chatTransport_).sendMessage(message,
         [this, messageId = message.id](bool ok, const QString& error, const RemoteIMSendReceipt& receipt) {
             // 发送成功后内存与库采用 SDK 稳定 id，使自动离线投递或自发回声按主键去重。
             const QString effectiveId = adoptRemoteMessageId(messageId, ok ? receipt.remoteMessageId : QString());
@@ -2737,7 +2737,7 @@ void RemoteIMApplication::sendDiagnosticTo(const QString& peerId, const QString&
             if (completion) completion(ok);
         });
     };
-    ConversationSender(*client_).sendMessage(message, std::move(done));
+    ConversationSender(*client_, chatTransport_).sendMessage(message, std::move(done));
 }
 
 // 作用：对选中的联系人发送同一条文本并汇总成功与失败数。
@@ -2772,7 +2772,7 @@ int RemoteIMApplication::broadcastText(const QStringList& peerIds, const QString
     const int total = queued.size();
 
     for (const RemoteIMMessage& message : queued) {
-        ConversationSender(*client_).sendMessage(message,
+        ConversationSender(*client_, chatTransport_).sendMessage(message,
                           [this, messageId = message.id, peerId = message.toUserId, remaining, failed, total]
                           (bool ok, const QString& error, const RemoteIMSendReceipt& receipt) {
             Q_UNUSED(error);
@@ -2829,7 +2829,7 @@ bool RemoteIMApplication::forwardMessage(const RemoteIMMessage& source,
         persistMessage(message);
         emit stateChanged();
         RemoteIMSendCompletion onDone = finish(message.id, QStringLiteral("图片转发失败"));
-        ConversationSender(*client_).sendMessage(message, std::move(onDone), caption);
+        ConversationSender(*client_, chatTransport_).sendMessage(message, std::move(onDone), caption);
         return true;
     }
 
@@ -2852,7 +2852,7 @@ bool RemoteIMApplication::forwardMessage(const RemoteIMMessage& source,
         persistMessage(message);
         emit stateChanged();
         RemoteIMSendCompletion onDone = finish(message.id, QStringLiteral("文件转发失败"));
-        ConversationSender(*client_).sendMessage(message, std::move(onDone), caption);
+        ConversationSender(*client_, chatTransport_).sendMessage(message, std::move(onDone), caption);
         return true;
     }
 
@@ -2873,7 +2873,7 @@ bool RemoteIMApplication::forwardMessage(const RemoteIMMessage& source,
     RemoteIMMessage message = state_.queueOutgoingTextTo(target, text);
     persistMessage(message);
     emit stateChanged();
-    ConversationSender(*client_).sendMessage(message, finish(message.id, QStringLiteral("消息转发失败")));
+    ConversationSender(*client_, chatTransport_).sendMessage(message, finish(message.id, QStringLiteral("消息转发失败")));
     return true;
 }
 
@@ -2940,7 +2940,7 @@ bool RemoteIMApplication::sendImageTo(const QString& peerId, const QString& loca
         markMessage(effectiveId, ok ? RemoteIMMessageStatus::Sent : RemoteIMMessageStatus::Failed);
         if (!ok) emit errorMessage(error.isEmpty() ? QStringLiteral("图片消息发送失败") : error);
     };
-    ConversationSender(*client_).sendMessage(message, std::move(onDone), caption);
+    ConversationSender(*client_, chatTransport_).sendMessage(message, std::move(onDone), caption);
     return true;
 }
 
@@ -2977,7 +2977,7 @@ bool RemoteIMApplication::sendFileTo(const QString& peerId, const QString& local
         markMessage(effectiveId, ok ? RemoteIMMessageStatus::Sent : RemoteIMMessageStatus::Failed);
         if (!ok) emit errorMessage(error.isEmpty() ? QStringLiteral("文件消息发送失败") : error);
     };
-    ConversationSender(*client_).sendMessage(message, std::move(onDone), caption);
+    ConversationSender(*client_, chatTransport_).sendMessage(message, std::move(onDone), caption);
     return true;
 }
 
@@ -3048,7 +3048,7 @@ bool RemoteIMApplication::sendVideoTo(const QString& peerId, const QString& loca
         markMessage(effectiveId, ok ? RemoteIMMessageStatus::Sent : RemoteIMMessageStatus::Failed);
         if (!ok) emit errorMessage(error.isEmpty() ? QStringLiteral("视频消息发送失败") : error);
     };
-    ConversationSender(*client_).sendMessage(message, std::move(onDone), caption, &payload);
+    ConversationSender(*client_, chatTransport_).sendMessage(message, std::move(onDone), caption, &payload);
     return true;
 }
 
@@ -3130,6 +3130,11 @@ void RemoteIMApplication::persistMessage(const RemoteIMMessage& message) {
 
 // 作用：连接 IM 客户端信号与应用状态更新入口。
 void RemoteIMApplication::bindClientSignals() {
+    connect(client_.get(), &RemoteIMClient::customMessageReceived, this,
+            [this](const QString& peer, const QByteArray& bytes) {
+        if (!chatTransport_ && connectionReady() && customReceiver_ && isAcceptedFriend(peer))
+            customReceiver_(peer, bytes, [](bool) {});
+    });
     connect(client_.get(), &RemoteIMClient::selfProfileReceived, this,
             [this](const QString& userId, const QString& name, const QString& avatarUrl) {
         if (userId != state_.ownerUserId()) return;
@@ -3390,7 +3395,7 @@ void RemoteIMApplication::ingestToolFrame(const RemoteIMMessage& message, bool l
 }
 
 void RemoteIMApplication::ingestMessages(const QList<RemoteIMMessage>& messages, bool live,
-    std::shared_ptr<const QHash<QString, quint64>> peerEpochs) {
+    std::shared_ptr<const QHash<QString, quint64>> peerEpochs, std::function<void(bool)> committed) {
     const QPointer<RemoteIMApplication> lifetime(this);
     const quint64 generation = connectionGeneration_;
     const auto batchQuery = messageQueryGeneration_->load();
@@ -3441,7 +3446,7 @@ void RemoteIMApplication::ingestMessages(const QList<RemoteIMMessage>& messages,
             if (!writer.upsertContact(RemoteIMContact{peerId, peerId}))
                 return LocalMessagePersistenceResult{false, false, QStringLiteral("contact_persistence_failed")};
             return writer.persistMessageMetadata(message, peerId);
-        }, [this, lifetime, generation, query, epoch, profile, peerId, message, live, claim](const auto& receipt) {
+        }, [this, lifetime, generation, query, epoch, profile, peerId, message, live, claim, committed](const auto& receipt) {
             if (live) {
                 auto it = pendingPrivateDeliveries_.find(message.id);
                 if (it != pendingPrivateDeliveries_.end() && --it.value() == 0) pendingPrivateDeliveries_.erase(it);
@@ -3450,6 +3455,8 @@ void RemoteIMApplication::ingestMessages(const QList<RemoteIMMessage>& messages,
             if (!receipt.ok || generation != connectionGeneration_ || query != messageQueryGeneration_->load() ||
                 epoch != historyPeerEpochs_.value(peerId) || current.loggedIn != profile.loggedIn ||
                 current.accountId != profile.accountId || current.imUserId != profile.imUserId) return;
+            if (committed) committed(true);
+            if (!lifetime) return;
             bool fresh = receipt.inserted;
             if (claim) {
                 fresh = claim->exchange(false) || fresh;
@@ -3472,4 +3479,108 @@ void RemoteIMApplication::ingestMessages(const QList<RemoteIMMessage>& messages,
     }
     // Ordinary rows and tool updates emit only after their actual publication.
     // Queue admission alone must not refresh a batch whose tool error can close it.
+}
+
+// Keep the existing SQLite ingress and unread reducer. Poll and confirmation
+// belong to this login. Failed writes remain unconfirmed for the next scan.
+void RemoteIMApplication::sendCustomMessage(const QString& peer, const QString& operation,
+                                            const QByteArray& bytes, RemoteIMSendCompletion done) {
+    if (!connectionReady() || operation.isEmpty() || !isAcceptedFriend(peer) ||
+        QJsonDocument::fromJson(bytes).object()["ns"] != "maichat.session.relay") {
+        if (done) done(false, tr("转交消息或联系人不可用"), {});
+        return;
+    }
+    auto draft = MaiIM::MessageManager::CreateCustomMessage(bytes.toStdString());
+    draft.clientID = operation.toStdString();
+    MaiIM::MessageManager(chatTransport_ ? chatTransport_ : RemoteMessageTransport::chat(*client_))
+        .SendMessage(std::move(draft), peer.toStdString(), {}, RemoteMessageTransport::callbacks(std::move(done)));
+}
+
+void RemoteIMApplication::setChatPost(MaiIM::ChatPost post) {
+    if (chatPost_ || !post) return;
+    chatPost_ = std::move(post);
+    chatTransport_ = MaiIM::ChatTransport(chatPost_);
+    QTimer::singleShot(0, this, [this] { pollChat(); });
+}
+
+void RemoteIMApplication::pollChat(QString cursor) {
+    if (!chatPost_) return;
+    if (!connectionReady() || !database_) {
+        QTimer::singleShot(2000, this, [this] { pollChat(); });
+        return;
+    }
+    const auto generation = connectionGeneration_;
+    const auto owner = state_.ownerUserId();
+    QJsonObject query;
+    if (!cursor.isEmpty()) query["after"] = cursor;
+    const QPointer<RemoteIMApplication> self(this);
+    chatPost_("poll", QJsonDocument(query).toJson(QJsonDocument::Compact).toStdString(),
+              [self, generation, owner](int status, std::string body) {
+        if (!self) return;
+        const bool active = self->connectionReady() && self->connectionGeneration_ == generation &&
+                            self->state_.ownerUserId() == owner;
+        const auto page = active && status == 200
+            ? QJsonDocument::fromJson(QByteArray::fromStdString(body)).object() : QJsonObject{};
+        const auto next = page["more"].toBool() ? page["next_cursor"].toString() : QString{};
+        QTimer::singleShot(!active || status != 200 ? 5000 : next.isEmpty() ? 2000 : 200, self,
+                           [self, generation, next] {
+            if (self) self->pollChat(self->connectionGeneration_ == generation ? next : QString{});
+        });
+        const auto items = page["messages"].toArray();
+        if (items.size() > 32) return;
+        for (const auto& value : items) {
+            if (!self || self->connectionGeneration_ != generation || !self->connectionReady()) return;
+            const auto record = value.toObject();
+            const auto delivery = record["delivery_id"].toString();
+            const auto id = record["id"].toString(), sender = record["sender"].toString();
+            const auto group = record["group_id"].toString(), receiver = record["receiver"].toString();
+            const auto content = record["content"].toString();
+            const auto created = record["created"].toInteger();
+            if (delivery.isEmpty() || !id.startsWith("mi_") || sender.isEmpty() || sender == owner ||
+                created <= 0 || content.trimmed().isEmpty() || group.isEmpty() == receiver.isEmpty() ||
+                (group.isEmpty() && receiver != owner)) continue;
+            const auto settle = [self, generation, owner, delivery](bool ok) {
+                if (!self || self->connectionGeneration_ != generation || !self->connectionReady() ||
+                    self->state_.ownerUserId() != owner) return;
+                const QJsonObject request{{"ids", QJsonArray{delivery}}};
+                self->chatPost_(ok ? "ack" : "defer", QJsonDocument(request).toJson(QJsonDocument::Compact).toStdString(),
+                                [](int, std::string) {});
+            };
+            // A custom control message never becomes human text, including
+            // when this client cannot resolve a matching application handler.
+            if (record["kind"] == "custom" && group.isEmpty() && self->customReceiver_ &&
+                self->isAcceptedFriend(sender) &&
+                QJsonDocument::fromJson(content.toUtf8()).object()["ns"] == "maichat.session.relay") {
+                self->customReceiver_(sender, content.toUtf8(), settle);
+                continue;
+            }
+            if (record["kind"] != "text" || RemoteDesktopSignals::isSignalText(content)) {
+                settle(false);
+                continue;
+            }
+            if (!group.isEmpty()) {
+                const auto& groups = self->groups_;
+                if (std::none_of(groups.cbegin(), groups.cend(), [&](const auto& g) { return g.groupId == group; })) {
+                    settle(false);
+                    continue;
+                }
+                RemoteIMGroupMessage row;
+                row.id = id;
+                row.groupId = group;
+                row.senderId = sender;
+                row.text = content;
+                row.createdAtMillis = created;
+                self->ingestGroupMessages({row}, true, settle);
+                continue;
+            }
+            RemoteIMMessage row;
+            row.id = id;
+            row.fromUserId = sender;
+            row.toUserId = owner;
+            row.text = content;
+            row.createdAtMillis = created;
+            row.origin = RemoteIMMessageOrigin::Human;
+            self->ingestMessages({row}, true, {}, settle);
+        }
+    });
 }

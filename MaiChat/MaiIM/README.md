@@ -2,6 +2,24 @@
 
 Studio 的账号登录、设备授权和 UI 归宿主。此库处理消息创建、地址校验、附件步骤、异步请求关联、防止错误签名链接、设备名录、投递去重和确认。使用 C++17 标准库，编译时引用仓库固定版本的 nlohmann/json，消费端只需要 MaiIM.h、静态库和平台 C++ 运行库。
 
+## 公共接口与线路
+
+[客户端类图](../../docs/design/maiim-client-classes.svg)中，应用装配时选择一个发送器。普通好友和群聊默认腾讯。调用方在创建时只提供内容，在发送时选择收件人。工作站协议和普通聊天各自检查消息类型。
+
+```cpp
+// The adapter is injected at login. Use the existing outbox row ID on retry.
+MaiIM::MessageManager messages(adapter);
+auto message = messages.CreateTextMessage("hello");
+message.clientID = rowID;
+messages.SendMessage(message, recipientID, {}, callbacks);
+```
+
+- [MaiIMMessage.h](MaiIMMessage.h) 定义草稿、投递收据、错误和回调。[MaiIMMessageManager.h](MaiIMMessageManager.h) 校验单聊和群聊地址互斥，确保同一次发送最多报告一个终态。回调在适配器完成线程上执行。
+- [MaiIMChat.h](MaiIMChat.h) 的 ChatTransport 接受登录作用域内的 POST 函数，支持好友文字、UTF-8 自定义消息和测试群文字。未实现的附件和引用必须在发送前拒绝。网络结果不确定时保留原操作 ID。
+- [MaiIMStudioClient.h](MaiIMStudioClient.h) 的 Client 负责工作站授权、收件、附件和确认。旧的三参数 CreateTextMessage 仍兼容，新代码使用 CreateSessionTextMessage 明示用途。
+- [MaiIMC.h](MaiIMC.h) 提供 C ABI，maiim_chat_create 只生成普通发送请求体，由宿主发送给同一账号消息服务。静态库分发时按引用顺序合并成单个 MaiIM.h，仓库内源码按职责拆分。独立的原生会话组件 [SessionClient.h](SessionClient.h) 通过 SessionTransport 承接创作中心和连接器，未随工作站静态库打包。
+- 目前没有等价实现腾讯的全部好友、群管理、漫游、未读、推送和媒体接口。自研聊天仍依赖原有联系人、群目录和登录流程。自定义消息承载的是应用数据，不能凭好友关系授权执行。
+
 ## 构建
 
 SDK 与 MaiChat 桌面版共用 [VERSION](../VERSION)，只在该文件维护三段数字版本。源码包须保留 `MaiChat/VERSION` 及 `MaiChat/MaiChatVersion.cmake`。SDK ABI、传输协议及移动端应用版本独立管理。Android 构建会检查 SDK 与宿主的 VERSION 完全一致。
@@ -37,7 +55,7 @@ Studio 的新版名录带 `delivery_version:2` 和每个安装的 `grant_id`。�
 ```cpp
 // deviceID, roomID and grantID come from the authenticated directory.
 MaiIM::SessionRoute route{{deviceID, roomID, grantID}, {}};
-auto message = client.CreateTextMessage(route, text, requestID);
+auto message = client.CreateSessionTextMessage(route, text, requestID);
 if (message) drive(client.SendMessage(message));
 ```
 

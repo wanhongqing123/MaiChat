@@ -1,7 +1,7 @@
 // Qt adapter for the shared Studio SDK. The account client supplies POST
 // authorization; the object store never receives it.
 #include "app/StudioSessions.h"
-#include "im/ConversationSender.h"
+#include "im/RemoteMessageTransport.h"
 #include "MaiCurlDownload.h"
 #include <QFile>
 #include <QFutureWatcher>
@@ -56,7 +56,7 @@ void StudioSessions::installRelay() {
 
 void StudioSessions::drive(MaiIM::Step step,QString path,Reply done) {
     const auto out=parse(step.json);
-    if (!inbox_ || !relay_ || !out["ok"].toBool()) return done({},tr("MaiIM 消息未确认，请稍后重试"));
+    if (!inbox_ || !relay_ || !out["ok"].toBool()) return done(out,tr("MaiIM 消息未确认，请稍后重试"));
     if (out.contains("result")) return done(out["result"].toObject(),{});
     const auto request=out["request"].toObject();
     auto complete=[self=QPointer<StudioSessions>(this),client=inbox_,path,done,ticket=out["ticket"].toString().toStdString()]
@@ -125,29 +125,56 @@ void StudioSessions::acceptMail(const MaiIM::Message& message) {
     }
 }
 
-void StudioSessions::sendToDevice(const QString& device,const QByteArray& data,const QString& path,
-                                  const QString& name,RemoteIMCompletion done) {
-    if (!active(device)) return done(false,tr("授权已过期，请重新扫码"));
-    const auto peer=devices_.value(device);
-    const auto route = maiim_resolve_route("studio", peer.native ? "maiim" : "tencent",
-                                           path.isEmpty() ? "custom" : "file", 0);
-    ConversationSender(client_).sendStudio(route,peer.im,data,path,name,std::move(done),
-        [this,&data,&path,&peer,&device](RemoteIMCompletion complete) {
-            if (!inbox_) return complete(false,tr("MaiIM 未连接"));
-            const auto payload=QJsonDocument::fromJson(data).object();
-            MaiIM::Message message;
-            if (!path.isEmpty()) {
-                message=inbox_->CreateFileMessage(bytes(payload["studio"].toObject()),bytes(payload["attachment"].toObject()));
-            } else if (payload["kind"]=="input" && !peer.grant.isEmpty()) {
-                // The active installation comes from the directory. Never use a display name.
-                const auto room=payload["to"].toObject()["session"].toString();
-                const MaiIM::SessionRoute target{{device.toStdString(),room.toStdString(),peer.grant.toStdString()},{}};
-                message=inbox_->CreateTextMessage(target,payload["text"].toString().toStdString(),
-                                                 payload["id"].toString().toStdString());
-            } else {
-                message=inbox_->CreateCustomMessage(data.toStdString());
+// The roster already selected one provider. Neither the transport nor a
+// failed callback is allowed to re-select a different installation.
+MaiIM::MessageManager::Transport StudioSessions::studioTransport(const QString& device, const Device& peer) {
+    if (!peer.native) return RemoteMessageTransport::legacyStudio(client_);
+    return [this, device, peer](const MaiIM::OutgoingMessage& request, MaiIM::SendCallback cb) {
+        const auto& draft = request.message;
+        const bool file = draft.kind == MaiIM::MessageKind::File;
+        if (!inbox_) return cb.OnError(MaiIM::SendError::Unavailable, tr("MaiIM 未连接").toStdString());
+        if (request.receiver != peer.im.toStdString() || (!file && draft.kind != MaiIM::MessageKind::Custom))
+            return cb.OnError(MaiIM::SendError::Unsupported, {});
+        const auto payload = parse(file ? draft.cloudCustomData : draft.data);
+        const auto frame = file ? payload["studio"].toObject() : payload;
+        if (frame["to"].toObject()["device"].toString() != device)
+            return cb.OnError(MaiIM::SendError::InvalidArgument, {});
+        MaiIM::Message message;
+        if (file) {
+            message = inbox_->CreateFileMessage(bytes(frame), bytes(payload["attachment"].toObject()));
+        } else if (frame["kind"] == "input" && !peer.grant.isEmpty()) {
+            const auto room = frame["to"].toObject()["session"].toString();
+            const MaiIM::SessionRoute target{{device.toStdString(), room.toStdString(), peer.grant.toStdString()}, {}};
+            message = inbox_->CreateSessionTextMessage(target, frame["text"].toString().toStdString(),
+                                                       frame["id"].toString().toStdString());
+        } else {
+            message = inbox_->CreateCustomMessage(draft.data);
+        }
+        if (!message) return cb.OnError(MaiIM::SendError::InvalidArgument, {});
+        drive(inbox_->SendMessage(message), QString::fromStdString(draft.path),
+              [cb](QJsonObject response, QString error) {
+            if (!error.isEmpty()) {
+                const auto code = response["outcome_unknown"].toBool() ? MaiIM::SendError::OutcomeUnknown
+                                                                        : MaiIM::SendError::Rejected;
+                return cb.OnError(code, error.toStdString());
             }
-            if (!message) return complete(false,tr("消息或附件无效"));
-            drive(inbox_->SendMessage(message),path,[complete](QJsonObject,QString error){complete(error.isEmpty(),error);});
+            cb.OnSuccess({response["id"].toString().toStdString(), 0});
         });
+    };
+}
+
+void StudioSessions::sendToDevice(const QString& device, const QByteArray& data, const QString& path,
+                                  const QString& name, Submitted done) {
+    if (!active(device)) return done(Submission::Failed);
+    const auto peer = devices_.value(device);
+    using Manager = MaiIM::MessageManager;
+    auto draft = path.isEmpty() ? Manager::CreateCustomMessage(data.toStdString())
+                                : Manager::CreateFileMessage(path.toStdString(), name.toStdString());
+    if (!path.isEmpty()) draft.cloudCustomData = data.toStdString();
+    Manager(studioTransport(device, peer)).SendMessage(
+        std::move(draft), peer.im.toStdString(), {},
+        {[done](const MaiIM::SendReceipt&) { done(Submission::Accepted); },
+         [done](MaiIM::SendError error, const std::string&) {
+             done(error == MaiIM::SendError::OutcomeUnknown ? Submission::Unknown : Submission::Failed);
+         }});
 }

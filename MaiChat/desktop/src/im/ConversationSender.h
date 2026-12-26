@@ -1,59 +1,56 @@
 #pragma once
 
-// One dispatch per already queued row. The UI owns its optimistic message,
-// while the adapter translates to the installed provider exactly once.
-#include "im/RemoteIMClient.h"
-#include "../../../MaiIM/MaiIM.h"
+#include "im/RemoteMessageTransport.h"
 
+// A row has already been persisted by the UI. Build a destination-free
+// draft, then dispatch it once to the provider bound to the conversation.
 class ConversationSender final {
 public:
-    explicit ConversationSender(RemoteIMClient& client) : client_(client) {}
+    explicit ConversationSender(RemoteIMClient& client, MaiIM::MessageManager::Transport transport)
+        : client_(client), transport_(std::move(transport)) {}
 
     void sendMessage(const RemoteIMMessage& row, RemoteIMSendCompletion done,
                      const QString& captionText = {}, const RemoteIMVideoPayload* video = nullptr) const {
-        const auto kind = row.hasImage ? "image" : row.hasFile ? "file" : row.hasVideo ? "video" : "text";
-        if (maiim_resolve_route("direct", "tencent", kind, 0) != MaiIMTencent ||
-            row.hasImage + row.hasVideo + row.hasFile > 1 || row.hasVoice ||
+        if (row.hasImage + row.hasVideo + row.hasFile > 1 || row.hasVoice ||
             (row.hasVideo && !video) || (row.hasQuote && (row.hasImage || row.hasFile || row.hasVideo)))
             return unsupported(done);
-        const auto& to = row.toUserId;
-        // ChatState may put a filename or [image] label in row.text for
-        // previews. Only a caller-supplied caption belongs on the wire.
+
+        if (transport_ && (row.hasQuote || row.hasVideo)) return unsupported(done);
+
+        // Video has a platform-specific cover and metadata. Keep its existing
+        // path until both providers can preserve the complete descriptor.
         const bool caption = !captionText.trimmed().isEmpty();
-        if (row.hasImage) {
-            if (!caption) return client_.sendImage(to, row.image.localPath, std::move(done));
-            return client_.sendImageWithText(to, row.image.localPath, captionText, row.captionAbove, std::move(done));
-        }
-        if (row.hasFile) {
-            if (!caption) return client_.sendFile(to, row.file.localPath, row.file.fileName, std::move(done));
-            return client_.sendFileWithText(to, row.file.localPath, row.file.fileName, captionText,
-                                            row.captionAbove, std::move(done));
-        }
         if (row.hasVideo) {
-            if (!caption) return client_.sendVideo(to, *video, std::move(done));
-            return client_.sendVideoWithText(to, *video, captionText, row.captionAbove, std::move(done));
+            if (!caption) return client_.sendVideo(row.toUserId, *video, std::move(done));
+            return client_.sendVideoWithText(row.toUserId, *video, captionText, row.captionAbove, std::move(done));
         }
-        client_.sendTextWithQuote(to, row.text, row.quote, row.hasQuote, std::move(done));
+        auto draft = row.hasImage ? Manager::CreateImageMessage(row.image.localPath.toStdString())
+            : row.hasFile ? Manager::CreateFileMessage(row.file.localPath.toStdString(), row.file.fileName.toStdString())
+            : Manager::CreateTextMessage(row.text.toStdString());
+        // Preview labels are not captions. Only an explicitly supplied
+        // caption can be included in the same image/file message.
+        if ((row.hasImage || row.hasFile) && caption) {
+            draft.text = captionText.toStdString();
+            draft.captionAbove = row.captionAbove;
+        }
+        draft.clientID = row.id.toStdString();
+        Manager(transport_ ? transport_ : RemoteMessageTransport::chat(client_, row.quote, row.hasQuote)).SendMessage(
+            std::move(draft), row.toUserId.toStdString(), {}, RemoteMessageTransport::callbacks(std::move(done)));
     }
 
     void sendMessage(const RemoteIMGroupMessage& row, RemoteIMSendCompletion done) const {
-        if (maiim_resolve_route("group", "tencent", "text", 0) != MaiIMTencent) return unsupported(done);
-        client_.sendGroupText(row.groupId, row.text, std::move(done));
-    }
-
-    // The authenticated roster supplies the channel. No error callback is
-    // allowed to dispatch the same packet again on a different channel.
-    template<class NativeSend>
-    void sendStudio(MaiIMRoute route, const QString& peer, const QByteArray& frame, const QString& path,
-                    const QString& name, RemoteIMCompletion done, NativeSend native) const {
-        if (route == MaiIMNative) return native(std::move(done));
-        if (route == MaiIMTencent) return client_.sendStudio(peer, frame, path, name, std::move(done));
-        if (done) done(false, QStringLiteral("当前设备不支持此消息"));
+        auto draft = Manager::CreateTextMessage(row.text.toStdString());
+        draft.clientID = row.id.toStdString();
+        Manager(transport_ ? transport_ : RemoteMessageTransport::chat(client_)).SendMessage(
+            std::move(draft), {}, row.groupId.toStdString(),
+            RemoteMessageTransport::callbacks(std::move(done)));
     }
 
 private:
+    using Manager = MaiIM::MessageManager;
     static void unsupported(const RemoteIMSendCompletion& done) {
         if (done) done(false, QStringLiteral("当前设备不支持此消息"), {});
     }
     RemoteIMClient& client_;
+    Manager::Transport transport_;
 };

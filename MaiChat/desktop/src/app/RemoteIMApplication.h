@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "im/RemoteIMClient.h"
+#include "../../../MaiIM/MaiIMChat.h"
 #include "model/ChatState.h"
 #include "storage/LocalMessageDatabase.h"
 
@@ -85,6 +86,14 @@ public:
     // succeeds. Storage failures use the existing errorMessage channel.
     bool localMetadataReady() const { return !database_ || localMetadataReady_; }
     RemoteIMClient& client();
+    // Bind at login. An opted-in provider failure cannot re-select Tencent.
+    void setChatPost(MaiIM::ChatPost post);
+    // Receivers validate the share, claim it durably and only then return true.
+    // With no registered receiver, a custom packet cannot trigger execution.
+    using CustomReceiver = std::function<void(const QString&, const QByteArray&, std::function<void(bool)>)>;
+    void setCustomReceiver(CustomReceiver receiver) { customReceiver_ = std::move(receiver); }
+    void sendCustomMessage(const QString& peer, const QString& operation, const QByteArray& bytes,
+                           RemoteIMSendCompletion done);
     bool isConnected() const;
     // Automatic input/delivery must stop when logout begins, before the SDK's
     // asynchronous disconnected signal. A generation never grants authority.
@@ -357,8 +366,13 @@ private:
     void bindClientSignals();
     // 不计红点的投递（live=false）与实时推送（live=true，新入站消息计红点）
     // 的统一入库入口：upsert 联系人、按 id 去重落库、并入内存。
+    void pollChat(QString cursor = {});
+    CustomReceiver customReceiver_;
+    MaiIM::ChatPost chatPost_;
+    MaiIM::MessageManager::Transport chatTransport_;
     void ingestMessages(const QList<RemoteIMMessage>& messages, bool live,
-                        std::shared_ptr<const QHash<QString, quint64>> peerEpochs = {});
+                        std::shared_ptr<const QHash<QString, quint64>> peerEpochs = {},
+                        std::function<void(bool)> committed = {});
     QString currentToolScope() const;
     bool isToolContextCurrent(quint64 generation, const QString& scope) const;
     // Completion is false for failed restore or stale connection authority;

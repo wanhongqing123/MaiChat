@@ -21,7 +21,12 @@ extern "C" MaiIMRoute maiim_resolve_route(const char* scope, const char* transpo
     if (domain=="direct" && (basic || type=="voice" || type=="video") && channel=="tencent")
         return MaiIMTencent;
     if (domain=="group" && type=="text" && channel=="tencent") return MaiIMTencent;
+    // Cross-account forwarding uses custom C2C. Only the application
+    // validates a share and dispatches into an owner-scoped Session.
+    if (domain=="direct" && channel=="maiim" && (type=="text" || type=="custom")) return MaiIMNative;
+    if (domain=="group" && channel=="maiim" && type=="text") return MaiIMNative;
     if (domain=="session" && basic && channel=="maiim") return MaiIMNative;
+    if (domain=="session-sync" && channel=="maiim" && type=="sync") return MaiIMNative;
     if (domain!="studio" || !basic) return MaiIMUnsupported;
     if (channel=="maiim" && !legacy) return MaiIMNative;
     if (channel=="tencent" || (legacy && channel.empty())) return MaiIMTencent;
@@ -165,14 +170,21 @@ struct MaiIMClient {
         if (status==403) return failure("forbidden");
         if (status==409) return failure("conflict");
         if (status==429) return failure("throttled");
-        if (status<200||status>=300) return failure("transport");
+        // Only the final submit can have reached the host. Keep the error
+        // code for existing bridges and expose ambiguity separately.
+        const auto failed = [&](const char* reason) {
+            auto error = failure(reason);
+            if (op == "send") error["outcome_unknown"] = true;
+            return error;
+        };
+        if (status<200||status>=300) return failed("transport");
         if (op=="PUT" || op=="GET") {
             if (call.value("size",-1LL)!=m.at("attachment").at("size")) return failure("size_mismatch");
             if (!route(m,op=="GET")) return failure("refresh_roster");
             return op=="PUT"?post("send",m):success({{"file_id",m["file_id"]},{"attachment",m["attachment"]}});
         }
         auto body=call.at("body");
-        if (!body.is_object()) return failure("invalid_response");
+        if (!body.is_object()) return failed("invalid_response");
         if (op=="roster") {
             if (body.at("self")!=self || body.at("human")!=human || !body.at("peers").is_object() ||
                 !body.at("devices").is_array()) return failure("identity_mismatch");
@@ -212,7 +224,7 @@ struct MaiIMClient {
             canDefer=body.value("delivery_version",0)>=2;
             return success(body);
         }
-        if (!body.value("ok",false)) return failure("invalid_response");
+        if (body.find("ok")==body.end() || body.at("ok")!=true) return failed("invalid_response");
         if (op=="ack") {
             for (auto& id:m.at("ids")) {
                 const auto s=id.get<std::string>();
@@ -222,7 +234,7 @@ struct MaiIMClient {
         } else if (op=="defer") {
             for (const auto& id:m.at("ids")) delivered.erase(id.get<std::string>());
         } else if (op=="send") {
-            if (!key(str(body,"id"))) return failure("invalid_response");
+            if (!key(str(body,"id"))) return failed("invalid_response");
         } else if (op=="upload" || op=="download") {
             const bool put=op=="upload";
             if (put && body.contains("accepted_id")) {
@@ -396,4 +408,47 @@ void Client::RemoveAdvancedMsgListener(Id id){
     if(!state_) return;
     std::lock_guard<std::mutex> lock(state_->mutex);state_->listeners.erase(id);
 }
+}
+
+extern "C" char* maiim_chat_create(const char* operation, const char* receiver, const char* group,
+                                    const char* kind, const char* content) {
+    if (!operation || !receiver || !group || !kind || !content) return nullptr;
+    try {
+        static const std::regex id("[A-Za-z0-9_@.:-]{1,128}");
+        if (!std::regex_match(operation, id) || (!!*receiver == !!*group) ||
+            !std::regex_match(*receiver ? receiver : group, id) || !*content || std::strlen(content) > 10000 ||
+            maiim_resolve_route(*receiver ? "direct" : "group", "maiim", kind, 0) != MaiIMNative)
+            return nullptr;
+        return copyString(J{{"operation", operation}, {"receiver", receiver}, {"group_id", group},
+                            {"kind", kind}, {"content", content}}.dump());
+    } catch (...) { return nullptr; }
+}
+
+MaiIM::MessageManager::Transport MaiIM::ChatTransport(ChatPost post) {
+    if (!post) return {};
+    return [post=std::move(post)](const OutgoingMessage& item, SendCallback done) {
+        const auto& m = item.message;
+        if (m.kind != MessageKind::Text && m.kind != MessageKind::Custom)
+            return done.OnError(SendError::Unsupported, "unsupported");
+        const bool custom = m.kind == MessageKind::Custom;
+        const auto& value = custom ? m.data : m.text;
+        // This JSON endpoint carries UTF-8 protocol data. Never truncate
+        // binary custom elements or addresses at a C string boundary.
+        for (const auto* field : {&value, &m.clientID, &item.receiver, &item.groupID})
+            if (field->find('\0') != std::string::npos)
+                return done.OnError(SendError::InvalidArgument, "invalid_message");
+        std::unique_ptr<char[], decltype(&maiim_free)> body(maiim_chat_create(m.clientID.c_str(),
+            item.receiver.c_str(), item.groupID.c_str(), custom ? "custom" : "text", value.c_str()), maiim_free);
+        if (!body) return done.OnError(SendError::InvalidArgument, "invalid_message");
+        post("send", body.get(), [done](int status, std::string response) {
+            if (status >= 400 && status < 500 && status != 408)
+                return done.OnError(SendError::Rejected, "message_rejected");
+            const auto data = J::parse(response, nullptr, false);
+            if (status != 200 || !data.is_object() || !data.contains("ok") || data["ok"] != true ||
+                !key(str(data,"id")) || !data.contains("created") || !data["created"].is_number_integer() ||
+                data["created"] <= 0 || data["created"] > 253402300799999LL)
+                return done.OnError(SendError::OutcomeUnknown, "outcome_unknown");
+            done.OnSuccess({str(data, "id"), data["created"].get<std::int64_t>()});
+        });
+    };
 }

@@ -21,6 +21,12 @@ int main() {
     assert(text);
     auto wire = parse(c.SendMessage(text));
     assert(wire["request"]["body"]["frame"] == input);
+    for (int status : {0, 503, 200, 403}) {
+        const auto probe = parse(c.SendMessage(text));
+        auto error = parse(c.Complete(probe["ticket"], status, "{}"));
+        assert(!error["ok"].get<bool>());
+        assert(error.value("outcome_unknown", false) == (status != 403));
+    }
     auto poll = parse(c.Poll());
     int events = 0;
     auto listener = c.AddAdvancedMsgListener([&](const MaiIM::Message& m) {

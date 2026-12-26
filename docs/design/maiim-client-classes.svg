@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1820" viewBox="0 0 1080 1820"><title>麦作客户端 IM 公共层与适配器类图</title><defs><marker id="s" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M1 1L8 5L1 9" stroke="#415874" fill="none" stroke-width="1.5"/></marker><marker id="a" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M1 1L8 5L1 9" stroke="#995310" fill="none" stroke-width="1.5"/></marker><marker id="b" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M1 1L8 5L1 9" stroke="#1959af" fill="none" stroke-width="1.5"/></marker><marker id="g" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M1 1L8 5L1 9" stroke="#00765e" fill="none" stroke-width="1.5"/></marker></defs><style>text{font-family:"PingFang SC","Microsoft YaHei",sans-serif}.code{font-family:Menlo,Consolas,monospace}</style><rect x="0" y="0" width="1080" height="1820" rx="0" fill="#f5f8fc" stroke="none" stroke-width="2.5" stroke-dasharray="none"/>
+<rect x="0" y="0" width="1080" height="158" rx="0" fill="#1b344f" stroke="none" stroke-width="2.5" stroke-dasharray="none"/>
+<text x="46" y="66" fill="white" font-size="46" font-weight="700" text-anchor="start" class="">麦作  /  IM 公共层与适配器</text>
+<text x="48" y="117" fill="#d6e6fa" font-size="26" font-weight="500" text-anchor="start" class="">客户端类图     ·     以 C++ / Qt 为例     ·     本地开发版</text>
+<path d="M46 204h50" stroke="#415874" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#s)" />
+<text x="115" y="213" fill="#415874" font-size="24" font-weight="500" text-anchor="start" class="">已有调用</text>
+<path d="M304 204h50" stroke="#995310" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#a)" stroke-dasharray="10 8"/>
+<text x="376" y="213" fill="#995310" font-size="24" font-weight="500" text-anchor="start" class="">待接通或扩展</text>
+<text x="1028" y="213" fill="#415874" font-size="24" font-weight="500" text-anchor="end" class="">线路由配置指定，失败不自动换线</text>
+<rect x="40" y="258" width="308" height="112" rx="17" fill="#e8f1ff" stroke="#1959af" stroke-width="2.5" stroke-dasharray="none"/>
+<text x="194" y="301" fill="#1959af" font-size="30" font-weight="680" text-anchor="middle" class="">普通好友和群聊</text>
+<text x="194" y="342" fill="#102941" font-size="23" font-weight="500" text-anchor="middle" class="code">ConversationSender</text>
+<rect x="373" y="258" width="318" height="112" rx="17" fill="#fff5e8" stroke="#995310" stroke-width="2.5" stroke-dasharray="9 7"/>
+<text x="532" y="301" fill="#995310" font-size="30" font-weight="680" text-anchor="middle" class="">跨账号转交</text>
+<text x="532" y="342" fill="#102941" font-size="23" font-weight="500" text-anchor="middle" class="code">MaiSessionRelay</text>
+<rect x="716" y="258" width="324" height="112" rx="17" fill="#e1f5ee" stroke="#00765e" stroke-width="2.5" stroke-dasharray="none"/>
+<text x="878" y="301" fill="#00765e" font-size="30" font-weight="680" text-anchor="middle" class="">创作中心 / 连接器</text>
+<text x="878" y="342" fill="#102941" font-size="23" font-weight="500" text-anchor="middle" class="code">Session 互发与同步</text>
+<path d="M194 370v79" stroke="#1959af" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#b)" />
+<path d="M532 370v79" stroke="#995310" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#a)" stroke-dasharray="10 8"/>
+<path d="M878 370v79" stroke="#00765e" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#g)" />
+<rect x="23" y="458" width="1034" height="337" rx="20" fill="#e9eff7" stroke="none" stroke-width="2.5" stroke-dasharray="none"/>
+<rect x="40" y="473" width="630" height="230" rx="16" fill="white" stroke="#1959af" stroke-width="2.5" stroke-dasharray="none"/>
+<rect x="42" y="475" width="626" height="80" rx="14" fill="#eaf2ff" stroke="none" stroke-width="2.5" stroke-dasharray="none"/>
+<text x="355" y="507" fill="#1959af" font-size="26" font-weight="700" text-anchor="middle" class="code">MaiIM::MessageManager</text>
+<text x="355" y="539" fill="#1959af" font-size="23" font-weight="600" text-anchor="middle" class="">公共消息接口</text>
+<path d="M40 555h630" stroke="#1959af" fill="none" stroke-width="3" stroke-linejoin="round" />
+<text x="60" y="592" fill="#102941" font-size="22" font-weight="500" text-anchor="start" class="code">+ CreateTextMessage(text)</text>
+<text x="60" y="631" fill="#102941" font-size="22" font-weight="500" text-anchor="start" class="code">+ CreateCustomMessage(data)</text>
+<text x="60" y="670" fill="#102941" font-size="22" font-weight="500" text-anchor="start" class="code">+ SendMessage(msg, receiver, groupID, cb)</text>
+<rect x="696" y="473" width="344" height="230" rx="16" fill="white" stroke="#00765e" stroke-width="2.5" stroke-dasharray="none"/>
+<rect x="698" y="475" width="340" height="80" rx="14" fill="#dff5ee" stroke="none" stroke-width="2.5" stroke-dasharray="none"/>
+<text x="868" y="507" fill="#00765e" font-size="26" font-weight="700" text-anchor="middle" class="code">SessionTransport</text>
+<text x="868" y="539" fill="#00765e" font-size="23" font-weight="600" text-anchor="middle" class="">公共 Session 扩展</text>
+<path d="M696 555h344" stroke="#00765e" fill="none" stroke-width="3" stroke-linejoin="round" />
+<text x="716" y="592" fill="#102941" font-size="21" font-weight="500" text-anchor="start" class="code">+ start(config)</text>
+<text x="716" y="631" fill="#102941" font-size="21" font-weight="500" text-anchor="start" class="code">+ request(id,op,body)</text>
+<text x="716" y="670" fill="#102941" font-size="21" font-weight="500" text-anchor="start" class="code">+ stop()</text>
+<text x="355" y="756" fill="#1959af" font-size="25" font-weight="600" text-anchor="middle" class="">Transport 绑定一个适配器</text>
+<text x="868" y="756" fill="#00765e" font-size="25" font-weight="600" text-anchor="middle" class="">当前仅 MaiIM 实现</text>
+<path d="M355 703v23" stroke="#1959af" fill="none" stroke-width="3" stroke-linejoin="round" />
+<path d="M355 772v46H191v49" stroke="#1959af" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#b)" />
+<path d="M355 818H527v49" stroke="#1959af" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#b)" />
+<path d="M868 703v23" stroke="#00765e" fill="none" stroke-width="3" stroke-linejoin="round" />
+<path d="M868 772v95" stroke="#00765e" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#g)" />
+<rect x="40" y="877" width="302" height="232" rx="16" fill="white" stroke="#1959af" stroke-width="2.5" stroke-dasharray="none"/>
+<rect x="42" y="879" width="298" height="80" rx="14" fill="#eaf2ff" stroke="none" stroke-width="2.5" stroke-dasharray="none"/>
+<text x="191" y="911" fill="#1959af" font-size="26" font-weight="700" text-anchor="middle" class="code">腾讯适配器</text>
+<text x="191" y="943" fill="#1959af" font-size="19" font-weight="600" text-anchor="middle" class="">TimSdkRemoteIMClient</text>
+<path d="M40 959h302" stroke="#1959af" fill="none" stroke-width="3" stroke-linejoin="round" />
+<text x="60" y="996" fill="#102941" font-size="24" font-weight="500" text-anchor="start" class="">普通聊天</text>
+<text x="60" y="1035" fill="#102941" font-size="24" font-weight="500" text-anchor="start" class="">旧工作站单聊</text>
+<text x="60" y="1074" fill="#102941" font-size="24" font-weight="500" text-anchor="start" class="">转换腾讯回调</text>
+<rect x="366" y="877" width="322" height="232" rx="16" fill="white" stroke="#1959af" stroke-width="2.5" stroke-dasharray="none"/>
+<rect x="368" y="879" width="318" height="80" rx="14" fill="#eaf2ff" stroke="none" stroke-width="2.5" stroke-dasharray="none"/>
+<text x="527" y="911" fill="#1959af" font-size="26" font-weight="700" text-anchor="middle" class="code">MaiIM 适配器</text>
+<text x="527" y="943" fill="#1959af" font-size="23" font-weight="600" text-anchor="middle" class="">ChatTransport</text>
+<path d="M366 959h322" stroke="#1959af" fill="none" stroke-width="3" stroke-linejoin="round" />
+<text x="386" y="996" fill="#102941" font-size="24" font-weight="500" text-anchor="start" class="">普通文字 / 自定义</text>
+<text x="386" y="1035" fill="#102941" font-size="24" font-weight="500" text-anchor="start" class="">工作站另用 Client</text>
+<text x="386" y="1074" fill="#102941" font-size="24" font-weight="500" text-anchor="start" class="">转换自研回执</text>
+<rect x="712" y="877" width="328" height="232" rx="16" fill="white" stroke="#00765e" stroke-width="2.5" stroke-dasharray="none"/>
+<rect x="714" y="879" width="324" height="80" rx="14" fill="#dff5ee" stroke="none" stroke-width="2.5" stroke-dasharray="none"/>
+<text x="876" y="911" fill="#00765e" font-size="26" font-weight="700" text-anchor="middle" class="code">SessionClient</text>
+<text x="876" y="943" fill="#00765e" font-size="23" font-weight="600" text-anchor="middle" class="">MaiIM 会话实现</text>
+<path d="M712 959h328" stroke="#00765e" fill="none" stroke-width="3" stroke-linejoin="round" />
+<text x="732" y="996" fill="#102941" font-size="24" font-weight="500" text-anchor="start" class="">定向投递给宿主</text>
+<text x="732" y="1035" fill="#102941" font-size="24" font-weight="500" text-anchor="start" class="">同步消息与回执</text>
+<text x="732" y="1074" fill="#102941" font-size="24" font-weight="500" text-anchor="start" class="">重连后补收</text>
+<path d="M191 1109v48" stroke="#1959af" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#b)" />
+<path d="M527 1109v48" stroke="#1959af" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#b)" />
+<path d="M878 1109v48" stroke="#00765e" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#g)" />
+<rect x="40" y="1166" width="302" height="78" rx="14" fill="#dceafa" stroke="none" stroke-width="2.5" stroke-dasharray="none"/>
+<text x="191" y="1215" fill="#1959af" font-size="28" font-weight="700" text-anchor="middle" class="">腾讯 IM SDK</text>
+<rect x="366" y="1166" width="674" height="78" rx="14" fill="#d9f1ea" stroke="none" stroke-width="2.5" stroke-dasharray="none"/>
+<text x="703" y="1215" fill="#00765e" font-size="28" font-weight="700" text-anchor="middle" class="">自研 MaiIM 消息服务</text>
+<text x="44" y="1312" fill="#1b344f" font-size="34" font-weight="700" text-anchor="start" class="">四种场景怎么走</text>
+<rect x="40" y="1341" width="1000" height="77" rx="12" fill="white" stroke="none" stroke-width="2.5" stroke-dasharray="none"/>
+<text x="57" y="1389" fill="#71869e" font-size="24" font-weight="650" text-anchor="start" class="">01</text>
+<text x="118" y="1389" fill="#102941" font-size="25" font-weight="650" text-anchor="start" class="">普通好友 / 群聊</text>
+<text x="416" y="1389" fill="#1959af" font-size="24" font-weight="650" text-anchor="start" class="">腾讯或 MaiIM</text>
+<text x="640" y="1389" fill="#415874" font-size="23" font-weight="500" text-anchor="start" class="">自研群聊限测试群文字</text>
+<rect x="40" y="1427" width="1000" height="77" rx="12" fill="white" stroke="none" stroke-width="2.5" stroke-dasharray="none"/>
+<text x="57" y="1475" fill="#71869e" font-size="24" font-weight="650" text-anchor="start" class="">02</text>
+<text x="118" y="1475" fill="#102941" font-size="25" font-weight="650" text-anchor="start" class="">跨账号 → Session</text>
+<text x="416" y="1475" fill="#995310" font-size="24" font-weight="650" text-anchor="start" class="">腾讯或 MaiIM</text>
+<text x="640" y="1475" fill="#415874" font-size="23" font-weight="500" text-anchor="start" class="">B 授权后转交，尚未端到端</text>
+<rect x="40" y="1513" width="1000" height="77" rx="12" fill="white" stroke="none" stroke-width="2.5" stroke-dasharray="none"/>
+<text x="57" y="1561" fill="#71869e" font-size="24" font-weight="650" text-anchor="start" class="">03</text>
+<text x="118" y="1561" fill="#102941" font-size="25" font-weight="650" text-anchor="start" class="">Session → Session</text>
+<text x="416" y="1561" fill="#1959af" font-size="24" font-weight="650" text-anchor="start" class="">跨账号同 02</text>
+<text x="640" y="1561" fill="#415874" font-size="23" font-weight="500" text-anchor="start" class="">同账号仅 MaiIM 定向投递</text>
+<rect x="40" y="1599" width="1000" height="77" rx="12" fill="white" stroke="none" stroke-width="2.5" stroke-dasharray="none"/>
+<text x="57" y="1647" fill="#71869e" font-size="24" font-weight="650" text-anchor="start" class="">04</text>
+<text x="118" y="1647" fill="#102941" font-size="25" font-weight="650" text-anchor="start" class="">同账号消息同步</text>
+<text x="416" y="1647" fill="#1959af" font-size="24" font-weight="650" text-anchor="start" class="">仅 MaiIM</text>
+<text x="640" y="1647" fill="#415874" font-size="23" font-weight="500" text-anchor="start" class="">同步副本只展示，不再执行</text>
+<text x="44" y="1746" fill="#102941" font-size="25" font-weight="550" text-anchor="start" class="">新增供应商时实现对应接口，未支持的能力明确返回。</text>
+<text x="44" y="1790" fill="#415874" font-size="24" font-weight="500" text-anchor="start" class="">设计中由 B 的麦作接收，B 到新版 MaiStudio 仍走同账号 MaiIM。</text>
+</svg>

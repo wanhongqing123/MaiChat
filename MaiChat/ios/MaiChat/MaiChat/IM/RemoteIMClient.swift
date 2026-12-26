@@ -456,3 +456,24 @@ extension RemoteIMClient {
         }
     }
 }
+
+// Bind once per process for manual trials. Never re-select a provider on a
+// transport error. The persisted row supplies the stable operation ID.
+@MainActor
+struct ConversationMessageManager {
+    let client: RemoteIMClient
+    let account: MaiChatAuthClient
+    let native: Bool
+
+    func sendMessage(id: UUID, to peer: String, payload: ConversationPayload) async throws -> RemoteIMSendReceipt {
+        if !native { return try await client.sendMessage(to: peer, payload: payload) }
+        switch payload {
+        case let .text(text, nil):
+            return try await account.sendChat(id: id, receiver: peer, group: "", text: text)
+        case let .groupText(text):
+            return try await account.sendChat(id: id, receiver: "", group: peer, text: text)
+        default:
+            throw RemoteIMClientError.operationFailed(code: -1, description: "当前线路不支持此消息")
+        }
+    }
+}

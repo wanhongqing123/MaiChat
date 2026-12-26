@@ -39,7 +39,7 @@ class ReleaseTest(unittest.TestCase):
         self.reads = 0
         for target, library in sdk.TARGETS.items():
             dist = work / target
-            files = {key: path.read_bytes() for key, path in sdk.COMMON.items()}
+            files = {key: sdk.common_bytes(key) for key in sdk.COMMON}
             files[library] = ar_fixture(target)
             for name, data in files.items():
                 (dist / name).parent.mkdir(parents=True, exist_ok=True)
@@ -69,6 +69,13 @@ class ReleaseTest(unittest.TestCase):
     def publish(self, commit=COMMIT):
         with patch.object(sdk, 'api', self.api), patch('builtins.print'):
             sdk.publish(123, TAG, commit, True, False)
+
+    def test_distributed_header_is_standalone(self):
+        header = sdk.public_header()
+        self.assertNotIn(b'#include "', header)
+        for symbol in [b'class MessageManager final', b'struct MessageDraft', b'char* maiim_chat_create(',
+                       b'class Client {', b'MaiIMRoute maiim_resolve_route(']:
+            self.assertEqual(header.count(symbol), 1)
 
     def test_version_is_shared_by_both_targets_and_both_tag_forms(self):
         for target in sdk.TARGETS:

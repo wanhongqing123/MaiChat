@@ -345,6 +345,7 @@ private slots:
     void maiChatFriendListFiltersHistoryAndDeletionKeepsMessages();
     void activityIsIndependentFromContentAndExplicitStopClosesIt();
     void sendsTextThroughClientAndMarksSent();
+    void nativeTrialUsesSameChatEntryAndConfirmsAfterPersistence();
     void sendsTextToExplicitPeerWithoutChangingSelection();
     void sendsStructuredApprovalDecisionAndMarksSent();
     void sendsFileThroughClientAndMarksSent();
@@ -2979,3 +2980,40 @@ void RemoteIMApplicationTest::toolRestoreDuringIngressCanDeleteApplication() {
 
 QTEST_MAIN(RemoteIMApplicationTest)
 #include "RemoteIMApplicationTest.moc"
+
+// The ordinary composer is identical for both adapters. The explicit trial
+// must not fall back to the fake Tencent client even after a lost response.
+void RemoteIMApplicationTest::nativeTrialUsesSameChatEntryAndConfirmsAfterPersistence() {
+    QTemporaryDir dir;
+    const auto path = dir.filePath("trial.sqlite");
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* other = client.get();
+    int sends = 0, acks = 0;
+    RemoteIMApplication app("owner", std::move(client), std::make_unique<LocalMessageDatabase>(path));
+    app.connectToService(123456, "unused");
+    app.addContact("peer", "Peer");
+    app.setChatPost([&](std::string op, std::string payload, MaiIM::ChatReply done) {
+        const auto body = QJsonDocument::fromJson(QByteArray::fromStdString(payload)).object();
+        if (op == "send") {
+            ++sends;
+            QCOMPARE(body["receiver"].toString(), "peer");
+            QVERIFY(!body["operation"].toString().isEmpty());
+            if (sends == 1) done(200, R"({"ok":true,"id":"mi_out","created":123000})");
+            else done(503, "{}");
+        } else if (op == "poll") {
+            done(200, R"({"messages":[{"delivery_id":"mail","id":"mi_in","sender":"peer","receiver":"owner","kind":"text","content":"back","created":123001}]})");
+        } else if (op == "ack") {
+            QCOMPARE(body["ids"].toArray().first().toString(), "mail");
+            ++acks;
+            done(200, "{}");
+        }
+    });
+    app.sendText("one");
+    app.sendText("two");
+    QCOMPARE(sends, 2);
+    QVERIFY(other->lastTextPeerId().isEmpty());
+    QTRY_VERIFY_WITH_TIMEOUT(acks > 0, 4000);
+    QTRY_COMPARE(app.chatState().messagesWith("peer").size(), 3);
+    const auto list = app.chatState().messagesWith("peer");
+    QVERIFY(std::any_of(list.begin(),list.end(),[](const auto& m){return m.id=="mi_in" && m.text=="back";}));
+}

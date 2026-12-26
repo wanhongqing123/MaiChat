@@ -508,7 +508,7 @@ function createFriendAccess(origin, fetcher = fetch) {
   return async (headers, request) => {
     // Desktop discovery only needs a confirmed account pair. The account service
     // can support this read without enabling shared Agent sessions or issuing an epoch.
-    if (request.action === 'desktop') {
+    if (request.action === 'desktop' || request.action === 'chat') {
       const response = await read('/v1/friends', {headers:{Authorization:headers.authorization}});
       if (response.status !== 200) throw new Error('Friend list unavailable');
       const { friends } = await response.json();
@@ -544,7 +544,10 @@ function start(env = process.env) {
     authorize:createStudioAuthorizer(origins),
     storage:require('./storage-signer-client').studioStorageFromEnv(env)
   } : null;
-  const service = createSessionSyncService({ db, authorize, friendAccess, studio });
+  // Opt-in parallel testing never changes existing Tencent conversations.
+  const chat = env.MAIIM_CHAT_ENABLED === '1' ? {friendAccess,
+    groupMembers:require('./maiim-chat').chatDirectory(JSON.parse(env.MAIIM_CHAT_GROUPS || '{}'))} : null;
+  const service = createSessionSyncService({ db, authorize, friendAccess, studio, chat });
   // Roll back framing independently of the durable input/receipt ledger.
   const {sessionPush,appleProvider}=require('./maiim-push');
   const push=sessionPush(db,appleProvider(env));
