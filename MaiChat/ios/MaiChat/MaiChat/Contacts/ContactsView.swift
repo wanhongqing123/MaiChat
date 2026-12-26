@@ -495,19 +495,13 @@ private struct ContactList: View {
             profileContact = contact
             profilePresented = true
         } label: {
-            VStack(alignment: .leading, spacing: 1) {
-                ContactRow(
-                    contact: contact,
-                    selected: contact.userID == appState.chatState.selectedPeerID,
-                    presenceStatus: appState.presenceStatus(for: contact)
-                )
-                if appState.pendingFriendSyncIMIDs.contains(contact.userID) {
-                    Text("聊天服务同步中")
-                        .font(AppTypography.metadata)
-                        .foregroundStyle(RemoteIMStyle.textSecondary)
-                        .padding(.leading, 52)
-                }
-            }
+            // The account directory owns accepted friendships. Transport
+            // reconciliation is internal and cannot be acted on in this list.
+            ContactRow(
+                contact: contact,
+                selected: contact.userID == appState.chatState.selectedPeerID,
+                presenceStatus: appState.presenceStatus(for: contact)
+            )
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("friend-profile-\(contact.userID)")

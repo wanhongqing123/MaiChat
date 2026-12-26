@@ -163,7 +163,6 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     @Published var presenceStatusByUserID: [String: RemoteIMPresenceStatus] = [:]
     @Published private(set) var pendingFriendRequests: [RemoteIMFriendRequest] = []
     @Published private(set) var acceptedFriendIMIDs: Set<String> = []
-    @Published private(set) var pendingFriendSyncIMIDs: Set<String> = []
     private var friendAccountByIMID: [String: String] = [:]
     private var friendDisplayByIMID: [String: String] = [:]
     private var friendRequestIDByIMID: [String: String] = [:]
@@ -1262,7 +1261,6 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         maiChatNickname = ""
         maiChatPhoneMasked = nil
         acceptedFriendIMIDs = []
-        pendingFriendSyncIMIDs = []
         blockedIMUserIDs = []
         friendAccountByIMID = [:]
         friendDisplayByIMID = [:]
@@ -1724,9 +1722,6 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             else { friends = try await accountAuth.friends() }
             guard !Task.isCancelled, remoteDiagnosticsIdentity == identity else { return }
             acceptedFriendIMIDs = Set(friends.map(\.imUserId))
-            pendingFriendSyncIMIDs = Set(friends.filter {
-                $0.pendingImAction == "add"
-            }.map(\.imUserId))
             friendAccountByIMID = Dictionary(uniqueKeysWithValues:
                 friends.map { ($0.imUserId, $0.accountId) })
             friendDisplayByIMID = Dictionary(uniqueKeysWithValues:
@@ -1822,7 +1817,6 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             return false
         }
         acceptedFriendIMIDs.remove(cleanUserID)
-        pendingFriendSyncIMIDs.remove(cleanUserID)
         friendAccountByIMID.removeValue(forKey: cleanUserID)
         friendDisplayByIMID.removeValue(forKey: cleanUserID)
         if newContactUserID.trimmingCharacters(in: .whitespacesAndNewlines) == cleanUserID {

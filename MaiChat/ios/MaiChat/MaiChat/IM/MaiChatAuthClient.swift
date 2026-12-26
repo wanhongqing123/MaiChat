@@ -85,7 +85,6 @@ struct MaiChatFriend: Decodable, Sendable {
     let nickname: String?
     let imUserId: String
     let createdAt: Int64
-    let pendingImAction: String?
 }
 
 struct MaiChatFriendRequest: Decodable, Sendable {
