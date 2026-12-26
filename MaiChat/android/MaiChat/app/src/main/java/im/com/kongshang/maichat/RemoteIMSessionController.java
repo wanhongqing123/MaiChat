@@ -410,7 +410,7 @@ public final class RemoteIMSessionController {
         long generation = authClient.accountSessionGeneration(), epoch = chatEpoch;
         java.util.function.BooleanSupplier current = () -> !destroyed && chatEpoch == epoch
             && generation == authClient.accountSessionGeneration();
-        chat = clients.chat(client, login, authClient.ordinaryMail(account, generation), events, current);
+        chat = clients.chat(appContext, client, login, authClient.ordinaryMail(account, generation), events, current);
         String transport = ChatStartup.relayTransport();
         if (!transport.isEmpty() && chat != ChatTransport.UNAVAILABLE) {
             relay = new SessionRelay(login, transport, chat, events,

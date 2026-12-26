@@ -15,9 +15,9 @@ interface IMClients {
         return new TencentIMClient(context, listener);
     }
 
-    default ChatTransport chat(RemoteIMClient account, String login, StudioPhone.Mail api,
+    default ChatTransport chat(Context context, RemoteIMClient account, String login, StudioPhone.Mail api,
                                ChatTransport.Receiver receiver, java.util.function.BooleanSupplier current) {
-        return ChatStartup.bind(account, login, api, receiver, current);
+        return ChatStartup.bind(context, account, login, api, receiver, current);
     }
 
     default StudioChannel.Policy studioPolicy() { return StudioNative::route; }

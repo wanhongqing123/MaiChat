@@ -74,6 +74,26 @@ public class MarkdownRendererTest {
         assertEquals(1, result.getSpans(0, result.length(), CodeSpan.class).length);
     }
 
+    @Test public void timestampFollowsTheFinalTableOrListWithoutSharingItsLine() {
+        initialize();
+        MaiNativeMarkdown.Event[][] docs = {
+            document(enter(11), enter(12), enter(14), enter(15), text("项目", 0, null), leave(15),
+                enter(15), text("结果", 0, null), leave(15), leave(14), leave(12),
+                enter(13), enter(14), enter(6), text("长文本", 0, null), leave(6),
+                enter(6), text("完整第二列", 0, null), leave(6), leave(14), leave(13), leave(11)),
+            document(event(1, 10, 0, 1, 1, 0, "", ""), enter(3), enter(1), text("末项", 0, null), leave(1), leave(3), leave(10)),
+            document(enter(9), enter(3), enter(1), text("末项", 0, null), leave(1), leave(3), leave(9))
+        };
+        for (MaiNativeMarkdown.Event[] doc : docs) {
+            android.text.SpannableStringBuilder body = new android.text.SpannableStringBuilder(MarkdownRenderer.project(doc));
+            MarkdownRenderer.appendTimestamp(body, 1000);
+            assertTrue(body.toString(), body.toString().contains("\n· "));
+        }
+        android.text.SpannableStringBuilder paragraph = new android.text.SpannableStringBuilder("正常段落");
+        MarkdownRenderer.appendTimestamp(paragraph, 1000);
+        assertTrue(paragraph.toString().startsWith("正常段落  · "));
+    }
+
     @Test public void eventProjectionKeepsListTaskTableAndCodeMetadata() {
         String literal = "\t  😀𠀀 &amp; <br>\n";
         Document result = MaiMarkdownProjection.document(document(event(1, 10, 0, 4, 1, 0, "", ""),

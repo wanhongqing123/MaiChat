@@ -76,6 +76,16 @@ public final class RemoteIMMediaStore {
 
     /** 普通发送与 Agent/绑定发送复用的 Android 视频元数据和封面准备；调用方在工作线程执行。 */
     public RemoteIMVideoAttachment prepareVideo(File file) throws IOException {
+        return prepareVideo(file, null);
+    }
+
+    RemoteIMVideoAttachment prepareIncomingVideo(File file, String stem) throws IOException {
+        if (!stem.matches("maiim-[a-f0-9]{64}")) throw new IOException("无效的视频标识");
+        return prepareVideo(file, new File(paths.directory(RemoteIMMediaPaths.INCOMING,
+            RemoteIMMediaPaths.VIDEO_COVERS), stem + ".jpg"));
+    }
+
+    private RemoteIMVideoAttachment prepareVideo(File file, File incomingPoster) throws IOException {
         android.media.MediaMetadataRetriever retriever = new android.media.MediaMetadataRetriever();
         android.graphics.Bitmap cover = null;
         File poster = null;
@@ -90,7 +100,8 @@ public final class RemoteIMMediaStore {
                     480, Math.max(1, Math.min(480, height * 480 / width)));
             if (cover == null) cover = retriever.getFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
             if (cover == null) throw new IOException("无法生成视频封面");
-            poster = new File(outgoing(RemoteIMMediaPaths.VIDEO_COVERS), "machine-cover-" + java.util.UUID.randomUUID() + ".jpg");
+            poster = incomingPoster != null ? incomingPoster :
+                new File(outgoing(RemoteIMMediaPaths.VIDEO_COVERS), "machine-cover-" + java.util.UUID.randomUUID() + ".jpg");
             try (FileOutputStream output = new FileOutputStream(poster)) {
                 if (!cover.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, output)) throw new IOException("无法保存视频封面");
             }

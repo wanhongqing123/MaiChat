@@ -20,7 +20,7 @@ final class ChatStartup {
         return context.getSharedPreferences("chat_startup", Context.MODE_PRIVATE);
     }
 
-    static String[] options() { return new String[]{"腾讯 IM（默认）", "MaiIM（仅文字）"}; }
+    static String[] options() { return new String[]{"腾讯 IM（默认）", "MaiIM"}; }
     static int next(Context context) { return KEYS[1].equals(store(context).getString(KEY, KEYS[0])) ? 1 : 0; }
     static void save(Context context, int option) {
         store(context).edit().putString(KEY, KEYS[option]).apply();
@@ -37,11 +37,12 @@ final class ChatStartup {
         return active == StudioNative.MAIIM ? KEYS[1] : active == StudioNative.TENCENT ? KEYS[0] : "";
     }
 
-    static ChatTransport bind(RemoteIMClient account, String login, StudioPhone.Mail mail,
+    static ChatTransport bind(Context context, RemoteIMClient account, String login, StudioPhone.Mail mail,
                               ChatTransport.Receiver events, BooleanSupplier current) {
         switch (active) {
             case StudioNative.TENCENT: return account;
-            case StudioNative.MAIIM: return new MaiIMChat(login, mail, events, current, StudioNative::chatStep);
+            case StudioNative.MAIIM: return new MaiIMChat(login, mail, events, current, StudioNative::chatStep,
+                new MaiIMAttachments(RemoteIMMediaPaths.forApp(context), StudioObjects::transfer, current));
             default: return ChatTransport.UNAVAILABLE;
         }
     }

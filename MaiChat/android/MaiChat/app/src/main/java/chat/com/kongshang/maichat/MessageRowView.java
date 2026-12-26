@@ -91,7 +91,9 @@ final class MessageRowView extends LinearLayout {
         detach(date);
         if (externalDate) {
             date.setText("· " + timestamp(next.createdAtMillis));
-            if (toolSurface) {
+            // A trailing time in the horizontal media row steals a column
+            // from every line of a caption, including whole Markdown tables.
+            if (toolSurface || hasMultilineBody(next)) {
                 LayoutParams layout = new LayoutParams(-2, -2); layout.gravity = Gravity.END;
                 layout.topMargin = dp(4); layout.bottomMargin = dp(8); addView(date, layout);
             } else {
@@ -471,6 +473,14 @@ final class MessageRowView extends LinearLayout {
         for (MessagePresentation.Block block : value.blocks) if (block instanceof MessagePresentation.Text) last = (MessagePresentation.Text) block;
         return last;
     }
+    private static boolean hasMultilineBody(MessagePresentation value) {
+        for (MessagePresentation.Block block : value.blocks) {
+            if (block instanceof MessagePresentation.Text
+                    && ((MessagePresentation.Text) block).raw.indexOf('\n') >= 0) return true;
+        }
+        return false;
+    }
+
     private static boolean compact(MessagePresentation value) {
         MessagePresentation.Text text = lastText(value);
         return value.direction == MessagePresentation.Direction.OUTGOING && inlineDate(value) && text != null

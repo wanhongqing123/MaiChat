@@ -12,6 +12,7 @@ import org.json.JSONObject;
 final class MaiIMChat implements ChatTransport {
     interface Steps { JSONObject call(JSONObject request) throws Exception; }
     private final Steps steps;
+    private final MaiIMAttachments attachments;
     private final String login;
     private final StudioPhone.Mail api;
     private final Receiver receiver;
@@ -21,6 +22,12 @@ final class MaiIMChat implements ChatTransport {
     private boolean warned;
 
     MaiIMChat(String login, StudioPhone.Mail api, Receiver receiver, BooleanSupplier current, Steps steps) {
+        this(login, api, receiver, current, steps, null);
+    }
+
+    MaiIMChat(String login, StudioPhone.Mail api, Receiver receiver, BooleanSupplier current, Steps steps,
+              MaiIMAttachments attachments) {
+        this.attachments = attachments;
         this.steps = steps;
         this.login = login;
         this.api = api;
@@ -34,13 +41,19 @@ final class MaiIMChat implements ChatTransport {
 
     @Override public void sendMessage(RemoteIMMessage m, RemoteIMClient.SendCompletion done) {
         if (!login.equals(m.fromUserId()) || m.direction() != RemoteIMMessage.Direction.OUTGOING
-                || m.quote() != null || m.imageAttachment() != null || m.videoAttachment() != null
-                || m.fileAttachment() != null || m.voiceAttachment() != null || m.approvalDecision() != null
+                || m.approvalRequest() != null || m.approvalDecision() != null
                 || !m.toolCardJson().isEmpty()) {
-            done.onError(-1, "MaiIM 普通聊天暂只支持无引用的文本");
+            done.onError(-1, "MaiIM 不支持此消息类型");
             return;
         }
-        send(m.id(), m.toUserId(), "", "text", m.text(), done);
+        String kind = MaiIMAttachments.kind(m);
+        boolean media = !"text".equals(kind);
+        if (media && (attachments == null || m.quote() != null)) {
+            done.onError(-1, "当前线路不支持此附件或带引用的附件");
+            return;
+        }
+        send(m.id(), m.toUserId(), "", kind, media ? RemoteIMAttachmentCaptionPolicy.caption(m) : m.text(),
+            m.snapshot(), done);
     }
 
     @Override public void sendMessage(RemoteIMGroupMessage m, RemoteIMClient.SendCompletion done) {
@@ -48,7 +61,7 @@ final class MaiIMChat implements ChatTransport {
             done.onError(-1, "群消息身份不匹配");
             return;
         }
-        send(m.id(), "", m.groupId(), "text", m.text(), done);
+        send(m.id(), "", m.groupId(), "text", m.text(), null, done);
     }
 
     private JSONObject post(String op, JSONObject body) throws Exception {
@@ -64,31 +77,54 @@ final class MaiIMChat implements ChatTransport {
             done.onError(-1, "转交消息无效");
             return;
         }
-        send(id, peer, "", "custom", payload, done);
+        send(id, peer, "", "custom", payload, null, done);
     }
 
     private void send(String id, String peer, String group, String kind, String text,
-                      RemoteIMClient.SendCompletion done) {
-        if (id.isEmpty() || peer.isEmpty() == group.isEmpty() || text.trim().isEmpty() || !current.getAsBoolean()) {
+                      RemoteIMMessage draft, RemoteIMClient.SendCompletion done) {
+        boolean media = draft != null && !"text".equals(kind);
+        if (id.isEmpty() || peer.isEmpty() == group.isEmpty() || (!media && text.trim().isEmpty()) || !current.getAsBoolean()) {
             done.onError(-1, "MaiIM 消息或接收方无效");
             return;
         }
         worker.execute(() -> {
             String remote;
             long created;
+            boolean dispatched = false;
             try {
                 JSONObject message = new JSONObject().put("operation", id).put("receiver", peer)
                     .put("group_id", group).put("kind", kind).put("content", text);
+                if (draft != null && draft.quote() != null) {
+                    RemoteIMQuote quote = draft.quote();
+                    message.put("quote", new JSONObject().put("messageID", quote.messageId())
+                        .put("senderID", quote.senderId()).put("digest", quote.digest()).put("kind", quote.kind()));
+                }
+                java.io.File file = media ? attachments.attach(message, draft) : null;
                 JSONObject step = steps.call(new JSONObject().put("action", "start").put("message", message));
-                if (!"send".equals(step.optString("action"))) throw new IOException();
-                JSONObject result = post("send", step.getJSONObject("body"));
-                JSONObject receipt = steps.call(new JSONObject().put("action", "send")
-                    .put("message", message).put("reply", result));
-                if (!"accepted".equals(receipt.optString("action"))) throw new IOException();
-                remote = required(receipt, "id");
-                created = receipt.getLong("created");
+                if ("upload".equals(step.optString("action"))) {
+                    if (file == null) throw new IOException();
+                    JSONObject body = step.getJSONObject("body");
+                    JSONObject ticket = post("upload", body);
+                    step = steps.call(new JSONObject().put("action", "upload").put("message", body).put("reply", ticket));
+                    if ("PUT".equals(step.optString("action"))) {
+                        attachments.upload(step, file);
+                        step = new JSONObject().put("action", "send").put("body", step.getJSONObject("body"));
+                    }
+                }
+                // An accepted operation may be returned directly by upload.
+                // Never issue a second send when the prior outcome is unknown.
+                if ("send".equals(step.optString("action"))) {
+                    JSONObject body = step.getJSONObject("body");
+                    dispatched = true;
+                    JSONObject result = post("send", body);
+                    step = steps.call(new JSONObject().put("action", "send").put("message", body).put("reply", result));
+                }
+                if (!"accepted".equals(step.optString("action"))) throw new IOException();
+                remote = required(step, "id");
+                created = step.getLong("created");
             } catch (Exception failure) {
-                done.onError(-1, "MaiIM 未确认送达，未重发");
+                done.onError(-1, dispatched ? "MaiIM 未确认送达，未重发"
+                    : media ? "MaiIM 附件准备或上传失败，请检查文件和 20 MiB 大小限制" : "MaiIM 消息格式不受支持");
                 return;
             }
             done.onSuccess(remote, created);
@@ -104,10 +140,14 @@ final class MaiIMChat implements ChatTransport {
     private boolean store(JSONObject item) throws Exception {
         // A custom frame requires an authorized protocol handler. Do not
         // display it as text, dispatch it to tools or acknowledge it as saved.
-        boolean custom = "custom".equals(item.opt("kind"));
-        if (!custom && !"text".equals(item.opt("kind"))) return false;
+        String kind = required(item, "kind");
+        boolean custom = "custom".equals(kind);
+        boolean media = kind.matches("image|file|voice|video");
+        if (!media && !custom && !"text".equals(kind)) return false;
+        if (media != item.has("attachment") || (media || custom) && item.has("quote")) return false;
         String id = required(item, "id"), sender = required(item, "sender");
-        String text = required(item, "content");
+        if (!(item.opt("content") instanceof String)) return false;
+        String text = media ? item.getString("content") : required(item, "content");
         long created = item.getLong("created");
         if (created <= 0 || !(item.opt("receiver") instanceof String)
                 || !(item.opt("group_id") instanceof String)) return false;
@@ -118,14 +158,28 @@ final class MaiIMChat implements ChatTransport {
             return receiver.receiveRelay(login, sender, text, created).get(15, TimeUnit.SECONDS);
         }
         if (!group.isEmpty()) {
+            if (media || item.has("quote")) return false;
             RemoteIMGroupMessage incoming = new RemoteIMGroupMessage(null, id, group, sender,
                 text, created, RemoteIMGroupMessage.Status.RECEIVED);
             return receiver.persist(login, incoming, current).get(15, TimeUnit.SECONDS);
         }
         if (!login.equals(peer) || RemoteDesktopSignal.isSignal(text)) return false;
+        if (media) {
+            if (attachments == null) return false;
+            JSONObject ticket = post("download", new JSONObject().put("file_id", required(item, "file_id")));
+            JSONObject step = steps.call(new JSONObject().put("action", "download").put("message", item).put("reply", ticket));
+            RemoteIMMessage ready = attachments.incoming(item, step, login, sender);
+            return current.getAsBoolean() && receiver.persist(ready, current).get(15, TimeUnit.SECONDS);
+        }
         RemoteIMMessage incoming = new RemoteIMMessage(java.util.UUID.randomUUID().toString(), id,
             sender, login, text, RemoteIMMessage.Direction.INCOMING, RemoteIMMessage.Status.RECEIVED,
             created, null, null, null, null, RemoteIMOrigin.HUMAN);
+        if (item.has("quote")) {
+            JSONObject q = item.getJSONObject("quote");
+            String author = required(q, "senderID");
+            if (!author.equals(sender) && !author.equals(login)) return false;
+            incoming.setQuote(new RemoteIMQuote(q.getString("messageID"), author, required(q, "digest"), required(q, "kind")));
+        }
         return receiver.persist(incoming, current).get(15, TimeUnit.SECONDS);
     }
 

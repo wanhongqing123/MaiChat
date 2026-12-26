@@ -163,22 +163,32 @@ public final class MarkdownRenderer {
                 styled.setSpan(new MaiChatTypography.SemiboldSpan(), note.start(), note.end(),
                         Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
-            if (timestamp != null) {
-                while (styled.length() > 0 && Character.isWhitespace(styled.charAt(styled.length() - 1)))
-                    styled.delete(styled.length() - 1, styled.length());
-                int start = styled.length(); styled.append("  · ").append(RemoteIMTimestampFormatter.format(timestamp));
-                styled.setSpan(new android.text.style.ForegroundColorSpan(MaiChatTheme.ACCENT), start, styled.length(),
-                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                styled.setSpan(new android.text.style.AbsoluteSizeSpan(Math.round(MaiChatTypographyTokens.Role.METADATA.points * scaledDensity)), start,
-                        styled.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                styled.setSpan(
-                        new MaiChatTypography.SemiboldSpan(), start, styled.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            }
+            if (timestamp != null) appendTimestamp(styled, timestamp);
             ready = styled;
             cache.put(key, ready);
         }
         return ready;
     }
+    // Use the rendered block spans, not a source-text heuristic. A timestamp
+    // should never participate in the last table row or list item's layout.
+    static void appendTimestamp(android.text.SpannableStringBuilder styled, long timestamp) {
+        while (styled.length() > 0 && Character.isWhitespace(styled.charAt(styled.length() - 1)))
+            styled.delete(styled.length() - 1, styled.length());
+        int end = styled.length();
+        boolean separate = end > 0 && (styled.getSpans(end - 1, end,
+            io.noties.markwon.ext.tables.TableRowSpan.class).length > 0 ||
+            styled.getSpans(end - 1, end, android.text.style.LeadingMarginSpan.class).length > 0);
+        styled.append(separate ? "\n" : "  ");
+        int start = styled.length();
+        styled.append("· ").append(RemoteIMTimestampFormatter.format(timestamp));
+        styled.setSpan(new android.text.style.ForegroundColorSpan(MaiChatTheme.ACCENT), start, styled.length(),
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        styled.setSpan(new android.text.style.AbsoluteSizeSpan(Math.round(
+            MaiChatTypographyTokens.Role.METADATA.points * scaledDensity)), start, styled.length(),
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        styled.setSpan(new MaiChatTypography.SemiboldSpan(), start, styled.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+
     public static void prepare(List<String> sources, BooleanSupplier current, Runnable completion) {
         java.util.List<Presentation> items = new java.util.ArrayList<>();
         for (String text : sources) items.add(new Presentation(text, null));
