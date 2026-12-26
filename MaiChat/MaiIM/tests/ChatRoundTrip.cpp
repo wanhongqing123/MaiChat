@@ -99,6 +99,39 @@ int main() {
         ++queries;
     },error});
     CHECK(queries==7);
+    // Preserve the original AAC bytes and the short voice duration through
+    // admission, delivery, download and a later history read.
+    const auto sample=call("media","sample",J::object());
+    const auto bytes=sample.at("size").get<std::uint64_t>();
+    const auto digest=sample.at("sha256").get<std::string>();
+    unsigned voicePuts=0,voiceGets=0;
+    ChatTransfer audio=[&](const std::string& method,const std::string& url,const std::string& path,
+                            std::uint64_t size,const std::string& sha,std::function<void(bool)> done) {
+        CHECK(size==bytes && sha==digest && path=="private/voice.m4a");
+        CHECK(url.find("https://fixture.oss-test.aliyuncs.com/studio-mail/alice/")==0);
+        if (method=="PUT") ++voicePuts;
+        else { CHECK(method=="GET"); ++voiceGets; }
+        done(call("media",method,{{"url",url},{"size",size},{"sha256",sha}}).at("ok"));
+    };
+    MessageManager speaker(ChatTransport(alice,audio),alice);
+    auto recording=speaker.CreateSoundMessage("private/voice.m4a",1);
+    recording.sizeBytes=bytes;
+    recording.sha256=digest;
+    speaker.SendMessage(recording,"bob","",cb);
+    CHECK(accepted==5 && voicePuts==1);
+    const auto sounds=call("bob","poll",J::object()).at("body").at("messages");
+    CHECK(sounds.size()==1 && sounds[0]["kind"]=="voice" && sounds[0]["attachment"]["duration"]==1);
+    DownloadFile(bob,audio,sounds[0].dump(),"private/voice.m4a",[&](bool ok){CHECK(ok);++downloads;});
+    CHECK(voiceGets==1 && downloads==2);
+    CHECK(call("bob","ack",{{"ids",J::array({sounds[0]["delivery_id"]})}})["statusCode"]==200);
+    target.GetHistoryMessageList({"alice","","",1},{[&](const auto& page){
+        CHECK(page.items.size()==1 && page.items[0].messageID==remote);
+        const auto& item=page.items[0].content;
+        CHECK(item.kind==MessageKind::Sound && item.duration==1 && item.fileName=="voice.m4a");
+        CHECK(item.sizeBytes==bytes && item.sha256==digest);
+        ++queries;
+    },error});
+    CHECK(queries==8);
     GroupManager groups(alice);
     std::string id;
     groups.CreateGroup("My team", {"bob"}, "create-op", {[&](const auto& group){
@@ -110,7 +143,7 @@ int main() {
         CHECK(joined.size()==2 && joined.front().groupID==id);
         ++queries;
     },error});
-    CHECK(queries==8);
+    CHECK(queries==9);
     source.SendMessage(source.CreateTextMessage("team"),"",id,cb);
-    CHECK(accepted==5 && call("bob","poll",J::object())["body"]["messages"][0]["group_id"]==id);
+    CHECK(accepted==6 && call("bob","poll",J::object())["body"]["messages"][0]["group_id"]==id);
 }

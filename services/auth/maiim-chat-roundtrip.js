@@ -12,6 +12,10 @@ const {chatDirectory}=require('./maiim-chat');
 async function run() {
   const db=openSessionSyncStore(':memory:');
   const blobs=new Map();
+  // Optional generated AAC fixture. The SDK and service get metadata only.
+  const sample=process.argv[3]?require('node:fs').readFileSync(process.argv[3]):Buffer.alloc(4096,11);
+  const sha256=b=>require('node:crypto').createHash('sha256').update(b).digest('hex');
+  const voice=new Map();
   const link=(owner,id)=>'https://fixture.oss-test.aliyuncs.com/studio-mail/'+owner+'/'+id+'.bin?fixture';
   const storage={
     upload:(owner,id,size)=>({upload_url:link(owner,id),upload_headers:{'Content-Length':String(size),
@@ -28,10 +32,17 @@ async function run() {
     for await (const line of createInterface({input:child.stdout})) {
       const {user,action,body}=JSON.parse(line);
       let response;
-      if (user==='media') {
+      if (user==='media' && action==='sample') {
+        response={size:sample.length,sha256:sha256(sample)};
+      } else if (user==='media') {
         if (action==='PUT') {
           assert(!blobs.has(body.url));
+          if (body.sha256) voice.set(body.url,Buffer.from(sample));
           blobs.set(body.url,body.size);
+        }
+        if (body.sha256) {
+          assert.equal(sha256(voice.get(body.url)),body.sha256);
+          assert(voice.get(body.url).equals(sample));
         }
         response={ok:blobs.get(body.url)===body.size};
       } else {
@@ -42,8 +53,9 @@ async function run() {
     const [code,signal]=await closed;
     assert.equal(signal,null);
     assert.equal(code,0);
-    assert.equal(blobs.size,1);
-    console.log('MaiIM SDK + SQLite: direct, quote, media, replay, ACK, history, unread, read receipts, group PASS');
+    assert.equal(blobs.size,2);
+    assert.equal(voice.size,1);
+    console.log('MaiIM SDK + SQLite: direct, quote, media, voice, replay, ACK, history, unread, read receipts, group PASS');
   } finally {
     child.stdin.end();
     db.close();
