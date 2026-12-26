@@ -2989,7 +2989,7 @@ void RemoteIMApplicationTest::nativeTrialUsesSameChatEntryAndConfirmsAfterPersis
     auto client = std::make_unique<FakeRemoteIMClient>();
     auto* other = client.get();
     int sends = 0, acks = 0;
-    auto post = [&](std::string op, std::string payload, MaiIM::ChatReply done) {
+    auto post = [&](std::string op, std::string payload, DesktopChatReply done) {
         const auto body = QJsonDocument::fromJson(QByteArray::fromStdString(payload)).object();
         if (op == "send") {
             ++sends;
@@ -3006,15 +3006,24 @@ void RemoteIMApplicationTest::nativeTrialUsesSameChatEntryAndConfirmsAfterPersis
         }
     };
     RemoteIMApplication app("owner", std::move(client), std::make_unique<LocalMessageDatabase>(path),
-                            nullptr, std::move(post));
+                            nullptr, DesktopIMBindings{std::move(post), {}});
     app.connectToService(123456, "unused");
     app.addContact("peer", "Peer");
+    int notifications = 0;
+    const auto token = app.imClient().Events().AddAdvancedMsgListener([&](const IM::ReceivedMessage& item) {
+        QCOMPARE(item.messageID, std::string("mi_in"));
+        QCOMPARE(item.sender, std::string("peer"));
+        QCOMPARE(item.content.text, std::string("back"));
+        ++notifications;
+    });
     app.sendText("one");
     app.sendText("two");
     QCOMPARE(sends, 2);
     QVERIFY(other->lastTextPeerId().isEmpty());
     QTRY_VERIFY_WITH_TIMEOUT(acks > 0, 4000);
     QTRY_COMPARE(app.chatState().messagesWith("peer").size(), 3);
+    QTRY_COMPARE(notifications, 1);
+    app.imClient().Events().RemoveAdvancedMsgListener(token);
     const auto list = app.chatState().messagesWith("peer");
     QVERIFY(std::any_of(list.begin(),list.end(),[](const auto& m){return m.id=="mi_in" && m.text=="back";}));
 }

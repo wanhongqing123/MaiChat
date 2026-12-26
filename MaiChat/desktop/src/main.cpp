@@ -1,3 +1,5 @@
+#include "../../MaiIM/MaiIM.h"
+#include "../../MaiIM/SessionClient.h"
 #include <QJsonDocument>
 // 文件作用：桌面端应用功能；main 负责桌面程序入口、服务初始化和事件循环，本文件给出其实现。
 // 直接依赖：app/RemoteIMApplication.h、auth/DesktopAuthClient.h、logging/AppLog.h。
@@ -223,9 +225,12 @@ int main(int argc, char* argv[]) {
         return 1;
     }
     // Manual trial selection is captured at startup, never changed by a timeout.
-    MaiIM::ChatPost chatPost;
+    DesktopIMBindings imBindings;
+    imBindings.sessions = [](IM::SessionTransport::Handler handler) {
+        return std::make_unique<MaiIM::SessionClient>(std::move(handler));
+    };
     if (chatRoute == MaiIMNative) {
-        chatPost = [&auth](std::string action, std::string body, MaiIM::ChatReply done) {
+        imBindings.post = [&auth](std::string action, std::string body, MaiIM::ChatReply done) {
             auth.chatRequest(QString::fromStdString(action),
                 QJsonDocument::fromJson(QByteArray::fromStdString(body)).object(),
                 [done](int status, QJsonObject result) {
@@ -235,7 +240,7 @@ int main(int argc, char* argv[]) {
     }
     RemoteIMApplication remoteIM(credential.userId,
                                  createDesktopRemoteIMClient(),
-                                 std::move(preparedStorage.store), nullptr, std::move(chatPost));
+                                 std::move(preparedStorage.store), nullptr, std::move(imBindings));
     remoteIM.setAccountProfileProvider([&auth] {
         RemoteIMApplication::AccountProfile profile;
         profile.accountId = auth.maiChatAccountId();
@@ -389,7 +394,10 @@ int main(int argc, char* argv[]) {
     };
     window.show();
     DesktopSessionSyncChannel sessionChannel(auth.sessionSyncSocketUrl(),
-                                             auth.sessionSyncAccessTokenProvider());
+                                             auth.sessionSyncAccessTokenProvider(), nullptr, {},
+                                             [&remoteIM](IM::SessionTransport::Handler handler) {
+        return remoteIM.imClient().CreateSessionTransport(std::move(handler));
+    });
 #ifdef MAICHAT_REMOTE_WEBRTC
     sessionChannel.setDesktopHandler([&window](const QString& from, const QJsonObject& signal) {
         window.acceptDesktopSignal(from, signal);

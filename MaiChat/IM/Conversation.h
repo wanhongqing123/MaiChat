@@ -1,10 +1,11 @@
-#pragma once
+#ifndef MAICHAT_IM_CONVERSATION_H
+#define MAICHAT_IM_CONVERSATION_H
 
-#include "MaiIMMessage.h"
+#include "Message.h"
 #include <vector>
 #include <utility>
 
-namespace MaiIM {
+namespace IM {
 // Returned message identity is distinct from both the outgoing operation ID
 // and the inbox delivery. History reads never advance an ACK or read cursor.
 struct HistoryOption {
@@ -37,30 +38,17 @@ template<class T> struct ValueCallback {
     std::function<void(SendError, const std::string&)> OnError;
 };
 
-using ChatReply = std::function<void(int, std::string)>;
-using ChatPost = std::function<void(std::string, std::string, ChatReply)>;
-
 struct GroupInfo {
     std::string groupID, name;
     std::uint32_t memberCount = 0;
-};
-class GroupManager {
-public:
-    explicit GroupManager(ChatPost post) : post_(std::move(post)) {}
-    void GetJoinedGroupList(ValueCallback<std::vector<GroupInfo>> callback) const;
-    void CreateGroup(const std::string& name, const std::vector<std::string>& members,
-                     const std::string& operation, ValueCallback<GroupInfo> callback) const;
-private:
-    ChatPost post_;
+    bool pendingActivation = false;
+    int unreadCount = -1;
+    std::string activationError;
 };
 
-class ConversationManager {
-public:
-    explicit ConversationManager(ChatPost post) : post_(std::move(post)) {}
-    void GetConversationList(const std::string& cursor, std::uint32_t count,
-                             ValueCallback<Page<Conversation>> callback) const;
-    void GetTotalUnreadMessageCount(ValueCallback<std::uint64_t> callback) const;
-private:
-    ChatPost post_;
-};
+template<class T> void unsupported(const ValueCallback<T>& callback) {
+    if (callback.OnError) callback.OnError(SendError::Unsupported,"unsupported");
 }
+}
+
+#endif

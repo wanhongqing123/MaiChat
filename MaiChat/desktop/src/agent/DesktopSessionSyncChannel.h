@@ -12,10 +12,11 @@
 #include <functional>
 #include <memory>
 
-#include "../../../MaiIM/SessionClient.h"
+#include "../../../IM/SessionTransport.h"
 
 class DesktopSessionSyncChannel final : public QObject {
 public:
+    using Factory = std::function<std::unique_ptr<IM::SessionTransport>(IM::SessionTransport::Handler)>;
     using Completion = std::function<void(const QJsonObject&, const QString&)>;
     using CatalogHandler = std::function<void(const QJsonArray&)>;
     using DeviceHandler = std::function<void(const QJsonArray&)>;
@@ -23,7 +24,7 @@ public:
     using StateHandler = std::function<void()>;
 
     DesktopSessionSyncChannel(QUrl url, std::function<QString()> bearerProvider, QObject* parent = nullptr,
-                              QByteArray trustedCaPem = {});
+                              QByteArray trustedCaPem = {}, Factory factory = {});
     ~DesktopSessionSyncChannel() override;
 
     void setNodesProvider(std::function<QByteArray()> provider) { nodesProvider_ = std::move(provider); }
@@ -43,14 +44,15 @@ private:
     void openConnection(const QString& proxy);
     void sendReauthorization(const QByteArray& token);
     void resetConnection(const QString& error);
-    void consume(MaiIM::SessionTransport::Event event, const QByteArray& bytes);
+    void consume(IM::SessionTransport::Event event, const QByteArray& bytes);
     void failPending(const QString& error);
 
+    const Factory factory_;
     QUrl url_;
     std::function<QString()> bearerProvider_;
     std::function<QByteArray()> nodesProvider_;
     QByteArray trustedCaPem_;
-    std::unique_ptr<MaiIM::SessionTransport> socket_;
+    std::unique_ptr<IM::SessionTransport> socket_;
     QTimer retryTimer_;
     QTimer tokenTimer_;
     QHash<QString, Completion> pending_;

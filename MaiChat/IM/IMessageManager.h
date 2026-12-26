@@ -1,26 +1,27 @@
-#pragma once
+#ifndef MAICHAT_IM_IMESSAGEMANAGER_H
+#define MAICHAT_IM_IMESSAGEMANAGER_H
 
-#include "MaiIMConversation.h"
-#include <atomic>
+#include "Conversation.h"
 #include <memory>
-#include <utility>
 #include <mutex>
+#include <random>
 
-namespace MaiIM {
-
-// The host binds one authorized adapter before dispatch. There is deliberately
-// no fallback callback: even a timeout can mean the peer accepted the message.
-class MessageManager final {
+namespace IM {
+// Feature code can create content independently of the login and recipient.
+// Provider-specific wire encoding, account state and I/O stay below this API.
+class IMessageManager {
 public:
-    using Transport = std::function<void(const OutgoingMessage&, SendCallback)>;
-    explicit MessageManager(Transport transport, ChatPost queries = {})
-        : transport_(std::move(transport)), queries_(std::move(queries)) {}
-
-    void GetHistoryMessageList(const HistoryOption& option, ValueCallback<Page<ReceivedMessage>> callback) const;
-    void SendMessageReadReceipts(const std::string& receiver, const std::string& groupID,
-                                 const std::string& through, ValueCallback<bool> callback) const;
-    void GetMessageReadReceipts(const std::vector<std::string>& ids,
-                                ValueCallback<std::vector<MessageReadReceipt>> callback) const;
+    virtual ~IMessageManager() = default;
+    virtual std::string SendMessage(MessageDraft draft, std::string receiver, std::string groupID,
+                                    SendCallback callback) const = 0;
+    virtual bool SupportsReadReceiptsFor(const std::string&) const { return false; }
+    virtual void GetHistoryMessageList(const HistoryOption&, ValueCallback<Page<ReceivedMessage>> cb) const {
+        unsupported(cb);
+    }
+    virtual void SendMessageReadReceipts(const std::string&, const std::string&, const std::string&,
+                                         ValueCallback<bool> cb) const { unsupported(cb); }
+    virtual void GetMessageReadReceipts(const std::vector<std::string>&,
+                                        ValueCallback<std::vector<MessageReadReceipt>> cb) const { unsupported(cb); }
 
     static MessageDraft CreateTextMessage(std::string text) {
         MessageDraft draft;
@@ -66,11 +67,19 @@ public:
         return message;
     }
 
-    // As in V2TIM, set exactly one of receiver and groupID. Adapters must
+};
+
+// Reusable implementation for providers that take one asynchronous send
+// operation. No HTTP details, SDK handles or provider selection in this class.
+class MessageManager : public IMessageManager {
+public:
+    using Transport = std::function<void(const OutgoingMessage&, SendCallback)>;
+    explicit MessageManager(Transport transport) : transport_(std::move(transport)) {}
+    // Set exactly one of receiver and groupID. Adapters must
     // copy any request data needed after they return. Callback copies share
     // a terminal guard even across synchronous errors and late completions.
     std::string SendMessage(MessageDraft message, std::string receiver, std::string groupID,
-                     SendCallback callback) const {
+                     SendCallback callback) const override {
         if (receiver.empty() == groupID.empty() || !valid(message)) {
             if (callback.OnError) callback.OnError(SendError::InvalidArgument, "invalid_message");
             return {};
@@ -107,7 +116,11 @@ public:
         return id;
     }
 private:
-    static std::string NewMessageID();
+    static std::string NewMessageID() {
+        // A transport correlation ID is not an account credential.
+        static thread_local std::mt19937_64 generator{std::random_device{}()};
+        return std::to_string(generator()) + "-" + std::to_string(generator());
+    }
     static bool valid(const MessageDraft& m) {
         if (m.quote && (m.kind != MessageKind::Text || m.quote->senderID.empty() || m.quote->digest.empty()))
             return false;
@@ -127,6 +140,7 @@ private:
         return false;
     }
     Transport transport_;
-    ChatPost queries_;
 };
 }
+
+#endif

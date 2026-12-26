@@ -1,11 +1,12 @@
-#pragma once
+#ifndef MAICHAT_IM_MESSAGE_H
+#define MAICHAT_IM_MESSAGE_H
 
 #include <cstdint>
 #include <functional>
 #include <string>
 #include <optional>
 
-namespace MaiIM {
+namespace IM {
 
 // A draft can be created before a conversation is selected. Binary custom
 // data is length-delimited. No provider identifier or Session address here.
@@ -25,7 +26,9 @@ struct MessageDraft {
     bool captionAbove = false;
     std::optional<Quote> quote;
     std::uint32_t duration = 0;
-    std::string videoType, snapshotPath;
+    std::string videoType, snapshotPath, snapshotType;
+    std::uint64_t snapshotBytes = 0;
+    int snapshotWidth = 0, snapshotHeight = 0;
     // Supplied by the file owner off the UI thread. Local paths never go on the wire.
     std::uint64_t sizeBytes = 0;
     std::string sha256;
@@ -52,3 +55,5 @@ struct OutgoingMessage {
     std::string groupID;
 };
 }
+
+#endif

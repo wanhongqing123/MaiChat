@@ -9,7 +9,7 @@
 #include <map>
 #include <mutex>
 #include <regex>
-#include <random>
+#include <atomic>
 #include <set>
 #include <utility>
 #include <string_view>
@@ -437,11 +437,6 @@ extern "C" char* maiim_chat_create(const char* operation, const char* receiver, 
     } catch (...) { return nullptr; }
 }
 
-std::string MaiIM::MessageManager::NewMessageID() {
-    // A transport correlation ID is not an account credential.
-    static thread_local std::mt19937_64 generator{std::random_device{}()};
-    return std::to_string(generator()) + "-" + std::to_string(generator());
-}
 
 namespace {
 bool chatFile(const J& info) {

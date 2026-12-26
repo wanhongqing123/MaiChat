@@ -21,18 +21,22 @@ MAX_BYTES = 64 * 1024 * 1024
 
 
 def public_header():
-    """Expand only SDK-local API headers, once, for the five-file binary distribution."""
+    """Expand the SDK and the portable public contracts once, for the five-file binary distribution."""
     seen = set()
 
-    def expand(name):
-        if name in seen:
-            return ''
-        seen.add(name)
-        code = (SOURCE / name).read_text(encoding='utf-8')
-        code = code.replace('#pragma once\n', '')
-        return re.sub(r'^#include "(MaiIM[A-Za-z]*[.]h)"$', lambda m: expand(m[1]), code, flags=re.M)
+    roots = (SOURCE, SOURCE.parent / 'IM')
 
-    return ('#pragma once\n' + expand('MaiIM.h')).encode('utf-8')
+    def expand(path):
+        path = path.resolve()
+        if path.parent not in roots or path.suffix != '.h':
+            raise ValueError('unexpected SDK header')
+        if path in seen:
+            return ''
+        seen.add(path)
+        code = path.read_text(encoding='utf-8').replace('#pragma once\n', '')
+        return re.sub(r'^#include "([^"]+)"$', lambda m: expand(path.parent / m[1]), code, flags=re.M)
+
+    return ('#pragma once\n' + expand(SOURCE / 'MaiIM.h')).encode('utf-8')
 
 
 def common_bytes(name):
@@ -72,7 +76,7 @@ def directory(tag):
 
 def revision():
     # Bind the library to the checkout actually built, even before creating a tag.
-    subprocess.run(['git', 'diff', '--quiet', 'HEAD', '--', 'MaiChat/MaiIM', 'MaiChat/VERSION',
+    subprocess.run(['git', 'diff', '--quiet', 'HEAD', '--', 'MaiChat/IM', 'MaiChat/MaiIM', 'MaiChat/VERSION',
                     'MaiChat/MaiChatVersion.cmake', 'LICENSE',
                     'MaiAgent/third_party/nlohmann/json.hpp'], cwd=ROOT, check=True)
     return subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()

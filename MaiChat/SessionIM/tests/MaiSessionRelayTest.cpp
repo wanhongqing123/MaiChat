@@ -1,6 +1,6 @@
 // Offline contract only. No cross-account production grant or provider login.
 #include "../MaiSessionRelay.h"
-#include "../../MaiIM/MaiIMMessageManager.h"
+#include "../../IM/IMessageManager.h"
 #include <stdexcept>
 #include <tuple>
 #include <set>
@@ -57,8 +57,8 @@ int main() {
     std::set<std::tuple<std::string, std::string, std::string>> claimed;
     int calls = 0, accepted = 0, executions = 0;
     for (auto route : {MaiIMNative, MaiIMTencent}) {
-        MaiIM::MessageManager manager([&](const MaiIM::OutgoingMessage& msg, MaiIM::SendCallback cb) {
-            CHECK(msg.receiver == "B" && msg.groupID.empty() && msg.message.kind == MaiIM::MessageKind::Custom);
+        IM::MessageManager manager([&](const IM::OutgoingMessage& msg, IM::SendCallback cb) {
+            CHECK(msg.receiver == "B" && msg.groupID.empty() && msg.message.kind == IM::MessageKind::Custom);
             ++calls;
             d.actual = route;
             d.requestID = msg.message.data;

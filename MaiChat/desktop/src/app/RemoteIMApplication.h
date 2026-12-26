@@ -14,7 +14,7 @@
 #include <vector>
 
 #include "im/RemoteIMClient.h"
-#include "../../../MaiIM/MaiIMChat.h"
+#include "im/DesktopIMBindings.h"
 #include "model/ChatState.h"
 #include "storage/LocalMessageDatabase.h"
 
@@ -77,7 +77,7 @@ public:
     RemoteIMApplication(QString ownerUserId,
                         std::unique_ptr<RemoteIMClient> client,
                         std::unique_ptr<LocalMessageDatabase> database = nullptr,
-                        QObject* parent = nullptr, MaiIM::ChatPost post = {});
+                        QObject* parent = nullptr, DesktopIMBindings bindings = {});
     ~RemoteIMApplication() override;
 
     const ChatState& chatState() const;
@@ -86,6 +86,7 @@ public:
     // succeeds. Storage failures use the existing errorMessage channel.
     bool localMetadataReady() const { return !database_ || localMetadataReady_; }
     RemoteIMClient& client();
+    IM::IIMClient& imClient() { return *im_; }
     // Only the foreground conversation may advance its account read cursor.
     void markVisibleConversationRead(const QString& peer, const QString& group);
     // Receivers validate the share, claim it durably and only then return true.
@@ -366,14 +367,8 @@ private:
     void bindClientSignals();
     // 不计红点的投递（live=false）与实时推送（live=true，新入站消息计红点）
     // 的统一入库入口：upsert 联系人、按 id 去重落库、并入内存。
-    void pollChat(QString cursor = {});
     CustomReceiver customReceiver_;
-    QSet<QString> chatDownloads_;
     QHash<QString, QString> visibleReadThrough_;
-    // Immutable constructor bindings. No runtime provider setter.
-    const MaiIM::ChatPost chatPost_;
-    const MaiIM::MessageManager::Transport chatTransport_;
-    MaiIM::MessageManager::Transport makeChatTransport();
     void ingestMessages(const QList<RemoteIMMessage>& messages, bool live,
                         std::shared_ptr<const QHash<QString, quint64>> peerEpochs = {},
                         std::function<void(bool)> committed = {});
@@ -469,6 +464,8 @@ private:
     QSet<QString> joinedGroupIds_;
     QString selectedGroupId_;
     std::unique_ptr<RemoteIMClient> client_;
+    IM::MessageEvents events_;
+    std::unique_ptr<IM::IIMClient> im_;
     // Workers retain the original FULLMUTEX connection only to open an independent
     // reader. Destruction cannot turn a queued request into a reopen of a new path.
     std::shared_ptr<LocalMessageDatabase> database_;

@@ -2,7 +2,8 @@ cmake_minimum_required(VERSION 3.22)
 include("${CMAKE_CURRENT_LIST_DIR}/../MaiChatVersion.cmake")
 project(MaiIM VERSION ${MAICHAT_RELEASE_VERSION} LANGUAGES CXX)
 
-set(MAIIM_API MaiIM.h MaiIMC.h MaiIMMessage.h MaiIMConversation.h MaiIMMessageManager.h MaiIMChat.h MaiIMStudioClient.h)
+set(MAIIM_API MaiIM.h MaiIMC.h ../IM/Message.h ../IM/Conversation.h ../IM/IMessageManager.h
+    ../IM/IConversationManager.h ../IM/IGroupManager.h MaiIMChat.h MaiIMStudioClient.h)
 add_library(MaiIM STATIC MaiIM.cpp ${MAIIM_API})
 add_library(MaiIM::MaiIM ALIAS MaiIM)
 target_compile_features(MaiIM PUBLIC cxx_std_17)
