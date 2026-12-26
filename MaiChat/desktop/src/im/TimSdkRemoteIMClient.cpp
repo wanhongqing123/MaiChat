@@ -37,6 +37,7 @@
 
 namespace {
 
+constexpr int kMessageSendSuccess = 2;  // TIMMsgStatus::kTIMMsg_SendSucc
 constexpr int kConversationTypeC2C = 1;
 constexpr int kConversationTypeGroup = 2;
 constexpr int kGroupTypeWork = 1;
@@ -604,6 +605,7 @@ void TimSdkRemoteIMClient::connectToService(int sdkAppId, const QString& userId,
     peerProfileAvatarUrls_.clear();
     sdkAppId_ = static_cast<quint64>(sdkAppId);
     historyAnchors_.clear();
+    receiptTargets_.clear();
     const quint64 profileSession = ++profileSession_;
     metadataIngress_ = std::make_shared<MetadataIngress>();
     metadataIngress_->generation = profileSession;
@@ -699,6 +701,7 @@ void TimSdkRemoteIMClient::disconnectFromService(RemoteIMCompletion completion) 
     mai_download_cancel_request(downloadsCanceled_.get());
     // Revoke old completions before any SDK cleanup can reenter the owner loop.
     historyAnchors_.clear();
+    receiptTargets_.clear();
     ++profileSession_;
     friendAvatarUrls_.clear();
     peerProfileAvatarUrls_.clear();
@@ -1836,6 +1839,7 @@ void TimSdkRemoteIMClient::handleIncomingMessage(const QJsonObject& message) {
         } else if (custom.size() <= 10000) emit studioReceived(currentUserId_, sender, custom, {}, {}, 0);
         return;
     }
+    if (message["message_need_read_receipt"].toBool()) rememberReceiptTarget(message);
     if (message.value(QStringLiteral("message_conv_type")).toInt() == kConversationTypeGroup) {
         const QString groupId = message.value(QStringLiteral("message_conv_id")).toString().trimmed();
         if (groupId.isEmpty()) return;
@@ -2469,6 +2473,155 @@ template<class T>
 void queryFailed(const IM::ValueCallback<T>& cb,IM::SendError error=IM::SendError::Unavailable) {
     if (cb.OnError) cb.OnError(error,error==IM::SendError::InvalidArgument?"invalid_cursor":"query_failed");
 }
+}
+
+void TimSdkRemoteIMClient::rememberReceiptTarget(const QJsonObject& raw) {
+    const int type = raw["message_conv_type"].toInt();
+    const QString room = raw["message_conv_id"].toString();
+    if (!connected_ || !api_->hasReceiptAPI() || room.isEmpty() ||
+        (type != kConversationTypeC2C && type != kConversationTypeGroup) ||
+        raw["message_has_sent_receipt"].toBool() || raw["message_is_from_self"].toBool() ||
+        raw["message_sender"] == currentUserId_ || raw["message_msg_id"].toString().isEmpty()) return;
+    const auto preview = historyPreview(raw, type, room, currentUserId_);
+    if (!preview || supportsReadReceipt(preview->messageID)) return;
+    receiptTargets_.insert(QString::fromStdString(preview->messageID), new ReceiptTarget{room, type});
+}
+
+bool TimSdkRemoteIMClient::supportsReadReceipt(const std::string& id) const {
+    return connected_ && !receiptTargets_.isEmpty() && receiptTargets_.contains(QString::fromStdString(id));
+}
+
+// TIM requires full local SDK messages, not MaiChat's per-element identifiers.
+// Look up only this request and never pass the rows through live ingestion.
+void TimSdkRemoteIMClient::resolveReceiptMessages(const std::vector<std::string>& ids, bool outgoing,
+                                                  IM::ValueCallback<QJsonArray> cb) {
+    if (!connected_) return queryFailed(cb);
+    if (!api_->hasReceiptAPI()) return IM::unsupported(cb);
+    if (ids.empty() || ids.size() > 100) return queryFailed(cb, IM::SendError::InvalidArgument);
+    QJsonArray lookup;
+    for (const auto& id : ids) {
+        const auto local = QString::fromStdString(id);
+        const auto split = local.lastIndexOf('#');
+        if (split <= 0 || split > 512 || lookup.contains(local.left(split)))
+            return queryFailed(cb, IM::SendError::InvalidArgument);
+        lookup.append(local.left(split));
+    }
+    const QPointer<TimSdkRemoteIMClient> self(this);
+    const auto generation = profileSession_;
+    api_->receiptRequest(TimSdkApi::ReceiptOperation::Find, QString::fromUtf8(QJsonDocument(lookup).toJson(QJsonDocument::Compact)),
+        [=](int code, const QString&, const QString& data) {
+            if (!self) return;
+            QMetaObject::invokeMethod(self, [=] {
+                if (!self || !self->connected_ || generation != self->profileSession_) return;
+                const auto rows = QJsonDocument::fromJson(data.toUtf8()).array();
+                if (code || rows.size() != lookup.size()) return queryFailed(cb);
+                QHash<QString, QJsonObject> byID;
+                const auto room = rows.first().toObject()["message_conv_id"].toString();
+                const int type = rows.first().toObject()["message_conv_type"].toInt();
+                if (room.isEmpty() || (type != kConversationTypeC2C && type != kConversationTypeGroup))
+                    return queryFailed(cb);
+                for (const auto& row : rows) {
+                    const auto raw = row.toObject();
+                    const auto sender = raw["message_sender"].toString();
+                    if (raw["message_conv_id"] != room || raw["message_conv_type"] != type ||
+                        raw["message_status"].toInt() != kMessageSendSuccess || sender.isEmpty() ||
+                        (sender == self->currentUserId_) != outgoing ||
+                        raw["message_is_from_self"].toBool() != outgoing ||
+                        !raw["message_need_read_receipt"].toBool()) return queryFailed(cb);
+                    const auto preview = historyPreview(raw, type, room, self->currentUserId_);
+                    if (!preview || raw["message_msg_id"].toString().isEmpty()) return queryFailed(cb);
+                    byID.insert(QString::fromStdString(preview->messageID), raw);
+                }
+                QJsonArray ordered;
+                for (const auto& id : ids) {
+                    const auto key = QString::fromStdString(id);
+                    if (!byID.contains(key)) return queryFailed(cb, IM::SendError::InvalidArgument);
+                    ordered.append(byID.value(key));
+                }
+                if (cb.OnSuccess) cb.OnSuccess(ordered);
+            });
+        });
+}
+
+void TimSdkRemoteIMClient::sendReadReceipts(const std::string& peer, const std::string& group,
+                                            const std::string& through, IM::ValueCallback<bool> cb) {
+    if (peer.empty() == group.empty()) return queryFailed(cb, IM::SendError::InvalidArgument);
+    if (!connected_ || !api_->hasReceiptAPI()) return IM::unsupported(cb);
+    const auto room = QString::fromStdString(group.empty() ? peer : group);
+    const int type = group.empty() ? kConversationTypeC2C : kConversationTypeGroup;
+    // This provider acknowledges individual requested messages. Do not
+    // synthesize receipts for history or clear a conversation's unread count.
+    const auto key = QString::fromStdString(through);
+    const auto* target = receiptTargets_.object(key);
+    if (!target || target->room != room || target->type != type)
+        return queryFailed(cb, IM::SendError::InvalidArgument);
+    const QPointer<TimSdkRemoteIMClient> self(this);
+    const auto generation = profileSession_;
+    resolveReceiptMessages({through}, false, {[=](const QJsonArray& messages) {
+        const auto raw = messages.first().toObject();
+        if (raw["message_conv_id"] != room || raw["message_conv_type"] != type)
+            return queryFailed(cb, IM::SendError::InvalidArgument);
+        const auto complete = [=](int code, const QString&, const QString&) {
+            if (!self) return;
+            QMetaObject::invokeMethod(self, [=] {
+                if (!self || !self->connected_ || generation != self->profileSession_) return;
+                if (code) return queryFailed(cb);
+                self->receiptTargets_.remove(key);
+                if (cb.OnSuccess) cb.OnSuccess(true);
+            });
+        };
+        if (raw["message_has_sent_receipt"].toBool()) return complete(0, {}, {});
+        self->api_->receiptRequest(TimSdkApi::ReceiptOperation::Send,
+            QString::fromUtf8(QJsonDocument(messages).toJson(QJsonDocument::Compact)), complete);
+    }, cb.OnError});
+}
+
+void TimSdkRemoteIMClient::queryReadReceipts(const std::vector<std::string>& ids,
+                                             IM::ValueCallback<std::vector<IM::MessageReadReceipt>> cb) {
+    const QPointer<TimSdkRemoteIMClient> self(this);
+    const auto generation = profileSession_;
+    resolveReceiptMessages(ids, true, {[=](const QJsonArray& messages) {
+        const auto room = messages.first().toObject()["message_conv_id"].toString();
+        const int type = messages.first().toObject()["message_conv_type"].toInt();
+        QStringList sdkIDs;
+        for (const auto& message : messages) sdkIDs.append(message.toObject()["message_msg_id"].toString());
+        self->api_->receiptRequest(TimSdkApi::ReceiptOperation::Query,
+            QString::fromUtf8(QJsonDocument(messages).toJson(QJsonDocument::Compact)),
+            [=](int code, const QString&, const QString& data) {
+                if (!self) return;
+                QMetaObject::invokeMethod(self, [=] {
+                    if (!self || !self->connected_ || self->profileSession_ != generation) return;
+                    const auto rows = QJsonDocument::fromJson(data.toUtf8()).array();
+                    if (code || rows.size() != sdkIDs.size()) return queryFailed(cb);
+                    std::vector<IM::MessageReadReceipt> receipts(ids.size());
+                    for (const auto& value : rows) {
+                        const auto row = value.toObject();
+                        const auto index = sdkIDs.indexOf(row["msg_receipt_msg_id"].toString());
+                        // An empty SDK id describes the whole conversation. Do not
+                        // turn that into a per-message read timestamp.
+                        if (index < 0 || !receipts[index].messageID.empty() ||
+                            row["msg_receipt_conv_type"] != type || row["msg_receipt_conv_id"] != room)
+                            return queryFailed(cb);
+                        auto& receipt = receipts[index];
+                        receipt.messageID = ids[index];
+                        if (type == kConversationTypeGroup) {
+                            const auto count = row["msg_receipt_read_count"].toInteger(-1);
+                            if (count < 0) return queryFailed(cb);
+                            receipt.readCount = count;
+                        } else {
+                            if (!row["msg_receipt_is_peer_read"].isBool()) return queryFailed(cb);
+                            const auto time = row.value("msg_receipt_time_stamp");
+                            const auto seconds = time.isUndefined() ? 0 : time.toInteger(-1);
+                            if (seconds < 0 || seconds > std::numeric_limits<qint64>::max() / 1000)
+                                return queryFailed(cb);
+                            receipt.readCount = row["msg_receipt_is_peer_read"].toBool() ? 1 : 0;
+                            if (receipt.readCount) receipt.readAtMillis = seconds * 1000;
+                        }
+                    }
+                    if (cb.OnSuccess) cb.OnSuccess(receipts);
+                });
+            });
+    }, cb.OnError});
 }
 
 void TimSdkRemoteIMClient::queryHistory(const IM::HistoryOption& option,

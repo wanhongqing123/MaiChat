@@ -81,6 +81,11 @@ public:
     virtual void queryHistory(const IM::HistoryOption&, IM::ValueCallback<IM::Page<IM::ReceivedMessage>> cb) {
         IM::unsupported(cb);
     }
+    virtual bool supportsReadReceipt(const std::string&) const { return false; }
+    virtual void sendReadReceipts(const std::string&, const std::string&, const std::string&,
+                                  IM::ValueCallback<bool> cb) { IM::unsupported(cb); }
+    virtual void queryReadReceipts(const std::vector<std::string>&,
+                                   IM::ValueCallback<std::vector<IM::MessageReadReceipt>> cb) { IM::unsupported(cb); }
     virtual void queryConversations(const std::string&, std::uint32_t, IM::ValueCallback<IM::Page<IM::Conversation>> cb) {
         IM::unsupported(cb);
     }

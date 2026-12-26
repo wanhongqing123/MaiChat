@@ -45,6 +45,8 @@ public:
     int deleteConversation(const QString& conversationId,
                            int conversationType,
                            TimSdkCompletion completion) override;
+    bool hasReceiptAPI() const override { return findMessages_ && sendReceipts_ && getReceipts_; }
+    int receiptRequest(ReceiptOperation, const QString&, TimSdkCompletion) override;
     int getMessageList(const QString& conversationId,
                        int conversationType,
                        const QString& jsonRequest,
@@ -78,7 +80,7 @@ private:
     using GetUserProfilesFn = int (*)(const char* request, NativeCompletion completion, const void* userData);
     using SetSelfInfoUpdatedFn = void (*)(NativeReceiveMessages callback, const void* userData);
     using DeleteFriendFn = int (*)(const char* jsonRequest, NativeCompletion completion, const void* userData);
-    using FriendOperationFn = int (*)(const char* jsonRequest, NativeCompletion completion,
+    using JsonOperationFn = int (*)(const char* jsonRequest, NativeCompletion completion,
                                      const void* userData);
     using DeleteConversationFn = int (*)(const char* conversationId,
                                          int conversationType,
@@ -100,7 +102,7 @@ private:
     static void selfInfoUpdated(const char* profile, const void* userData);
     static void conversationEvent(int event, const char* jsonConversations, const void* userData);
     int completeIfImmediateFailure(int result, TimSdkCompletion completion);
-    int callFriendApi(FriendOperationFn function, const QString& jsonRequest,
+    int callJsonApi(JsonOperationFn function, const QString& jsonRequest,
                       TimSdkCompletion completion);
 
     QLibrary library_;
@@ -118,13 +120,16 @@ private:
     CleanConversationUnreadFn cleanConversationUnread_ = nullptr;
     GetFriendListFn getFriendList_ = nullptr;
     GetUserProfilesFn getUserProfiles_ = nullptr;
-    FriendOperationFn modifySelfProfile_ = nullptr;
+    JsonOperationFn modifySelfProfile_ = nullptr;
     SetSelfInfoUpdatedFn setSelfInfoUpdated_ = nullptr;
     DeleteFriendFn deleteFriend_ = nullptr;
-    FriendOperationFn addFriend_ = nullptr;
-    FriendOperationFn getFriendApplications_ = nullptr;
-    FriendOperationFn decideFriendApplication_ = nullptr;
+    JsonOperationFn addFriend_ = nullptr;
+    JsonOperationFn getFriendApplications_ = nullptr;
+    JsonOperationFn decideFriendApplication_ = nullptr;
     DeleteConversationFn deleteConversation_ = nullptr;
+    JsonOperationFn findMessages_ = nullptr;
+    JsonOperationFn sendReceipts_ = nullptr;
+    JsonOperationFn getReceipts_ = nullptr;
     GetMessageListFn getMessageList_ = nullptr;
     AddReceiveMessagesFn addReceiveMessages_ = nullptr;
     RemoveReceiveMessagesFn removeReceiveMessages_ = nullptr;

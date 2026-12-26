@@ -81,6 +81,13 @@ public:
     virtual int deleteConversation(const QString& conversationId,
                                    int conversationType,
                                    TimSdkCompletion completion) = 0;
+    // Optional SDK symbols. Legacy runtimes still support ordinary chat.
+    enum class ReceiptOperation { Find, Send, Query };
+    virtual bool hasReceiptAPI() const { return false; }
+    virtual int receiptRequest(ReceiptOperation, const QString&, TimSdkCompletion completion) {
+        if (completion) completion(-1, QStringLiteral("Receipt API unavailable"), {});
+        return -1;
+    }
     virtual int getMessageList(const QString& conversationId,
                                int conversationType,
                                const QString& jsonRequest,

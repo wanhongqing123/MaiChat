@@ -179,6 +179,22 @@ public:
         return deleteConversationCode;
     }
 
+    bool receiptAvailable = false;
+    QJsonArray found, receiptRows, receiptsSent;
+    TimSdkCompletion heldLookup;
+    bool holdLookup = false;
+    bool hasReceiptAPI() const override { return receiptAvailable; }
+    int receiptRequest(ReceiptOperation op, const QString& json, TimSdkCompletion completion) override {
+        if (op == ReceiptOperation::Find && holdLookup) {
+            heldLookup = std::move(completion);
+            return 0;
+        }
+        if (op == ReceiptOperation::Send) receiptsSent = QJsonDocument::fromJson(json.toUtf8()).array();
+        const auto rows = op == ReceiptOperation::Find ? found : receiptRows;
+        completion(0, {}, QString::fromUtf8(QJsonDocument(rows).toJson()));
+        return 0;
+    }
+
     int getMessageList(const QString& conversationId,
                        int conversationType,
                        const QString& jsonRequest,
@@ -302,6 +318,7 @@ private slots:
     void studioPacketsBypassOrdinaryHistory();
     void customC2CUsesAuthenticatedSenderAndBypassesChat();
     void commonQueriesAreScopedAndNeverDeliverHistory();
+    void receiptsStayInOneConversationAndLogin();
     void sendsImageWithTextAsSingleMultiElemMessage();
     void explainsTencentMediaSizeErrors();
     void sendsVideoWithEverySdkRequiredField();
@@ -2388,6 +2405,81 @@ void TimSdkRemoteIMClientTest::customC2CUsesAuthenticatedSenderAndBypassesChat()
     QCOMPARE(custom.first()[0].toString(),"peer");
     QCOMPARE(custom.first()[1].toByteArray(),data);
     QVERIFY(chat.isEmpty());
+}
+
+void TimSdkRemoteIMClientTest::receiptsStayInOneConversationAndLogin() {
+    auto api = std::make_unique<FakeTimSdkApi>();
+    auto* fake = api.get();
+    TimSdkRemoteIMClient client(std::move(api));
+    client.connectToService(123456, "owner", "test-sig", {});
+    QJsonObject message{{"message_conv_id","peer"},{"message_conv_type",1},{"message_status",2},
+                        {"message_sender","peer"},{"message_is_from_self",false},{"message_msg_id","incoming"},
+                        {"message_elem_array",QJsonArray{QJsonObject{{"elem_type",0},{"text_elem_content","read"}}}}};
+    int errors = 0, sends = 0, reads = 0;
+    const auto failed = [&](IM::SendError, const std::string&) { ++errors; };
+    client.queryReadReceipts({"sent#0"}, {{}, [&](IM::SendError error, const auto&) {
+        QVERIFY(error == IM::SendError::Unsupported); ++errors;
+    }});
+    QCOMPARE(errors, 1);
+    fake->receiptAvailable = true;
+    fake->emitMessages({message});
+    QVERIFY(!client.supportsReadReceipt("incoming#0"));
+    message["message_need_read_receipt"] = true;
+    fake->found = {message};
+    fake->historyPayload = QString::fromUtf8(QJsonDocument(fake->found).toJson());
+    client.queryHistory({"peer","",{},10}, {{}, failed});
+    QVERIFY(!client.supportsReadReceipt("incoming#0"));
+    fake->emitMessages({message});
+    QTRY_VERIFY(client.supportsReadReceipt("incoming#0"));
+    client.sendReadReceipts("other", "", "incoming#0", {{},failed});
+    QCOMPARE(errors, 2);
+    QVERIFY(fake->receiptsSent.isEmpty());
+    client.sendReadReceipts("peer", "", "incoming#0", {[&](bool ok) { if (ok) ++sends; },failed});
+    QCOMPARE(sends, 1);
+    QCOMPARE(fake->receiptsSent, fake->found);
+    QVERIFY(!client.supportsReadReceipt("incoming#0"));
+    message["message_sender"] = "owner";
+    message["message_is_from_self"] = true;
+    message["message_msg_id"] = "sent";
+    fake->found = {message};
+    QJsonObject receipt{{"msg_receipt_conv_id","peer"},{"msg_receipt_conv_type",1},{"msg_receipt_msg_id","sent"},
+                        {"msg_receipt_is_peer_read",true},{"msg_receipt_time_stamp",1700000000}};
+    fake->receiptRows = {receipt};
+    client.queryReadReceipts({"sent#0"}, {[&](const auto& rows) {
+        QCOMPARE(rows.size(), size_t(1));
+        QCOMPARE(rows.front().messageID, std::string("sent#0"));
+        QCOMPARE(rows.front().readAtMillis, 1700000000000LL);
+        QCOMPARE(rows.front().readCount, 1u);
+        ++reads;
+    },failed});
+    QCOMPARE(reads, 1);
+    receipt["msg_receipt_msg_id"] = "";
+    fake->receiptRows = {receipt};
+    client.queryReadReceipts({"sent#0"}, {{},failed});
+    QCOMPARE(errors, 3);
+    auto group = message;
+    group["message_conv_type"] = 2;
+    group["message_conv_id"] = "team";
+    group["message_msg_id"] = "group";
+    fake->found = {message, group};
+    client.queryReadReceipts({"sent#0","group#0"}, {{},failed});
+    QCOMPARE(errors, 4);
+    fake->found = {group};
+    fake->receiptRows = {QJsonObject{{"msg_receipt_conv_id","team"},{"msg_receipt_conv_type",2},
+                                      {"msg_receipt_msg_id","group"},{"msg_receipt_read_count",5}}};
+    client.queryReadReceipts({"group#0"}, {[&](const auto& rows) {
+        QCOMPARE(rows.front().readCount, 5u);
+        QCOMPARE(rows.front().readAtMillis, 0LL);
+        ++reads;
+    },failed});
+    QCOMPARE(reads, 2);
+    fake->holdLookup = true;
+    client.queryReadReceipts({"group#0"}, {[&](const auto&) { ++reads; },failed});
+    QVERIFY(fake->heldLookup);
+    client.disconnectFromService({});
+    fake->heldLookup(0, {}, QString::fromUtf8(QJsonDocument(fake->found).toJson()));
+    QCOMPARE(reads, 2);
+    QCOMPARE(errors, 4);
 }
 
 void TimSdkRemoteIMClientTest::commonQueriesAreScopedAndNeverDeliverHistory() {

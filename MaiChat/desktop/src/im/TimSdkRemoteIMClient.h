@@ -5,6 +5,7 @@
 // 直接依赖：im/RemoteIMClient.h、im/TimSdkApi.h；实现与这些接口协作。
 #pragma once
 
+#include <QCache>
 #include <QHash>
 #include <QJsonObject>
 #include <functional>
@@ -36,6 +37,10 @@ public:
     void createGroup(const QString& name, const QStringList& memberIds,
                      RemoteIMGroupCompletion completion) override;
     void queryHistory(const IM::HistoryOption&, IM::ValueCallback<IM::Page<IM::ReceivedMessage>>) override;
+    bool supportsReadReceipt(const std::string&) const override;
+    void sendReadReceipts(const std::string&, const std::string&, const std::string&, IM::ValueCallback<bool>) override;
+    void queryReadReceipts(const std::vector<std::string>&,
+                           IM::ValueCallback<std::vector<IM::MessageReadReceipt>>) override;
     void queryConversations(const std::string&, std::uint32_t, IM::ValueCallback<IM::Page<IM::Conversation>>) override;
     void queryTotalUnread(IM::ValueCallback<std::uint64_t>) override;
     void sendGroupText(const QString& groupId, const QString& text,
@@ -152,6 +157,13 @@ private:
     static QString compactJson(const QJsonObject& object);
 
     std::unique_ptr<TimSdkApi> api_;
+    // Keep only identifiers for opted-in live messages. Resolve SDK objects
+    // from this login's local store when a visible conversation is read.
+    struct ReceiptTarget { QString room; int type; };
+    QCache<QString, ReceiptTarget> receiptTargets_{1024};
+    void rememberReceiptTarget(const QJsonObject& message);
+    void resolveReceiptMessages(const std::vector<std::string>& ids, bool outgoing,
+                                IM::ValueCallback<QJsonArray> cb);
     struct HistoryAnchor { QString conversation; QJsonObject raw; };
     // TIM requires the raw last SDK message for C2C pagination. Only a
     // bounded opaque cursor escapes the adapter, scoped to this login.

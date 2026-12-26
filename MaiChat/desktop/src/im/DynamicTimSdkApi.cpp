@@ -94,13 +94,17 @@ DynamicTimSdkApi::DynamicTimSdkApi(QString libraryPath) : library_(std::move(lib
     cleanConversationUnread_ = resolve<CleanConversationUnreadFn>("TIMConvCleanConversationUnreadMessageCount");
     getFriendList_ = resolve<GetFriendListFn>("TIMFriendshipGetFriendProfileList");
     getUserProfiles_ = resolve<GetUserProfilesFn>("TIMProfileGetUserProfileList");
-    modifySelfProfile_ = resolve<FriendOperationFn>("TIMProfileModifySelfUserProfile");
+    modifySelfProfile_ = resolve<JsonOperationFn>("TIMProfileModifySelfUserProfile");
     setSelfInfoUpdated_ = resolve<SetSelfInfoUpdatedFn>("TIMSetSelfInfoUpdatedCallback");
     deleteFriend_ = resolve<DeleteFriendFn>("TIMFriendshipDeleteFriend");
-    addFriend_ = resolve<FriendOperationFn>("TIMFriendshipAddFriend");
-    getFriendApplications_ = resolve<FriendOperationFn>("TIMFriendshipGetPendencyList");
-    decideFriendApplication_ = resolve<FriendOperationFn>("TIMFriendshipHandleFriendAddRequest");
+    addFriend_ = resolve<JsonOperationFn>("TIMFriendshipAddFriend");
+    getFriendApplications_ = resolve<JsonOperationFn>("TIMFriendshipGetPendencyList");
+    decideFriendApplication_ = resolve<JsonOperationFn>("TIMFriendshipHandleFriendAddRequest");
     deleteConversation_ = resolve<DeleteConversationFn>("TIMConvDelete");
+    // Optional symbols must not set the startup diagnostic for legacy SDKs.
+    findMessages_ = reinterpret_cast<JsonOperationFn>(library_.resolve("TIMMsgFindMessages"));
+    sendReceipts_ = reinterpret_cast<JsonOperationFn>(library_.resolve("TIMMsgSendMessageReadReceipts"));
+    getReceipts_ = reinterpret_cast<JsonOperationFn>(library_.resolve("TIMMsgGetMessageReadReceipts"));
     getMessageList_ = resolve<GetMessageListFn>("TIMMsgGetMsgList");
     addReceiveMessages_ = resolve<AddReceiveMessagesFn>("TIMAddRecvNewMsgCallback");
     removeReceiveMessages_ = resolve<RemoveReceiveMessagesFn>("TIMRemoveRecvNewMsgCallback");
@@ -126,7 +130,7 @@ int DynamicTimSdkApi::getUserProfiles(const QString& request, TimSdkCompletion c
 
 int DynamicTimSdkApi::modifySelfProfile(const QString& request,
                                        TimSdkCompletion completion) {
-    return callFriendApi(modifySelfProfile_, request, std::move(completion));
+    return callJsonApi(modifySelfProfile_, request, std::move(completion));
 }
 
 void DynamicTimSdkApi::setSelfInfoUpdatedCallback(TimSdkReceiveMessagesCallback callback) {
@@ -315,7 +319,13 @@ int DynamicTimSdkApi::deleteFriend(const QString& jsonRequest, TimSdkCompletion 
     return result;
 }
 
-int DynamicTimSdkApi::callFriendApi(FriendOperationFn function, const QString& jsonRequest,
+int DynamicTimSdkApi::receiptRequest(ReceiptOperation op, const QString& json, TimSdkCompletion completion) {
+    const auto fn = op == ReceiptOperation::Find ? findMessages_ :
+                    op == ReceiptOperation::Send ? sendReceipts_ : getReceipts_;
+    return callJsonApi(fn, json, std::move(completion));
+}
+
+int DynamicTimSdkApi::callJsonApi(JsonOperationFn function, const QString& jsonRequest,
                                    TimSdkCompletion completion) {
     if (!function) return completeIfImmediateFailure(-1, std::move(completion));
     auto* heapCompletion = new TimSdkCompletion(std::move(completion));
@@ -329,17 +339,17 @@ int DynamicTimSdkApi::callFriendApi(FriendOperationFn function, const QString& j
 }
 
 int DynamicTimSdkApi::addFriend(const QString& jsonRequest, TimSdkCompletion completion) {
-    return callFriendApi(addFriend_, jsonRequest, std::move(completion));
+    return callJsonApi(addFriend_, jsonRequest, std::move(completion));
 }
 
 int DynamicTimSdkApi::getFriendApplications(const QString& jsonRequest,
                                             TimSdkCompletion completion) {
-    return callFriendApi(getFriendApplications_, jsonRequest, std::move(completion));
+    return callJsonApi(getFriendApplications_, jsonRequest, std::move(completion));
 }
 
 int DynamicTimSdkApi::decideFriendApplication(const QString& jsonRequest,
                                              TimSdkCompletion completion) {
-    return callFriendApi(decideFriendApplication_, jsonRequest, std::move(completion));
+    return callJsonApi(decideFriendApplication_, jsonRequest, std::move(completion));
 }
 
 int DynamicTimSdkApi::deleteConversation(const QString& conversationId,

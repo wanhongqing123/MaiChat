@@ -78,6 +78,17 @@ private:
     public:
         explicit PlatformMessages(RemoteIMClient& client)
             : IM::MessageManager(RemoteMessageTransport::chat(client)), client_(client) {}
+        bool SupportsReadReceiptsFor(const std::string& id) const override {
+            return client_.supportsReadReceipt(id);
+        }
+        void SendMessageReadReceipts(const std::string& receiver, const std::string& group,
+                                     const std::string& through, IM::ValueCallback<bool> cb) const override {
+            client_.sendReadReceipts(receiver, group, through, std::move(cb));
+        }
+        void GetMessageReadReceipts(const std::vector<std::string>& ids,
+                                    IM::ValueCallback<std::vector<IM::MessageReadReceipt>> cb) const override {
+            client_.queryReadReceipts(ids, std::move(cb));
+        }
         void GetHistoryMessageList(const IM::HistoryOption& option,
                                    IM::ValueCallback<IM::Page<IM::ReceivedMessage>> cb) const override {
             client_.queryHistory(option, std::move(cb));
