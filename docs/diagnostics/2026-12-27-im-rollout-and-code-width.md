@@ -26,3 +26,14 @@ Session 附件完成真实对象写、读、比对与删除。工作站及普通
 `14e5a101e` 补上公共消息管理器到腾讯 SDK 的回执调用。之前平台消息管理器只转发历史查询，回执走默认不支持分支。新用例 `receiptsStayInOneConversationAndLogin` 分别注入历史消息、实时请求、不同会话、错误返回及退出登录后的迟到响应。仅符合要求的实时消息可在可见会话被确认，查询校验本账号发出、同一会话与逐条 ID。旧 SDK 缺少符号时普通 IM 继续工作。
 
 01:16 在 macOS arm64 使用原构建目录重编，主程序 SHA-256 为 `f6559a06cb523fa920e3fb91f797609a095560a1d102dd7fb35202f7462b403c`，启动冒烟检查通过。QtTest 的通道、应用、腾讯适配和工作站界面四组分别 6、88、56、4 项通过，含初始化与清理。仓库内 Mac SDK 提供查找、发送回执、查询回执三个符号。回调测试使用 SDK 替身，未验证真实套餐及群配置。Windows 端收到的 04 增量从 `decd93fb0` 应用到独立索引后与当前 desktop 目录相同，待该端复验。
+
+## 普通 IM 与工作站的 OSS 403
+
+01:34 在当前线上媒体签名服务的运行环境做只读对照。目标是同一私有桶、同一签名身份和同一种 V4 GET 请求访问两条路径中随机生成、从未写入的对象时都返回 NoSuchKey。工作站路径由 studio-read 生成，Session 路径由同一云盘客户端按日期及 UUID 生成。未输出签名 URL、账号、请求头或对象内容。
+
+| 路径 | HTTP | OSS 返回 |
+| --- | --- | --- |
+| session-attachments/ | 404 | NoSuchKey，0026-00000001 |
+| studio-mail/ | 403 | AccessDenied，0003-00000001 |
+
+[阿里云错误码说明](https://help.aliyun.com/zh/oss/user-guide/0003-00000001)指向该请求身份缺少相应资源的有效操作权限。普通自研 IM 与工作站均通过 services/auth/storage-signer-client.js 生成 studio-mail 下的键。仓库内 provision-cloud-drive-ram.py 和升级脚本包含原云盘、Session 附件和临时图片，未覆盖 studio-mail。线上生效的 RAM 和桶策略尚未取得，不能区分缺少允许与其他策略拒绝。已证实读取及此前的删除预检被拒绝，上传签名可生成，未发出实际 PUT。本次未修改权限或写入对象。
