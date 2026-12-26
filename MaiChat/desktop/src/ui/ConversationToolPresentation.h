@@ -30,6 +30,9 @@ struct ConversationToolPresentation {
     QMap<ConversationToolField, ConversationToolFieldPresentation> fields;
     bool expanded = false; // Per-member detail, separate from the outer run disclosure.
     bool externalConnector = false; // Remote host Codex tools are not native Agent tools.
+    // Native Codex pages contain a verbatim command. Structured sources mark
+    // its extent before any options, without retaining a second command body.
+    std::optional<qsizetype> shellCommandLength;
 };
 
 struct ConversationToolFieldRequest {

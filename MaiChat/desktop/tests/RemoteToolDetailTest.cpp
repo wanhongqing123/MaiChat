@@ -2,6 +2,8 @@
 // No command is executed: captured reads are answered through receivePayload.
 #include <QAbstractButton>
 #include <QApplication>
+#include <QClipboard>
+#include <QFontDatabase>
 #include <QContextMenuEvent>
 #include <QDir>
 #include <QFile>
@@ -770,13 +772,21 @@ void RemoteToolDetailTest::unifiedExecDetailsKeepNativeFields() {
     }
     QVERIFY(f.text(QStringLiteral("input")) && f.text(QStringLiteral("output")));
     if (toolName == QStringLiteral("exec_command")) {
-        const QString displayed = f.text(QStringLiteral("input"))->text();
-        QVERIFY(displayed.startsWith(QStringLiteral("owned fixture only\n\n")));
-        QCOMPARE(displayed.count(QStringLiteral("owned fixture only")), 1);
-        const auto extra = QJsonDocument::fromJson(displayed.mid(displayed.indexOf(QLatin1Char('{'))).toUtf8()).object();
-        QCOMPARE(extra.value(QStringLiteral("tty")).toBool(), true);
-        QCOMPARE(extra.value(QStringLiteral("yield_time_ms")).toInt(), 1000);
-        QVERIFY(!extra.contains(QStringLiteral("cmd")));
+        QCoreApplication::processEvents();
+        QVERIFY(captureReplyFixture(f.panel, QStringLiteral("creator-shell")));
+        auto* copy = f.panel.findChild<QPushButton*>("hostShellCopy");
+        QVERIFY(copy && copy->isVisible() && copy->isEnabled());
+        QVERIFY(f.itemButton()->text().contains(QStringLiteral("已运行 owned fixture only")));
+        QVERIFY(f.text("cwd") && !f.text("cwd")->isVisible());
+        QCOMPARE(f.text("output")->font().family(), QFontDatabase::systemFont(QFontDatabase::FixedFont).family());
+        if (QGuiApplication::platformName() == "offscreen") {
+            copy->click();
+            QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("owned fixture only"));
+        }
+        QCOMPARE(f.text("input")->text(), QStringLiteral("owned fixture only"));
+        const auto options = f.text("input")->toolTip();
+        QVERIFY(options.contains("tty") && options.contains("yield_time_ms") && options.contains("1000"));
+        QVERIFY(!options.contains("cmd"));
     } else {
         QCOMPARE(f.text(QStringLiteral("input"))->text(), input);
     }

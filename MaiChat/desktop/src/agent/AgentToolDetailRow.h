@@ -26,8 +26,12 @@ public:
     static const QStringList& displayFields();
     static ConversationToolPresentation project(const QJsonObject& tool, const QJsonObject& presentation);
     static QString detailKey(const QJsonObject& tool);
+    static bool commandTool(const QString& tool);
+    static QString commandArgument(const QString& tool, const QJsonObject& arguments);
+    static QString commandTitle(const ConversationToolPresentation& value);
     // 完整参数/回执才拆字段；未知工具与损坏/分页 JSON 保留原文，不访问其中的目录。
-    static QString parametersText(const QString& tool, const QString& input);
+    static QString parametersText(const QString& tool, const QString& input,
+                                  std::optional<qsizetype>* commandLength = nullptr);
     static QString workingDirectoryText(const QString& tool, const QString& input, const QString& output);
     // 普通IM的外层工具卡片一次展开即可查看详情；远端Session保留默认的独立详情入口。
     void setDisclosureVisible(bool visible);
@@ -37,7 +41,7 @@ public:
     const QJsonObject& tool() const { return tool_; }
     // presentation仍由所属面板负责加载/分页；optional detailSummary只补充耗时/退出码等元数据。
     void refresh(const QJsonObject& presentation);
-    void refresh(const ConversationToolPresentation& presentation, bool expanded = true);
+    void refresh(const ConversationToolPresentation& presentation, bool expanded = true, bool captured = false);
     void setInteractionGuard(std::function<bool()> current);
     void setMessageActions(const ConversationMessageActions::Callbacks& actions);
 
@@ -45,7 +49,12 @@ private:
     // Collapsed runs retain metadata, not an unused tree of field widgets.
     // Materialize once when its host explicitly opens this member. Expanded
     // retained pages still need full geometry even while their window is hidden.
-    void ensureFields();
+    void ensureFields(bool shell);
+    void resizeEvent(QResizeEvent* event) override;
+    void refreshDisclosure();
+    QString disclosureTitle_;
+    QString copyCommand_;
+    bool shellLayout_ = false;
     void refreshMetadata(const QJsonObject& tool);
     std::function<bool()> current_;
     ConversationMessageActions::Callbacks messageActions_;

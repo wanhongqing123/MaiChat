@@ -594,14 +594,12 @@ void CreatorSharedMessageRowTest::toolCardMatchesImPresentation() {
           field = label;
       QVERIFY(field);
       QTRY_VERIFY(field->text().contains("OWNED_COMMAND"));
-      QCOMPARE(
-          field->text(),
-          QStringLiteral(
-              "printf OWNED_COMMAND\n\n{\n    \"yield_time_ms\": 15000\n}"));
+      QCOMPARE(field->text(), QStringLiteral("printf OWNED_COMMAND"));
+      QVERIFY(field->toolTip().contains(QStringLiteral("yield_time_ms")));
     } else {
       auto *label = selected->findChild<QPushButton *>("remoteAgentToolDisclosure");
       QVERIFY(label);
-      QVERIFY2(label->text().startsWith(QStringLiteral("⌘  Shell")), qPrintable(label->text()));
+      QTRY_COMPARE(label->text(), QStringLiteral("⌘  已运行 printf OWNED_COMMAND"));
     }
     const QString capture =
         qEnvironmentVariable("MAICHAT_COMMAND_PARITY_CAPTURE_DIR");

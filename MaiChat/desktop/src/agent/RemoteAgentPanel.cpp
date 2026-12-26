@@ -1319,6 +1319,7 @@ ConversationToolPresentation RemoteAgentPanel::sharedToolPresentation(
     value.messageId = tool.value(QStringLiteral("messageId")).toString();
     value.partId = tool.value(QStringLiteral("id")).toString();
     value.toolName = tool.value(QStringLiteral("tool")).toString();
+    value.displayName = tool.value("commandPreview").toString();
     value.state = source.value(QStringLiteral("state")).toString();
     value.expanded = detail.expanded;
     value.note = source.value(QStringLiteral("note")).toString();
@@ -1342,14 +1343,16 @@ ConversationToolPresentation RemoteAgentPanel::sharedToolPresentation(
                   value.toolName, input.text,
                   output.loaded && !output.hasMore && !output.invalidUtf8 ? output.text : QString())
             : QStringLiteral("尚未读取完整参数");
-    value.fields.insert(ConversationToolField::WorkingDirectory,
-                        {cwd, {}, value.toolName == "exec_command" || value.toolName == "shell" ||
-                                   value.toolName == "commandExecution", false, false, false});
+    const bool command = AgentToolDetailRow::commandTool(value.toolName);
+    value.fields.insert(ConversationToolField::WorkingDirectory, {cwd, {}, command, false, false, false});
     auto& error = value.fields[ConversationToolField::Error];
     error.visible = !error.text.isEmpty() || error.canLoad;
-    if (completeInput)
+    if (command && completeInput) {
         value.fields[ConversationToolField::Input].text =
-            AgentToolDetailRow::parametersText(value.toolName, input.text);
+            AgentToolDetailRow::parametersText(value.toolName, input.text, &value.shellCommandLength);
+    } else if (command) {
+        value.shellCommandLength = 0;
+    }
     return value;
 }
 

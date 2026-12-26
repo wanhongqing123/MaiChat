@@ -76,7 +76,7 @@ void RemoteIMToolCardWidget::applyDetail(AgentToolDetailRow* detail,
                      {QStringLiteral("tool"), value.toolName},
                      {QStringLiteral("state"), value.state},
                      {QStringLiteral("detailSummary"), value.detailSummary}});
-    detail->refresh(value, isExpanded() && (run_.isEmpty() || value.expanded));
+    detail->refresh(value, isExpanded() && (run_.isEmpty() || value.expanded), captured_);
 }
 
 bool RemoteIMToolCardWidget::setPresentations(const QVector<ConversationToolPresentation>& values) {
@@ -204,11 +204,8 @@ void RemoteIMToolCardWidget::applyPresentation(const ConversationToolPresentatio
     const QString name = value.displayName.isEmpty() ? agentToolDisplayName(value.toolName) : value.displayName;
     fullTitle_ =
         (name.isEmpty() ? QStringLiteral("工具调用") : name) + QStringLiteral(" · ") + agentToolStateText(value.state);
-    if (value.toolName == "commandExecution") {
-        const auto prefix = value.state == "running" ? tr("正在运行") : tr("已运行");
-        fullTitle_ = value.displayName.isEmpty() || value.displayName == "commandExecution"
-            ? tr("Shell · %1").arg(agentToolStateText(value.state)) : prefix + " " + value.displayName;
-    }
+    if (!captured_ && AgentToolDetailRow::commandTool(value.toolName))
+        fullTitle_ = AgentToolDetailRow::commandTitle(value);
     refreshSummary();
     applyDetail(detail_, value);
     updateGeometry();

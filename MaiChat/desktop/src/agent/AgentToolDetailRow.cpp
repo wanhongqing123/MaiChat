@@ -112,10 +112,21 @@ const QStringList& AgentToolDetailRow::displayFields() {
         QStringLiteral("output"), QStringLiteral("error")};
     return fields;
 }
-namespace {
-bool commandTool(const QString& tool) {
+bool AgentToolDetailRow::commandTool(const QString& tool) {
     return tool == QStringLiteral("shell") || tool == QStringLiteral("exec_command") || tool == "commandExecution";
 }
+QString AgentToolDetailRow::commandArgument(const QString& tool, const QJsonObject& arguments) {
+    const auto cmd = arguments.value(QStringLiteral("cmd"));
+    return tool == "shell" && !cmd.isString() ? arguments.value("command").toString() : cmd.toString();
+}
+namespace {
+// A partial page or loading/error placeholder is never a copyable command.
+QString loadedCommand(const ConversationToolPresentation& value) {
+    const auto input = value.fields.value(ConversationToolField::Input);
+    if (!input.visible || !input.enabled || input.canLoad || input.invalidUtf8 || input.text.isEmpty()) return {};
+    return input.text.left(value.shellCommandLength.value_or(input.text.size()));
+}
+
 QJsonObject completeObject(const QString& text) {
     QJsonParseError error;
     const auto document = QJsonDocument::fromJson(text.toUtf8(), &error);
@@ -123,10 +134,29 @@ QJsonObject completeObject(const QString& text) {
 }
 }  // namespace
 
-QString AgentToolDetailRow::parametersText(const QString& tool, const QString& input) {
+QString AgentToolDetailRow::commandTitle(const ConversationToolPresentation& value) {
+    // Use the connector's bounded preview when present. Creator keeps fields
+    // lazy, so a disclosure without a preview uses its state until first read.
+    auto preview = value.displayName;
+    if (preview.isEmpty() || preview == "Shell" || preview == value.toolName)
+        preview = loadedCommand(value);
+    preview = preview.left(180).simplified();
+    const auto status = agentToolStateText(value.state);
+    if (preview.isEmpty()) return tr("Shell · %1").arg(status);
+    if (value.state == "running") return tr("正在运行 %1").arg(preview);
+    if (value.state == "completed") return tr("已运行 %1").arg(preview);
+    return status + " · " + preview;
+}
+
+QString AgentToolDetailRow::parametersText(const QString& tool, const QString& input,
+                                           std::optional<qsizetype>* commandLength) {
+    if (!commandTool(tool)) return input;
     auto object = completeObject(input);
-    if (!commandTool(tool) || !object.value(QStringLiteral("cmd")).isString()) return input;
-    const QString command = object.take(QStringLiteral("cmd")).toString();
+    if (object.isEmpty()) return input;
+    const QString command = commandArgument(tool, object);
+    if (commandLength) *commandLength = command.size();
+    if (command.isNull()) return input;
+    object.remove(object.value("cmd").isString() ? "cmd" : "command");
     object.remove(QStringLiteral("workdir"));
     return command + (object.isEmpty() ? QString{} : QStringLiteral("\n\n") +
         QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Indented)).trimmed());
@@ -170,8 +200,9 @@ AgentToolDetailRow::AgentToolDetailRow(QWidget* parent) : QWidget(parent) {
     });
 }
 
-void AgentToolDetailRow::ensureFields() {
+void AgentToolDetailRow::ensureFields(bool shell) {
     if (body_) return;
+    shellLayout_ = shell;
     body_ = new QWidget(this);
     auto* fieldsLayout = new QVBoxLayout(body_);
     fieldsLayout->setContentsMargins(UiZoom::s(9), UiZoom::s(7), UiZoom::s(9), UiZoom::s(7));
@@ -182,7 +213,6 @@ void AgentToolDetailRow::ensureFields() {
     note_->setTextFormat(Qt::PlainText);
     note_->setWordWrap(true);
     UiZoom::setFont(note_, UiZoom::TextRole::Detail, note_->font());
-    const bool shell = tool_.value("tool") == "commandExecution";
     if (shell) {
         auto* header = new QHBoxLayout;
         auto* name = new QLabel(QStringLiteral("Shell"),body_);
@@ -195,8 +225,7 @@ void AgentToolDetailRow::ensureFields() {
         UiZoom::setStyle(copy,QStringLiteral("QPushButton{border:none;background:transparent;color:#666;font-size:@metadata;} QPushButton:hover{color:#1677df;}"));
         connect(copy,&QPushButton::clicked,this,[this] {
             if (current_ && !current_()) return;
-            const auto* field = texts_.value("input");
-            if (field && !field->text().isEmpty()) QApplication::clipboard()->setText(field->text());
+            if (!copyCommand_.isEmpty()) QApplication::clipboard()->setText(copyCommand_);
         });
         header->addWidget(copy);
         fieldsLayout->addLayout(header);
@@ -326,16 +355,27 @@ void AgentToolDetailRow::refresh(const QJsonObject& presentation) {
     refresh(project(tool_, presentation), presentation.value(QStringLiteral("expanded")).toBool());
 }
 
-void AgentToolDetailRow::refresh(const ConversationToolPresentation& presentation, bool expanded) {
+void AgentToolDetailRow::refresh(const ConversationToolPresentation& presentation, bool expanded, bool captured) {
     // Keep tool_ intact for legacy source callbacks. Only its display metadata is
     // projected here; backend revision/availability identities are not discarded.
     auto metadata = tool_;
     metadata.insert(QStringLiteral("tool"), presentation.toolName);
     metadata.insert(QStringLiteral("state"), presentation.state);
     metadata.insert(QStringLiteral("detailSummary"), presentation.detailSummary);
+    const bool shell = !captured && commandTool(presentation.toolName);
+    if (shell) metadata.insert("commandTitle", commandTitle(presentation));
+    // A retained row can be rebound to a different tool. Do not carry over
+    // the previous layout, command or copy action into the new invocation.
+    if (body_ && shellLayout_ != shell) {
+        delete body_;
+        body_ = nullptr;
+        texts_.clear();
+        more_.clear();
+    }
+    copyCommand_ = shell && expanded ? loadedCommand(presentation) : QString{};
     expanded_ = expanded;
     refreshMetadata(metadata);
-    if (expanded) ensureFields();
+    if (expanded) ensureFields(shell);
     if (!body_) {
         updateGeometry();
         return;
@@ -343,10 +383,9 @@ void AgentToolDetailRow::refresh(const ConversationToolPresentation& presentatio
     body_->setVisible(expanded);
     if (auto* footer = body_->findChild<QLabel*>("hostShellStatus")) {
         metadata_->hide();
-        const auto input = presentation.fields.value(ConversationToolField::Input);
         body_->setToolTip(presentation.fields.value(ConversationToolField::WorkingDirectory).text.toHtmlEscaped());
         auto* copy = body_->findChild<QPushButton*>("hostShellCopy");
-        copy->setEnabled(!input.text.isEmpty() && !input.canLoad);
+        copy->setEnabled(!copyCommand_.isEmpty());
         const auto status = presentation.state == "completed" ? tr("✓ 成功") : agentToolStateText(presentation.state);
         footer->setText(presentation.detailSummary.isEmpty() ? status : presentation.detailSummary + "    " + status);
     }
@@ -357,12 +396,14 @@ void AgentToolDetailRow::refresh(const ConversationToolPresentation& presentatio
         const auto value = presentation.fields.value(*kind);
         QLabel* text = texts_.value(field);
         // 普通IM可以省略没有内容的区段；远端Session未指定时保留既有分页占位。
-        const bool shell = presentation.toolName == "commandExecution";
         text->parentWidget()->setVisible(value.visible && (!shell || (presentation.fields.contains(*kind) &&
             (!value.text.isEmpty() || value.canLoad))));
         if (shell && *kind == ConversationToolField::WorkingDirectory)
             text->parentWidget()->setVisible(false);
-        const QString content = value.text;
+        // Keep command and output adjacent. Extra execution options are still
+        // inspectable on hover, never appended to clipboard text.
+        const bool commandInput = shell && *kind == ConversationToolField::Input && !copyCommand_.isEmpty();
+        const QString content = commandInput ? copyCommand_ : value.text;
         if (text->text() != content) {
             // 增量追加不应打断用户正在复制的既有片段；终态真正改写该片段时才清除选择。
             const int selection = text->selectionStart();
@@ -371,8 +412,12 @@ void AgentToolDetailRow::refresh(const ConversationToolPresentation& presentatio
             if (selection >= 0 && !selected.isEmpty() && content.mid(selection, selected.size()) == selected)
                 text->setSelection(selection, selected.size());
         }
-        text->setToolTip(value.invalidUtf8 ? QStringLiteral("原文包含无效 UTF-8；显示替换字符，源字节按原样分页保留")
-                                           : QString());
+        if (value.invalidUtf8)
+            text->setToolTip(QStringLiteral("原文包含无效 UTF-8；显示替换字符，源字节按原样分页保留"));
+        else if (commandInput && value.text.size() > content.size())
+            text->setToolTip(value.text.mid(content.size()).trimmed().toHtmlEscaped());
+        else
+            text->setToolTip({});
         QPushButton* more = more_.value(field);
         more->setText(value.button);
         more->setVisible(value.canLoad);
@@ -385,9 +430,15 @@ void AgentToolDetailRow::refreshMetadata(const QJsonObject& tool) {
     QString name = agentToolDisplayName(tool.value(QStringLiteral("tool")).toString().trimmed());
     if (name.isEmpty()) name = QStringLiteral("工具");
     if (metadataShowsIdentity_) {
-        const QString title = name + QStringLiteral(" · ") + agentToolStateText(tool.value("state").toString());
-        disclosure_->present(QString(title).replace('&', "&&"), expanded_);
-        disclosure_->setAccessibleName(title);
+        disclosureTitle_ = tool.value("commandTitle").toString();
+        if (disclosureTitle_.isEmpty()) {
+            const auto title = name + QStringLiteral(" · ") + agentToolStateText(tool.value("state").toString());
+            disclosure_->present(QString(title).replace('&', "&&"), expanded_);
+            disclosure_->setAccessibleName(title);
+            disclosure_->setToolTip({});
+        } else {
+            refreshDisclosure();
+        }
     }
     QString detail;
     const QString detailSummary = tool.value(QStringLiteral("detailSummary")).toString().trimmed();
@@ -398,6 +449,18 @@ void AgentToolDetailRow::refreshMetadata(const QJsonObject& tool) {
     }
     if (metadata_->text() != detail) metadata_->setText(detail);
     metadata_->setVisible(!detail.isEmpty() && (!metadataShowsIdentity_ || expanded_));
+}
+
+void AgentToolDetailRow::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+    if (metadataShowsIdentity_ && !disclosureTitle_.isEmpty()) refreshDisclosure();
+}
+
+void AgentToolDetailRow::refreshDisclosure() {
+    auto title = disclosure_->fontMetrics().elidedText(disclosureTitle_, Qt::ElideRight, qMax(120, width() - UiZoom::s(64)));
+    disclosure_->present(title.replace('&', "&&"), expanded_);
+    disclosure_->setAccessibleName(disclosureTitle_);
+    disclosure_->setToolTip(QStringLiteral("<qt>%1</qt>").arg(disclosureTitle_.toHtmlEscaped()));
 }
 
 void AgentToolDetailRow::setInteractionGuard(std::function<bool()> current) {

@@ -7856,12 +7856,15 @@ void AgentPanelSessionTest::commandReceiptsShowReadableOutputWithoutChangingHist
     QCOMPARE(card->presentation().toolName, tool);
     QVERIFY(card->disclosureButton()->text().contains(QStringLiteral("Shell")));
     if (title != tool) QVERIFY(!card->disclosureButton()->text().contains(title));
-    for (const auto& heading :
-         {QStringLiteral("参数"), QStringLiteral("工作目录"), QStringLiteral("输出")}) {
-        bool visibleSection = false;
+    const bool command = tool == "exec_command" || tool == "shell";
+    QCOMPARE(field("cwd")->isVisibleTo(row), !command);
+    if (command) {
+        auto* copy = row->findChild<QPushButton*>("hostShellCopy");
+        QTRY_VERIFY(copy && copy->isEnabled());
+        QVERIFY(member->text().contains(QStringLiteral("已运行 Get-Content")));
         for (const auto* label : row->findChildren<QLabel*>())
-            visibleSection |= label->text() == heading;
-        QVERIFY(visibleSection);
+            if (label->text() == "参数" || label->text() == "工作目录" || label->text() == "输出")
+                QVERIFY(!label->isVisibleTo(row));
     }
     const auto history = controller.agent().listMessages(sessionId);
     QCOMPARE(history.size(), std::size_t(1));

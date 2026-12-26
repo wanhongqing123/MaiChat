@@ -1153,6 +1153,11 @@ CreatorLocalToolSnapshot prepareCreatorLocalTool(
         value.fields.insert(
             field, {QStringLiteral("尚未读取"), QStringLiteral("读取"), true, true, true, false});
     const auto arguments = QJsonDocument::fromJson(input.toUtf8()).object();
+    if (AgentToolDetailRow::commandTool(value.toolName) && !arguments.isEmpty()) {
+        const auto command = AgentToolDetailRow::commandArgument(value.toolName, arguments);
+        value.shellCommandLength = command.size();
+        value.displayName = command.left(180).simplified();
+    }
     const bool validation =
         value.toolName == QStringLiteral("ark_assets") &&
         arguments.value(QStringLiteral("action")) == QStringLiteral("begin_real_validation");

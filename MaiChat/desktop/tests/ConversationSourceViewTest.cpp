@@ -409,6 +409,14 @@ void ConversationSourceViewTest::expandedShellRunKeepsFirstCommandNextToSummary(
         if (field->property("detailField").toString() == "output") output = field;
     }
     QVERIFY(input && output);
+    auto* copy = card->findChild<QPushButton*>("hostShellCopy");
+    QVERIFY(copy && copy->isVisible() && copy->isEnabled());
+    QVERIFY(first->text().contains(QStringLiteral("已运行 print")));
+    QVERIFY(!first->text().contains(QLatin1Char('\n')));
+    if (QGuiApplication::platformName() == "offscreen") {
+        copy->click();
+        QCOMPARE(QApplication::clipboard()->text(), QString::fromStdString(command));
+    }
     const QString token(12000, 'x');
     QCOMPARE(output->text(), token);
     int narrowHeight = 0;
@@ -495,9 +503,10 @@ void ConversationSourceViewTest::adjacentNativeToolsKeepOriginalOwnersAndDisclos
     QTRY_COMPARE(card->presentation().fields.value(ConversationToolField::Output).text, QString("owned result"));
     QCOMPARE(card->presentation().fields.value(ConversationToolField::WorkingDirectory).text, QString("/owned/workspace"));
     QVERIFY(!card->presentation().fields.value(ConversationToolField::Error).visible);
-    auto* metadata = card->findChild<QLabel*>("remoteAgentToolDetail");
+    auto* metadata = card->findChild<QLabel*>("hostShellStatus");
     QVERIFY(metadata && metadata->isVisibleTo(card));
-    QCOMPARE(metadata->text(), QStringLiteral("0.13 秒 · 退出码 0"));
+    QCOMPARE(metadata->text(), QStringLiteral("0.13 秒 · 退出码 0    ✓ 成功"));
+    QCOMPARE(card->findChild<QWidget*>("remoteAgentToolFields")->toolTip(), QStringLiteral("/owned/workspace"));
     if (const auto path = qEnvironmentVariable("MAICHAT_SOURCE_TOOL_CAPTURE"); !path.isEmpty()) {
         QCoreApplication::processEvents();
         QVERIFY(view.grab().save(path));
