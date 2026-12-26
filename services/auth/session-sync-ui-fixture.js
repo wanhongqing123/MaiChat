@@ -248,7 +248,7 @@ async function fakeMacLoop() {
         await sendPayload(envelope, 'event', { ...receipt, request_id: 'other',
           result: { ok: true, text: 'wrong-request' } });
         const result = name === 'status' ? { ok: true, text: '### OpenAI Codex\n\n- **Model:** owned-connector-status' }
-          : name === 'diff' ? { ok: true, text: 'owned-diff' }
+          : name === 'goal' ? { ok: true, text: 'owned-goal' }
           : name === 'clear' ? { ok: true, text: 'owned-cleared', cleared: true }
           : { ok: false, error: 'Unsupported test command' };
         await sendPayload(envelope, 'event', { ...receipt, result });

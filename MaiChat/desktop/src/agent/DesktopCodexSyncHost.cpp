@@ -84,7 +84,7 @@ QJsonObject messageJson(const QString& thread, const MaiConversationMessage& mes
         } else if (part.kind == MaiConversationPartKind::Tool) {
             entry.insert("kind", "tool");
             entry.insert("tool", text(part.toolName));
-            const bool shell = thread.startsWith("hcx_") && part.toolName == "commandExecution" &&
+            const bool shell = thread.startsWith("hcx_") && (part.toolName == "commandExecution" || part.toolName == "fileChange") &&
                                !part.detailRevision.empty();
             entry.insert("detailsAvailable", shell);
             if (shell) {
@@ -412,7 +412,7 @@ void DesktopCodexSyncHost::relayEvent(const QString& room, MaiConversationEvent 
         const auto revision = text(page->revision);
         if (query.contains("detailRevision") && query["detailRevision"] != revision)
             return finish(id, {{"ok", false}, {"errorCode", "busy"}, {"error", tr("命令详情已更新")}});
-        return finish(id, {{"ok", true}, {"tool", "commandExecution"}, {"state", target->state},
+        return finish(id, {{"ok", true}, {"tool", target->tool}, {"state", target->state},
                            {"detailRevision", revision}, {"text", text(page->text)}, {"textIsValidUtf8", true},
                            {"sourceBytesRead", qint64(page->text.size())}, {"totalBytes", qint64(page->totalBytes)},
                            {"nextOffset", page->hasMore ? text(page->nextCursor).toLongLong() : 0},
@@ -829,7 +829,7 @@ void DesktopCodexSyncHost::handle(const QJsonObject& envelope, Receipt receipt) 
     } else if (action == "agent_command" && !receipt && !shared_.contains(thread)) {
         const auto name = payload["name"].toString();
         if (!canShare() || original != client || !payload["argument"].isString() ||
-            !QStringList{"status","plan","build","compact","diff"}.contains(name))
+            !QStringList{"status","plan","build","compact","goal"}.contains(name))
             return reject(tr("无效的会话命令"));
         operation = {{"command","agent_command"},{"name",name},{"argument",payload["argument"]}};
     } else if (action == "connector_command" && shared_.contains(thread) && !receipt) {
@@ -1045,8 +1045,9 @@ void DesktopCodexSyncHost::observe(const QString& thread, const QString& kind, c
         }
         if (auto channel = shared_.value(thread); channel && message.parts.size() == 1 &&
             message.parts.front().kind == MaiConversationPartKind::Tool &&
-            message.parts.front().toolName == "commandExecution") {
+            (message.parts.front().toolName == "commandExecution" || message.parts.front().toolName == "fileChange")) {
             auto* target = new Shared::ShellTarget;
+            target->tool = text(message.parts.front().toolName);
             target->read.messageId = message.id;
             target->read.turnId = message.turnId;
             target->read.partId = message.parts.front().id;

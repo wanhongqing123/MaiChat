@@ -3,7 +3,6 @@
 #include "agent/AgentContextUsagePresentation.h"
 #include "ui/CodexStatus.h"
 #include "MaiCloudModelCatalog.h"
-#include "ConversationDiff.h"
 #include "agent/DesktopCodexConversationSource.h"
 #include "agent/DesktopCodexSyncHost.h"
 #include <QFutureWatcher>
@@ -209,12 +208,16 @@ void DesktopCodexBackend::runSessionCommand(const QString& thread, const QString
     if (!isReady() || thread.isEmpty() || controls_.size() >= 8 ||
         !configuration_.hostToolsOwnerValid || !configuration_.hostToolsOwnerValid())
         return reply({{"error",tr("会话暂不可用")}});
-    if (name == "diff") return readConversationDiff(this, workspaces_.value(thread), argument, std::move(reply));
-    if (!argument.isEmpty() || (name != "status" && name != "plan" && name != "build" && name != "compact"))
+    // Only an explicit goal control may carry user text. Core stores it in the selected thread.
+    if (name == "goal" && (argument.toUtf8().size() > 700 || argument.contains(QChar::Null)))
+        return reply({{"error",tr("目标最多 700 个 UTF-8 字节")}});
+    if (name != "goal" && (!argument.isEmpty() || (name != "status" && name != "plan" && name != "build" && name != "compact")))
         return reply({{"error",tr("当前会话不支持该命令或参数")}});
     const auto id = requestId();
     controls_.insert(id, {thread, name, std::move(reply)});
-    if (!runtime_->dispatch({{"command","session_control"},{"request_id",id},{"thread_id",thread},{"action",name}}))
+    QJsonObject operation{{"command","session_control"},{"request_id",id},{"thread_id",thread},{"action",name}};
+    if (name == "goal") operation.insert("argument",argument);
+    if (!runtime_->dispatch(operation))
         return controls_.take(id).reply({{"error",tr("未能提交会话命令")}});
     QTimer::singleShot(25000, this, [this,id] {
         if (auto control = controls_.take(id); control.reply)
@@ -394,6 +397,13 @@ void DesktopCodexBackend::apply(Metadata value) {
             !configuration_.hostToolsOwnerValid || !configuration_.hostToolsOwnerValid())
             return control.reply({{"error",value.error == "thread_busy" ? tr("请等待当前任务完成") : tr("会话未确认命令")}});
         const auto state = value.control;
+        if (control.name == "goal") {
+            const auto goal = state["goal"].toObject();
+            const auto output = state["cleared"].toBool() ? tr("目标已清除") :
+                goal.isEmpty() ? tr("当前没有目标") :
+                goal["objective"].toString() + "\n" + goal["status"].toString();
+            return control.reply({{"ok",true},{"text",output}});
+        }
         const auto mode = state["mode"] == "plan" ? QStringLiteral("Plan") : QStringLiteral("Build");
         if (control.name != "status")
             return control.reply({{"ok",true},{"text",control.name == "compact" ?

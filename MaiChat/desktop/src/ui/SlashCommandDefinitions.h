@@ -25,8 +25,6 @@ inline QList<SlashCommandDefinition> slashCommandDefinitions() {
        QStringLiteral("slashCommandButton_goal")},
       {QStringLiteral("/btw "), QStringLiteral("子任务"),
        QStringLiteral("slashCommandButton_btw")},
-      {QStringLiteral("/diff "), QStringLiteral("仓库 Diff"),
-       QStringLiteral("slashCommandButton_diff")},
       {QStringLiteral("/interrupt"), QStringLiteral("中断任务"),
        QStringLiteral("slashCommandButton_interrupt")},
       {QStringLiteral("/compact"), QStringLiteral("压缩上下文"),

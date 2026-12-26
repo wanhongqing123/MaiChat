@@ -308,7 +308,9 @@ struct AIAssistantView: View {
                             isCreatingConversation: model.isCreatingConversation,
                             selected: model.selected,
                             viewportHeight: viewportSize.height,
-                            connectorLogin: model.selectedRemote.flatMap { $0.isConnector ? $0.loginSessionID : nil },
+                            connectorLogin: model.selectedRemote.flatMap {
+                                $0.isConnector || ["mac","windows"].contains($0.deviceSlot) ? $0.loginSessionID : nil
+                            },
                             answeringQuestion: !model.questions.isEmpty,
                             quotedMessage: model.quotedMessage,
                             attachmentPanelPresented: isAttachmentPanelPresented,
@@ -4118,7 +4120,8 @@ private struct AIComposer: View, Equatable {
     private var commandSuggestions: [RemoteIMSlashCommand] {
         guard snapshot.connectorLogin != nil, !isVoiceMode, !snapshot.answeringQuestion,
               snapshot.quotedMessage == nil, snapshot.attachments.isEmpty else { return [] }
-        return RemoteIMSlashCommand.suggestions(for: draft)
+        let commands = RemoteIMSlashCommand.suggestions(for: draft)
+        return model.selectedRemote?.isConnector == true ? commands : commands.filter { $0.name == "goal" }
     }
 
     private func submitConnectorCommand(_ command: AIConnectorCommand, confirmed: Bool) {
@@ -4138,7 +4141,8 @@ private struct AIComposer: View, Equatable {
         let sent = submittedText ?? draft
         // 对问题的回答、带附件或引用的正文均不能意外成为控制命令。
         if snapshot.connectorLogin != nil, !snapshot.answeringQuestion, snapshot.attachments.isEmpty,
-           snapshot.quotedMessage == nil, let command = AIConnectorCommand(sent) {
+           snapshot.quotedMessage == nil, let command = AIConnectorCommand(sent),
+           model.selectedRemote?.isConnector == true || command.name == "goal" {
             submitConnectorCommand(command, confirmed: false)
             return
         }

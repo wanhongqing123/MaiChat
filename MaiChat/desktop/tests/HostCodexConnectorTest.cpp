@@ -1092,20 +1092,11 @@ class HostCodexConnectorTest final : public QObject {
                 QTRY_VERIFY_WITH_TIMEOUT(!result.isEmpty(), 15000);
                 QVERIFY2(result["ok"].toBool(), qPrintable(name + " " + result["error"].toString()));
             };
-            if (!QStandardPaths::findExecutable("git").isEmpty()) {
-                // The CLI receives the fixture directory as cwd. Do not read
-                // changes from the running test's own checkout.
-                QCOMPARE(QProcess::execute("git", {"-C", home.path(), "init", "--quiet"}), 0);
-                QFile file(home.filePath("owned.txt"));
-                QVERIFY(file.open(QIODevice::WriteOnly));
-                file.write("owned-diff-line\n");
-                file.close();
-                QCOMPARE(QProcess::execute("git", {"-C", home.path(), "add", "--", "owned.txt"}), 0);
-                QJsonObject diff;
-                s.source(nativeId)->runCommand("diff", "--cached", [&](QJsonObject r) { diff = r; });
-                QTRY_VERIFY_WITH_TIMEOUT(!diff.isEmpty(), 15000);
-                QVERIFY(diff["text"].toString().contains("+owned-diff-line"));
-            }
+            // Repository diffs are no longer a conversation command.
+            QJsonObject removed;
+            s.source(nativeId)->runCommand("diff", "--cached", [&](QJsonObject r) { removed = r; });
+            QTRY_VERIFY(!removed.isEmpty());
+            QVERIFY(!removed["ok"].toBool());
             call("plan", {});
             call("build", {});
             call("goal", {});

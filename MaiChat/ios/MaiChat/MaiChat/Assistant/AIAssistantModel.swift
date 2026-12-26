@@ -6373,7 +6373,8 @@ final class AIAssistantModel: ObservableObject {
     // 连接器控制操作走已认证的桌面命令通道，无论成功或失败均不转成 prompt。
     func submitConnectorCommand(_ command: AIConnectorCommand) -> Bool {
         guard self === Self.shared, !outgoingPermanentlyInvalidated, pendingRemoteSelection == nil,
-              let owner = selectedRemote, owner.isConnector, selected == owner.sessionID,
+              let owner = selectedRemote, selected == owner.sessionID,
+              owner.isConnector || (command.name == "goal" && ["mac","windows"].contains(owner.deviceSlot)),
               questions.isEmpty, quotedMessage == nil, attachments(for: selected).isEmpty,
               command.validationError == nil else { return false }
         let id = "ios-command-" + UUID().uuidString.lowercased()
@@ -6384,7 +6385,7 @@ final class AIAssistantModel: ObservableObject {
         }
         guard remoteIsOnline(owner) else { showTransientError("所属电脑离线，命令未发送"); return false }
         guard pendingConnectorCommands.count < 8 else { showTransientError("请等待已有命令完成"); return false }
-        let payload = ["action": "connector_command", "requestId": id,
+        let payload = ["action": owner.isConnector ? "connector_command" : "agent_command", "requestId": id,
                        "name": command.name, "argument": command.argument]
         pendingConnectorCommands[id] = command
         Task { @MainActor [weak self] in
@@ -6408,13 +6409,7 @@ final class AIAssistantModel: ObservableObject {
         guard let command = pendingConnectorCommands.removeValue(forKey: id), self === Self.shared else { return }
         let ok = result["ok"] as? Bool == true
         if ok && command.name == "clear" && result["cleared"] as? Bool == true { clearConnectorHistory() }
-        var output = result[ok ? "text" : "error"] as? String ?? "未收到有效的命令结果"
-        if ok && command.name == "diff" {
-            // 文件内容按代码展示，不把 diff 里的 Markdown 当作链接。
-            let longest = output.split(whereSeparator: { $0 != "`" }).map(\.count).max() ?? 0
-            let fence = String(repeating: "`", count: max(3, longest + 1))
-            output = fence + "diff\n" + output + "\n" + fence
-        }
+        let output = result[ok ? "text" : "error"] as? String ?? "未收到有效的命令结果"
         displayConnectorCommand(id, command: command, output: output)
     }
 

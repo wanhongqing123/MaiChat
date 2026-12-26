@@ -52,6 +52,7 @@ private:
         // Only resolve opaque display IDs previously published in this room.
         struct ShellTarget {
             MaiConversationToolRead read;
+            QString tool;
             QString state;
         };
         QCache<QString, ShellTarget> shells{4096};

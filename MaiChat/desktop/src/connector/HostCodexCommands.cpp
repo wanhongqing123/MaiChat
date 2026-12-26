@@ -3,7 +3,6 @@
 #include "connector/HostCodexSource.h"
 #include "ui/CodexStatus.h"
 #include <QDir>
-#include "ConversationDiff.h"
 #include <QTimer>
 #include <utility>
 
@@ -118,7 +117,6 @@ void HostCodexSource::runCommand(const QString& name, const QString& argument, C
                 });
         });
     }
-    if (name == "diff") return readConversationDiff(this, workspace_, arg, std::move(reply));
     if (name == "models" || (name == "model" && arg.isEmpty())) {
         QStringList rows;
         for (const auto& item : connection_->models_) {

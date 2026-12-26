@@ -1879,7 +1879,7 @@ void RemoteAgentPanel::bindSession(const QJsonObject& remote, bool cleared) {
     runtime_->more->setVisible(!connector);
     QStringList native{"status","models","model","interrupt","help"};
     const bool desktop = remote["device_slot"] == "mac" || remote["device_slot"] == "windows";
-    if (desktop) native << "plan" << "build" << "compact" << "diff";
+    if (desktop) native << "plan" << "build" << "goal" << "compact";
     runtime_->commands->bind(remote.isEmpty() ? QString() : next, [this, next, connector, desktop](QString name, QString arg, ConnectorCommandButton::Reply reply) {
         const auto target = runtime_->session;
         if (sessionKey(target) != next || !runtime_->command || !target["online"].toBool())

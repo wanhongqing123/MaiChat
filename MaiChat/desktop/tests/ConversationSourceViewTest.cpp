@@ -123,6 +123,7 @@ private slots:
     void firstImageOnlyAndFileSelection();
     void modelsCommandFollowsSelectedProvider();
     void nativeCommandRepliesStayInTheirTranscript();
+    void goalCommandsAreScopedToTheActiveThread();
     void localFileDrop_data();
     void localFileDrop();
     void fileReferencesStayInLocalDraft();
@@ -1304,6 +1305,30 @@ void ConversationSourceViewTest::modelsCommandFollowsSelectedProvider() {
     source->emitEvent(MaiConversationModelState{"", "gpt-6.3-astra", "", {catalog[3]}});
     QTRY_COMPARE(header->text(), QString("OpenAI"));
     list("- gpt-6.3-astra");
+}
+
+void ConversationSourceViewTest::goalCommandsAreScopedToTheActiveThread() {
+    auto source=std::make_shared<OwnedSource>();
+    ConversationSourceView view;
+    QStringList actions;
+    view.setAgentCommands([&](QString name,QString arg,ConnectorCommandButton::Reply reply){
+        QCOMPARE(name,QString("goal"));
+        actions.append(arg);
+        reply({{"ok",true},{"text",arg}});
+    });
+    view.setSource(source,{"codex","account","owned-goal"});
+    view.resize(860,680);
+    view.show();
+    auto* editor=view.findChild<ComposerTextEdit*>();
+    auto* send=view.findChild<QPushButton*>("conversationSourceSend");
+    for(const QString& arg:QStringList{"review owned files","status","pause","resume"}) {
+        editor->setPlainText("/goal "+arg);
+        QTRY_VERIFY(send->isEnabled());
+        send->click();
+        QTRY_VERIFY(!actions.isEmpty() && actions.last()==arg);
+        QVERIFY(editor->toPlainText().isEmpty());
+    }
+    QCOMPARE(actions.size(),4);
 }
 
 void ConversationSourceViewTest::nativeCommandRepliesStayInTheirTranscript() {

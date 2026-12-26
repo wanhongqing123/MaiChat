@@ -147,9 +147,11 @@ Snapshot projectSnapshot(const Json& msg) {
             snapshot.message = std::move(message);
             return snapshot;
         }
-    } else if (itemType == "CommandExecution" || itemType == "McpToolCall" || itemType == "DynamicToolCall") {
+    } else if (itemType == "CommandExecution" || itemType == "FileChange" || itemType == "McpToolCall" || itemType == "DynamicToolCall") {
         part.kind = MaiConversationPartKind::Tool;
-        part.toolName = itemType == "CommandExecution" ? "exec_command" : string(item, "tool");
+        // The patch itself stays in the original item store until expanded.
+        part.toolName = itemType == "CommandExecution" ? "exec_command" :
+                        itemType == "FileChange" ? "fileChange" : string(item, "tool");
         part.toolState = state(string(item, "status"));
         // Live and stored native commands carry seconds/nanoseconds. Keep
         // status metadata separate from the lazy command and output pages.

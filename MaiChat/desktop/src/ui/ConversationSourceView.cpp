@@ -5,7 +5,6 @@
 #include "agent/DesktopConversationToolState.h"
 #include "ui/ConversationSourceView.h"
 #include "ui/CodexStatus.h"
-#include "ConversationDiff.h"
 #include <QAction>
 #include "ui/ConversationHistoryTrigger.h"
 #include "MaiTimelinePage.h"
@@ -1280,14 +1279,13 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
     const auto& selected = state_->scope.identity;
     if (selected.backendId == "codex" && !selected.accountId.empty()) {
         QStringList supported{"status","models","model","help"};
-        if (state_->workspace) supported << "diff";
-        if (state_->source && state_->agentCommands) supported << "plan" << "build" << "compact";
+        if (state_->source && state_->agentCommands) supported << "plan" << "build" << "goal" << "compact";
         if (state_->source) supported << "interrupt" << "permissions" << "clear";
         state_->commands->bind(selected.conversationId.empty() ? "draft" : text(selected.conversationId),
             [this](QString command, QString arg, ConnectorCommandButton::Reply reply) {
                 const auto ok = [reply](QString result) { reply({{"ok",true},{"text",result}}); };
                 if (state_->source && state_->agentCommands &&
-                    (command == "status" || command == "plan" || command == "build" || command == "compact"))
+                    (command == "status" || command == "plan" || command == "build" || command == "goal" || command == "compact"))
                     return state_->agentCommands(command, arg, std::move(reply));
                 if (command == "status") {
                     // Drafts have no live session_control receipt. Do not infer settings
@@ -1330,8 +1328,6 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
                     }
                     return reply({{"error",tr("请在空闲会话使用 /model 选择可用模型和思考强度")}});
                 }
-                if (command == "diff" && state_->workspace)
-                    return readConversationDiff(this, state_->workspace(), arg, std::move(reply));
                 if (command == "interrupt" && state_->stop->isEnabled() && state_->running) {
                     state_->stop->click();
                     return ok(tr("已请求中断当前任务"));
@@ -1598,7 +1594,7 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
             if (part.kind == MaiConversationPartKind::Tool) {
                 auto tool = toolPresentation(message, part);
                 const bool host = state_->scope.identity.backendId == "host-codex";
-                const bool shell = tool.toolName == "commandExecution";
+                const bool shell = tool.toolName == "commandExecution" || tool.toolName == "fileChange";
                 if (state_->capabilities.toolDetails && (!host || shell)) {
                     for (auto field : {ConversationToolField::Input, ConversationToolField::WorkingDirectory,
                                        ConversationToolField::Output, ConversationToolField::Error}) {
@@ -1681,7 +1677,7 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
                     field.button = tr("读取");
                 }
             }
-            if (state_->scope.identity.backendId == "host-codex" && updated.toolName != "commandExecution") {
+            if (state_->scope.identity.backendId == "host-codex" && updated.toolName != "commandExecution" && updated.toolName != "fileChange") {
                 setHostToolPreview(updated, part);
                 if (part.text.empty() && updated.toolName == "webSearch" && !stored.presentation.note.isEmpty())
                     updated.note = stored.presentation.note;
@@ -1689,7 +1685,7 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
             stored.status = part.toolState;
             stored.presentation = std::move(updated);
             refreshTool(key);
-            if (changed && stored.presentation.expanded && stored.presentation.toolName == "commandExecution") {
+            if (changed && stored.presentation.expanded && (stored.presentation.toolName == "commandExecution" || stored.presentation.toolName == "fileChange")) {
                 const auto tool = stored.presentation;
                 for (const auto field : {ConversationToolField::Input, ConversationToolField::WorkingDirectory,
                                          ConversationToolField::Output})
@@ -2022,8 +2018,10 @@ void ConversationSourceView::loadToolField(const ConversationToolFieldRequest& r
                  : request.field == ConversationToolField::WorkingDirectory ? MaiConversationToolField::WorkingDirectory
                  : request.field == ConversationToolField::Error            ? MaiConversationToolField::Error
                                                                             : MaiConversationToolField::Output;
-    if (tool->presentation.toolName == "commandExecution" && read.field == MaiConversationToolField::Input)
-        read.maxBytes = 65536;
+    if (read.field == MaiConversationToolField::Input) {
+        if (tool->presentation.toolName == "commandExecution") read.maxBytes = 65536;
+        if (tool->presentation.toolName == "fileChange") read.maxBytes = 32768;
+    }
     read.cursor = tool->cursors.value(request.field);
     field->enabled = false;
     field->button = tr("读取中…");

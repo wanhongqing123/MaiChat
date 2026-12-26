@@ -28,7 +28,6 @@ let remoteIMSlashCommands: [RemoteIMSlashCommand] = [
     .init(command: "/model ", label: "模型/推理"),
     .init(command: "/goal ", label: "管理 Goal"),
     .init(command: "/btw ", label: "子任务"),
-    .init(command: "/diff ", label: "仓库 Diff"),
     .init(command: "/interrupt", label: "中断任务"),
     .init(command: "/compact", label: "压缩上下文"),
     .init(command: "/clear", label: "清空上下文"),
@@ -55,7 +54,7 @@ struct AIConnectorCommand {
     var requiresConfirmation: Bool { name == "clear" || (name == "goal" && argument == "clear") }
 
     var validationError: String? {
-        if !argument.isEmpty && !["model", "goal", "btw", "diff"].contains(name) { return "此命令不接受参数" }
+        if !argument.isEmpty && !["model", "goal", "btw"].contains(name) { return "此命令不接受参数" }
         if argument.utf8.count > 8192 || argument.contains("\0") { return "命令参数无效或过长" }
         if name == "btw" && argument.isEmpty { return "请在 /btw 后输入子问题" }
         return nil
