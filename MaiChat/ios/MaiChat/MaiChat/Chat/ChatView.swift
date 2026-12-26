@@ -7184,8 +7184,10 @@ struct ComposerTextView: UIViewRepresentable {
         textView.textColor = UIColor(AppAppearance.text)
         textView.tintColor = UIColor(AppAppearance.accent)
         textView.autocapitalizationType = .none
-        textView.autocorrectionType = .no
-        textView.spellCheckingType = .no
+        // 普通会话沿用用户的系统纠错设置，让输入法处理邻键误拼。
+        // 不按字母位置或两次输入的间隔删字，避免破坏拼音、叠字和连续输入。
+        textView.autocorrectionType = .default
+        textView.spellCheckingType = .default
         textView.pasteConfiguration = UIPasteConfiguration(
             acceptableTypeIdentifiers: [
                 UTType.utf8PlainText.identifier,

@@ -296,6 +296,43 @@ final class MySettingsUITests: XCTestCase {
         capture(app, "im-tools-other-peer-keeps-separate-state")
     }
 
+    // 按实际软键盘的相邻键和连续重复键。只检查选词前的输入，选词结果由
+    // 系统语言、个人词典和纠错设置决定，不能硬编码某个候选词。
+    @MainActor func testComposersPreserveAdjacentAndRepeatedKeys() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        for chat in [true, false] {
+            let app = XCUIApplication()
+            app.launchArguments = ["--ai-ui-test", "--app-bars-layout-ui-test", "--typography-ui-test",
+                                   "-maichat.notification-preprompt-dismissed", "YES"]
+            app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+            app.launch()
+            defer { app.terminate() }
+            let entry = app.buttons[chat ? "im-conversation-bars-peer-34" : "创作中心"]
+            XCTAssertTrue(entry.waitForExistence(timeout: 12))
+            entry.tap()
+            let editor = app.textViews[chat ? "message-composer-text-view" : "ai-composer"].firstMatch
+            XCTAssertTrue(editor.waitForExistence(timeout: 6))
+            editor.tap()
+            let keyboard = app.keyboards.firstMatch
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 6))
+            let anchor = keyboard.keys["g"].firstMatch
+            try XCTSkipUnless(anchor.waitForExistence(timeout: 3), "需要带字母键的系统软键盘")
+            let initial = anchor.frame
+            var expected = ""
+            for (key, x, y) in [("g", 0.74, 0.35), ("h", 0.23, 0.59), ("j", 0.72, 0.68), ("k", 0.25, 0.38)] {
+                let touch = keyboard.keys[key].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
+                touch.doubleTap()
+                expected += key + key
+                // 拼音输入法可能在未确认的音节间插入 U+2006 分隔符。
+                let value = (editor.value as? String)?.replacingOccurrences(of: "\u{2006}", with: "")
+                XCTAssertEqual(value, expected)
+                XCTAssertEqual(anchor.frame, initial)
+            }
+            capture(app, chat ? "im-repeated-keys" : "creator-repeated-keys")
+        }
+    }
+
     @MainActor func testIMBarsAlignAcrossInteractiveBackAndKeepDraft() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
