@@ -189,4 +189,4 @@ function createStudioMaiIM({db,now,json,authorize,storage}) {
   }
   return {handle,sweep};
 }
-module.exports={createStudioMaiIM};
+module.exports={createStudioMaiIM,validFile};

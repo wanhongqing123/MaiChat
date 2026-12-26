@@ -2,7 +2,7 @@
 // authorization; the object store never receives it.
 #include "app/StudioSessions.h"
 #include "im/RemoteMessageTransport.h"
-#include "MaiCurlDownload.h"
+#include "im/RemoteChatMedia.h"
 #include <QFile>
 #include <QFutureWatcher>
 #include <QJsonArray>
@@ -16,24 +16,8 @@ namespace {
 std::string bytes(const QJsonObject& obj) { return QJsonDocument(obj).toJson(QJsonDocument::Compact).toStdString(); }
 QJsonObject parse(const std::string& value) { return QJsonDocument::fromJson(QByteArray::fromStdString(value)).object(); }
 bool transfer(const QJsonObject& req,const QString& path) {
-    const auto url=req["url"].toString().toUtf8(), local=path.toUtf8();
-    const auto size=req["size"].toInteger();
-    if (size<1 || size>20*1024*1024) return false;
-    QByteArray data;
-    const bool upload=req["method"]=="PUT";
-    if (upload) {
-        QFile file(path);
-        if (!file.open(QIODevice::ReadOnly) || file.size()!=size) return false;
-        data=file.read(size);
-        if (data.size()!=size) return false;
-    }
-    MaiDownloadOptions options{};
-    options.url_utf8=url.constData();
-    options.target_path_utf8=local.constData();
-    options.max_bytes=size;
-    MaiDownloadResult result{};
-    mai_studio_transfer(&options,upload?data.constData():nullptr,0,&result);
-    return result.status==MAI_DOWNLOAD_OK;
+    return RemoteChatMedia::transfer(req["url"].toString().toUtf8(), path,
+                                     req["size"].toInteger(), req["method"]=="PUT");
 }
 }
 
