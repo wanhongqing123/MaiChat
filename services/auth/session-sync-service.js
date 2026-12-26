@@ -125,10 +125,12 @@ function validQuestionMessages(value) {
       (part.error === undefined || typeof part.error === 'string')));
 }
 
-function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=false, onRoomChange,studio,chat }) {
+function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=false, onRoomChange,studio,chat,relay }) {
   // One message database and writer for Session, connector and Studio.
   // Workstation grants are deliberately not normal account sessions.
-  const ordinary = chat && require('./maiim-chat').createChat({db,now,...chat});
+  const ordinary = chat && require('./maiim-chat').createChat({
+    db,now,...chat,relayTarget:(p,record,frame)=>forwarding?.nativeTarget(p,record,frame)
+  });
   const workstation=studio && require('./studio-maiim').createStudioMaiIM({
     db,now,json:reply,authorize:studio.authorize,storage:studio.storage
   });
@@ -239,6 +241,7 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
     });
   });
   function cleanup() {
+    forwarding?.sweep.immediate();
     mailbox.cleanup();
     workstation?.sweep();
     db.prepare('DELETE FROM sync_envelopes WHERE expires_at<=? OR acked_at<=?')
@@ -268,6 +271,16 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
   });
   const maiim = sessionReceipts({db, device, now, wake, validId, validWorkspacePath,
     onlineMs:ONLINE_TIMEOUT_MS, lifetimeMs:ENVELOPE_LIFETIME_MS, attachmentMs:ATTACHMENT_COMMAND_LIFETIME_MS, maxPending:MAX_PENDING});
+  // The relay has no privileged session bypass. Its forwarder is a normal
+  // signed-in owner, and admission reuses the same transaction and ledger.
+  const forwarding=relay && require('./maiim-relay').createRelay({
+    db,now,device,friendAccess:relay.friendAccess,maiim,isCurrent
+  });
+  const commitWithRelay=db.transaction((op,p,body)=>{
+    const result=maiim.handle(op,p,body);
+    if (result.statusCode===200) forwarding.committed(p,body);
+    return result;
+  });
   // Peer-routed catalogs are maintained by a separate directory. They use
   // explicit follows until the owner node can attest offline installations.
   const wantsInbox=(principal,body)=>!principal.peerSenders && body.maiim_version===1 &&
@@ -540,6 +553,7 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
     }
     // Only an explicitly bound owner can remove a projection. Do not infer
     // deletion from omissions in a partial publication or backfill.
+    forwarding?.published(principal,sessionId,changed);
     const removed = runtime.removed_ids || [];
     for (const id of removed) deleteGrant.run(principal.accountId,principal.slot,sessionId,id);
     if (live) {
@@ -613,6 +627,10 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
       return reply(403, { error: 'An updated device login is required' });
     const url = new URL(path, 'http://localhost');
     cleanup();
+    if (method==='POST' && url.pathname.startsWith('/v1/session-sync/im/relay/')) {
+      if (!forwarding || principal.peerSource) return reply(404,{error:'Session relay unavailable'});
+      return forwarding.handle(url.pathname.slice('/v1/session-sync/im/relay/'.length),body,principal,headers);
+    }
     if (method === 'POST' && url.pathname.startsWith('/v1/session-sync/im/')) {
       if (!ordinary) return reply(404,{error:'IM lane unavailable'});
       return ordinary(url.pathname.slice('/v1/session-sync/im/'.length),body,principal,headers);
@@ -841,7 +859,10 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
         '/v1/session-sync/session.lookup','/v1/session-sync/session.submit','/v1/session-sync/session.control','/v1/session-sync/session.commit',
         '/v1/session-sync/session.query'].includes(url.pathname)) {
       if (!isCurrent(principal)) return reply(409, { error:'Device login was replaced' });
-      return maiim.handle(url.pathname.split('/').pop(),principal,body);
+      const operation=url.pathname.split('/').pop();
+      if (forwarding && ['session.commit','session.resolve'].includes(operation))
+        return commitWithRelay.immediate(operation,principal,body);
+      return maiim.handle(operation,principal,body);
     }
     if (method === 'POST' && url.pathname === '/v1/session-sync/send') {
       if (!isCurrent(principal)) return reply(409, { error: 'Device login was replaced' });

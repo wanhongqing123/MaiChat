@@ -40,7 +40,23 @@ function main(args = process.argv.slice(2), env = process.env) {
         .get(request.account_id).count]));
     if (exists.get('studio_files'))
       counts.studio_files=sync.prepare('SELECT COUNT(*) n FROM studio_files WHERE owner=?').get(request.account_id).n;
+    // Relay grants involve both account IDs. Include the relationship's
+    // queued but not yet taken host inputs in the same operator transaction.
+    const relay=exists.get('maiim_relay_requests') && exists.get('maiim_relay_grants');
+    const affected='owner=@id OR peer_account=@id';
+    const params={id:request.account_id};
+    if (relay) for (const table of ['maiim_relay_grants','maiim_relay_requests'])
+      counts[table]=sync.prepare(`SELECT COUNT(*) n FROM ${table} WHERE ${affected}`).get(params).n;
     if (execute) sync.transaction(() => {
+      if (relay) {
+        const operations=`SELECT input FROM maiim_relay_requests WHERE ${affected}`;
+        const shares=`SELECT share FROM maiim_relay_grants WHERE ${affected}`;
+        sync.prepare(`DELETE FROM sync_envelopes WHERE delivered_at IS NULL AND id IN (${operations})`).run(params);
+        sync.prepare(`DELETE FROM maiim_pending WHERE (viewer='relay-control' AND room IN (${shares}))
+          OR viewer IN (SELECT 'relay:'||share FROM maiim_relay_grants WHERE ${affected})`).run(params);
+        sync.prepare(`DELETE FROM maiim_relay_requests WHERE ${affected}`).run(params);
+        sync.prepare(`DELETE FROM maiim_relay_grants WHERE ${affected}`).run(params);
+      }
       if (exists.get('studio_files')) sync.prepare('DELETE FROM studio_files WHERE owner=?').run(request.account_id);
       for (const table of tables)
         sync.prepare(`DELETE FROM ${table} WHERE account_id=?`).run(request.account_id);

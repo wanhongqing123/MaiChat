@@ -517,7 +517,7 @@ function createFriendAccess(origin, fetcher = fetch) {
       return match ? { peer:match.account_id } : null;
     }
     // This POST only reads the current relationship. Never retry a command.
-    const response = await read('/v1/friends/session-access', {
+    const response = await read(request.action === 'relay' ? '/v1/friends/relationship' : '/v1/friends/session-access', {
       method:'POST',
       headers:{Authorization:headers.authorization, 'Content-Type':'application/json'},
       body:JSON.stringify(request)
@@ -548,7 +548,8 @@ function start(env = process.env) {
   const chat = env.MAIIM_CHAT_ENABLED === '1' ? {friendAccess,
     storage:require('./storage-signer-client').studioStorageFromEnv(env),
     groupMembers:require('./maiim-chat').chatDirectory(JSON.parse(env.MAIIM_CHAT_GROUPS || '{}'))} : null;
-  const service = createSessionSyncService({ db, authorize, friendAccess, studio, chat });
+  const service = createSessionSyncService({ db, authorize, friendAccess, studio, chat,
+    relay:env.MAIIM_SESSION_RELAY_ENABLED==='1' ? {friendAccess} : null });
   // Roll back framing independently of the durable input/receipt ledger.
   const {sessionPush,appleProvider}=require('./maiim-push');
   const push=sessionPush(db,appleProvider(env));

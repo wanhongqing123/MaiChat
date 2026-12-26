@@ -284,3 +284,27 @@ test('accepting and re-adding a friend never issues a conversation grant', async
     assert.equal(setup.db.prepare('SELECT COUNT(*) AS n FROM friend_session_epochs').get().n,0);
   } finally { setup.db.close(); }
 });
+
+test('the relay checks only confirmed relationships and a re-add rotates the incarnation',async()=>{
+  const setup=fixture();
+  try {
+    const a=await phoneAccount(setup,'13900000001'), b=await phoneAccount(setup,'13900000002');
+    const lookup=(left,right)=>setup.call('POST','/v1/friends/relationship',
+      {peer_im_id:right.user.im_user_id},left.access_token);
+    const connect=async()=>{
+      const request=await setup.call('POST','/v1/friends/requests',{account:b.user.id},a.access_token);
+      assert.equal((await lookup(a,b)).statusCode,404);
+      assert.equal((await setup.call('POST','/v1/friends/requests/'+request.body.request_id+'/accept',
+        {},b.access_token)).statusCode,200);
+    };
+    await connect();
+    const {epoch,peer}=(await lookup(a,b)).body;
+    assert.equal(peer,b.user.id);
+    assert.ok(epoch);
+    assert.equal((await lookup(b,a)).body.epoch,epoch);
+    await setup.call('POST','/v1/friends/remove',{account:b.user.id},a.access_token);
+    assert.equal((await lookup(b,a)).statusCode,404);
+    await connect();
+    assert.notEqual((await lookup(a,b)).body.epoch,epoch);
+  } finally {setup.db.close();}
+});

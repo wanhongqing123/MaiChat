@@ -111,8 +111,26 @@ function createFriendService({ db, now, normalizePhone, lookupTimes }) {
     })();
   }
 
+  // This read establishes only the current friendship incarnation. Sharing
+  // a Session requires a separate explicit grant in the message service.
+  const relationship = db.transaction((owner,im)=>{
+    if (typeof im!=='string' || !im || im.length>128) return json(400,{error:'Invalid peer'});
+    const user=db.prepare('SELECT id, account_id FROM users WHERE im_user_id=? AND disabled_at IS NULL').get(im);
+    if (!user || user.id===owner) return json(404,{error:'Peer unavailable'});
+    const ids=pair(owner,user.id);
+    if (!db.prepare('SELECT 1 FROM friendships WHERE left_user_id=? AND right_user_id=?').get(...ids))
+      return json(404,{error:'Peer unavailable'});
+    db.prepare('INSERT OR IGNORE INTO friend_session_epochs(left_user_id,right_user_id,epoch) VALUES(?,?,?)')
+      .run(...ids,randomUUID());
+    const epoch=db.prepare('SELECT epoch FROM friend_session_epochs WHERE left_user_id=? AND right_user_id=?')
+      .pluck().get(...ids);
+    return json(200,{peer:user.account_id,epoch});
+  });
+
   function handle(method, path, body, session) {
     // Disable the grant at the authority too, including requests from older sync nodes.
+    if (method==='POST' && path==='/v1/friends/relationship')
+      return relationship.immediate(session.user_id,body?.peer_im_id);
     if (method === 'POST' && path === '/v1/friends/session-access') return json(404, {error:'Friend sessions are disabled'});
     if (method === 'GET' && path === '/v1/friends') return listFriends(session.user_id);
     if (method === 'GET' && path === '/v1/friends/requests')

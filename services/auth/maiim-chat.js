@@ -26,7 +26,7 @@ function chatDirectory(groups = {}) {
   return members;
 }
 
-function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),storage}) {
+function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),storage,relayTarget}) {
   const groups=require('./maiim-groups').groupDirectory(db,now,trial,friendAccess);
   const groupMembers=groups.members;
   installDelivery(db,{fanout:true});
@@ -45,13 +45,29 @@ function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),stor
   const viewer = 'ordinary';
   const receipt = row => reply(200,{ok:true,id:row.message,created:row.created});
   const conflict=()=>reply(409,{error:'Operation conflicts'});
-  const publish = db.transaction((record,targets,digest) => {
+  const deliverTo=db.prepare('INSERT INTO maiim_copies(receipt,receiver) VALUES(?,?)');
+  const publish = db.transaction((record,targets,digest,principal) => {
     const {sender,operation,group_id:group,receiver} = record;
     const prior = find.get(sender,operation);
     if (prior) return prior.digest===digest ? receipt(prior) : reply(409,{error:'Operation conflicts'});
     const message = 'mi_' + randomUUID(), created = now();
     const payload = JSON.stringify({...record,id:message,created});
     if (record.file_id && !media.bind(record.file_id,digest,message,created+lifetime)) return conflict();
+    // Session protocol packets have an explicit recipient login. Keep them
+    // out of ordinary conversation previews, history and unread accounting.
+    if (record.kind==='custom') {
+      let frame;
+      try { frame=JSON.parse(record.content); } catch { /* opaque custom data */ }
+      if (frame?.ns==='maichat.session.relay') {
+        const destination=relayTarget?.(principal,record,frame);
+        if (!destination) return denied();
+        save.run(sender,operation,digest,message,created);
+        const ticket=queue.publish({account:account(receiver),viewer:'relay-control',room:frame.share,
+          message,payload,created,expires:destination.expires});
+        deliverTo.run(ticket,'chat-login:'+destination.login);
+        return receipt({message,created});
+      }
+    }
     save.run(sender,operation,digest,message,created);
     // Keep the sender's history visible without delivering its message as input.
     queue.publish({account:account(sender),viewer:'sent',room:group?'group:'+group:'direct:'+receiver,
@@ -125,11 +141,11 @@ function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),stor
         if (result) return result;
         record.file_id=body.file_id;
       }
-      return publish.immediate(record,targets,digest);
+      return publish.immediate(record,targets,digest,principal);
     }
     if (action==='poll') {
       if (body.after!==undefined && !valid(body.after)) return bad();
-      const page = queue.page(address,{after:body.after,limit:32,maxBytes:60000});
+      const page = queue.page(address,{after:body.after,limit:32,maxBytes:60000,copies:true});
       const messages = [];
       for (const row of page.rows) {
         const item = JSON.parse(row.payload);
