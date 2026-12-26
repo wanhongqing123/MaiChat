@@ -769,7 +769,26 @@ int localFileBytes(const char* path, const MaiImageReadOptions& options, std::ve
     if (!length) return AVERROR(EINVAL);
     std::vector<wchar_t> wide(static_cast<size_t>(length));
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide.data(), length)) return AVERROR(EINVAL);
-    const HANDLE file = CreateFileW(wide.data(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    // Qt can save a Studio original beyond MAX_PATH even when the host has
+    // no longPathAware manifest. Normalize before adding the extended prefix:
+    // the extended namespace does not interpret forward slashes or "..".
+    std::wstring extended;
+    if (length > MAX_PATH) {
+        const DWORD capacity = GetFullPathNameW(wide.data(), 0, nullptr, nullptr);
+        if (!capacity) return AVERROR(ENOENT);
+        std::wstring full(capacity, L'\0');
+        const DWORD written = GetFullPathNameW(wide.data(), capacity, full.data(), nullptr);
+        if (!written || written >= capacity) return AVERROR(ENOENT);
+        full.resize(written);
+        if (full.compare(0, 4, L"\\\\?\\") != 0 && full.compare(0, 4, L"\\\\.\\") != 0) {
+            if (full.compare(0, 2, L"\\\\") == 0)
+                extended = L"\\\\?\\UNC\\" + full.substr(2);
+            else if (full.size() >= 3 && full[1] == L':' && full[2] == L'\\')
+                extended = L"\\\\?\\" + full;
+        }
+    }
+    const HANDLE file = CreateFileW(extended.empty() ? wide.data() : extended.c_str(),
+                                    GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                     nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return AVERROR(ENOENT);
     struct Close {

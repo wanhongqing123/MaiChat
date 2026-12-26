@@ -3,6 +3,7 @@
 #include <QtTest>
 
 #include <QImage>
+#include <QDir>
 #include <QFile>
 #include <QLabel>
 #include <QPainter>
@@ -22,6 +23,7 @@ class MessageImageLoaderTest : public QObject {
 
 private slots:
     void initTestCase();
+    void previewsLongStudioAttachmentPath();
     void decodesDownToTheRequestedSizeInsteadOfFullResolution();
     void secondRequestForTheSameSizeIsServedFromCache();
     void differentTargetSizesDoNotShareOneCacheEntry();
@@ -48,6 +50,25 @@ void MessageImageLoaderTest::initTestCase() {
     painter.end();
     largePath_ = dir_.filePath(QStringLiteral("large.jpg"));
     QVERIFY(source.save(largePath_, "JPG", 88));
+}
+
+void MessageImageLoaderTest::previewsLongStudioAttachmentPath() {
+    // Studio keeps account, session and attachment keys in separate directories.
+    // Check the actual async thumbnail, not just the presence of an attachment.
+    QString folder = dir_.filePath(QStringLiteral("Studio"));
+    while (folder.size() < 285) folder += '/' + QString(64, 'a');
+    QVERIFY(QDir().mkpath(folder));
+    const QString path = folder + QStringLiteral("/示意图.png");
+    QImage source(64, 48, QImage::Format_RGB32);
+    source.fill(QColor(45, 99, 141));
+    QVERIFY(source.save(path, "PNG"));
+    QLabel label;
+    bool failed = false;
+    loadQtInto(path, QSize(420, 300), &label, [&] { failed = true; });
+    QTRY_VERIFY(failed || !label.pixmap().isNull());
+    QVERIFY(!failed);
+    QCOMPARE(label.pixmap().size(), source.size());
+    QCOMPARE(label.pixmap().toImage().pixelColor(32, 24), source.pixelColor(32, 24));
 }
 
 // 这条是本次改动的要害：结果必须是按目标尺寸解出来的，而不是解完整图再缩。
