@@ -1,6 +1,6 @@
 // Offline proxy URI contract. This includes the private implementation so that
 // credentials do not require a new public API or a networked test hook.
-#include "../MaiSessionSyncSocket.cpp"
+#include "../../MaiIM/SessionClient.cpp"
 
 #include <iostream>
 

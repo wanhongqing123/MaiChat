@@ -22,6 +22,6 @@ if [[ ${3:-} == --with-test-client ]]; then
     "$sync/tests/MaiSessionProbeTest.cpp" "${libs[@]}" -o "$out/maiim-route-test"
   "$cxx" "${flags[@]}" -DMAICHAT_SESSION_SYNC_TEST -DASIO_STANDALONE -D_WEBSOCKETPP_CPP11_STRICT_ \
     "-I$sync" "-I$root/MaiAgent/include" "-I$vendor/websocketpp" "-I$vendor/asio/asio/include" \
-    "$sync/MaiSessionSyncSocket.cpp" "$sync/tests/QuicSessionClient.cpp" \
+    "$sync/../MaiIM/SessionClient.cpp" "$sync/tests/QuicSessionClient.cpp" \
     "${libs[@]}" -lcurl -lsqlite3 -o "$out/maiim-quic-client-test"
 fi

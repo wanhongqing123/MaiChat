@@ -946,8 +946,8 @@ private actor AIRemoteSessionTransport {
         let token = try await MaiChatAuthClient.shared.sessionSyncAccessToken()
         let nodes = await MaiChatAuthClient.shared.sessionSyncRoutes(token)
         if let socket {
-            nodes.withCString { maiSessionSyncSetNodes(socket, $0) }
-            guard token.withCString({ maiSessionSyncUpdateBearer(socket, $0) }) == 1 else {
+            nodes.withCString { maiimSessionSetNodes(socket, $0) }
+            guard token.withCString({ maiimSessionUpdateBearer(socket, $0) }) == 1 else {
                 throw AIBackendError(message: "设备同步凭据更新失败")
             }
         } else {
@@ -1007,23 +1007,23 @@ private actor AIRemoteSessionTransport {
             values.isExcludedFromBackup = true
             try folder.setResourceValues(values)
             let sink = AIRemoteSocketSink(self)
-            guard let created = maiSessionSyncCreate(aiRemoteSocketEvent,
+            guard let created = maiimSessionCreate(aiRemoteSocketEvent,
                 Unmanaged.passUnretained(sink).toOpaque()) else {
                 throw AIBackendError(message: "设备同步连接初始化失败")
             }
-            nodes.withCString { maiSessionSyncSetNodes(created, $0) }
-            folder.appendingPathComponent("messages.sqlite").path.withCString { maiSessionSyncSetCache(created, $0) }
+            nodes.withCString { maiimSessionSetNodes(created, $0) }
+            folder.appendingPathComponent("messages.sqlite").path.withCString { maiimSessionSetCache(created, $0) }
             let started = url.withCString { address in
                 token.withCString { bearer in
                     certificate.withCString { pem in
                         proxy.withCString { route in
-                            maiSessionSyncStart(created, address, bearer, pem, route)
+                            maiimSessionStart(created, address, bearer, pem, route)
                         }
                     }
                 }
             }
             guard started == 1 else {
-                maiSessionSyncDestroy(created)
+                maiimSessionDestroy(created)
                 throw AIBackendError(message: "设备同步连接启动失败")
             }
             socket = created
@@ -1183,13 +1183,13 @@ private actor AIRemoteSessionTransport {
     private func requestConnected(_ operation: String,
                                   body: [String: Any] = [:]) async throws -> Data {
         let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-        let frame: [String: Any] = ["id": id, "op": operation, "body": body]
-        let data = try JSONSerialization.data(withJSONObject: frame, options: .sortedKeys)
+        // 所有平台共用 MaiIM 的封包、目录分页和确认语义。
+        let data = try JSONSerialization.data(withJSONObject: body, options: .sortedKeys)
         guard let socket else { throw AIBackendError(message: "设备同步连接已关闭") }
         return try await withCheckedThrowingContinuation { continuation in
             responses[id] = continuation
             let sent = data.withUnsafeBytes { bytes in
-                maiSessionSyncSend(socket, bytes.baseAddress?.assumingMemoryBound(to: CChar.self), data.count)
+                maiimSessionRequest(socket, id, operation, bytes.baseAddress?.assumingMemoryBound(to: CChar.self), data.count)
             }
             if sent != 1 {
                 responses.removeValue(forKey: id)?.resume(
@@ -1229,13 +1229,13 @@ private actor AIRemoteSessionTransport {
     }
 
     func presence(deviceID: String, name: String, sessions: [AISession]) async throws {
-        let order = sessions.prefix(200).map(\.id)
+        let order = sessions.map(\.id)
         if order != presenceOrder {
             presenceOrder = order
             presenceTimestamp = Int64(Date().timeIntervalSince1970 * 1_000)
         }
         let updated = presenceTimestamp
-        let entries: [[String: Any]] = sessions.prefix(200).enumerated().map { index, item in
+        let entries: [[String: Any]] = sessions.enumerated().map { index, item in
             let safeTitle = String(String(item.title.prefix(120)).unicodeScalars.filter {
                 !CharacterSet.controlCharacters.contains($0)
             })
@@ -1407,7 +1407,7 @@ private actor AIRemoteSessionTransport {
 
     func stop() {
         socketSink?.invalidate()
-        if let socket { maiSessionSyncDestroy(socket) }
+        if let socket { maiimSessionDestroy(socket) }
         socket = nil
         socketSink = nil
         connected = false

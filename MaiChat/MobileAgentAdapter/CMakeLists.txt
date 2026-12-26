@@ -258,8 +258,6 @@ add_library(maichat_mobile STATIC
   MaiAppStorageBridge.cpp
   MaiLocalInference.cpp
   ../MaiIM/MaiIM.cpp
-  ../SessionSync/MaiSessionSyncSocket.cpp
-  ../SessionSync/MaiSessionSyncC.cpp
   ../Media/MaiGraphicsPresenter.cpp
   ../Media/MaiVideoPlayback.cpp
   ../Media/MaiVideoColorParameters.cpp
@@ -280,6 +278,8 @@ add_library(maichat_mobile STATIC
   ../MaiChatTools/MaiImageFilter.cpp
   ../MaiChatTools/MaiMobileHostTools.cpp
   ../MaiChatTools/MaiPortraitHostTools.cpp)
+include(../MaiIM/SessionClient.cmake)
+target_link_libraries(maichat_mobile PRIVATE MaiIM::Sessions)
 target_compile_features(maichat_mobile PRIVATE c_std_11)
 if(ANDROID)
   target_link_libraries(maichat_mobile PRIVATE dl)

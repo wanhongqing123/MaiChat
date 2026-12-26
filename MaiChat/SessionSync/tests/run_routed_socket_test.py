@@ -81,7 +81,7 @@ def main():
                         '-DMAICHAT_SESSION_SYNC_TEST', '-I' + str(ROOT / 'MaiChat/SessionSync'),
                         '-I' + str(ROOT / 'MaiAgent/include'), '-I' + str(include / 'websocketpp'),
                         '-I' + str(include / 'asio/asio/include'), '-I/opt/homebrew/opt/openssl@3/include',
-                        str(ROOT / 'MaiChat/SessionSync/MaiSessionSyncSocket.cpp'),
+                        str(ROOT / 'MaiChat/MaiIM/SessionClient.cpp'),
                         str(ROOT / 'MaiChat/SessionSync/tests/RoutedSocketTest.cpp'),
                         '-L/opt/homebrew/opt/openssl@3/lib', '-lcurl', '-lssl', '-lcrypto', '-lsqlite3', '-o', str(binary)],
                        check=True)

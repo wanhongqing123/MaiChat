@@ -117,12 +117,10 @@ void DesktopSessionSyncChannel::refreshBearerNow() {
 void DesktopSessionSyncChannel::sendReauthorization(const QByteArray& token) {
     pendingReauthId_ = QUuid::createUuid().toString(QUuid::WithoutBraces).remove(QLatin1Char('-'));
     pendingReauthBearer_ = token;
-    const QJsonObject frame{
-        {QStringLiteral("id"), pendingReauthId_},
-        {QStringLiteral("op"), QStringLiteral("reauth")},
-        {QStringLiteral("body"), QJsonObject{{QStringLiteral("access_token"), QString::fromUtf8(token)}}}};
-    const QByteArray bytes = QJsonDocument(frame).toJson(QJsonDocument::Compact);
-    if (!socket_->send(bytes.toStdString())) {
+    const auto body=QJsonDocument(QJsonObject{{"access_token",QString::fromUtf8(token)}})
+                        .toJson(QJsonDocument::Compact);
+    if (socket_->request(pendingReauthId_.toStdString(),"reauth",body.toStdString()) !=
+        MaiIM::SessionClient::Status::Queued) {
         resetConnection(QStringLiteral("设备同步续权失败"));
         return;
     }
@@ -189,8 +187,8 @@ void DesktopSessionSyncChannel::openConnection(const QString& proxy) {
     authorizedBearer_.clear();
     pendingReauthBearer_.clear();
     pendingReauthId_.clear();
-    socket_ = std::make_unique<MaiSessionSyncSocket>(
-        [guard, generation](MaiSessionSyncSocket::Event event, const std::string& detail) {
+    socket_ = std::make_unique<MaiIM::SessionClient>(
+        [guard, generation](MaiIM::SessionClient::Event event, const std::string& detail) {
             if (!guard) return;
             const QByteArray bytes(detail.data(), int(detail.size()));
             QMetaObject::invokeMethod(
@@ -203,7 +201,7 @@ void DesktopSessionSyncChannel::openConnection(const QString& proxy) {
     const auto directory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     const auto path = !directory.isEmpty() && QDir().mkpath(directory)
         ? QDir(directory).filePath("session-local.sqlite") : QString();
-    const MaiSessionSyncSocket::Configuration settings{url_.toString(QUrl::FullyEncoded).toStdString(),
+    const MaiIM::SessionClient::Configuration settings{url_.toString(QUrl::FullyEncoded).toStdString(),
                                                        token.toStdString(), ca.toStdString(), proxy.toStdString(), path.toStdString()};
     if (nodesProvider_) socket_->setNodes(nodesProvider_().toStdString());
     if (!socket_->start(settings)) {
@@ -231,39 +229,14 @@ void DesktopSessionSyncChannel::request(const QString& path, const QByteArray& m
     const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces).remove(QLatin1Char('-'));
     QJsonObject content = body;
     if (operation == "presence" && desktopHandler_) content.insert("remote_desktop", 1);
-    const QJsonObject frame{
-        {QStringLiteral("id"), id}, {QStringLiteral("op"), operation}, {QStringLiteral("body"), content}};
-    const QByteArray bytes = QJsonDocument(frame).toJson(QJsonDocument::Compact);
-    QList<QByteArray> packets;
-    const auto rows = body["sessions"].toArray();
-    if (operation == "presence" && (rows.size() > 200 || bytes.size() > 96 * 1024)) {
-        // A directory replaces the previous snapshot only after the last
-        // chunk arrives. Never send a truncated ordinary presence.
-        auto page = content;
-        page.remove("sessions");
-        for (int first = 0; first < rows.size(); first += 80) {
-            QJsonArray slice;
-            for (int i = first; i < rows.size() && i < first + 80; ++i) slice.append(rows.at(i));
-            page.insert("page",first);
-            page.insert("rows",slice);
-            page.insert("final",first + slice.size() == rows.size());
-            packets.append(QJsonDocument(QJsonObject{{"id",id},{"op",operation},{"body",page}})
-                               .toJson(QJsonDocument::Compact));
-        }
-    } else packets.append(bytes);
-    if (packets.isEmpty() || rows.size() > 4096 || std::any_of(packets.cbegin(), packets.cend(),
-        [&operation](const auto& packet) {
-            const int limit = operation == "session.resolve" ? 800 : 96;
-            return packet.isEmpty() || packet.size() > limit * 1024;
-        })) {
-        completion({}, QStringLiteral("设备同步请求过大"));
-        return;
-    }
+    // One SDK transaction owns directory pagination on every platform.
     pending_.insert(id, std::move(completion));
-    for (const auto& packet : packets) {
-        if (socket_->send(packet.toStdString())) continue;
+    const auto status = socket_->request(id.toStdString(), operation.toStdString(),
+        QJsonDocument(content).toJson(QJsonDocument::Compact).toStdString());
+    if (status != MaiIM::SessionClient::Status::Queued) {
         const Completion failed = pending_.take(id);
-        failed({}, QStringLiteral("设备同步连接中断"));
+        failed({}, status == MaiIM::SessionClient::Status::Disconnected
+                       ? QStringLiteral("设备同步连接中断") : QStringLiteral("设备同步请求无效或过大"));
         return;
     }
     const bool historyRead = body.value(QStringLiteral("kind")) == QStringLiteral("history_request");
@@ -276,8 +249,8 @@ void DesktopSessionSyncChannel::request(const QString& path, const QByteArray& m
     });
 }
 
-void DesktopSessionSyncChannel::consume(MaiSessionSyncSocket::Event event, const QByteArray& bytes) {
-    if (event == MaiSessionSyncSocket::Event::Connected) {
+void DesktopSessionSyncChannel::consume(MaiIM::SessionClient::Event event, const QByteArray& bytes) {
+    if (event == MaiIM::SessionClient::Event::Connected) {
         connected_ = true;
         qInfo() << "[session-sync] connection established";
         authorizedBearer_ = connectingBearer_;
@@ -286,11 +259,11 @@ void DesktopSessionSyncChannel::consume(MaiSessionSyncSocket::Event event, const
         refreshBearerNow();
         return;
     }
-    if (event == MaiSessionSyncSocket::Event::Disconnected || event == MaiSessionSyncSocket::Event::Error) {
+    if (event == MaiIM::SessionClient::Event::Disconnected || event == MaiIM::SessionClient::Event::Error) {
         resetConnection(QStringLiteral("设备同步连接中断"));
         return;
     }
-    if (event != MaiSessionSyncSocket::Event::Message) return;
+    if (event != MaiIM::SessionClient::Event::Message) return;
     const QJsonDocument document = QJsonDocument::fromJson(bytes);
     if (!document.isObject()) return;
     QJsonObject frame = document.object();

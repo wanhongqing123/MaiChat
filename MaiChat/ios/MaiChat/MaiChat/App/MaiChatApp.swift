@@ -452,7 +452,7 @@ struct MaiChatApp: App {
                 keys.withUnsafeBytes { raw in
                     guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
                     for offset in stride(from: 32, to: keys.count, by: 32) {
-                        if maiSessionSyncImportViewerHistory(file.path, base, base.advanced(by: offset), 32) == 0 { break }
+                        if maiimSessionImportViewerHistory(file.path, base, base.advanced(by: offset), 32) == 0 { break }
                     }
                 }
             }

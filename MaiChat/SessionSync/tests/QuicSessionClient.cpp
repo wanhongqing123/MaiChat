@@ -1,6 +1,6 @@
 // Local transport harness. The Node fixture simulates platform requests and
 // observes normal socket callbacks. It cannot change the destination host.
-#include "MaiSessionSyncSocket.h"
+#include "../../MaiIM/SessionClient.h"
 #include <MaiThread.h>
 #include <cstdlib>
 #include <fstream>
@@ -15,9 +15,9 @@ int main(int argc,char** argv) {
     std::ifstream pem(argv[2]);
     std::string ca((std::istreambuf_iterator<char>(pem)),{});
     std::mutex output;
-    MaiSessionSyncSocket socket([&](auto event,const std::string& value) {
+    MaiIM::SessionClient socket([&](auto event,const std::string& value) {
         std::lock_guard<std::mutex> lock(output);
-        using E=MaiSessionSyncSocket::Event;
+        using E=MaiIM::SessionClient::Event;
         if (event==E::Message) std::cout<<value<<std::endl;
         if (event==E::Connected) std::cout<<"{\"type\":\"connected\"}"<<std::endl;
         if (event==E::Disconnected) std::cout<<"{\"type\":\"disconnected\"}"<<std::endl;

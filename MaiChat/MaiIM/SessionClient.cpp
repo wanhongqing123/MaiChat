@@ -1,4 +1,5 @@
-#include "MaiSessionSyncSocket.h"
+#include "SessionClient.h"
+#include "SessionRequests.h"
 #include "MaiSessionReplica.h"
 
 #include <MaiThread.h>
@@ -51,7 +52,7 @@ private:
 struct RoutedConfig : websocketpp::config::asio_tls_client {
     using transport_type = RoutedTransport<transport_config>;
 };
-using Client = websocketpp::client<RoutedConfig>;
+using TransportClient = websocketpp::client<RoutedConfig>;
 
 #ifdef MAI_SESSION_QUIC
 // Desktop can reconstruct the socket on disconnect. Back off each failed
@@ -186,7 +187,7 @@ std::string probeAddress(const std::string& caPem, const char* doh) {
     return result;
 }
 
-bool isValidConfiguration(const MaiSessionSyncSocket::Configuration& value) {
+bool isValidConfiguration(const MaiIM::SessionClient::Configuration& value) {
     const websocketpp::uri uri(value.url);
     ProxyAuthentication proxy;
     return value.url.rfind("wss://", 0) == 0 && uri.get_valid() && !uri.get_host().empty() && value.url.size() < 4096 &&
@@ -199,7 +200,7 @@ bool isValidConfiguration(const MaiSessionSyncSocket::Configuration& value) {
 
 }  // namespace
 
-struct MaiSessionSyncSocket::Runtime {
+struct MaiIM::SessionClient::Runtime {
     explicit Runtime(Handler callback) : handler(std::move(callback)) {}
 
     mutable std::mutex mutex;
@@ -210,7 +211,7 @@ struct MaiSessionSyncSocket::Runtime {
     // A login refresh may replace the candidates during a dial round.
     std::size_t nodeRevision=0;
     Handler handler;
-    std::shared_ptr<Client> client;
+    std::shared_ptr<TransportClient> client;
     std::shared_ptr<asio::io_context> directWorker;
     std::shared_ptr<MaiSessionReplica> replica;
     websocketpp::connection_hdl connection;
@@ -381,7 +382,7 @@ struct MaiSessionSyncSocket::Runtime {
                 if (wssAttempt >= wssCandidates.size()) wssAttempt = 0;
                 wssAddress = wssCandidates.at(wssAttempt);
             }
-            auto endpoint = std::make_shared<Client>();
+            auto endpoint = std::make_shared<TransportClient>();
             endpoint->setDialAddress(wssAddress);
             endpoint->clear_access_channels(websocketpp::log::alevel::all);
             endpoint->clear_error_channels(websocketpp::log::elevel::all);
@@ -420,7 +421,7 @@ struct MaiSessionSyncSocket::Runtime {
                     // Serialize both directions on this endpoint's worker. An
                     // old connection cannot enqueue work onto its replacement.
                     auto framing = std::make_shared<MaiSessionWire>(
-                        [weak=std::weak_ptr<Client>(client),handle](const std::string& bytes,bool binary) {
+                        [weak=std::weak_ptr<TransportClient>(client),handle](const std::string& bytes,bool binary) {
                             if (auto current=weak.lock()) {
                                 websocketpp::lib::error_code ec;
                                 current->send(handle,bytes,binary ? websocketpp::frame::opcode::binary :
@@ -435,7 +436,7 @@ struct MaiSessionSyncSocket::Runtime {
                 }
                 notify(Event::Connected);
             });
-            endpoint->set_message_handler([this](websocketpp::connection_hdl, Client::message_ptr message) {
+            endpoint->set_message_handler([this](websocketpp::connection_hdl, TransportClient::message_ptr message) {
                 if (message->get_opcode()==websocketpp::frame::opcode::text)
                     replica->incoming(message->get_payload());
                 else if (!replica->receiveBinary(message->get_payload())) {
@@ -451,7 +452,7 @@ struct MaiSessionSyncSocket::Runtime {
                 notify(Event::Disconnected);
             });
             endpoint->set_fail_handler(
-                [&failure, &httpRejected, &retryableStatus, &routeTimer, weak = std::weak_ptr<Client>(endpoint)](websocketpp::connection_hdl handle) {
+                [&failure, &httpRejected, &retryableStatus, &routeTimer, weak = std::weak_ptr<TransportClient>(endpoint)](websocketpp::connection_hdl handle) {
                     routeTimer.cancel();
                     const auto active = weak.lock();
                     if (!active) return;
@@ -486,7 +487,7 @@ struct MaiSessionSyncSocket::Runtime {
                 }
                 if (addressed && wssAttempt+1 < wssCandidates.size()) {
                     routeTimer.expires_after(std::chrono::milliseconds(1500));
-                    routeTimer.async_wait([&opened,weak=std::weak_ptr<Client>(endpoint)](asio::error_code ec) {
+                    routeTimer.async_wait([&opened,weak=std::weak_ptr<TransportClient>(endpoint)](asio::error_code ec) {
                         if (!ec && !opened) {
                             if (auto current=weak.lock()) current->stop();
                         }
@@ -549,13 +550,13 @@ struct MaiSessionSyncSocket::Runtime {
     }
 };
 
-MaiSessionSyncSocket::MaiSessionSyncSocket(Handler handler) : mRuntime(std::make_shared<Runtime>(std::move(handler))) {}
+MaiIM::SessionClient::SessionClient(Handler handler) : mRuntime(std::make_shared<Runtime>(std::move(handler))) {}
 
-MaiSessionSyncSocket::~MaiSessionSyncSocket() {
+MaiIM::SessionClient::~SessionClient() {
     stop();
 }
 
-bool MaiSessionSyncSocket::start(Configuration configuration) {
+bool MaiIM::SessionClient::start(Configuration configuration) {
     if (!isValidConfiguration(configuration)) return false;
     const auto runtime = mRuntime;
     std::lock_guard<std::mutex> guard(runtime->mutex);
@@ -566,7 +567,7 @@ bool MaiSessionSyncSocket::start(Configuration configuration) {
     return true;
 }
 
-void MaiSessionSyncSocket::setNodes(const std::string& json) {
+void MaiIM::SessionClient::setNodes(const std::string& json) {
     auto routes=MaiSessionRoute::parse(json);
     std::lock_guard<std::mutex> guard(mRuntime->mutex);
     if (mRuntime->nodes==routes) return;
@@ -574,29 +575,40 @@ void MaiSessionSyncSocket::setNodes(const std::string& json) {
     ++mRuntime->nodeRevision;
 }
 
-bool MaiSessionSyncSocket::updateBearer(std::string bearer) {
+bool MaiIM::SessionClient::updateBearer(std::string bearer) {
     if (bearer.empty() || bearer.size() > 8192 || bearer.find_first_of("\r\n") != std::string::npos) return false;
     std::lock_guard<std::mutex> guard(mRuntime->mutex);
     mRuntime->configuration.bearer = std::move(bearer);
     return true;
 }
 
-bool MaiSessionSyncSocket::send(std::string message) {
-    // Only the local result adapter may exceed a single network frame.
-    if (message.empty() || message.size() > 800 * 1024) return false;
-    if (message.size()>96*1024) {
-        const auto frame=nlohmann::json::parse(message,nullptr,false);
-        if (!frame.is_object() || frame.value("op","")!="session.resolve") return false;
-    }
+MaiIM::SessionClient::Status MaiIM::SessionClient::request(
+    const std::string& id, const std::string& operation, const std::string& body) {
+    auto result = session::encode(id, operation, body);
+    if (result.status != Status::Queued) return result.status;
+    return enqueue(std::move(result.frames)) ? Status::Queued : Status::Disconnected;
+}
+
+bool MaiIM::SessionClient::send(std::string message) {
+    if (message.empty() || message.size() > 8 * 1024 * 1024) return false;
+    auto frame = nlohmann::json::parse(message, nullptr, false);
+    if (!frame.is_object() || !frame.contains("id") || !frame["id"].is_string() ||
+        !frame.contains("op") || !frame["op"].is_string() || !frame.contains("body")) return false;
+    return request(frame["id"],frame["op"],frame["body"].dump()) == Status::Queued;
+}
+
+// Post the entire directory as one worker job. A heartbeat or control must
+// never interleave pages and reset the relay's in-flight snapshot.
+bool MaiIM::SessionClient::enqueue(std::vector<std::string> frames) {
     const auto runtime = mRuntime;
-    std::shared_ptr<Client> endpoint;
+    std::shared_ptr<TransportClient> endpoint;
     std::shared_ptr<MaiSessionReplica> replica;
     {
         std::lock_guard<std::mutex> guard(runtime->mutex);
         if (runtime->stopped || !runtime->connected || !runtime->replica) return false;
         if (runtime->directWorker) {
-            runtime->directWorker->post([current=runtime->replica,text=std::move(message)]{
-                current->outgoing(text);
+            runtime->directWorker->post([current=runtime->replica,batch=std::move(frames)]{
+                for (const auto& text:batch) current->outgoing(text);
             });
             return true;
         }
@@ -604,15 +616,15 @@ bool MaiSessionSyncSocket::send(std::string message) {
         endpoint = runtime->client;
         replica = runtime->replica;
     }
-    endpoint->get_io_service().post([replica, text = std::move(message)] {
-        replica->outgoing(text);
+    endpoint->get_io_service().post([replica, batch = std::move(frames)] {
+        for (const auto& text:batch) replica->outgoing(text);
     });
     return true;
 }
 
-void MaiSessionSyncSocket::stop() {
+void MaiIM::SessionClient::stop() {
     const auto runtime = mRuntime;
-    std::shared_ptr<Client> endpoint;
+    std::shared_ptr<TransportClient> endpoint;
     std::thread worker;
     {
         std::lock_guard<std::mutex> guard(runtime->mutex);
@@ -633,7 +645,7 @@ void MaiSessionSyncSocket::stop() {
     }
 }
 
-bool MaiSessionSyncSocket::isConnected() const {
+bool MaiIM::SessionClient::isConnected() const {
     std::lock_guard<std::mutex> guard(mRuntime->mutex);
     return mRuntime->connected;
 }

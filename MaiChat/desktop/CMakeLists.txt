@@ -958,8 +958,6 @@ add_library(maichat_agent
   src/agent/DesktopSessionSyncCoordinator.cpp
   src/agent/DesktopSessionSyncChannel.h
   src/agent/DesktopSessionSyncChannel.cpp
-  ../SessionSync/MaiSessionSyncSocket.h
-  ../SessionSync/MaiSessionSyncSocket.cpp
   src/agent/DesktopAccountModelClient.h
   src/agent/DesktopAccountModelClient.cpp
   src/agent/DesktopCodexBackend.cpp
@@ -988,6 +986,8 @@ add_library(maichat_agent
   src/agent/AgentSessionList.h
   src/agent/AgentSessionList.cpp
 )
+include(../MaiIM/SessionClient.cmake)
+target_link_libraries(maichat_agent PRIVATE MaiIM::Sessions)
 target_compile_features(maichat_agent PRIVATE c_std_11)
 target_link_libraries(maichat_agent PUBLIC maichat_shared_tool_service)
 # Keep DTO validation independent of Qt/the model host and usable by each native
