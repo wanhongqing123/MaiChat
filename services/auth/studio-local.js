@@ -11,7 +11,7 @@ function localStudio() {
   let code;
   const service = createAuthService({ db, secret: key(), imSecret: key(), sdkAppId: 1,
     sms: { async send(_, value) { code = value; } },
-    studio: { mock: true, provision: async () => true, friend: async () => {} } });
+    studio: { mock: true, provision: async () => true } });
   let phone;
   async function login() {
     const post = (path, body) => service.handle({ method: 'POST', ip: '127.0.0.1',

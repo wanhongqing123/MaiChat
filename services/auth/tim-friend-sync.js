@@ -4,17 +4,6 @@
 const { randomInt } = require('node:crypto');
 const { createUserSig } = require('./usersig');
 
-// Only a numeric capacity code from friend_add carries this type. Preserve
-// the numeric message for the existing sync queue, never the provider text.
-class TencentFriendLimitError extends Error {}
-
-function friendFailure(endpoint, code) {
-  const message = Number.isSafeInteger(code) ? `IM error ${code}` : 'Invalid IM friend response';
-  if (endpoint === '/v4/sns/friend_add' && (code === 30010 || code === 30014))
-    return new TencentFriendLimitError(message);
-  return new Error(message);
-}
-
 function createTencentFriendWriter({ sdkAppId, imSecret, adminUser = 'administrator',
   origin = 'https://console.tim.qq.com', fetchImpl = fetch }) {
   if (!Number.isSafeInteger(sdkAppId) || sdkAppId <= 0 ||
@@ -35,7 +24,7 @@ function createTencentFriendWriter({ sdkAppId, imSecret, adminUser = 'administra
     let result;
     try { result = JSON.parse(text); } catch { throw new Error('Invalid IM response'); }
     if (result.ActionStatus !== 'OK' || result.ErrorCode !== 0)
-      throw friendFailure(endpoint, result.ErrorCode);
+      throw new Error(`IM error ${result.ErrorCode ?? 'unknown'}`);
     return result;
   }
   return async ({ action, from, to }) => {
@@ -61,7 +50,7 @@ function createTencentFriendWriter({ sdkAppId, imSecret, adminUser = 'administra
       if (relation?.To_Account === to && relation.ResultCode === 0 &&
           relation.Relation === 'CheckResult_Type_BothWay') return;
     }
-    throw friendFailure(endpoint, item.ResultCode);
+    throw new Error(`IM error ${item.ResultCode}`);
   };
 }
 
@@ -92,4 +81,4 @@ async function syncPendingFriendActions(db, writer, limit = 50, now = Date.now) 
   return { pending: rows.length - completed, completed };
 }
 
-module.exports = { createTencentFriendWriter, syncPendingFriendActions, TencentFriendLimitError };
+module.exports = { createTencentFriendWriter, syncPendingFriendActions };

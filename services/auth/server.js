@@ -257,7 +257,7 @@ function start(env = process.env) {
     provisionTestImAccount: provision,
     // Studio rollout is independent of MaiChat desktop login. The loopback
     // fixture has its own process and cannot be enabled by this flag.
-    studio: env.MAICHAT_STUDIO_ENABLED === '1' ? { provision, friend: friendWriter } : null,
+    studio: env.MAICHAT_STUDIO_ENABLED === '1' ? { provision } : null,
     requireDeviceSlot
   });
   const profileWriter = createTencentProfileWriter({
