@@ -207,7 +207,8 @@ private final class AppStorageSettingsModel: ObservableObject {
     }
 
     static func size(_ bytes: UInt64) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(min(bytes, UInt64(Int64.max))), countStyle: .file)
+        guard bytes > 0 else { return "0 KB" }
+        return ByteCountFormatter.string(fromByteCount: Int64(min(bytes, UInt64(Int64.max))), countStyle: .file)
     }
 }
 
@@ -218,53 +219,20 @@ struct AppStorageSettingsView: View {
     var body: some View {
         List {
             Group {
-                Section {
-                    VStack(alignment: .leading, spacing: 10) {
-                        MySettingsText("所列目录占用").font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
-                        MySettingsText(totalSize).font(AppTypography.hero.weight(.semibold)).monospacedDigit()
-                            .accessibilityIdentifier("storage-total-size")
-                        Button("预览全部可清理项") { Task { await model.prepare(target: "app") } }
-                            .buttonStyle(.bordered)
-                            .disabled(model.busy || model.snapshot == nil)
-                            .accessibilityIdentifier("storage-preview-all")
-                    }
-                    .padding(.vertical, 10)
-                } footer: {
-                    MySettingsText("统计应用临时文件、缓存和当前账号的创作工作区，不代表整个 App 的占用。聊天数据库、云端文件和相册原件不在清理范围。")
-                }
+                Section { overview }
                 if let snapshot = model.snapshot {
-                    ForEach(snapshot.summaries, id: \.target) { summary in
-                        Section {
-                            HStack(alignment: .top) {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    MySettingsText(title(summary.target)).font(AppTypography.heading)
-                                    MySettingsText(AppStorageSettingsModel.size(summary.bytes))
-                                        .font(AppTypography.title.weight(.medium)).monospacedDigit()
-                                }
-                                Spacer()
-                                if summary.target != "workspace" {
-                                    Button("清理") { Task { await model.prepare(target: summary.target) } }
-                                        .buttonStyle(.bordered)
-                                        .disabled(model.busy || summary.eligible_files == 0)
-                                        .accessibilityIdentifier("storage-clean-\(summary.target)")
-                                } else {
-                                    MySettingsText("保留").font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
-                                }
-                            }
-                            .padding(.vertical, 6)
-                            MySettingsText(description(summary.target)).font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
-                            if summary.target != "workspace" {
-                                MySettingsText("符合条件：\(summary.eligible_files) 个文件 · \(AppStorageSettingsModel.size(summary.eligible_bytes))")
-                                    .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
-                            }
-                            if summary.truncated {
-                                MySettingsText("文件较多，本次统计未覆盖全部目录。")
-                                    .font(AppTypography.metadata).foregroundStyle(AppAppearance.danger)
-                            }
+                    let rows = snapshot.summaries.sorted { $0.bytes > $1.bytes }
+                    Section {
+                        usage(rows)
+                        ForEach(rows, id: \.target) { category($0) }
+                        if rows.contains(where: \.truncated) {
+                            MySettingsText("仅显示已统计的文件").font(AppTypography.metadata)
+                                .foregroundStyle(AppAppearance.danger)
                         }
                     }
+                    Section { rules }
                 } else if model.busy {
-                    Section { ProgressView("正在读取存储空间…") }
+                    Section { ProgressView("正在统计…") }
                 }
                 if let error = model.error {
                     Section {
@@ -287,32 +255,138 @@ struct AppStorageSettingsView: View {
             }
         }
         .task(id: appState.masterUserID) { await model.load(account: appState.masterUserID) }
-        .confirmationDialog("确认清理预览中的文件？", isPresented: Binding(
-            get: { model.pending != nil }, set: { if !$0 { model.pending = nil } }), titleVisibility: .visible) {
-            if let preview = model.pending {
-                Button("清理 \(preview.candidateFiles) 个文件", role: .destructive) {
-                    Task { await model.cleanup(preview) }
-                }
-            }
+        // Always show an explicit cancel action, including regular-width
+        // devices where a confirmation popover may hide the cancel row.
+        .alert("确认清理？", isPresented: Binding(
+            get: { model.pending != nil }, set: { if !$0 { model.pending = nil } }),
+            presenting: model.pending) { preview in
             Button("取消", role: .cancel) { model.pending = nil }
-        } message: {
-            if let preview = model.pending {
-                MySettingsText("将清理 \(preview.candidateFiles) 个至少 24 小时未修改的临时或缓存文件（\(AppStorageSettingsModel.size(preview.candidateBytes))）。清理无法撤销，按需使用的缓存可能需要重新下载。最近文件、受保护的模型文件、画廊文件和工作区成品会保留。"
-                     + (preview.limited ? "每类目录本次最多 1000 项，只处理当前精确预览，剩余文件不会自动加入。" : ""))
+            Button("清理 \(preview.candidateFiles) 个文件", role: .destructive) {
+                Task { await model.cleanup(preview) }
             }
+        } message: { preview in
+            MySettingsText("本次可释放 \(AppStorageSettingsModel.size(preview.candidateBytes))，删除后无法恢复。"
+                + (preview.limited ? "每类本次最多清理 1000 项。" : ""))
         }
         .alert("存储空间", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
             Button("好", role: .cancel) {}
         } message: { MySettingsText(model.message ?? "") }
     }
 
-    private var totalSize: String {
-        guard let snapshot = model.snapshot else { return "—" }
-        let total = snapshot.summaries.reduce(UInt64(0)) { partial, summary in
-            let (sum, overflow) = partial.addingReportingOverflow(summary.bytes)
-            return overflow ? UInt64.max : sum
+    // Only these two targets have cleanup previews. Keep workspace statistics
+    // out of both the estimate and the per-category actions.
+    private func isCleanable(_ target: String) -> Bool {
+        target == "temporary" || target == "cache"
+    }
+
+    private func total(_ rows: [AppStorageSummary], eligible: Bool = false) -> UInt64 {
+        rows.reduce(0) { partial, row in
+            if eligible && !isCleanable(row.target) { return partial }
+            let (sum, overflow) = partial.addingReportingOverflow(eligible ? row.eligible_bytes : row.bytes)
+            return overflow ? .max : sum
         }
-        return AppStorageSettingsModel.size(total)
+    }
+
+    private var overview: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            MySettingsText("预计可清理").font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
+            MySettingsText(model.snapshot.map {
+                AppStorageSettingsModel.size(total($0.summaries, eligible: true))
+            } ?? "—")
+                .font(AppTypography.hero.weight(.semibold)).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.65)
+                .accessibilityIdentifier("storage-eligible-size")
+            Button {
+                Task { await model.prepare(target: "app") }
+            } label: {
+                MySettingsText("预览清理")
+                    .font(AppTypography.emphasizedBody)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .foregroundStyle(AppAppearance.onAccent)
+                    .background(AppAppearance.accent, in: RoundedRectangle(cornerRadius: 12))
+            }
+            .buttonStyle(.plain)
+            .disabled(model.busy || model.snapshot == nil)
+            .accessibilityIdentifier("storage-preview-all")
+        }
+        .padding(.vertical, 6)
+    }
+
+    private func color(_ target: String) -> Color {
+        switch target {
+        case "temporary": return .orange
+        case "cache": return .teal
+        default: return .blue
+        }
+    }
+
+    private func usage(_ rows: [AppStorageSummary]) -> some View {
+        let bytes = total(rows)
+        return VStack(spacing: 12) {
+            HStack {
+                MySettingsText("分类占用").font(AppTypography.emphasizedBody)
+                Spacer()
+                MySettingsText(AppStorageSettingsModel.size(bytes))
+                    .font(AppTypography.emphasizedBody).monospacedDigit()
+                    .accessibilityIdentifier("storage-total-size")
+            }
+            // The bar is proportional to bytes, including protected files.
+            GeometryReader { geometry in
+                HStack(spacing: 0) {
+                    ForEach(rows, id: \.target) { row in
+                        color(row.target)
+                            .frame(width: geometry.size.width * CGFloat(row.bytes) / CGFloat(max(1, bytes)))
+                    }
+                }
+            }
+            .frame(height: 10)
+            .background(AppAppearance.accentSoft)
+            .clipShape(Capsule())
+            .accessibilityHidden(true)
+        }
+        .padding(.vertical, 6)
+    }
+
+    private func category(_ row: AppStorageSummary) -> some View {
+        let available = isCleanable(row.target)
+        let hint = available ? (row.eligible_files > 0
+            ? "可清理 " + AppStorageSettingsModel.size(row.eligible_bytes) : "暂无可清理项") : "仅统计"
+        return HStack(spacing: 10) {
+            Circle().fill(color(row.target)).frame(width: 10, height: 10)
+            VStack(alignment: .leading, spacing: 4) {
+                MySettingsText(title(row.target)).font(AppTypography.body)
+                MySettingsText(hint).font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
+            }
+            Spacer(minLength: 2)
+            MySettingsText(AppStorageSettingsModel.size(row.bytes)).monospacedDigit()
+                .font(AppTypography.body).lineLimit(1).minimumScaleFactor(0.75)
+            if available {
+                Button { Task { await model.prepare(target: row.target) } } label: {
+                    MySettingsText("清理").font(AppTypography.detail.weight(.medium))
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.borderless)
+                .tint(AppAppearance.cloudAction)
+                .disabled(model.busy || row.eligible_files == 0)
+                .accessibilityLabel("清理" + title(row.target))
+                .accessibilityIdentifier("storage-clean-" + row.target)
+            } else {
+                Image(systemName: "lock").foregroundStyle(AppAppearance.secondary)
+                    .frame(width: 44).accessibilityHidden(true)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private var rules: some View {
+        DisclosureGroup {
+            MySettingsText("仅清理至少 24 小时未修改的临时文件和缓存。部分内容可能需要重新下载。\n\n聊天记录、创作工作区、模型、云端文件和相册原件都会保留。统计范围仅限以上三类目录。")
+                .font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
+                .accessibilityIdentifier("storage-rules-detail")
+        } label: {
+            MySettingsText("清理规则").font(AppTypography.body)
+        }
+        .accessibilityIdentifier("storage-rules")
     }
 
     private func title(_ target: String) -> String {
@@ -320,14 +394,6 @@ struct AppStorageSettingsView: View {
         case "temporary": return "临时文件"
         case "cache": return "缓存"
         default: return "创作工作区"
-        }
-    }
-
-    private func description(_ target: String) -> String {
-        switch target {
-        case "temporary": return "媒体处理、分享等操作留下的临时文件。仅预览至少 24 小时未修改且不受保护的文件。"
-        case "cache": return "应用下载与预览缓存。清理后使用相关内容时可能需要重新加载；最近文件和模型权重保留。"
-        default: return "当前账号的创作素材、附件和产物。本页只统计，不删除；请在所属会话中管理内容。"
         }
     }
 }

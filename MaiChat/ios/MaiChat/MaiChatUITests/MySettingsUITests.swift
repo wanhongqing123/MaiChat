@@ -1326,6 +1326,46 @@ final class MySettingsUITests: XCTestCase {
         capture(app, "cjk-strong-creation-original-message")
     }
 
+    @MainActor func testStorageOverviewAndPreviewStayOnFirstScreen() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test",
+                               "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        let entry = app.buttons["my-storage-entry"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 10))
+        entry.tap()
+        let preview = app.buttons["storage-preview-all"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: preview)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
+        capture(app, "storage-overview")
+        XCTAssertTrue(app.staticTexts["storage-total-size"].isHittable)
+        XCTAssertTrue(app.staticTexts["storage-eligible-size"].isHittable)
+        XCTAssertFalse(app.buttons["storage-clean-workspace"].exists)
+        XCTAssertTrue(app.staticTexts["创作工作区"].isHittable)
+        let rules = app.buttons["storage-rules"]
+        XCTAssertTrue(rules.isHittable)
+        // DisclosureGroup can propagate its identifier to the expanded row.
+        // Assert the user-visible rule, both before and after expansion.
+        let detail = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "24 小时")).firstMatch
+        XCTAssertFalse(detail.exists)
+        rules.tap()
+        XCTAssertTrue(detail.waitForExistence(timeout: 4))
+        capture(app, "storage-rules-visible")
+        rules.tap()
+        if !preview.isHittable { app.swipeDown() }
+        preview.tap()
+        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 10))
+        capture(app, "storage-review-only")
+        let cancel = app.buttons["取消"].firstMatch
+        let none = app.buttons["好"]
+        if cancel.waitForExistence(timeout: 3) { cancel.tap() }
+        else { XCTAssertTrue(none.waitForExistence(timeout: 3)); none.tap() }
+        XCTAssertTrue(preview.waitForExistence(timeout: 3))
+    }
+
     @MainActor func testMyPagesKeepWorkingPreferencesAndSafeCleanupConfirmation() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -1372,7 +1412,7 @@ final class MySettingsUITests: XCTestCase {
         preview.tap()
         // QA 只查看精确预览并取消，不执行共享临时目录清理。
         let noFiles = app.buttons["好"]
-        XCTAssertTrue(app.sheets.firstMatch.waitForExistence(timeout: 10) || noFiles.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 10))
         capture(app, "my-storage-preview-or-empty")
         if noFiles.exists { noFiles.tap() } else { dismissSystemPrompt(app) }
         app.navigationBars.buttons.firstMatch.tap()
