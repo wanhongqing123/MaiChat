@@ -4,6 +4,80 @@
 import XCTest
 import ObjectiveC
 import UIKit
+@preconcurrency import Network
+
+// The simulator runs the actual Alibaba NUI framework. This local peer
+// omits a transcript on early stop, just as an empty upload would produce.
+private final class VoiceASRPeer: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "maichat.voice-asr-fixture")
+    private(set) var port: UInt16 = 0
+    private var acceptedAt: TimeInterval?
+    private var packets = 0
+
+    init() throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        parameters.defaultProtocolStack.applicationProtocols.insert(NWProtocolWebSocket.Options(), at: 0)
+        listener = try NWListener(using: parameters)
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { [weak self] state in
+            if case .ready = state, let self { self.port = self.listener.port?.rawValue ?? 0; ready.signal() }
+            if case .failed = state { ready.signal() }
+        }
+        listener.newConnectionHandler = { [weak self] connection in
+            guard let self else { connection.cancel(); return }
+            connection.start(queue: self.queue)
+            self.receive(connection)
+        }
+        listener.start(queue: queue)
+        guard ready.wait(timeout: .now() + 5) == .success, port > 0 else {
+            throw NSError(domain: "VoiceASRPeer", code: 1)
+        }
+    }
+
+    deinit { listener.cancel() }
+
+    private func receive(_ connection: NWConnection) {
+        connection.receiveMessage { [weak self] data, context, _, error in
+            guard let self, error == nil, let data,
+                  let meta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition)
+                    as? NWProtocolWebSocket.Metadata else { connection.cancel(); return }
+            if meta.opcode == .binary {
+                if self.acceptedAt != nil && !data.isEmpty { self.packets += 1 }
+            } else if meta.opcode == .text,
+                      let request = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let header = request["header"] as? [String: Any],
+                      let id = header["task_id"] as? String {
+                if header["name"] as? String == "StartTranscription" {
+                    self.queue.asyncAfter(deadline: .now() + 0.65) {
+                        self.acceptedAt = ProcessInfo.processInfo.systemUptime
+                        self.reply("TranscriptionStarted", id, connection)
+                    }
+                } else if header["name"] as? String == "StopTranscription" {
+                    let elapsed = ProcessInfo.processInfo.systemUptime - (self.acceptedAt ?? .infinity)
+                    print("NUI loopback received \(self.packets) packets over \(elapsed) seconds")
+                    if self.packets >= 14, elapsed >= 0.92 {
+                        self.reply("SentenceEnd", id, connection, ["index": 1, "time": 1000, "result": "阿里云语音转写测试"])
+                    }
+                    self.reply("TranscriptionCompleted", id, connection)
+                }
+            } else { connection.cancel(); return }
+            self.receive(connection)
+        }
+    }
+
+    private func reply(_ name: String, _ id: String, _ connection: NWConnection, _ payload: [String: Any] = [:]) {
+        let header: [String: Any] = ["task_id": id, "name": name, "namespace": "SpeechTranscriber",
+            "message_id": UUID().uuidString.replacingOccurrences(of: "-", with: ""),
+            "status": 20000000, "status_text": "OK"]
+        guard let data = try? JSONSerialization.data(withJSONObject: ["header": header, "payload": payload]) else { return }
+        let context = NWConnection.ContentContext(identifier: name,
+            metadata: [NWProtocolWebSocket.Metadata(opcode: .text)])
+        connection.send(content: data, contentContext: context, isComplete: true, completion: .contentProcessed { _ in })
+    }
+}
+
 
 final class AIAssistantUITests: XCTestCase {
     @MainActor func testLocalTextCapsuleAfterClear() throws {
@@ -194,13 +268,17 @@ final class AIAssistantUITests: XCTestCase {
         verifyVoiceHold(provider: "tencent", label: "腾讯云")
     }
 
-    @MainActor func testAliyunRecordedVoiceUsesDraftOnly() {
-        verifyVoiceHold(provider: "aliyun", label: "阿里云")
+    @MainActor func testAliyunRecordedVoiceUsesDraftOnly() throws {
+        let peer = try VoiceASRPeer()
+        withExtendedLifetime(peer) {
+            verifyVoiceHold(provider: "aliyun", label: "阿里云", port: peer.port)
+        }
     }
 
-    @MainActor private func verifyVoiceHold(provider: String, label: String) {
+    @MainActor private func verifyVoiceHold(provider: String, label: String, port: UInt16? = nil) {
         continueAfterFailure = false
         let app = XCUIApplication()
+        if let port { app.launchEnvironment["MAICHAT_NUI_LOOPBACK"] = String(port) }
         app.launchArguments = ["--ai-ui-test", "--im-voice-hold-ui-test", "-maichat.speech.provider", provider]
         app.launch(); defer { app.terminate() }
         let mode = app.buttons["切换到语音"]
@@ -226,7 +304,7 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertFalse(app.progressIndicators["播放进度"].exists)
         XCTAssertTrue(play.waitForExistence(timeout: 3))
         slide(0.8)
-        XCTAssertTrue(mode.waitForExistence(timeout: 4))
+        XCTAssertTrue(mode.waitForExistence(timeout: 10))
         XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", label + "语音转写测试")).firstMatch.waitForExistence(timeout: 4))
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "播放音频")).count, 1)
     }

@@ -75,9 +75,18 @@ private final class AliyunSpeechEngine: NSObject, @unchecked Sendable, NeoNuiSdk
         sdk.delegate = self
         do {
             // 初始化不激活麦克风；迟到的创建结果取消时不会停用下一提供商的音频会话。
+            var gateway = "wss://nls-gateway-cn-shanghai.aliyuncs.com/ws/v1"
+            #if DEBUG && targetEnvironment(simulator)
+            if VoiceHoldFixture.enabled {
+                guard credential.appKey == "fixture", credential.token == "fixture",
+                      let port = UInt16(ProcessInfo.processInfo.environment["MAICHAT_NUI_LOOPBACK"] ?? ""),
+                      port > 0 else { throw SpeechRecognitionError.unavailable }
+                gateway = "ws://127.0.0.1:\(port)/ws/v1"
+            }
+            #endif
             let parameters = try Self.json([
                 "app_key": credential.appKey, "token": credential.token,
-                "url": "wss://nls-gateway-cn-shanghai.aliyuncs.com/ws/v1",
+                "url": gateway,
                 "device_id": UUID().uuidString, "service_mode": "1"])
             try Self.check(parameters.withCString {
                 sdk.nui_initialize($0, logLevel: NUI_LOG_LEVEL_NONE, saveLog: false)
@@ -102,9 +111,7 @@ private final class AliyunSpeechEngine: NSObject, @unchecked Sendable, NeoNuiSdk
         guard !closed, let nui else { throw CancellationError() }
         // File conversion supplies the same PCM contract, without opening
         // an input device or recording anything after release.
-        if let recording {
-            recording.beginReading()
-        } else {
+        if recording == nil {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.record, mode: .measurement)
             try session.setActive(true)
@@ -197,7 +204,7 @@ private final class AliyunSpeechEngine: NSObject, @unchecked Sendable, NeoNuiSdk
     func onNuiNeedAudioData(_ audioData: UnsafeMutablePointer<CChar>!, length: Int32) -> Int32 {
         guard let audioData, length > 0 else { return 0 }
         if let recording {
-            guard let bytes = recording.readData(Int(length)) else { return 0 }
+            guard let bytes = recording.readNuiFrame(Int(length)) else { return 0 }
             bytes.copyBytes(to: UnsafeMutableRawBufferPointer(start: audioData, count: Int(length)))
             return Int32(bytes.count)
         }
@@ -222,6 +229,12 @@ private final class AliyunSpeechEngine: NSObject, @unchecked Sendable, NeoNuiSdk
     func onNuiEventCallback(_ nuiEvent: NuiCallbackEvent, dialog: Int,
                            kwsResult: UnsafePointer<CChar>!, asrResult: UnsafePointer<CChar>!,
                            ifFinish: Bool, retCode: Int32) {
+        // STATE_OPEN only opens capture. The session may still be waiting
+        // for the server, so it is too early to consume a completed file.
+        if nuiEvent == EVENT_TRANSCRIBER_STARTED, let recording {
+            recording.beginRealtimeReading()
+            return
+        }
         if nuiEvent == EVENT_ASR_ERROR || nuiEvent == EVENT_DIALOG_ERROR || nuiEvent == EVENT_MIC_ERROR {
             event(AliyunSpeechEvent(json: nil, sentenceFinal: false, completed: false,
                                    error: AliyunSpeechTranscript.failureMessage(status: Int(retCode))))
@@ -297,7 +310,14 @@ final class AliyunRealtimeSpeechRecognizer: NSObject, ObservableObject {
         try Task.checkCancellation()
         guard generation == sequence else { throw CancellationError() }
         guard permitted else { throw SpeechRecognitionError.service("没有麦克风权限") }
-        let credential = try await credentialProvider()
+        let credential: MaiChatAliyunASRCredential
+        #if DEBUG && targetEnvironment(simulator)
+        if VoiceHoldFixture.enabled {
+            credential = .init(appKey: "fixture", token: "fixture", expiresAt: Int(Date().timeIntervalSince1970) + 300)
+        } else { credential = try await credentialProvider() }
+        #else
+        credential = try await credentialProvider()
+        #endif
         try Task.checkCancellation()
         guard generation == sequence else { throw CancellationError() }
         guard credential.isReusable() else { throw SpeechRecognitionError.unavailable }

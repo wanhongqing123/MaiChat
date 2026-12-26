@@ -9,6 +9,10 @@ NS_SWIFT_SENDABLE
 - (instancetype)initWithPCM:(NSData *)pcm NS_SWIFT_NAME(init(pcm:));
 - (instancetype)init NS_UNAVAILABLE;
 - (void)beginReading;
+// NUI may pull the complete file before StartTranscription is acknowledged.
+// Open this clock only after the service's TranscriptionStarted event.
+- (void)beginRealtimeReading;
+- (nullable NSData *)readNuiFrame:(NSInteger)length;
 @property(nonatomic, readonly) BOOL exhausted;
 @property(nonatomic, readonly) double durationSeconds;
 @end

@@ -83,7 +83,7 @@ final class RealtimeSpeechRecognizer: ObservableObject {
         try Task.checkCancellation()
         guard generation == sequence else { throw CancellationError() }
         #if DEBUG && targetEnvironment(simulator)
-        if VoiceHoldFixture.enabled {
+        if VoiceHoldFixture.enabled, provider == .tencent {
             return try await VoiceHoldFixture.recognize(source, provider: provider)
         }
         #endif
