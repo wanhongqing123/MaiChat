@@ -15,7 +15,7 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
-import android.widget.CheckBox;
+import android.widget.Switch;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -43,16 +43,22 @@ final class AIAssistantTaskDialog {
     private final Activity activity;
     private final Gateway gateway;
     private final String session;
-    private final AlertDialog dialog;
+    private final android.app.Dialog dialog;
+    private final LinearLayout listHeader, editorHeader;
+    private final ScrollView scroll;
+    private final String deviceName;
+    private final TextView runtime, limits;
+    private Button back;
+    private boolean editorOpen;
     private final LinearLayout body;
-    private final TextView notice;
+    private final TextView notice, heading, refresh;
     private final List<JSONObject> tasks = new ArrayList<>();
     private final List<View> controls = new ArrayList<>();
     private int generation, nextOffset;
     private boolean closed, opened, busy, hasMore, listed;
     private EditText title, instruction, interval;
     private Spinner unit;
-    private CheckBox repeating;
+    private Switch repeating;
     private Button save, date, time;
     private long executeAt;
     private boolean fullInstruction, editable;
@@ -70,32 +76,53 @@ final class AIAssistantTaskDialog {
         this.activity = activity;
         this.session = session;
         this.gateway = gateway;
+        deviceName = ownerTitle;
+        LinearLayout sheet = column();
+        sheet.setBackground(MaiChatTheme.rounded(MaiChatTheme.PANEL, 18, activity));
+        sheet.setClipToOutline(true);
         LinearLayout content = column();
-        content.setPadding(dp(18), dp(6), dp(18), dp(12));
+        content.setPadding(dp(20), dp(8), dp(20), dp(12));
         content.setBackgroundColor(MaiChatTheme.PANEL);
-        TextView owner = text("所属会话：" + ownerTitle, true);
-        MaiChatTypography.apply(owner, MaiChatTypographyTokens.Role.METADATA);
-        owner.setTextIsSelectable(true);
-        content.addView(owner);
-        TextView runtime = text("需设备运行、唤醒且在线 · 可能消耗额度", true);
-        MaiChatTypography.apply(runtime, MaiChatTypographyTokens.Role.METADATA);
+        LinearLayout header = row();
+        listHeader = header;
+        header.setPadding(dp(20), dp(6), dp(16), dp(6));
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout titles = column();
+        heading = MaiChatTheme.label(activity, "定时任务", MaiChatTypographyTokens.Role.TITLE, MaiChatTheme.TEXT);
+        heading.setTextSize(18);
+        titles.addView(heading);
+        TextView owner = MaiChatTheme.text(activity, ownerTitle, MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
+        owner.setSingleLine(true);
+        owner.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        owner.setContentDescription("执行设备，" + ownerTitle);
+        titles.addView(owner);
+        header.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView help = headerAction("ⓘ", "任务说明", null);
+        refresh = headerAction("↻", "刷新任务", v -> loadList(false));
+        header.addView(help);
+        header.addView(refresh);
+        header.addView(headerAction("×", "关闭", v -> dismiss()));
+        // Navigation stays fixed when the form scrolls or the IME opens.
+        sheet.addView(header);
+        editorHeader = row();
+        editorHeader.setGravity(Gravity.CENTER_VERTICAL);
+        editorHeader.setPadding(dp(16), dp(6), dp(16), dp(6));
+        editorHeader.setVisibility(View.GONE);
+        sheet.addView(editorHeader);
+        separator(sheet, 0);
+        // Keep execution conditions in the info disclosure and out of the list.
+        runtime = text("需设备运行、唤醒且在线 · 可能消耗额度", true);
+        runtime.setVisibility(View.GONE);
         content.addView(runtime);
-        // Keep all execution limits available without pushing the task arrangement offscreen.
-        // This disclosure only changes presentation; the owner and execution policy are fixed.
-        TextView help = text("执行说明  ›", true);
-        MaiChatTypography.apply(help, MaiChatTypographyTokens.Role.METADATA);
-        help.setMinHeight(dp(44));
-        help.setGravity(Gravity.CENTER_VERTICAL);
-        help.setContentDescription("展开或收起定时任务执行说明");
-        help.setFocusable(true);
-        TextView limits = text("执行沿用该会话的模型与审批策略，可能消耗模型额度。所属设备的 MaiChat 须保持运行、唤醒和联网；手机挂起、强制退出或关闭 App 后不保证执行。\n最多显示 200 条任务；这里只显示最近结果。运行中的任务请在聊天中使用停止控制。\n间隔为 60 秒至 366 天。执行结束后跳过已错过的时点，不重叠或补跑积压。", true);
+        limits = text("执行沿用该会话的模型与审批策略，可能消耗模型额度。所属设备的 MaiChat 须保持运行、唤醒和联网；手机挂起、强制退出或关闭 App 后不保证执行。\n最多显示 200 条任务；这里只显示最近结果。运行中的任务请在聊天中使用停止控制。\n间隔为 60 秒至 366 天。执行结束后跳过已错过的时点，不重叠或补跑积压。", true);
         limits.setVisibility(View.GONE);
         help.setOnClickListener(ignored -> {
             boolean expanded = limits.getVisibility() != View.VISIBLE;
             limits.setVisibility(expanded ? View.VISIBLE : View.GONE);
-            help.setText(expanded ? "执行说明  ⌄" : "执行说明  ›");
+            runtime.setVisibility(expanded ? View.VISIBLE : View.GONE);
+            help.setSelected(expanded);
         });
-        content.addView(help); content.addView(limits);
+        content.addView(limits);
         notice = text("", true);
         notice.setTextColor(MaiChatTheme.DANGER);
         notice.setVisibility(View.GONE);
@@ -110,30 +137,35 @@ final class AIAssistantTaskDialog {
         content.addView(notice);
         body = column();
         content.addView(body);
-        ScrollView scroll = new ScrollView(activity);
+        scroll = new ScrollView(activity);
         scroll.setFillViewport(false);
         scroll.addView(content);
-        dialog = new AlertDialog.Builder(activity).setTitle("定时任务").setView(scroll)
-            .setNegativeButton("关闭", null).create();
+        sheet.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        dialog = new android.app.Dialog(activity, android.R.style.Theme_Material_Light_Dialog_NoActionBar) {
+            @Override public void onBackPressed() {
+                if (editorOpen) leaveEditor(); else super.onBackPressed();
+            }
+        };
+        dialog.setContentView(sheet);
+        dialog.setCanceledOnTouchOutside(false);
         dialog.setOnDismissListener(ignored -> { closed = true; generation++; });
     }
     private static String ownerTitle(AIAssistantController.State clicked) {
-        String title = clicked.runtime(clicked.selected).optString("title");
-        return title.isEmpty() ? clicked.selected : title;
+        return clicked.remoteSession == null ? "这台 Android"
+            : clicked.remoteSession.optString("device_name", "所属设备");
     }
     void show() {
         if (opened || activity.isFinishing() || activity.isDestroyed()) return;
         opened = true;
         dialog.show();
-        // Style the existing platform close action as a plain text control.
-        Button close = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
-        if (close != null) {
-            close.setAllCaps(false); close.setTextColor(MaiChatTheme.TEXT);
-            MaiChatTypography.apply(close, MaiChatTypographyTokens.Role.DETAIL);
-        }
         if (dialog.getWindow() != null) {
-            // AlertDialog initially sees a list without text inputs and adds this flag.
-            // The same window later hosts an editor, which must be able to receive the IME.
+            android.view.Window window = dialog.getWindow();
+            window.setGravity(Gravity.BOTTOM);
+            window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+            window.setDimAmount(.25f);
+            int height = activity.getWindow().getDecorView().getHeight();
+            if (height <= 0) height = activity.getResources().getDisplayMetrics().heightPixels;
+            window.setLayout(-1, Math.round(height * .92f));
             dialog.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
             dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
@@ -141,8 +173,25 @@ final class AIAssistantTaskDialog {
         renderList();
         loadList(false);
     }
+    private TextView headerAction(String glyph, String label, View.OnClickListener handler) {
+        TextView item = MaiChatTheme.symbol(activity, glyph, 20, MaiChatTheme.TEXT);
+        item.setGravity(Gravity.CENTER);
+        item.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(48)));
+        item.setContentDescription(label);
+        item.setTag(label);
+        item.setFocusable(true);
+        item.setOnClickListener(handler);
+        return item;
+    }
+    private void separator(LinearLayout container, int start) {
+        View rule = new View(activity);
+        rule.setBackgroundColor(MaiChatTheme.BORDER);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, Math.max(1, dp(.5f)));
+        params.setMarginStart(dp(start));
+        container.addView(rule, params);
+    }
     void dismiss() { closed = true; generation++; dialog.dismiss(); }
-    AlertDialog window() { return dialog; }
+    android.app.Dialog window() { return dialog; }
     private boolean active(int expected) {
         return !closed && generation == expected && dialog.isShowing()
             && !activity.isFinishing() && !activity.isDestroyed();
@@ -156,17 +205,22 @@ final class AIAssistantTaskDialog {
     }
     private void call(JSONObject request, Consumer<JSONObject> completion) {
         final int context = generation;
-        busy = true; enableControls(); notice.setText("处理中…");
+        busy = true; enableControls();
+        notice.setTextColor(MaiChatTheme.SECONDARY);
+        notice.setText(editorOpen ? (fullInstruction ? "正在保存…" : "正在读取任务…") : "正在读取任务…");
         gateway.request(request, response -> {
             if (!active(context)) return;
-            busy = false; enableControls();
+            busy = false; enableControls(); notice.setTextColor(MaiChatTheme.DANGER);
             if (response == null || !session.equals(response.optString("session_id"))
                     || !request.optString("requestId").equals(response.optString("requestId"))) {
                 notice.setText("任务回执与原会话不匹配，请刷新后重试。草稿已保留。"); return;
             }
             if (!response.optBoolean("ok")) {
                 String error = response.optString("error", "任务操作失败");
-                notice.setText(error + "\n草稿已保留，可重试相同操作。"); return;
+                notice.setText(editorOpen
+                    ? error + "\n草稿已保留，可重试相同操作。" : error);
+                if (refresh.getVisibility() == View.VISIBLE) renderList();
+                return;
             }
             notice.setText("");
             completion.accept(response);
@@ -174,42 +228,81 @@ final class AIAssistantTaskDialog {
     }
     private void renderList() {
         generation++; body.removeAllViews(); controls.clear(); editing = null;
-        dialog.setTitle("定时任务");
-        LinearLayout actions = row();
+        editorOpen = false;
+        listHeader.setVisibility(View.VISIBLE);
+        editorHeader.removeAllViews();
+        editorHeader.setVisibility(View.GONE);
+        save = null;
+        scroll.scrollTo(0, 0);
+        heading.setText("定时任务");
+        listHeader.findViewWithTag("任务说明").setSelected(false);
+        refresh.setVisibility(View.VISIBLE);
+        controls.add(refresh);
+        if (notice.getVisibility() == View.VISIBLE && !busy) {
+            separator(body, 0);
+            Button retry = button("重新读取", v -> loadList(false));
+            retry.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            body.addView(retry);
+            separator(body, 0);
+        }
         Button create = button("新建任务", ignored -> renderEditor(null));
-        primary(create);
-        actions.addView(create, weighted());
-        actions.addView(button("刷新", ignored -> loadList(false)), weighted());
-        body.addView(actions);
-        if (tasks.isEmpty()) body.addView(text(listed ? "暂无任务。可新建一次性或固定间隔任务。" : "读取本会话的任务后显示安排与最近结果。", true));
+        create.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_ai_add, 0, 0, 0);
+        create.setCompoundDrawablePadding(dp(16));
+        create.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        create.setPadding(0, 0, 0, 0);
+        create.setMinHeight(dp(52));
+        create.setTypeface(MaiChatTypography.semibold());
+        body.addView(create);
+        separator(body, 40);
+        if (tasks.isEmpty() && listed && notice.length() == 0) body.addView(text("这个会话还没有定时任务", true));
         for (JSONObject task : tasks) {
+            LinearLayout line = row();
+            line.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout card = column();
             card.setPadding(0, dp(10), 0, dp(8));
-            // A divider list keeps title, state and next due time ahead of secondary receipts.
-            View divider = new View(activity); divider.setBackgroundColor(MaiChatTheme.BORDER);
-            card.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
+            // Keep cancellation a separate target. The rest of the row
+            // opens the existing task without exposing a second edit button.
+            card.setMinimumHeight(dp(44));
+            card.setOnClickListener(v -> renderEditor(task));
+            card.setTag("task_row_" + task.optString("task_id"));
+            controls.add(card);
+            LinearLayout name = row();
+            name.setGravity(Gravity.CENTER_VERTICAL);
             TextView taskTitle = text(task.optString("title", "未命名任务"), false);
+            MaiChatTypography.apply(taskTitle, MaiChatTypographyTokens.Role.DETAIL);
             taskTitle.setTypeface(MaiChatTypography.semibold());
-            card.addView(taskTitle);
-            String fullSummary = summary(task);
-            String[] lines = fullSummary.split("\n", 3);
-            TextView details = text(lines[0] + (lines.length > 1 ? "\n" + lines[1] : ""), true);
-            details.setTextIsSelectable(true);
-            card.addView(details);
-            LinearLayout actionsRow = row();
-            actionsRow.addView(button("查看 / 编辑", ignored -> renderEditor(task)), weighted());
+            taskTitle.setMaxLines(2);
+            taskTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            name.addView(taskTitle, weighted());
+            TextView status = text(statusText(task.optString("status")), true);
+            MaiChatTypography.apply(status, MaiChatTypographyTokens.Role.METADATA);
+            name.addView(status);
+            card.addView(name);
+            String schedule = frequency(task.optLong("repeat_interval_seconds")) + " · "
+                + ("scheduled".equals(task.optString("status")) ? "下次 " : "")
+                + formatTime(task.optLong("execute_at_utc_ms"));
+            card.addView(text(schedule, true));
+            long finished = task.optLong("last_finished_at_utc_ms");
+            if (finished > 0) card.addView(text("上次" + outcomeText(task.optString("last_outcome"))
+                + " · " + formatTime(finished), true));
+            if (!task.optString("error").isEmpty()) {
+                TextView failure = text(task.optString("error") + (task.optBoolean("error_truncated") ? "（已截断）" : ""), true);
+                failure.setTextColor(MaiChatTheme.DANGER);
+                card.addView(failure);
+            }
+            line.addView(card, weighted());
             if ("scheduled".equals(task.optString("status"))) {
                 // Keep this object across failures: retrying cancellation preserves its request id.
                 JSONObject cancelRequest = put(request("session_task_cancel"), "task_id", task.optString("task_id"));
-                Button cancel = button("取消任务", ignored -> confirmCancel(task, cancelRequest));
+                Button cancel = button("取消", ignored -> confirmCancel(task, cancelRequest));
+                cancel.setContentDescription("取消任务");
                 cancel.setTextColor(MaiChatTheme.DANGER);
-                actionsRow.addView(cancel, weighted());
+                line.addView(cancel, new LinearLayout.LayoutParams(dp(60), dp(44)));
             }
-            card.addView(actionsRow);
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-            params.topMargin = dp(4); body.addView(card, params);
+            body.addView(line);
+            separator(body, 0);
         }
-        if (hasMore && tasks.size() < 200) body.addView(button("加载更多", ignored -> loadList(true)));
+        if (hasMore && tasks.size() < 200) body.addView(button("继续读取", ignored -> loadList(true)));
         enableControls();
     }
     private void loadList(boolean more) {
@@ -246,24 +339,57 @@ final class AIAssistantTaskDialog {
     private void renderEditor(JSONObject task) {
         generation++; body.removeAllViews(); controls.clear(); notice.setText("");
         editing = task; fullInstruction = task == null;
-        dialog.setTitle(task == null ? "新建任务" : "编辑任务");
+        editorOpen = true;
+        scroll.scrollTo(0, 0);
+        listHeader.setVisibility(View.GONE);
+        runtime.setVisibility(View.GONE);
+        limits.setVisibility(View.GONE);
+        editorHeader.removeAllViews();
+        editorHeader.setVisibility(View.VISIBLE);
+        refresh.setVisibility(View.GONE);
         editable = task == null || "scheduled".equals(task.optString("status"));
         lastSave = null; lastSaveFields = "";
-        body.addView(button("返回列表", ignored -> { renderList(); notice.setText(""); }));
+        back = button("返回", ignored -> leaveEditor());
+        editorHeader.addView(back, new LinearLayout.LayoutParams(dp(68), dp(44)));
+        TextView pageTitle = MaiChatTheme.label(activity, task == null ? "新建定时任务" : "任务详情",
+            MaiChatTypographyTokens.Role.TITLE, MaiChatTheme.TEXT);
+        pageTitle.setTextSize(18);
+        pageTitle.setGravity(Gravity.CENTER);
+        pageTitle.setSingleLine(true);
+        editorHeader.addView(pageTitle, weighted());
+        save = button(task == null ? "创建" : "保存", ignored -> save());
+        primary(save);
+        save.setVisibility(editable ? View.VISIBLE : View.INVISIBLE);
+        editorHeader.addView(save, new LinearLayout.LayoutParams(dp(68), dp(36)));
         if (task != null) {
             TextView status = text(summary(task), true);
             MaiChatTypography.apply(status, MaiChatTypographyTokens.Role.METADATA);
             status.setTextIsSelectable(true);
             body.addView(status);
         }
-        title = edit("任务标题", "task_title", false); body.addView(title);
+        title = edit("任务名称", "task_title", false); body.addView(title);
         instruction = edit("任务内容", "task_instruction", true); body.addView(instruction);
         executeAt = task == null ? (System.currentTimeMillis() / 60000 + 5) * 60000 : task.optLong("execute_at_utc_ms");
-        body.addView(text("首次 / 下次执行时间（" + java.util.TimeZone.getDefault().getDisplayName() + "）", true));
+        TextView sizes = text("", true);
+        Runnable count = () -> sizes.setText("名称 " + title.getText().toString().getBytes(StandardCharsets.UTF_8).length
+            + "/240 字节    内容 " + instruction.getText().toString().getBytes(StandardCharsets.UTF_8).length + "/16384 字节");
+        android.text.TextWatcher counter = new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int n, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int n) { count.run(); }
+            @Override public void afterTextChanged(android.text.Editable s) {}
+        };
+        title.addTextChangedListener(counter);
+        instruction.addTextChangedListener(counter);
+        count.run();
+        body.addView(sizes);
+        body.addView(text("执行安排", true));
         LinearLayout when = row();
+        when.setGravity(Gravity.CENTER_VERTICAL);
+        when.addView(text("执行时间", false));
         date = button("", ignored -> pickDate()); time = button("", ignored -> pickTime());
         when.addView(date, weighted()); when.addView(time, weighted()); body.addView(when); updateTimeLabels();
-        repeating = new CheckBox(activity);
+        repeating = new Switch(activity);
+        repeating.setMinHeight(dp(44));
         repeating.setText("按固定间隔重复"); repeating.setTextColor(MaiChatTheme.TEXT);
         MaiChatTypography.apply(repeating, MaiChatTypographyTokens.Role.DETAIL);
         controls.add(repeating); body.addView(repeating);
@@ -272,8 +398,24 @@ final class AIAssistantTaskDialog {
         unit = new Spinner(activity);
         unit.setAdapter(new ArrayAdapter<>(activity, android.R.layout.simple_spinner_dropdown_item, new String[]{"秒", "分钟", "小时", "天"}));
         controls.add(unit); frequency.addView(interval, weighted()); frequency.addView(unit, weighted()); body.addView(frequency);
-        repeating.setOnCheckedChangeListener((view, checked) -> enableControls());
-        save = button("保存", ignored -> save()); primary(save); body.addView(save);
+        frequency.setVisibility(View.GONE);
+        repeating.setOnCheckedChangeListener((view, checked) -> {
+            frequency.setVisibility(checked ? View.VISIBLE : View.GONE);
+            enableControls();
+        });
+        TextView details = text("执行设备  " + deviceName + "\n时区  " + java.util.TimeZone.getDefault().getID()
+            + "\n执行时沿用当前会话的模型和权限。固定间隔不随日历或夏令时改变。", true);
+        details.setVisibility(View.GONE);
+        Button advanced = button("高级", v -> {
+            boolean expanded = details.getVisibility() != View.VISIBLE;
+            details.setVisibility(expanded ? View.VISIBLE : View.GONE);
+            v.setSelected(expanded);
+        });
+        advanced.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        body.addView(advanced); body.addView(details);
+        TextView note = text("需所属应用运行、设备唤醒且在线 · 可能消耗模型额度", true);
+        MaiChatTypography.apply(note, MaiChatTypographyTokens.Role.METADATA);
+        body.addView(note);
         if (task != null) {
             body.addView(button("重新读取原任务", ignored -> renderEditor(task)));
             title.setText(task.optString("title"));
@@ -308,6 +450,7 @@ final class AIAssistantTaskDialog {
                     String decoded = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
                         .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes.toByteArray())).toString();
                     editing = latest; editable = "scheduled".equals(latest.optString("status"));
+                    save.setVisibility(editable ? View.VISIBLE : View.INVISIBLE);
                     title.setText(latest.optString("title")); instruction.setText(decoded);
                     executeAt = latest.optLong("execute_at_utc_ms"); updateTimeLabels();
                     setInterval(latest.optLong("repeat_interval_seconds")); fullInstruction = true;
@@ -329,6 +472,16 @@ final class AIAssistantTaskDialog {
             }
         });
     }
+    private void leaveEditor() {
+        if (!editorOpen || busy && fullInstruction) return;
+        android.view.inputmethod.InputMethodManager keyboard = (android.view.inputmethod.InputMethodManager)
+            activity.getSystemService(Activity.INPUT_METHOD_SERVICE);
+        keyboard.hideSoftInputFromWindow(body.getWindowToken(), 0);
+        busy = false;
+        notice.setText("");
+        renderList();
+    }
+
     private void save() {
         if (busy || !fullInstruction || !editable) return;
         try {
@@ -341,6 +494,8 @@ final class AIAssistantTaskDialog {
             boolean timeChanged = creating || executeAt != loadedExecuteAt;
             if ((titleChanged && taskTitle.isEmpty()) || (instructionChanged && taskInstruction.trim().isEmpty()))
                 throw new IllegalArgumentException("请填写任务标题和内容。");
+            if (titleChanged && taskTitle.getBytes(StandardCharsets.UTF_8).length > 240)
+                throw new IllegalArgumentException("任务名称超过 240 字节，请缩短后保存。");
             if (instructionChanged && taskInstruction.getBytes(StandardCharsets.UTF_8).length > MAX_INSTRUCTION_BYTES)
                 throw new IllegalArgumentException("任务内容超过 16 KiB，请缩短后保存。");
             if (timeChanged && executeAt <= System.currentTimeMillis()) throw new IllegalArgumentException("请选择未来的执行时间。");
@@ -408,7 +563,7 @@ final class AIAssistantTaskDialog {
     }
     private void enableControls() {
         for (View control : controls) control.setEnabled(!busy);
-        if (editing != null || save != null && body.indexOfChild(save) >= 0) {
+        if (editorOpen) {
             boolean canEdit = !busy && editable && fullInstruction;
             if (title != null) title.setEnabled(canEdit);
             if (instruction != null) instruction.setEnabled(canEdit);
@@ -418,11 +573,11 @@ final class AIAssistantTaskDialog {
             if (unit != null) unit.setEnabled(canEdit && repeating.isChecked());
             if (interval != null) interval.setEnabled(canEdit && repeating.isChecked());
             if (save != null) save.setEnabled(canEdit);
+            back.setEnabled(!busy || !fullInstruction);
         }
         for (View control : controls) control.setAlpha(control.isEnabled() ? 1f : .45f);
     }
-    private String summary(JSONObject task) {
-        String status = task.optString("status");
+    private static String statusText(String status) {
         String state;
         switch (status) {
             case "scheduled": state = "待执行"; break;
@@ -434,14 +589,21 @@ final class AIAssistantTaskDialog {
             case "uncertain": state = "执行情况待确认"; break;
             default: state = status.isEmpty() ? "未知" : status;
         }
-        long seconds = task.optLong("repeat_interval_seconds");
+        return state;
+    }
+    private static String frequency(long seconds) {
         String frequency = "仅一次";
         if (seconds > 0) {
-            if (seconds % 86400 == 0) frequency = "每 " + seconds / 86400 + " 天";
-            else if (seconds % 3600 == 0) frequency = "每 " + seconds / 3600 + " 小时";
+            if (seconds % 3600 == 0) frequency = "每 " + seconds / 3600 + " 小时";
             else if (seconds % 60 == 0) frequency = "每 " + seconds / 60 + " 分钟";
             else frequency = "每 " + seconds + " 秒";
         }
+        return frequency;
+    }
+    private String summary(JSONObject task) {
+        String status = task.optString("status");
+        String state = statusText(status);
+        String frequency = frequency(task.optLong("repeat_interval_seconds"));
         long next = task.optLong("execute_at_utc_ms");
         String result = "状态：" + state + " · " + frequency
             + "\n" + ("scheduled".equals(status) ? "下次执行：" : "安排时间：") + formatTime(next);
@@ -484,8 +646,8 @@ final class AIAssistantTaskDialog {
         view.setOnClickListener(listener); controls.add(view); return view;
     }
     private void primary(Button view) {
-        view.setTextColor(Color.WHITE);
-        view.setBackground(MaiChatTheme.bordered(0xff262626, MaiChatTheme.CONTROL_BORDER, 8, activity));
+        view.setTextColor(MaiChatTheme.ON_ACCENT);
+        view.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT, 10, activity));
         view.setTypeface(MaiChatTypography.semibold());
     }
     private EditText edit(String hint, String tag, boolean multiline) {
@@ -494,10 +656,10 @@ final class AIAssistantTaskDialog {
         MaiChatTypography.apply(view, MaiChatTypographyTokens.Role.BODY);
         view.setInputType(InputType.TYPE_CLASS_TEXT | (multiline ? InputType.TYPE_TEXT_FLAG_MULTI_LINE : InputType.TYPE_TEXT_FLAG_CAP_SENTENCES));
         // Keep a stable editor height while original UTF-8 pages arrive; scroll long bodies.
-        view.setMinLines(multiline ? 4 : 1); if (multiline) view.setMaxLines(4);
+        view.setMinLines(multiline ? 5 : 1); if (multiline) { view.setMaxLines(6); view.setMinHeight(dp(130)); }
         view.setGravity(Gravity.TOP | Gravity.START);
         view.setPadding(dp(10), dp(9), dp(10), dp(9));
-        view.setBackground(MaiChatTheme.bordered(MaiChatTheme.GROUPED_PAGE, MaiChatTheme.BORDER, 8, activity));
+        view.setBackground(MaiChatTheme.rounded(MaiChatTheme.GROUPED_PAGE, 10, activity));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2); params.topMargin = dp(8); view.setLayoutParams(params);
         controls.add(view); return view;
     }

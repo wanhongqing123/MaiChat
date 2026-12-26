@@ -29,6 +29,7 @@ final class ChatKeyboardDismissal extends FrameLayout {
                 downX = event.getX(); downY = event.getY(); downTime = event.getEventTime();
                 blankTap = !interactiveAt(this, downX, downY);
                 break;
+            case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_MOVE:
                 if (Math.abs(event.getX() - downX) > slop || Math.abs(event.getY() - downY) > slop)
                     blankTap = false;
@@ -52,6 +53,19 @@ final class ChatKeyboardDismissal extends FrameLayout {
         return handled || observesBlank;
     }
     private static boolean interactiveAt(View view, float x, float y) {
+        // Selection and links belong to the laid-out text, not the unused part
+        // of a match-parent Markdown line. Never intercept the original event.
+        if (view instanceof MarkdownBodyTextView) {
+            TextView text = (TextView) view;
+            android.text.Layout layout = text.getLayout();
+            if (layout != null) {
+                int lineY = (int) y + text.getScrollY() - text.getTotalPaddingTop();
+                if (lineY < 0 || lineY >= layout.getHeight()) return false;
+                int line = layout.getLineForVertical(lineY);
+                float lineX = x + text.getScrollX() - text.getTotalPaddingLeft();
+                return lineX >= layout.getLineLeft(line) && lineX < layout.getLineRight(line);
+            }
+        }
         if (view instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) view;
             for (int index = group.getChildCount() - 1; index >= 0; index--) {
@@ -66,9 +80,11 @@ final class ChatKeyboardDismissal extends FrameLayout {
         // AdapterView 自身可点击并不代表空白有动作；只保护实际命中的消息行入口。
         if (view instanceof AdapterView) {
             AdapterView<?> list = (AdapterView<?>) view;
-            return list.getOnItemClickListener() != null || list.getOnItemLongClickListener() != null;
+            return list.getOnItemClickListener() != null;
         }
-        return view.hasOnClickListeners() || view.isLongClickable()
+        // A full-width reply can own long-press copy without owning short taps.
+        // The timeout above and normal child dispatch preserve the copy gesture.
+        return view.hasOnClickListeners()
             || view instanceof TextView && (((TextView) view).isTextSelectable()
                 || ((TextView) view).getMovementMethod() != null);
     }

@@ -28,6 +28,8 @@ android {
 
     defaultConfig {
         applicationId "com.kongshang.maichat"
+        manifestPlaceholders = [appLabel: "@string/app_name",
+                                launcherCategory: "android.intent.category.LAUNCHER"]
         minSdk 26
         targetSdk 34
         versionCode 312
@@ -56,8 +58,13 @@ android {
     // 本机假账号服务必须由调试构建显式启用；发布包不包含该开关。
     buildTypes {
         debug {
-            if (project.findProperty("maichatIsolatedDebug") == "true")
+            if (project.findProperty("maichatIsolatedDebug") == "true") {
+                // 隔离包与主包共存。测试显式启动 MainActivity，桌面只展示主包。
                 applicationIdSuffix ".isolated"
+                resValue "string", "isolated_app_name", "MaiChat 隔离测试"
+                manifestPlaceholders = [appLabel: "@string/isolated_app_name",
+                                        launcherCategory: "com.kongshang.maichat.category.ISOLATED_TEST"]
+            }
             buildConfigField "boolean", "USE_LOCAL_UI_AUTH",
                 (project.findProperty("maichatLocalUiAuth") == "true").toString()
         }

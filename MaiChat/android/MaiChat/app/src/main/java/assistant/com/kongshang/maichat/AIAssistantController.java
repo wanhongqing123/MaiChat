@@ -111,8 +111,8 @@ public final class AIAssistantController {
             return value instanceof Integer || value instanceof Long;
         }
         String text() {
-            return waitingForConnection ? "等待网络连接 · 第 " + attempt + " 次重试"
-                : "正在重试 · " + attempt + "/" + limit;
+            return waitingForConnection ? "等待网络恢复，已保留当前任务"
+                : "正在重新连接模型（第 " + attempt + "/" + limit + " 次）";
         }
     }
     static final class State {
@@ -4176,9 +4176,10 @@ public final class AIAssistantController {
     }
     void importCameraFile(File source, Consumer<ImportedFile> completion) {
         worker.post(() -> {
+            boolean movie = source.getName().endsWith(".mp4");
             ImportedFile imported = null;
             try (InputStream input = new java.io.FileInputStream(source)) {
-                imported = importStream(input, "image/jpeg", source.getName());
+                imported = importStream(input, movie ? "video/mp4" : "image/jpeg", source.getName());
             } catch (Exception e) {
                 error = safeMessage(e);
                 publishState();
@@ -4186,7 +4187,7 @@ public final class AIAssistantController {
                 if (source != null) source.delete();
             }
             if (imported != null)
-                imported = new ImportedFile(imported.relativePath, imported.mimeType, true, "拍摄照片.jpg");
+                imported = new ImportedFile(imported.relativePath, imported.mimeType, !movie, movie ? "拍摄视频.mp4" : "拍摄照片.jpg");
             ImportedFile result = imported;
             main.post(() -> completion.accept(result));
         });

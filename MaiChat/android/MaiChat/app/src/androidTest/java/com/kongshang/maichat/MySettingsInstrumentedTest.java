@@ -222,7 +222,7 @@ public class MySettingsInstrumentedTest {
             capture(screenshots, "01-initial");
             on(scenario, activity -> {
                 View root = activity.getWindow().getDecorView();
-                assertOrder(root, "先检查文件，再执行处理。", "⌘  工具调用 2 次，已完成 · file_read ×1 · file_stat ×1  ›",
+                assertOrder(root, "先检查文件，再执行处理。", "工具调用 2 次，已完成 · file_read ×1 · file_stat ×1",
                     "A 段说明：文件检查已经完成。");
                 assertTrue(description(root, "工具调用 2 次，已完成 · file_read ×1 · file_stat ×1").performClick());
             });
@@ -231,8 +231,8 @@ public class MySettingsInstrumentedTest {
             capture(screenshots, "02-next-run-streaming");
             on(scenario, activity -> {
                 View root = activity.getWindow().getDecorView();
-                assertOrder(root, "A 段说明：文件检查已经完成。", "⌘  工具调用 1 次，运行中 · shell ×1  ›");
-                assertTrue(exactText(root, "已完成 file_read  ›").isShown());
+                assertOrder(root, "A 段说明：文件检查已经完成。", "工具调用 1 次，运行中 · shell ×1");
+                assertTrue(exactText(root, "file_read").isShown());
                 ((AIAssistantPanel) get(activity, "aiAssistant")).onState(toolOrderState(2));
             });
             capture(screenshots, "02b-current-run-completed");
@@ -244,8 +244,8 @@ public class MySettingsInstrumentedTest {
             capture(screenshots, "03-complete");
             on(scenario, activity -> {
                 View root = activity.getWindow().getDecorView();
-                assertOrder(root, "A 段说明：文件检查已经完成。", "⌘  工具调用 1 次，已完成 · shell ×1  ›",
-                    "B 段说明：处理结果已经核对。", "⌘  工具调用 2 次，已完成 · file_write ×1 · shell ×1  ›",
+                assertOrder(root, "A 段说明：文件检查已经完成。", "工具调用 1 次，已完成 · shell ×1",
+                    "B 段说明：处理结果已经核对。", "工具调用 2 次，已完成 · file_write ×1 · shell ×1",
                     "C 段说明：全部完成。");
                 assertTrue(description(root, "工具调用 1 次，已完成 · shell ×1").performClick());
             });
@@ -257,8 +257,8 @@ public class MySettingsInstrumentedTest {
             InstrumentationRegistry.getInstrumentation().waitForIdleSync();
             on(scenario, activity -> {
                 View root = activity.getWindow().getDecorView();
-                assertFalse(exactText(root, "已完成 file_read  ›").isShown());
-                assertTrue(exactText(root, "已完成 shell  ›").isShown());
+                assertFalse(exactText(root, "file_read").isShown());
+                assertTrue(exactText(root, "shell").isShown());
             });
             capture(screenshots, "04-independent-groups");
             on(scenario, activity -> {
@@ -385,7 +385,6 @@ public class MySettingsInstrumentedTest {
                         RemoteIMSessionController fixture = new RemoteIMSessionController(
                             new LocalSettingsStore(new File(directory, "settings")),
                             new LocalChatHistoryStore(new File(directory, "history")));
-                        // 字体截图使用未连接的查看器，仅装配界面依赖。
                         set(fixture, "remoteDesktop", new AndroidDesktopViewer(activity, null, () -> "", () -> {}));
                         fixture.login("font-family-fixture");
                         fixture.chatState().upsertContact(new RemoteIMContact("font-family-peer", "Hello 你好"));
@@ -618,7 +617,7 @@ public class MySettingsInstrumentedTest {
                 set(activity, "session", fixture); set(activity, "showInitialLogin", false);
                 set(activity, "activeTab", RemoteIMTab.ME); render(activity);
                 View root = activity.getWindow().getDecorView();
-                for (String title : new String[]{"个人资料", "主题", "偏好设置", "存储空间", "账号与安全", "关于 MaiChat", "当前版本", "退出登录"})
+                for (String title : new String[]{"个人资料", "主题色", "偏好设置", "存储空间", "账号与安全", "关于 MaiChat", "版本信息", "退出登录"})
                     assertNotNull(title, description(root, title));
                 assertFalse(text(root, "500")); assertFalse(text(root, "积分")); assertFalse(text(root, "升级套餐")); assertFalse(text(root, "记忆库"));
             });

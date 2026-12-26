@@ -2745,7 +2745,12 @@ public final class RemoteIMSessionController {
                 if (error != null) return;
                 runHistoryCompletion(() -> {
                     if (!current.getAsBoolean()) return;
-                    if (chatState.enrichPersistedMessage(ready)) notifyStateChanged();
+                    if (chatState.enrichPersistedMessage(ready)) {
+                        // Download completion can leave the planned path and all
+                        // visible metadata unchanged. Wake the retained row anyway.
+                        if (ready.imageAttachment() != null || ready.videoAttachment() != null) mediaRevision++;
+                        notifyStateChanged();
+                    }
                 });
             });
         });

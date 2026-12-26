@@ -38,8 +38,7 @@ class MessageToolCardView extends LinearLayout {
     }
     void bind(MessagePresentation.Tool next) {
         value = next;
-        title.setText(ToolCallPresentation.cardText(getContext(), next.title + (next.expanded ? "  ⌄" : "  ›"), next.statusLabel, next.phase));
-        title.setContentDescription(next.title + (next.expanded ? "，收起详情" : "，展开详情"));
+        ToolCallPresentation.bind(title, next.title, next.statusLabel, next.phase, next.expanded);
         title.setOnClickListener(ignored -> events.disclosure(value, !value.expanded));
         details.setVisibility(next.expanded ? VISIBLE : GONE);
         metadata.setText(next.metadata); metadata.setVisibility(next.metadata.isEmpty() ? GONE : VISIBLE);

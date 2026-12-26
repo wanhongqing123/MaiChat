@@ -70,15 +70,31 @@ final class AIAssistantModelSettings {
     String baseUrl() { return baseUrlForModel(model); }
     String wire() { return retired(model) ? "" : "responses"; }
 
-    // This is the host's endpoint projection only. Shared native routes own execution,
-    // capabilities and request serialization for the same exact cloud model identifiers.
+    // A single catalog drives provider browsing, model validation and URL projection.
+    // Never infer credentials or capabilities from a model name prefix.
+    enum Provider {
+        DEEPSEEK("DeepSeek", "https://api.deepseek.com", "deepseek-flash", "deepseek-v4-pro"),
+        GLM("智谱 GLM", "https://open.bigmodel.cn/api/v1", "glm-5.4", "glm-5.3-flash"),
+        OPEN_AI("OpenAI", "https://api.openai.com/v1", OPENAI.keySet().toArray(new String[0]));
+
+        final String title, baseUrl;
+        final java.util.List<String> models;
+
+        Provider(String title, String baseUrl, String... models) {
+            this.title = title;
+            this.baseUrl = baseUrl;
+            this.models = Collections.unmodifiableList(java.util.Arrays.asList(models));
+        }
+
+        static Provider of(String model) {
+            for (Provider provider : values()) if (provider.models.contains(model)) return provider;
+            return null;
+        }
+    }
+
     static String baseUrlForModel(String model) {
-        if (OPENAI.containsKey(model)) return "https://api.openai.com/v1";
-        if ("deepseek-flash".equals(model) || "deepseek-v4-pro".equals(model))
-            return "https://api.deepseek.com";
-        if ("glm-5.4".equals(model) || "glm-5.3-flash".equals(model))
-            return "https://open.bigmodel.cn/api/v1";
-        return "";
+        Provider provider = Provider.of(model);
+        return provider == null ? "" : provider.baseUrl;
     }
 
     AIAssistantModelSettings withOptions(String model, String policy, String effort) {
@@ -111,8 +127,7 @@ final class AIAssistantModelSettings {
     }
 
     static boolean supportedCloud(String model) {
-        return "deepseek-flash".equals(model) || "deepseek-v4-pro".equals(model)
-            || OPENAI.containsKey(model) || "glm-5.4".equals(model) || "glm-5.3-flash".equals(model);
+        return Provider.of(model) != null;
     }
     private static boolean supportedPolicy(String policy) {
         return "on-request".equals(policy) || "unless-trusted".equals(policy) || "never".equals(policy);

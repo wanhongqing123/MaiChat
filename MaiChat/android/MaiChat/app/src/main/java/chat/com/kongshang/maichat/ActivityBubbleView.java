@@ -17,9 +17,13 @@ final class ActivityBubbleView extends View {
     private MessageActivityPresentation activity;
     private final float scale;
     private float phase;
+    private final boolean creator;
+    private long observedAt = System.currentTimeMillis();
     ActivityBubbleView(Context context, MessageActivityPresentation activity) {
         super(context);
         this.activity = activity;
+        creator = activity.scope.channel == MessagePresentation.Channel.LOCAL_AGENT
+            || activity.scope.channel == MessagePresentation.Channel.REMOTE_AGENT;
         scale = getResources().getDisplayMetrics().density;
         setContentDescription(statusText());
         animation.setDuration(1200);
@@ -27,7 +31,7 @@ final class ActivityBubbleView extends View {
         animation.addUpdateListener(value -> { phase = (float) value.getAnimatedValue(); invalidate(); });
     }
     @Override protected void onMeasure(int width, int height) {
-        setMeasuredDimension(MeasureSpec.getSize(width), Math.round(48 * scale));
+        setMeasuredDimension(MeasureSpec.getSize(width), Math.round((creator ? 42 : 48) * scale));
     }
     @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); updateAnimation(); }
     @Override protected void onDetachedFromWindow() { animation.cancel(); super.onDetachedFromWindow(); }
@@ -47,6 +51,10 @@ final class ActivityBubbleView extends View {
         paint.setTextSize(MaiChatTypography.pixels(getContext(), MaiChatTypographyTokens.Role.METADATA));
         String status = statusText();
         if (!status.contentEquals(getContentDescription())) setContentDescription(status);
+        if (creator) {
+            drawExecutionLine(canvas, status);
+            return;
+        }
         String display = android.text.TextUtils.ellipsize(status, paint, Math.max(0, getWidth() - 48 * scale),
             android.text.TextUtils.TruncateAt.END).toString();
         float width = activity.kind == MessageActivityPresentation.Kind.HUMAN_TYPING
@@ -69,7 +77,43 @@ final class ActivityBubbleView extends View {
             canvas.drawText(display, 36 * scale, 23 * scale - (paint.ascent() + paint.descent()) / 2, paint);
         }
     }
+    // Creation uses a leading activity line rather than an IM typing bubble.
+    // Keep the row stable when the timer advances or the retry label changes.
+    private void drawExecutionLine(Canvas canvas, String status) {
+        float center = getHeight() / 2f;
+        boolean retry = activity.kind == MessageActivityPresentation.Kind.RETRYING
+            || activity.kind == MessageActivityPresentation.Kind.WAITING_FOR_CONNECTION;
+        int ink = retry ? MaiChatTheme.SECONDARY : MaiChatTheme.ACCENT;
+        if (retry) paint.setTextSize(MaiChatTypography.pixels(getContext(), MaiChatTypographyTokens.Role.DETAIL));
+        paint.setColor(ink);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStrokeWidth(1.65f * scale);
+        int step = (int) (phase * 8);
+        canvas.save();
+        canvas.translate(10 * scale, center);
+        for (int i = 0; i < 8; i++) {
+            paint.setAlpha(255 - ((step - i) & 7) * 27);
+            canvas.drawLine(0, -4 * scale, 0, -7 * scale, paint);
+            canvas.rotate(45);
+        }
+        canvas.restore();
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(ink);
+        paint.setTypeface(retry ? android.graphics.Typeface.DEFAULT : MaiChatTypography.semibold());
+        float start = 29 * scale;
+        float available = Math.max(0, getWidth() - start);
+        float measured = paint.measureText(status);
+        if (measured > available)
+            paint.setTextSize(paint.getTextSize() * Math.max(.8f, available / measured));
+        CharSequence display = android.text.TextUtils.ellipsize(status, paint, available,
+            android.text.TextUtils.TruncateAt.END);
+        canvas.drawText(display, 0, display.length(), start, center - (paint.ascent() + paint.descent()) / 2, paint);
+    }
+
     void update(MessageActivityPresentation next) {
+        if (!activity.activityId.equals(next.activityId) || !activity.scope.equals(next.scope))
+            observedAt = System.currentTimeMillis();
         activity = next; refreshMetadata();
     }
     void refreshMetadata() {
@@ -80,6 +124,12 @@ final class ActivityBubbleView extends View {
         if (activity.kind == MessageActivityPresentation.Kind.RETRYING || activity.kind == MessageActivityPresentation.Kind.WAITING_FOR_CONNECTION)
             return activity.label;
         long now = System.currentTimeMillis();
+        if (creator) {
+            long start = activity.phaseStartedAtMillis > 0 ? activity.phaseStartedAtMillis : observedAt;
+            long task = activity.taskStartedAtMillis > 0 ? Math.min(start, activity.taskStartedAtMillis) : start;
+            return activity.label + RemoteIMActivityDurationFormatter.text(Math.max(0, (now - start) / 1000))
+                + "，任务总耗时" + RemoteIMActivityDurationFormatter.text(Math.max(0, (now - task) / 1000));
+        }
         String text = activity.label;
         if (activity.phaseStartedAtMillis > 0)
             text += RemoteIMActivityDurationFormatter.text(Math.max(0, (now - activity.phaseStartedAtMillis) / 1000));

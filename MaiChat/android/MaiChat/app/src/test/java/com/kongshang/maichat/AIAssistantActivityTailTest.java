@@ -79,6 +79,90 @@ public final class AIAssistantActivityTailTest {
         if (activity != null) activity.finish();
     }
 
+    private void tapSurface(float x, float y) {
+        View surface = (View) list.getParent();
+        long now = android.os.SystemClock.uptimeMillis();
+        for (int action : new int[]{android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP}) {
+            android.view.MotionEvent event = android.view.MotionEvent.obtain(now, now + action * 60, action, x, y, 0);
+            surface.dispatchTouchEvent(event);
+            event.recycle();
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    @Test public void composerDraftKeepsPlusAndKeyboardSend() throws Exception {
+        local(snapshot(SESSION, false, "", JSONObject.NULL, false, false), true);
+        panel.composer.requestFocus();
+        panel.composer.setText("草稿");
+        layout();
+        View plus = descendants(panel).stream().filter(v -> description(v).equals("展开更多功能")).findFirst().orElse(null);
+        assertNotNull(plus);
+        assertTrue(plus.isShown());
+        assertFalse(panel.send.isShown());
+        // Compact artwork still has the full keyboard/attachment hit area.
+        assertEquals(10, panel.getWidth() - plus.getRight());
+        assertEquals(44, plus.getWidth());
+        assertEquals(44, plus.getHeight());
+        assertEquals("可按住 转文字", panel.composer.getHint().toString());
+        android.view.inputmethod.EditorInfo info = new android.view.inputmethod.EditorInfo();
+        assertNotNull(panel.composer.onCreateInputConnection(info));
+        assertEquals(android.view.inputmethod.EditorInfo.IME_ACTION_SEND,
+            info.imeOptions & android.view.inputmethod.EditorInfo.IME_MASK_ACTION);
+        assertEquals(0, info.imeOptions & android.view.inputmethod.EditorInfo.IME_FLAG_NO_ENTER_ACTION);
+        AIAssistantActionMenuTest.captureMenu(panel, "creator-draft.png");
+        assertTrue(plus.performClick());
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(250));
+        layout();
+        assertTrue(panel.findViewWithTag("ai-attachment-panel").isShown());
+        AIAssistantActionMenuTest.captureMenu(panel, "creator-grid.png");
+        layout();
+        assertFalse(panel.composer.hasFocus());
+        assertEquals("草稿", panel.composer.getText().toString());
+        tapSurface(6, 10);
+        assertFalse((Boolean) ReflectionHelpers.getField(panel, "attachmentPanelVisible"));
+        assertEquals("草稿", panel.composer.getText().toString());
+    }
+
+    @Test public void tappingEmptySpaceInsideTheFullWidthReplyReleasesFocus() throws Exception {
+        panel.composer.requestFocus();
+        panel.composer.setText("保留输入");
+        layout();
+        assertTrue(panel.composer.hasFocus());
+        View row = body(ROOT);
+        // Incoming rows span the list. Tap the blank right end of their copy target.
+        tapSurface(list.getWidth() - list.getPaddingRight() - 5, row.getTop() + row.getHeight() / 2f);
+        assertFalse(panel.composer.hasFocus());
+        assertEquals("保留输入", panel.composer.getText().toString());
+    }
+
+    @Test public void selectedSessionShowsTaskClockAndDividersWithoutUsageChrome() {
+        View tasks = panel.findViewWithTag("ai-session-tasks-entry");
+        assertNotNull(tasks);
+        assertEquals(View.VISIBLE, tasks.getVisibility());
+        assertEquals("定时任务", tasks.getContentDescription());
+        assertNull(panel.findViewWithTag("ai-context-usage"));
+        assertNull(panel.findViewWithTag("ai-context-usage-bar"));
+        assertEquals(0, list.getDividerHeight());
+        Bitmap rows = Bitmap.createBitmap(list.getWidth(), list.getHeight(), Bitmap.Config.ARGB_8888);
+        try {
+            Canvas canvas = new Canvas(rows);
+            canvas.drawColor(MaiChatTheme.PANEL);
+            list.draw(canvas);
+            assertTrue(list.getChildCount() >= 2);
+            assertEquals(0, list.getFirstVisiblePosition());
+            for (int i = 0; i < list.getChildCount(); ++i) {
+                View row = list.getChildAt(i);
+                if (row instanceof ActivityBubbleView) {
+                    assertEquals(list.getChildAt(i - 1).getBottom(), row.getTop());
+                } else {
+                    assertEquals(i == 0 ? 0 : 28, row.getPaddingTop());
+                    if (i > 0) assertNotEquals(MaiChatTheme.PANEL,
+                        rows.getPixel(rows.getWidth() / 2, row.getTop() + 14));
+                }
+            }
+        } finally { rows.recycle(); }
+    }
+
     @Test public void busyWithoutPromptNeverCreatesTheFirstRow() throws Exception {
         List<JSONObject> rows = new ArrayList<>();
         assertFalse(AIAssistantMessagePresentation.hasTurnPrompt(rows, TURN));
@@ -88,25 +172,6 @@ public final class AIAssistantActivityTailTest {
         rows.add(1, message(SESSION, "prompt", "hello", 15, false).put("role", "user").put("turnId", TURN));
         assertTrue(AIAssistantMessagePresentation.hasTurnPrompt(rows, TURN));
         assertFalse(AIAssistantMessagePresentation.hasTurnPrompt(rows, "later"));
-    }
-
-    @Test public void stopWaitsForCommittedPromptAndClearsWithTheTurn() throws Exception {
-        // The fixture already rendered TURN. Only a new turn may own this Stop.
-        String next = "msg_005";
-        JSONObject busy = snapshot(SESSION, true, next, JSONObject.NULL, false, false);
-        busy.put("messages", new JSONArray().put(message(SESSION, TURN, DONE, 10, false)));
-        local(busy, true);
-        ImageButton action = ReflectionHelpers.getField(panel, "attachmentOrStopButton");
-        assertFalse("停止".equals(description(action)));
-        assertTrue(tails().isEmpty());
-        busy.getJSONArray("messages").put(message(SESSION, "msg_004", "hello", 20, false)
-            .put("role", "user").put("turnId", next));
-        local(busy, true);
-        body("hello");
-        assertEquals("停止", description(action));
-        assertTrue(action.isEnabled());
-        local(snapshot(SESSION, false, "", JSONObject.NULL, false, false), true);
-        assertFalse("停止".equals(description(action)));
     }
 
     @Test public void busyRootSteeringAndChildShareOneNeutralTailAfterRealBodyRows() throws Exception {
@@ -126,18 +191,46 @@ public final class AIAssistantActivityTailTest {
         }
         assertSame("Tail belongs after all message rows, not inside the latest assistant",
             tail, list.getChildAt(list.getChildCount() - 1));
-        assertEquals("One shared fixed-height activity widget", 48, tail.getHeight());
+        assertEquals("One shared fixed-height activity widget", 42, tail.getHeight());
         assertTrue("The actual mounted tail has measurable width", tail.getWidth() > 8);
         assertNull("The neutral tail must not borrow an outgoing/body bubble background", tail.getBackground());
         Bitmap pixels = Bitmap.createBitmap(tail.getWidth(), tail.getHeight(), Bitmap.Config.ARGB_8888);
         try {
             tail.draw(new Canvas(pixels));
-            assertEquals("The actual existing activity capsule uses its neutral grouped-page role",
-                MaiChatTheme.GROUPED_PAGE, pixels.getPixel(4, tail.getHeight() / 2));
+            assertEquals("Creation has no filled activity capsule",
+                android.graphics.Color.TRANSPARENT, pixels.getPixel(1, tail.getHeight() / 2));
         } finally { pixels.recycle(); }
         assertNoPerMessageActivity(body(ROOT));
         assertNoPerMessageActivity(body(STEER));
         assertNoPerMessageActivity(body(CHILD));
+    }
+
+    @Test public void pendingAssistantDoesNotReserveAnEmptyRowBeforeProgress() throws Exception {
+        JSONObject active = snapshot(SESSION, true, TURN, JSONObject.NULL, false, false);
+        JSONArray rows = active.getJSONArray("messages");
+        rows.getJSONObject(0).put("role", "user").put("turnId", TURN);
+        rows.getJSONObject(0).getJSONArray("parts").getJSONObject(0).put("text", ROOT);
+        rows.getJSONObject(1).put("parts", new JSONArray()
+            .put(new JSONObject().put("kind","reasoning"))
+            .put(new JSONObject().put("kind","text").put("text","  ")));
+        // Start from a fresh remote page. Reusing the local test's completed
+        // body would exercise protection against a regressing snapshot.
+        assertTrue(AIAssistantMessagePresentation.emptyAssistant(rows.getJSONObject(1)));
+        remote(active);
+        assertEquals(2, list.getAdapter().getCount());
+        assertEquals(list.getChildAt(0).getBottom(), singleTail().getTop());
+    }
+
+    @Test public void phaseAndPromptUseSeparateClocksWithoutAStopButtonInTheRow() throws Exception {
+        JSONObject active = snapshot(SESSION, true, TURN, JSONObject.NULL, false, false);
+        JSONArray rows = active.getJSONArray("messages");
+        long now = System.currentTimeMillis();
+        rows.getJSONObject(0).put("role", "user").put("turnId", TURN).put("created", now - 71000);
+        rows.getJSONObject(1).put("created", now - 2000);
+        local(active, true);
+        assertEquals("正在执行2秒，任务总耗时1分11秒", description(singleTail()));
+        assertTrue(panel.canStopCurrentTurn());
+        assertFalse(descendants(panel).stream().anyMatch(v -> description(v).equals("停止")));
     }
 
     @Test public void desktopUsesOriginalTurnTimeAcrossDistinctMessageIds() throws Exception {
@@ -321,9 +414,9 @@ public final class AIAssistantActivityTailTest {
         assertTrue(panel.composer.isEnabled()); assertTrue(panel.composer.isFocusable());
         View send = ReflectionHelpers.getField(panel, "send");
         assertTrue(send.isEnabled());
-        ImageButton stop = ReflectionHelpers.getField(panel, "attachmentOrStopButton");
-        assertEquals(View.VISIBLE, stop.getVisibility()); assertTrue(stop.isEnabled());
-        assertEquals("停止", description(stop));
+        assertTrue(panel.canStopCurrentTurn());
+        assertFalse(descendants(panel).stream().anyMatch(v -> description(v).equals("停止")));
+        assertTrue(descendants(panel).stream().anyMatch(v -> description(v).equals("展开更多功能")));
     }
 
     private List<ActivityBubbleView> tails() {
@@ -350,7 +443,7 @@ public final class AIAssistantActivityTailTest {
             if (widget instanceof TextView) {
                 String text = ((TextView) widget).getText().toString();
                 assertFalse("Runtime progress leaked into a source message: " + text,
-                    text.contains("正在思考") || text.contains("正在重试") || text.contains("等待网络连接"));
+                    text.contains("正在思考") || text.contains("正在重新连接模型") || text.contains("等待网络恢复，已保留当前任务"));
             }
         }
     }
@@ -384,15 +477,15 @@ public final class AIAssistantActivityTailTest {
     private static String description(View view) { return view.getContentDescription() == null ? "" : view.getContentDescription().toString(); }
     private static void assertFinite(View tail, int attempt, int limit) {
         String value = description(tail);
-        assertTrue(value, value.contains("重试") && value.contains(attempt + "/" + limit));
+        assertTrue(value, value.contains("重新连接模型") && value.contains(attempt + "/" + limit));
     }
     private static void assertWaiting(View tail, int attempt) {
         String value = description(tail);
-        assertTrue(value, value.contains("等待网络连接") && value.contains(String.valueOf(attempt)) && !value.contains("/0"));
+        assertTrue(value, value.contains("等待网络恢复，已保留当前任务") && !value.contains("/0"));
     }
     private static void assertNoRetry(View tail) {
         String value = description(tail);
-        assertFalse(value, value.contains("重试") || value.contains("等待网络连接"));
+        assertFalse(value, value.contains("重新连接模型") || value.contains("等待网络恢复，已保留当前任务"));
     }
 
     private void local(JSONObject value, boolean layoutNow) throws Exception {

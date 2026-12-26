@@ -27,6 +27,15 @@ public final class AIAssistantTaskDialogTest {
     private final List<Consumer<JSONObject>> callbacks = new ArrayList<>();
     private AIAssistantTaskDialog dialog;
 
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 34, qualifiers = "mdpi")
+    public void unavailableTaskListPresentation() throws Exception {
+        open();
+        reply(0, new JSONObject().put("ok", false).put("error", "本机会话尚未准备好，请重新打开创作中心"));
+        MobilePageReturnTest.capture(dialog.window().getWindow().getDecorView(), "tasks", 430, 820);
+        dialog.window().dismiss();
+    }
+
     private void open() {
         Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
         dialog = new AIAssistantTaskDialog(activity, "测试会话", "session-a", (request, callback) -> {
@@ -65,13 +74,30 @@ public final class AIAssistantTaskDialogTest {
         String limits = "执行沿用该会话的模型与审批策略，可能消耗模型额度。所属设备的 MaiChat 须保持运行、唤醒和联网；手机挂起、强制退出或关闭 App 后不保证执行。\n最多显示 200 条任务；这里只显示最近结果。运行中的任务请在聊天中使用停止控制。\n间隔为 60 秒至 366 天。执行结束后跳过已错过的时点，不重叠或补跑积压。";
         View details = find(limits);
         assertEquals(View.GONE, details.getVisibility());
-        click("执行说明  ›");
+        assertTrue(tagged(dialog.window().getWindow().getDecorView(), "任务说明").performClick());
         assertEquals(View.VISIBLE, details.getVisibility());
-        click("执行说明  ⌄");
+        assertTrue(tagged(dialog.window().getWindow().getDecorView(), "任务说明").performClick());
         assertEquals(View.GONE, details.getVisibility());
         assertEquals("保留我的草稿", draft.getText().toString());
         assertEquals("Help is presentation only", 1, requests.size());
         assertNotNull(find("需设备运行、唤醒且在线 · 可能消耗额度"));
+    }
+    @Test public void emptySheetAndBackDoNotCreateATask() throws Exception {
+        open();
+        reply(0, new JSONObject().put("ok", true).put("tasks", new JSONArray()));
+        assertNotNull(find("这个会话还没有定时任务"));
+        click("新建任务");
+        assertNotNull(find("新建定时任务"));
+        assertNotNull(find("创建"));
+        assertFalse(tagged(dialog.window().getWindow().getDecorView(), "task_interval").isShown());
+        android.widget.Switch toggle = (android.widget.Switch) find("按固定间隔重复");
+        assertTrue(toggle.isEnabled());
+        toggle.performClick();
+        assertTrue(toggle.isChecked());
+        assertTrue(tagged(dialog.window().getWindow().getDecorView(), "task_interval").isShown());
+        click("返回");
+        assertNotNull(find("这个会话还没有定时任务"));
+        assertEquals(1, requests.size());
     }
     @Test public void intervalValidationPreservesSecondsAndBounds() {
         assertEquals(0, AIAssistantTaskDialog.intervalSeconds(false, "", 0));
@@ -93,7 +119,7 @@ public final class AIAssistantTaskDialogTest {
         assertTrue(input.requestFocus());
     }
     @Test public void editingWaitsForAllOriginalUtf8BytesAndPreservesExactInterval() throws Exception {
-        open(); list(); click("查看 / 编辑");
+        open(); list(); assertTrue(tagged(dialog.window().getWindow().getDecorView(), "task_row_task-a").performClick());
         byte[] bytes = "任务内容".getBytes(StandardCharsets.UTF_8);
         assertFalse(find("保存").isEnabled());
         reply(1, page(bytes, 0, 2, false));
@@ -119,18 +145,18 @@ public final class AIAssistantTaskDialogTest {
         open(); list(); click("新建任务");
         EditText title = (EditText) tagged(dialog.window().getWindow().getDecorView(), "task_title");
         EditText instruction = (EditText) tagged(dialog.window().getWindow().getDecorView(), "task_instruction");
-        title.setText("草稿"); instruction.setText("保留内容"); click("保存");
+        title.setText("草稿"); instruction.setText("保留内容"); click("创建");
         String first = requests.get(1).getString("requestId");
         reply(1, new JSONObject().put("ok", false).put("errorCode", "timeout").put("error", "等待超时"));
         assertEquals("保留内容", instruction.getText().toString());
         instruction.setText("暂时修改"); instruction.setText("保留内容");
-        click("保存"); assertEquals(first, requests.get(2).getString("requestId"));
+        click("创建"); assertEquals(first, requests.get(2).getString("requestId"));
         reply(2, new JSONObject().put("ok", false).put("error", "仍未确认"));
-        instruction.setText("修改内容"); click("保存");
+        instruction.setText("修改内容"); click("创建");
         assertNotEquals(first, requests.get(3).getString("requestId"));
     }
     @Test public void titleOnlyUpdatePreservesOriginalCrlfAndUnchangedOverdueTime() throws Exception {
-        open(); list(); click("查看 / 编辑");
+        open(); list(); assertTrue(tagged(dialog.window().getWindow().getDecorView(), "task_row_task-a").performClick());
         byte[] bytes = "第一行\r\n第二行\r\n".getBytes(StandardCharsets.UTF_8);
         JSONObject overdue = page(bytes, 0, bytes.length, true);
         overdue.getJSONObject("task").put("execute_at_utc_ms", System.currentTimeMillis() - 3600000);
@@ -145,7 +171,7 @@ public final class AIAssistantTaskDialogTest {
         assertEquals(5, requests.get(2).length());
     }
     @Test public void unchangedEditorReturnsToListWithoutMutation() throws Exception {
-        open(); list(); click("查看 / 编辑");
+        open(); list(); assertTrue(tagged(dialog.window().getWindow().getDecorView(), "task_row_task-a").performClick());
         byte[] bytes = "原始内容".getBytes(StandardCharsets.UTF_8);
         reply(1, page(bytes, 0, bytes.length, true));
         click("保存");
@@ -153,7 +179,7 @@ public final class AIAssistantTaskDialogTest {
         assertEquals(3, requests.size());
     }
     @Test public void revisionChangeBetweenPagesKeepsEditorAndSaveDisabled() throws Exception {
-        open(); list(); click("查看 / 编辑");
+        open(); list(); assertTrue(tagged(dialog.window().getWindow().getDecorView(), "task_row_task-a").performClick());
         byte[] bytes = "hello".getBytes(StandardCharsets.UTF_8);
         reply(1, page(bytes, 0, 2, false));
         JSONObject changed = page(bytes, 2, 5, true);

@@ -5,9 +5,6 @@ import static org.junit.Assert.*;
 
 import android.app.Activity;
 import android.graphics.drawable.GradientDrawable;
-import android.text.Spanned;
-import android.text.style.RelativeSizeSpan;
-import android.text.style.ReplacementSpan;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
@@ -54,7 +51,9 @@ public final class ToolCallPresentationTest {
 
     @Test public void ordinaryImCardUsesTheCreatorTitleAndCardAppearance() throws Exception {
         View creator = creatorRow(true);
-        TextView creatorTitle = text(creator, "已完成 shell");
+        MessageToolCardView creatorCard = creator.findViewWithTag(MessageToolCardView.TAG);
+        TextView creatorTitle = (TextView) creatorCard.getChildAt(0);
+        assertEquals("shell", creatorTitle.getText().toString());
         assertNotNull(creatorTitle);
         RemoteIMToolCardView im = imCard("completed", new RemoteIMToolCardView.State());
         TextView imTitle = (TextView) im.getChildAt(0);
@@ -66,7 +65,7 @@ public final class ToolCallPresentationTest {
         assertEquals(creatorTitle.getMinHeight(), imTitle.getMinHeight());
         assertSameBox((View) creatorTitle.getParent(), im);
         assertArrow(imTitle);
-        assertEquals("Both entries must draw their status through the same span class",
+        assertEquals("Both entries use the same trailing status renderer",
             badge(creatorTitle).getClass(), badge(imTitle).getClass());
     }
 
@@ -117,6 +116,7 @@ public final class ToolCallPresentationTest {
             imSummary.getLayoutParams() instanceof ViewGroup.MarginLayoutParams);
         assertEquals(((ViewGroup.MarginLayoutParams) creatorSummary.getLayoutParams()).bottomMargin,
             ((ViewGroup.MarginLayoutParams) imSummary.getLayoutParams()).bottomMargin);
+        assertFalse(((ToolCallPresentation.Indicator) imSummary.getCompoundDrawablesRelative()[2]).expanded);
         assertTrue(imSummary.performClick());
         assertEquals("The wrapper must retain group disclosure", 3, list.getCount());
     }
@@ -139,7 +139,7 @@ public final class ToolCallPresentationTest {
         assertEquals(MaiChatTheme.SUCCESS, ((Number) ReflectionHelpers.getField(badge(summary), "ink")).intValue());
         im.setCard(card("failed"));
         assertEquals(MaiChatTheme.DANGER, ((Number) ReflectionHelpers.getField(badge(summary), "ink")).intValue());
-        assertEquals(MaiChatTheme.DANGER_SOFT, ((Number) ReflectionHelpers.getField(badge(summary), "fill")).intValue());
+        assertEquals(26, android.graphics.Color.alpha(badge(summary).fill));
         assertArrow(summary);
     }
 
@@ -173,26 +173,28 @@ public final class ToolCallPresentationTest {
         return new RemoteIMToolCardView(ApplicationProvider.getApplicationContext(), card(phase), state);
     }
     private static void assertArrow(TextView view) {
-        assertTrue("Disclosure must preserve styled text", view.getText() instanceof Spanned);
-        Spanned text = (Spanned) view.getText();
-        RelativeSizeSpan[] arrows = text.getSpans(text.length() - 1, text.length(), RelativeSizeSpan.class);
-        assertEquals("The disclosure arrow must be enlarged once", 1, arrows.length);
-        assertEquals(1.8f, arrows[0].getSizeChange(), .001f);
+        assertTrue(view.getCompoundDrawablesRelative()[2] instanceof ToolCallPresentation.Indicator);
+        assertEquals(android.text.TextUtils.TruncateAt.END, view.getEllipsize());
+        assertTrue(view.getMinHeight() >= 44);
     }
-    private static ReplacementSpan badge(TextView view) {
-        assertTrue("Tool status must be styled", view.getText() instanceof Spanned);
-        Spanned text = (Spanned) view.getText();
-        ReplacementSpan[] badges = text.getSpans(0, text.length(), ReplacementSpan.class);
-        assertEquals("A tool call must have exactly one status badge", 1, badges.length);
-        assertEquals(0, text.getSpanStart(badges[0]));
-        return badges[0];
+    private static ToolCallPresentation.Indicator badge(TextView view) {
+        assertArrow(view);
+        ToolCallPresentation.Indicator result = (ToolCallPresentation.Indicator) view.getCompoundDrawablesRelative()[2];
+        assertFalse(result.status.isEmpty());
+        assertFalse(view.getText().toString().startsWith(result.status + " "));
+        return result;
     }
     private static void assertSameBox(View expected, View actual) {
         assertEquals(expected.getPaddingLeft(), actual.getPaddingLeft());
         assertEquals(expected.getPaddingTop(), actual.getPaddingTop());
         assertEquals(expected.getPaddingRight(), actual.getPaddingRight());
         assertEquals(expected.getPaddingBottom(), actual.getPaddingBottom());
-        assertTrue("A shared card surface must retain its border drawable", actual.getBackground() instanceof GradientDrawable);
+        if (actual instanceof MessageToolCardView) {
+            assertNull(actual.getBackground());
+            assertNull(expected.getBackground());
+            return;
+        }
+        assertTrue(actual.getBackground() instanceof GradientDrawable);
         GradientDrawable expectedBackground = (GradientDrawable) expected.getBackground();
         GradientDrawable actualBackground = (GradientDrawable) actual.getBackground();
         assertEquals(expectedBackground.getColor().getDefaultColor(), actualBackground.getColor().getDefaultColor());

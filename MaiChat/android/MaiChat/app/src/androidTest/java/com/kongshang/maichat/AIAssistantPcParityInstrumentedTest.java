@@ -167,7 +167,7 @@ public final class AIAssistantPcParityInstrumentedTest {
                     for (int index = 0; index < names.length; ++index) {
                         TextView title = parityShown(activity.panel, creatorStatus[index] + " Shell");
                         parityBadge(title, creatorStatus[index], states[index]); parityArrow(title, false);
-                        assertEquals(creatorStatus[index] + " Shell  ›", title.getText().toString());
+                        assertEquals("Shell", title.getText().toString());
                         if (index == 0) {
                             titleStyle.set(parityTextStyle(title)); touch.set(title);
                             View card = (View) title.getParent();
@@ -253,7 +253,7 @@ public final class AIAssistantPcParityInstrumentedTest {
                         for (int index = 0; index < names.length; ++index) {
                             TextView title = parityShown(list.get(), imStatus[index] + " Shell");
                             parityBadge(title, imStatus[index], states[index]); parityArrow(title, false);
-                            assertEquals(imStatus[index] + " Shell  ›", title.getText().toString());
+                            assertEquals("Shell", title.getText().toString());
                             assertEquals(titleStyle.get().toString(), parityTextStyle(title).toString());
                             View card = (View) title.getParent(); assertTrue(card instanceof MessageToolCardView);
                             assertEquals(cardStyle.get().toString(), parityViewStyle(card).toString());
@@ -690,7 +690,8 @@ public final class AIAssistantPcParityInstrumentedTest {
 
     private static TextView parityShown(View root, String value) {
         if (!root.isShown()) return null;
-        if (root instanceof TextView && ((TextView) root).getText().toString().contains(value)) return (TextView) root;
+        if (root instanceof TextView && (((TextView) root).getText().toString().contains(value)
+                || String.valueOf(root.getContentDescription()).startsWith(value + "，"))) return (TextView) root;
         if (root instanceof ViewGroup) for (int index = 0; index < ((ViewGroup) root).getChildCount(); ++index) {
             TextView found = parityShown(((ViewGroup) root).getChildAt(index), value);
             if (found != null) return found;
@@ -747,7 +748,9 @@ public final class AIAssistantPcParityInstrumentedTest {
         } catch (Exception error) { throw new AssertionError(error); }
     }
     private static int[] parityBackground(View view) {
-        Drawable background = view.getBackground(); assertNotNull(background);
+        Drawable background = view.getBackground();
+        if (view instanceof MessageToolCardView) { assertNull(background); return new int[0]; }
+        assertNotNull(background);
         Rect previous = new Rect(background.getBounds());
         Bitmap bitmap = Bitmap.createBitmap(160, 80, Bitmap.Config.ARGB_8888);
         try {
@@ -758,33 +761,20 @@ public final class AIAssistantPcParityInstrumentedTest {
         } finally { background.setBounds(previous); bitmap.recycle(); }
     }
     private static void parityArrow(TextView view, boolean expanded) {
-        assertNotNull(view); String text = view.getText().toString();
-        assertTrue(text, text.endsWith(expanded ? "⌄" : "›"));
-        // TextView.setMinHeight is paired with getMinHeight, independently of View's minimum height.
-        assertTrue("Disclosure keeps its native 44dp target", view.getMinHeight() >= MaiChatTheme.dp(view.getContext(), 44));
+        assertNotNull(view);
+        assertTrue(view.getMinHeight() >= MaiChatTheme.dp(view.getContext(), 44));
         assertTrue(view.isClickable()); assertTrue(view.isFocusable());
-        assertEquals(android.text.TextUtils.TruncateAt.MIDDLE, view.getEllipsize());
-        assertEquals(1, view.getMaxLines()); assertTrue(view.getText() instanceof Spanned);
-        Spanned styled = (Spanned) view.getText();
-        RelativeSizeSpan[] arrows = styled.getSpans(text.length() - 1, text.length(), RelativeSizeSpan.class);
-        assertEquals(1, arrows.length); assertEquals(1.8f, arrows[0].getSizeChange(), 0.001f);
-        assertEquals(text.length() - 1, styled.getSpanStart(arrows[0]));
-        assertEquals(text.length(), styled.getSpanEnd(arrows[0]));
+        assertEquals(android.text.TextUtils.TruncateAt.END, view.getEllipsize());
+        assertEquals(1, view.getMaxLines());
+        ToolCallPresentation.Indicator end = (ToolCallPresentation.Indicator) view.getCompoundDrawablesRelative()[2];
+        assertEquals(expanded, end.expanded);
     }
     private static void parityBadge(TextView view, String status, String state) {
-        assertNotNull(view); assertTrue(view.getText().toString().startsWith(status + " "));
-        assertTrue(view.getText() instanceof Spanned); Spanned text = (Spanned) view.getText();
-        ReplacementSpan[] badges = text.getSpans(0, status.length(), ReplacementSpan.class);
-        assertEquals("A tool title uses one shared native status badge", 1, badges.length);
-        assertTrue("Both entries use the common badge renderer", badges[0].getClass().getName().endsWith("ToolCallPresentation$ToolStatusBadge"));
-        assertEquals(0, text.getSpanStart(badges[0])); assertEquals(status.length(), text.getSpanEnd(badges[0]));
-        try {
-            Field fill = badges[0].getClass().getDeclaredField("fill"), ink = badges[0].getClass().getDeclaredField("ink");
-            fill.setAccessible(true); ink.setAccessible(true);
-            assertEquals(state.equals("error") ? MaiChatTheme.DANGER_SOFT : MaiChatTheme.ACCENT_SOFT, fill.getInt(badges[0]));
-            assertEquals(state.equals("error") ? MaiChatTheme.DANGER : state.equals("completed") ? MaiChatTheme.SUCCESS : MaiChatTheme.LINK,
-                ink.getInt(badges[0]));
-        } catch (Exception error) { throw new AssertionError(error); }
+        ToolCallPresentation.Indicator end = (ToolCallPresentation.Indicator) view.getCompoundDrawablesRelative()[2];
+        assertEquals(status, end.status);
+        assertEquals(state.equals("error") ? MaiChatTheme.DANGER : state.equals("completed")
+            ? MaiChatTheme.SUCCESS : MaiChatTheme.LINK, end.ink);
+        assertEquals(26, android.graphics.Color.alpha(end.fill));
     }
 
     private static void parityTap(ActivityScenario<AIAssistantTestActivity> scenario, OwnedScope owned, View view) {

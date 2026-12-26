@@ -123,6 +123,8 @@ public final class AIAssistantMainNavigationTest {
             assertFalse("The welcome catalog remains read-only", card.isClickable());
         }
         View file = welcome.findViewWithTag("ai-welcome-file");
+        android.widget.TextView label = (android.widget.TextView) ((ViewGroup) file).getChildAt(1);
+        assertEquals(13f, label.getTextSize() / label.getResources().getDisplayMetrics().scaledDensity, .1f);
         ViewGroup firstRow = (ViewGroup) file.getParent();
         ViewGroup grid = (ViewGroup) firstRow.getParent();
         assertEquals(8, grid.getChildCount());

@@ -528,7 +528,7 @@ public class AIAssistantInstrumentedTest {
             assertNotNull(add);
             assertTrue(clickNodeOrParent(add));
             assertNotNull("空会话设备也应显示在新建目标中", awaitSystemText("工作 Mac", 3000));
-            assertNotNull("应保留本机创建入口", awaitSystemText("这台设备", 3000));
+            assertNotNull("应保留本机创建入口", awaitSystemText("这台 Android", 3000));
             assertFalse("默认创建不能发送工作区路径",
                 AIAssistantController.remoteCreateAction("").has("workspace_path"));
             assertEquals("/existing/owner/workspace",
@@ -979,7 +979,7 @@ public class AIAssistantInstrumentedTest {
                 assertNotNull(findDescription(panel, "展开更多功能"));
                 assertEquals(View.GONE, panel.send.getVisibility());
                 panel.composer.setText("hello");
-                assertEquals(View.VISIBLE, panel.send.getVisibility());
+                assertEquals(View.GONE, panel.send.getVisibility());
                 assertNotNull(findDescription(panel, "展开更多功能"));
                 panel.composer.setText("");
                 assertTrue(findDescription(panel, "展开更多功能").performClick());
@@ -1142,9 +1142,9 @@ public class AIAssistantInstrumentedTest {
             scenario.onActivity(a -> {
                 input.set(a.panel.composer);
                 a.panel.composer.setText("中文🙂 UI streaming check");
-                assertEquals(View.VISIBLE, a.panel.send.getVisibility());
+                assertEquals(View.GONE, a.panel.send.getVisibility());
                 assertTrue(a.panel.send.isEnabled());
-                assertTrue(a.panel.send.performClick());
+                a.panel.composer.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
             });
             await(scenario, p -> !p.controller.state.busy() && visibleText(p, "Mobile response ready"));
             scenario.onActivity(a -> {
@@ -1161,9 +1161,9 @@ public class AIAssistantInstrumentedTest {
             });
             scenario.onActivity(a -> {
                 a.panel.composer.setText("write");
-                assertEquals(View.VISIBLE, a.panel.send.getVisibility());
+                assertEquals(View.GONE, a.panel.send.getVisibility());
                 assertTrue(a.panel.send.isEnabled());
-                assertTrue(a.panel.send.performClick());
+                a.panel.composer.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
             });
             await(scenario,
                 p
@@ -1185,11 +1185,13 @@ public class AIAssistantInstrumentedTest {
             });
             await(scenario, p -> p.controller.state.busy());
             scenario.onActivity(a -> {
-                View stop = findDescription(a.panel, "停止");
-                assertNotNull(stop);
+                assertNull(findDescription(a.panel, "停止"));
+                assertTrue(findDescription(a.panel, "更多").performClick());
                 assertEquals(View.GONE, a.panel.send.getVisibility());
-                assertTrue(stop.performClick());
             });
+            AccessibilityNodeInfo stop = awaitSystemText("停止当前任务", 3000);
+            assertNotNull(stop);
+            assertTrue(clickNodeOrParent(stop));
             await(scenario, p -> !p.controller.state.busy());
             scenario.onActivity(a -> {
                 a.panel.composer.requestFocus();

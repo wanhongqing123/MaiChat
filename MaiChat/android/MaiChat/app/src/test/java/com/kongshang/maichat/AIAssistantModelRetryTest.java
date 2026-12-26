@@ -97,10 +97,7 @@ public final class AIAssistantModelRetryTest {
         assertTrue(panel.composer.isFocusable());
         View send = ReflectionHelpers.getField(panel, "send");
         assertTrue("A recovery wait must not block explicit steering input", send.isEnabled());
-        ImageButton stop = ReflectionHelpers.getField(panel, "attachmentOrStopButton");
-        assertEquals(View.VISIBLE, stop.getVisibility());
-        assertTrue("Stop remains actionable during Core's wait", stop.isEnabled());
-        assertEquals("停止", stop.getContentDescription().toString());
+        assertTrue("Stop remains available from More during retry", panel.canStopCurrentTurn());
     }
 
     @Test public void unchangedSnapshotRetainsRetryButChangedNullClearsItImmediately() throws Exception {
@@ -336,8 +333,8 @@ public final class AIAssistantModelRetryTest {
     private static View oldFooter(View view) {
         if(view instanceof TextView && view.isClickable()) {
             String text=((TextView)view).getText().toString();
-            if(text.startsWith("正在执行") || text.startsWith("正在重试")
-                || text.startsWith("等待网络连接") || text.startsWith("用时 ") || text.equals("已中断 · 复制")) return view;
+            if(text.startsWith("正在执行") || text.startsWith("正在重新连接模型")
+                || text.startsWith("等待网络恢复，已保留当前任务") || text.startsWith("用时 ") || text.equals("已中断 · 复制")) return view;
         }
         if(view instanceof android.view.ViewGroup) for(int i=0;i<((android.view.ViewGroup)view).getChildCount();i++) {
             View found=oldFooter(((android.view.ViewGroup)view).getChildAt(i)); if(found!=null)return found;
@@ -352,17 +349,17 @@ public final class AIAssistantModelRetryTest {
     private static void assertFiniteRetry(View status,int attempt,int limit) {
         String text=statusText(status);
         assertTrue("Typed retry progress must replace the existing thinking line; actual="+text,
-            text.contains("重试") && text.contains(attempt+"/"+limit));
+            text.contains("重新连接模型") && text.contains(attempt+"/"+limit));
     }
     private static void assertWaiting(View status,int attempt) {
         String text=statusText(status);
         assertTrue("Typed unbounded wait must be visible in the same thinking line; actual="+text,
-            text.contains("等待网络连接") && text.contains(String.valueOf(attempt)) && !text.contains("/0"));
+            text.contains("等待网络恢复，已保留当前任务") && !text.contains("/0"));
     }
     private static void assertNoRetry(View status) {
         String text=statusText(status);
         assertFalse("A stale/absent typed status cannot appear as recovery; actual="+text,
-            text.contains("重试") || text.contains("等待网络连接"));
+            text.contains("重新连接模型") || text.contains("等待网络恢复，已保留当前任务"));
     }
 
     private void worker(Runnable action) throws Exception {
