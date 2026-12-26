@@ -43,6 +43,33 @@ public final class SharedMessageRichEquivalenceTest {
     }
     @Test public void incomingTextUsesTheSameConcreteRendererAndImInsets() throws Exception { equivalent(false); }
     @Test public void creatorUserUsesTheSameMarkdownRendererAndOutgoingBubble() throws Exception { equivalent(true); }
+    @Test public void markdownAndMultilineCaptionsNeverReserveATimestampColumn() throws Exception {
+        for (String src : new String[] {
+                "| 失败信息 | 预期 | 实际 |\n| --- | --- | --- |\n| 音频启动 | 成功 | 降级 |",
+                "1. 首次启动\n2. 再次打开\n3. 检查结果" }) {
+            for (boolean attachment : new boolean[]{false, true}) {
+                RemoteIMMessage m = new RemoteIMMessage("im-id", "sdk-id", "peer", "owner", src,
+                    RemoteIMMessage.Direction.INCOMING, RemoteIMMessage.Status.RECEIVED, 1000,
+                    null, null, attachment ? new RemoteIMFileAttachment("/owned/test.txt", "test.txt", "text/plain", 3) : null,
+                    null, RemoteIMOrigin.HUMAN);
+                View im = ReflectionHelpers.callInstanceMethod(imHost, "messageBubble",
+                    ReflectionHelpers.ClassParameter.from(RemoteIMMessage.class, m),
+                    ReflectionHelpers.ClassParameter.from(RemoteIMContact.class, null),
+                    ReflectionHelpers.ClassParameter.from(RemoteIMApprovalDisplayPolicy.State.class, RemoteIMApprovalDisplayPolicy.State.AVAILABLE));
+                for (int width : new int[]{320, 400}) {
+                    im.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+                    im.layout(0, 0, width, im.getMeasuredHeight());
+                    MarkdownContentView text = find(im, MarkdownContentView.class);
+                    assertNotNull(text);
+                    assertEquals(src, text.getMarkdown());
+                    assertEquals("Reserve only the existing 13dp body inset on each side. attachment=" + attachment,
+                        width - 26, text.getWidth());
+                }
+            }
+        }
+    }
+
     private void equivalent(boolean outgoing) throws Exception {
         RemoteIMMessage message=new RemoteIMMessage("owned-im","owned-sdk",outgoing?"owned-owner":"owned-peer",
             outgoing?"owned-peer":"owned-owner",RAW,outgoing?RemoteIMMessage.Direction.OUTGOING:RemoteIMMessage.Direction.INCOMING,

@@ -34,6 +34,17 @@ import org.robolectric.util.ReflectionHelpers;
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = 34)
 public final class MobileSkyStyleTest {
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 34, qualifiers = "mdpi")
+    public void cloudQuotaPresentation() throws Exception {
+        MainActivity host = Robolectric.buildActivity(MainActivity.class).get();
+        MaiCloudDriveDirectory directory = new MaiCloudDriveDirectory();
+        directory.activate("owned-sky");
+        MaiCloudDriveDialog cloud = new MaiCloudDriveDialog(host, directory);
+        View quota = ReflectionHelpers.callInstanceMethod(cloud, "quotaCard");
+        MobilePageReturnTest.capture(quota, "cloud", 394, 300);
+    }
+
     @Test public void lightNavigationAndCloudUseScopedSkyRoles() throws Exception { check(false); }
     @Test public void darkNavigationAndCloudUseScopedSkyRoles() throws Exception { check(true); }
 

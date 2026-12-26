@@ -75,7 +75,8 @@ final class MessageRowView extends LinearLayout {
         bindLifetime();
         boolean outgoing = next.direction == MessagePresentation.Direction.OUTGOING;
         outer.setGravity((outgoing ? Gravity.END : Gravity.START) | Gravity.BOTTOM);
-        outer.setPadding(0, toolSurface ? 0 : dp(7), 0, toolSurface ? 0 : dp(7));
+        int spacing = toolSurface ? 0 : dp(next.visibleScope.channel == MessagePresentation.Channel.PRIVATE_IM ? 13 : 7);
+        outer.setPadding(0, spacing, 0, spacing);
         boolean ownsSurface = imageSurface || toolSurface;
         bubble.setPadding(ownsSurface ? 0 : dp(13), ownsSurface ? 0 : dp(11),
             ownsSurface ? 0 : dp(13), ownsSurface ? 0 : dp(11));
@@ -91,7 +92,9 @@ final class MessageRowView extends LinearLayout {
         detach(date);
         if (externalDate) {
             date.setText("· " + timestamp(next.createdAtMillis));
-            if (toolSurface) {
+            // A trailing time in the horizontal media row steals a column
+            // from every line of a caption, including whole Markdown tables.
+            if (toolSurface || hasMultilineBody(next)) {
                 LayoutParams layout = new LayoutParams(-2, -2); layout.gravity = Gravity.END;
                 layout.topMargin = dp(4); layout.bottomMargin = dp(8); addView(date, layout);
             } else {
@@ -251,7 +254,7 @@ final class MessageRowView extends LinearLayout {
         }
         @Override void bind(MessagePresentation.Block raw) {
             MessagePresentation.ToolRun block = (MessagePresentation.ToolRun) raw;
-            summary.setText(ToolCallPresentation.disclosureText("⌘  " + block.title + (block.expanded ? "  ⌄" : "  ›")));
+            ToolCallPresentation.bind(summary, block.title, "", "", block.expanded);
             summary.setContentDescription(block.title); summary.setOnClickListener(ignored -> disclose(block.key, !block.expanded));
             calls.setVisibility(block.expanded ? VISIBLE : GONE); bindChildren(calls, mounted, block.calls);
         }
@@ -332,10 +335,34 @@ final class MessageRowView extends LinearLayout {
             if (stage != null) {
                 stage.setVisibility(ready ? VISIBLE : GONE);
                 String identity = path + "\0" + block.coverPath + "\0" + block.receiptGeneration;
-                if (ready && !identity.equals(loaded)) {
-                    loaded = identity; MessagePresentation.Binding clicked = binding;
-                    MessageImageLoader.load(block.coverPath.isEmpty() ? path : block.coverPath, dp(video ? 260 : 220), dp(video ? 190 : 180), thumbnail,
-                        () -> { if (same(clicked, block)) { state.setText("媒体无法显示，请重试"); state.setVisibility(VISIBLE); actions.mediaDecodeFailed(clicked, block); } });
+                // An IM metadata row owns the final path before the file is
+                // committed. A same-path rebind must not retain a failed load.
+                boolean direct = block.source.scope.channel == MessagePresentation.Channel.PRIVATE_IM;
+                if (!ready) {
+                    loaded = "";
+                    thumbnail.setTag(null);
+                    thumbnail.setImageDrawable(null);
+                } else if (!identity.equals(loaded) || (direct && thumbnail.getDrawable() == null)) {
+                    if (!identity.equals(loaded)) thumbnail.setImageDrawable(null);
+                    loaded = identity;
+                    MessagePresentation.Binding owner = binding;
+                    String source = block.coverPath.isEmpty() ? path : block.coverPath;
+                    state.setOnClickListener(null);
+                    state.setClickable(false);
+                    MessageImageLoader.load(source, dp(video ? 260 : 220), dp(video ? 190 : 180), thumbnail,
+                        () -> {
+                            if (!same(owner, block) || !identity.equals(loaded)) return;
+                            if (direct) loaded = "";
+                            state.setText(direct ? "媒体加载失败，点击重试" : "媒体无法显示，请重试");
+                            state.setVisibility(VISIBLE);
+                            if (direct) {
+                                stage.setVisibility(GONE);
+                                state.setOnClickListener(v -> {
+                                    if (same(owner, block) && loaded.isEmpty()) bind(media);
+                                });
+                            }
+                            actions.mediaDecodeFailed(owner, block);
+                        });
                 }
                 MessagePresentation.Binding clicked = binding;
                 stage.setOnClickListener(ignored -> { if (same(clicked, block)) actions.preview(clicked, block, thumbnail); });
@@ -471,6 +498,14 @@ final class MessageRowView extends LinearLayout {
         for (MessagePresentation.Block block : value.blocks) if (block instanceof MessagePresentation.Text) last = (MessagePresentation.Text) block;
         return last;
     }
+    private static boolean hasMultilineBody(MessagePresentation value) {
+        for (MessagePresentation.Block block : value.blocks) {
+            if (block instanceof MessagePresentation.Text
+                    && ((MessagePresentation.Text) block).raw.indexOf('\n') >= 0) return true;
+        }
+        return false;
+    }
+
     private static boolean compact(MessagePresentation value) {
         MessagePresentation.Text text = lastText(value);
         return value.direction == MessagePresentation.Direction.OUTGOING && inlineDate(value) && text != null

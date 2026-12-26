@@ -191,7 +191,7 @@ public final class FriendQrScanActivity extends MaiChatBaseActivity {
         if (!active || finished || openingDesktop || isFinishing() || isDestroyed()) return false;
         String userId = FriendQrPolicy.userId(raw);
         if (userId.isEmpty()) {
-            if (DesktopLoginQrUri.requestId(raw).isEmpty()) {
+            if (DesktopLoginQrUri.requestId(raw).isEmpty() && DesktopLoginQrUri.studioRequestId(raw).isEmpty()) {
                 hint.setText("这不是 MaiChat 好友或电脑登录二维码");
                 return false;
             }

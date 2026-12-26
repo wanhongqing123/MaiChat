@@ -1,0 +1,7 @@
+<!-- Filled attachment glyph. The shared grid supplies the theme tint. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="28dp" android:height="28dp"
+    android:viewportWidth="28" android:viewportHeight="28">
+    <path android:fillColor="#000000" android:fillType="evenOdd"
+        android:pathData="M7,1H15V9Q15,12 18,12H24V24Q24,27 21,27H7Q4,27 4,24V4Q4,1 7,1Z M17,2L24,10H18Q17,10 17,9Z" />
+</vector>

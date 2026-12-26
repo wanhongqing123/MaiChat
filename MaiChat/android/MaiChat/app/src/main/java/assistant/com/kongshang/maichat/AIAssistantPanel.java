@@ -18,6 +18,7 @@ import android.content.ContentUris;
 import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaPlayer;
@@ -36,7 +37,6 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.VelocityTracker;
-import android.view.inputmethod.EditorInfo;
 import android.widget.*;
 import androidx.core.content.FileProvider;
 import java.io.File;
@@ -68,7 +68,8 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
     private final MaiVideoCircle videoCircle;
     private final MobileBrowserTools browser;
     private final LinearLayout browserHost;
-    private final TextView videoCircleEntry;
+    private final ImageButton videoCircleEntry;
+    private final ImageButton taskEntry;
     private boolean videoCircleAvailable;
     private String videoCircleAccount = "";
     private final LocalMusicPlayer localMusicPlayer;
@@ -76,16 +77,16 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
     private final TextView musicMiniTitle;
     final EditText composer;
     final ImageButton send;
-    private final ImageButton voiceModeButton, attachmentOrStopButton;
+    private final ImageButton voiceModeButton, attachmentButton;
     private final Button voiceHoldButton;
     private final TextView error;
     private final TextView syncStatus;
-    private final TextView contextUsage;
-    private final ProgressBar contextUsageBar;
-    private AlertDialog contextUsageDialog;
     private final LatestMessageList list;
     private final LinearLayout pending;
-    private final LinearLayout attachmentSection, attachmentTray, attachmentPanel;
+    private final LinearLayout attachmentSection, attachmentTray;
+    private final MaiIMAttachmentPanel attachmentPanel;
+    private boolean keyboardVisible;
+    private final LinearLayout inputRow;
     private final LinearLayout quoteSection;
     private final TextView quoteText;
     private final TextView attachmentCount;
@@ -147,6 +148,8 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
     private AIAssistantActionMenu actionMenu;
     private ScrollView actionScroll;
     private View actionAnchor;
+    private View stopAction;
+    private String stopTurn = "";
     private String actionOwner = "", actionRoomOwner = "", actionEffort = "high", actionPolicy = "on-request";
     private boolean actionRemote, settingsSavePending;
     private long actionAccountGeneration, actionOperationGeneration;
@@ -260,27 +263,39 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         setBackgroundColor(MaiChatTheme.PANEL);
         MarkdownRenderer.initialize(activity);
         FrameLayout header = new FrameLayout(activity);
+        header.setBackgroundColor(MaiChatTheme.PAGE);
         ImageButton sessionsButton = headerIcon(R.drawable.ic_ai_sidebar, "打开对话列表", v -> sessions());
-        MaiNavigationIcons.apply(sessionsButton);
+        compactNavigationIcon(sessionsButton);
         FrameLayout.LayoutParams sessionsParams = new FrameLayout.LayoutParams(dp(44), dp(44),
             Gravity.START | Gravity.CENTER_VERTICAL);
         sessionsParams.setMarginStart(dp(16));
         header.addView(sessionsButton, sessionsParams);
-        // Keep the header for navigation controls; the chat itself supplies the context.
-        // Accessible names remain on the session and more buttons after removing static copy.
-        videoCircleEntry = text("视频圈", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.ACCENT);
-        videoCircleEntry.setTypeface(MaiChatTypography.semibold());
-        videoCircleEntry.setGravity(Gravity.CENTER);
-        videoCircleEntry.setContentDescription("打开 AI 视频圈");
-        videoCircleEntry.setOnClickListener(v ->
-            new MaiVideoCircleDialog(activity, videoCircle).show());
+        // Match the mobile conversation header. Resolve the owner on tap, never at popup creation.
+        taskEntry = headerIcon(R.drawable.ic_feature_schedule, "定时任务", v -> {
+            AIAssistantController.State owner = state;
+            if (owner == null || owner.selected.isEmpty() || navigationPending) return;
+            dismissTaskDialog();
+            taskDialogAccountGeneration = MaiChatAuthClient.shared(activity).accountSessionGeneration();
+            taskDialog = new AIAssistantTaskDialog(activity, controller, owner);
+            taskDialog.show();
+        });
+        taskEntry.setTag("ai-session-tasks-entry");
+        taskEntry.setVisibility(GONE);
+        compactNavigationIcon(taskEntry);
+        FrameLayout.LayoutParams taskParams = new FrameLayout.LayoutParams(dp(44), dp(44),
+            Gravity.START | Gravity.CENTER_VERTICAL);
+        taskParams.setMarginStart(dp(68));
+        header.addView(taskEntry, taskParams);
+        videoCircleEntry = headerIcon(R.drawable.ic_feature_video, "视频圈",
+            v -> new MaiVideoCircleDialog(activity, videoCircle).show());
+        compactNavigationIcon(videoCircleEntry);
         videoCircleEntry.setVisibility(GONE);
-        FrameLayout.LayoutParams circleParams = new FrameLayout.LayoutParams(dp(58), dp(38),
+        FrameLayout.LayoutParams circleParams = new FrameLayout.LayoutParams(dp(44), dp(44),
             Gravity.END | Gravity.CENTER_VERTICAL);
-        circleParams.setMarginEnd(dp(64));
+        circleParams.setMarginEnd(dp(68));
         header.addView(videoCircleEntry, circleParams);
         ImageButton moreButton = headerIcon(R.drawable.ic_ai_more, "更多", null);
-        MaiNavigationIcons.apply(moreButton);
+        compactNavigationIcon(moreButton);
         moreButton.setOnClickListener(v -> menu(v));
         FrameLayout.LayoutParams moreParams = new FrameLayout.LayoutParams(dp(44), dp(44),
             Gravity.END | Gravity.CENTER_VERTICAL);
@@ -288,8 +303,8 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         header.addView(moreButton, moreParams);
         addView(header, new LayoutParams(LayoutParams.MATCH_PARENT, dp(54)));
         View headerDivider = new View(activity);
-        headerDivider.setBackgroundColor(MaiChatTheme.BORDER);
-        addView(headerDivider, new LayoutParams(LayoutParams.MATCH_PARENT, dp(1)));
+        headerDivider.setBackgroundColor(androidx.core.graphics.ColorUtils.setAlphaComponent(MaiChatTheme.TEXT, 26));
+        addView(headerDivider, new LayoutParams(LayoutParams.MATCH_PARENT, Math.max(1, Math.round(dp(10) / 20f))));
         browserHost = new LinearLayout(activity);
         browserHost.setOrientation(VERTICAL);
         browserHost.setVisibility(GONE);
@@ -297,9 +312,12 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         list = new LatestMessageList();
         list.setStackFromBottom(false);
         list.setTranscriptMode(ListView.TRANSCRIPT_MODE_NORMAL);
+        // The list paints the boundary itself so bottom-stacked rows have no leading rule.
         list.setDivider(null);
+        // Only real message rows reserve a divider. ListView's global divider
+        // would also insert an empty line above the transient execution status.
+        list.setDividerHeight(0);
         list.setSelector(android.R.color.transparent);
-        list.setDividerHeight(dp(24));
         list.setPadding(dp(16), 0, dp(16), dp(24));
         // 内容保留留白，滚动指示条独立贴视图边缘，与 iOS 的全宽滚动区域一致。
         list.setScrollBarStyle(View.SCROLLBARS_OUTSIDE_OVERLAY);
@@ -336,7 +354,10 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             if (following && b - t != ob - ot)
                 locateLatest();
         });
-        ChatKeyboardDismissal messageSurface = new ChatKeyboardDismissal(activity, this::hideKeyboard);
+        ChatKeyboardDismissal messageSurface = new ChatKeyboardDismissal(activity, () -> {
+            hideKeyboard();
+            hideAttachmentPanel();
+        });
         messageSurface.addView(list, new FrameLayout.LayoutParams(-1, -1));
         addView(messageSurface, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1));
         pending = column();
@@ -354,30 +375,12 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         error.setVisibility(GONE);
         addView(error, matchWrap());
         View composerDivider = new View(activity);
-        composerDivider.setBackgroundColor(MaiChatTheme.BORDER);
-        addView(composerDivider, new LayoutParams(LayoutParams.MATCH_PARENT, dp(1)));
+        composerDivider.setBackgroundColor(androidx.core.graphics.ColorUtils.setAlphaComponent(MaiChatTheme.TEXT, 26));
+        addView(composerDivider, new LayoutParams(LayoutParams.MATCH_PARENT, Math.max(1, Math.round(dp(10) / 20f))));
         // 紧邻输入框显示主请求窗口占用；点击展开真实来源与累计，避免把费用统计当上下文。
-        contextUsage = text("服务端未提供上下文用量", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
-        contextUsage.setTag("ai-context-usage");
-        contextUsage.setPadding(dp(16), dp(5), dp(16), dp(5));
-        contextUsage.setMinHeight(dp(32));
-        contextUsage.setGravity(Gravity.CENTER_VERTICAL);
-        contextUsage.setVisibility(GONE);
-        contextUsage.setOnClickListener(view -> {
-            if (state == null || contextUsageDialog != null) return;
-            contextUsageDialog = new AlertDialog.Builder(activity).setTitle("上下文与用量")
-                .setMessage(state.contextUsage.detail).setPositiveButton("知道了", null).create();
-            contextUsageDialog.setOnDismissListener(dialog -> contextUsageDialog = null);
-            contextUsageDialog.show();
-        });
-        addView(contextUsage, matchWrap());
-        contextUsageBar = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
-        contextUsageBar.setTag("ai-context-usage-bar");
-        contextUsageBar.setMax(100);
-        contextUsageBar.setVisibility(GONE);
-        addView(contextUsageBar, new LayoutParams(LayoutParams.MATCH_PARENT, dp(3)));
+        // Mobile keeps the composer next to the conversation. Usage data stays in the model.
         LinearLayout composerArea = column();
-        composerArea.setBackgroundColor(MaiChatTheme.PANEL);
+        composerArea.setBackgroundColor(MaiChatTheme.PAGE);
         quoteSection = row();
         quoteSection.setGravity(Gravity.CENTER_VERTICAL);
         quoteSection.setPadding(dp(16), dp(8), dp(16), dp(8));
@@ -412,9 +415,9 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         attachmentSection.setVisibility(GONE);
         composerArea.addView(attachmentSection, matchWrap());
 
-        LinearLayout inputRow = row();
+        inputRow = row();
         inputRow.setGravity(Gravity.BOTTOM);
-        inputRow.setPadding(dp(16), dp(12), dp(16), dp(10));
+        ChatComposerStyle.spacing(inputRow, true, false);
         voiceModeButton = circularIcon(R.drawable.ic_ai_voice, "切换到按住转文字", true,
             v -> setVoiceMode(!voiceMode));
         inputRow.addView(voiceModeButton, new LayoutParams(dp(44), dp(44)));
@@ -423,22 +426,14 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         composer = new ComposerEditText(activity);
         composer.setTag("ai-composer");
         composer.setContentDescription("创作中心消息输入框");
-        composer.setHint("可按住转文字");
+        composer.setHint("可按住 转文字");
         MaiChatTypography.apply(composer, MaiChatTypographyTokens.Role.BODY);
+        GrowingMessageEditText.configureSendInput(composer);
         composer.setMinLines(1);
         composer.setMaxLines(6);
-        composer.setMinHeight(dp(44));
-        composer.setPadding(dp(13), dp(9), dp(13), dp(9));
-        composer.setBackground(MaiChatTheme.bordered(MaiChatTheme.GROUPED_PAGE,
-            MaiChatTheme.ACCENT, 14, activity));
-        composer.setInputType(android.text.InputType.TYPE_CLASS_TEXT
-            | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-        composer.setImeOptions(EditorInfo.IME_ACTION_SEND);
+        ChatComposerStyle.editor(composer);
         composer.setOnEditorActionListener((view, action, event) -> {
-            boolean enter = event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
-                && event.getAction() == KeyEvent.ACTION_DOWN && !event.isShiftPressed();
-            if (action != EditorInfo.IME_ACTION_SEND && !enter) return false;
+            if (!GrowingMessageEditText.isSendAction(composer, action, event)) return false;
             send();
             return true;
         });
@@ -467,8 +462,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         voiceHoldButton.setTextColor(MaiChatTheme.TEXT);
         voiceHoldButton.setSingleLine(true);
         voiceHoldButton.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        voiceHoldButton.setBackground(MaiChatTheme.bordered(
-            MaiChatTheme.GROUPED_PAGE, MaiChatTheme.ACCENT, 14, activity));
+        voiceHoldButton.setBackground(ChatComposerStyle.field(activity, MaiChatTheme.GROUPED_PAGE));
         voiceHoldButton.setOnTouchListener((view, event) -> voiceTouch(event));
         voiceHoldButton.setVisibility(GONE);
         inputSurface.addView(voiceHoldButton, new FrameLayout.LayoutParams(
@@ -498,26 +492,18 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             @Override public void detached() { if (transcriptionOverlay != null) invalidateVoiceTranscription(); }
         });
         LayoutParams inputParams = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1);
-        inputParams.setMargins(dp(8), 0, dp(8), 0);
+        inputParams.setMargins(dp(4), 0, dp(4), 0);
         inputRow.addView(inputSurface, inputParams);
 
-        attachmentOrStopButton = circularIcon(R.drawable.ic_ai_add, "展开更多功能", false,
-            v -> {
-                if (showStop()) {
-                    voiceResultGuard.submitted();
-                    if (transcriptionOverlay != null) invalidateVoiceTranscription();
-                    controller.action("stop", value("session", selected), null);
-                } else
-                    setAttachmentPanelVisible(!attachmentPanelVisible);
-            });
-        inputRow.addView(attachmentOrStopButton, new LayoutParams(dp(44), dp(44)));
+        attachmentButton = circularIcon(R.drawable.ic_ai_add, "展开更多功能", false,
+            v -> setAttachmentPanelVisible(!attachmentPanelVisible));
+        inputRow.addView(attachmentButton, new LayoutParams(dp(44), dp(44)));
+        // Running a turn must not change the width of the input. Stop is
+        // bound to the active turn when the conversation menu opens.
         send = circularIcon(R.drawable.ic_ai_send, "发送给 AI", false, v -> send());
-        // Filled actions require inverse ink; the empty composer uses a separate outline control.
-        send.setColorFilter(MaiChatTheme.ON_ACCENT);
-        send.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT, 22, activity));
         send.setVisibility(GONE);
         LayoutParams sendParams = new LayoutParams(dp(44), dp(44));
-        // 与加号/停止按钮互斥，输入区域的右边距已提供同一位置的间隔。
+        sendParams.leftMargin = dp(8);
         inputRow.addView(send, sendParams);
         musicMiniBar = row();
         musicMiniBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -545,36 +531,29 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         composerArea.addView(musicMiniBar, musicBarSize);
         composerArea.addView(inputRow, matchWrap());
 
-        attachmentPanel = row();
-        attachmentPanel.setPadding(dp(16), dp(8), dp(16), dp(14));
-        attachmentPanel.addView(attachmentAction(
-            R.drawable.ic_ai_gallery, "相册", "选择图片或视频", v -> openMediaPicker()),
-            new LayoutParams(0, dp(64), 1));
-        attachmentPanel.addView(attachmentAction(
-            R.drawable.ic_ai_camera, "拍照", "拍照", v -> {
-                hideAttachmentPanel();
-                requestCamera();
-            }), new LayoutParams(0, dp(64), 1));
-        attachmentPanel.addView(attachmentAction(
-            R.drawable.ic_ai_file, "文件", "导入文本文件", v -> openTextFilePicker()),
-            new LayoutParams(0, dp(64), 1));
-        attachmentPanel.addView(attachmentAction(
-            R.drawable.ic_ai_music, "音乐", "播放本地音乐", v -> showMusicSourceChooser()),
-            new LayoutParams(0, dp(64), 1));
-        attachmentPanel.addView(attachmentAction(
-            R.drawable.ic_ai_screen, "共享屏幕", "开始或停止系统屏幕共享", v -> {
-                hideAttachmentPanel();
-                if (MobileScreenCaptureService.isCapturing()) {
-                    MobileScreenCaptureService.stop(activity);
-                    Toast.makeText(activity, "已停止屏幕共享", Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                if (!(activity instanceof MainActivity)) return;
-                ((MainActivity) activity).startScreenShareForAgent(approved ->
-                    Toast.makeText(activity, approved
-                        ? "已开始共享。切到目标 App，返回后让 Agent 截图。"
-                        : "已取消屏幕共享", Toast.LENGTH_LONG).show());
-            }), new LayoutParams(0, dp(64), 1));
+        attachmentPanel = MaiIMAttachmentPanel.creator(activity, action -> {
+            hideAttachmentPanel();
+            switch (action) {
+                case ALBUM: openMediaPicker(); break;
+                case CAMERA: requestCamera(); break;
+                case FILE: openTextFilePicker(); break;
+                case MUSIC: showMusicSourceChooser(); break;
+                case SCREEN: toggleScreenSharing(); break;
+            }
+        });
+        // Pre-R decor views may consume IME insets before they reach the editor.
+        // Read from the root after resize as well as observing normal inset dispatch.
+        addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            // Changing visibility inside layout leaves a stale weighted gap after refocus.
+            if (b - t != oldB - oldT) v.post(() -> {
+                androidx.core.view.WindowInsetsCompat insets = androidx.core.view.ViewCompat.getRootWindowInsets(v);
+                if (insets != null) updateKeyboardVisibility(insets);
+            });
+        });
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(composerArea, (view, insets) -> {
+            updateKeyboardVisibility(insets);
+            return insets;
+        });
         attachmentPanel.setVisibility(GONE);
         composerArea.addView(attachmentPanel, matchWrap());
         addView(composerArea, matchWrap());
@@ -623,7 +602,6 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
     @Override
     protected void onDetachedFromWindow() {
         ++artifactPreviewGeneration;
-        if (contextUsageDialog != null) contextUsageDialog.dismiss();
         setForeground(false);
         if (browser != null) browser.detach(browserHost);
         videoCircle.cancel();
@@ -705,16 +683,8 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         }
         state = next;
         if (sharedMessageMenu != null) sharedMessageMenu.dismissIfStale();
-        // 明细跟随同一会话的新计量，切页时关闭旧窗口，防止旧占用串到另一会话。
-        if (contextUsageDialog != null) {
-            if (changedSession) contextUsageDialog.dismiss();
-            else contextUsageDialog.setMessage(next.contextUsage.detail);
-        }
-        contextUsage.setText(next.contextUsage.text);
-        contextUsage.setContentDescription("上下文用量：" + next.contextUsage.text + "；点击查看明细");
-        contextUsage.setVisibility(next.selected.isEmpty() || !next.contextUsage.visible ? GONE : VISIBLE);
-        contextUsageBar.setVisibility(!next.selected.isEmpty() && next.contextUsage.usedPercent >= 0 ? VISIBLE : GONE);
-        if (next.contextUsage.usedPercent >= 0) contextUsageBar.setProgress(next.contextUsage.usedPercent);
+        // Only a selected session can own scheduled tasks.
+        taskEntry.setVisibility(next.selected.isEmpty() ? GONE : VISIBLE);
         applyOutgoingRecovery();
         String account = MaiChatAuthClient.shared(activity).accountId();
         if (!account.equals(videoCircleAccount)) probeVideoCircle();
@@ -806,7 +776,10 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             state.data.optJSONArray("questionAnswerEchoes"), state.data.optJSONArray("messageDisplayUpdates"));
         int count = array.length();
         List<JSONObject> next = new ArrayList<>();
-        for (int i = 0; i < count; i++) next.add(array.optJSONObject(i));
+        for (int i = 0; i < count; i++) {
+            JSONObject row = array.optJSONObject(i);
+            if (row != null && !AIAssistantMessagePresentation.emptyAssistant(row)) next.add(row);
+        }
         // Show the private outbox immediately in the transcript. Keep it out
         // of canonical messages so a remote publication cannot echo it.
         JSONArray prompts = state.data.optJSONArray("outgoingPrompts");
@@ -950,12 +923,26 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         list.showLatestContent();
     }
     private final class LatestMessageList extends ListView {
+        private final ColorDrawable boundary = new ColorDrawable(MaiChatTheme.BORDER);
         private String restoreId = "", restoreOwner = "";
         private int restoreTop;
         private long restoreScrollGeneration;
         private boolean restoringHistory;
         LatestMessageList() {
             super(activity);
+            boundary.setAlpha(204);
+        }
+        @Override protected void dispatchDraw(android.graphics.Canvas canvas) {
+            super.dispatchDraw(canvas);
+            // The activity indicator follows the previous body without a separator.
+            int height = Math.max(1, Math.round(.5f * getResources().getDisplayMetrics().density));
+            for (int i = 0; i < getChildCount(); i++) {
+                View child = getChildAt(i);
+                if (getFirstVisiblePosition() + i == 0 || !(child instanceof MessageRowView)) continue;
+                int top = child.getTop() + child.getPaddingTop() / 2;
+                boundary.setBounds(getPaddingLeft(), top, getWidth() - getPaddingRight(), top + height);
+                boundary.draw(canvas);
+            }
         }
         void restoreHistory(String id, int top, String owner) {
             restoreId = id; restoreTop = top; restoreOwner = owner;
@@ -1003,18 +990,19 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             });
         }
     }
-    // The same button opens attachments when idle. Its click and icon must
-    // follow the adapter's committed turn, not an earlier catalog busy bit.
-    private boolean showStop() {
-        return activityTail != null && state != null && state.busy()
-            && renderedMessagesSession.equals(messageOwner(state))
+    // Menu actions must still target the committed owner and turn on click.
+    boolean canStopCurrentTurn() {
+        return activityTail != null && state != null && state.ready && state.busy()
+            && !navigationPending && renderedMessagesSession.equals(messageOwner(state))
+            && !activityTail.turnId.isEmpty()
             && activityTail.turnId.equals(state.runtime(state.selected).optString("turnId"));
     }
+
     private void updateSend() {
         if (send == null) return;
-        boolean busy = showStop();
         boolean hasText = !composer.getText().toString().trim().isEmpty();
         boolean hasDraft = hasText || !currentAttachments().isEmpty();
+        ChatComposerStyle.draft(composer, hasDraft);
         JSONArray pendingQuestions = state == null ? null : state.data.optJSONArray("questions");
         boolean answering = AIAssistantSubmission.questionToAnswer(pendingQuestions,
             state == null ? null : state.data.optJSONArray("questionAnswerEchoes")) != null;
@@ -1024,19 +1012,11 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             && !navigationPending && pendingMediaImports.getOrDefault(selected, 0) == 0 && hasDraft
             && (!answering || hasText)
             && (state.remoteSession == null || state.remoteSession.optBoolean("online"));
-        // 发送和停止为独立动作；忙碌时有新稿仍可发送，键盘发送绝不借用 Stop。
-        boolean showSend = !voiceMode && hasDraft;
+        boolean showSend = !voiceMode && hasDraft && GrowingMessageEditText.needsSendButton(activity, !hasText);
         send.setVisibility(showSend ? VISIBLE : GONE);
-        attachmentOrStopButton.setVisibility(showSend && !busy ? GONE : VISIBLE);
         send.setEnabled(canSubmit);
-        attachmentOrStopButton.setImageResource(busy ? R.drawable.ic_ai_stop : R.drawable.ic_ai_add);
-        attachmentOrStopButton.setContentDescription(busy ? "停止" :
-            (attachmentPanelVisible ? "收起更多功能" : "展开更多功能"));
-        attachmentOrStopButton.setColorFilter(busy ? MaiChatTheme.ON_ACCENT : MaiChatTheme.TEXT);
-        attachmentOrStopButton.setBackground(busy
-            ? MaiChatTheme.rounded(MaiChatTheme.ACCENT, 22, activity)
-            : MaiChatTheme.bordered(MaiChatTheme.GROUPED_PAGE, MaiChatTheme.BORDER, 22, activity));
-        attachmentOrStopButton.setEnabled(state != null && state.ready);
+        attachmentButton.setContentDescription(attachmentPanelVisible ? "收起更多功能" : "展开更多功能");
+        attachmentButton.setEnabled(state != null && state.ready);
         voiceModeButton.setEnabled(state != null && state.ready);
         voiceHoldButton.setEnabled(state != null && state.ready);
         // 提交期间保持原生编辑器焦点；禁用控件会让输入法意外收起。
@@ -1056,13 +1036,12 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         if (attachmentPanelVisible == visible) return;
         if (visible && voiceMode) setVoiceMode(false);
         attachmentPanelVisible = visible;
+        ChatComposerStyle.spacing(inputRow, true, keyboardVisible || visible);
         attachmentPanel.animate().cancel();
         if (visible) {
             hideKeyboard();
-            attachmentPanel.setVisibility(VISIBLE);
-            attachmentPanel.setAlpha(0);
-            attachmentPanel.setTranslationY(dp(8));
-            attachmentPanel.animate().alpha(1).translationY(0).setDuration(160).start();
+            // Wait for IME dismissal so the two-row grid never stacks over the keyboard.
+            if (!keyboardVisible) showAttachmentGrid();
         } else {
             attachmentPanel.animate().alpha(0).translationY(dp(8)).setDuration(120)
                 .withEndAction(() -> {
@@ -1070,6 +1049,21 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                 }).start();
         }
         updateSend();
+    }
+    private void updateKeyboardVisibility(androidx.core.view.WindowInsetsCompat insets) {
+        boolean visible = insets.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime());
+        if (keyboardVisible == visible) return;
+        keyboardVisible = visible;
+        ChatComposerStyle.spacing(inputRow, true, visible || attachmentPanelVisible);
+        if (attachmentPanelVisible && !visible) showAttachmentGrid();
+        updateSend();
+    }
+    private void showAttachmentGrid() {
+        attachmentPanel.setScreenSharing(MobileScreenCaptureService.isCapturing());
+        attachmentPanel.setVisibility(VISIBLE);
+        attachmentPanel.setAlpha(0);
+        attachmentPanel.setTranslationY(dp(8));
+        attachmentPanel.animate().alpha(1).translationY(0).setDuration(160).start();
     }
     private void hideAttachmentPanel() {
         if (attachmentPanelVisible) setAttachmentPanelVisible(false);
@@ -1223,7 +1217,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         renderedAttachmentPending = pendingCount;
         attachmentTray.removeAllViews();
         if (!currentAttachments().isEmpty() && voiceMode) setVoiceMode(false);
-        composer.setHint(currentAttachments().isEmpty() ? "可按住转文字" : "添加说明（可选）");
+        composer.setHint(currentAttachments().isEmpty() ? "可按住 转文字" : "添加说明（可选）");
         Map<String,Integer> ordinals = new HashMap<>();
         for (AIAssistantController.ImportedFile file : currentAttachments()) {
             String type = file.image ? "图片" : file.mimeType.startsWith("video/") ? "视频" :
@@ -1598,6 +1592,8 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         }
         if (requestCode == REQUEST_CAMERA) {
             File file = pendingCameraFile;
+            if (!agentCameraRequestActive && file != null)
+                file = ComposerCaptureActivity.result(file, data);
             String target = pendingCameraSession == null ? selected : pendingCameraSession;
             pendingCameraFile = null;
             pendingCameraSession = null;
@@ -1701,11 +1697,14 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                 return;
             }
             pendingCameraFile = file;
-            Uri output = FileProvider.getUriForFile(activity,
-                activity.getPackageName() + ".files", file);
-            Intent intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE)
-                .putExtra(MediaStore.EXTRA_OUTPUT, output)
-                .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            // The agent tool explicitly requests a JPEG. Only the user-operated
+            // composer offers a movie, which remains a draft until submission.
+            Intent intent = ComposerCaptureActivity.intent(activity, file);
+            if (forAgent) {
+                Uri output = FileProvider.getUriForFile(activity, activity.getPackageName() + ".files", file);
+                intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, output)
+                    .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            }
             try { activity.startActivityForResult(intent, REQUEST_CAMERA); }
             catch (android.content.ActivityNotFoundException missing) {
                 file.delete();
@@ -2190,14 +2189,14 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         sessionDrawerHost = new SessionDrawerHost();
         sessionDrawer = column();
         sessionDrawer.setContentDescription("对话列表");
-        sessionDrawer.setBackgroundColor(MaiChatTheme.PANEL);
+        sessionDrawer.setBackgroundColor(MaiChatTheme.PAGE);
         LinearLayout header = row();
         header.setPadding(dp(20), 0, dp(12), 0);
         header.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = text("对话", MaiChatTypographyTokens.Role.TITLE, MaiChatTheme.TEXT);
         title.setTypeface(MaiChatTypography.semibold());
-        header.addView(title, new LayoutParams(0, dp(60), 1));
-        ImageButton create = headerIcon(R.drawable.ic_ai_add, "新对话", v -> {
+        header.addView(title, new LayoutParams(0, dp(54), 1));
+        ImageButton create = headerIcon(R.drawable.ic_ai_compose, "新对话", v -> {
             if (sessionActionsBlocked()) return;
             settleSessionDrawer(false);
             requestNewConversation();
@@ -2206,6 +2205,9 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         MaiNavigationIcons.apply(create);
         header.addView(create, new LayoutParams(dp(40), dp(40)));
         sessionDrawer.addView(header, matchWrap());
+        View separator = new View(activity);
+        separator.setBackgroundColor(androidx.core.graphics.ColorUtils.setAlphaComponent(MaiChatTheme.TEXT, 26));
+        sessionDrawer.addView(separator, new LayoutParams(-1, Math.max(1, Math.round(dp(10) / 20f))));
         sessionDrawerStatus = text("", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.ACCENT);
         sessionDrawerStatus.setPadding(dp(16), dp(8), dp(16), dp(8));
         sessionDrawerStatus.setVisibility(GONE);
@@ -2458,82 +2460,148 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             // Match iOS's header aggregation without changing the command-owner lease.
             displayPresence.put(key, displayPresence.getOrDefault(key, false) || session.optBoolean("online"));
         }
-        addSessionDeviceHeader("这台设备", "local", local.size() + (blankDraft ? 1 : 0), null, false);
+        addSessionDeviceHeader(sessionDrawerList, "这台 Android", "local", local.size() + (blankDraft ? 1 : 0), null, false, false, false);
         if (!collapsedSessionDevices.contains("local")) {
             if (blankDraft) sessionDrawerList.addView(sessionDrawerRow("未发送草稿", "",
                 selected.isEmpty() && state.remoteSession == null, v -> {
                     if (sessionActionsBlocked()) return;
                     settleSessionDrawer(false); requestConversation("");
                 }), matchWrap());
-            for (JSONObject session : local) addSessionDrawerConversation(session);
+            for (JSONObject session : local) addSessionDrawerConversation(sessionDrawerList, session);
             if (local.isEmpty() && !blankDraft) addEmptySessionGroup("暂无本机对话");
         }
         for (Map.Entry<String, List<JSONObject>> entry : groups.entrySet()) {
             JSONObject device = owners.get(entry.getKey());
             String name = device.optString("device_name", "所属设备");
-            addSessionDeviceHeader(name, entry.getKey(), entry.getValue().size(), device,
-                displayPresence.getOrDefault(entry.getKey(), false));
+            boolean online = displayPresence.getOrDefault(entry.getKey(), false);
+            boolean desktop = "mac".equals(device.optString("device_slot")) || "windows".equals(device.optString("device_slot"));
+            List<JSONObject> agent = new ArrayList<>(), connector = new ArrayList<>();
+            for (JSONObject session : entry.getValue()) {
+                if (session.optString("id").startsWith("hcx_")) connector.add(session);
+                else agent.add(session);
+            }
+            boolean sections = desktop || !connector.isEmpty();
+            addSessionDeviceHeader(sessionDrawerList, name, entry.getKey(), entry.getValue().size(), device,
+                online, false, !sections);
             if (collapsedSessionDevices.contains(entry.getKey())) continue;
-            for (JSONObject session : entry.getValue()) addSessionDrawerConversation(session);
-            if (entry.getValue().isEmpty()) addEmptySessionGroup("暂无对话");
+            if (sections) {
+                // Only group the presentation. The original device, session id and
+                // login still own every selection, menu and create operation.
+                FrameLayout branch = new FrameLayout(activity);
+                View rail = new View(activity);
+                rail.setBackgroundColor(MaiChatTheme.BORDER);
+                FrameLayout.LayoutParams line = new FrameLayout.LayoutParams(dp(1), -1);
+                line.setMarginStart(dp(6));
+                branch.addView(rail, line);
+                LinearLayout children = column();
+                children.setPadding(dp(14), dp(2), 0, 0);
+                branch.addView(children, new FrameLayout.LayoutParams(-1, -2));
+                addSessionSection(children, device, entry.getKey(), online, agent, false);
+                if (!connector.isEmpty()) addSessionSection(children, device, entry.getKey(), online, connector, true);
+                sessionDrawerList.addView(branch, matchWrap());
+            } else {
+                for (JSONObject session : agent) addSessionDrawerConversation(sessionDrawerList, session);
+                if (agent.isEmpty()) addEmptySessionGroup("暂无对话");
+            }
         }
         sessionDrawerScroll.post(() -> sessionDrawerScroll.scrollTo(0, scrollY));
     }
     private static String sessionDeviceKey(JSONObject device) {
         return new JSONArray().put(device.optString("device_slot")).put(device.optString("device_id")).toString();
     }
-    private void addSessionDeviceHeader(String name, String key, int count, JSONObject device, boolean online) {
+    private void addSessionSection(LinearLayout list, JSONObject device, String deviceKey, boolean online,
+                                   List<JSONObject> sessions, boolean connector) {
+        String key = deviceKey + (connector ? "/connector" : "/agent");
+        addSessionDeviceHeader(list, connector ? "Codex" : "MaiChat Agent", key, sessions.size(),
+            device, online, true, !connector);
+        if (!collapsedSessionDevices.contains(key))
+            for (JSONObject session : sessions) addSessionDrawerConversation(list, session);
+    }
+
+    private void addSessionDeviceHeader(LinearLayout list, String name, String key, int count,
+                                        JSONObject device, boolean online, boolean section, boolean createAllowed) {
         boolean collapsed = collapsedSessionDevices.contains(key);
         LinearLayout header = row();
         header.setGravity(Gravity.CENTER_VERTICAL);
-        LayoutParams params = matchWrap(); params.topMargin = sessionDrawerList.getChildCount() == 0 ? 0 : dp(16);
-        TextView label = text((collapsed ? "▸  " : "▾  ") + name, MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
-        label.setSingleLine(true); label.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-        label.setGravity(Gravity.CENTER_VERTICAL); label.setPadding(dp(12), 0, dp(4), 0);
-        label.setContentDescription(name + "，" + (device == null ? "本机" : online ? "在线" : "离线")
-            + "，" + count + " 个对话");
-        label.setOnClickListener(v -> {
+        header.setPadding(dp(10), 0, createAllowed ? 0 : dp(12), 0);
+        header.setBackground(MaiChatTheme.rounded(androidx.core.graphics.ColorUtils.setAlphaComponent(
+            MaiChatTheme.SECONDARY, section ? 13 : 22), 10, activity));
+        LayoutParams params = matchWrap();
+        params.topMargin = list.getChildCount() == 0 ? 0 : dp(section ? 2 : 16);
+        LinearLayout toggle = row();
+        toggle.setGravity(Gravity.CENTER_VERTICAL);
+        toggle.setMinimumHeight(dp(44));
+        ImageView arrow = new ImageView(activity);
+        arrow.setImageResource(R.drawable.ic_ui_chevron_right);
+        arrow.setRotation(collapsed ? 0 : 90);
+        arrow.setColorFilter(MaiChatTheme.SECONDARY);
+        toggle.addView(arrow, new LayoutParams(dp(14), dp(14)));
+        if (section) {
+            ImageView symbol = new ImageView(activity);
+            symbol.setImageResource("Codex".equals(name) ? R.drawable.ic_ai_screen : R.drawable.ic_ai_menu_sparkles);
+            symbol.setColorFilter(MaiChatTheme.TEXT);
+            LayoutParams image = new LayoutParams(dp(16), dp(16));
+            image.setMarginStart(dp(7));
+            toggle.addView(symbol, image);
+        }
+        TextView label = text(name, MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.TEXT);
+        label.setTypeface(MaiChatTypography.semibold());
+        label.setSingleLine(true);
+        label.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        label.setPadding(dp(7), 0, dp(4), 0);
+        toggle.addView(label, new LayoutParams(-1, -2));
+        String owner = device == null ? "本机" : device.optString("device_name", "所属设备");
+        toggle.setContentDescription((section ? owner + " 的 " + name : name + "，" +
+            (device == null ? "本机" : online ? "在线" : "离线")) + "，" + count + " 个对话");
+        header.setOnClickListener(v -> {
             if (sessionActionsBlocked()) return;
-            if (collapsedSessionDevices.contains(key)) collapsedSessionDevices.remove(key);
-            else collapsedSessionDevices.add(key);
+            if (!collapsedSessionDevices.remove(key)) collapsedSessionDevices.add(key);
             refreshSessionDrawer();
         });
-        header.addView(label, new LayoutParams(0, dp(34), 1));
-        if (device != null) {
-            // Presence uses a quiet geometric 4dp dot, independent of text scaling.
-            // The name's accessibility description carries the status; counts stay neutral.
+        toggle.setOnClickListener(v -> header.performClick());
+        header.addView(toggle, new LayoutParams(0, -2, 1));
+        if (device != null && !section) {
             View presence = new View(activity);
-            android.graphics.drawable.GradientDrawable dot = new android.graphics.drawable.GradientDrawable();
-            dot.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-            dot.setColor(online ? Color.rgb(52, 199, 89) : MaiChatTheme.SECONDARY);
-            presence.setBackground(dot);
+            GradientDrawable circle = new GradientDrawable();
+            circle.setShape(GradientDrawable.OVAL);
+            circle.setColor(online ? Color.rgb(52, 199, 89) : MaiChatTheme.SECONDARY);
+            presence.setBackground(circle);
             presence.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            LayoutParams presenceParams = new LayoutParams(dp(4), dp(4));
-            presenceParams.setMarginStart(dp(4));
-            presenceParams.setMarginEnd(dp(6));
-            header.addView(presence, presenceParams);
+            LayoutParams dot = new LayoutParams(dp(6), dp(6));
+            dot.setMarginEnd(dp(7));
+            header.addView(presence, dot);
         }
-        TextView sessionCount = text(count > 0 ? String.valueOf(count) : "",
-            MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
-        header.addView(sessionCount, new LayoutParams(-2, -2));
-        if (device != null) {
-            ImageButton create = headerIcon(R.drawable.ic_ai_add, "在" + name + "上新建对话", v -> {
-                if (sessionActionsBlocked()) return;
-                requestRemoteNewConversation(device);
+        if (count > 0) header.addView(countBadge(count, false), new LayoutParams(-2, -2));
+        if (createAllowed && device != null) {
+            ImageButton create = headerIcon(R.drawable.ic_ai_add, "在" + owner + "上新建对话", v -> {
+                if (!sessionActionsBlocked()) requestRemoteNewConversation(device);
             });
-            create.setBackgroundColor(Color.TRANSPARENT);
-            create.setColorFilter(MaiChatTheme.ACCENT);
+            MaiNavigationIcons.apply(create);
             create.setEnabled(device.optBoolean("online") && !navigationPending);
-            header.addView(create, new LayoutParams(dp(34), dp(34)));
+            create.setAlpha(create.isEnabled() ? 1f : .45f);
+            header.addView(create, new LayoutParams(dp(44), dp(44)));
         }
-        sessionDrawerList.addView(header, params);
+        list.addView(header, params);
+    }
+
+    private TextView countBadge(int count, boolean unread) {
+        TextView label = text(unread && count > 99 ? "99+" : String.valueOf(count),
+            MaiChatTypographyTokens.Role.METADATA, unread ? Color.WHITE : MaiChatTheme.SECONDARY);
+        label.setGravity(Gravity.CENTER);
+        label.setMinimumHeight(dp(unread ? 20 : 22));
+        label.setMinWidth(dp(unread ? 20 : 22));
+        label.setPadding(dp(6), 0, dp(6), 0);
+        label.setBackground(MaiChatTheme.rounded(unread ? MaiChatTheme.DANGER :
+            androidx.core.graphics.ColorUtils.setAlphaComponent(MaiChatTheme.SECONDARY, 26), 12, activity));
+        if (unread) label.setContentDescription(count + " 条未读");
+        return label;
     }
     private void addEmptySessionGroup(String title) {
         TextView empty = text(title, MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.SECONDARY);
         empty.setPadding(dp(34), dp(12), dp(12), dp(12));
         sessionDrawerList.addView(empty, matchWrap());
     }
-    private void addSessionDrawerConversation(JSONObject session) {
+    private void addSessionDrawerConversation(LinearLayout list, JSONObject session) {
         String id = session.optString("id");
         String title = session.optString("title");
         if (title.isEmpty() || title.equals("New session")) title = "新对话";
@@ -2543,12 +2611,13 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             && sessionDeviceKey(session).equals(sessionDeviceKey(state.remoteSession))
             && session.optString("login_session_id").equals(state.remoteSession.optString("login_session_id"))
             : state.remoteSession == null && id.equals(selected);
-        String detail = session.optBoolean("busy") && (!remote || session.optBoolean("online")) ? "正在处理" : "";
-        // Keep the unread count outside the editable conversation title.
+        boolean busy = session.optBoolean("busy") && (!remote || session.optBoolean("online"));
+        long updated = remote ? session.optLong("updated_at") : 0;
+        String detail = updated <= 0 ? "" : new java.text.SimpleDateFormat(
+            android.text.format.DateUtils.isToday(updated) ? "HH:mm" : "M月d日", java.util.Locale.CHINA)
+            .format(new java.util.Date(updated));
         int unread = remote ? session.optInt("unread_count") : 0;
-        if (unread > 0) detail = (unread > 99 ? "99+" : String.valueOf(unread)) + " 条未读" +
-            (detail.isEmpty() ? "" : " · " + detail);
-        View row = sessionDrawerRow(title, detail, chosen, v -> {
+        View row = sessionDrawerRow(title, detail, chosen, busy, unread, v -> {
             if (sessionActionsBlocked()) return;
             settleSessionDrawer(false);
             if (remote) requestRemoteConversation(session); else requestConversation(id);
@@ -2560,7 +2629,9 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             confirmDeleteConversation(session);
         });
         row.setAlpha(remote && !session.optBoolean("online") ? .8f : 1f);
-        sessionDrawerList.addView(row, matchWrap());
+        LayoutParams rowParams = matchWrap();
+        rowParams.topMargin = dp(2);
+        list.addView(row, rowParams);
     }
     private void requestNewConversation() {
         if (navigationPending) return;
@@ -2674,6 +2745,8 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             actionMenu = null;
             actionScroll = null;
             actionAnchor = null;
+            stopAction = null;
+            stopTurn = "";
             settingsSavePending = false;
             actionOperationGeneration++;
         });
@@ -2698,22 +2771,20 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                 confirmClearConversation();
             }
         }, this::resizeActionMenu, actionRemote);
-        content.addView(actionMenu, matchWrap());
-        // Bind the explicit entry to this owner snapshot; opening alone starts the first read.
-        final AIAssistantController.State taskOwner = state;
-        View taskEntry = actionPanelRow("定时任务", taskOwner.selected.isEmpty() ? "请先选择或新建会话" : "查看与管理",
-            MaiChatTheme.TEXT, v -> {
-                if (actionPopup != popup || !popup.isShowing() || !ownsActionMenu()) return;
+        if (canStopCurrentTurn()) {
+            stopTurn = activityTail.turnId;
+            stopAction = actionPanelRow("停止当前任务", "", MaiChatTheme.DANGER, v -> {
+                if (actionPopup != popup || !ownsActionMenu() || !canStopCurrentTurn()
+                        || !stopTurn.equals(activityTail.turnId)) return;
                 dismissActionMenu();
-                dismissTaskDialog();
-                taskDialogAccountGeneration = MaiChatAuthClient.shared(activity).accountSessionGeneration();
-                taskDialog = new AIAssistantTaskDialog(activity, controller, taskOwner);
-                taskDialog.show();
+                voiceResultGuard.submitted();
+                if (transcriptionOverlay != null) invalidateVoiceTranscription();
+                controller.action("stop", value("session", selected), null);
             });
-        taskEntry.setEnabled(!taskOwner.selected.isEmpty());
-        taskEntry.setContentDescription(taskOwner.selected.isEmpty()
-            ? "定时任务，请先选择或新建会话" : "定时任务，查看与管理当前会话的定时任务");
-        content.addView(taskEntry, matchWrap());
+            stopAction.setContentDescription("停止当前任务");
+            content.addView(stopAction, matchWrap());
+        }
+        content.addView(actionMenu, matchWrap());
         if (actionRemote) content.addView(actionPanelRow("所属设备",
             state.remoteSession.optString("device_name"), MaiChatTheme.TEXT,
             v -> popup.dismiss()), matchWrap());
@@ -2776,6 +2847,8 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
     }
     private void updateActionMenu() {
         if (actionMenu == null || state == null) return;
+        if (stopAction != null && (!canStopCurrentTurn() || !stopTurn.equals(activityTail.turnId)))
+            stopAction.setVisibility(GONE);
         // Controller's worker updates reasoningEffort while configuring. Keep the last committed
         // labels until its completion; unrelated state publication must not enable a second save.
         if (!settingsSavePending) {
@@ -2863,7 +2936,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         LinearLayout welcome = column();
         welcome.setTag("ai-welcome");
         welcome.setGravity(Gravity.CENTER_HORIZONTAL);
-        welcome.setPadding(0, dp(26), 0, dp(26));
+        welcome.setPadding(0, dp(22), 0, dp(22));
         ImageView sparkles = new ImageView(activity);
         sparkles.setImageResource(R.drawable.ic_ai_sparkles);
         sparkles.setColorFilter(MaiChatTheme.ACCENT);
@@ -2872,10 +2945,11 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         sparkles.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         welcome.addView(sparkles, new LayoutParams(dp(48), dp(48)));
         TextView heading = text("从这里开始创作", MaiChatTypographyTokens.Role.DISPLAY, MaiChatTheme.TEXT);
+        heading.setTextSize(22);
         heading.setTypeface(MaiChatTypography.semibold());
         heading.setGravity(Gravity.CENTER);
         LayoutParams headingParams = matchWrap();
-        headingParams.topMargin = dp(18);
+        headingParams.topMargin = dp(15);
         welcome.addView(heading, headingParams);
 
         LinearLayout grid = column();
@@ -2896,7 +2970,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             grid.addView(line, lineParams);
         }
         LayoutParams gridParams = matchWrap();
-        gridParams.topMargin = dp(28);
+        gridParams.topMargin = dp(23);
         welcome.addView(grid, gridParams);
         if (state != null && !state.data.optBoolean("configured")) {
             TextView accountHint = text("登录后会自动连接主聊天模型", MaiChatTypographyTokens.Role.DETAIL,
@@ -2920,9 +2994,14 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         LinearLayout card = row();
         card.setTag("ai-welcome-" + feature.name().toLowerCase(Locale.ROOT));
         card.setGravity(Gravity.CENTER);
-        card.setMinimumHeight(dp(54));
-        card.setPadding(dp(10), dp(12), dp(10), dp(12));
-        card.setBackground(MaiChatTheme.bordered(MaiChatTheme.PANEL, MaiChatTheme.CONTROL_BORDER, 13, activity));
+        // A light single-pixel rule keeps the read-only catalog distinct
+        // from the editable composer without reducing text accessibility.
+        card.setMinimumHeight(dp(49));
+        card.setPadding(dp(8), dp(9), dp(8), dp(9));
+        GradientDrawable border = MaiChatTheme.rounded(MaiChatTheme.PANEL, 13, activity);
+        border.setStroke(Math.max(1, dp(1) / 2),
+            androidx.core.graphics.ColorUtils.setAlphaComponent(MaiChatTheme.TEXT, 22));
+        card.setBackground(border);
         // 能力卡片仅介绍创作中心，不承担输入或导航操作。
         card.setContentDescription(feature.title);
         card.setClickable(false);
@@ -2931,14 +3010,15 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         icon.setImageResource(welcomeFeatureIcon(feature));
         icon.setColorFilter(MaiChatTheme.ACCENT);
         icon.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-        card.addView(icon, new LayoutParams(dp(22), dp(22)));
-        TextView label = text(feature.title, MaiChatTypographyTokens.Role.BODY, MaiChatTheme.TEXT);
+        card.addView(icon, new LayoutParams(dp(19), dp(19)));
+        TextView label = text(feature.title, MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.TEXT);
+        label.setTextSize(13);
         label.setTypeface(MaiChatTypography.semibold());
         // 保留完整标题，字体或窄屏导致空间不足时增加卡片高度，不省略能力名称。
         label.setSingleLine(false);
         label.setGravity(Gravity.CENTER_VERTICAL);
         LayoutParams labelParams = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        labelParams.setMarginStart(dp(10));
+        labelParams.setMarginStart(dp(8));
         card.addView(label, labelParams);
         return card;
     }
@@ -3359,6 +3439,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                     && ((MessageRowView) convert).actions() instanceof CreatorRowActions
                     && ((CreatorRowActions) ((MessageRowView) convert).actions()).ownerCurrent()
                     ? (MessageRowView) convert : new MessageRowView(activity, new CreatorRowActions(), messageMenu(), artifactThumbnails);
+                row.setPadding(0, position == 0 ? 0 : dp(14) * 2, 0, 0);
                 row.bind(value); return row;
             }
             if (activityTail != null) {
@@ -3497,13 +3578,19 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
     private int dp(int value) {
         return MaiChatTheme.dp(activity, value);
     }
+    // Drawer actions keep their own metrics. Only scale the conversation toolbar.
+    private void compactNavigationIcon(ImageButton button) {
+        button.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        button.setPadding(dp(12), dp(12), dp(12), dp(12));
+        MaiNavigationIcons.apply(button);
+    }
     private ImageButton headerIcon(int drawable, String description, OnClickListener action) {
         ImageButton button = new ImageButton(activity);
         button.setImageResource(drawable);
         button.setColorFilter(MaiChatTheme.TEXT);
         button.setScaleType(ImageView.ScaleType.CENTER);
         button.setPadding(dp(10), dp(10), dp(10), dp(10));
-        button.setBackground(MaiChatTheme.rounded(MaiChatTheme.GROUPED_PAGE, 12, activity));
+        button.setBackgroundColor(Color.TRANSPARENT);
         button.setContentDescription(description);
         button.setOnClickListener(action);
         return button;
@@ -3512,70 +3599,72 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                                      OnClickListener action) {
         ImageButton button = new ImageButton(activity);
         button.setImageResource(drawable);
-        button.setColorFilter(primary ? MaiChatTheme.ACCENT : MaiChatTheme.TEXT);
-        button.setScaleType(ImageView.ScaleType.CENTER);
-        button.setPadding(dp(10), dp(10), dp(10), dp(10));
-        button.setBackground(primary
-            ? MaiChatTheme.bordered(MaiChatTheme.ACCENT_SOFT, MaiChatTheme.BORDER, 22, activity)
-            : MaiChatTheme.bordered(MaiChatTheme.PANEL, MaiChatTheme.BORDER, 22, activity));
+        boolean filled = drawable == R.drawable.ic_ai_send;
+        int fill = filled ? MaiChatTheme.ACCENT : primary ? MaiChatTheme.ACCENT_SOFT : MaiChatTheme.PANEL;
+        button.setBackground(ChatComposerStyle.circle(activity, fill, !filled));
+        button.setColorFilter(filled ? MaiChatTheme.ON_ACCENT : MaiChatTheme.TEXT);
+        button.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        int padding = dp(12);
+        button.setPadding(padding, padding, padding, padding);
         button.setContentDescription(description);
         button.setOnClickListener(action);
         return button;
     }
-    private View attachmentAction(int drawable, String title, String description,
-                                  OnClickListener action) {
-        LinearLayout item = column();
-        item.setGravity(Gravity.CENTER);
-        item.setContentDescription(description);
-        item.setBackground(MaiChatTheme.rounded(MaiChatTheme.PAGE, 12, activity));
-        item.setOnClickListener(action);
-        item.setClickable(true);
-        item.setFocusable(true);
-        ImageView icon = new ImageView(activity);
-        icon.setImageResource(drawable);
-        item.addView(icon, new LayoutParams(dp(24), dp(24)));
-        TextView label = text(title, MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.TEXT);
-        label.setGravity(Gravity.CENTER);
-        LayoutParams labelParams = matchWrap();
-        labelParams.setMargins(0, dp(5), 0, 0);
-        item.addView(label, labelParams);
-        return item;
+    private void toggleScreenSharing() {
+        if (MobileScreenCaptureService.isCapturing()) {
+            MobileScreenCaptureService.stop(activity);
+            Toast.makeText(activity, "已停止屏幕共享", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!(activity instanceof MainActivity)) return;
+        ((MainActivity) activity).startScreenShareForAgent(approved ->
+            Toast.makeText(activity, approved
+                ? "已开始共享。切到目标 App，返回后让 Agent 截图。"
+                : "已取消屏幕共享", Toast.LENGTH_LONG).show());
     }
     private View sessionDrawerRow(String title, String detail, boolean selected,
                                   OnClickListener action) {
-        return sessionDrawerRow(title, detail, selected, action, null);
+        return sessionDrawerRow(title, detail, selected, false, 0, action, null);
     }
-    private View sessionDrawerRow(String title, String detail, boolean selected,
+    private View sessionDrawerRow(String title, String detail, boolean selected, boolean busy, int unread,
                                   OnClickListener action, OnClickListener delete) {
-        LinearLayout row = column();
-        row.setPadding(dp(14), dp(10), dp(14), dp(10));
+        LinearLayout row = row();
+        row.setMinimumHeight(dp(48));
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(34), 0, dp(4), 0);
         row.setBackground(MaiChatTheme.rounded(
             selected ? MaiChatTheme.ACCENT_SOFT : Color.TRANSPARENT, 10, activity));
         row.setOnClickListener(action);
-        row.setClickable(true);
         row.setFocusable(true);
-        LinearLayout top = row();
-        // 会话名称与普通正文共用基准；选中状态由背景表达，避免另外覆盖字体字重。
+        row.setSelected(selected);
         TextView heading = text(title, MaiChatTypographyTokens.Role.BODY, MaiChatTheme.TEXT);
         heading.setTypeface(MaiChatTypography.normal());
         heading.setSingleLine(true);
         heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        top.addView(heading, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        heading.setPadding(0,0,dp(8),0);
+        row.addView(heading, new LayoutParams(0, -2, 1));
+        if (unread > 0) row.addView(countBadge(unread, true), new LayoutParams(-2, -2));
+        if (!detail.isEmpty()) {
+            TextView time = text(detail, MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
+            time.setPadding(dp(6), 0, 0, 0);
+            time.setSingleLine(true);
+            row.addView(time, new LayoutParams(-2, -2));
+        }
+        if (busy) {
+            android.widget.ProgressBar progress = new android.widget.ProgressBar(activity, null, android.R.attr.progressBarStyleSmall);
+            progress.setContentDescription("正在处理");
+            row.addView(progress, new LayoutParams(dp(16), dp(16)));
+        } else if (selected) {
+            ImageView check = new ImageView(activity);
+            check.setImageResource(R.drawable.ic_ai_menu_check);
+            check.setColorFilter(MaiChatTheme.TEXT);
+            row.addView(check, new LayoutParams(dp(16), dp(16)));
+        }
         if (delete != null) {
             ImageButton more = headerIcon(R.drawable.ic_ai_more, "删除“" + title + "”", delete);
-            more.setBackgroundColor(Color.TRANSPARENT);
-            top.addView(more, new LayoutParams(dp(36), dp(36)));
+            more.setColorFilter(MaiChatTheme.SECONDARY);
+            row.addView(more, new LayoutParams(dp(36), dp(44)));
         }
-        row.addView(top, matchWrap());
-        if (!detail.isEmpty()) {
-            TextView status = text(detail, MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.ACCENT);
-            LayoutParams statusParams = matchWrap();
-            statusParams.setMargins(0, dp(3), 0, 0);
-            row.addView(status, statusParams);
-        }
-        LayoutParams params = matchWrap();
-        params.setMargins(0, dp(2), 0, dp(2));
-        row.setLayoutParams(params);
         return row;
     }
     private View actionPanelRow(String title, String value, int titleColor,
@@ -3589,7 +3678,8 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         row.setFocusable(true);
         // These trailing menu entries share the same icon and label columns as settings.
         ImageView entryIcon = new ImageView(activity);
-        entryIcon.setImageResource("定时任务".equals(title) ? R.drawable.ic_ai_file : R.drawable.ic_ai_screen);
+        entryIcon.setImageResource("停止当前任务".equals(title) ? R.drawable.ic_ai_stop
+            : "定时任务".equals(title) ? R.drawable.ic_ai_file : R.drawable.ic_ai_screen);
         entryIcon.setColorFilter(titleColor);
         entryIcon.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         LayoutParams iconParams = new LayoutParams(dp(18), dp(18));

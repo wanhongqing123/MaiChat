@@ -18,6 +18,10 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34, qualifiers = "mdpi")
 public class MaiIMAttachmentPanelTest {
+    private static final MaiIMAttachmentPanel.Action[] IM = {
+        MaiIMAttachmentPanel.Action.ALBUM, MaiIMAttachmentPanel.Action.CAMERA,
+        MaiIMAttachmentPanel.Action.FILE, MaiIMAttachmentPanel.Action.VOICE_INPUT
+    };
     @Test public void onlyOrdinaryActionsRemainInOneRow() {
         Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
         List<MaiIMAttachmentPanel.Action> actions = new ArrayList<>();
@@ -29,11 +33,7 @@ public class MaiIMAttachmentPanelTest {
         assertEquals(1, rows.getChildCount());
         ViewGroup first = (ViewGroup) rows.getChildAt(0);
         assertEquals(4, first.getChildCount());
-        assertArrayEquals(new MaiIMAttachmentPanel.Action[] {
-            MaiIMAttachmentPanel.Action.ALBUM, MaiIMAttachmentPanel.Action.CAMERA,
-            MaiIMAttachmentPanel.Action.FILE, MaiIMAttachmentPanel.Action.VOICE_INPUT
-        }, MaiIMAttachmentPanel.Action.values());
-        MaiIMAttachmentPanel.Action[] order = MaiIMAttachmentPanel.Action.values();
+        MaiIMAttachmentPanel.Action[] order = IM;
         for (int index = 0; index < 4; index++) {
             View tile = first.getChildAt(index);
             assertEquals(order[index], tile.getTag());
@@ -73,15 +73,43 @@ public class MaiIMAttachmentPanelTest {
             .anyMatch(field -> field.getName().startsWith("aiReplySuggestions")));
     }
 
+    @Test public void creatorWrapsScreenSharingBelowTheFirstColumn() {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        List<MaiIMAttachmentPanel.Action> actions = new ArrayList<>();
+        MaiIMAttachmentPanel panel = MaiIMAttachmentPanel.creator(activity, actions::add);
+        assertEquals(2, panel.getChildCount());
+        assertNull(panel.findViewWithTag(MaiIMAttachmentPanel.Action.VOICE_INPUT));
+        ViewGroup first = (ViewGroup) panel.getChildAt(0);
+        ViewGroup last = (ViewGroup) panel.getChildAt(1);
+        ViewGroup screen = (ViewGroup) last.getChildAt(0);
+        for (int width : new int[]{320, 400}) {
+            panel.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            panel.layout(0, 0, width, panel.getMeasuredHeight());
+            assertEquals(14, last.getTop() - first.getBottom());
+            assertEquals(18, screen.getLeft() + last.getLeft());
+            assertEquals(first.getChildAt(0).getWidth(), screen.getWidth());
+            View box = screen.getChildAt(0);
+            assertEquals(Math.min(64, screen.getWidth()), box.getWidth());
+            assertEquals(box.getWidth(), box.getHeight());
+        }
+        for (int i = 0; i < 4; i++) first.getChildAt(i).performClick();
+        screen.performClick();
+        assertEquals(Arrays.asList(MaiIMAttachmentPanel.Action.ALBUM, MaiIMAttachmentPanel.Action.CAMERA,
+            MaiIMAttachmentPanel.Action.FILE, MaiIMAttachmentPanel.Action.MUSIC, MaiIMAttachmentPanel.Action.SCREEN), actions);
+        panel.setScreenSharing(true);
+        assertEquals("停止共享", ((android.widget.TextView) screen.getChildAt(1)).getText().toString());
+    }
+
     @Test public void everyTileDispatchesItsOwnActionOnceAndDisabledPanelDispatchesNothing() {
         Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
         List<MaiIMAttachmentPanel.Action> actions = new ArrayList<>();
         View panel = MaiIMAttachmentPanel.create(activity, actions::add);
-        for (MaiIMAttachmentPanel.Action action : MaiIMAttachmentPanel.Action.values())
+        for (MaiIMAttachmentPanel.Action action : IM)
             panel.findViewWithTag(action).performClick();
-        assertEquals(Arrays.asList(MaiIMAttachmentPanel.Action.values()), actions);
+        assertEquals(Arrays.asList(IM), actions);
         panel.setEnabled(false);
-        for (MaiIMAttachmentPanel.Action action : MaiIMAttachmentPanel.Action.values()) {
+        for (MaiIMAttachmentPanel.Action action : IM) {
             View tile = panel.findViewWithTag(action);
             assertFalse(tile.isEnabled());
             tile.performClick();

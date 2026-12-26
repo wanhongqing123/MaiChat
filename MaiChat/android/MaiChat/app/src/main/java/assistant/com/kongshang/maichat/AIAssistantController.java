@@ -111,8 +111,8 @@ public final class AIAssistantController {
             return value instanceof Integer || value instanceof Long;
         }
         String text() {
-            return waitingForConnection ? "等待网络连接 · 第 " + attempt + " 次重试"
-                : "正在重试 · " + attempt + "/" + limit;
+            return waitingForConnection ? "等待网络恢复，已保留当前任务"
+                : "正在重新连接模型（第 " + attempt + "/" + limit + " 次）";
         }
     }
     static final class State {
@@ -394,10 +394,10 @@ public final class AIAssistantController {
     private final MaiChatAuthClient accountAuth;
     private final MaiAndroidAccountTools accountToolEnvironment;
     private final long accountToolLoginGeneration;
-    private final AndroidSessionSyncCoordinator sessionSync;
+    private final SessionTransport sessionSync;
 
     // Only the already logged-in MaiIM connection can carry desktop signaling.
-    static synchronized AndroidSessionSyncCoordinator desktopConnection(String owner, long generation) {
+    static synchronized SessionTransport desktopConnection(String owner, long generation) {
         return shared != null && !shared.closed && shared.accountUserId.equals(owner)
             && shared.accountToolLoginGeneration == generation ? shared.sessionSync : null;
     }
@@ -513,6 +513,10 @@ public final class AIAssistantController {
     }
     AIAssistantController(Context context, String testEndpoint, SessionReads sessionReads, RemoteImageReads imageReads,
                           ImagePublicationCommands imageCommands) {
+        this(context, testEndpoint, sessionReads, imageReads, imageCommands, IMClients.DEFAULT);
+    }
+    AIAssistantController(Context context, String testEndpoint, SessionReads sessionReads, RemoteImageReads imageReads,
+                          ImagePublicationCommands imageCommands, IMClients clients) {
         this.context = context.getApplicationContext();
         this.sessionReads = sessionReads;
         this.imagePublicationCommands = imageCommands;
@@ -566,7 +570,7 @@ public final class AIAssistantController {
         }, java.util.concurrent.Executors.newFixedThreadPool(2, command -> new Thread(command, "MaiChat-AttachmentIO")));
         worker.post(this::initialize);
         sessionSync = testEndpoint == null && !accountUserId.isEmpty()
-            ? new AndroidSessionSyncCoordinator(this.context, this, accountAuth) : null;
+            ? clients.sessions(this.context, this, accountAuth) : null;
         if (sessionSync != null) sessionSync.start();
     }
     void setListener(Listener next) {
@@ -2166,7 +2170,7 @@ public final class AIAssistantController {
             JSONArray synced = new JSONArray();
             String importKey = sessionId + "\u001f" + action.optString("turnId")
                 + "\u001f" + action.optString("requestId");
-            String fingerprint = operation.equals("steer") ? AndroidSessionSyncCoordinator.fingerprint(
+            String fingerprint = operation.equals("steer") ? SessionTransport.fingerprint(
                 new JSONObject().put("id", sessionId), action) : "";
             JSONObject prepared = remoteSteeringInputs.containsKey(importKey)
                 ? new JSONObject(remoteSteeringInputs.get(importKey)) : null;
@@ -2228,7 +2232,7 @@ public final class AIAssistantController {
                 this::invokeNativeAgent);
             result = operation.equals("get_session") || operation.equals("set_model") ? accepted : operation.equals("prompt")
                 ? new JSONObject().put("ok", true).put("user_message_id", accepted.getString("id"))
-                : AndroidSessionSyncCoordinator.commandReceipt(action, accepted);
+                : SessionTransport.commandReceipt(action, accepted);
             if (result.optBoolean("ok") && (operation.equals("prompt") || operation.equals("steer"))) {
                 try {
                     JSONObject latest = invokeNativeAgent(new JSONObject()
@@ -4172,9 +4176,10 @@ public final class AIAssistantController {
     }
     void importCameraFile(File source, Consumer<ImportedFile> completion) {
         worker.post(() -> {
+            boolean movie = source.getName().endsWith(".mp4");
             ImportedFile imported = null;
             try (InputStream input = new java.io.FileInputStream(source)) {
-                imported = importStream(input, "image/jpeg", source.getName());
+                imported = importStream(input, movie ? "video/mp4" : "image/jpeg", source.getName());
             } catch (Exception e) {
                 error = safeMessage(e);
                 publishState();
@@ -4182,7 +4187,7 @@ public final class AIAssistantController {
                 if (source != null) source.delete();
             }
             if (imported != null)
-                imported = new ImportedFile(imported.relativePath, imported.mimeType, true, "拍摄照片.jpg");
+                imported = new ImportedFile(imported.relativePath, imported.mimeType, !movie, movie ? "拍摄视频.mp4" : "拍摄照片.jpg");
             ImportedFile result = imported;
             main.post(() -> completion.accept(result));
         });

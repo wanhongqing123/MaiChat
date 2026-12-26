@@ -42,97 +42,50 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.Map;
 import java.util.UUID;
 
-public final class TencentIMClient {
-    /** 原始 SDK 身份、实际 DB 首写回执与后续就绪回调共用的票据；不持有路由队列。 */
-    public static final class IncomingTicket {
-        public final RemoteIMIngress.Metadata metadata;
-        public final java.util.concurrent.CompletableFuture<RemoteIMIngress.Stored> stored;
-        // Delivery is scoped to the IM history row. No agent receives a copy.
-        IncomingTicket(RemoteIMIngress.Metadata metadata, RemoteIMIngress.Registration registration) {
-            this.metadata = metadata;
-            this.stored = registration.persisted;
+public final class TencentIMClient implements RemoteIMClient {
+    // ChatState creates and persists a stable outgoing row. Media text is
+    // its list preview, not a second text message or an implicit caption.
+    @Override public void sendMessage(RemoteIMMessage draft, SendCompletion done) {
+        String peer = draft.toUserId();
+        RemoteIMQuote quote = draft.quote();
+        RemoteIMOrigin origin = draft.origin();
+        String kind = draft.imageAttachment() != null ? "image" : draft.fileAttachment() != null ? "file"
+            : draft.voiceAttachment() != null ? "voice" : draft.videoAttachment() != null ? "video"
+            : draft.approvalDecision() != null ? "custom" : "text";
+        if (draft.direction() != RemoteIMMessage.Direction.OUTGOING
+                || !IMClients.supportsOrdinary("direct", kind)) {
+            done.onError(-1, "当前会话不支持此消息类型");
+            return;
         }
-    }
-    public enum ConnectionState {
-        DISCONNECTED,
-        CONNECTING,
-        CONNECTED,
-        FAILED
+        switch (kind) {
+            case "image":
+                sendImage(peer, draft.imageAttachment().localPath(), origin, quote, done);
+                break;
+            case "file":
+                RemoteIMFileAttachment file = draft.fileAttachment();
+                sendFile(peer, file.localPath(), file.fileName(), origin, quote, done);
+                break;
+            case "voice":
+                RemoteIMVoiceAttachment voice = draft.voiceAttachment();
+                sendVoice(peer, voice.localPath(), voice.durationSeconds(), origin, quote, done);
+                break;
+            case "video": sendVideo(peer, draft.videoAttachment(), origin, quote, done); break;
+            case "custom": sendApprovalDecision(peer, draft.approvalDecision(), done); break;
+            default: sendText(peer, draft.text(), origin, quote, done);
+        }
     }
 
-    public enum PresenceStatus {
-        UNKNOWN,
-        ONLINE,
-        OFFLINE
+    @Override public void sendMessage(RemoteIMGroupMessage draft, SendCompletion done) {
+        if (!IMClients.supportsOrdinary("group", "text")) {
+            done.onError(-1, "当前群聊不支持此消息类型");
+            return;
+        }
+        sendGroupText(draft.groupId(), draft.text(), done);
     }
-
-    public interface Listener {
-        void onConnectionStateChanged(ConnectionState state, String detail);
-        void onIncomingMessage(RemoteIMMessage message);
-        default void onIncomingMessage(RemoteIMMessage message, IncomingTicket ticket) {
-            onIncomingMessage(message);
-        }
-        default java.util.concurrent.CompletableFuture<RemoteIMIngress.Stored> persistRawMetadata(RemoteIMIngress.Metadata metadata) {
-            java.util.concurrent.CompletableFuture<RemoteIMIngress.Stored> failed = new java.util.concurrent.CompletableFuture<>();
-            failed.completeExceptionally(new IllegalStateException("No ordinary history writer is attached")); return failed;
-        }
-        default void onRawPersistenceFailure(RemoteIMIngress.Scope scope) { }
-        default void onIncomingActivity(String sender, String recipient, RemoteIMActivitySignal signal) { }
-        // Keep custom tool frames separate from ordinary IM storage and media downloads.
-        default void onIncomingToolFrame(RemoteIMIngress.Scope scope, String peer, byte[] raw,
-                String remoteId, long createdAtMillis) { }
-        default void onIncomingToolFrame(RemoteIMIngress.Scope scope, String peer, byte[] raw,
-                String remoteId, long createdAtMillis, java.util.function.BooleanSupplier earliestGuard) {
-            if (earliestGuard != null && earliestGuard.getAsBoolean())
-                onIncomingToolFrame(scope, peer, raw, remoteId, createdAtMillis);
-        }
-        // SDK 原始回调入队前捕获宿主撤销边界；不能等 SDK/main 队列排空后再取新代际。
-        default java.util.function.BooleanSupplier captureToolFrameGuard(RemoteIMIngress.Scope scope, String peer) {
-            return () -> true;
-        }
-        default void onVideoMediaUpdated(
-                String sender, String recipient, String remoteId, RemoteIMVideoAttachment attachment) {}
-        void onProfilesUpdated(List<RemoteIMContact> contacts);
-        default void onProfilesUpdated(List<RemoteIMContact> contacts, long selfRevision) {
-            onProfilesUpdated(contacts);
-        }
-        default void onSelfProfileUpdated(SelfProfile profile) { }
-        void onPresenceUpdated(Map<String, PresenceStatus> statuses);
-        default void onGroupMembershipChanged() { }
-        default void onIncomingGroupText(String ownerUserId, RemoteIMGroupMessage message) { }
-    }
-
-    public interface SendCompletion {
-        void onSuccess(String remoteId, long createdAtMillis);
-        void onError(int code, String message);
-    }
-
     /** 普通 SDK 传输适配，可由离线宿主提供；不包含绑定、重试或模型策略。 */
     interface ActivitySdk {
         V2TIMMessage createActivity(byte[] signal);
         void sendActivity(V2TIMMessage message, String peer);
-    }
-
-    public interface OperationCompletion {
-        void onSuccess();
-        void onError(int code, String message);
-    }
-
-    public static final class SelfProfile {
-        public final String imUserId, nickname, avatarUrl;
-        final long loginEpoch, readRevision;
-        SelfProfile(String imUserId, String nickname, String avatarUrl, long loginEpoch, long readRevision) {
-            this.imUserId = imUserId;
-            this.nickname = nickname;
-            this.avatarUrl = avatarUrl;
-            this.loginEpoch = loginEpoch;
-            this.readRevision = readRevision;
-        }
-    }
-
-    public interface SelfProfileCompletion {
-        void onSuccess(SelfProfile profile);
-        void onError(int code, String message);
     }
 
     // 测试替身只替换 IM SDK 边界；普通资料入口和发送前身份检查仍走正式路径。
@@ -141,30 +94,6 @@ public final class TencentIMClient {
         int loginStatus();
         void get(List<String> users, V2TIMValueCallback<List<V2TIMUserFullInfo>> callback);
         void set(V2TIMUserFullInfo profile, V2TIMCallback callback);
-    }
-
-    public interface FriendRequestsCompletion {
-        void onSuccess(List<RemoteIMFriendRequest> requests);
-        void onError(int code, String message);
-    }
-
-    public interface FriendListCompletion {
-        void onSuccess(List<String> userIds);
-        void onError(int code, String message);
-    }
-
-    public interface GroupCreationCompletion {
-        void onCreated(RemoteIMGroup group, boolean activated, String activationError);
-        void onError(int code, String message);
-    }
-
-    public interface GroupsCompletion {
-        void onSuccess(List<RemoteIMGroup> groups);
-        void onError(int code, String message);
-    }
-
-    public interface GroupProfilesCompletion {
-        void onSuccess(Map<String, String> displayNames);
     }
 
     // Exact iOS Work-group activation wire payload. It only wakes members' joined-group lists.
@@ -190,6 +119,7 @@ public final class TencentIMClient {
     private final V2TIMAdvancedMsgListener messageListener = new V2TIMAdvancedMsgListener() {
         @Override
         public void onRecvNewMessage(V2TIMMessage message) {
+            if (routeRelay(message) || routeStudio(message) || !listener.acceptsOrdinary()) return;
             String owner = currentUserId;
             long epoch = selfProfileEpoch.get();
             java.util.function.BooleanSupplier toolGuard = captureQueuedToolFrameGuard(message);
@@ -1002,7 +932,7 @@ public final class TencentIMClient {
     }
 
     // 资料回调还会排队到主线程；在那里再次核对登录和头像写入代际。
-    boolean isSelfProfileReadCurrent(SelfProfile profile) {
+    public boolean isSelfProfileReadCurrent(SelfProfile profile) {
         return profile != null && profile.loginEpoch == selfProfileEpoch.get() &&
             isLoggedInAs(profile.imUserId) && isSelfProfileReadRevisionCurrent(profile.readRevision);
     }
@@ -1292,6 +1222,7 @@ public final class TencentIMClient {
     }
 
     void handleIncomingMessage(V2TIMMessage sdkMessage) {
+        if (routeRelay(sdkMessage) || routeStudio(sdkMessage) || !listener.acceptsOrdinary()) return;
         java.util.function.BooleanSupplier toolGuard = captureQueuedToolFrameGuard(sdkMessage);
         IncomingTicket ticket;
         try { ticket = captureRawIncoming(sdkMessage); }
@@ -1301,6 +1232,136 @@ public final class TencentIMClient {
             if (failure == null) sdkHandler.post(() -> {
                 if (record.isCurrent() && isIngressScopeCurrent(ticket.metadata.scope)) handleIncomingMessage(sdkMessage, ticket, toolGuard);
             });
+        });
+    }
+
+    // This must run before captureRawIncoming, including in the injected SDK test path.
+    // The ordinary chat sender fallback is deliberately not valid for Studio.
+    // Reserve this namespace even with the local experiment off. Always use
+    // the SDK sender, never a peer inferred from getUserID or packet fields.
+    private boolean routeRelay(V2TIMMessage message) {
+        if (message == null || message.getElemType() != V2TIMMessage.V2TIM_ELEM_TYPE_CUSTOM
+                || message.getCustomElem() == null) return false;
+        byte[] data = message.getCustomElem().getData();
+        if (data == null) return false;
+        String payload = new String(data, java.nio.charset.StandardCharsets.UTF_8);
+        if (!SessionRelay.owns(payload)) return false;
+        String owner = currentUserId, peer = clean(message.getSender());
+        if (listener.acceptsOrdinary() && isLoggedInAs(owner) && !peer.isEmpty() && !peer.equals(owner)
+                && !message.isSelf() && clean(message.getGroupID()).isEmpty()
+                && message.getCustomElem().getNextElem() == null
+                && java.util.Arrays.equals(data, payload.getBytes(java.nio.charset.StandardCharsets.UTF_8))) {
+            long seconds = message.getTimestamp();
+            listener.receiveRelay(owner, peer, payload, seconds > 0 && seconds <= Long.MAX_VALUE / 1000
+                ? seconds * 1000 : System.currentTimeMillis());
+        }
+        return true;
+    }
+
+    @Override public void sendRelay(String owner, String peer, String id, String payload,
+            java.util.function.BooleanSupplier current, SendCompletion done) {
+        long epoch = selfProfileEpoch.get();
+        sdkHandler.post(() -> {
+            if (!current.getAsBoolean() || !studioCurrent(owner, epoch) || peer.isEmpty() || peer.equals(owner)
+                    || !SessionRelay.validPacket(payload, id)) {
+                done.onError(-1, "转交消息或登录已失效");
+                return;
+            }
+            try {
+                V2TIMMessage packet = V2TIMManager.getMessageManager().createCustomMessage(
+                    payload.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                packet.setExcludedFromUnreadCount(true);
+                packet.setExcludedFromLastMessage(true);
+                V2TIMManager.getMessageManager().sendMessage(packet, peer, null,
+                    V2TIMMessage.V2TIM_PRIORITY_DEFAULT, false, null, new V2TIMSendCallback<V2TIMMessage>() {
+                        @Override public void onProgress(int progress) {}
+                        @Override public void onSuccess(V2TIMMessage result) {
+                            if (current.getAsBoolean() && studioCurrent(owner, epoch))
+                                done.onSuccess(id, System.currentTimeMillis());
+                            else done.onError(-1, "登录已切换");
+                        }
+                        @Override public void onError(int code, String detail) {
+                            done.onError(code, "转交未确认送达");
+                        }
+                    });
+            } catch (RuntimeException error) { done.onError(-1, "转交未确认送达"); }
+        });
+    }
+
+    private boolean routeStudio(V2TIMMessage message) {
+        if (message == null) return false;
+        String cloud = message.getCloudCustomData();
+        byte[] custom = message.getElemType() == V2TIMMessage.V2TIM_ELEM_TYPE_CUSTOM
+            && message.getCustomElem() != null ? message.getCustomElem().getData() : null;
+        boolean file = StudioFrame.owns(cloud, null);
+        if (!file && !StudioFrame.owns(null, custom)) return false;
+        final String login = currentUserId;
+        final String sender = message.getSender();
+        final long epoch = selfProfileEpoch.get();
+        if (message.isSelf() || !clean(message.getGroupID()).isEmpty() || login.isEmpty()
+            || sender == null || sender.isEmpty() || login.equals(sender)) return true;
+        try {
+            V2TIMFileElem element = file && message.getElemType() == V2TIMMessage.V2TIM_ELEM_TYPE_FILE
+                ? message.getFileElem() : null;
+            if (file && (element == null || element.getNextElem() != null || element.getFileName() == null))
+                return true;
+            if (!file && (custom == null || message.getCustomElem().getNextElem() != null)) return true;
+            StudioFrame frame = file ? StudioFrame.incoming(cloud.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                element.getFileName(), element.getFileSize()) : StudioFrame.incoming(custom, null, 0);
+            MaiChatAttachmentDownload.Scope scope = mediaScope;
+            sdkHandler.post(() -> {
+                if (!studioCurrent(login, epoch)) return;
+                StudioInbox.Download download = !file ? null : (target, done) -> sdkHandler.post(() -> {
+                    if (!studioCurrent(login, epoch) || !isCurrentDownload(login, scope)) {
+                        done.accept(false);
+                        return;
+                    }
+                    element.getUrl(new V2TIMValueCallback<String>() {
+                        @Override public void onSuccess(String url) {
+                            if (!isCurrentDownload(login, scope)) return;
+                            downloadMedia(url, target, frame.file.size, login, scope, result ->
+                                done.accept(result.ok() && studioCurrent(login, epoch)));
+                        }
+                        @Override public void onError(int code, String detail) { done.accept(false); }
+                    });
+                });
+                listener.onStudio(login, sender, frame, download);
+            });
+        } catch (Exception malformed) {
+            // A rejected Studio frame must never appear as a normal chat, tool, or attachment.
+        }
+        return true;
+    }
+
+    private boolean studioCurrent(String login, long epoch) {
+        return !closed && !login.isEmpty() && login.equals(currentUserId)
+            && selfProfileEpoch.get() == epoch && login.equals(selfProfileSdk.loginUser());
+    }
+
+    public void sendStudio(String login, String peer, byte[] payload, File file, StudioFrame frame,
+                    java.util.function.BooleanSupplier authorized, java.util.function.Consumer<Boolean> done) {
+        long epoch = selfProfileEpoch.get();
+        sdkHandler.post(() -> {
+            try {
+                if (!studioCurrent(login, epoch) || !authorized.getAsBoolean()
+                    || (file != null && (!file.isFile() || file.length() != frame.file.size))) {
+                    done.accept(false);
+                    return;
+                }
+                V2TIMMessage message = file == null
+                    ? V2TIMManager.getMessageManager().createCustomMessage(payload)
+                    : V2TIMManager.getMessageManager().createFileMessage(file.getAbsolutePath(), frame.file.name);
+                if (message == null) { done.accept(false); return; }
+                if (file != null) message.setCloudCustomData(new String(payload, java.nio.charset.StandardCharsets.UTF_8));
+                message.setExcludedFromUnreadCount(true);
+                message.setExcludedFromLastMessage(true);
+                V2TIMManager.getMessageManager().sendMessage(message, peer, null,
+                    V2TIMMessage.V2TIM_PRIORITY_DEFAULT, file == null, null, new V2TIMSendCallback<V2TIMMessage>() {
+                        @Override public void onProgress(int progress) {}
+                        @Override public void onSuccess(V2TIMMessage sent) { done.accept(studioCurrent(login, epoch)); }
+                        @Override public void onError(int code, String description) { done.accept(false); }
+                    });
+            } catch (RuntimeException unavailable) { done.accept(false); }
         });
     }
 

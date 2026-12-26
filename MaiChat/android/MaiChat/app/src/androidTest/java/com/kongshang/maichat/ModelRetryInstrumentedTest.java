@@ -130,7 +130,7 @@ public final class ModelRetryInstrumentedTest {
         onMain(() -> {
             originalRow = activeRow(); assertNotNull(originalRow);
             originalStatus = tailRow(); assertNotNull(originalStatus);
-            assertTrue("Start with the real normal thinking line", statusText().startsWith("思考中"));
+            assertTrue("Start with the real normal thinking line", statusText().startsWith("正在执行"));
             originalRowBounds = bounds(originalRow); originalStatusBounds = bounds(originalStatus);
             originalListBounds = bounds(list);
             originalMessages = field(panel, "messages");
@@ -167,14 +167,14 @@ public final class ModelRetryInstrumentedTest {
         try {
             JSONObject finite = retry(2, 5, 500, false);
             publish(10, finite, false);
-            await("Finite typed progress is visible", () -> statusText().contains("重试") && statusText().contains("2/5"), 10_000);
+            await("Finite typed progress is visible", () -> statusText().contains("重新连接模型") && statusText().contains("2/5"), 10_000);
             frames(); capture("finite"); record("finite", finite);
             assertUnchangedPresentation();
 
             JSONObject waiting = retry(3, 0, 1000, true);
             publish(11, waiting, false);
-            await("Unbounded connection wait is visible", () -> statusText().contains("等待网络连接")
-                && statusText().contains("3") && !statusText().contains("/0"), 10_000);
+            await("Unbounded connection wait is visible", () -> statusText().contains("等待网络恢复，已保留当前任务")
+                && !statusText().contains("/0"), 10_000);
             frames(); capture("waiting"); record("waiting", waiting);
             assertUnchangedPresentation();
 
@@ -182,12 +182,12 @@ public final class ModelRetryInstrumentedTest {
             await("Unchanged response preserves the typed waiting state", () ->
                 controller.state.modelRetry != null && controller.state.modelRetry.waitingForConnection, 10_000);
             frames(); record("unchanged", null);
-            onMain(() -> assertTrue(statusText().contains("等待网络连接")));
+            onMain(() -> assertTrue(statusText().contains("等待网络恢复，已保留当前任务")));
             assertUnchangedPresentation();
 
             publish(13, JSONObject.NULL, false);
             await("Explicit null restores the original thinking line", () -> controller.state.modelRetry == null
-                && statusText().startsWith("思考中") && !statusText().contains("重试"), 10_000);
+                && statusText().startsWith("正在执行") && !statusText().contains("重新连接模型"), 10_000);
             frames(); capture("cleared"); record("cleared", null);
             assertUnchangedPresentation();
             assertTrue(errors.toString(), errors.isEmpty());
@@ -232,15 +232,13 @@ public final class ModelRetryInstrumentedTest {
             assertEquals("The row keeps its actual screen rectangle", originalRowBounds, bounds(originalRow));
             assertEquals("The metadata keeps its actual screen rectangle", originalStatusBounds, bounds(originalStatus));
             assertEquals("The reading viewport stays fixed", originalListBounds, bounds(list));
-            assertEquals("One fixed-height activity row", MaiChatTheme.dp(activity, 48), originalStatus.getHeight());
+            assertEquals("One fixed-height activity row", MaiChatTheme.dp(activity, 42), originalStatus.getHeight());
             assertEquals("No adapter notifications", 0, adapterNotifications.get());
             assertEquals("Exactly one current thinking/retry tail", 1, tailCount());
             assertEquals(DRAFT, panel.composer.getText().toString());
             assertTrue(panel.composer.isEnabled()); assertTrue(panel.composer.isFocusable());
             View send = (View) field(panel, "send"); assertTrue(send.isEnabled());
-            ImageButton stop = (ImageButton) field(panel, "attachmentOrStopButton");
-            assertEquals(View.VISIBLE, stop.getVisibility()); assertTrue(stop.isEnabled());
-            assertEquals("停止", stop.getContentDescription().toString());
+            assertTrue("Stop remains available from More during retry", panel.canStopCurrentTurn());
             assertEquals("No outgoing payload may be queued by a display refresh", 0,
                 controller.state.data.getJSONArray("outgoing").length());
         });
@@ -274,7 +272,7 @@ public final class ModelRetryInstrumentedTest {
                 .put("mainDiskViolationCount", violations.size())
                 .put("draftRetained", DRAFT.contentEquals(panel.composer.getText()))
                 .put("composerEnabled", panel.composer.isEnabled())
-                .put("stopEnabled", ((View) field(panel, "attachmentOrStopButton")).isEnabled());
+                .put("stopEnabled", panel.canStopCurrentTurn());
         });
         phases.put(observed);
         report(phase, observed);

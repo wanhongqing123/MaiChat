@@ -239,6 +239,22 @@ final class AIAssistantMessagePresentation {
             : state.equals("pending") ? "等待授权" : "正在运行";
     }
     private static String basename(String path) { int slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')); return path.substring(slash + 1); }
+    // Keep empty streaming placeholders in the model for timing and merge,
+    // but do not give them a padded row or a timestamp in the transcript.
+    static boolean emptyAssistant(JSONObject message) {
+        if (!"assistant".equals(message.optString("role"))) return false;
+        JSONArray inline = message.optJSONArray("inline_media");
+        if (inline != null && inline.length() > 0) return false;
+        JSONArray parts = AIAssistantQuestionConversation.parts(message.optJSONArray("parts"),
+            message.optJSONArray("questionAnswerEchoes"));
+        for (int i = 0; i < parts.length(); i++) {
+            JSONObject part = parts.optJSONObject(i);
+            if (part == null || "reasoning".equals(part.optString("kind"))) continue;
+            if (!"text".equals(part.optString("kind")) || !part.optString("text").trim().isEmpty()) return false;
+        }
+        return true;
+    }
+
     static boolean hasTurnPrompt(java.util.List<JSONObject> rows, String turn) {
         boolean matching = turn.isEmpty();
         for (int i = rows.size()-1; i >= 0; --i) {
@@ -266,21 +282,34 @@ final class AIAssistantMessagePresentation {
     static MessageActivityPresentation activity(AIAssistantController.State state, AIAssistantController.ModelRetry retry) {
         if (state == null || !state.ready || state.selected.isEmpty() || !state.busy()) return null;
         String turn = state.runtime(state.selected).optString("turnId");
-        long started = 0;
+        org.json.JSONArray permissions = state.data.optJSONArray("permissions");
+        org.json.JSONArray questions = state.data.optJSONArray("questions");
+        if (retry == null && ((permissions != null && permissions.length() > 0)
+                || (questions != null && questions.length() > 0))) return null;
+        // A phase starts with the active assistant segment, while total time
+        // starts with its prompt. Never borrow timestamps from a completed turn.
+        long phase = 0, task = 0;
         org.json.JSONArray roots = state.data.optJSONArray("messages");
-        // MaiAgent uses the initial assistant ID. A desktop turn can have
-        // several distinct message IDs, including later tool and steer rows.
-        if (!turn.isEmpty() && roots != null) for (int i = 0; i < roots.length(); i++) {
-            org.json.JSONObject row = roots.optJSONObject(i);
-            if (row == null || !turn.equals(row.optString("turnId", row.optString("id")))) continue;
+        if (roots != null) for (int i = roots.length() - 1; i >= 0; --i) {
+            JSONObject row = roots.optJSONObject(i);
+            if (row == null || row.optBoolean("outgoingPreview")) continue;
             long created = row.optLong("created");
-            if (created > 0 && (started == 0 || created < started)) started = created;
+            if (created <= 0) continue;
+            String owner = row.optString("turnId");
+            if ("user".equals(row.optString("role"))) {
+                if (phase > 0 && created <= phase && (owner.isEmpty() || owner.equals(turn))) {
+                    task = created;
+                    break;
+                }
+            } else if ("assistant".equals(row.optString("role")) && row.optBoolean("active")
+                    && (turn.isEmpty() || turn.equals(owner) || turn.equals(row.optString("id")))) {
+                if (phase == 0) phase = created;
+                task = task == 0 ? phase : Math.min(task, created);
+            }
         }
-        // Only actual source timing is displayed. An old page that omits the
-        // initial assistant must not fabricate a new phase/turn start clock.
         MessageActivityPresentation.Kind kind = retry == null ? MessageActivityPresentation.Kind.WORKING : retry.waitingForConnection ? MessageActivityPresentation.Kind.WAITING_FOR_CONNECTION : MessageActivityPresentation.Kind.RETRYING;
         return new MessageActivityPresentation(AIAssistantMessagePresentation.scope(state), turn.isEmpty() ? state.selected : turn,
-            turn, state.data.optLong("remoteSelectionGeneration"), kind, retry == null ? "正在执行" : retry.text(), started, started);
+            turn, state.data.optLong("remoteSelectionGeneration"), kind, retry == null ? "正在执行" : retry.text(), phase, task);
     }
     static Map<String, JSONArray> adjacentToolRuns(JSONArray parts) {
         Map<String, JSONArray> result = new LinkedHashMap<>();

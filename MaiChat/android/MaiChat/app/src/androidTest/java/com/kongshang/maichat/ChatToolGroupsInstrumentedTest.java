@@ -321,16 +321,16 @@ public final class ChatToolGroupsInstrumentedTest {
             tapSummary("工具调用 1 次");
             awaitState("A single real long-command card has one collapsed heading",
                     () -> list.getCount() == 2 && visibleCards().size() == 1
-                            && visibleMessageRow(persisted.id()) != null && shownText(list, "已运行 Shell") != null);
+                            && visibleMessageRow(persisted.id()) != null && shownText(list, "Shell") != null);
             TextView[] heading = new TextView[1];
             onMain(() -> {
                 MessageToolCardView card = visibleCards().get(0);
                 assertSame(card, visibleMessageRow(persisted.id()).findViewWithTag(RemoteIMToolCardView.TAG));
                 heading[0] = (TextView) card.getChildAt(0);
-                assertEquals("已运行 Shell  ›", heading[0].getText().toString());
+                assertEquals("Shell", heading[0].getText().toString());
                 assertEquals("已运行 Shell，展开详情", heading[0].getContentDescription().toString());
                 assertEquals(1, heading[0].getMaxLines()); assertEquals(1, heading[0].getLineCount());
-                assertEquals(TextUtils.TruncateAt.MIDDLE, heading[0].getEllipsize());
+                assertEquals(TextUtils.TruncateAt.END, heading[0].getEllipsize());
                 assertTrue(heading[0].getMinHeight() >= MaiChatTheme.dp(activity, 44));
                 assertFalse(heading[0].getText().toString().contains(marker));
                 assertFalse(heading[0].getText().toString().contains(rawTitle));
@@ -343,7 +343,7 @@ public final class ChatToolGroupsInstrumentedTest {
             awaitState("A real disclosure tap mounts the complete original command only once",
                     () -> shownText(list, marker) != null && shownText(list, marker).getLayout() != null);
             onMain(() -> {
-                assertEquals("已运行 Shell  ⌄", heading[0].getText().toString());
+                assertEquals("Shell", heading[0].getText().toString());
                 assertEquals(1, heading[0].getLineCount());
                 assertEquals("Only the actual parameter TextView contains the script", 1, shownTextCount(list, marker));
                 TextView input = shownText(list, marker);
@@ -387,7 +387,7 @@ public final class ChatToolGroupsInstrumentedTest {
                     .put("itemId", itemId).put("commandCharacters", script.length())
                     .put("commandUtf8Bytes", script.getBytes(StandardCharsets.UTF_8).length).put("frames", frameCount)
                     .put("groupInitiallyCollapsed", true).put("groupCount", 1)
-                    .put("collapsedHeading", "已运行 Shell  ›").put("headingLines", 1).put("scriptTextViews", 1)
+                    .put("collapsedHeading", "Shell").put("headingLines", 1).put("scriptTextViews", 1)
                     .put("sections", "参数 / 工作目录 / 输出").put("workingDirectorySeparate", true)
                     .put("selectionStart", 0).put("selectionEnd", script.length()).put("selectedBytesEqual", true)
                     .put("canonicalJsonUnchanged", true).put("persistedCommandUnchanged", true)

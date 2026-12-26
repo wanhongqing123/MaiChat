@@ -5,11 +5,8 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Typeface;
-import android.text.SpannableString;
-import android.text.Spanned;
+import android.graphics.drawable.Drawable;
 import android.text.TextUtils;
-import android.text.style.RelativeSizeSpan;
-import android.text.style.ReplacementSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
@@ -20,18 +17,18 @@ final class ToolCallPresentation {
     private ToolCallPresentation() { }
 
     static TextView groupSummary(Context context) {
-        TextView view = MaiChatTheme.text(context, "", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
+        TextView view = MaiChatTheme.text(context, "", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.SECONDARY);
         applyGroupSummary(view);
         return view;
     }
 
     static void applyGroupSummary(TextView view) {
-        MaiChatTypography.apply(view, MaiChatTypographyTokens.Role.METADATA);
+        MaiChatTypography.apply(view, MaiChatTypographyTokens.Role.DETAIL);
         view.setTextColor(MaiChatTheme.SECONDARY);
         disclosure(view);
         // Tool surfaces replace the normal message bubble padding.
         int inset = dp(view.getContext(), 13);
-        view.setPadding(inset, dp(view.getContext(), 4), inset, dp(view.getContext(), 4));
+        view.setPadding(inset, 0, inset, 0);
     }
 
     static LinearLayout.LayoutParams groupSummaryLayout(Context context) {
@@ -40,8 +37,8 @@ final class ToolCallPresentation {
 
     static void applyCard(View view) {
         Context context = view.getContext();
-        view.setPadding(dp(context, 13), dp(context, 6), dp(context, 13), dp(context, 10));
-        view.setBackground(MaiChatTheme.bordered(MaiChatTheme.PANEL, MaiChatTheme.BORDER, 14, context));
+        view.setPadding(dp(context, 13), 0, dp(context, 13), 0);
+        view.setBackground(null);
     }
 
     static LinearLayout.LayoutParams cardLayout(Context context) {
@@ -52,7 +49,7 @@ final class ToolCallPresentation {
         MaiChatTypography.apply(view, MaiChatTypographyTokens.Role.DETAIL);
         view.setTextColor(MaiChatTheme.TEXT);
         disclosure(view);
-        view.setGravity(Gravity.CENTER_VERTICAL);
+        view.setTypeface(MaiChatTypography.semibold());
         view.setPadding(0, 0, 0, 0);
     }
 
@@ -78,28 +75,22 @@ final class ToolCallPresentation {
         view.setBackground(MaiChatTheme.bordered(MaiChatTheme.ACCENT_SOFT, MaiChatTheme.BORDER, 10, context));
     }
 
-    // Styling preserves the original characters, so copying and accessible titles
-    // remain owned by their entry while the disclosure and badge draw identically.
-    static CharSequence disclosureText(String value) {
-        SpannableString styled = new SpannableString(value);
-        if (!value.isEmpty()) styled.setSpan(new RelativeSizeSpan(1.8f), value.length() - 1, value.length(),
-            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        return styled;
-    }
-
-    static CharSequence cardText(Context context, String value, String status, String state) {
-        SpannableString styled = new SpannableString(disclosureText(value));
-        boolean failed = state.equals("error"), completed = state.equals("completed");
-        int fill = failed ? MaiChatTheme.DANGER_SOFT : MaiChatTheme.ACCENT_SOFT;
-        int ink = failed ? MaiChatTheme.DANGER : completed ? MaiChatTheme.SUCCESS : MaiChatTheme.LINK;
-        if (!status.isEmpty()) styled.setSpan(new ToolStatusBadge(fill, ink, dp(context, 8), dp(context, 3), dp(context, 8)),
-            0, status.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        return styled;
+    // Reserve the trailing width outside the ellipsized text. Neither a
+    // long tool name nor a narrow split pane can obscure its status or arrow.
+    static void bind(TextView view, String title, String status, String phase, boolean expanded) {
+        String name = !status.isEmpty() && title.startsWith(status + " ")
+            ? title.substring(status.length() + 1) : title;
+        view.setText(name);
+        view.setCompoundDrawablesRelative(null, null,
+            new Indicator(view.getContext(), status, phase, expanded), null);
+        view.setContentDescription(title + (expanded ? "，收起详情" : "，展开详情"));
     }
 
     private static void disclosure(TextView view) {
         view.setSingleLine(true);
-        view.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        view.setEllipsize(TextUtils.TruncateAt.END);
+        view.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        view.setCompoundDrawablePadding(dp(view.getContext(), 8));
         view.setMinHeight(dp(view.getContext(), 44));
         view.setFocusable(true);
         view.setClickable(true);
@@ -113,31 +104,53 @@ final class ToolCallPresentation {
 
     private static int dp(Context context, int value) { return MaiChatTheme.dp(context, value); }
 
-    private static final class ToolStatusBadge extends ReplacementSpan {
-        private final int fill, ink, horizontal, vertical, radius;
-        ToolStatusBadge(int fill, int ink, int horizontal, int vertical, int radius) {
-            this.fill = fill; this.ink = ink; this.horizontal = horizontal;
-            this.vertical = vertical; this.radius = radius;
+    static final class Indicator extends Drawable {
+        final boolean expanded;
+        final String status;
+        final int ink, fill;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float scale;
+        private final int badgeWidth, badgeHeight;
+
+        Indicator(Context context, String status, String phase, boolean expanded) {
+            this.expanded = expanded;
+            this.status = status;
+            ink = "error".equals(phase) || "failed".equals(phase) || "pending".equals(phase)
+                ? MaiChatTheme.DANGER : "running".equals(phase) ? MaiChatTheme.LINK
+                : "completed".equals(phase) ? MaiChatTheme.SUCCESS : MaiChatTheme.SECONDARY;
+            fill = androidx.core.graphics.ColorUtils.setAlphaComponent(ink, 26);
+            scale = context.getResources().getDisplayMetrics().density;
+            paint.setTextSize(MaiChatTypography.pixels(context, MaiChatTypographyTokens.Role.METADATA));
+            paint.setTypeface(MaiChatTypography.semibold());
+            badgeWidth = status.isEmpty() ? 0 : (int) Math.ceil(paint.measureText(status)) + dp(context, 16);
+            badgeHeight = (int) Math.ceil(paint.descent() - paint.ascent()) + dp(context, 8);
+            setBounds(0, 0, badgeWidth + dp(context, status.isEmpty() ? 24 : 32),
+                Math.max(dp(context, 24), badgeHeight));
         }
-        @Override public int getSize(Paint paint, CharSequence text, int start, int end, Paint.FontMetricsInt metrics) {
-            if (metrics != null) {
-                paint.getFontMetricsInt(metrics);
-                metrics.ascent -= vertical; metrics.top -= vertical;
-                metrics.descent += vertical; metrics.bottom += vertical;
+
+        @Override public void draw(Canvas canvas) {
+            int saved = canvas.save();
+            canvas.translate(getBounds().left, getBounds().exactCenterY());
+            if (!status.isEmpty()) {
+                float r = badgeHeight / 2f;
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(fill);
+                canvas.drawRoundRect(0, -r, badgeWidth, r, r, r, paint);
+                paint.setColor(ink);
+                canvas.drawText(status, 8 * scale, -(paint.ascent() + paint.descent()) / 2, paint);
             }
-            return (int) Math.ceil(paint.measureText(text, start, end)) + horizontal * 2;
+            canvas.translate(getBounds().width() - 12 * scale, 0);
+            if (expanded) canvas.rotate(90);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeWidth(2.3f * scale);
+            paint.setColor(MaiChatTheme.SECONDARY);
+            canvas.drawLine(-3 * scale, -6 * scale, 3 * scale, 0, paint);
+            canvas.drawLine(-3 * scale, 6 * scale, 3 * scale, 0, paint);
+            canvas.restoreToCount(saved);
         }
-        @Override public void draw(Canvas canvas, CharSequence text, int start, int end,
-                                   float x, int top, int y, int bottom, Paint paint) {
-            int oldColor = paint.getColor();
-            Paint.FontMetrics metrics = paint.getFontMetrics();
-            float width = paint.measureText(text, start, end) + horizontal * 2;
-            paint.setColor(fill);
-            canvas.drawRoundRect(x, y + metrics.ascent - vertical, x + width,
-                y + metrics.descent + vertical, radius, radius, paint);
-            paint.setColor(ink);
-            canvas.drawText(text, start, end, x + horizontal, y, paint);
-            paint.setColor(oldColor);
-        }
+
+        @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+        @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
+        @Override public void setColorFilter(android.graphics.ColorFilter filter) { paint.setColorFilter(filter); }
     }
 }

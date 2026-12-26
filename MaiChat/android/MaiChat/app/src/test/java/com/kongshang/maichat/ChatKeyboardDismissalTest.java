@@ -54,6 +54,25 @@ public class ChatKeyboardDismissalTest {
         touch(surface, MotionEvent.ACTION_CANCEL, 250, 300);
         assertEquals(0, dismissals);
     }
+    @Test public void markdownOnlyProtectsTheActualTextOfEachLine() throws Exception {
+        FrameLayout surface = surface();
+        MarkdownBodyTextView body = new MarkdownBodyTextView(surface.getContext());
+        body.setText("AI");
+        body.setTextIsSelectable(true);
+        body.setPadding(12, 0, 12, 0);
+        surface.addView(body, new FrameLayout.LayoutParams(360, 80));
+        body.measure(android.view.View.MeasureSpec.makeMeasureSpec(360, android.view.View.MeasureSpec.EXACTLY),
+            android.view.View.MeasureSpec.makeMeasureSpec(80, android.view.View.MeasureSpec.EXACTLY));
+        body.layout(0, 0, 360, 80);
+        int y = body.getTotalPaddingTop() + 1;
+        touch(surface, MotionEvent.ACTION_DOWN, 13, y);
+        touch(surface, MotionEvent.ACTION_UP, 13, y);
+        assertEquals(0, dismissals);
+        touch(surface, MotionEvent.ACTION_DOWN, 330, y);
+        touch(surface, MotionEvent.ACTION_UP, 330, y);
+        assertEquals(1, dismissals);
+    }
+
     @Test public void linksAndCopyTargetsKeepTheirOwnGestures() throws Exception {
         FrameLayout surface = surface();
         TextView text = new TextView(surface.getContext());

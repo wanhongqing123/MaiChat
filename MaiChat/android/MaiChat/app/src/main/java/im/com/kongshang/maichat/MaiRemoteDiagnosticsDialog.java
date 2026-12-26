@@ -80,7 +80,7 @@ final class MaiRemoteDiagnosticsDialog {
         spinner.setContentDescription("正在采集远程排障报告");
         spinner.setVisibility(View.GONE);
         body.addView(spinner, new LinearLayout.LayoutParams(dp(28), dp(28)));
-        status = text(session.connectionState() == TencentIMClient.ConnectionState.CONNECTED ?
+        status = text(session.connectionState() == RemoteIMClient.ConnectionState.CONNECTED ?
             "选择接收报告的好友后，确认收集并发送。" : "本机未连接 IM，连接后才能发送请求与报告。", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.SECONDARY);
         status.setContentDescription("远程排障状态");
         body.addView(status, row());
@@ -150,7 +150,7 @@ final class MaiRemoteDiagnosticsDialog {
         if (dialog == null || !dialog.isShowing()) return;
         Button confirm = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         confirm.setEnabled(!running && picker.getSelectedItemPosition() > 0 &&
-            session.connectionState() == TencentIMClient.ConnectionState.CONNECTED);
+            session.connectionState() == RemoteIMClient.ConnectionState.CONNECTED);
         picker.setEnabled(!running);
         spinner.setVisibility(running ? View.VISIBLE : View.GONE);
         Button cancel = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);

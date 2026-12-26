@@ -7,9 +7,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.text.Selection;
 import android.text.Spannable;
-import android.text.Spanned;
 import android.text.TextUtils;
-import android.text.style.ReplacementSpan;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
@@ -56,7 +54,8 @@ public final class RemoteIMToolTitleTest {
         RemoteIMToolCardView view = new RemoteIMToolCardView(context(), card, state);
         TextView title = (TextView) view.getChildAt(0);
         assertSingleLine(title);
-        assertEquals("已运行 Shell  ›", title.getText().toString());
+        assertEquals("Shell", title.getText().toString());
+        assertEquals(false, ((ToolCallPresentation.Indicator) title.getCompoundDrawablesRelative()[2]).expanded);
         assertFalse(title.getContentDescription().toString().contains(INPUT_MARKER));
         assertEquals(View.GONE, view.getChildAt(1).getVisibility());
         assertEquals(0, occurrences(view, INPUT_MARKER));
@@ -108,7 +107,8 @@ public final class RemoteIMToolTitleTest {
         RemoteIMToolCardView mounted = (RemoteIMToolCardView) ((ViewGroup) shell).getChildAt(0);
         assertSame(shell, mounted.getParent());
         TextView title = (TextView) mounted.getChildAt(0);
-        assertEquals("正在运行 Shell  ›", title.getText().toString());
+        assertEquals("Shell", title.getText().toString());
+        assertEquals(false, ((ToolCallPresentation.Indicator) title.getCompoundDrawablesRelative()[2]).expanded);
         assertBadge(title, MaiChatTheme.LINK, MaiChatTheme.ACCENT_SOFT);
         assertTrue(title.performClick());
         TextView input = exactText(mounted, COMMAND);
@@ -122,13 +122,15 @@ public final class RemoteIMToolTitleTest {
         assertEquals(2, input.getSelectionStart());
         assertEquals(10, input.getSelectionEnd());
         assertEquals(View.VISIBLE, mounted.getChildAt(1).getVisibility());
-        assertEquals("已运行 Shell  ⌄", title.getText().toString());
+        assertEquals("Shell", title.getText().toString());
+        assertEquals(true, ((ToolCallPresentation.Indicator) title.getCompoundDrawablesRelative()[2]).expanded);
         assertBadge(title, MaiChatTheme.SUCCESS, MaiChatTheme.ACCENT_SOFT);
         assertNotNull(exactText(mounted, OUTPUT));
         update(list, command("call", "failed", "failure output\n"));
         assertSame(shell, ownedToolShell(list, "call"));
         assertSame(mounted, ((ViewGroup) shell).getChildAt(0));
-        assertEquals("运行失败 Shell  ⌄", title.getText().toString());
+        assertEquals("Shell", title.getText().toString());
+        assertEquals(true, ((ToolCallPresentation.Indicator) title.getCompoundDrawablesRelative()[2]).expanded);
         assertBadge(title, MaiChatTheme.DANGER, MaiChatTheme.DANGER_SOFT);
         assertEquals(2, input.getSelectionStart());
         assertEquals(10, input.getSelectionEnd());
@@ -176,7 +178,7 @@ public final class RemoteIMToolTitleTest {
         RemoteIMToolCardView view = new RemoteIMToolCardView(context(), card, new RemoteIMToolCardView.State());
         TextView title = (TextView) view.getChildAt(0);
         assertSingleLine(title);
-        assertEquals(card.title + "  ›", title.getText().toString());
+        assertEquals(tool, title.getText().toString());
         assertBytes(message.toolCardJson(), card.json);
         assertBytes(COMMAND, card.input);
     }
@@ -260,17 +262,14 @@ public final class RemoteIMToolTitleTest {
     }
     private static void assertSingleLine(TextView title) {
         assertEquals(1, title.getMaxLines());
-        assertEquals(TextUtils.TruncateAt.MIDDLE, title.getEllipsize());
+        assertEquals(TextUtils.TruncateAt.END, title.getEllipsize());
         assertEquals(MaiChatTheme.dp(title.getContext(), 44), title.getMinHeight());
     }
     private static void assertBadge(TextView title, int ink, int fill) {
-        assertTrue(title.getText() instanceof Spanned);
-        Spanned text = (Spanned) title.getText();
-        ReplacementSpan[] badges = text.getSpans(0, text.length(), ReplacementSpan.class);
-        assertEquals(1, badges.length);
-        assertEquals(0, text.getSpanStart(badges[0]));
-        assertEquals(ink, ((Number) ReflectionHelpers.getField(badges[0], "ink")).intValue());
-        assertEquals(fill, ((Number) ReflectionHelpers.getField(badges[0], "fill")).intValue());
+        ToolCallPresentation.Indicator badge = (ToolCallPresentation.Indicator) title.getCompoundDrawablesRelative()[2];
+        assertFalse(badge.status.isEmpty());
+        assertEquals(ink, badge.ink);
+        assertEquals(androidx.core.graphics.ColorUtils.setAlphaComponent(ink, 26), badge.fill);
     }
     private static void assertBytes(String expected, String actual) {
         assertArrayEquals(expected.getBytes(StandardCharsets.UTF_8), actual.getBytes(StandardCharsets.UTF_8));

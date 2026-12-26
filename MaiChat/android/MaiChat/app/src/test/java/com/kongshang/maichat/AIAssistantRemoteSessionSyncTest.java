@@ -37,12 +37,12 @@ public final class AIAssistantRemoteSessionSyncTest {
     @Test public void taskFingerprintIncludesEveryManagementField() throws Exception {
         JSONObject owner = owner("owned-login");
         JSONObject action = new JSONObject().put("action", "session_task_update").put("requestId", "task-one");
-        String baseline = AndroidSessionSyncCoordinator.fingerprint(owner, action);
+        String baseline = SessionTransport.fingerprint(owner, action);
         for (String field : new String[] {"task_id", "expected_revision", "title", "instruction",
             "execute_at_utc_ms", "repeat_interval_seconds", "offset", "limit",
             "instruction_offset_bytes", "instruction_limit_bytes"}) {
             JSONObject changed = new JSONObject(action.toString()).put(field, "changed");
-            assertNotEquals(field, baseline, AndroidSessionSyncCoordinator.fingerprint(owner, changed));
+            assertNotEquals(field, baseline, SessionTransport.fingerprint(owner, changed));
         }
     }
 

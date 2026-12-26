@@ -257,8 +257,6 @@ add_library(maichat_mobile STATIC
   MaiMobileModelRetryState.cpp
   MaiAppStorageBridge.cpp
   MaiLocalInference.cpp
-  ../SessionSync/MaiSessionSyncSocket.cpp
-  ../SessionSync/MaiSessionSyncC.cpp
   ../Media/MaiGraphicsPresenter.cpp
   ../Media/MaiVideoPlayback.cpp
   ../Media/MaiVideoColorParameters.cpp
@@ -279,6 +277,16 @@ add_library(maichat_mobile STATIC
   ../MaiChatTools/MaiImageFilter.cpp
   ../MaiChatTools/MaiMobileHostTools.cpp
   ../MaiChatTools/MaiPortraitHostTools.cpp)
+# Android uses the typed MaiIM API. Keep the existing native bridge
+# for non-Android hosts until their matching SessionSync sources are retired.
+if(NOT ANDROID AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../SessionSync/MaiSessionSyncC.cpp")
+  target_sources(maichat_mobile PRIVATE ../SessionSync/MaiSessionSyncSocket.cpp ../SessionSync/MaiSessionSyncC.cpp)
+  target_include_directories(maichat_mobile PUBLIC ../SessionSync)
+else()
+  target_sources(maichat_mobile PRIVATE ../MaiIM/MaiIM.cpp)
+  include(../MaiIM/SessionClient.cmake)
+  target_link_libraries(maichat_mobile PRIVATE MaiIM::Sessions)
+endif()
 target_compile_features(maichat_mobile PRIVATE c_std_11)
 if(ANDROID)
   target_link_libraries(maichat_mobile PRIVATE dl)
@@ -294,7 +302,7 @@ add_dependencies(maichat_mobile maichat_ffmpeg_build)
 target_include_directories(maichat_mobile PRIVATE "${ffmpeg_build}/install/include")
 target_include_directories(maichat_mobile PRIVATE
   "${ffmpeg_source}/fftools" ../../MaiAgent/include)
-target_include_directories(maichat_mobile PUBLIC . ../MaiChatTools ../Media ../SessionSync
+target_include_directories(maichat_mobile PUBLIC . ../MaiChatTools ../Media
   PRIVATE ../third_party/qrcodegen ../../MaiAgent/third_party/nlohmann
     ../../MaiAgent/third_party/sqlite
     ../../MaiAgent/third_party/websocketpp

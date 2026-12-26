@@ -117,7 +117,7 @@ public final class AIAssistantSessionDrawerTest {
     @Test public void toolbarOpensTheSameDrawerWithCollapsibleDeviceGroupsAndDirectRemoteCreation() {
         named(panel, "打开对话列表").performClick();
         settle(); layout();
-        View local = named(panel, "这台设备，本机，1 个对话");
+        View local = named(panel, "这台 Android，本机，1 个对话");
         View desktop = named(panel, "我的电脑，在线，1 个对话");
         assertNotNull(local); assertNotNull(desktop);
         assertNotNull(named(panel, "在我的电脑上新建对话"));
@@ -139,6 +139,7 @@ public final class AIAssistantSessionDrawerTest {
         named(panel, "打开对话列表").performClick(); settle(); layout();
         assertNotNull("The same device_name is displayed on iOS, with presence from either catalog projection",
             named(panel, "hongqingwan，在线，1 个对话"));
+        assertNotNull(named(panel, "hongqingwan 的 MaiChat Agent，1 个对话"));
         assertDeviceHeaderPresence("hongqingwan，在线，1 个对话", android.graphics.Color.rgb(52, 199, 89));
         assertFalse("Display aggregation must not grant a new command lease to a stale device catalog",
             named(panel, "在hongqingwan上新建对话").isEnabled());
@@ -157,8 +158,8 @@ public final class AIAssistantSessionDrawerTest {
         ViewGroup header = (ViewGroup) label.getParent();
         View dot = header.getChildAt(1);
         assertFalse("Presence must not depend on font glyphs", dot instanceof TextView);
-        assertEquals(4, dot.getLayoutParams().width);
-        assertEquals(4, dot.getLayoutParams().height);
+        assertEquals(6, dot.getLayoutParams().width);
+        assertEquals(6, dot.getLayoutParams().height);
         assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, dot.getImportantForAccessibility());
         android.graphics.drawable.GradientDrawable shape =
             (android.graphics.drawable.GradientDrawable) dot.getBackground();

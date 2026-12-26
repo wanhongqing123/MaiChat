@@ -11,7 +11,7 @@ import java.util.Set;
 final class RemoteIMGroupCreationCoordinator {
     interface Gateway {
         void create(String name, List<String> memberIds,
-                    TencentIMClient.GroupCreationCompletion completion);
+                    RemoteIMClient.GroupCreationCompletion completion);
     }
 
     interface Completion {
@@ -61,7 +61,7 @@ final class RemoteIMGroupCreationCoordinator {
         creating = true;
         inFlight = completion;
         int request = ++generation;
-        gateway.create(cleanedName,members,new TencentIMClient.GroupCreationCompletion() {
+        gateway.create(cleanedName,members,new RemoteIMClient.GroupCreationCompletion() {
             @Override public void onCreated(RemoteIMGroup group,boolean activated,
                                              String activationError) {
                 if (request != generation) return;

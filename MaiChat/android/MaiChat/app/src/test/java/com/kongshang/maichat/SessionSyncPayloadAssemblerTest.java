@@ -52,10 +52,10 @@ public class SessionSyncPayloadAssemblerTest {
             .put("action", "prompt");
         JSONObject different = new JSONObject().put("action", "prompt")
             .put("text", "第一行\n第三行");
-        assertEquals(AndroidSessionSyncCoordinator.fingerprint(remote, first),
-            AndroidSessionSyncCoordinator.fingerprint(remote, reordered));
-        assertNotEquals(AndroidSessionSyncCoordinator.fingerprint(remote, first),
-            AndroidSessionSyncCoordinator.fingerprint(remote, different));
+        assertEquals(SessionTransport.fingerprint(remote, first),
+            SessionTransport.fingerprint(remote, reordered));
+        assertNotEquals(SessionTransport.fingerprint(remote, first),
+            SessionTransport.fingerprint(remote, different));
     }
 
     // 同一段补充文字可以属于不同轮次或不同点击；跨设备重试只能复用同一次操作的编号。
@@ -67,13 +67,13 @@ public class SessionSyncPayloadAssemblerTest {
         JSONObject nextTurn = new JSONObject(first.toString()).put("turnId", "turn-two");
         JSONObject nextClick = new JSONObject(first.toString()).put("requestId", "request-two");
         assertNotEquals("Another turn must never reuse an old steering envelope",
-            AndroidSessionSyncCoordinator.fingerprint(remote, first),
-            AndroidSessionSyncCoordinator.fingerprint(remote, nextTurn));
+            SessionTransport.fingerprint(remote, first),
+            SessionTransport.fingerprint(remote, nextTurn));
         assertNotEquals("Two intentional equal-text submissions are distinct operations",
-            AndroidSessionSyncCoordinator.fingerprint(remote, first),
-            AndroidSessionSyncCoordinator.fingerprint(remote, nextClick));
-        assertEquals(AndroidSessionSyncCoordinator.fingerprint(remote, first),
-            AndroidSessionSyncCoordinator.fingerprint(remote, new JSONObject(first.toString())));
+            SessionTransport.fingerprint(remote, first),
+            SessionTransport.fingerprint(remote, nextClick));
+        assertEquals(SessionTransport.fingerprint(remote, first),
+            SessionTransport.fingerprint(remote, new JSONObject(first.toString())));
     }
 
     @Test public void commandFingerprintKeepsTheQuotedMessageIdentity() throws Exception {
@@ -84,8 +84,8 @@ public class SessionSyncPayloadAssemblerTest {
             .put("quoteMessageId", "message-one");
         JSONObject different = new JSONObject(first.toString()).put("quoteMessageId", "message-two");
         assertNotEquals("A changed quote changes the accepted operation payload",
-            AndroidSessionSyncCoordinator.fingerprint(remote, first),
-            AndroidSessionSyncCoordinator.fingerprint(remote, different));
+            SessionTransport.fingerprint(remote, first),
+            SessionTransport.fingerprint(remote, different));
     }
 
     @Test public void detailReadFingerprintSeparatesEverySourcePage() throws Exception {
@@ -94,12 +94,12 @@ public class SessionSyncPayloadAssemblerTest {
         JSONObject request = new JSONObject().put("action", "get_tool_detail")
             .put("requestId", "request").put("messageId", "message").put("partId", "part")
             .put("field", "output").put("offset", 0).put("limit", 4096).put("detailRevision", "revision");
-        String first = AndroidSessionSyncCoordinator.fingerprint(owner, request);
+        String first = SessionTransport.fingerprint(owner, request);
         for (String field : new String[] {"messageId", "partId", "field", "detailRevision"})
             assertNotEquals(field + " is part of a read-only detail request",
-                first, AndroidSessionSyncCoordinator.fingerprint(owner, new JSONObject(request.toString()).put(field, "different")));
+                first, SessionTransport.fingerprint(owner, new JSONObject(request.toString()).put(field, "different")));
         for (String field : new String[] {"offset", "limit"})
             assertNotEquals(field + " is part of a source-byte page",
-                first, AndroidSessionSyncCoordinator.fingerprint(owner, new JSONObject(request.toString()).put(field, 17)));
+                first, SessionTransport.fingerprint(owner, new JSONObject(request.toString()).put(field, 17)));
     }
 }

@@ -38,6 +38,8 @@ public final class MaiChatHostTools {
         this.pdfPasswords = new MobilePdfPasswordRequests(activity, session);
     }
 
+    public void cancelLocationReads() { permissions.cancelLocationReads(); }
+
     public void onDestroy() {
         im.onDestroy();
         pdfPasswords.onDestroy();

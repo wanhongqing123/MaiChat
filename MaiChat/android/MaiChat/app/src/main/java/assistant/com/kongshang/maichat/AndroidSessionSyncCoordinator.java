@@ -33,15 +33,9 @@ import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-final class AndroidSessionSyncCoordinator {
+final class AndroidSessionSyncCoordinator implements SessionTransport {
     private static final String TAG = "MaiChatSessionSync";
     private static final String LIFECYCLE_SESSION = "session_lifecycle";
-    // 所属设备回传与本机队列消费同一明确收据；保留原 id，但不能把它冒充 user_message_id。
-    static JSONObject commandReceipt(JSONObject action, JSONObject accepted) throws Exception {
-        String name = action.optString("action");
-        return AIAssistantSubmission.receipt(accepted, name,
-            action.optString(name.equals("answer") ? "id" : "turnId"));
-    }
     private static final class PendingLifecycle {
         final String slot;
         final String login;
@@ -112,23 +106,19 @@ final class AndroidSessionSyncCoordinator {
 
     // A call belongs to one presence and login. Never replay an invitation
     // after roster recovery, even if the next login uses the same account.
-    interface DesktopReceiver {
-        void receive(String from, JSONObject signal);
-        void disconnected();
-    }
     private volatile DesktopReceiver desktop;
-    String desktopDevice() { return deviceId; }
-    String desktopLogin() {
+    @Override public String desktopDevice() { return deviceId; }
+    @Override public String desktopLogin() {
         return connected && !closed && presenceReady.isDone() && !presenceReady.isCompletedExceptionally()
             ? localLoginSessionId : "";
     }
-    void attachDesktop(DesktopReceiver listener) { desktop = listener; }
-    void detachDesktop(DesktopReceiver listener) { if (desktop == listener) desktop = null; }
+    @Override public void attachDesktop(DesktopReceiver listener) { desktop = listener; }
+    @Override public void detachDesktop(DesktopReceiver listener) { if (desktop == listener) desktop = null; }
     private void endDesktop() {
         DesktopReceiver receiver = desktop;
         if (receiver != null) receiver.disconnected();
     }
-    void sendDesktop(DesktopReceiver source, String login, String peer, JSONObject signal) {
+    @Override public void sendDesktop(DesktopReceiver source, String login, String peer, JSONObject signal) {
         CompletableFuture<Void> connection = presenceReady;
         try {
             outbound.execute(() -> {
@@ -149,7 +139,7 @@ final class AndroidSessionSyncCoordinator {
     private native void nativeSetCache(long handle, String path);
     private native boolean nativeStart(long handle, String url, String bearer,
                                        String caPem, String proxyUrl);
-    private native boolean nativeSend(long handle, byte[] frame);
+    private native boolean nativeRequest(long handle, String id, String operation, byte[] body);
     private native boolean nativeUpdateBearer(long handle, String bearer);
     private native void nativeDestroy(long handle);
 
@@ -173,12 +163,12 @@ final class AndroidSessionSyncCoordinator {
         deviceName = cleanName.substring(0, Math.min(40, cleanName.length()));
     }
 
-    void start() {
+    @Override public void start() {
         listener = new Thread(this::listen, "MaiChat-SessionSync");
         listener.start();
     }
 
-    void close() {
+    @Override public void close() {
         closed = true;
         endDesktop();
         presenceReady.completeExceptionally(new IOException("设备同步连接已关闭"));
@@ -201,11 +191,6 @@ final class AndroidSessionSyncCoordinator {
 
     private static String newId() { return UUID.randomUUID().toString().replace("-", ""); }
 
-    private static String hex(byte[] bytes) {
-        StringBuilder result = new StringBuilder(bytes.length * 2);
-        for (byte value : bytes) result.append(String.format("%02x", value & 0xff));
-        return result.toString();
-    }
 
     private void failResponses(String message) {
         for (CompletableFuture<JSONObject> response : responses.values())
@@ -342,20 +327,16 @@ final class AndroidSessionSyncCoordinator {
             CompletableFuture<Void> pinned, String login) throws Exception {
         String id = newId();
         CompletableFuture<JSONObject> future = new CompletableFuture<>();
+        // Register before calling the SDK: a local response can be synchronous.
+        // A failed serialization, JNI exception or disconnect must retire the same waiter.
+        byte[] bytes = (body == null ? "{}" : body.toString()).getBytes(StandardCharsets.UTF_8);
         responses.put(id, future);
-        JSONObject frame = new JSONObject().put("id", id).put("op", operation)
-            .put("body", body == null ? new JSONObject() : body);
-        byte[] bytes = frame.toString().getBytes(StandardCharsets.UTF_8);
-        boolean sent;
-        synchronized (socketLock) {
-            sent = (pinned == null || (pinned == presenceReady && login.equals(desktopLogin())))
-                && socketHandle != 0 && nativeSend(socketHandle, bytes);
-        }
-        if (!sent) {
-            responses.remove(id);
-            throw new IOException("设备同步连接中断");
-        }
         try {
+            synchronized (socketLock) {
+                if ((pinned != null && (pinned != presenceReady || !login.equals(desktopLogin())))
+                        || socketHandle == 0 || !nativeRequest(socketHandle, id, operation, bytes))
+                    throw new IOException("设备同步连接中断");
+            }
             JSONObject response = future.get(timeoutMs, TimeUnit.MILLISECONDS);
             if (response.optInt("status") != 200) {
                 JSONObject result = response.optJSONObject("body");
@@ -421,17 +402,19 @@ final class AndroidSessionSyncCoordinator {
                 }
                 if (System.currentTimeMillis() - lastPresence >= 15000) {
                     JSONArray sessions = controller.localSessionsForSync();
+                    // Pass the complete directory to MaiIM for paging. Missing rows
+                    // would be mistaken for deletions during the following reconciliation.
                     // Preserve the synthetic rank when nothing changed so the
                     // shared worker can renew a lease with a small heartbeat.
                     JSONArray order = new JSONArray();
-                    for (int i=0; i<Math.min(200, sessions.length()); i++)
+                    for (int i = 0; i < sessions.length(); i++)
                         if (sessions.optJSONObject(i) != null) order.put(sessions.optJSONObject(i).optString("id"));
                     if (!presenceOrder.equals(order.toString())) {
                         presenceOrder = order.toString();
                         presenceStamp = System.currentTimeMillis();
                     }
                     JSONArray entries = new JSONArray();
-                    for (int i = 0; i < Math.min(200, sessions.length()); i++) {
+                    for (int i = 0; i < sessions.length(); i++) {
                         JSONObject session = sessions.optJSONObject(i);
                         if (session == null) continue;
                         entries.put(new JSONObject().put("id", session.optString("id"))
@@ -570,7 +553,7 @@ final class AndroidSessionSyncCoordinator {
         controller.acceptRemotePayload(envelope, completed);
     }
 
-    void watch(JSONObject room, boolean visible) {
+    @Override public void watch(JSONObject room, boolean visible) {
         if (room == null || closed || !connected) return;
         String epoch = room.optString("session_epoch",room.optString("invoke_epoch"));
         if (epoch.isEmpty()) return;
@@ -655,7 +638,7 @@ final class AndroidSessionSyncCoordinator {
         int count = Math.max(1, (data.length + 24 * 1024 - 1) / (24 * 1024));
         if (count > 128) throw new IllegalArgumentException("Session payload is too large");
         String transferId = newId();
-        String digest = hex(MessageDigest.getInstance("SHA-256").digest(data));
+        String digest = SessionTransport.hex(MessageDigest.getInstance("SHA-256").digest(data));
         for (int index = 0; index < count; index++) {
             byte[] part = Arrays.copyOfRange(data, index * 24 * 1024,
                 Math.min(data.length, (index + 1) * 24 * 1024));
@@ -674,14 +657,14 @@ final class AndroidSessionSyncCoordinator {
         deliver(envelope, completed);
     }
 
-    void schedulePublish(String sessionId) {
+    @Override public void schedulePublish(String sessionId) {
         // Wake the idle publisher as soon as the controller coalesces a change.
         // A full mailbox already guarantees work on the next iteration.
         if (!closed && sessionId != null && !sessionId.isEmpty() && dirtySessions.add(sessionId))
             mailbox.offer(wake);
     }
 
-    void requestPresenceRefresh() {
+    @Override public void requestPresenceRefresh() {
         lastPresence = 0;
         mailbox.offer(wake);
     }
@@ -700,7 +683,7 @@ final class AndroidSessionSyncCoordinator {
         finishLifecycle(id, pending, result, result == null ? "所属设备未返回执行结果" : "");
     }
 
-    void sendLifecycle(JSONObject device, JSONObject action,
+    @Override public void sendLifecycle(JSONObject device, JSONObject action,
                        BiConsumer<JSONObject, String> completion) {
         String toSlot = device.optString("device_slot");
         String toLogin = device.optString("login_session_id");
@@ -776,7 +759,7 @@ final class AndroidSessionSyncCoordinator {
         return request;
     }
     private static String publishedStateDigest(JSONObject payload) throws Exception {
-        return hex(MessageDigest.getInstance("SHA-256").digest(
+        return SessionTransport.hex(MessageDigest.getInstance("SHA-256").digest(
             publishPayload(payload.optString("session_id"), new JSONArray(), payload).toString().getBytes(StandardCharsets.UTF_8)));
     }
 
@@ -798,7 +781,7 @@ final class AndroidSessionSyncCoordinator {
             JSONObject message = messages.optJSONObject(i);
             if (message == null) continue;
             String key = sessionId + ":" + message.optString("id");
-            String digest = hex(MessageDigest.getInstance("SHA-256").digest(
+            String digest = SessionTransport.hex(MessageDigest.getInstance("SHA-256").digest(
                 message.toString().getBytes(StandardCharsets.UTF_8)));
             if (digest.equals(publishedMessageDigests.get(key))) continue;
             JSONObject publication = publishPayload(sessionId, new JSONArray().put(message), page);
@@ -815,10 +798,10 @@ final class AndroidSessionSyncCoordinator {
         if (retrying || page.optBoolean("hasMessageUpdates")) schedulePublish(sessionId);
     }
 
-    String localSlot() { return slot; }
-    String localLoginSessionId() { return localLoginSessionId; }
+    @Override public String localSlot() { return slot; }
+    @Override public String localLoginSessionId() { return localLoginSessionId; }
 
-    void publishAttachedMessage(String sessionId, JSONObject message,
+    @Override public void publishAttachedMessage(String sessionId, JSONObject message,
                                 JSONArray permissions, JSONArray questions, JSONArray questionMessages,
                                 boolean busy, String turnId) {
         if (closed) return;
@@ -840,7 +823,7 @@ final class AndroidSessionSyncCoordinator {
         });
     }
 
-    void readRemoteHistory(JSONObject remote, String before, int limit,
+    @Override public void readRemoteHistory(JSONObject remote, String before, int limit,
                            BiConsumer<JSONObject, String> completion) {
         try {
             outbound.execute(() -> {
@@ -872,44 +855,19 @@ final class AndroidSessionSyncCoordinator {
             .put("kind", kind).put("payload", payload), 15000);
     }
 
-    static String fingerprint(JSONObject remote, JSONObject action) throws Exception {
-        StringBuilder canonical = new StringBuilder();
-        for (String value : new String[] {remote.optString("device_slot"),
-            remote.optString("login_session_id"), remote.optString("id"),
-            remote.optString("session_epoch"), remote.optString("invoke_epoch"),
-            action.optString("action"), action.optString("text"),
-            action.optString("model"), action.optString("reasoningEffort"),
-            action.optString("name"), action.optString("argument"),
-            action.optString("id"), action.optString("decision"), action.optString("title"),
-            // 同文的连续点击和不同轮次必须分开；仅网络重试复用同一 requestId。
-            action.optString("turnId"), action.optString("requestId"), action.optString("quoteMessageId"),
-            // Read-only pages must not share a retry envelope with another call or byte range.
-            action.optString("messageId"), action.optString("partId"), action.optString("field"),
-            action.optString("offset"), action.optString("limit"), action.optString("detailRevision"),
-            action.optString("task_id"), action.optString("expected_revision"),
-            action.optString("instruction"), action.optString("execute_at_utc_ms"),
-            action.optString("repeat_interval_seconds"), action.optString("instruction_offset_bytes"),
-            action.optString("instruction_limit_bytes"),
-            action.optJSONArray("attachments") == null ? "" :
-                action.optJSONArray("attachments").toString()})
-            canonical.append(value.length()).append(':').append(value);
-        return hex(MessageDigest.getInstance("SHA-256").digest(
-            canonical.toString().getBytes(StandardCharsets.UTF_8)));
-    }
-
     private void forget(String id) {
         String key = fingerprintByCommandId.remove(id);
         if (key != null) retryIdByFingerprint.remove(key, id);
     }
 
-    String sendToRemote(JSONObject remote, String kind, JSONObject payload,
+    @Override public String sendToRemote(JSONObject remote, String kind, JSONObject payload,
                         BiConsumer<String, String> completion) throws Exception {
         if (!"command".equals(kind)) throw new IOException("无效的会话操作");
         String name = payload.optString("action");
         String callback = newId();
         if (!name.equals("get_tool_detail") && !name.equals("get_session") &&
             !(name.equals("prompt") && !payload.optString("requestId").isEmpty())) {
-            String key = fingerprint(remote, payload);
+            String key = SessionTransport.fingerprint(remote, payload);
             callback = retryIdByFingerprint.computeIfAbsent(key, ignored -> newId());
             fingerprintByCommandId.put(callback, key);
         }

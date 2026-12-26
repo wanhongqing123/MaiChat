@@ -2,7 +2,6 @@
 package com.kongshang.maichat;
 
 import static org.junit.Assert.*;
-import android.graphics.Rect;
 import android.view.View;
 import android.widget.TextView;
 import java.io.File;
@@ -14,9 +13,10 @@ import org.robolectric.annotation.Config;
 import org.robolectric.util.ReflectionHelpers;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 34, qualifiers = "mdpi")
+@Config(sdk = 34, qualifiers = "w430dp-h932dp-mdpi")
+@org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
 public class ImComposerAccessTest {
-    @Test public void typingKeepsDistinctSendAndAttachmentTargetsAndTheOriginalDraft() throws Exception {
+    @Test public void typingKeepsKeyboardSendAndAttachmentTargetAndTheOriginalDraft() throws Exception {
         MainActivity host = Robolectric.buildActivity(MainActivity.class).get();
         File owned = new File(host.getCacheDir(), "composer-access-" + System.nanoTime());
         assertTrue(owned.mkdirs());
@@ -28,6 +28,8 @@ public class ImComposerAccessTest {
         ReflectionHelpers.setField(host, "displayedOwner", "owned-composer");
         ReflectionHelpers.setField(host, "activeChatUserId", "owned-peer");
         View root = ReflectionHelpers.callInstanceMethod(host, "composer");
+        android.app.Activity window = Robolectric.buildActivity(android.app.Activity.class).setup().get();
+        window.setContentView(root);
         GrowingMessageEditText editor = ReflectionHelpers.getField(host, "messageInput");
         assertNotNull(editor);
         editor.setText("Owned unsent draft");
@@ -37,17 +39,28 @@ public class ImComposerAccessTest {
         View plus = ReflectionHelpers.getField(host, "attachmentButton");
         TextView send = ReflectionHelpers.getField(host, "sendButton");
         assertEquals(View.VISIBLE, plus.getVisibility());
-        assertEquals(View.VISIBLE, send.getVisibility());
+        assertEquals(View.GONE, send.getVisibility());
         assertEquals("添加附件", plus.getContentDescription());
         assertTrue(plus.getWidth() >= 44 && plus.getHeight() >= 44);
-        assertTrue(send.getWidth() >= 44 && send.getHeight() >= 44);
-        Rect a = new Rect(plus.getLeft(), plus.getTop(), plus.getRight(), plus.getBottom());
-        Rect b = new Rect(send.getLeft(), send.getTop(), send.getRight(), send.getBottom());
-        assertFalse("Typing must not overlay Send over the attachment target", Rect.intersects(a, b));
+        assertEquals(android.view.inputmethod.EditorInfo.IME_ACTION_SEND,
+            editor.getImeOptions() & android.view.inputmethod.EditorInfo.IME_MASK_ACTION);
+        assertTrue(GrowingMessageEditText.needsSendButton(host, true));
         assertEquals("Owned unsent draft", editor.getText().toString());
         assertTrue(plus.hasOnClickListeners());
+        editor.setText("Please review the draft");
+        MobilePageReturnTest.capture(root, "chat-ime", 430, 800);
+        assertTrue(plus.performClick());
+        org.robolectric.shadows.ShadowLooper.idleMainLooper();
+        MobilePageReturnTest.capture(root, "chat-plus", 430, 800);
+        View tile = root.findViewWithTag(MaiIMAttachmentPanel.Action.ALBUM);
+        TextView caption = tile.findViewWithTag("caption");
+        assertEquals("相册", caption.getText().toString());
+        assertTrue(caption.getHeight() > 0 && caption.getBottom() <= tile.getHeight());
+        assertEquals("Please review the draft", editor.getText().toString());
+        assertEquals(View.VISIBLE, root.findViewWithTag("im-attachment-panel").getVisibility());
         editor.setText("");
         assertEquals(View.VISIBLE, plus.getVisibility());
         assertEquals(View.GONE, send.getVisibility());
+        window.finish();
     }
 }
