@@ -191,9 +191,17 @@ final class AIAssistantUITests: XCTestCase {
     }
 
     @MainActor func testVoiceMessageHoldSlideAndDuration() {
+        verifyVoiceHold(provider: "tencent", label: "腾讯云")
+    }
+
+    @MainActor func testAliyunRecordedVoiceUsesDraftOnly() {
+        verifyVoiceHold(provider: "aliyun", label: "阿里云")
+    }
+
+    @MainActor private func verifyVoiceHold(provider: String, label: String) {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["--ai-ui-test", "--im-voice-hold-ui-test"]
+        app.launchArguments = ["--ai-ui-test", "--im-voice-hold-ui-test", "-maichat.speech.provider", provider]
         app.launch(); defer { app.terminate() }
         let mode = app.buttons["切换到语音"]
         XCTAssertTrue(mode.waitForExistence(timeout: 8)); mode.tap()
@@ -219,7 +227,7 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertTrue(play.waitForExistence(timeout: 3))
         slide(0.8)
         XCTAssertTrue(mode.waitForExistence(timeout: 4))
-        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "语音转写测试")).firstMatch.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", label + "语音转写测试")).firstMatch.waitForExistence(timeout: 4))
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "播放音频")).count, 1)
     }
 

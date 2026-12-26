@@ -1,4 +1,5 @@
 // 文件作用：为两个输入入口选择语音识别服务，并统一管理一轮识别的生命周期。
+import AVFoundation
 import Combine
 import Foundation
 
@@ -55,9 +56,68 @@ final class RealtimeSpeechRecognizer: ObservableObject {
 
     private var session: Session?
     private var sequence: UInt64 = 0
+    private var recordingError: Error?
+
+    // The release gesture is the consent boundary. No file audio reaches a
+    // provider while holding, cancelling or sending the original voice message.
+    func transcribeRecording(_ url: URL,
+                             tencentCredentialProvider: @MainActor () async throws -> MaiChatASRCredential,
+                             aliyunCredentialProvider: @MainActor () async throws -> MaiChatAliyunASRCredential
+    ) async throws -> String {
+        let provider = SpeechRecognitionProvider.selected()
+        let generation = sequence
+        let source = try await RemoteIMBackgroundWork.file {
+            // NativeVoiceRecorder writes 16 kHz mono AAC. Give the SDKs
+            // decoded PCM, never the M4A container or a second microphone.
+            let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatInt16, interleaved: true)
+            let format = file.processingFormat
+            guard format.sampleRate == 16_000, format.channelCount == 1,
+                  file.length > 0, file.length <= 16_000 * 1201,
+                  let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(file.length))
+            else { throw SpeechRecognitionError.service("录音为空、过长或格式不支持") }
+            try file.read(into: buffer)
+            guard buffer.frameLength > 0, let samples = buffer.int16ChannelData?[0]
+            else { throw SpeechRecognitionError.service("未能读取录音") }
+            return MCRecordedSpeechSource(pcm: Data(bytes: samples, count: Int(buffer.frameLength) * 2))
+        }
+        try Task.checkCancellation()
+        guard generation == sequence else { throw CancellationError() }
+        #if DEBUG && targetEnvironment(simulator)
+        if VoiceHoldFixture.enabled {
+            return try await VoiceHoldFixture.recognize(source, provider: provider)
+        }
+        #endif
+        try await start(diagnosticFields: ["mode": "recorded"], provider: provider, recording: source,
+                        tencentCredentialProvider: tencentCredentialProvider,
+                        aliyunCredentialProvider: aliyunCredentialProvider)
+        let current = sequence
+        defer {
+            source.stop()
+            if current == sequence { cancel() }
+        }
+        // Both native SDKs pull frames on their own worker. Wait for actual
+        // consumption before requesting the provider's final result.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30 + source.durationSeconds * 2))
+        while !source.exhausted {
+            try Task.checkCancellation()
+            guard current == sequence else { throw CancellationError() }
+            if let error = recordingError { throw error }
+            guard isRecognizing, ContinuousClock.now < deadline else {
+                throw SpeechRecognitionError.service("语音转文字未完成，请重试")
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        // The last read may still be returning to the native sender.
+        try await Task.sleep(for: .milliseconds(150))
+        guard current == sequence else { throw CancellationError() }
+        if let error = recordingError { throw error }
+        return try await stop()
+    }
 
     func start(
         diagnosticFields: [String: String],
+        provider: SpeechRecognitionProvider = .selected(),
+        recording: MCRecordedSpeechSource? = nil,
         tencentCredentialProvider: @MainActor () async throws -> MaiChatASRCredential,
         aliyunCredentialProvider: @MainActor () async throws -> MaiChatAliyunASRCredential
     ) async throws {
@@ -70,24 +130,25 @@ final class RealtimeSpeechRecognizer: ObservableObject {
         let onError: @MainActor (Error, UInt64) -> Void = { [weak self] error, _ in
             guard let self, self.sequence == current else { return }
             self.isRecognizing = false
-            self.onFailure?(error, current)
+            if recording != nil { self.recordingError = error }
+            else { self.onFailure?(error, current) }
         }
 
         do {
-            switch SpeechRecognitionProvider.selected() {
+            switch provider {
             case .tencent:
                 let recognizer = TencentRealtimeSpeechRecognizer()
                 recognizer.onLiveTextUpdate = onText
                 recognizer.onFailure = onError
                 session = .tencent(recognizer)
-                try await recognizer.start(diagnosticFields: diagnosticFields,
+                try await recognizer.start(diagnosticFields: diagnosticFields, recording: recording,
                                            credentialProvider: tencentCredentialProvider)
             case .aliyun:
                 let recognizer = AliyunRealtimeSpeechRecognizer()
                 recognizer.onLiveTextUpdate = onText
                 recognizer.onFailure = onError
                 session = .aliyun(recognizer)
-                try await recognizer.start(diagnosticFields: diagnosticFields,
+                try await recognizer.start(diagnosticFields: diagnosticFields, recording: recording,
                                            credentialProvider: aliyunCredentialProvider)
             }
             // 凭据领取或系统授权期间可能已取消或开始新一轮，旧结果不能覆盖新状态。
@@ -124,6 +185,7 @@ final class RealtimeSpeechRecognizer: ObservableObject {
 
     func cancel() {
         sequence &+= 1
+        recordingError = nil
         session?.cancel()
         session = nil
         isRecognizing = false

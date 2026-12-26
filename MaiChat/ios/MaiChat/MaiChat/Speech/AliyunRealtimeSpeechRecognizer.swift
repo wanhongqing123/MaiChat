@@ -53,6 +53,7 @@ private final class AliyunSpeechEngine: NSObject, @unchecked Sendable, NeoNuiSdk
     private var closed = false
     private var stopping = false
     private let pcm = AliyunPCMBuffer()
+    private let recording: MCRecordedSpeechSource?
     private let event: @Sendable (AliyunSpeechEvent) -> Void
 
     deinit {
@@ -63,8 +64,9 @@ private final class AliyunSpeechEngine: NSObject, @unchecked Sendable, NeoNuiSdk
         }
     }
 
-    init(credential: MaiChatAliyunASRCredential,
+    init(credential: MaiChatAliyunASRCredential, recording: MCRecordedSpeechSource? = nil,
          event: @escaping @Sendable (AliyunSpeechEvent) -> Void) throws {
+        self.recording = recording
         self.event = event
         super.init()
         RemoteIMBackgroundWork.audioQueue.assertCurrent()
@@ -98,12 +100,17 @@ private final class AliyunSpeechEngine: NSObject, @unchecked Sendable, NeoNuiSdk
     func start() throws {
         RemoteIMBackgroundWork.audioQueue.assertCurrent()
         guard !closed, let nui else { throw CancellationError() }
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .measurement)
-        try session.setActive(true)
-        audioActivated = true
-        // 按住开始后先准备 PCM，避免网络建连完成才冷启动麦克风丢掉开头的语音。
-        try startCapture()
+        // File conversion supplies the same PCM contract, without opening
+        // an input device or recording anything after release.
+        if let recording {
+            recording.beginReading()
+        } else {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.record, mode: .measurement)
+            try session.setActive(true)
+            audioActivated = true
+            try startCapture()
+        }
         try Self.check(nui.nui_dialog_start(MODE_P2T, dialogParam: "{}"), action: "启动")
     }
 
@@ -123,6 +130,7 @@ private final class AliyunSpeechEngine: NSObject, @unchecked Sendable, NeoNuiSdk
         stopping = true
         stopCapture()
         pcm.clear()
+        recording?.stop()
         if let nui {
             nui.delegate = nil
             _ = nui.nui_dialog_cancel(true)
@@ -188,10 +196,16 @@ private final class AliyunSpeechEngine: NSObject, @unchecked Sendable, NeoNuiSdk
 
     func onNuiNeedAudioData(_ audioData: UnsafeMutablePointer<CChar>!, length: Int32) -> Int32 {
         guard let audioData, length > 0 else { return 0 }
+        if let recording {
+            guard let bytes = recording.readData(Int(length)) else { return 0 }
+            bytes.copyBytes(to: UnsafeMutableRawBufferPointer(start: audioData, count: Int(length)))
+            return Int32(bytes.count)
+        }
         return pcm.read(into: audioData, capacity: Int(length))
     }
 
     func onNuiAudioStateChanged(_ state: NuiAudioState) {
+        guard recording == nil else { return }
         // SDK 回调不可同步调用 SDK/释放；音频启停也排到现有串行工作线程。
         RemoteIMBackgroundWork.audioQueue.async { [weak self] in
             guard let self, !self.closed else { return }
@@ -275,11 +289,11 @@ final class AliyunRealtimeSpeechRecognizer: NSObject, ObservableObject {
         RemoteIMBackgroundWork.audioQueue.async { engine?.close() }
     }
 
-    func start(diagnosticFields: [String: String],
+    func start(diagnosticFields: [String: String], recording: MCRecordedSpeechSource? = nil,
                credentialProvider: @MainActor () async throws -> MaiChatAliyunASRCredential) async throws {
         cancel()
         let sequence = generation
-        let permitted = await recordPermission()
+        let permitted = recording == nil ? await recordPermission() : true
         try Task.checkCancellation()
         guard generation == sequence else { throw CancellationError() }
         guard permitted else { throw SpeechRecognitionError.service("没有麦克风权限") }
@@ -291,7 +305,12 @@ final class AliyunRealtimeSpeechRecognizer: NSObject, ObservableObject {
             Task { @MainActor [weak self] in self?.receive(event, sequence: sequence) }
         }
         let factory = makeEngine
-        let next = try await RemoteIMBackgroundWork.audio { try factory(credential, handler) }
+        let next: any AliyunSpeechControlling = try await RemoteIMBackgroundWork.audio {
+            if let recording {
+                return try AliyunSpeechEngine(credential: credential, recording: recording, event: handler)
+            }
+            return try factory(credential, handler)
+        }
         guard generation == sequence, !Task.isCancelled else {
             RemoteIMBackgroundWork.audioQueue.async { next.close() }
             throw CancellationError()

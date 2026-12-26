@@ -29,7 +29,7 @@ private final class SpeechEngineHandle: @unchecked Sendable {
         let storage = storage
         RemoteIMBackgroundWork.audioQueue.async { storage.shutdown() }
     }
-    static func make(credential: MaiChatASRCredential) async throws -> SpeechEngineHandle {
+    static func make(credential: MaiChatASRCredential, recording: MCRecordedSpeechSource?) async throws -> SpeechEngineHandle {
         try await RemoteIMBackgroundWork.audio {
             // SDK 直接向腾讯发送音频；STS token 必须与本轮临时 SecretId/SecretKey 一起使用。
             let config = QCloudConfig(appId: credential.appId, secretId: credential.secretId,
@@ -42,6 +42,9 @@ private final class SpeechEngineHandle: @unchecked Sendable {
             config.endRecognizeWhenDetectSilenceAutoStop = false
             config.needvad = 1
             config.filterPunc = 0; config.convertNumMode = 1; config.requestTimeout = 20
+            if let recording {
+                return SpeechEngineHandle(QCloudRealTimeRecognizer(config: config, dataSource: recording))
+            }
             return SpeechEngineHandle(QCloudRealTimeRecognizer(config: config))
         }
     }
@@ -83,8 +86,7 @@ private final class SpeechEngineHandle: @unchecked Sendable {
 
 /// 腾讯云实时语音识别。
 ///
-/// 长按期间持续发布非稳态识别文本，松手后等待服务端的最终文本；SDK 使用内置录音器，
-/// 与「直接发送语音」所用的 AVAudioRecorder 相互独立。
+/// 文字输入框实时识别使用内置录音器，原声转文字复用已录音频。后者不接管麦克风。
 @MainActor
 final class TencentRealtimeSpeechRecognizer: NSObject, ObservableObject,
     QCloudRealTimeRecognizerDelegate {
@@ -95,6 +97,7 @@ final class TencentRealtimeSpeechRecognizer: NSObject, ObservableObject,
     // 录音途中失败时还没有 stop 等待者，必须主动通知输入栏恢复草稿和错误状态。
     var onFailure: (@MainActor (Error, UInt64) -> Void)?
 
+    private var usesMicrophone = false
     private var recognizer: SpeechEngineHandle?
     private var recognizerID: ObjectIdentifier?
     private var stopContinuation: CheckedContinuation<String, Error>?
@@ -117,6 +120,7 @@ final class TencentRealtimeSpeechRecognizer: NSObject, ObservableObject,
     /// 任一步失败都抛出错误交给输入界面收起悬浮层并保留原草稿。
     func start(
         diagnosticFields: [String: String],
+        recording: MCRecordedSpeechSource? = nil,
         credentialProvider: @MainActor () async throws -> MaiChatASRCredential
     ) async throws {
         cancelCurrentSession()
@@ -125,7 +129,7 @@ final class TencentRealtimeSpeechRecognizer: NSObject, ObservableObject,
         sessionSequence &+= 1
         let startingSequence = sessionSequence
         // 权限和领取等待也属于本轮会话；取消、退出或新一轮长按后不得迟到启动录音。
-        guard await requestRecordPermission() else {
+        if recording == nil, !(await requestRecordPermission()) {
             throw SpeechRecognitionError.service("没有麦克风权限")
         }
         try Task.checkCancellation()
@@ -139,12 +143,18 @@ final class TencentRealtimeSpeechRecognizer: NSObject, ObservableObject,
         let audioSessionStartedAt = ProcessInfo.processInfo.systemUptime
         let audioTiming: AudioActivationTiming
         do {
-            audioTiming = try await Self.activateAudioSession()
+            usesMicrophone = recording == nil
+            if usesMicrophone {
+                audioTiming = try await Self.activateAudioSession()
+            } else {
+                audioTiming = AudioActivationTiming(began: audioSessionStartedAt,
+                    configured: audioSessionStartedAt, activated: audioSessionStartedAt)
+            }
             try Task.checkCancellation()
             guard sessionSequence == startingSequence else { throw CancellationError() }
         } catch {
             if sessionSequence == startingSequence {
-                Self.deactivateAudioSession()
+                releaseMicrophone()
                 sessionStartedUptime = nil
             }
             throw error
@@ -153,9 +163,9 @@ final class TencentRealtimeSpeechRecognizer: NSObject, ObservableObject,
 
         let nextRecognizer: SpeechEngineHandle
         do {
-            nextRecognizer = try await SpeechEngineHandle.make(credential: credential)
+            nextRecognizer = try await SpeechEngineHandle.make(credential: credential, recording: recording)
         } catch {
-            if sessionSequence == startingSequence { Self.deactivateAudioSession() }
+            if sessionSequence == startingSequence { releaseMicrophone() }
             throw error
         }
         do {
@@ -163,7 +173,7 @@ final class TencentRealtimeSpeechRecognizer: NSObject, ObservableObject,
             guard sessionSequence == startingSequence else { throw CancellationError() }
         } catch {
             nextRecognizer.cancel()
-            if sessionSequence == startingSequence { Self.deactivateAudioSession() }
+            if sessionSequence == startingSequence { releaseMicrophone() }
             throw error
         }
         recognizer = nextRecognizer
@@ -444,7 +454,7 @@ final class TencentRealtimeSpeechRecognizer: NSObject, ObservableObject,
         recognizer = nil
         recognizerID = nil
         isRecognizing = false
-        Self.deactivateAudioSession()
+        releaseMicrophone()
 
         let resultName: String
         var resultFields: [String: String] = [:]
@@ -494,7 +504,7 @@ final class TencentRealtimeSpeechRecognizer: NSObject, ObservableObject,
         // 空闲时取消不能在下一次激活前排入 setActive(false)，
         // 否则会干扰应用内其他正在使用音频会话的功能。
         if wasActive || sessionStartedUptime != nil {
-            Self.deactivateAudioSession()
+            releaseMicrophone()
         }
         if let continuation = stopContinuation {
             stopContinuation = nil
@@ -550,6 +560,12 @@ final class TencentRealtimeSpeechRecognizer: NSObject, ObservableObject,
                 }
             }
         }
+    }
+
+    private func releaseMicrophone() {
+        guard usesMicrophone else { return }
+        usesMicrophone = false
+        Self.deactivateAudioSession()
     }
 
     private nonisolated static func deactivateAudioSession() {

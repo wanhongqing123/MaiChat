@@ -14,7 +14,6 @@ import PhotosUI
 import QuickLook
 import QuartzCore
 import SwiftUI
-import Speech
 import UIKit
 import UniformTypeIdentifiers
 import WebKit
@@ -5612,69 +5611,10 @@ private final class VoiceMessageRecorder: ObservableObject {
     private var sessionID: UUID?
     private var cancellation: RemoteIMBackgroundWork.Cancellation?
 
-    // Only inspect the finished file after a deliberate conversion gesture.
-    // Recording and cancellation never start recognition or open a second mic.
-    private var speechTask: SFSpeechRecognitionTask?
-    private var conversionURL: URL?
-    private var conversionID: UUID?
-    private var conversionTimeout: Task<Void, Never>?
     private var meterTask: Task<Void, Never>?
-    var converting: Bool { conversionID != nil }
-
-    private func clearConversion() {
-        conversionID = nil
-        conversionTimeout?.cancel()
-        conversionTimeout = nil
-        speechTask?.cancel()
-        speechTask = nil
-        if let url = conversionURL { discard(url) }
-        conversionURL = nil
-    }
 
     func discard(_ url: URL) {
         RemoteIMBackgroundWork.audioQueue.async { try? FileManager.default.removeItem(at: url) }
-    }
-
-    func convert(_ recording: RemoteIMVoiceRecording, completion: @escaping @MainActor (String?, String?) -> Void) {
-        clearConversion()
-        let id = UUID()
-        conversionID = id
-        conversionURL = recording.fileURL
-        let finish: @MainActor @Sendable (String?, String?) -> Void = { [weak self] text, error in
-            guard let self, self.conversionID == id else { return }
-            self.clearConversion()
-            completion(text, error)
-        }
-        #if DEBUG && targetEnvironment(simulator)
-        if VoiceHoldFixture.enabled { finish("语音转写测试", nil); return }
-        #endif
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")),
-              recognizer.supportsOnDeviceRecognition else {
-            finish(nil, "本机暂不支持离线语音识别，未发送")
-            return
-        }
-        SFSpeechRecognizer.requestAuthorization { [weak self] status in
-            Task { @MainActor in
-                guard let self, self.conversionID == id else { return }
-                guard status == .authorized else {
-                    finish(nil, "未获得语音识别权限，未发送")
-                    return
-                }
-                let request = SFSpeechURLRecognitionRequest(url: recording.fileURL)
-                request.requiresOnDeviceRecognition = true
-                request.shouldReportPartialResults = false
-                self.speechTask = recognizer.recognitionTask(with: request) { result, error in
-                    guard result?.isFinal == true || error != nil else { return }
-                    let text = result?.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let valid = error == nil && text?.isEmpty == false
-                    Task { @MainActor in finish(valid ? text : nil, valid ? nil : "没有识别到文字，未发送") }
-                }
-                self.conversionTimeout = Task {
-                    do { try await Task.sleep(for: .seconds(30)) } catch { return }
-                    finish(nil, "语音识别超时，未发送")
-                }
-            }
-        }
     }
 
     private func meter(id: UUID, levels: VoiceLevels) {
@@ -5736,7 +5676,6 @@ private final class VoiceMessageRecorder: ObservableObject {
 
     func cancel() {
         meterTask?.cancel(); meterTask = nil
-        clearConversion()
         cancellation?.cancel(); cancellation = nil
         guard let id = sessionID else { return }
         sessionID = nil; isRecording = false
@@ -6001,6 +5940,7 @@ private struct ComposerView: View {
     @StateObject private var realtimeSpeechRecognizer = RealtimeSpeechRecognizer()
     @State private var isVoiceMode = false
     @State private var holdID: UUID?
+    @State private var conversion: Task<Void, Never>?
     @Environment(\.scenePhase) private var scenePhase
     @State private var isPressingVoice = false
     @State private var isCancellingVoice = false
@@ -6505,7 +6445,7 @@ private struct ComposerView: View {
         showsTranscriptionHighlight: Bool,
         location: CGPoint? = nil
     ) {
-        guard canRecordVoice, !voiceRecorder.converting else { return }
+        guard canRecordVoice, conversion == nil else { return }
         if !isPressingVoice {
             isPressingVoice = true
             if showsTranscriptionHighlight {
@@ -6586,18 +6526,34 @@ private struct ComposerView: View {
             }
             guard holdID == id else { voiceRecorder.discard(recording.fileURL); return }
             if target == .edit {
-                voiceRecorder.convert(recording) { text, error in
-                    guard holdID == id else { return }
-                    holdID = nil
-                    transcriptionPresentation.reset()
-                    guard let text else {
-                        appState.showTransientError(error ?? "没有识别到文字，未发送")
-                        return
+                conversion = Task { @MainActor in
+                    defer {
+                        voiceRecorder.discard(recording.fileURL)
+                        if holdID == id {
+                            holdID = nil
+                            conversion = nil
+                            transcriptionPresentation.reset()
+                        }
                     }
-                    setVoiceMode(false)
-                    draft.text += (draft.text.isEmpty ? "" : " ") + text
-                    studio?.changed()
-                    composerFocusRequestGeneration &+= 1
+                    do {
+                        let text = try await realtimeSpeechRecognizer.transcribeRecording(recording.fileURL,
+                            tencentCredentialProvider: { try await appState.asrCredential() },
+                            aliyunCredentialProvider: { try await appState.aliyunASRCredential() }
+                        ).trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard holdID == id, !Task.isCancelled else { return }
+                        guard !text.isEmpty else {
+                            appState.showTransientError("没有识别到文字，未发送")
+                            return
+                        }
+                        conversion = nil
+                        setVoiceMode(false)
+                        draft.text += (draft.text.isEmpty ? "" : " ") + text
+                        studio?.changed()
+                        composerFocusRequestGeneration &+= 1
+                    } catch {
+                        guard holdID == id, !Task.isCancelled else { return }
+                        appState.showTransientError("语音转文字失败，未发送：" + error.localizedDescription)
+                    }
                 }
             } else {
                 holdID = nil
@@ -6686,6 +6642,7 @@ private struct ComposerView: View {
 
     private func cancelVoiceLongPress() {
         holdID = nil
+        conversion?.cancel(); conversion = nil
         voiceRecorder.cancel()
         transcriptionPresentation.reset()
         isPressingVoice = false

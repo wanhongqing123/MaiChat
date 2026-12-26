@@ -489,6 +489,23 @@ private struct OwnedPanLabel: View {
 enum VoiceHoldFixture {
     static var enabled: Bool { ProcessInfo.processInfo.arguments.contains("--im-voice-hold-ui-test") }
     static let levels: [CGFloat] = [0.14, 0.26, 0.38, 0.86, 0.52, 0.21, 0.12, 0.69, 0.55, 0.24]
+    // Consume the decoded audio on a background queue, as the pull SDKs do.
+    // Only the network response is synthetic. Missing or truncated PCM fails
+    // the UI check rather than substituting a transcript for an empty file.
+    static func recognize(_ source: MCRecordedSpeechSource, provider: SpeechRecognitionProvider) async throws -> String {
+        try await RemoteIMBackgroundWork.audio {
+            source.beginReading()
+            defer { source.stop() }
+            let frame = provider == .tencent ? 6400 : 640
+            var bytes = 0
+            while let packet = source.readData(frame) {
+                guard packet.count == frame else { throw SpeechRecognitionError.unavailable }
+                bytes += packet.count
+            }
+            guard source.exhausted, bytes >= 30000, bytes < 44000 else { throw SpeechRecognitionError.unavailable }
+            return provider.title + "语音转写测试"
+        }
+    }
     static func recording() throws -> RemoteIMVoiceRecording {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
         let audio = try AVAudioFile(forWriting: url, settings: VoiceRecordingFormat.settings)

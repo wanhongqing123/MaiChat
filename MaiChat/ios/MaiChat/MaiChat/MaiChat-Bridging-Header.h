@@ -31,3 +31,4 @@
 #import <nuisdk/NeoNui.h>
 
 #import "../../../RemoteDesktop/MCRemotePeer.h"
+#import "Speech/MCRecordedSpeechSource.h"

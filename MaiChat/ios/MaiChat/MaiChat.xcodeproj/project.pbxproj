@@ -110,6 +110,7 @@
 		80344E9754C2829FF2587CC2 /* MaiChatHttpTransport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B5711C22CDFDA05345598D84 /* MaiChatHttpTransport.cpp */; };
 		85FCBAC4610F6234A4215930 /* KeychainSecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FE19F9A1D05D98FE499F66B /* KeychainSecretStore.swift */; };
 		864E0A0974E56D8322BB0648 /* AccountToolsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 186FA75C76C188F6593BE78E /* AccountToolsUITests.swift */; };
+		71AAA3481A7A018C55754F01 /* MCRecordedSpeechSource.m in Sources */ = {isa = PBXBuildFile; fileRef = 71AAA3481A7A018C55754F02 /* MCRecordedSpeechSource.m */; };
 		865303D314A23F16D52058CE /* TencentSpeechRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = E787240441066658C94A84DE /* TencentSpeechRecognizer.swift */; };
 		88CF8C9CD7424B75BBD6F798 /* MaiCloudDriveImageThumbnail.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30F17AFF99114AFE91C59540 /* MaiCloudDriveImageThumbnail.swift */; };
 		8E3D3EFEF9D6534F7FC3EE79 /* ConversationMessageMenuHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E1B5BC313F5831BB4CD86EF /* ConversationMessageMenuHost.swift */; };
@@ -449,6 +450,8 @@
 		E27140543DF3D3701CA694EF /* AISessionTaskManagementView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AISessionTaskManagementView.swift; sourceTree = "<group>"; };
 		E40A92474C9E88F01019EDA5 /* MobilePermissionTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobilePermissionTools.swift; sourceTree = "<group>"; };
 		E595B7644B6095C6A8A4E5CE /* MaiChatSystemProxy.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MaiChatSystemProxy.h; sourceTree = "<group>"; };
+		71AAA3481A7A018C55754F03 /* MCRecordedSpeechSource.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MCRecordedSpeechSource.h; sourceTree = "<group>"; };
+		71AAA3481A7A018C55754F02 /* MCRecordedSpeechSource.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MCRecordedSpeechSource.m; sourceTree = "<group>"; };
 		E787240441066658C94A84DE /* TencentSpeechRecognizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TencentSpeechRecognizer.swift; sourceTree = "<group>"; };
 		E7B7C526A1ED0B638B908CD2 /* GroupChatUITestData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupChatUITestData.swift; sourceTree = "<group>"; };
 		E85A5C5C020900B2D0178B0A /* DiagnosticLogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticLogTests.swift; sourceTree = "<group>"; };
@@ -870,6 +873,8 @@
 				362BB3CB4B3251315C55B8B3 /* AliyunSpeechTranscript.swift */,
 				505145D8A4F309B4924BB0CE /* RealtimeSpeechRecognizer.swift */,
 				FBE546568A0B3FFA1551D803 /* SpeechRecognizing.swift */,
+				71AAA3481A7A018C55754F03 /* MCRecordedSpeechSource.h */,
+				71AAA3481A7A018C55754F02 /* MCRecordedSpeechSource.m */,
 				E787240441066658C94A84DE /* TencentSpeechRecognizer.swift */,
 			);
 			path = Speech;
@@ -1397,6 +1402,7 @@
 				BF67EA97E4832C7CB516E18C /* SocialPhoneBindingView.swift in Sources */,
 				19E85AD53A94BD7E9DF9A1B5 /* SpeechRecognizing.swift in Sources */,
 				9D0563575F319BE5C4DEBEB6 /* TencentIMClient.swift in Sources */,
+				71AAA3481A7A018C55754F01 /* MCRecordedSpeechSource.m in Sources */,
 				865303D314A23F16D52058CE /* TencentSpeechRecognizer.swift in Sources */,
 				24BE0D4C1D14C75F7E264734 /* AIMobileSharedToolEnvironment.swift in Sources */,
 			);
