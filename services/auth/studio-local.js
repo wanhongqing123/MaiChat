@@ -1,6 +1,6 @@
 // Isolated loopback fixture. Never read deployment settings or forward to Tencent.
 'use strict';
-const { randomBytes } = require('node:crypto');
+const { randomBytes, createHash, randomUUID } = require('node:crypto');
 const { openStore } = require('./store');
 const { createServer } = require('./server');
 const { createAuthService } = require('./service');
@@ -40,10 +40,30 @@ function localStudio() {
     return { statusCode: 200, body: { access_token: result.body.access_token,
       user: result.body.user, mock: true } };
   }
+  // A second real login in this isolated in-memory fixture lets the UI
+  // distinguish its own optimistic row from a sibling owner's projection.
+  let sibling;
+  async function loginSibling() {
+    const owner=await (phone ??= login());
+    const call=(method,action,body,asOwner=false)=>service.handle({method,body,
+      ip:'127.0.0.1',path:'/v1/auth/desktop/'+action,
+      headers:asOwner?{authorization:'Bearer '+owner.body.access_token}:{}});
+    const proof=randomBytes(32);
+    const device_id=randomUUID();
+    const request=await call('POST','request',{device_id,platform:'mac',device_name:'Fixture Mac',
+      code_challenge:createHash('sha256').update(proof).digest('base64url')});
+    const {request_id,display_code}=request.body;
+    await call('GET','request/'+request_id,null,true);
+    await call('POST','approve',{request_id,display_code},true);
+    const claim=await call('POST','claim',{device_id,request_id,verifier:proof.toString('base64url')});
+    if (!claim.body.access_token) throw Error('Local sibling unavailable');
+    return {statusCode:200,body:{access_token:claim.body.access_token,mock:true}};
+  }
   const api = createServer({ handle(req) {
     if (req.headers.origin || !/^(127\.0\.0\.1|localhost):\d+$/.test(req.headers.host || ''))
       return { statusCode: 403, body: {} };
     if (['/__test/phone', '/v1/test/studio-phone'].includes(req.path) && req.method === 'POST') return phone ??= login();
+    if (req.path==='/__test/sibling' && req.method==='POST') return sibling ??= loginSibling();
     if (!req.path.startsWith('/v1/auth/studio/')) return { statusCode: 404, body: {} };
     return service.handle({ ...req, ip: '127.0.0.1' });
   } });

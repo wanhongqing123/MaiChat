@@ -106,6 +106,27 @@ final class DesktopLoginUITests: XCTestCase {
             "to":["device":"owner","session":"inbox"],"from":["device":device,"session":"fixture"]]
         _ = try await post("maiim/send",["frame":reply,"file_id":try XCTUnwrap(plan["file_id"] as? String),"attachment":meta])
         XCTAssertTrue(app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS %@", "owned-reply.txt")).firstMatch.waitForExistence(timeout:12))
+        // A separate Mac login sends to the same Windows room. The phone
+        // never created its request, but must show both input and response.
+        var siblingRequest = URLRequest(url: URL(string:"http://127.0.0.1:"+port+"/__test/sibling")!)
+        siblingRequest.httpMethod = "POST"
+        let (siblingData, _) = try await URLSession.shared.data(for:siblingRequest)
+        let sibling = try XCTUnwrap(JSONSerialization.jsonObject(with:siblingData) as? [String:Any])
+        let workstationToken = token
+        token = try XCTUnwrap(sibling["access_token"] as? String)
+        let original: [String:Any] = ["ns":"maistudio.session","v":1,"kind":"input","id":UUID().uuidString,
+            "text":"sibling request","from":["device":"owner","session":"inbox"],
+            "to":["device":device,"session":"fixture"]]
+        _ = try await post("maiim/send",["frame":original,"target_grant":try XCTUnwrap(im["grant_id"] as? String)])
+        token = workstationToken
+        let delivered = try await read()
+        XCTAssertNil(delivered["projection"])
+        XCTAssertEqual((delivered["frame"] as? [String:Any])?["id"] as? String,original["id"] as? String)
+        try await answer("result","fixture","sibling response",delivered)
+        for expected in ["sibling request","sibling response"] {
+            let matches=app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS %@",expected))
+            XCTAssertTrue(matches.firstMatch.waitForExistence(timeout:10))
+        }
         let evidence=XCTAttachment(screenshot:app.screenshot())
         evidence.name="studio-native-chat";evidence.lifetime = .keepAlways;add(evidence)
     }
