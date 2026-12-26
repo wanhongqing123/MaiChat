@@ -22,6 +22,7 @@
 #include <QSet>
 #include <QScopeGuard>
 #include <QScrollBar>
+#include <QWheelEvent>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -4919,6 +4920,31 @@ void DesktopSessionSyncHostTest::remotePanelDoesNotRepeatPendingHistory() {
     QCOMPARE(requests, 1);
 }
 
+// The timeline hosts independent text controls. Reading its own selection
+// skips them, so check the mounted Markdown bodies in their actual order.
+static QString selectedToolTranscriptText(MarkdownView* view, bool select) {
+    QStringList pieces;
+    for (auto* row : view->orderedWidgets()) {
+        for (auto* body : row->findChildren<MarkdownLabel*>("messageMarkdownView")) {
+            if (select) body->selectAll();
+            if (!body->selectedText().isEmpty()) pieces.append(body->selectedText());
+        }
+    }
+    return pieces.join(QLatin1Char('\n'));
+}
+
+// Production requests history through the shared top-edge gesture. A page
+// must echo its actual request owner, including the local generation marker.
+static void requestPreviousRemotePage(MarkdownView* view) {
+    auto* viewport = view->viewport();
+    view->verticalScrollBar()->setValue(0);
+    const QPointF center(viewport->rect().center());
+    QWheelEvent event(center, viewport->mapToGlobal(center.toPoint()), {}, QPoint(0, 120),
+                      Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(viewport, &event);
+    QCoreApplication::processEvents();
+}
+
 void DesktopSessionSyncHostTest::remotePanelKeepsCompleteHistoryAcrossEightMessagePages() {
     QTemporaryDir spool;
     QVERIFY(spool.isValid());
@@ -4929,7 +4955,7 @@ void DesktopSessionSyncHostTest::remotePanelKeepsCompleteHistoryAcrossEightMessa
                              {QStringLiteral("online"), true}};
     QList<int> limits;
     QStringList cursors;
-    panel.setHistoryHandler([&](const QJsonObject&, const QString& before, int limit,
+    panel.setHistoryHandler([&](const QJsonObject& requestOwner, const QString& before, int limit,
                                 RemoteAgentPanel::Completion completion) {
         limits.append(limit);
         cursors.append(before);
@@ -4947,28 +4973,22 @@ void DesktopSessionSyncHostTest::remotePanelKeepsCompleteHistoryAcrossEightMessa
                                          {QStringLiteral("kind"), QStringLiteral("text")},
                                          {QStringLiteral("text"), QStringLiteral("Owned final report %1").arg(index)}}}}});
         }
-        panel.receivePayload(remote, QStringLiteral("history_page"),
+        panel.receivePayload(requestOwner, QStringLiteral("history_page"),
                              {{QStringLiteral("ok"), true}, {QStringLiteral("messages"), page}});
         completion({});
     });
     panel.show();
     panel.openSession(remote);
     QCOMPARE(limits, QList<int>{8});
-    QPushButton* older = nullptr;
-    for (auto* button : panel.findChildren<QPushButton*>())
-        if (button->text() == QStringLiteral("查看更早消息")) older = button;
-    QVERIFY(older);
-    QVERIFY(older->isVisible());
-    QVERIFY(older->isEnabled());
-    older->click();
-    QCOMPARE(limits, (QList<int>{8, 8}));
-    QVERIFY(older->isVisible());
-    older->click();
-    QCOMPARE(limits, (QList<int>{8, 8, 8}));
-    QCOMPARE(cursors, (QStringList{QString(), QStringLiteral("msg_010"), QStringLiteral("msg_002")}));
-    QVERIFY(!older->isVisible());
     auto* transcript = panel.findChild<MarkdownView*>();
     QVERIFY(transcript);
+    requestPreviousRemotePage(transcript);
+    QTRY_COMPARE(limits, (QList<int>{8, 8}));
+    requestPreviousRemotePage(transcript);
+    QTRY_COMPARE(limits, (QList<int>{8, 8, 8}));
+    QCOMPARE(cursors, (QStringList{QString(), QStringLiteral("msg_010"), QStringLiteral("msg_002")}));
+    requestPreviousRemotePage(transcript);
+    QCOMPARE(limits.size(), 3);
     for (int index = 1; index <= 17; ++index)
         QVERIFY(transcript->contains(QStringLiteral("msg_%1").arg(index, 3, 10, QLatin1Char('0'))));
 }
@@ -5091,8 +5111,10 @@ void DesktopSessionSyncHostTest::remotePanelPushCanArriveBeforeInitialPage() {
                              {QStringLiteral("login_session_id"), QStringLiteral("phone_login")},
                              {QStringLiteral("online"), true}};
     QList<int> limits;
+    QJsonObject requested;
     panel.setHistoryHandler(
-        [&](const QJsonObject&, const QString&, int limit, RemoteAgentPanel::Completion completion) {
+        [&](const QJsonObject& requestOwner, const QString&, int limit, RemoteAgentPanel::Completion completion) {
+            requested = requestOwner;
             Q_UNUSED(completion);
             limits.append(limit);
         });
@@ -5116,7 +5138,7 @@ void DesktopSessionSyncHostTest::remotePanelPushCanArriveBeforeInitialPage() {
         {QStringLiteral("role"), QStringLiteral("assistant")},
         {QStringLiteral("parts"), QJsonArray{QJsonObject{{QStringLiteral("kind"), QStringLiteral("text")},
                                                          {QStringLiteral("text"), QStringLiteral("旧消息")}}}}};
-    panel.receivePayload(remote, QStringLiteral("history_page"),
+    panel.receivePayload(requested, QStringLiteral("history_page"),
                          {{QStringLiteral("ok"), true}, {QStringLiteral("messages"), QJsonArray{older}}});
     QCOMPARE(limits, QList<int>{8});
     QCOMPARE(transcript->itemCount(), 2);
@@ -5305,8 +5327,10 @@ void DesktopSessionSyncHostTest::remoteQuestionProjectionKeepsRootCursorAndStabl
                             {QStringLiteral("login_session_id"), QStringLiteral("projection_login")},
                             {QStringLiteral("online"), true}};
     QStringList cursors;
+    QJsonObject requested;
     panel.setHistoryHandler(
-        [&](const QJsonObject&, const QString& before, int, RemoteAgentPanel::Completion completion) {
+        [&](const QJsonObject& requestOwner, const QString& before, int, RemoteAgentPanel::Completion completion) {
+            requested = requestOwner;
             cursors.append(before);
             completion({});
         });
@@ -5340,21 +5364,17 @@ void DesktopSessionSyncHostTest::remoteQuestionProjectionKeepsRootCursorAndStabl
                            {QStringLiteral("messages"), messages},
                            {QStringLiteral("questionMessages"), QJsonArray{projection}},
                            {QStringLiteral("questions"), QJsonArray{}}};
-    panel.receivePayload(owner, QStringLiteral("history_page"), page);
+    panel.receivePayload(requested, QStringLiteral("history_page"), page);
     panel.show();
     auto* view = panel.findChild<MarkdownView*>();
     QVERIFY(view);
     QVERIFY(view->contains(QStringLiteral("remote-question:part_child_question")));
-    view->selectAll();
-    const QString before = view->selectedText();
+    const QString before = selectedToolTranscriptText(view, true);
     QVERIFY(before.contains(QStringLiteral("Child fixture question")));
     panel.receivePayload(owner, QStringLiteral("event"), page);
-    QCOMPARE(view->selectedText(), before);  // Identical snapshots retain the selected row objects.
-    QPushButton* older = nullptr;
-    for (auto* button : panel.findChildren<QPushButton*>())
-        if (button->text() == QStringLiteral("查看更早消息")) older = button;
-    QVERIFY(older && !older->isHidden());
-    older->click();
+    QCOMPARE(selectedToolTranscriptText(view, false), before);  // Identical snapshots retain the selected row objects.
+    requestPreviousRemotePage(view);
+    QTRY_COMPARE(cursors.size(), 2);
     QCOMPARE(cursors.last(), QStringLiteral("msg_root_00"));
 }
 
@@ -5462,15 +5482,14 @@ void DesktopSessionSyncHostTest::remoteQuestionPartsInterleaveWithLaterParentPro
     panel.show();
     auto* view = panel.findChild<MarkdownView*>();
     QVERIFY(view);
-    view->selectAll();
-    const QString text = view->selectedText();
+    const QString text = selectedToolTranscriptText(view, true);
     const int before = text.indexOf(QStringLiteral("Parent before question"));
     const int question = text.indexOf(QStringLiteral("Child asks in the middle"));
     const int answer = text.indexOf(QStringLiteral("Answer stays with its question"));
     const int after = text.indexOf(QStringLiteral("Parent after question"));
     QVERIFY(before >= 0 && question > before && answer > question && after > answer);
     QVERIFY(!text.contains(QStringLiteral("正在思考")));
-    view->clearSelection();
+    for (auto* body : view->findChildren<MarkdownLabel*>("messageMarkdownView")) body->clearSelection();
     QCoreApplication::processEvents();
     if (qEnvironmentVariableIsSet("MAICHAT_REMOTE_QUESTION_ORDER_CAPTURE"))
         QVERIFY(panel.grab().save(qEnvironmentVariable("MAICHAT_REMOTE_QUESTION_ORDER_CAPTURE")));
@@ -5484,8 +5503,10 @@ void DesktopSessionSyncHostTest::remoteOldOwnerUpdatesStayOutsideRootHistoryCurs
                             {QStringLiteral("login_session_id"), QStringLiteral("window_login")},
                             {QStringLiteral("online"), true}};
     QStringList cursors;
+    QJsonObject requested;
     panel.setHistoryHandler(
-        [&](const QJsonObject&, const QString& before, int, RemoteAgentPanel::Completion completion) {
+        [&](const QJsonObject& requestOwner, const QString& before, int, RemoteAgentPanel::Completion completion) {
+            requested = requestOwner;
             cursors.append(before);
             completion({});
         });
@@ -5499,7 +5520,7 @@ void DesktopSessionSyncHostTest::remoteOldOwnerUpdatesStayOutsideRootHistoryCurs
             {QStringLiteral("parts"),
              QJsonArray{QJsonObject{{QStringLiteral("kind"), QStringLiteral("text")},
                                     {QStringLiteral("text"), QStringLiteral("Recent user %1").arg(index)}}}}});
-    panel.receivePayload(owner, QStringLiteral("history_page"),
+    panel.receivePayload(requested, QStringLiteral("history_page"),
                          {{QStringLiteral("ok"), true}, {QStringLiteral("messages"), messages}});
     const QJsonObject oldOwner{
         {QStringLiteral("id"), QStringLiteral("msg_aaa_old_owner")},
@@ -5518,20 +5539,17 @@ void DesktopSessionSyncHostTest::remoteOldOwnerUpdatesStayOutsideRootHistoryCurs
                          {{QStringLiteral("ok"), true}, {QStringLiteral("messages"), QJsonArray{oldOwner}}});
     auto* view = panel.findChild<MarkdownView*>();
     QVERIFY(view);
-    view->selectAll();
-    QVERIFY(view->selectedText().contains(QStringLiteral("New progress from old owner")));
-    QVERIFY(!view->selectedText().contains(QStringLiteral("Older half stays paged out")));
-    QPushButton* older = nullptr;
-    for (auto* button : panel.findChildren<QPushButton*>())
-        if (button->text() == QStringLiteral("查看更早消息")) older = button;
-    QVERIFY(older && !older->isHidden());
-    older->click();
+    selectedToolTranscriptText(view, true);
+    QVERIFY(selectedToolTranscriptText(view, false).contains(QStringLiteral("New progress from old owner")));
+    QVERIFY(!selectedToolTranscriptText(view, false).contains(QStringLiteral("Older half stays paged out")));
+    requestPreviousRemotePage(view);
+    QTRY_COMPARE(cursors.size(), 2);
     QCOMPARE(cursors.last(), QStringLiteral("msg_window_00"));
-    panel.receivePayload(owner, QStringLiteral("history_page"),
+    panel.receivePayload(requested, QStringLiteral("history_page"),
                          {{QStringLiteral("ok"), true}, {QStringLiteral("messages"), QJsonArray{oldOwner}}});
-    view->selectAll();
-    QCOMPARE(view->selectedText().count(QStringLiteral("New progress from old owner")), 1);
-    QCOMPARE(view->selectedText().count(QStringLiteral("Older half stays paged out")), 1);
+    selectedToolTranscriptText(view, true);
+    QCOMPARE(selectedToolTranscriptText(view, false).count(QStringLiteral("New progress from old owner")), 1);
+    QCOMPARE(selectedToolTranscriptText(view, false).count(QStringLiteral("Older half stays paged out")), 1);
 }
 
 void DesktopSessionSyncHostTest::remoteConnectorUsesExternalToolLabels() {
@@ -5645,19 +5663,6 @@ void DesktopSessionSyncHostTest::remoteNativeToolRunKeepsEachSource() {
         QCOMPARE(request["partId"].toString(), QString("cx2"));
         QCOMPARE(request["messageId"].toString(), QString("cx2"));
     }
-}
-
-// The timeline hosts independent text controls. Reading its own selection
-// skips them, so check the mounted Markdown bodies in their actual order.
-static QString selectedToolTranscriptText(MarkdownView* view, bool select) {
-    QStringList pieces;
-    for (auto* row : view->orderedWidgets()) {
-        for (auto* body : row->findChildren<MarkdownLabel*>("messageMarkdownView")) {
-            if (select) body->selectAll();
-            pieces.append(body->selectedText());
-        }
-    }
-    return pieces.join(QLatin1Char('\n'));
 }
 
 void DesktopSessionSyncHostTest::remoteToolGroupsKeepMetadataOutsideOrdinaryText() {
@@ -5999,16 +6004,15 @@ void DesktopSessionSyncHostTest::remoteQuestionAppendRetainsExistingTextSelectio
     auto* view = panel.findChild<MarkdownView*>();
     QVERIFY(view);
     QVERIFY(view->contains(QStringLiteral("msg_append_question")));
-    const auto groups = panel.findChildren<QFrame*>(QStringLiteral("remoteAgentToolGroup"));
+    const auto groups = panel.findChildren<QFrame*>(QStringLiteral("remoteIMToolCard"));
     QCOMPARE(groups.size(), 1);
     QFrame* group = groups.first();
-    auto* disclosure = group->findChild<QAbstractButton*>(QStringLiteral("remoteAgentToolGroupDisclosure"));
+    auto* disclosure = group->findChild<QAbstractButton*>(QStringLiteral("agentToolGroupDisclosure"));
     QVERIFY(disclosure);
     disclosure->click();
-    auto* detail = group->findChild<QLabel*>(QStringLiteral("remoteAgentToolDetail"));
+    auto* detail = group->findChild<QPushButton*>(QStringLiteral("remoteAgentToolDisclosure"));
     QVERIFY(detail && detail->isVisibleTo(group));
-    view->selectAll();
-    const QString selected = view->selectedText();
+    const QString selected = selectedToolTranscriptText(view, true);
     QCOMPARE(selected.trimmed(), text.value(QStringLiteral("text")).toString());
     const QJsonObject question{
         {QStringLiteral("id"), QStringLiteral("part_appended_question")},
@@ -6022,12 +6026,12 @@ void DesktopSessionSyncHostTest::remoteQuestionAppendRetainsExistingTextSelectio
     panel.receivePayload(owner, QStringLiteral("event"),
                          {{QStringLiteral("ok"), true}, {QStringLiteral("messages"), QJsonArray{message}}});
     QVERIFY(view->contains(QStringLiteral("msg_append_question")));
-    QCOMPARE(view->selectedText(), selected);
-    QCOMPARE(panel.findChildren<QFrame*>(QStringLiteral("remoteAgentToolGroup")), groups);
-    QCOMPARE(group->findChild<QAbstractButton*>(QStringLiteral("remoteAgentToolGroupDisclosure")), disclosure);
+    QCOMPARE(selectedToolTranscriptText(view, false), selected);
+    QCOMPARE(panel.findChildren<QFrame*>(QStringLiteral("remoteIMToolCard")), groups);
+    QCOMPARE(group->findChild<QAbstractButton*>(QStringLiteral("agentToolGroupDisclosure")), disclosure);
     QVERIFY(detail->isVisibleTo(group));
     const QStringList rows{QStringLiteral("msg_append_question"),
-                           QStringLiteral("remote-tool-group:part_append_tool"),
+                           QStringLiteral("remote-tool:msg_append_question") + QChar(0x1f) + QStringLiteral("part_append_tool"),
                            QStringLiteral("remote-question:part_appended_question")};
     for (int index = 0; index < rows.size(); ++index) {
         QVERIFY(view->contains(rows[index]));
@@ -6076,30 +6080,25 @@ void DesktopSessionSyncHostTest::remoteChildQuestionProjectionRetainsLaterTextId
     panel.show();
     auto* view = panel.findChild<MarkdownView*>();
     QVERIFY(view);
-    const auto groups = panel.findChildren<QFrame*>(QStringLiteral("remoteAgentToolGroup"));
+    const auto groups = panel.findChildren<QFrame*>(QStringLiteral("remoteIMToolCard"));
     QCOMPARE(groups.size(), 2);
-    auto* disclosure = groups.last()->findChild<QAbstractButton*>(QStringLiteral("remoteAgentToolGroupDisclosure"));
+    auto* disclosure = groups.last()->findChild<QAbstractButton*>(QStringLiteral("agentToolGroupDisclosure"));
     QVERIFY(disclosure);
     disclosure->click();
-    auto* detail = groups.last()->findChild<QLabel*>(QStringLiteral("remoteAgentToolDetail"));
+    auto* detail = groups.last()->findChild<QPushButton*>(QStringLiteral("remoteAgentToolDisclosure"));
     QVERIFY(detail && detail->isVisibleTo(groups.last()));
     const QString finalId = QStringLiteral("msg_parent_projected_question:segment:part_projected_c");
     QVERIFY(view->contains(finalId));
     QCoreApplication::processEvents();
-    const QRectF finalRect = view->itemRect(finalId);
-    const QPoint from(qRound(finalRect.left()) + 1,
-                      qRound(finalRect.center().y()) - view->verticalScrollBar()->value());
-    const QPoint to(qRound(finalRect.right()) - 1, from.y());
-    auto* window = panel.windowHandle();
-    QVERIFY(window);
-    const QPoint windowFrom = window->mapFromGlobal(view->viewport()->mapToGlobal(from));
-    const QPoint windowTo = window->mapFromGlobal(view->viewport()->mapToGlobal(to));
-    // Use the same QPA press/move/release stream as MarkdownView's selection
-    // regressions; the QWidget move overload need not deliver a drag on Qt 5.
-    QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, windowFrom);
-    QTest::mouseMove(window, windowTo);
-    QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, windowTo);
-    QCOMPARE(view->selectedText(), finalText);
+    // The selectable object is the embedded body. Keep the original
+    // pointer so replacing it during a child projection fails this test.
+    auto* lastRow = view->orderedWidgets().last();
+    QPointer<MarkdownLabel> lastBody = lastRow->findChild<MarkdownLabel*>("messageMarkdownView");
+    QVERIFY(lastBody);
+    lastBody->selectAll();
+    const auto selectedBody = lastBody->selectedText();
+    // The mounted body also contains the inline timestamp.
+    QVERIFY(selectedBody.trimmed().startsWith(finalText));
     const QJsonObject questionInput{{QStringLiteral("question"), QStringLiteral("子任务需要保留哪些结果？")},
                                     {QStringLiteral("options"), QJsonArray{QStringLiteral("全部保留")}}};
     const QJsonObject questionPart{{QStringLiteral("id"), QStringLiteral("part_child_projected_question")},
@@ -6119,15 +6118,16 @@ void DesktopSessionSyncHostTest::remoteChildQuestionProjectionRetainsLaterTextId
                           {QStringLiteral("messages"), QJsonArray{message}},
                           {QStringLiteral("questionMessages"), QJsonArray{child}}});
     QVERIFY(view->contains(finalId));
-    QCOMPARE(view->selectedText(), finalText);
-    QCOMPARE(panel.findChildren<QFrame*>(QStringLiteral("remoteAgentToolGroup")), groups);
-    QCOMPARE(groups.last()->findChild<QAbstractButton*>(QStringLiteral("remoteAgentToolGroupDisclosure")), disclosure);
+    QVERIFY(lastBody && view->orderedWidgets().last()->findChild<MarkdownLabel*>("messageMarkdownView") == lastBody);
+    QCOMPARE(lastBody->selectedText(), selectedBody);
+    QCOMPARE(panel.findChildren<QFrame*>(QStringLiteral("remoteIMToolCard")), groups);
+    QCOMPARE(groups.last()->findChild<QAbstractButton*>(QStringLiteral("agentToolGroupDisclosure")), disclosure);
     QVERIFY(detail->isVisibleTo(groups.last()));
     const QStringList rows{QStringLiteral("msg_parent_projected_question"),
-                           QStringLiteral("remote-tool-group:part_projected_tool1"),
+                           QStringLiteral("remote-tool:msg_parent_projected_question") + QChar(0x1f) + QStringLiteral("part_projected_tool1"),
                            QStringLiteral("remote-question:part_child_projected_question"),
                            QStringLiteral("msg_parent_projected_question:segment:part_projected_b"),
-                           QStringLiteral("remote-tool-group:part_projected_tool2"), finalId};
+                           QStringLiteral("remote-tool:msg_parent_projected_question") + QChar(0x1f) + QStringLiteral("part_projected_tool2"), finalId};
     for (int index = 0; index < rows.size(); ++index) {
         QVERIFY2(view->contains(rows[index]), qPrintable(rows[index]));
         if (index > 0) QVERIFY(view->itemRect(rows[index - 1]).bottom() <= view->itemRect(rows[index]).top());
