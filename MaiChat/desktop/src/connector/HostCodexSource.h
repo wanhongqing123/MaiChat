@@ -155,9 +155,10 @@ class HostCodexSource final : public QObject, public MaiConversationSource {
     quint64 generation_ = 0, sequence_ = 0;
     QHash<QString, QJsonValue> approvals_;
     QHash<QString, QStringList> questions_;
-    // Only completed text items from the active turn. Neither deltas nor
-    // unfinished turns may enter the local timeline or shared Session feed.
-    QHash<QString, QString> replyItems_;
+    // Per-turn IDs, shared by live completion and final snapshot repair.
+    QSet<QString> closedItems_;
+    // A final or unphased answer still needs a successful turn outcome.
+    QHash<QString,QString> pendingAnswers_;
     quint64 turnRevision_ = 0;
     qint64 turnStarted_ = 0;
     QHash<QString, int> itemOrder_;

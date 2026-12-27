@@ -1635,7 +1635,25 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
             row = new ConversationMessageView(std::move(presentation), actions, state_->timeline->viewport());
             bindRowActions(row, message.id, part.id);
             state_->rows.insert(key, row);
-            if (!deferred) state_->order.push_back(key);
+            // The external connector can recover an earlier message from a
+            // final snapshot after later tools are already visible. Insert it
+            // at its original turn position, preserving all existing row IDs.
+            auto insertion = state_->order.size();
+            if (!deferred && !fromHistory && state_->scope.identity.backendId == "host-codex" &&
+                message.createdMillis > 0 && !message.turnId.empty()) {
+                while (insertion > 0) {
+                    const auto& earlierKey = state_->order.at(insertion - 1);
+                    auto* earlierRow = state_->rows.value(earlierKey).data();
+                    const auto prior = earlierRow ? bytes(earlierRow->logicalMessageId()) :
+                        bytes(state_->tools.value(earlierKey).presentation.messageId);
+                    const auto it = state_->messages.find(prior);
+                    if (it == state_->messages.end() || it->second.turnId != message.turnId ||
+                        it->second.createdMillis <= message.createdMillis) break;
+                    --insertion;
+                }
+            }
+            const bool reordered = insertion < state_->order.size();
+            if (!deferred) state_->order.insert(insertion, key);
             state_->timeline->addWidget(key, row);
             if (!state_->receivedPreviews.isEmpty())
                 removePreviewRow(state_->receivedPreviews.take(text(message.id)));
@@ -1643,7 +1661,7 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
             // not recreate the spinner or force the user back to the bottom.
             if (state_->turnNotice)
                 state_->timeline->moveItemBefore(key, QStringLiteral("creator-turn-notice"));
-            if (deferred) {
+            if (deferred || reordered) {
                 for (auto index = state_->order.indexOf(key) + 1; index < state_->order.size(); ++index) {
                     const auto& next = state_->order.at(index);
                     if (!state_->rows.value(next)) continue;

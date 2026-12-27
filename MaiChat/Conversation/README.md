@@ -34,7 +34,14 @@ commentary and final text arrive on individual completed items. Tool items keep
 their own start and finish states. Turns supply activity, cancellation and
 completion without resending the answer. Reopening a thread uses its snapshot
 and ordinary history. The desktop MaiAgent panel displays committed text parts.
-The separate external CLI connector keeps its own transport.
+The external CLI connector keeps its own transport. Completed public
+`commentary` and `partial_answer` items retain their own IDs and separate
+adjacent tool runs. Final and unphased answers wait for a successful turn.
+A terminal snapshot can repair missing rows but never replays a completed
+item. Token deltas alone cannot create an assistant row. For a loopback test
+using a packaged CLI, run `run_host_codex_loopback.py TEST_BINARY CODEX_BINARY --steps`
+from the desktop tests directory. This uses a disposable home and a local
+Responses supplier with two read-only working-directory queries.
 
 The desktop C++ queues retain pending events across slow UI iterations.
 Projection work is batched in order. A batch size affects scheduling only.

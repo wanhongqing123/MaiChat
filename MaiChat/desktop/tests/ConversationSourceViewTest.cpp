@@ -98,6 +98,8 @@ private slots:
     void localCapsuleSurvivesClear();
     void selectedPageSurvivesFourInactivePageAdmission();
     void adjacentNativeToolsKeepOriginalOwnersAndDisclosure();
+    void commentarySeparatesAdjacentToolRuns_data();
+    void commentarySeparatesAdjacentToolRuns();
     void expandedShellRunKeepsFirstCommandNextToSummary_data();
     void expandedShellRunKeepsFirstCommandNextToSummary();
     void toolRowsOmitTimeButKeepTextTimestamps();
@@ -448,6 +450,72 @@ void ConversationSourceViewTest::expandedShellRunKeepsFirstCommandNextToSummary(
     QTRY_VERIFY(first->isVisibleTo(row));
     QVERIFY(card->isExpanded());
     QCOMPARE(source->commands.size(), 4u);
+}
+
+void ConversationSourceViewTest::commentarySeparatesAdjacentToolRuns_data() {
+    QTest::addColumn<QString>("backend");
+    QTest::newRow("connector") << QString("host-codex");
+    QTest::newRow("late-snapshot") << QString("host-codex");
+    QTest::newRow("embedded") << QString("codex");
+}
+
+void ConversationSourceViewTest::commentarySeparatesAdjacentToolRuns() {
+    QFETCH(QString, backend);
+    auto source=std::make_shared<OwnedSource>();
+    source->toolDetails=true;
+    ConversationSourceView view;
+    view.resize(960,780);
+    view.show();
+    view.setSource(source,{backend.toStdString(),"owner","thread"});
+    const auto send=[&](int n, const std::string& body = {}) {
+        MaiConversationMessage m;
+        m.id="step-"+std::to_string(n);
+        m.turnId="same-turn";
+        m.createdMillis=1700000000000LL+n;
+        m.completedMillis=m.createdMillis+100;
+        MaiConversationPart part;
+        part.id=m.id;
+        if (body.empty()) {
+            part.kind=MaiConversationPartKind::Tool;
+            part.toolName=backend=="host-codex"?"commandExecution":"exec_command";
+            part.toolState=MaiConversationToolState::Completed;
+            part.text="pwd";
+        } else {
+            part.kind=MaiConversationPartKind::Text;
+            part.text=body;
+        }
+        m.parts.push_back(part);
+        source->emitEvent(m);
+    };
+    send(1,"先检查剩余空间。");
+    send(2); send(3);
+    const bool late = QByteArray(QTest::currentDataTag()) == "late-snapshot";
+    if (!late) send(4,"接下来核对缓存目录。");
+    send(5); send(6); send(7);
+    if (late) {
+        QTRY_COMPARE(sourceRows(view).size(),6);
+        send(4,"接下来核对缓存目录。");
+    }
+    send(8,"检查已完成，没有修改文件。");
+    QTRY_COMPARE(sourceRows(view).size(),8);
+    QTRY_COMPARE(view.findChildren<QFrame*>("conversationToolRun").size(),2);
+    const auto rows=sourceRows(view);
+    for (int n=0;n<8;++n) QCOMPARE(rows[n]->logicalMessageId(),QString("step-%1").arg(n+1));
+    QVERIFY(!rows[0]->isHidden() && !rows[3]->isHidden() && !rows[7]->isHidden());
+    QVERIFY(rows[1]->findChild<QFrame*>("conversationToolRun"));
+    QVERIFY(rows[4]->findChild<QFrame*>("conversationToolRun"));
+    auto* first=rows[1]->findChild<QFrame*>("conversationToolRun")->findChild<QPushButton*>("agentToolGroupDisclosure");
+    auto* second=rows[4]->findChild<QFrame*>("conversationToolRun")->findChild<QPushButton*>("agentToolGroupDisclosure");
+    QVERIFY(first && second);
+    QCOMPARE(first->property("toolGroupCount").toInt(),2);
+    QCOMPARE(second->property("toolGroupCount").toInt(),3);
+    if (const auto path=qEnvironmentVariable("MAICHAT_STEP_CAPTURE"); !path.isEmpty()) {
+        QTest::qWait(200);
+        QVERIFY(view.grab().save(path+"/"+backend+".png"));
+    }
+    first->click();
+    QTRY_VERIFY(!rows[2]->isHidden());
+    QVERIFY(rows[5]->isHidden() && rows[6]->isHidden());
 }
 
 void ConversationSourceViewTest::adjacentNativeToolsKeepOriginalOwnersAndDisclosure() {

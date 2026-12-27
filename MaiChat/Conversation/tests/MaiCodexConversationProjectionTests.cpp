@@ -9,6 +9,29 @@ int main(int argc, char** argv) {
     const auto packets = nlohmann::json::parse(input);
     const auto thread = packets.front().at("thread_id").get<std::string>();
     const MaiConversationScope scope{{"codex", "owned-maichat-account", thread}, 77};
+    // Keep each completed Codex item in wire order even within one turn.
+    {
+        auto steps=nlohmann::json::array();
+        for (int i=0;i<5;++i) {
+            const std::string id="part-"+std::to_string(i);
+            nlohmann::json item={{"id",id},{"type",i%2?"CommandExecution":"AgentMessage"},{"status","completed"}};
+            if (i%2==0) {
+                item["phase"]=i==4?"final_answer":"commentary";
+                item["content"]=nlohmann::json::array({{{"type","Text"},{"text",id}}});
+            } else item["command"]="pwd";
+            steps.push_back({{"turn_id","one-turn"},{"item",item},{"started_at_ms",1000+i},{"completed_at_ms",2000+i}});
+        }
+        nlohmann::json wire={{"thread_id",thread},{"sequence",1},{"kind","live_snapshot"},{"payload",{{"items",steps}}}};
+        const auto events=maiProjectCodexConversationEvent(scope,wire.dump());
+        if (events.size()!=1) return 70;
+        const auto* snapshot=std::get_if<MaiConversationLiveSnapshot>(&events.front().body);
+        if (!snapshot || snapshot->messages.size()!=5) return 71;
+        for (int i=0;i<5;++i) {
+            const auto& step=snapshot->messages[i];
+            if (step.id!="part-"+std::to_string(i) || step.parts.size()!=1 ||
+                step.parts[0].kind!=(i%2?MaiConversationPartKind::Tool:MaiConversationPartKind::Text)) return 72;
+        }
+    }
     std::string userId, assistantId;
     int snapshots = 0, terminal = 0, receipts = 0;
     std::string receiptMessage;

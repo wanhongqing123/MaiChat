@@ -36,7 +36,7 @@ def loopback_directory():
                 time.sleep(min(0.5, remaining))
 
 
-def run(test, codex, attach, parallel, queued=False, stop_queued=False):
+def run(test, codex, attach, parallel, queued=False, stop_queued=False, steps=False):
     with loopback_directory() as root:
         home = root / "host"
         if sys.platform in ("darwin", "win32"):
@@ -79,6 +79,27 @@ def run(test, codex, attach, parallel, queued=False, stop_queued=False):
                     self.wfile.write(f"event: {kind}\ndata: {body}\n\n".encode())
                     self.wfile.flush()
 
+                if steps:
+                    # Exercise the installed CLI, not an emulation of its item
+                    # events. The only command in this disposable home is pwd.
+                    step = sum(1 for i in json.loads(body).get("input", [])
+                               if isinstance(i, dict) and i.get("type") == "function_call_output")
+                    response_id = f"steps-{step}"
+                    emit("response.created", response={"id": response_id})
+                    line = ("first check", "second check", "The loopback answer")[min(step, 2)]
+                    item = dict(id=f"text-{step}", type="message", role="assistant", content=[],
+                                phase="commentary" if step<2 else "final_answer")
+                    emit("response.output_item.added", item=item, output_index=0)
+                    emit("response.output_text.delta", item_id=item["id"], delta=line, output_index=0, content_index=0)
+                    item["content"] = [dict(type="output_text", text=line)]
+                    emit("response.output_item.done", item=item, output_index=0)
+                    if step < 2:
+                        tool = dict(type="function_call", id=f"tool-{step}", name="exec_command",
+                                    call_id=f"call-{step}", arguments=json.dumps({"cmd":"pwd"}))
+                        emit("response.output_item.added",item=tool,output_index=1)
+                        emit("response.output_item.done",item=tool,output_index=1)
+                    emit("response.completed",response=dict(id=response_id,usage=dict(input_tokens=10,output_tokens=4,total_tokens=14)))
+                    return
                 response_id = "owned-2" if queued and second else "owned"
                 emit("response.created", response={"id": response_id})
                 item = dict(id="reply-2" if queued and second else "reply", type="message", role="assistant", content=[])
@@ -122,6 +143,8 @@ def run(test, codex, attach, parallel, queued=False, stop_queued=False):
             env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "WINDIR") if k in os.environ}
             env.update(HOME=str(root), USERPROFILE=str(root), USER="fixture", TMPDIR=str(root),
                        TEMP=str(root), TMP=str(root), CODEX_HOME=str(home), MAICHAT_ISOLATED_HOST_CLI=str(codex))
+            if steps:
+                env["MAICHAT_ISOLATED_STEPS"] = "1"
             if sys.platform == "darwin":
                 env["CFFIXED_USER_HOME"] = str(root)
             elif sys.platform == "win32":
@@ -162,6 +185,7 @@ if __name__ == "__main__":
     parser.add_argument("test", type=Path)
     parser.add_argument("codex", type=Path)
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--steps", action="store_true")
     modes.add_argument("--attach", action="store_true")
     modes.add_argument("--parallel", action="store_true")
     parser.add_argument("--queued", action="store_true")
@@ -169,6 +193,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.stop_queued:
         args.queued = True
+    if args.steps and args.queued:
+        parser.error("Use --steps and --queued separately")
     if args.parallel and args.queued:
         parser.error("Use --queued and --parallel separately")
-    run(args.test.absolute(), args.codex.absolute(), args.attach, args.parallel, args.queued, args.stop_queued)
+    run(args.test.absolute(), args.codex.absolute(), args.attach, args.parallel, args.queued, args.stop_queued, args.steps)

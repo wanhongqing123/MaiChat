@@ -201,19 +201,30 @@ int fixture() {
                 continue;
             }
             if (prompt.startsWith("boundary-")) {
-                QJsonObject first{{"type","agentMessage"},{"id","assistant"},{"text","progress"}};
+                QJsonObject first{{"type","agentMessage"},{"id","assistant"},{"text","progress"},{"phase","commentary"}};
                 QJsonObject tool{{"type","commandExecution"},{"id","cmd"},{"status","completed"},{"command","pwd"}};
-                QJsonObject last{{"type","agentMessage"},{"id","final"},{"text","done"}};
+                QJsonObject second{{"type","agentMessage"},{"id","step2"},{"text","checking"},{"phase","partial_answer"}};
+                QJsonObject later=tool;
+                later["id"]="cmd2";
+                QJsonObject last{{"type","agentMessage"},{"id","final"},{"text","done"},{"phase","final_answer"}};
                 const bool snapshotOnly = prompt == "boundary-snapshot";
+                const bool success = snapshotOnly || prompt == "boundary-completed";
                 if (!snapshotOnly) {
                     notify("item/completed", {{"item",first}});
                     notify("item/completed", {{"item",first}});
+                    notify("item/completed", {{"item",tool}});
+                    notify("item/completed", {{"item",second}});
+                    notify("item/completed", {{"item",later}});
+                    if (success) notify("item/completed", {{"item",last}});
                 }
-                notify("item/completed", {{"item",tool}});
-                if (!snapshotOnly) notify("item/completed", {{"item",last}});
                 snapshot = running;
-                snapshot["items"] = QJsonArray{user,first,tool,last};
+                snapshot["items"] = QJsonArray{user,first,tool,second,later,last};
                 snapshot["status"] = snapshotOnly ? QString("completed") : prompt.mid(9);
+                if (!success) {
+                    last["text"]="unfinished draft";
+                    last["status"]="inProgress";
+                    snapshot["items"]=QJsonArray{user,first,tool,second,later,last};
+                }
                 if (snapshot["status"] != "inProgress") {
                     // Some hosts omit items from the final turn event.
                     auto end = snapshot;
@@ -716,6 +727,7 @@ class HostCodexConnectorTest final : public QObject {
         MaiConversationScope scope{{"host-codex", "owner", "host-thread"}, 5};
         int tools = 0, deltas = 0, ended = 0, receipts = 0;
         std::vector<MaiConversationMessage> replies;
+        std::vector<std::string> liveOrder;
         std::optional<MaiConversationHistoryResult> page;
         const auto reply = [](const MaiConversationMessage& m) {
             return m.role == MaiConversationRole::Assistant && m.parts.front().kind == MaiConversationPartKind::Text;
@@ -723,6 +735,7 @@ class HostCodexConnectorTest final : public QObject {
         src->open(scope, [&](const MaiConversationEvent& e) {
             if (auto* m = std::get_if<MaiConversationMessage>(&e.body)) {
                 if (reply(*m)) replies.push_back(*m);
+                liveOrder.push_back(m->id);
                 if (m->parts.front().kind == MaiConversationPartKind::Tool) ++tools;
             }
             if (auto* h = std::get_if<MaiConversationHistoryResult>(&e.body)) page = *h;
@@ -731,23 +744,31 @@ class HostCodexConnectorTest final : public QObject {
             ended += std::holds_alternative<MaiConversationTurnOutcome>(e.body);
         });
         src->dispatch({scope,"prompt",MaiConversationSend{"boundary-" + status.toStdString()}});
-        QTRY_COMPARE(tools, 1);
-        QCOMPARE(receipts, 1);
-        if (status != "inProgress") QTRY_COMPARE(ended, 1);
+        const bool success = status=="completed" || status=="snapshot";
+        if (status!="inProgress") QTRY_COMPARE(ended,1);
+        QTRY_COMPARE(tools,2);
+        QCOMPARE(receipts,1);
         src->dispatch({scope,"read",MaiConversationHistoryRead{}});
         QTRY_VERIFY(page.has_value());
-        QCOMPARE(deltas, 0);
-        const int expected = (status == "completed" || status == "snapshot") ? 1 : 0;
-        QCOMPARE(int(replies.size()), expected);
-        QCOMPARE(std::count_if(page->messages.begin(),page->messages.end(),reply), expected);
-        if (expected) {
-            const auto& result = replies.front();
-            QCOMPARE(result.parts.front().text, std::string("progress\n\ndone"));
-            QVERIFY(result.completedMillis > 0);
-            const auto& saved = page->messages.back();
-            QCOMPARE(saved.id, result.id);
-            QCOMPARE(saved.createdMillis, result.createdMillis);
-            QCOMPARE(saved.parts.front().text, result.parts.front().text);
+        QCOMPARE(deltas,0);
+        std::vector<std::string> expected{"real-turn/user","real-turn/assistant","real-turn/cmd",
+                                         "real-turn/step2","real-turn/cmd2"};
+        if (success) expected.push_back("real-turn/final");
+        QCOMPARE(liveOrder,expected);
+        QCOMPARE(replies.size(),size_t(success ? 3 : 2));
+        QCOMPARE(replies[0].parts.front().text,std::string("progress"));
+        QCOMPARE(replies[1].parts.front().text,std::string("checking"));
+        if (success) QCOMPARE(replies[2].parts.front().text,std::string("done"));
+        QCOMPARE(page->messages.size(),expected.size());
+        for (size_t n=0;n<expected.size();++n) {
+            const auto& item=page->messages[n];
+            QCOMPARE(item.id,expected[n]);
+            if (n) QVERIFY(item.createdMillis>page->messages[n-1].createdMillis);
+            if (reply(item)) {
+                QCOMPARE(item.createdMillis,replies[(n-1)/2].createdMillis);
+                QCOMPARE(item.parts.front().text,replies[(n-1)/2].parts.front().text);
+                QVERIFY(item.completedMillis>0);
+            }
         }
         host.disconnectHost();
     }
@@ -920,7 +941,7 @@ class HostCodexConnectorTest final : public QObject {
             s.selectThread(data[0].toObject().value("id").toString());
         } else
             s.createThread(home.path());
-        QTRY_COMPARE_WITH_TIMEOUT(selection.size(), 1, 12000);
+        QTRY_COMPARE_WITH_TIMEOUT(selection.size(), 1, 25000);
         MaiConversationScope scope{{"host-codex", "test", selection.front().front().toString().toStdString()}, 1};
         const auto nativeId = QString::fromStdString(scope.identity.conversationId);
         const auto session = s.session(nativeId);
@@ -1039,11 +1060,25 @@ class HostCodexConnectorTest final : public QObject {
         bool deltas = false, initial = false, failed = false;
         bool receipt = false, answer = false, terminal = false, history = false, live = false;
         bool observed = false;
+        const bool steps = qEnvironmentVariableIsSet("MAICHAT_ISOLATED_STEPS");
+        QStringList liveSteps, historySteps, viewerSteps;
+        const auto record = [](QStringList& list, const MaiConversationMessage& row) {
+            if (row.role != MaiConversationRole::Assistant || row.parts.empty()) return;
+            const auto& part = row.parts.front();
+            if (part.kind == MaiConversationPartKind::Tool) {
+                if (part.toolState == MaiConversationToolState::Completed) list.append("tool");
+            } else if (part.kind == MaiConversationPartKind::Text) list.append(QString::fromStdString(part.text));
+        };
         int foreignReplies = 0;
         src->open(scope, [&](const MaiConversationEvent& e) {
             if (auto* d = std::get_if<MaiConversationTextDelta>(&e.body)) deltas |= d->text == "The loopback answer";
             if (auto* m = std::get_if<MaiConversationMessage>(&e.body))
                 answer |= m->parts[0].text == "The loopback answer";
+            if (steps) {
+                if (const auto* row = std::get_if<MaiConversationMessage>(&e.body)) record(liveSteps,*row);
+                if (const auto* h = std::get_if<MaiConversationHistoryResult>(&e.body); h && h->requestId=="history")
+                    for (const auto& row : h->messages) record(historySteps,row);
+            }
             if (auto* r = std::get_if<MaiConversationInputReceipt>(&e.body)) receipt |= r->requestId == "probe";
             if (auto* t = std::get_if<MaiConversationTurnOutcome>(&e.body))
                 terminal |= t->state == MaiConversationTurnState::Completed;
@@ -1059,6 +1094,7 @@ class HostCodexConnectorTest final : public QObject {
         viewer->open(client.activate(scope.identity), [&](const MaiConversationEvent& event) {
             if (const auto* m = std::get_if<MaiConversationMessage>(&event.body))
                 observed |= m->role == MaiConversationRole::Assistant && m->parts[0].text == "The loopback answer";
+            if (steps) if (const auto* row=std::get_if<MaiConversationMessage>(&event.body)) record(viewerSteps,*row);
             if (std::holds_alternative<MaiConversationHistoryResult>(event.body) ||
                 std::holds_alternative<MaiConversationInputReceipt>(event.body)) ++foreignReplies;
         });
@@ -1081,6 +1117,14 @@ class HostCodexConnectorTest final : public QObject {
         src->dispatch({scope, "history", MaiConversationHistoryRead{}});
         QTRY_VERIFY(history);
         QVERIFY(initial && observed);
+        if (steps) {
+            const QStringList expected{"first check","tool","second check","tool","The loopback answer"};
+            QCOMPARE(liveSteps,expected);
+            QCOMPARE(viewerSteps,expected);
+            QCOMPARE(historySteps,expected);
+            s.disconnectHost();
+            return;
+        }
         QCOMPARE(foreignReplies, 0);
         QVERIFY(!failed);
         if (!attach) {

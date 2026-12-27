@@ -102,39 +102,20 @@ std::optional<MaiConversationMessage> project(const QJsonObject& item, const QSt
     m.parts.push_back(std::move(part));
     return m;
 }
-// A Codex turn can contain several commentary items before its answer.
-// Keep one completed row, keyed by its last text item, for live and history
-// alike. A terminal snapshot may contain the text even without item events.
-std::optional<MaiConversationMessage> turnReply(const QJsonObject& turn, qint64 started, qint64 ended,
-                                                QHash<QString, int> order, QHash<QString, QString> texts) {
-    if (turn["status"] != "completed") return {};
-    const auto items = turn["items"].toArray();
-    // A complete snapshot can fill gaps after attaching mid-turn. Partial
-    // snapshots must preserve the original positions of already seen items.
-    QHash<QString, int> positions;
-    for (const auto& entry : items) {
-        const auto item = entry.toObject();
-        const auto id = value(item, "id");
-        if (id.isEmpty()) continue;
-        if (!positions.contains(id)) positions.insert(id, int(positions.size()));
-        if (!order.contains(id)) order.insert(id, int(order.size()));
-        if (item["type"] == "agentMessage" && item["text"].isString())
-            texts.insert(id, value(item, "text"));
-    }
-    if (positions.size() == order.size()) order = std::move(positions);
-    auto ids = texts.keys();
-    std::sort(ids.begin(), ids.end(), [&](const auto& a, const auto& b) { return order.value(a) < order.value(b); });
-    QStringList paragraphs;
-    QString last;
-    for (const auto& id : ids) {
-        const auto body = texts.value(id);
-        if (body.trimmed().isEmpty()) continue;
-        last = id;
-        paragraphs.append(body);
-    }
-    if (last.isEmpty()) return {};
-    return project({{"type", "agentMessage"}, {"id", last}, {"text", paragraphs.join("\n\n")}},
-                   value(turn, "id"), started + order.value(last), true, ended);
+// An assistant item, not a turn, is the boundary between two runs of tools.
+// Never promote an unfinished text snapshot to a committed answer. Completed
+// commentary can survive a later cancellation or an in-progress history read.
+bool isStepText(const QJsonObject& item) {
+    return item["phase"] == "commentary" || item["phase"] == "partial_answer";
+}
+
+bool committedText(const QJsonObject& item, bool completedTurn, bool completedItem) {
+    const auto status = value(item, "status");
+    if ((!status.isEmpty() && status != "completed") || value(item, "text").trimmed().isEmpty()) return false;
+    const auto display = item["moderation"].toObject()["display"].toObject();
+    if (!display.isEmpty() && display["mode"] != "show") return false;
+    return completedTurn || (isStepText(item) &&
+        (completedItem || status == "completed" || item["completedAtMs"].toInteger() > 0));
 }
 } // namespace
 
@@ -552,7 +533,8 @@ void HostCodexSource::close() {
     toolDecisions_.clear();
     approvals_.clear();
     questions_.clear();
-    replyItems_.clear();
+    closedItems_.clear();
+    pendingAnswers_.clear();
     shells_.clear();
     policyRequest_.clear();
     requestedPolicy_.reset();
@@ -576,7 +558,8 @@ void HostCodexSource::updateTurn(const QString& id, qint64 started) {
     dispatchedTools_.clear();
     interrupting_ = false;
     ++turnRevision_;
-    replyItems_.clear();
+    closedItems_.clear();
+    pendingAnswers_.clear();
     outcome_ = Status::Idle;
     fresh_ = false;
     turn_ = id;
@@ -742,24 +725,26 @@ void HostCodexSource::history(const MaiConversationCommand& command, const MaiCo
                 for (auto item : t["items"].toArray()) {
                     const auto itemId = value(item.toObject(), "id");
                     if (itemId.isEmpty()) continue;
-                    if (!order.contains(itemId)) order.insert(itemId, int(order.size()));
-                    const auto offset = order.value(itemId);
-                    if (running && turn_ == turn) itemOrder_.insert(itemId, offset);
-                    // History can contain a draft even after interruption.
-                    if (item.toObject()["type"] == "agentMessage") continue;
+                    if (order.contains(itemId)) continue;
+                    const auto offset = int(order.size());
+                    order.insert(itemId, offset);
+                    if (running && turn_ == turn && !itemOrder_.contains(itemId)) itemOrder_.insert(itemId, offset);
                     auto object = item.toObject();
+                    const bool assistant = object["type"] == "agentMessage";
+                    // A later item in the ordered snapshot closes earlier commentary.
+                    if (assistant && !committedText(object, t["status"] == "completed",
+                            offset + 1 < t["items"].toArray().size() ||
+                            (turn_ == turn && closedItems_.contains(itemId)))) continue;
                     // An interrupted history page is not proof of search completion.
                     if (object["type"] == "webSearch" && !object.contains("status") && !running &&
                         t["status"] != "completed")
                         object.insert("status", "unknown");
-                    auto m = project(object, turn, start + offset, !running, end);
+                    auto m = project(object, turn, start + offset, assistant || !running, end);
                     if (m) {
                         rememberShell(item.toObject(), *m, true);
                         page.messages.push_back(std::move(*m));
                     }
                 }
-                if (auto reply = turnReply(t, start, end, {}, {}))
-                    page.messages.push_back(std::move(*reply));
             }
             publish(std::move(page));
         });
@@ -1061,8 +1046,50 @@ void HostCodexSource::receive(const QJsonObject& msg) {
         ++turnRevision_;
         cancelHostTools();
         const auto finished = std::exchange(turn_, {});
-        auto reply = turnReply(t, turnStarted_, QDateTime::currentMSecsSinceEpoch(),
-                               std::exchange(itemOrder_, {}), std::exchange(replyItems_, {}));
+        auto order = std::exchange(itemOrder_, {});
+        auto closed = std::exchange(closedItems_, {});
+        const auto pending = std::exchange(pendingAnswers_, {});
+        const auto items = t["items"].toArray();
+        QHash<QString,int> positions;
+        for (const auto& entry : items) {
+            const auto id = value(entry.toObject(), "id");
+            if (id.isEmpty() || positions.contains(id)) continue;
+            positions.insert(id, int(positions.size()));
+            if (!order.contains(id)) order.insert(id, int(order.size()));
+        }
+        // Only a complete snapshot can supersede observed live ordering.
+        if (positions.size() == order.size()) order = positions;
+        // A host may provide only the final snapshot. Fill missing items in
+        // transcript order, without replaying live completions or a user input.
+        std::vector<MaiConversationMessage> missing;
+        const auto ended = QDateTime::currentMSecsSinceEpoch();
+        for (const auto& entry : items) {
+            auto item = entry.toObject();
+            const auto id = value(item, "id");
+            if (id.isEmpty()) continue;
+            if (!order.contains(id)) order.insert(id, int(order.size()));
+            if (closed.contains(id) || item["type"] == "userMessage") continue;
+            if (item["type"] == "agentMessage" && !committedText(item, t["status"] == "completed",
+                    positions.value(id)+1 < positions.size())) continue;
+            if (item["type"] == "webSearch" && !item.contains("status") && t["status"] != "completed")
+                item["status"] = "unknown";
+            if (auto row = project(item, finished, turnStarted_ + order.value(id), true, ended)) {
+                closed.insert(id);
+                rememberShell(item, *row, false);
+                missing.push_back(std::move(*row));
+            }
+        }
+        if (t["status"] == "completed") {
+            for (auto it=pending.cbegin();it!=pending.cend();++it) {
+                if (positions.contains(it.key()) || closed.contains(it.key())) continue;
+                auto row=project({{"type","agentMessage"},{"id",it.key()},{"text",it.value()}},
+                                 finished,turnStarted_+order.value(it.key()),true,ended);
+                if (row) missing.push_back(std::move(*row));
+            }
+        }
+        std::stable_sort(missing.begin(),missing.end(),[](const auto& a,const auto& b){
+            return a.createdMillis<b.createdMillis;
+        });
         for (const auto& key : approvals_.keys()) {
             if (questions_.remove(key))
                 publish(MaiConversationQuestionRemoved{bytes(key)});
@@ -1072,8 +1099,8 @@ void HostCodexSource::receive(const QJsonObject& msg) {
         approvals_.clear();
         if (!pendingInput_.isEmpty())
             failure(bytes(std::exchange(pendingInput_, {})), tr("未收到输入回执，已保留草稿"));
-        // Deliver the committed row before the idle event clears the turn.
-        if (reply) publish(std::move(*reply));
+        // Preserve the last boundary before the idle event clears the turn.
+        for (auto& row : missing) publish(std::move(row));
         publish(MaiConversationActivity{bytes(finished), false});
         const auto state = t["status"] == "completed"     ? MaiConversationTurnState::Completed
                            : t["status"] == "interrupted" ? MaiConversationTurnState::Canceled
@@ -1110,23 +1137,27 @@ void HostCodexSource::receive(const QJsonObject& msg) {
         const auto item = p["item"].toObject();
         const auto turn = value(p, "turnId");
         if (!turn_.isEmpty() && turn != turn_) return;
-        // Count hidden text items too: the row key uses the item's position
-        // within the turn and must match a later history read.
+        // Reserve the item position on start; only a complete public text
+        // item creates a row. Raw token deltas never enter a second bubble.
         const auto itemId = value(item, "id");
         if (itemId.isEmpty() || turn.isEmpty()) return;
         if (item["type"] == "agentMessage" && turn != turn_) return;
         if (!itemOrder_.contains(itemId)) itemOrder_.insert(itemId, int(itemOrder_.size()));
+        if (closedItems_.contains(itemId)) return;
         if (item["type"] == "agentMessage") {
-            // item/completed closes a segment, not the whole turn. Repeated
-            // snapshots replace that segment. Ignore text deltas entirely.
-            if (method == "item/completed" && item["text"].isString())
-                replyItems_.insert(itemId, value(item, "text"));
-            return;
+            if (method != "item/completed") return;
+            if (!isStepText(item)) {
+                if (committedText(item, true, true)) pendingAnswers_.insert(itemId,value(item,"text"));
+                else pendingAnswers_.remove(itemId);
+                return;
+            }
+            if (!committedText(item, false, true)) return;
         }
         const auto now = QDateTime::currentMSecsSinceEpoch();
         auto row = project(item, turn, turnStarted_ ? turnStarted_ + itemOrder_.value(itemId) : now,
                            method == "item/completed", now);
         if (!row) return;
+        if (method == "item/completed") closedItems_.insert(itemId);
         rememberShell(item, *row, false);
         if (row->role == MaiConversationRole::User && !pendingInput_.isEmpty() && item["clientId"] == pendingInput_) {
             if (needsTitle_ && !row->parts.empty()) {
