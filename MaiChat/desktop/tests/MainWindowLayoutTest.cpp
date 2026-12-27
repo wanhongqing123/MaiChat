@@ -4093,9 +4093,12 @@ void MainWindowLayoutTest::desktopOnlyOpensNativeThreads() {
             QTimer::singleShot(0, &window, [&] {
                 auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
                 QVERIFY(dialog);
+                // Directory 模式下打开目标目录即可。再次 selectFile(绝对路径)
+                // 会把当前目录切到父目录，文件模型尚未就绪时选中项仍为空。
                 dialog->setDirectory(folder.path());
-                dialog->selectFile(folder.path());
+                const auto chosen = dialog->selectedFiles().value(0);
                 static_cast<QDialog*>(dialog)->accept();
+                QCOMPARE(QFileInfo(chosen).canonicalFilePath(), QFileInfo(folder.path()).canonicalFilePath());
             });
             create->click();
         }
