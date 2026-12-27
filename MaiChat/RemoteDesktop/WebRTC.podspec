@@ -1,13 +1,20 @@
-# Same native Google WebRTC framework as fetch-apple.sh. Pin the binary, not a floating archive.
+# Copied into the source-built SDK. CocoaPods uses :path, not a download.
+require 'json'
+pin = JSON.parse(File.read(File.join(__dir__, 'source.json'))).fetch('revision')
 Pod::Spec.new do |s|
   s.name = 'WebRTC'
-  s.version = '159.0.0'
-  s.summary = 'Google WebRTC native Apple SDK'
-  s.homepage = 'https://github.com/stasel/WebRTC'
-  s.license = { :type => 'BSD', :file => 'WebRTC.xcframework/LICENSE' }
+  s.version = "0.0.0.mc#{pin[0,12]}"
+  s.summary = 'Google WebRTC from the MaiChat source pin'
+  s.homepage = 'https://webrtc.org/'
+  s.license = { :type => 'BSD', :file => 'LICENSE.md' }
   s.author = 'The WebRTC project authors'
-  s.source = { :http => 'https://github.com/stasel/WebRTC/releases/download/159.0.0/WebRTC-M159.xcframework.zip',
-               :sha256 => '34c3be7fbb40818e1f56215d58998811771692c8324d4583a1237ecc6fbaffa7' }
+  s.source = { :git => 'https://webrtc.googlesource.com/src.git', :commit => pin }
   s.ios.deployment_target = '16.0'
   s.vendored_frameworks = 'WebRTC.xcframework'
+  s.preserve_paths = ['source.json', 'LICENSE.md']
+  s.script_phase = {
+    :name => 'Check WebRTC source revision',
+    :script => 'python3 "$PODS_ROOT/../../../RemoteDesktop/webrtc/build.py" verify ios',
+    :execution_position => :before_compile
+  }
 end

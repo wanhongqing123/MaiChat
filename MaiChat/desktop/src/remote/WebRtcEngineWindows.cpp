@@ -34,7 +34,7 @@ public:
         connect(&capture_, &QTimer::timeout, this, &WindowsEngine::capture);
     }
     ~WindowsEngine() override { stop(); }
-    QString sdkVersion() const override { return QStringLiteral("Google WebRTC M161.8219.0"); }
+    QString sdkVersion() const override { return QStringLiteral("Google WebRTC " MAICHAT_WEBRTC_SOURCE_REVISION); }
     void setDescriptionHandler(std::function<void(const QString&)> cb) override { description_ = std::move(cb); }
     void setRemoteVideoCallback(RemoteVideoCallback cb) override { video_ = std::move(cb); }
     void setRemoteVideoSizeCallback(RemoteVideoSizeCallback cb) override { size_ = std::move(cb); }

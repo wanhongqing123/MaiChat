@@ -1,0 +1,79 @@
+name: Build WebRTC Android
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: webrtc-android-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  android:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      DEPOT_TOOLS_UPDATE: '0'
+      GIT_LFS_SKIP_SMUDGE: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Check out the source pin and build scripts only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.gitmodules
+            /WebRTC
+            /MaiChat/RemoteDesktop/webrtc/
+
+      - name: Prepare the temporary hosted runner
+        env:
+          HOST_KIND: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          test "$HOST_KIND" = github-hosted
+          # Chromium supplies its own SDK/NDK. Reclaim only unused SDKs on this disposable VM.
+          if (( $(df --output=avail -k "$RUNNER_TEMP" | tail -1) < 36*1024*1024 )); then
+            sudo rm -rf -- /usr/local/lib/android/sdk /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          fi
+          df -h "$RUNNER_TEMP"
+          git submodule update --init --depth 1 -- WebRTC
+          python3 MaiChat/RemoteDesktop/webrtc/build.py check
+
+      - name: Bootstrap the exact Chromium tools from WebRTC DEPS
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, os, re, subprocess
+          deps = pathlib.Path('WebRTC/DEPS').read_text()
+          for path, url in [('depot_tools', 'https://chromium.googlesource.com/chromium/tools/depot_tools.git'),
+                            ('build', 'https://chromium.googlesource.com/chromium/src/build')]:
+              pin, = re.findall(re.escape(url) + r'@([0-9a-f]{40})', deps)
+              folder = pathlib.Path(os.environ['RUNNER_TEMP']) / path
+              subprocess.run(['git', 'init', '-q', str(folder)], check=True)
+              subprocess.run(['git', '-C', str(folder), 'fetch', '--no-tags', '--depth=1', url, pin], check=True)
+              subprocess.run(['git', '-C', str(folder), 'checkout', '--detach', pin], check=True)
+          PY
+          echo "$RUNNER_TEMP/depot_tools" >> "$GITHUB_PATH"
+          python3 "$RUNNER_TEMP/build/install-build-deps.py" --android --no-prompt --no-syms --no-chromeos-fonts
+
+      - name: Build ARM64 and ARMv7 from the pinned source
+        run: |
+          set -euo pipefail
+          python3 MaiChat/RemoteDesktop/webrtc/build.py build android --jobs 4 --work "$RUNNER_TEMP/webrtc"
+          python3 MaiChat/RemoteDesktop/webrtc/build.py verify android
+          mkdir "$RUNNER_TEMP/android-output"
+          cp .cache/webrtc/android/{LICENSE.md,libwebrtc.aar,source.json} "$RUNNER_TEMP/android-output/"
+          sha256sum "$RUNNER_TEMP/android-output/"*
+
+      - name: Save only the verified library, manifest and licenses
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: webrtc-android-${{ github.sha }}
+          path: ${{ runner.temp }}/android-output/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
