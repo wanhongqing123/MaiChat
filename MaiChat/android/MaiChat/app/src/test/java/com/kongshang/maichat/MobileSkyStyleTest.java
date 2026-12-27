@@ -72,8 +72,12 @@ public final class MobileSkyStyleTest {
                 : MaiChatTypographyTokens.CLOUDACTION_COLOR;
             assertEquals("Navigation background must remain at its accepted baseline", expectedPage,
                 ((ColorDrawable) header.getBackground()).getColor());
-            assertEquals("Bottom background must remain at its accepted baseline", expectedPage,
-                ((ColorDrawable) bar.getBackground()).getColor());
+            // ChatChrome paints the top separator over a separate page surface.
+            android.graphics.drawable.LayerDrawable surface =
+                (android.graphics.drawable.LayerDrawable) bar.getBackground();
+            assertEquals(MaiChatTheme.PAGE, ((ColorDrawable) surface.getDrawable(0)).getColor());
+            assertEquals(2, surface.getNumberOfLayers());
+            assertTrue(surface.getLayerHeight(1) >= 1);
             View cloudTab = named(bar, "云盘");
             assertNotNull(cloudTab); assertTrue(cloudTab.isSelected());
             ImageView selected = (ImageView) ((ViewGroup) cloudTab).getChildAt(0);

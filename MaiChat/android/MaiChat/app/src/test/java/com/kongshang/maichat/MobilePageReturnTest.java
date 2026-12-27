@@ -116,7 +116,7 @@ public class MobilePageReturnTest {
         }
         capture(contacts, "contacts", 430, 820);
         assertEquals(60, contacts.getChildAt(0).getHeight());
-        assertTrue(contacts.getChildAt(1).getHeight() > 60);
+        assertEquals(60, contacts.getChildAt(1).getHeight());
         capture(messages, "messages", 430, 820);
         LinearLayout page = new LinearLayout(host);
         page.setOrientation(LinearLayout.VERTICAL);
@@ -127,7 +127,7 @@ public class MobilePageReturnTest {
         capture(page, "settings", 430, 920);
     }
 
-    @Test public void selectedContactKeepsSyncStatusOutsideTheNameRow() throws Exception {
+    @Test public void selectedContactKeepsNameAndHidesBackgroundSync() throws Exception {
         MainActivity activity = host();
         File dir = new File(activity.getCacheDir(), "contacts-" + System.nanoTime());
         assertTrue(dir.mkdirs());
@@ -151,14 +151,12 @@ public class MobilePageReturnTest {
         AIAssistantActionMenuTest.captureMenu(page, "contacts-sync.png");
         List<View> all = new ArrayList<>();
         visit(page, all);
-        TextView status = (TextView) all.stream().filter(v -> v instanceof TextView
-            && "聊天服务同步中".contentEquals(((TextView) v).getText())).findFirst().get();
-        android.graphics.Rect bounds = new android.graphics.Rect();
-        status.getDrawingRect(bounds);
-        page.offsetDescendantRectToMyCoords(status, bounds);
-        assertEquals(68, bounds.left);
-        assertEquals(61, bounds.top);
-        assertTrue(bounds.bottom <= page.getChildAt(0).getBottom());
+        // Background reconciliation must not add a second line, even on selection.
+        assertEquals(60, page.getChildAt(0).getHeight());
+        assertTrue(all.stream().anyMatch(v -> v instanceof TextView && v.isShown() == page.isShown()
+            && "测试好友".contentEquals(((TextView) v).getText())));
+        assertFalse(all.stream().anyMatch(v -> v instanceof TextView
+            && "聊天服务同步中".contentEquals(((TextView) v).getText())));
     }
 
     @Test public void messageActionsAndGroupedContactsFollowMobileLayout() throws Exception {

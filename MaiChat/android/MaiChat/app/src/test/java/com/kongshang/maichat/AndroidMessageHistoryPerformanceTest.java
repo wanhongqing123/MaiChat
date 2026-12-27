@@ -69,7 +69,7 @@ public class AndroidMessageHistoryPerformanceTest {
                         .replace("tool_card_completed INTEGER NOT NULL DEFAULT 1,", "");
                 }
                 assertFalse(oldSchema.contains("tool_card_"));
-                // 当前 helper 只提供旧列的真实建表约束；必须重建成 v8，不能把 v10 表直接标为 v8。
+                // 当前 helper 只提供旧列的真实建表约束；必须重建成 v8，不能把当前表直接标为 v8。
                 database.execSQL("DROP TABLE messages");
                 database.execSQL("DROP TABLE tool_event_frames");
                 database.execSQL("DROP TABLE tool_scope_cache");
@@ -82,7 +82,10 @@ public class AndroidMessageHistoryPerformanceTest {
             }
             try (AndroidChatHistoryStore upgraded = new AndroidChatHistoryStore(context, name)) {
                 SQLiteDatabase database = upgraded.getReadableDatabase();
-                assertEquals(10, database.getVersion());
+                assertEquals(11, database.getVersion());
+                try (Cursor columns = database.rawQuery("SELECT media_json, recalled FROM group_messages LIMIT 0", null)) {
+                    assertEquals(2, columns.getColumnCount());
+                }
                 assertEquals("retained", upgraded.queryMessages("synthetic-owner", "login-1", query("peer", "common", ""),
                     new CancellationSignal()).rows.get(0).id);
                 assertTrue(explain(database, false).contains("messages_owner_order_idx"));

@@ -419,14 +419,23 @@ async function start() {
       response.end('paired');
       return;
     }
-    if (request.url==='/test/mac-reply-retry') {
-      // Identical committed turn twice, never a model request.
-      const row={id:'msg_retry_'+randomUUID(),role:'assistant',created:Date.now(),
-        completed:Date.now(),active:false,parts:[{id:'p',kind:'text',text:'完成一轮回环测试'}]};
-      for (let i=0;i<2;i++) await call(macToken,'POST','/v1/session-sync/room.live',
-        {session_id:sessionID,messages:[row],permissions:[],questions:[]});
+    if (request.url==='/test/mac-reply-retry' || request.url==='/test/mac-reconnect-step') {
+      // Use a fresh marker to distinguish a real reconnect from a previously
+      // stored fixture response. The ordinary viewer never downloads a remote
+      // transcript. It stores only committed steps delivered to this viewer.
+      const marker=request.url.endsWith('reconnect-step') ? randomUUID() : '';
+      const text=marker ? '回环检查 ' + marker : '完成一轮回环测试';
+      const id='msg_retry_'+randomUUID();
+      const row={id,role:'assistant',created:Date.now(),turnId:id,
+        completed:Date.now(),active:false,parts:[{id:'p',kind:'text',text}],
+        conversation:{ns:'mai.conversation',v:1,kind:'message',id,turnId:id,sessionId:sessionID}};
+      for (let i=0;i<2;i++) {
+        const sent=await call(macToken,'POST','/v1/session-sync/room.live',
+          {session_id:sessionID,messages:[row],permissions:[],questions:[]});
+        if (sent.statusCode!==200) { response.writeHead(sent.statusCode); return response.end('failed'); }
+      }
       response.writeHead(200);
-      return response.end('ok');
+      return response.end(marker || 'ok');
     }
     if (request.url.startsWith('/test/mac-input-control')) {
       const query = new URL(request.url, 'http://localhost').searchParams;

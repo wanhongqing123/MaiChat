@@ -4557,6 +4557,28 @@ final class AIAssistantUITests: XCTestCase {
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
             return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         }
+        // Live room history belongs to the viewer. First receive an owned
+        // step here, then check both retained history and a new live update.
+        func sendStep() async throws -> String {
+            let (data, response) = try await URLSession.shared.data(from:
+                URL(string: "http://127.0.0.1:18190/test/mac-reconnect-step")!)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            let marker = try XCTUnwrap(String(data: data, encoding: .utf8))
+            XCTAssertNotNil(UUID(uuidString: marker))
+            return marker
+        }
+        func verifyStep(_ marker: String) {
+            let rows = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", marker))
+            XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 12))
+            XCTAssertEqual(rows.count, 1)
+        }
+        remote.tap()
+        XCTAssertTrue(app.textViews["ai-composer"].waitForExistence(timeout: 15))
+        let first = try await sendStep()
+        verifyStep(first)
+        app.buttons["对话列表"].tap()
+        XCTAssertTrue(remote.waitForExistence(timeout: 10))
+
         var before = try await fixtureStatus()
         let freshDeadline = Date().addingTimeInterval(20)
         while Date() < freshDeadline &&
@@ -4581,11 +4603,8 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertGreaterThan(after["phoneSocketGeneration"] as? Int ?? 0, initialSocket)
 
         remote.tap()
-        let history = app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS %@", "这条历史来自本机假 Mac Session")
-        ).firstMatch
-        XCTAssertTrue(history.waitForExistence(timeout: 15),
-                      "重连后读取远端历史应先重新登记本机")
+        verifyStep(first)
+        verifyStep(try await sendStep())
         XCTAssertFalse(app.staticTexts["Device presence is required"].exists)
         let recovered = XCTAttachment(screenshot: app.screenshot())
         recovered.name = "remote-history-after-phone-websocket-reconnect"

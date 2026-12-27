@@ -76,6 +76,10 @@ public final class UnifiedIMTest {
         JSONObject owner = fake.getJSONObject("from");
         fake.put("from",fake.getJSONObject("to")).put("to",owner).put("id","answer")
             .put("kind","result").put("replyTo",input.id);
+        // The original input header cannot also identify a desktop result.
+        assertThrows(java.io.IOException.class, () -> StudioFrame.decode(fake,null,false));
+        fake.getJSONObject("conversation").put("kind","result").put("id","answer").put("state","completed");
+        // A correctly framed reply must still be rejected on the wrong route.
         assertFalse(inbox.receive("u","im-D",StudioFrame.decode(fake,null,false),null));
         assertNull(d.room("room").turns.get(0).response);
         assertEquals(0,d.room("room").unread);

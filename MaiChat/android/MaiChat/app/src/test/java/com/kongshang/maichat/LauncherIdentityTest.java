@@ -32,7 +32,10 @@ public class LauncherIdentityTest {
         assertEquals(isolated ? 0 : 1, pm.queryIntentActivities(home, 0).size());
         assertEquals(isolated ? "MaiChat 隔离测试" : "麦作",
             pm.getApplicationLabel(context.getApplicationInfo()).toString());
-        assertTrue(pm.getApplicationIcon(context.getApplicationInfo())
+        // Robolectric's package manager can return its default bitmap.
+        // Verify the merged manifest resource and inflate the actual launcher.
+        assertEquals(R.mipmap.ic_launcher, context.getApplicationInfo().icon);
+        assertTrue(context.getDrawable(context.getApplicationInfo().icon)
             instanceof android.graphics.drawable.AdaptiveIconDrawable);
         // UI instrumentation still launches the real MainActivity explicitly.
         assertTrue(pm.getActivityInfo(new ComponentName(context, MainActivity.class), 0).enabled);

@@ -269,9 +269,14 @@ public final class MaiChatAuthClient {
 
     // 只有显式开启的 Debug 模拟器连接本机假账号服务；普通调试和发布包使用正式地址。
     // 普通 JVM 合同测试没有 Android 设备指纹；缺失值不能触发空指针或被当作模拟器。
-    private static final String BASE_URL = BuildConfig.DEBUG && BuildConfig.USE_LOCAL_UI_AUTH &&
-        Build.FINGERPRINT != null &&
-        (Build.FINGERPRINT.contains("sdk_gphone") || Build.FINGERPRINT.contains("generic"))
+    // Google APIs images identify as sdk_gphone; stock API 35 AOSP images
+    // identify as Android/sdk_phone64_*. Keep all test routes on the same host.
+    private static boolean useLocalEmulator() {
+        String build = Build.FINGERPRINT;
+        return BuildConfig.DEBUG && BuildConfig.USE_LOCAL_UI_AUTH && build != null &&
+            (build.startsWith("Android/sdk_phone64_") || build.contains("sdk_gphone") || build.contains("generic"));
+    }
+    private static final String BASE_URL = useLocalEmulator()
         ? "http://10.0.2.2:18190/v1/" : "https://ichat.life/api/v1/";
     private static final String KEY_ALIAS = "MaiChat.PhoneAuth.Refresh";
     private static final String STORED_REFRESH = "refresh";
@@ -933,8 +938,7 @@ public final class MaiChatAuthClient {
     }
 
     String sessionSyncWebSocketUrl() {
-        if (BuildConfig.DEBUG && BuildConfig.USE_LOCAL_UI_AUTH &&
-            (Build.FINGERPRINT.contains("sdk_gphone") || Build.FINGERPRINT.contains("generic")))
+        if (useLocalEmulator())
             return "wss://localhost:18191/v1/session-sync/ws";
         return "wss://ichat.life/api/v1/session-sync/ws";
     }
@@ -949,8 +953,7 @@ public final class MaiChatAuthClient {
     public synchronized VideoCircleAccess videoCircleAccess() throws Exception {
         if (!hasSession()) return null;
         String token = currentAccessToken();
-        if (BuildConfig.DEBUG && BuildConfig.USE_LOCAL_UI_AUTH &&
-            (Build.FINGERPRINT.contains("sdk_gphone") || Build.FINGERPRINT.contains("generic")))
+        if (useLocalEmulator())
             return new VideoCircleAccess("https://localhost:18444",
                 "https://localhost:18444", token);
         return new VideoCircleAccess("https://ichat.life/api",
@@ -960,8 +963,7 @@ public final class MaiChatAuthClient {
     public synchronized CloudDriveAccess cloudDriveAccess() throws Exception {
         if (!hasSession()) return null;
         String token = currentAccessToken();
-        if (BuildConfig.DEBUG && BuildConfig.USE_LOCAL_UI_AUTH &&
-            (Build.FINGERPRINT.contains("sdk_gphone") || Build.FINGERPRINT.contains("generic")))
+        if (useLocalEmulator())
             return new CloudDriveAccess("https://localhost:18444", token);
         return new CloudDriveAccess("https://ichat.life/api", token);
     }
