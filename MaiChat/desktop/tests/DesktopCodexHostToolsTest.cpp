@@ -85,7 +85,7 @@ struct Fixture {
     bool parallelRead = false;
     std::atomic<bool> foldersFinished{false};
     std::atomic<bool> holdCloud{false}, cloudEntered{false}, cloudCanceled{false};
-    Fixture() {
+    explicit Fixture(bool localCommand = false) {
         auto client = std::make_unique<FakeRemoteIMClient>();
         fake = client.get();
         app = std::make_unique<RemoteIMApplication>(
@@ -140,7 +140,8 @@ struct Fixture {
         picture.fill(Qt::blue);
         picture.save(workspace.filePath("owned.png"));
         QFile environments(home.filePath("environments.toml"));
-        if (environments.open(QIODevice::WriteOnly)) environments.write("default=\"none\"\ninclude_local=false\n");
+        // Only the opt-in command test uses the bundled executor in its temporary workspace.
+        if (!localCommand && environments.open(QIODevice::WriteOnly)) environments.write("default=\"none\"\ninclude_local=false\n");
         QFile config(home.filePath("config.toml"));
         if (config.open(QIODevice::WriteOnly)) config.write("[features]\nrespect_system_proxy=false\n");
     }
@@ -765,6 +766,8 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools_data() {
     QTest::newRow("session-delete-unknown") << "session_delete" << "management-unknown";
     QTest::newRow("session-workspace-current") << "session_set_workspace" << "management-current";
     QTest::newRow("sync-owner") << "maichat_send_text" << "sync";
+    if (!qEnvironmentVariableIsEmpty("MAICHAT_CODEX_TEST_HELPER"))
+        QTest::newRow("sync-owner-command") << "exec_command" << "sync";
     QTest::newRow("sync-owner-stop") << "maichat_send_text" << "sync-stop";
     QTest::newRow("deny-write") << "maichat_send_text" << "deny";
     for (const auto* name : {"session_status", "session_list", "session_history", "session_create"})
@@ -794,7 +797,8 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
     if (mode == "sync-connector-wss") return sharedConnectorOverWss();
     const auto library = qEnvironmentVariable("MAICHAT_CODEX_TEST_LIBRARY");
     if (library.isEmpty()) QSKIP("Requires the actual owned candidate native library");
-    Fixture fixture;
+    const bool nativeCommand = tool == "exec_command";
+    Fixture fixture(nativeCommand);
     QVERIFY(fixture.home.isValid() && fixture.workspace.isValid() && fixture.database.isValid());
     QTRY_VERIFY(fixture.app->localMetadataReady());
     fixture.holdCloud.store(mode == "stop-running");
@@ -898,6 +902,18 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
     }
     if (mode == "large-output") expected = "output_truncated";
     if (mode == "deny") expected = "denied";
+    if (nativeCommand) {
+        // A native command has timing and exit metadata, unlike a host call.
+        // Only print a fixed marker after the same one-time approval.
+#ifdef Q_OS_WIN
+        const QString command = "Write-Output 'owned-command-result'";
+#else
+        const QString command = "printf 'owned-command-result'";
+#endif
+        args = {{"cmd", command}, {"login", false}, {"sandbox_permissions", "require_escalated"},
+                {"justification", "Owned tool detail test"}, {"max_output_tokens", 64}};
+        expected = "owned-command-result";
+    }
     if (mode == "revoke" || mode == "owner-change") expected = "unavailable";
     // Compare the actual Responses request with the MaiAgent registry, not
     // just the names reported by the Codex host before serialization.
@@ -1003,12 +1019,23 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             {"type", "message"},
             {"role", "assistant"},
             {"content", QJsonArray{QJsonObject{{"type", "output_text"}, {"text", "owned-host-finished"}}}}};
-        response.set_content(
-            sse({QJsonObject{{"type", "response.created"}, {"response", QJsonObject{{"id", "owned-final"}}}},
-                 QJsonObject{{"type", "response.output_item.done"}, {"item", item}},
-                 QJsonObject{{"type", "response.completed"}, {"response", QJsonObject{{"id", "owned-final"}}}}})
-                .toStdString(),
-            "text/event-stream");
+        const QJsonObject finalResponse{{"id", "owned-final"}};
+        QJsonArray events{QJsonObject{{"type", "response.created"}, {"response", finalResponse}}};
+        if (nativeCommand) {
+            // Push the original command beyond the first 50-item store page.
+            // Every later item is distinct, with no additional tool calls.
+            for (int index = 0; index < 51; ++index) {
+                auto progress = item;
+                const auto name = QString("owned-progress-%1").arg(index);
+                progress["id"] = name;
+                progress["phase"] = "commentary";
+                progress["content"] = QJsonArray{QJsonObject{{"type", "output_text"}, {"text", name}}};
+                events.append(QJsonObject{{"type", "response.output_item.done"}, {"item", progress}});
+            }
+        }
+        events.append(QJsonObject{{"type", "response.output_item.done"}, {"item", item}});
+        events.append(QJsonObject{{"type", "response.completed"}, {"response", finalResponse}});
+        response.set_content(sse(events).toStdString(), "text/event-stream");
     });
     const auto port = server.bind_to_any_port("127.0.0.1");
     QVERIFY(port > 0);
@@ -1032,6 +1059,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
                       {"model", QJsonObject{{"id", "owned-host-model"},
                                             {"wire_api", "responses"},
                                             {"base_url", QString("http://127.0.0.1:%1/v1").arg(port)}}}};
+    if (nativeCommand) config.options.insert("helper_executable", qEnvironmentVariable("MAICHAT_CODEX_TEST_HELPER"));
     DesktopSessionSyncCoordinator* connectorSync = nullptr;
     if (connector) config.createConnector = [&](const QString& path, auto done) {
         connectorSync->createLocalConnector(path, std::move(done));
@@ -1516,7 +1544,8 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             QVERIFY(QFileInfo(next.path()).isDir());
             return;
         }
-        QTRY_VERIFY_WITH_TIMEOUT(!rooms.value(id).value("permissions").toArray().isEmpty(), 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(!rooms.value(id).value("permissions").toArray().isEmpty() || requests.load() > 1, 15000);
+        QVERIFY(!rooms.value(id).value("permissions").toArray().isEmpty());
         const auto turn = rooms.value(id).value("turnId").toString();
         QVERIFY(!turn.isEmpty());
         const auto permission = rooms.value(id).value("permissions").toArray().first().toObject().value("id").toString();
@@ -1560,34 +1589,60 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             QTRY_COMPARE(stoppedTool(), QStringLiteral("canceled"));
         } else {
             QTRY_VERIFY(sawResult.load());
-            QTRY_VERIFY(!fixture.fake->lastText().isEmpty());
+            QTRY_COMPARE(fixture.fake->lastText().isEmpty(), nativeCommand);
             const auto received = [&] {
                 for (const auto& row : std::as_const(messages))
                     if (QJsonDocument(row).toJson().contains("owned-host-finished")) return true;
                 return false;
             };
             QTRY_VERIFY(received());
+            if (nativeCommand) QTRY_VERIFY(messages.size() > 50);
             // An authenticated viewer can only read a field of a published
             // item. Reading it again after reconnection must not rerun the tool.
-            const auto checkTool = [&] {
+            const auto checkTool = [&](bool cold = false) {
+                const auto wireName = nativeCommand ? "commandExecution" : "maichat_send_text";
                 QJsonObject part;
                 for (const auto& row : std::as_const(messages)) {
                     for (const auto& value : row["parts"].toArray())
-                        if (value.toObject()["tool"] == "maichat_send_text") part = value.toObject();
+                        if (value.toObject()["tool"] == wireName) part = value.toObject();
                 }
                 QVERIFY(part["detailsAvailable"].toBool());
                 QVERIFY(!QJsonDocument(part).toJson().contains("owned-outgoing"));
+                QVERIFY(!QJsonDocument(part).toJson().contains("owned-command-result"));
+                if (nativeCommand) {
+                    QCOMPARE(part["exitCode"].toInt(-1), 0);
+                    QVERIFY(part["durationMs"].isDouble());
+                }
                 QJsonObject query{{"action","get_tool_detail"},{"requestId","read-field"},
                     {"messageId",part["id"]},{"partId",part["id"]},{"detailRevision",part["detailRevision"]},
                     {"field","input"},{"limit",4096},{"offset",0}};
+                if (cold) {
+                    const auto denied = [&](const QString& room, const QJsonObject& invalid) {
+                        const auto ticket = issue(room, invalid);
+                        QTRY_VERIFY(results.contains(ticket));
+                        QVERIFY(!results[ticket]["ok"].toBool());
+                        QVERIFY(!results[ticket].contains("text"));
+                    };
+                    auto stale = query;
+                    stale["detailRevision"] = QString(64, '0');
+                    denied(id, stale);
+                    denied(other, query);
+                    auto incomplete = query;
+                    incomplete.remove("detailRevision");
+                    denied(id, incomplete);
+                    auto late = query;
+                    late["offset"] = 256;
+                    denied(id, late);
+                }
                 const auto input = issue(id,query);
                 QTRY_VERIFY(results.contains(input));
                 QVERIFY2(results[input]["ok"].toBool(), qPrintable(results[input]["error"].toString()));
-                QVERIFY(results[input]["text"].toString().contains("owned-outgoing"));
+                QVERIFY(results[input]["text"].toString().contains(nativeCommand ? "owned-command-result" : "owned-outgoing"));
+                QCOMPARE(results[input]["detailRevision"], part["detailRevision"]);
                 query["field"] = "output";
                 const auto output = issue(id,query);
                 QTRY_VERIFY(results.contains(output));
-                QVERIFY(results[output]["text"].toString().contains("queued"));
+                QVERIFY(results[output]["text"].toString().contains(nativeCommand ? "owned-command-result" : "queued"));
                 query["partId"] = "another";
                 const auto invalid = issue(id,query);
                 QTRY_VERIFY(results.contains(invalid));
@@ -1643,6 +1698,10 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             backend->start();
             QTRY_VERIFY_WITH_TIMEOUT(listed.contains(id) && rooms.contains(id), 15000);
             reopenViewer();
+            // The viewer kept only the original compact card. Opening its
+            // fields on a fresh owner must not start a turn or resend history.
+            checkTool(true);
+            QCOMPARE(sentRows, liveCount);
             QVERIFY(foreground.isEmpty());
             const auto get = issue(id, {{"action", "get_session"}});
             QTRY_COMPARE_WITH_TIMEOUT(results.value(get).value("model").toString(), QString("owned-host-model"), 10000);

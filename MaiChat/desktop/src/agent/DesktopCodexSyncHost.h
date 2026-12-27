@@ -11,6 +11,7 @@
 #include <QTimer>
 #include <QThreadPool>
 #include <QCache>
+#include <optional>
 #include "MaiSessionSchedule.h"
 
 class DesktopCodexBackend;
@@ -112,6 +113,8 @@ private:
     // Only host-projected opaque IDs can select a stored tool. Neither the
     // native IDs nor Core continuation tokens are accepted from the viewer.
     struct ToolTarget { QString turn, item, tool, state, revision; };
+    static std::optional<ToolTarget> nativeToolTarget(const MaiConversationMessage& message, QJsonObject row);
+    void resolveStoredTool(const QString& request, const MaiConversationHistoryResult& page);
     QCache<QString, ToolTarget> nativeTools_{8192};
     QCache<QString, QString> toolCursors_{512};
     QCache<QString, QString> previews_{4 * 1024 * 1024};

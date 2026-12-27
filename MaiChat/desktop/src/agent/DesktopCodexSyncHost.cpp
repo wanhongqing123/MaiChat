@@ -824,18 +824,24 @@ void DesktopCodexSyncHost::handle(const QJsonObject& envelope, Receipt receipt) 
         } else {
             const auto message = payload["messageId"].toString();
             const auto* tool = nativeTools_.object(thread + ":" + message);
-            if (!canShare() || !tool || payload["partId"] != message || limit < 256 ||
+            if (!canShare() || payload["partId"] != message || limit < 256 ||
                 !backend_->runtime_->supportsToolFields())
                 return reject(tr("此工具详情不可用，请重新打开会话"));
-            if (payload.contains("detailRevision") && payload["detailRevision"] != tool->revision)
+            // A cold owner has no cursor or native item binding. Only a
+            // revision-bound first page may reconstruct it from local history.
+            if (!tool && (!message.startsWith("cx") || !payload.contains("detailRevision")))
+                return reject(tr("此工具详情不可用，请重新打开会话"));
+            if (tool && payload.contains("detailRevision") && payload["detailRevision"] != tool->revision)
                 return respond({{"ok",false},{"errorCode","busy"},{"error",tr("详情已更新")}});
-            const auto* cursor = offset ? toolCursors_.object(tool->revision + ":" + field + ":" + QString::number(offset)) : nullptr;
+            const auto* cursor = offset && tool ? toolCursors_.object(tool->revision + ":" + field + ":" + QString::number(offset)) : nullptr;
             if (offset && !cursor)
                 return respond({{"ok",false},{"errorCode","busy"},{"error",tr("请重新读取工具详情")}});
             operation.insert("command", "tool_field");
             operation.insert("sync_read", true);
-            operation.insert("turn_id", tool->turn);
-            operation.insert("item_id", tool->item);
+            if (tool) {
+                operation.insert("turn_id", tool->turn);
+                operation.insert("item_id", tool->item);
+            }
             operation.insert("field", field);
             operation.insert("max_bytes", limit);
             operation.insert("cursor", cursor ? QJsonValue(*cursor) : QJsonValue(QJsonValue::Null));
@@ -933,6 +939,55 @@ void DesktopCodexSyncHost::finish(const QString& id, const QJsonObject& result) 
         sync_.respondToCommand(command.envelope, result);
 }
 
+std::optional<DesktopCodexSyncHost::ToolTarget> DesktopCodexSyncHost::nativeToolTarget(
+        const MaiConversationMessage& message, QJsonObject row) {
+    if (message.parts.size() != 1 || message.parts.front().kind != MaiConversationPartKind::Tool ||
+        message.turnId.empty() || message.id.empty() || row["parts"].toArray().size() != 1)
+        return std::nullopt;
+    // The original store retains whole milliseconds. Use that precision only
+    // for the revision, keeping the finer live duration on the displayed card.
+    auto part = row.value("parts").toArray().first().toObject();
+    if (part.value("durationMs").isDouble()) {
+        part["durationMs"] = qint64(part.value("durationMs").toDouble());
+        row["parts"] = QJsonArray{part};
+    }
+    const auto revision = QString::fromLatin1(QCryptographicHash::hash(
+        QJsonDocument(row).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex());
+    return ToolTarget{text(message.turnId), text(message.id), part["tool"].toString(),
+                      part["state"].toString(), revision};
+}
+
+void DesktopCodexSyncHost::resolveStoredTool(const QString& request, const MaiConversationHistoryResult& page) {
+    auto& command = pending_[request];
+    const auto query = command.envelope["payload"].toObject();
+    const auto messageId = query["messageId"].toString();
+    const auto key = command.room + ":" + messageId;
+    // A live replacement wins if it arrived while the passive read was pending.
+    auto* target = nativeTools_.object(key);
+    if (!target) {
+        for (const auto& message : page.messages) {
+            if (displayId(message) != messageId) continue;
+            const auto stored = nativeToolTarget(message, messageJson(command.room, message));
+            if (!stored || stored->revision != query["detailRevision"].toString())
+                return finish(request, failure(tr("工具详情已失效")));
+            nativeTools_.insert(key, new ToolTarget(*stored));
+            target = nativeTools_.object(key);
+            break;
+        }
+    }
+    if (target) {
+        if (query["detailRevision"] != target->revision)
+            return finish(request, failure(tr("工具详情已失效")));
+        command.operation.insert("turn_id", target->turn);
+        command.operation.insert("item_id", target->item);
+    } else {
+        if (!page.hasMore || page.nextCursor.empty() || command.cursor == text(page.nextCursor))
+            return finish(request, failure(tr("原会话中未找到工具记录")));
+        command.cursor = text(page.nextCursor);
+    }
+    dispatchCommand(request);
+}
+
 void DesktopCodexSyncHost::observe(const QString& thread, const QString& kind, const QString& request,
                                    const std::vector<MaiConversationEvent>& events, const QString& detail) {
     if (shared_.contains(thread) ? !canShare() : !ownerActive()) return;
@@ -946,6 +1001,15 @@ void DesktopCodexSyncHost::observe(const QString& thread, const QString& kind, c
             return finish(request, error);
         }
         if (command.operation["command"] == "tool_field") {
+            if (command.room != thread || !canShare() || !listed_.contains(thread) ||
+                command.login != sync_.localLoginSession_)
+                return finish(request, failure(tr("设备连接已变化")));
+            if (!command.operation.contains("item_id")) {
+                const auto* history = events.size() == 1 ? std::get_if<MaiConversationHistoryResult>(&events.front().body) : nullptr;
+                if (!history || text(history->requestId) != request)
+                    return finish(request, failure(tr("工具详情已失效")));
+                return resolveStoredTool(request, *history);
+            }
             const auto query = command.envelope["payload"].toObject();
             const auto* tool = nativeTools_.object(thread + ":" + query["messageId"].toString());
             const auto* page = events.size() == 1 ? std::get_if<MaiConversationToolPage>(&events.front().body) : nullptr;
@@ -1045,16 +1109,12 @@ void DesktopCodexSyncHost::observe(const QString& thread, const QString& kind, c
             row.insert("parts", *original);
         // Emit only metadata. An explicit same-account disclosure resolves
         // the field from the original store, including after a cold restart.
-        if (!shared_.contains(thread) && backend_ && backend_->runtime_->supportsToolFields() &&
-            message.parts.size() == 1 && message.parts.front().kind == MaiConversationPartKind::Tool &&
-            !message.turnId.empty() && !message.id.empty()) {
+        if (const auto target = nativeToolTarget(message, row);
+            target && !shared_.contains(thread) && backend_ && backend_->runtime_->supportsToolFields()) {
             auto part = row["parts"].toArray().first().toObject();
-            const auto revision = QString::fromLatin1(QCryptographicHash::hash(
-                QJsonDocument(row).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex());
-            nativeTools_.insert(thread + ":" + key, new ToolTarget{text(message.turnId), text(message.id),
-                part["tool"].toString(), part["state"].toString(), revision});
+            nativeTools_.insert(thread + ":" + key, new ToolTarget(*target));
             part["detailsAvailable"] = true;
-            part["detailRevision"] = revision;
+            part["detailRevision"] = target->revision;
             row["parts"] = QJsonArray{part};
         }
         if (auto channel = shared_.value(thread); channel && message.parts.size() == 1 &&
@@ -1272,6 +1332,12 @@ void DesktopCodexSyncHost::dispatchCommand(const QString& id) {
     auto operation = command.operation;
     if (command.resuming) {
         operation = {{"command", "resume"}, {"request_id", id}, {"thread_id", thread}};
+    } else if (operation["command"] == "tool_field" && !operation.contains("item_id")) {
+        // Resolve on the owner without resuming the executor or uploading the
+        // transcript. The original request and its expiry cover every page.
+        operation = {{"command", "sync_history"}, {"request_id", id}, {"thread_id", thread},
+                     {"cursor", command.cursor.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(command.cursor)},
+                     {"limit", 50}};
     } else if (operation["command"] == "agent_command") {
         if (!canShare() || command.friendReceipt) return finish(id, failure(tr("会话已变化")));
         QPointer<DesktopCodexSyncHost> guard(this);
