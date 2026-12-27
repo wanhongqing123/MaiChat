@@ -733,6 +733,25 @@ final class MasterChatStateTests: XCTestCase {
         XCTAssertEqual(pickerState.selectedUserIDs, ["alice", "amy"])
     }
 
+    func testAvatarWatchUpdatesOnlyExistingContactsAndPreservesSelection() throws {
+        var state = MasterChatState(ownerUserID: "owner")
+        try state.upsertContact(userID: "alice", relation: .friend, displayName: "Alice")
+        try state.upsertContact(userID: "bob", relation: .friend, avatarURL: "old")
+        XCTAssertTrue(state.createContactGroup(name: "同事"))
+        XCTAssertTrue(state.setContactGroup(userID: "alice", groupName: "同事"))
+        state.selectPeer(userID: "bob")
+        state.selectGroup(groupID: "project")
+        let urls = ["alice": "new", "bob": "", "removed": "obsolete"]
+        var expected = state.contacts
+        let alice = try XCTUnwrap(expected.firstIndex { $0.userID == "alice" })
+        expected[alice].avatarURL = "new"
+        XCTAssertTrue(state.updateContactAvatars(urls))
+        XCTAssertFalse(state.updateContactAvatars(urls))
+        XCTAssertEqual(state.contacts, expected)
+        XCTAssertEqual(state.selectedPeerID, "bob")
+        XCTAssertEqual(state.selectedGroupID, "project")
+    }
+
     func testContactGroupsRenameDeleteAndPreserveProfileAssignments() throws {
         var state = MasterChatState(ownerUserID: "ios-master")
         XCTAssertTrue(state.createContactGroup(name: " 同事 "))

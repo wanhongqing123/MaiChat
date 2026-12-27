@@ -26,6 +26,8 @@ char* maiim_chat_create(const char* operation, const char* receiver, const char*
                         const char* kind, const char* content);
 // Shared ordinary-message steps. Supply action, message metadata and the
 // last HTTP reply. Results contain no credentials or local filesystem paths.
+// For an isolated local account fixture only, the host may pin the top-level
+// loopback_port to its own object listener. Never derive it from a peer.
 char* maiim_chat_step(const char* request_json);
 void maiim_free(char* result_json);
 void maiim_destroy(MaiIMClient* client);

@@ -60,6 +60,24 @@ int main() {
     assert(file);
     auto upload=parse(c.SendMessage(file));
     auto url="http://127.0.0.1:19000/__test/object/"+std::string(43,'a');
+    // A local account fixture must opt in at the caller boundary. Message
+    // metadata and server replies cannot enable or redirect this transport.
+    const auto download = [&](int localPort) {
+        const auto id = "99999999-9999-4999-8999-999999999999";
+        const J attachment = {{"kind","image"},{"name","test.png"},{"size",42},{"sha256",std::string(64,'a')}};
+        J request = {{"action","download"},
+                     {"message",{{"file_id",id},{"kind","image"},{"attachment",attachment},{"loopback_port",19000}}},
+                     {"reply",{{"read_url",url},{"attachment",attachment},{"loopback_port",19000}}}};
+        if (localPort) request["loopback_port"] = localPort;
+        auto* bytes = maiim_chat_step(request.dump().c_str());
+        assert(bytes);
+        auto result = J::parse(bytes);
+        maiim_free(bytes);
+        return result;
+    };
+    assert(download(0)["error"]=="invalid_url");
+    assert(download(19001)["error"]=="invalid_url");
+    assert(download(19000)["action"]=="GET");
     J plan={{"ok",true},{"upload_url",url},{"file_id","owned-file"},
             {"upload_headers",{{"Content-Type","application/octet-stream"},{"Content-Length","42"},{"x-oss-forbid-overwrite","true"}}}};
     auto put=parse(c.Complete(upload["ticket"],200,plan.dump()));

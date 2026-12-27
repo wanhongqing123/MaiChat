@@ -1085,6 +1085,19 @@ enum MaiChatUITestSupport {
            let password = environment["MAICHAT_LOCAL_UI_PASSWORD"],
            !password.isEmpty,
            let appState = appState {
+            // Keep the pair test off public avatar storage. The list still
+            // needs the real watch event to select either cached image.
+            if phone == "sync-ui-test", environment["MAICHAT_TEST_CHAT_PAIR"] == "1" {
+                let rect = CGRect(x: 0, y: 0, width: 48, height: 48)
+                for (index, color) in [UIColor.red, UIColor.green].enumerated() {
+                    let bytes = UIGraphicsImageRenderer(bounds: rect).pngData { canvas in
+                        color.setFill()
+                        canvas.fill(rect)
+                    }
+                    let url = "https://ichat.life/maichat/avatars/sync-ui-viewer/2026-12-28/505656aa-5c68-4c6c-9cf2-236cf3a0030\(index + 1).png"
+                    RemoteIMAvatarImageStore.shared.store(bytes, for: url)
+                }
+            }
             do {
                 try await appState.loginWithAccountPassword(
                     account: phone, password: password, ageConfirmed: true)

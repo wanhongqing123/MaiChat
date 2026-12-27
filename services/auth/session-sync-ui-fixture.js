@@ -51,9 +51,10 @@ const auth = createAuthService({
   }
 });
 const chatPair = process.env.MAICHAT_TEST_CHAT_PAIR === '1';
+const pairImage = chatPair && require('./fixtures/maiim-device-pair').localImage(port);
 const sync = createSessionSyncService({ db: syncDb,
   ...(chatPair ? {trialAccounts:new Set([accountID,viewerAccountID]),
-    chat:{friendAccess:createFriendAccess(`http://127.0.0.1:${port}`)}} : {}),
+    chat:{storage:pairImage.storage,friendAccess:createFriendAccess(`http://127.0.0.1:${port}`)}} : {}),
   authorize: createAccountAuthorizer(`http://127.0.0.1:${port}`) });
 let macToken;
 let phoneSession;
@@ -424,9 +425,10 @@ async function start() {
   if (login.statusCode !== 200) throw new Error('Could not log in fake Mac');
   macToken = login.body.access_token;
   const pair = chatPair ? await require('./fixtures/maiim-device-pair')({
-    auth,sync,owner:accountID,peer:viewerAccountID,password,macToken
+    auth,sync,owner:accountID,peer:viewerAccountID,password,macToken,image:pairImage
   }) : null;
   const server = http.createServer(async (request, response) => {
+    if (pairImage && pairImage.serve(request,response)) return;
     if (pair && request.url.startsWith('/test/chat-pair/')) {
       response.setHeader('Content-Type','application/json');
       try {

@@ -16,7 +16,7 @@ final class DesktopLoginUITests: XCTestCase {
         struct State: Decodable {
             let started: Bool
             let group_id: String?
-            let delivered, direct, group: Int?
+            let delivered, direct, group, pictures, mediaRead: Int?
         }
         func step(_ action: String) async throws -> State {
             var request = URLRequest(url: URL(string: origin + "chat-pair/" + action)!)
@@ -38,6 +38,7 @@ final class DesktopLoginUITests: XCTestCase {
         let (certificate, _) = try await URLSession.shared.data(from: URL(string: origin + "cert")!)
         let app = XCUIApplication()
         app.launchEnvironment["MAICHAT_IM_TRANSPORT"] = "maiim"
+        app.launchEnvironment["MAICHAT_TEST_CHAT_PAIR"] = "1"
         app.launchEnvironment["MAICHAT_LOCAL_UI_PHONE"] = "sync-ui-test"
         app.launchEnvironment["MAICHAT_LOCAL_UI_PASSWORD"] = "local sync UI test passphrase"
         app.launchEnvironment["MAICHAT_LOCAL_UI_AUTH_PORT"] = "18190"
@@ -106,6 +107,66 @@ final class DesktopLoginUITests: XCTestCase {
             capture("presence-\(index)")
             if index < 2 { _ = try await step(role + (index == 0 ? "-online" : "-offline")) }
         }
+        // Sample the visible row at one pixel per point. Count enough solid
+        // pixels to exclude the small green presence indicator and badges.
+        func avatarVisible(red: Bool) -> Bool {
+            let row = peer.screenshot().image
+            let width = Int(row.size.width), height = Int(row.size.height)
+            guard let image = row.cgImage, width > 0, height > 0,
+                  let canvas = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                      bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                  let pixels = canvas.data?.assumingMemoryBound(to: UInt8.self) else { return false }
+            canvas.draw(image, in: CGRect(origin: .zero, size: row.size))
+            var count = 0
+            for p in stride(from: 0, to: width * height * 4, by: 4) {
+                if pixels[p + (red ? 0 : 1)] > 220 && pixels[p + (red ? 1 : 0)] < 45 && pixels[p + 2] < 45 {
+                    count += 1
+                }
+            }
+            return count > 500
+        }
+        for first in [true, false] {
+            _ = try await step(role + (first ? "-restored" : "-avatar"))
+            let end = ContinuousClock.now + .seconds(24)
+            while !avatarVisible(red: first), ContinuousClock.now < end {
+                try await Task.sleep(for: .milliseconds(600))
+            }
+            capture(first ? "avatar-first" : "avatar-replaced")
+            XCTAssertTrue(avatarVisible(red: first), "联系人列表应在不切页的情况下更新头像")
+        }
+        // Both devices must commit the group image before either one opens it.
+        // A single read then clears the other device's unread badge as well.
+        app.buttons["消息"].tap()
+        XCTAssertTrue(group.waitForExistence(timeout: 10))
+        _ = try await step(role + "-media")
+        await check(group, unread: true)
+        await check(direct, unread: false)
+        _ = try await step(role + "-picture")
+        _ = try await waitForState { $0.pictures == 2 }
+        if role == "ipad" {
+            _ = try await waitForState { $0.mediaRead == 1 }
+            await check(group, unread: false)
+        }
+        group.tap()
+        let photo = app.buttons["remote-im-message-image"]
+        XCTAssertTrue(photo.firstMatch.waitForExistence(timeout: 15))
+        XCTAssertEqual(app.buttons.matching(identifier: "remote-im-message-image").count, 1)
+        XCTAssertFalse(app.staticTexts["图片无法显示"].exists)
+        _ = try await waitForState { $0.mediaRead == 1 }
+        capture("group-image")
+        _ = try await step(role + "-visible")
+        XCTAssertTrue(photo.firstMatch.waitForNonExistence(timeout: 25))
+        app.buttons["返回会话列表"].tap()
+        let recalled = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label CONTAINS %@", "消息已撤回"), object: group)
+        let result = await XCTWaiter.fulfillment(of: [recalled], timeout: 15)
+        XCTAssertEqual(result, .completed, "群图片撤回后不应残留原说明")
+        await check(group, unread: false)
+        group.tap()
+        XCTAssertTrue(app.buttons["返回会话列表"].waitForExistence(timeout: 10))
+        XCTAssertFalse(photo.firstMatch.exists)
+        capture("group-image-recalled")
     }
     #endif
 

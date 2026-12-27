@@ -40,6 +40,9 @@ def run_client(source, role, device):
                if 'Test Case ' in line and TEST.split('/')[-1] in line and ' started.' not in line]
     print(role, *verdict, flush=True)
     if result.returncode or len(verdict) != 1 or ' passed (' not in verdict[0]:
+        for line in result.stdout.splitlines():
+            if 'DesktopLoginUITests.swift:' in line and 'error:' in line:
+                print(role, line.split('DesktopLoginUITests.swift:', 1)[1][:240], flush=True)
         raise RuntimeError(role + ' did not complete the pair test')
 
 

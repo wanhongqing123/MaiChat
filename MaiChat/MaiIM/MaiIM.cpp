@@ -496,7 +496,14 @@ J chatStep(const J& step) {
     m["file_id"]=id;
     if (put && reply.value("uploaded",false)) return {{"action","send"},{"body",m}};
     const auto url=str(reply,put?"upload_url":"read_url");
-    if (!MaiIMClient::resource(url,id,0)) return failure("invalid_url");
+    // Match the Studio transfer adapter's explicit loopback mode. Only the
+    // calling host supplies this option, never the message or HTTP response.
+    int port = 0;
+    if (const auto local = step.find("loopback_port"); local != step.end()) {
+        if (!local->is_number_unsigned() || *local < 1 || *local > 65535) return failure("invalid_url");
+        port = local->get<int>();
+    }
+    if (!MaiIMClient::resource(url,id,port)) return failure("invalid_url");
     const auto& info=m.at("attachment");
     const auto size=info.at("size").get<long long>();
     if (put) {

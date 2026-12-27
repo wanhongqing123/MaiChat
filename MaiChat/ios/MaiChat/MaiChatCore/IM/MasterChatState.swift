@@ -2102,6 +2102,19 @@ public struct MasterChatState: Equatable {
         }
     }
 
+    // A watch snapshot changes only existing contacts. It must never add a
+    // friend, move a person to another group or change the active selection.
+    public mutating func updateContactAvatars(_ urls: [String: String]) -> Bool {
+        var changed = false
+        for index in contacts.indices {
+            guard let url = urls[contacts[index].userID], !url.isEmpty,
+                  contacts[index].avatarURL != url else { continue }
+            contacts[index].avatarURL = url
+            changed = true
+        }
+        return changed
+    }
+
     @discardableResult
     public mutating func createContactGroup(name: String) -> Bool {
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)

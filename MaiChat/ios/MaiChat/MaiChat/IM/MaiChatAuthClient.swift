@@ -1471,6 +1471,12 @@ extension MaiChatAuthClient {
     // object binding and distinguishes a prior acceptance from a new PUT.
     private func chatStep(_ action: String, _ message: [String:Any], _ reply: Data? = nil) throws -> [String:Any] {
         var args: [String:Any] = ["action":action, "message":message]
+        #if DEBUG && targetEnvironment(simulator)
+        // Keep the SDK plan and byte transfer pinned to the same fixture.
+        if usesLocalTestServer, baseURL.host == "127.0.0.1", let port = baseURL.port {
+            args["loopback_port"] = port
+        }
+        #endif
         if let reply { args["reply"] = try JSONSerialization.jsonObject(with: reply) }
         let input = try JSONSerialization.data(withJSONObject: args)
         guard let raw = String(decoding: input, as: UTF8.self).withCString({ maiim_chat_step($0) })

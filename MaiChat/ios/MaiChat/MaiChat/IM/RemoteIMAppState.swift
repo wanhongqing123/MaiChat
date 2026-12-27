@@ -4765,13 +4765,7 @@ extension RemoteIMAppState {
             snapshot: { [weak self] snapshot in
                 guard let self, self.accountAuthenticationGeneration == generation else { return }
                 self.applyPresenceStatusUpdates(snapshot.status)
-                for (id,url) in snapshot.profiles where !url.isEmpty &&
-                    (id == self.masterUserID || self.acceptedFriendIMIDs.contains(id)) &&
-                    url.hasPrefix("https://ichat.life/maichat/avatars/") {
-                    let profile=self.profile(for:id)
-                    guard profile.avatarURL != url else { continue }
-                    self.userProfileByUserID[id] = .init(userID:id,displayName:profile.displayName,avatarURL:url)
-                }
+                self.applyNativeAvatars(snapshot.profiles)
             },
             preferences: { [weak self] rows in
                 guard let self,self.accountAuthenticationGeneration == generation else { return }
@@ -4907,6 +4901,29 @@ extension RemoteIMAppState {
         if groups != unreadCountByGroupID { unreadCountByGroupID = groups }
         for peer in cleared { clearSystemNotification(for: peer) }
         synchronizeSystemNotificationBadge()
+    }
+
+    // Profile sheets read the profile dictionary. The contact list and the
+    // next launch read the contact snapshot. Reconcile both on the same watch
+    // event, without publishing or writing settings on unchanged heartbeats.
+    private func applyNativeAvatars(_ profiles: [String: String]) {
+        let urls = profiles.filter { id, url in
+            (id == masterUserID || acceptedFriendIMIDs.contains(id)) &&
+                url.hasPrefix("https://ichat.life/maichat/avatars/")
+        }
+        guard !urls.isEmpty else { return }
+        var nextProfiles = userProfileByUserID
+        var profileChanged = false
+        for (id, url) in urls where nextProfiles[id]?.avatarURL != url {
+            nextProfiles[id] = .init(userID: id, displayName: profile(for: id).displayName, avatarURL: url)
+            profileChanged = true
+        }
+        var nextChat = chatState
+        let contactsChanged = nextChat.updateContactAvatars(urls)
+        guard profileChanged || contactsChanged else { return }
+        if profileChanged { userProfileByUserID = nextProfiles }
+        if contactsChanged { chatState = nextChat }
+        settingsStore.save(currentStoredSettings())
     }
 
     private func applyChatPreferences(_ rows: [MaiChatAuthClient.ChatPreference]) {
