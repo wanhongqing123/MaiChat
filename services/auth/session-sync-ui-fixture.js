@@ -131,6 +131,16 @@ const messages = [{ id: 'msg_0001', role: 'assistant', created: 1,
   completed: 2, active: false,
   parts: [{ id: 'part_0001', kind: 'text', text: '这条历史来自本机假 Mac Session。' }] }];
 
+// The simulator keeps its local history across runs. Both directions need
+// one ordered ID space, including several inputs accepted in one millisecond.
+let lastMessageTime=0;
+function nextTextRow(role,text) {
+  const created=lastMessageTime=Math.max(Date.now(),lastMessageTime+1);
+  const id='msg_step_'+String(created).padStart(16,'0')+'_'+randomUUID();
+  return {id,role,created,turnId:id,completed:created,active:false,parts:[{id,kind:'text',text}],
+    conversation:{ns:'mai.conversation',v:1,kind:role==='user'?'input':'message',id,turnId:id,sessionId:sessionID}};
+}
+
 async function call(token, method, path, body = {}) {
   if (maiimVersion && method==='POST' && path==='/v1/session-sync/publish') {
     path='/v1/session-sync/room.live';
@@ -264,11 +274,8 @@ async function fakeMacLoop() {
           await call(macToken, 'POST', '/v1/session-sync/ack', { ids: [envelope.id] });
           continue;
         }
-        const id = String(messages.length + 1).padStart(4, '0');
-        messages.push({ id: `msg_${id}`, role: 'user', created: messages.length + 1,
-          completed: messages.length + 2, active: false,
-          parts: [{ id: `part_${id}`, kind: 'text', text }] });
-        const message = messages[messages.length - 1];
+        const message = nextTextRow('user',text);
+        messages.push(message);
         receivedInputs.push({ text, kind:envelope.kind, request_id: envelope.payload.request_id ?? envelope.payload.requestId,
           has_turn_id: Boolean(envelope.payload.turnId), command_id: envelope.client_message_id });
         if (holdInputReceipts) heldInputReceipts.push({ envelope, message });
@@ -436,13 +443,7 @@ async function start() {
       // transcript. It stores only committed steps delivered to this viewer.
       const marker=request.url.endsWith('reconnect-step') ? randomUUID() : '';
       const text=marker ? '回环检查 ' + marker : '完成一轮回环测试';
-      // Session history pages by ordered ID. A random leading UUID could
-      // sort a freshly delivered step behind an earlier run's first page.
-      const created=Date.now();
-      const id='msg_step_'+String(created).padStart(16,'0')+'_'+randomUUID();
-      const row={id,role:'assistant',created,turnId:id,
-        completed:Date.now(),active:false,parts:[{id:'p',kind:'text',text}],
-        conversation:{ns:'mai.conversation',v:1,kind:'message',id,turnId:id,sessionId:sessionID}};
+      const row=nextTextRow('assistant',text);
       for (let i=0;i<2;i++) {
         const sent=await call(macToken,'POST','/v1/session-sync/room.live',
           {session_id:sessionID,messages:[row],permissions:[],questions:[]});

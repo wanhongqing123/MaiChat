@@ -509,6 +509,14 @@ Qt、Android 和 iOS 以 `presence.maiim_version=1` 和 `maiim_actions=1` 声明
 只有完整且编号一致的请求才能提交，连接中断即丢弃半包。协商后的大结果回程复用历史分块的确认窗口。
 [实现和验收边界](../../docs/diagnostics/2026-12-18-maiim-actions.md)
 
+### 同账号会话与工作站事件校验
+
+设备登记中的 `maiim_version` 描述输入与投递能力。应用事件的版本由 `conversation.ns` 和 `conversation.v` 表达，软件版本号不参与路由。参见[公开事件规范](../../MaiChat/Conversation/WIRE.md)。
+
+同账号的实时发布、历史发布和恢复页在写入或转发前校验整批消息。发布携带活动头或者任一行带事件头时，每一行都需要匹配本房间、消息、角色和轮次。工具摘要需要保留调用的实际状态。长文本用逻辑消息 ID，外层分片下标从 0 起算，事件头中的序号从 1 起算。当前轮的活动可以与上一轮的明确结果同时到达，结果按自己的轮次归属。工作站复用相同的身份校验，再比对公开步骤的序号、类型和分片。字段冲突时返回 400，整批不投递。
+
+这项检查约束声明的应用事件。基础会话行没有声明事件头时仍按同账号接口的字段检查，不根据连接成功判断对端是否支持完整的公开步骤。部署 `session-sync-service.js` 和 `studio-maiim.js` 时需同时带上 `maiim-conversation.js`。在本目录执行 `node --test maiim-live.test.js studio.test.js` 可验证两条路径。
+
 ### 按登录设备投递消息和补收离线记录
 
 客户端通过 `presence` 协商 `maiim_sync=1` 和 `maiim_local=1`。保留目录、心跳和账号鉴权。

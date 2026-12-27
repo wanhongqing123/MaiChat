@@ -1,6 +1,7 @@
 'use strict';
 
 const { createHash, randomUUID } = require('node:crypto');
+const { matchesConversation } = require('./maiim-conversation');
 const nodePath = require('node:path');
 const { sessionReceipts } = require('./maiim-session');
 
@@ -30,6 +31,7 @@ function validId(value, max = 128) {
   return typeof value === 'string' && value.length > 0 && value.length <= max &&
     /^[A-Za-z0-9_-]+$/.test(value);
 }
+
 function validTitle(value) {
   return typeof value === 'string' && [...value].length <= 120 &&
     Buffer.byteLength(value, 'utf8') <= 480 &&
@@ -460,18 +462,11 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
     // Forward the application event for the current live room. Room state,
     // recipient filtering and delivery cursors remain owned by the relay.
     const header=body.conversation;
-    if (header?.ns==='mai.conversation' && header.v===1 && header.kind==='activity' &&
-        header.sessionId===body.session_id && header.turnId===(row.turn_id||''))
-      event.body.conversation={ns:'mai.conversation',v:1,kind:'activity',sessionId:body.session_id,
-        turnId:row.turn_id||'',id:row.turn_id||body.session_id,state:row.busy?'running':'idle'};
+    if (header && header.turnId===(row.turn_id||''))
+      event.body.conversation={...header,state:row.busy?'running':'idle'};
     // Idle can also mean reconnect or detach. Only explicit owner facts
     // carry a terminal outcome. Never forward an arbitrary status body.
-    const outcome=body.outcome;
-    if (outcome?.ns==='mai.conversation' && outcome.v===1 && outcome.sessionId===body.session_id &&
-        validId(outcome.id) && outcome.id===outcome.turnId &&
-        ['completed','canceled','error'].includes(outcome.state))
-      event.body.outcome={ns:'mai.conversation',v:1,kind:outcome.state==='error'?'error':'result',
-        sessionId:body.session_id,turnId:outcome.id,id:outcome.id,state:outcome.state};
+    if (body.outcome) event.body.outcome=body.outcome;
     const version=body.delivery;
     if (Number.isSafeInteger(version?.after) && version.after>=0 &&
         Number.isSafeInteger(version.through) && version.through>version.after)
@@ -823,7 +818,8 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
             !Array.isArray(message.parts) ||
             message.parts.some(part => !validRemoteImage(part,principal.slot,body.session_id)) ||
             Buffer.byteLength(JSON.stringify(message)) > MAX_ROOM_MESSAGE_BYTES) ||
-          new Set(body.messages.map(message => message.id)).size !== body.messages.length)
+          new Set(body.messages.map(message => message.id)).size !== body.messages.length ||
+          !matchesConversation(body, validId))
         return reply(400, { error: 'Invalid room messages' });
       if (!currentSession.get(principal.accountId, principal.slot,
         principal.loginSessionId, body.session_id))

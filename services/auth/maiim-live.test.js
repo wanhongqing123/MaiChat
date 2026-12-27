@@ -145,3 +145,70 @@ test('a login receives ordinary and connector messages before first open, includ
   assert.equal((await call(replaced,'sessions')).sessions.some(row=>row.pending_mail),false);
   assert.equal(db.prepare('SELECT count(*) FROM sync_room_messages').pluck().get(),0);
 });
+
+test('a published conversation event must describe the same room, row, turn, tool and fragment',async t=>{
+  const db=openSessionSyncStore(':memory:');
+  t.after(()=>db.close());
+  const service=createSessionSyncService({db,authorize:async h=>h.user});
+  const host={slot:'mac',loginSessionId:'host',accountId:'owned'};
+  const viewer={slot:'ios_phone',loginSessionId:'viewer',accountId:'owned'};
+  const call=(user,action,body)=>service.handle({method:'POST',
+    path:'/v1/session-sync/'+action,headers:{user},body});
+  for(const user of [host,viewer]) {
+    assert.equal((await call(user,'presence',{device_id:user.slot,name:user.slot,maiim_version:1,
+      maiim_all_rooms:1,maiim_mailbox:1,maiim_local:1,maiim_sync:1,maiim_resume:1,
+      sessions:user===host?[{id:'room',title:'room',updated_at:1}]:[]})).statusCode,200);
+  }
+  const received=[];
+  service.observe(viewer,event=>received.push(event));
+  const directory=await service.handle({method:'GET',path:'/v1/session-sync/sessions',headers:{user:viewer}});
+  const {session_epoch}=directory.body.sessions[0];
+  const route={owner_slot:host.slot,owner_login:host.loginSessionId,session_id:'room',session_epoch,mailbox:1};
+  assert.equal((await call(viewer,'room.follow',route)).statusCode,200);
+  const header=(kind,id,extra={})=>({ns:'mai.conversation',v:1,kind,id,sessionId:'room',turnId:'turn',...extra});
+  const body={session_id:'room',turnId:'turn',busy:true,conversation:header('activity','turn',{state:'running',seq:7}),
+    outcome:header('result','prior',{turnId:'prior',state:'canceled'}),
+    permissions:[{id:'permission',conversation:header('approval','permission',{state:'pending'})}],
+    questions:[{id:'question',conversation:header('question','question',{state:'pending'})}],
+    messages:[
+      {id:'first',role:'user',turnId:'turn',parts:[{kind:'text',text:'hello'}],conversation:header('input','first')},
+      {id:'tool',role:'assistant',turnId:'turn',parts:[{kind:'tool',state:'declined'}],
+        conversation:header('tool','tool',{state:'declined'})},
+      {id:'answer_s01',role:'assistant',turnId:'turn',parts:[{kind:'text',text:'part'}],
+        textChunk:{id:'answer',index:1,count:2},conversation:header('message','answer',{fragment:{index:2,count:2}})}
+    ]};
+  for(const [label,edit] of [
+    ['room',b=>b.messages[0].conversation.sessionId='another'],
+    ['row session',b=>b.messages[0].sessionId='another'],
+    ['version',b=>b.messages[1].conversation.v=2],
+    ['kind',b=>b.messages[0].conversation.kind='message'],
+    ['turn',b=>b.messages[0].conversation.turnId='other'],
+    ['id',b=>b.messages[1].conversation.id='other'],
+    ['tool',b=>b.messages[1].conversation.state='completed'],
+    ['fragment',b=>b.messages[2].conversation.fragment.index=1],
+    ['piece count',b=>b.messages[2].conversation.fragment.count=3],
+    ['approval',b=>b.permissions[0].conversation.id='other'],
+    ['question',b=>b.questions[0].conversation.kind='approval'],
+    ['outcome',b=>b.outcome.turnId='turn'],
+    ['result kind',b=>b.outcome.kind='error'],
+    ['sequence',b=>b.conversation.seq=-1],
+    ['missing row header',b=>delete b.messages[1].conversation],
+    ['activity',b=>b.conversation.state='idle']
+  ]) {
+    const invalid=structuredClone(body);
+    edit(invalid);
+    assert.equal((await call(host,'room.live',invalid)).statusCode,400,label);
+  }
+  assert.equal(received.length,0);
+  assert.equal(db.prepare('SELECT count(*) FROM maiim_pending').pluck().get(),0);
+  assert.equal(db.prepare('SELECT busy FROM sync_sessions WHERE session_id=?').pluck().get('room'),0);
+  assert.equal((await call(host,'room.live',body)).statusCode,200);
+  assert.equal(received.length,1);
+  assert.deepEqual(received[0].body.messages,body.messages);
+  assert.deepEqual(received[0].body.conversation,body.conversation);
+  assert.deepEqual(received[0].body.outcome,body.outcome);
+  const replay=await call(viewer,'room.follow',route);
+  // A batch shares a timestamp. Mailbox tie-breaking uses physical row
+  // IDs, while a fragment's public ID still identifies the whole answer.
+  assert.deepEqual(replay.body.mail.messages,[body.messages[2],body.messages[0],body.messages[1]]);
+});

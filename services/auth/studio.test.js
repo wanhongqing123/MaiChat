@@ -238,6 +238,36 @@ test('an imported but never issued workstation still needs fresh phone approval 
   assert.equal(attempts,1);
 });
 
+test('Studio matches tool status and fragment position to the public step before delivery',async t=>{
+  const {call,login}=fixture(t);
+  const phone=await login();
+  const {start,poll}=proof('work-a');
+  const {request_id,display_code}=(await call('studio/request',{...start,maiim_version:1})).body;
+  await call('studio/request/'+request_id,null,phone);
+  await call('studio/approve',{request_id,display_code,maiim_version:1},phone);
+  const {token}=(await call('studio/claim',{...poll,request_id})).body.im;
+  const send=frame=>call('studio/maiim/send',{frame},token);
+  const identity={sessionId:'project',turnId:'input1',id:'step1',seq:1};
+  const step={...identity,messageVersion:1,role:'assistant',created:0,completed:0,active:false,
+    parts:[{kind:'tool',id:'step1',created:0,tool:'commandExecution',state:'declined'}]};
+  const frame={ns:'maistudio.session',v:1,kind:'progress',id:'delivery1',replyTo:'input1',
+    from:{device:'work-a',session:'project'},to:{device:'owner',session:'inbox'},text:JSON.stringify(step),
+    conversation:{...identity,ns:'mai.conversation',v:1,kind:'tool',state:'declined'}};
+  for(const mismatch of [{kind:'message'},{state:'completed'},{turnId:'input2'},{seq:2},
+                         {fragment:{index:1,count:2}},{id:frame.id}]) {
+    assert.equal((await send({...frame,conversation:{...frame.conversation,...mismatch}})).statusCode,400);
+  }
+  assert.equal((await send(frame)).statusCode,200);
+  const fragment={index:1,count:2};
+  const text={...step,seq:2,id:'step2',parts:[{kind:'text',id:'step2',created:0,text:'one'}],fragment};
+  const part={...frame,id:'delivery2',text:JSON.stringify(text),conversation:{...identity,
+    ns:'mai.conversation',v:1,kind:'message',seq:2,id:'step2',fragment}};
+  assert.equal((await send({...part,conversation:{...part.conversation,fragment:{index:2,count:2}}})).statusCode,400);
+  assert.equal((await send(part)).statusCode,200);
+  const inbox=await call('studio/maiim/poll',{},phone);
+  assert.deepEqual(inbox.body.messages.map(row=>row.frame),[frame,part]);
+});
+
 test('MaiIM negotiates per installation, fences tokens and keeps independent login receipts',async t=>{
   const {call,login,imports}=fixture(t);
   const phone=await login(),other=await login('13900000002');

@@ -2,6 +2,7 @@
 // data comes from the account service, never from caller-supplied addresses.
 'use strict';
 const {randomUUID}=require('node:crypto');
+const {matchesStudio}=require('./maiim-conversation');
 const {installDelivery,deliveryQueue}=require('./maiim-delivery');
 const key=value=>typeof value==='string' && /^[A-Za-z0-9_:@.-]{1,96}$/.test(value) &&
   !['.','..','__proto__','prototype','constructor'].includes(value);
@@ -16,6 +17,7 @@ function validFrame(f,attachment) {
       !key(f.id) || typeof f.text!=='string' || !f.text.trim() || Buffer.byteLength(f.text)>8000 ||
       Buffer.byteLength(JSON.stringify(f))>10000 || (f.replyTo!==undefined && !key(f.replyTo)) ||
       ![f.from,f.to].every(a=>human(a)||installation(a))) return false;
+  if (!matchesStudio(f)) return false;
   if (attachment && !['attachment','input'].includes(f.kind)) return false;
   if (['input','list'].includes(f.kind))
     return !human(f.to) && !f.replyTo && (f.kind==='list')===(f.to.session==='catalog');
