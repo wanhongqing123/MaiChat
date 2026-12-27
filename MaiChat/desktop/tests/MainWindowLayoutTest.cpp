@@ -31,6 +31,8 @@
 #include <QDialogButtonBox>
 #include <QRadioButton>
 #include <QLabel>
+#include <QSlider>
+#include "ui/DesktopAudioPlayback.h"
 #include <QListWidget>
 #include <QScrollBar>
 #include <QScopeGuard>
@@ -832,14 +834,30 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
             QCOMPARE(fixture->lastPeer, "ms_win");
             QCOMPARE(fixture->last["to"].toObject()["device"].toString(),"win1");
             // The Studio protocol carries voice metadata in the file name.
-            // This fixture checks the projection, not the platform decoder.
+            // Set a generated 7s AAC fixture for the full decoder check.
+            // Metadata-only runs do not require an encoder on the host.
             const auto voicePath = temp.filePath("studio-voice-7s.m4a");
-            QVERIFY(QFile::copy(path, voicePath));
+            const auto sample = qEnvironmentVariable("MAICHAT_TEST_STUDIO_AAC");
+            QVERIFY(QFile::copy(sample.isEmpty() ? path : sample, voicePath));
             fixture->receive("attachment","fixture","请听这条语音并回复",{},"ms_win","win1",voicePath);
             QTRY_COMPARE(studio->messages().size(), 2);
             const auto audio = studio->messages().last();
             QVERIFY(audio.hasVoice && !audio.hasFile && audio.text.isEmpty());
             QCOMPARE(audio.voice.durationSeconds, 7);
+            if (!sample.isEmpty()) {
+                auto* button = window.findChild<QPushButton*>("messageVoiceButton");
+                auto* player = window.findChild<DesktopAudioPlayback*>("messageAudioPlayback");
+                auto* duration = window.findChild<QLabel*>("messageVoiceDuration");
+                QVERIFY(button && player && duration);
+                QTRY_VERIFY(button->isVisible() && button->isEnabled());
+                QTest::mouseClick(button, Qt::LeftButton);
+                QTRY_VERIFY(player->state() == DesktopAudioPlayback::State::Playing && player->positionUs() > 150000);
+                QVERIFY(!window.findChild<QSlider*>("messageVoiceProgress"));
+                QCOMPARE(duration->text(), QString("0:07"));
+                if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/voice.png"));
+                QTest::mouseClick(button, Qt::LeftButton);
+                QTRY_VERIFY(player->state() == DesktopAudioPlayback::State::Paused);
+            }
             break;
         }
         editor->setPlainText("整理本周进度，列出两个重点。");

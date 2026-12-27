@@ -620,7 +620,12 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
         voiceDuration_ = new QLabel(voiceCard);
         voiceDuration_->setObjectName(QStringLiteral("messageVoiceDuration"));
         UiZoom::setStyle(voiceDuration_, QStringLiteral("color:#737373;font-size: @metadata;"));
-        voiceLine->addWidget(voiceButton, 1);
+        // Let a short recording keep its natural width on a wide desktop.
+        // Captions or permissions can still use the full available row.
+        voiceCard->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+        if (!hasQuote && !hasPermission && !hasAttachmentCaption(message))
+            bubble->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+        voiceLine->addWidget(voiceButton);
         voiceLine->addWidget(voiceDuration_);
         voiceLayout->addLayout(voiceLine);
         voicePlayback_ = new DesktopAudioPlayback(voiceCard);
@@ -648,7 +653,7 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
         connect(voiceButton, &QWidget::customContextMenuRequested, this, [this, voiceButton](const QPoint& position) {
             showMediaMenu(voiceButton, position, MediaKind::Voice);
         });
-        contentRow->addWidget(voiceCard);
+        contentRow->addWidget(voiceCard, 0, outgoing ? Qt::AlignRight : Qt::AlignLeft);
     } else if (message.hasVideo) {
         // 视频气泡：封面 + 中心播放角标，点击开播。封面拿不到（老消息、或生成失败）
         // 时退化成深色底 + 角标，仍然可点——不能因为没有封面就让视频打不开。
