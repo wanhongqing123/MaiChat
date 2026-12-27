@@ -44,7 +44,7 @@ final class StudioRecent {
         title = device.name + " · " + device.sessions.getOrDefault(room.id, room.id);
         for (StudioInbox.Turn turn : room.turns) {
             if (turn.input != null) consider(turn.created, summary(turn.input));
-            consider(turn.answered, turn.response);
+            consider(turn.answered, turn.visibleResponse());
             for (StudioInbox.Shared shared : turn.files) consider(shared.created, summary(shared.frame));
         }
     }

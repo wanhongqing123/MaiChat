@@ -609,7 +609,10 @@ public final class MaiChatAuthClient {
     // Bind every request, including acknowledgements, to the originating login.
     StudioPhone.Mail ordinaryMail(String owner, long generation) {
         return (operation, body) -> {
-            if (!operation.matches("send|poll|ack|defer|upload|download")) throw new IOException("不支持的消息操作");
+            // Closed list for ordinary login and room operations. Studio and relay have separate namespaces.
+            if (!operation.matches("send|poll|ack|defer|upload|download|connect|disconnect|watch|profiles|user-status"
+                    + "|set-avatar|groups|create-group|group-members|invite-members|mute-member|dismiss-group"
+                    + "|preferences|set-preferences|history|recall")) throw new IOException("不支持的消息操作");
             return postIM(owner, generation, "session-sync/im/" + operation, body);
         };
     }

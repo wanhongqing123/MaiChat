@@ -57,7 +57,8 @@ public final class MaiIMAttachmentsTest {
         @Override public void onError(int code,String detail) { result.complete("failed"); }
     }
 
-    @Test public void allDirectMediaUseOneTicketThenOneSendOnTheOriginalOperation() throws Exception {
+    @Test public void directAndGroupMediaUseOneTicketThenOneSendOnTheOriginalOperation() throws Exception {
+        for (boolean group : new boolean[]{false,true})
         for (String kind : new String[]{"image","file","voice","video"}) {
             List<String> calls = new ArrayList<>();
             MaiIMAttachments media = new MaiIMAttachments(paths(), (request, file, valid) -> {
@@ -69,6 +70,8 @@ public final class MaiIMAttachmentsTest {
             MaiIMChat chat = new MaiIMChat("me", (op, body) -> {
                 calls.add(op);
                 assertEquals("stable",body.getString("operation"));
+                assertEquals(group ? "room" : "",body.getString("group_id"));
+                assertEquals(group ? "" : "friend",body.getString("receiver"));
                 assertEquals("说明",body.getString("content"));
                 assertTrue(body.getBoolean("caption_above"));
                 JSONObject meta = body.getJSONObject("attachment");
@@ -86,7 +89,9 @@ public final class MaiIMAttachmentsTest {
             }, media);
             try {
                 Receipt done = new Receipt();
-                chat.sendMessage(draft(kind),done);
+                if (group) chat.sendMessage(new RemoteIMGroupMessage("stable","","room","me","说明",1,
+                    RemoteIMGroupMessage.Status.PENDING).withMedia(draft(kind)),done);
+                else chat.sendMessage(draft(kind),done);
                 assertEquals("sent",done.result.get(3,TimeUnit.SECONDS));
                 assertEquals(java.util.Arrays.asList("upload","PUT","send"),calls);
             } finally { chat.stop(); }
@@ -123,6 +128,8 @@ public final class MaiIMAttachmentsTest {
             return 200;
         },() -> true);
         MaiIMChat chat = new MaiIMChat("me",(op,body)-> {
+            if (op.equals("connect")) return new StudioPhone.Reply(200,new JSONObject().put("ok",true).put("user_id","me"));
+            if (op.equals("preferences")) return new StudioPhone.Reply(200,new JSONObject().put("rooms",new JSONArray()));
             if (op.equals("poll")) return new StudioPhone.Reply(200,new JSONObject().put("messages",new JSONArray().put(message())));
             if (!op.equals("download")) settled.complete(op);
             return new StudioPhone.Reply(200,new JSONObject().put("ok",true));
@@ -146,6 +153,8 @@ public final class MaiIMAttachmentsTest {
         Sink sink = new Sink();
         RemoteIMQuote quote = new RemoteIMQuote("ref","friend","原文","text");
         MaiIMChat chat = new MaiIMChat("me",(op,body)-> {
+            if (op.equals("connect")) return new StudioPhone.Reply(200,new JSONObject().put("ok",true).put("user_id","me"));
+            if (op.equals("preferences")) return new StudioPhone.Reply(200,new JSONObject().put("rooms",new JSONArray()));
             if ("send".equals(op)) {
                 sends.incrementAndGet();
                 returned.put("quote",body.getJSONObject("quote"));
@@ -169,6 +178,36 @@ public final class MaiIMAttachmentsTest {
             assertEquals(quote,sink.incoming.get(3,TimeUnit.SECONDS).quote());
             sink.committed.complete(true);
             assertEquals(1,sends.get());
+        } finally { chat.stop(); }
+    }
+
+    @Test public void groupHistoryDownloadsOnceWithoutDeliveryAck() throws Exception {
+        List<String> calls = new java.util.concurrent.CopyOnWriteArrayList<>();
+        MaiIMAttachments media = new MaiIMAttachments(paths(),(step,file,valid) -> {
+            Files.write(file.toPath(), BYTES); return 200;
+        },()->true);
+        java.util.concurrent.CountDownLatch ready = new java.util.concurrent.CountDownLatch(1);
+        JSONObject row = message().put("group_id","room").put("receiver","");
+        row.remove("delivery_id");
+        MaiIMChat chat = new MaiIMChat("me",(op,body) -> {
+            calls.add(op);
+            JSONObject ok = new JSONObject().put("ok",true).put("user_id","me")
+                .put("rooms",new JSONArray()).put("messages",new JSONArray());
+            if ("poll".equals(op)) ready.countDown();
+            if ("history".equals(op)) {
+                assertEquals("room",body.getString("group_id")); assertEquals(20,body.getInt("count"));
+                assertEquals("earlier",body.getString("before"));
+                ok.put("messages",new JSONArray().put(row)).put("more",true).put("next_cursor","next");
+            }
+            return new StudioPhone.Reply(200,ok);
+        },new Sink(),()->true,call->ticket("GET"),media);
+        try {
+            chat.start(); assertTrue(ready.await(2,TimeUnit.SECONDS));
+            ChatRooms.Page page = chat.history("room","earlier",()->true).get(2,TimeUnit.SECONDS);
+            assertEquals("next",page.before); assertEquals(1,page.messages.size());
+            RemoteIMMessage m = page.messages.get(0).media();
+            assertArrayEquals(BYTES,Files.readAllBytes(new File(m.fileAttachment().localPath()).toPath()));
+            assertFalse(calls.contains("ack")); assertFalse(calls.contains("defer"));
         } finally { chat.stop(); }
     }
 }

@@ -24,7 +24,7 @@ import org.json.JSONObject;
 
 public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
     private static final String DATABASE_NAME = "maichat-history.db";
-    private static final int DATABASE_VERSION = 10;
+    private static final int DATABASE_VERSION = 11;
     private static final String TAG = "MaiChat.im";
     // 筛选和结果必须采用同一份存储元数据语义，旧路径能否恢复不应改变返回的 kind。
     private static final String HISTORY_KIND_SQL = "CASE WHEN m.image_path <> '' THEN 'image'"
@@ -338,6 +338,16 @@ public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
             createToolFrameTable(database);
             version = 10;
         }
+        if (version < 11) {
+            // Older upgrades may already have created the current group table.
+            try (Cursor c = database.rawQuery("SELECT * FROM group_messages LIMIT 0", null)) {
+                if (c.getColumnIndex("media_json") < 0)
+                    database.execSQL("ALTER TABLE group_messages ADD COLUMN media_json TEXT NOT NULL DEFAULT ''");
+                if (c.getColumnIndex("recalled") < 0)
+                    database.execSQL("ALTER TABLE group_messages ADD COLUMN recalled INTEGER NOT NULL DEFAULT 0");
+            }
+            version = 11;
+        }
         if (version != newVersion) {
             // 只有在没有可用迁移路径时才重建。重建会清空用户本地聊天记录，
             // 为了加几列而删历史，这个代价不该由用户承担，所以放在最后一步。
@@ -404,6 +414,7 @@ public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
         database.execSQL("CREATE TABLE IF NOT EXISTS group_messages ("
             + "owner_id TEXT NOT NULL,id TEXT NOT NULL,remote_id TEXT NOT NULL DEFAULT '',"
             + "group_id TEXT NOT NULL,sender_id TEXT NOT NULL,body TEXT NOT NULL,"
+            + "media_json TEXT NOT NULL DEFAULT '',recalled INTEGER NOT NULL DEFAULT 0,"
             + "status TEXT NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(owner_id,id))");
         database.execSQL("CREATE INDEX IF NOT EXISTS group_messages_order_idx ON "
             + "group_messages(owner_id,group_id,created_at DESC,id DESC)");
@@ -481,6 +492,80 @@ public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
         writeGroupMessage(ownerId, message);
     }
 
+    // Persist only media identifiers relative to this app's media root. No download tickets.
+    private String encodeGroupMedia(RemoteIMMessage m) {
+        if (m == null) return "";
+        try {
+            JSONObject data = new JSONObject().put("above",m.captionAbove());
+            String path;
+            if (m.imageAttachment() != null) {
+                RemoteIMImageAttachment a = m.imageAttachment(); path = a.localPath();
+                data.put("type","image").put("size",a.sizeBytes()).put("w",a.width()).put("h",a.height());
+            } else if (m.voiceAttachment() != null) {
+                RemoteIMVoiceAttachment a = m.voiceAttachment(); path = a.localPath();
+                data.put("type","voice").put("seconds",a.durationSeconds());
+            } else if (m.fileAttachment() != null) {
+                RemoteIMFileAttachment a = m.fileAttachment(); path = a.localPath();
+                data.put("type","file").put("size",a.sizeBytes()).put("name",a.fileName()).put("mime",a.mimeType());
+            } else if (m.videoAttachment() != null) {
+                RemoteIMVideoAttachment a = m.videoAttachment(); path = a.localPath();
+                data.put("type","video").put("size",a.sizeBytes()).put("w",a.width()).put("h",a.height())
+                    .put("seconds",a.durationSeconds()).put("cover",mediaPaths.toStoredPath(a.coverPath()));
+            } else throw new IllegalArgumentException("Missing group media");
+            String relative = mediaPaths.toStoredPath(path);
+            if (relative.isEmpty()) throw new IllegalArgumentException("Invalid group media path");
+            return data.put("path", relative).toString();
+        } catch (org.json.JSONException malformed) { throw new IllegalArgumentException(malformed); }
+    }
+
+    // A recall can arrive before its original. Keep a durable tombstone under
+    // the same receipt ID and never delete a file shared by another message.
+    RemoteIMMessage recallDirect(String owner, String peer, String remote, String sender, long time) {
+        if (remote.isEmpty() || peer.isEmpty() || (!owner.equals(sender) && !peer.equals(sender)))
+            throw new IllegalArgumentException("Invalid recall scope");
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransactionNonExclusive();
+        try {
+            String id = java.util.UUID.randomUUID().toString();
+            try (Cursor row = db.rawQuery("SELECT id,created_at,from_id FROM messages WHERE owner_id=? AND peer_id=? AND remote_id=?",
+                    new String[]{owner,peer,remote})) {
+                if (row.moveToFirst()) {
+                    if (!sender.equals(row.getString(2))) throw new IllegalArgumentException("Wrong recall sender");
+                    id = row.getString(0); time = row.getLong(1);
+                }
+            }
+            boolean self = owner.equals(sender);
+            RemoteIMMessage removed = new RemoteIMMessage(id, remote, sender, self ? peer : owner, "消息已撤回",
+                self ? RemoteIMMessage.Direction.OUTGOING : RemoteIMMessage.Direction.INCOMING,
+                self ? RemoteIMMessage.Status.SENT : RemoteIMMessage.Status.RECEIVED, time,
+                null,null,null,null,RemoteIMOrigin.HUMAN);
+            upsertMessage(owner, removed);
+            db.setTransactionSuccessful();
+            return removed;
+        } finally { db.endTransaction(); }
+    }
+
+    RemoteIMGroupMessage recallGroup(String owner, String group, String remote, String sender, long time) {
+        if (group.isEmpty() || remote.isEmpty() || sender.isEmpty()) throw new IllegalArgumentException();
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransactionNonExclusive();
+        try {
+            String id = null;
+            try (Cursor c = db.rawQuery("SELECT id,created_at,sender_id FROM group_messages WHERE owner_id=? AND group_id=? AND remote_id=?",
+                    new String[]{owner,group,remote})) {
+                if (c.moveToFirst()) {
+                    if (!sender.equals(c.getString(2))) throw new IllegalArgumentException("Wrong recall sender");
+                    id = c.getString(0); time = c.getLong(1);
+                }
+            }
+            RemoteIMGroupMessage removed = new RemoteIMGroupMessage(id,remote,group,sender,"",time,
+                owner.equals(sender) ? RemoteIMGroupMessage.Status.SENT : RemoteIMGroupMessage.Status.RECEIVED).recalledCopy();
+            if (writeGroupMessage(owner,removed)<0) throw new IllegalStateException("Recall not stored");
+            db.setTransactionSuccessful();
+            return removed;
+        } finally { db.endTransaction(); }
+    }
+
     private long writeGroupMessage(String ownerId, RemoteIMGroupMessage message) {
         ContentValues values = new ContentValues();
         values.put("owner_id", clean(ownerId));
@@ -491,6 +576,8 @@ public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
         values.put("body", message.text());
         values.put("status", message.status().name());
         values.put("created_at", message.createdAtMillis());
+        values.put("recalled", message.recalled() ? 1 : 0);
+        values.put("media_json", encodeGroupMedia(message.media()));
         return getWritableDatabase().insertWithOnConflict("group_messages", null, values,
             SQLiteDatabase.CONFLICT_REPLACE);
     }
@@ -502,7 +589,7 @@ public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
 
     public List<RemoteIMGroupMessage> loadGroupSummaries(String ownerId) {
         List<RemoteIMGroupMessage> result = new ArrayList<>();
-        String sql = "SELECT id,remote_id,group_id,sender_id,body,status,created_at "
+        String sql = "SELECT id,remote_id,group_id,sender_id,body,status,created_at,media_json,recalled "
             + "FROM group_messages WHERE owner_id=? AND id IN "
             + "(SELECT id FROM group_messages AS recent WHERE recent.owner_id=? "
             + "AND recent.group_id=group_messages.group_id ORDER BY created_at DESC,id DESC LIMIT 1)";
@@ -524,7 +611,7 @@ public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
             args.add(String.valueOf(beforeTime)); args.add(String.valueOf(beforeTime)); args.add(beforeId);
         }
         try (Cursor cursor = getReadableDatabase().query("group_messages",
-            new String[]{"id","remote_id","group_id","sender_id","body","status","created_at"},
+            new String[]{"id","remote_id","group_id","sender_id","body","status","created_at","media_json","recalled"},
             where,args.toArray(new String[0]),null,null,"created_at DESC,id DESC",
             String.valueOf(Math.max(1, Math.min(limit, 100))))) {
             while (cursor.moveToNext()) result.add(groupMessage(cursor));
@@ -533,12 +620,37 @@ public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
         return result;
     }
 
-    private static RemoteIMGroupMessage groupMessage(Cursor cursor) {
+    private RemoteIMGroupMessage groupMessage(Cursor cursor) {
         RemoteIMGroupMessage.Status status;
         try { status = RemoteIMGroupMessage.Status.valueOf(cursor.getString(5)); }
         catch (RuntimeException ignored) { status = RemoteIMGroupMessage.Status.RECEIVED; }
-        return new RemoteIMGroupMessage(cursor.getString(0), cursor.getString(1),
+        RemoteIMGroupMessage row = new RemoteIMGroupMessage(cursor.getString(0), cursor.getString(1),
             cursor.getString(2), cursor.getString(3), cursor.getString(4),cursor.getLong(6),status);
+        if (cursor.getInt(8) != 0) return row.recalledCopy();
+        String raw = cursor.getString(7);
+        if (raw == null || raw.isEmpty()) return row;
+        try {
+            JSONObject media = new JSONObject(raw);
+            String path = mediaPaths.toAbsolutePath(media.getString("path"));
+            if (path.isEmpty()) return row;
+            RemoteIMImageAttachment image = null;
+            RemoteIMVideoAttachment video = null;
+            RemoteIMVoiceAttachment voice = null;
+            RemoteIMFileAttachment file = null;
+            switch (media.getString("type")) {
+                case "image": image = new RemoteIMImageAttachment(path, media.getInt("w"), media.getInt("h"), media.getLong("size")); break;
+                case "file": file = new RemoteIMFileAttachment(path, media.getString("name"), media.getString("mime"), media.getLong("size")); break;
+                case "voice": voice = new RemoteIMVoiceAttachment(path, media.getInt("seconds")); break;
+                case "video": video = new RemoteIMVideoAttachment(path, mediaPaths.toAbsolutePath(media.optString("cover")),
+                    media.getInt("seconds"), media.getInt("w"), media.getInt("h"), media.getLong("size")); break;
+                default: return row;
+            }
+            RemoteIMMessage body = new RemoteIMMessage(row.id(),row.remoteId(),row.senderId(),row.groupId(),row.text(),
+                status == RemoteIMGroupMessage.Status.RECEIVED ? RemoteIMMessage.Direction.INCOMING : RemoteIMMessage.Direction.OUTGOING,
+                RemoteIMMessage.Status.valueOf(status.name()),row.createdAtMillis(),image,voice,file,video,RemoteIMOrigin.HUMAN);
+            body.setCaptionAbove(media.optBoolean("above"));
+            return row.withMedia(body);
+        } catch (org.json.JSONException | IllegalArgumentException invalid) { return row; }
     }
 
     public List<String> loadContactGroups(String ownerId) {

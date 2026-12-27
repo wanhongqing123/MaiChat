@@ -12,6 +12,19 @@ public final class RemoteIMGroupMessage {
     private final String text;
     private final long createdAtMillis;
     private Status status;
+    // Use the ordinary attachment model and original path ownership rules for all four media kinds.
+    private RemoteIMMessage media;
+    private boolean recalled;
+
+    RemoteIMGroupMessage withMedia(RemoteIMMessage value) { media = value; return this; }
+    RemoteIMMessage media() { return media; }
+    boolean recalled() { return recalled; }
+    RemoteIMGroupMessage recalledCopy() {
+        RemoteIMGroupMessage result = new RemoteIMGroupMessage(id, remoteId, groupId, senderId,
+            "消息已撤回", createdAtMillis, status);
+        result.recalled = true;
+        return result;
+    }
 
     public RemoteIMGroupMessage(String id, String remoteId, String groupId, String senderId,
                                 String text, long createdAtMillis, Status status) {

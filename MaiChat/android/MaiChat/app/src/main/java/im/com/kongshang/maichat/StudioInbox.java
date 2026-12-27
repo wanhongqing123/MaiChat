@@ -31,11 +31,19 @@ final class StudioInbox {
 
     static final class Turn {
         final StudioFrame input;
+        final StudioCommentary commentary = new StudioCommentary();
         final List<Shared> files = new ArrayList<>();
         StudioFiles upload;
         String status, response;
         long created = System.currentTimeMillis(), answered;
         String responseId;
+        String longItem;
+        String visibleResponse() {
+            if (longItem == null) return response;
+            for (StudioCommentary.Paragraph p : commentary.complete())
+                if (longItem.equals(p.key)) return p.body;
+            return "正在接收长答复…";
+        }
         Turn(StudioFrame input) {
             this.input = input;
             status = input == null ? "电脑分享" : "发送中";
@@ -253,7 +261,14 @@ final class StudioInbox {
                 break;
             default:
                 Turn turn = room == null ? null : room.find(f.replyTo);
-                if (turn == null || turn.response != null) return false;
+                if (turn == null) return false;
+                // Progress can be delivered after the terminal result. Insert
+                // the complete paragraph before that result without reopening it.
+                if (f.commentary != null) {
+                    if (!turn.commentary.add(f.commentary)) return false;
+                    break;
+                }
+                if (turn.response != null) return false;
                 switch (f.kind) {
                     case "receipt":
                         if (turn.status.equals("发送中") || turn.status.equals("已发送，等待回执")
@@ -273,6 +288,11 @@ final class StudioInbox {
                         turn.status = "result".equals(f.kind) ? "已完成" : "失败";
                         turn.response = f.text;
                         turn.responseId = f.id;
+                        // Only an exact result marker refers to a separate final
+                        // paragraph. Ordinary replies can contain the same text.
+                        if ("result".equals(f.kind) && "已完成（长答复见分段消息）".equals(f.text)
+                                && f.id.startsWith("end-final-") && f.id.length() > "end-final-".length())
+                            turn.longItem = f.id.substring("end-".length());
                         turn.answered = created;
                         if (visible != room) room.unread++;
                         break;

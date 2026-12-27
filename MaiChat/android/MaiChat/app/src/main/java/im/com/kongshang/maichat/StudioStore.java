@@ -51,6 +51,10 @@ final class StudioStore implements AutoCloseable {
             if (c.getColumnIndex("created") < 0)
                 db.execSQL("ALTER TABLE events ADD COLUMN created INTEGER NOT NULL DEFAULT 0");
         }
+        try (Cursor c = db.rawQuery("SELECT * FROM events LIMIT 0", null)) {
+            if (c.getColumnIndex("commentary") < 0) db.execSQL("ALTER TABLE events ADD COLUMN commentary TEXT");
+        }
+        db.execSQL("CREATE INDEX IF NOT EXISTS progress_items ON events(scope,session,commentary)");
         String[] cutoff = {Long.toString(System.currentTimeMillis())};
         try (Cursor c = db.rawQuery("SELECT folder FROM events WHERE expires<=? AND folder IS NOT NULL", cutoff)) {
             while (c.moveToNext()) {
@@ -86,10 +90,38 @@ final class StudioStore implements AutoCloseable {
 
     private static final String MATCH = "scope=? AND session=? AND id=? AND outgoing=?";
 
+    private static String itemKey(StudioFrame frame) {
+        return frame.replyTo + "/" + frame.commentary.item;
+    }
+
     boolean committed(String scope, StudioFrame frame, boolean outgoing) {
-        try (Cursor c = db.rawQuery("SELECT 1 FROM events WHERE " + MATCH, keys(scope, frame, outgoing))) {
-            return c.moveToFirst();
+        try (Cursor c = db.rawQuery("SELECT frame FROM events WHERE " + MATCH, keys(scope, frame, outgoing))) {
+            if (c.moveToFirst()) {
+                if (frame.commentary != null) {
+                    try {
+                        JSONObject old = new JSONObject(c.getString(0));
+                        if (!frame.replyTo.equals(old.optString("replyTo")) || !frame.text.equals(old.optString("text")))
+                            throw new IllegalStateException("Conflicting progress receipt");
+                    } catch (org.json.JSONException bad) { throw new IllegalStateException(bad); }
+                }
+                return true;
+            }
         }
+        // A transport retry may get a new envelope ID. Validate its original
+        // ordinal against committed progress before treating it as a duplicate.
+        StudioCommentary.Piece piece = frame.commentary;
+        if (piece != null) try (Cursor rows = db.rawQuery(
+                "SELECT frame FROM events WHERE scope=? AND session=? AND commentary=?",
+                new String[]{scope,frame.session,itemKey(frame)})) {
+            while (rows.moveToNext()) {
+                StudioCommentary.Piece old = StudioCommentary.Piece.parse(new JSONObject(rows.getString(0)).getString("text"));
+                if (old == null || old.parts != piece.parts || old.seq != piece.seq
+                        || old.part == piece.part && !piece.text.equals(old.text))
+                    throw new IllegalStateException("Conflicting progress chunk");
+                if (old.part == piece.part) return true;
+            }
+        } catch (IOException | org.json.JSONException bad) { throw new IllegalStateException(bad); }
+        return false;
     }
 
     void save(String scope, long expires, JSONObject data, Entry entry) throws Exception {
@@ -102,6 +134,7 @@ final class StudioStore implements AutoCloseable {
         values.put("status", entry.status);
         values.put("expires", expires);
         values.put("created", entry.created);
+        if (entry.frame.commentary != null) values.put("commentary",itemKey(entry.frame));
         if (entry.original != null) {
             entry.original.verify();
             values.put("folder", entry.original.original.getParentFile().getName());

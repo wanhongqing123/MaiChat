@@ -27,6 +27,7 @@ public final class RemoteIMSessionController {
         void onStateChanged();
         void onError(String message);
         default void onActivityChanged(String peerId) { }
+        default void onGroupArrival(RemoteIMGroupMessage message) { }
 
         default void onNewIncomingMessage(
             RemoteIMMessage message,
@@ -306,7 +307,7 @@ public final class RemoteIMSessionController {
         this.client = clients.ordinary(applicationContext, events);
         this.chat = ChatTransport.UNAVAILABLE;
         this.groupCreation = new RemoteIMGroupCreationCoordinator((name,members,completion) ->
-            client.createGroup(name,members,new RemoteIMClient.GroupCreationCompletion() {
+            createOnRoute(name,members,new RemoteIMClient.GroupCreationCompletion() {
                 @Override public void onCreated(RemoteIMGroup group,boolean activated,
                                                  String activationError) {
                     runOnMain(() -> completion.onCreated(group,activated,activationError));
@@ -397,6 +398,8 @@ public final class RemoteIMSessionController {
     // and worker, never the previous account’s pending sends or receipts.
     private void retireChat() {
         ++chatEpoch;
+        historyBefore.clear();
+        roomConnectionFailed = false;
         SessionRelay previous = relay;
         relay = null;
         if (previous != null) previous.close();
@@ -908,7 +911,7 @@ public final class RemoteIMSessionController {
         AccountRequest request = new AccountRequest(scope, canceled,
             error -> completion.onFinished(null, error));
         runOnMain(() -> {
-            if (!request.isCurrent() || !client.isLoggedInAs(request.imUser)) {
+            if (!request.isCurrent() || !profileReady(request.imUser)) {
                 request.cancelOnMain("请等待当前账号 IM 登录后再更新头像"); return;
             }
             if (avatarRequest != null) {
@@ -921,12 +924,11 @@ public final class RemoteIMSessionController {
                     if (!request.isCurrent()) throw new IOException("账号已变化");
                     String avatar = avatarUploadOperation.upload(source, request.account,
                         request.authGeneration,
-                        () -> request.isCurrent() && client.isLoggedInAs(request.imUser), request::attach);
-                    if (!request.isCurrent() || !client.isLoggedInAs(request.imUser))
+                        () -> request.isCurrent() && profileReady(request.imUser), request::attach);
+                    if (!request.isCurrent() || !profileReady(request.imUser))
                         throw new IOException("账号已变化");
                     String confirmedUrl = avatar;
-                    client.setSelfAvatar(request.imUser, avatar, request::isCurrent,
-                        request::accountIdentityIsCurrent, request::sdkSending,
+                setAvatarOnRoute(request, avatar,
                         new RemoteIMClient.OperationCompletion() {
                             @Override public void onSuccess() {
                                 request.confirmAvatar(() -> {
@@ -1064,10 +1066,113 @@ public final class RemoteIMSessionController {
 
     public RemoteIMGroup group(String groupId) { return groupsById.get(clean(groupId)); }
 
-    // Group directory operations still belong to the account provider.
+    ChatRooms rooms() { return chat == null ? null : chat.rooms(); }
+
+    ChatRooms.Flags roomFlags(boolean group, String id) {
+        ChatRooms r = rooms();
+        return r == null ? ChatRooms.Flags.NONE : r.flags(group, id);
+    }
+
+    private boolean profileReady(String user) {
+        return rooms() == null ? client.isLoggedInAs(user)
+            : chat.ready() && user.equals(settings.loginUserId());
+    }
+
+    private void setAvatarOnRoute(AccountRequest request, String url, RemoteIMClient.OperationCompletion done) {
+        ChatRooms route = rooms();
+        if (route == null) {
+            client.setSelfAvatar(request.imUser, url, request::isCurrent,
+                request::accountIdentityIsCurrent, request::sdkSending, done);
+            return;
+        }
+        request.sdkSending();
+        route.avatar(url, request::isCurrent).whenComplete((unused, failure) -> {
+            if (failure == null && route == rooms() && request.accountIdentityIsCurrent()) done.onSuccess();
+            else done.onError(-1, "头像更新未确认");
+        });
+    }
+
+    private void createOnRoute(String name, List<String> members, RemoteIMClient.GroupCreationCompletion done) {
+        ChatRooms route = rooms();
+        if (route == null) { client.createGroup(name, members, done); return; }
+        route.create(name, members).whenComplete((group, failure) -> {
+            if (failure == null && route == rooms()) done.onCreated(group, true, null);
+            else done.onError(-1, "建群未确认，请刷新群列表");
+        });
+    }
+
+    private void joinedOnRoute(RemoteIMClient.GroupsCompletion done) {
+        ChatRooms route = rooms();
+        if (route == null) { client.joinedGroups(done); return; }
+        route.groups().whenComplete((groups, failure) -> {
+            if (failure == null && route == rooms()) done.onSuccess(groups);
+            else done.onError(-1, "群列表不可用");
+        });
+    }
+
+    void editRoom(java.util.concurrent.CompletableFuture<Void> request, Runnable applied) {
+        ChatRooms route = rooms();
+        int generation = accountGeneration;
+        request.whenComplete((unused, failure) -> runOnMain(() -> {
+            if (destroyed || generation != accountGeneration || route != rooms()) return;
+            if (failure != null) { reportError("操作未确认，请刷新会话后查看"); return; }
+            if (applied != null) applied.run();
+            notifyStateChanged();
+        }));
+    }
+
+    // Both the local confirmation and a later server event use the same
+    // replacement transaction. Replays cannot create extra unread bubbles.
+    void recall(String peer, String group, String id, long created) {
+        ChatRooms route = rooms();
+        long now = System.currentTimeMillis();
+        if (route == null || id.isEmpty() || created > now || now - created > 120000) {
+            reportError("仅能撤回两分钟内本人已发送的消息"); return;
+        }
+        String self = chatState.ownerUserId();
+        editRoom(route.recall(id), () -> events.recall(self, peer, group, id, self, created,
+            () -> rooms() == route && !destroyed).whenComplete((ok, failure) -> {
+                if (failure != null && rooms() == route) reportError("撤回已确认，正在等待本地记录更新");
+            }));
+    }
+
+    private boolean roomConnectionFailed;
+    private final Map<String,String> historyBefore = new HashMap<>();
+
+    private void loadRemoteGroupPage(ChatRooms route, String group, boolean initial, String owner,
+            int generation, int request, java.util.concurrent.atomic.AtomicBoolean cancellation) {
+        String before = initial ? "" : historyBefore.getOrDefault(group, "");
+        java.util.function.BooleanSupplier current = () -> !cancellation.get() && !destroyed && route == rooms();
+        route.history(group, before, current).whenComplete((page, error) -> {
+            if (!current.getAsBoolean()) return;
+            if (error != null) {
+                loadCachedGroupMessages(group, initial, owner, generation, request, cancellation);
+                return;
+            }
+            enqueueIO(() -> {
+                try {
+                    // History has no delivery_id. Never ACK it, create unread
+                    // counters or resurrect a recalled row from an older page.
+                    for (RemoteIMGroupMessage m : page.messages) {
+                        if (!current.getAsBoolean()) return;
+                        if (m.recalled()) historyStore.recallGroup(owner, group, m.remoteId(), m.senderId(), m.createdAtMillis());
+                        else historyStore.insertIncomingGroup(owner, m);
+                    }
+                    runOnMain(() -> {
+                        if (!current.getAsBoolean() || generation != accountGeneration
+                                || groupPageRequests.getOrDefault(group, 0) != request) return;
+                        historyBefore.put(group, page.before);
+                        loadCachedGroupMessages(group, initial, owner, generation, request, cancellation);
+                    });
+                } catch (RuntimeException e) { failGroupPage(group, owner, generation, request, cancellation, e); }
+            });
+        });
+    }
+
     boolean groupSendReady() { return productionMode && !requiresLogin() && chat.ready(); }
 
     public boolean groupTransportReady() {
+        if (rooms() != null) return productionMode && !requiresLogin() && chat.ready();
         return productionMode && !requiresLogin()
             && connectionState == RemoteIMClient.ConnectionState.CONNECTED
             && client.isLoggedIn();
@@ -1080,6 +1185,7 @@ public final class RemoteIMSessionController {
     }
 
     private void refreshGroupSenderNames(List<RemoteIMGroupMessage> messages) {
+        if (rooms() != null) return;
         if (!productionMode || connectionState != RemoteIMClient.ConnectionState.CONNECTED) return;
         List<String> missing = new ArrayList<>();
         for (RemoteIMGroupMessage message : messages) {
@@ -1150,7 +1256,7 @@ public final class RemoteIMSessionController {
         int generation = accountGeneration;
         int request = ++groupMembershipRequest;
         String owner = chatState.ownerUserId();
-        client.joinedGroups(new RemoteIMClient.GroupsCompletion() {
+        joinedOnRoute(new RemoteIMClient.GroupsCompletion() {
             @Override public void onSuccess(List<RemoteIMGroup> groups) {
                 runOnMain(() -> {
                     if (generation != accountGeneration || request != groupMembershipRequest
@@ -1167,12 +1273,15 @@ public final class RemoteIMSessionController {
                     groupsById.keySet().removeIf(groupId -> !joined.contains(groupId));
                     groupMessagesById.keySet().removeIf(groupId -> !joined.contains(groupId));
                     unreadByGroupId.keySet().removeIf(groupId -> !joined.contains(groupId));
+                    historyBefore.keySet().retainAll(joined);
+                    for (String pending : new ArrayList<>(loadingGroupIds))
+                        if (!joined.contains(pending)) cancelGroupPage(pending);
                     if (!joined.contains(visibleGroupId)) visibleGroupId = "";
                     List<RemoteIMGroup> snapshot = new ArrayList<>(groupsById.values());
                     enqueueIO(() -> historyStore.replaceGroups(owner, snapshot));
                     notifyStateChanged();
-                    // Membership refresh changes directory metadata only. Message
-                    // history belongs to the application database and is read on demand.
+                    // Only opening a conversation requests history. Membership
+                    // refresh itself never triggers attachment downloads.
                 });
             }
             @Override public void onError(int code, String message) {
@@ -1211,8 +1320,19 @@ public final class RemoteIMSessionController {
 
     public RemoteIMGroupMessage sendGroupText(String groupId, String text,
                                                GroupSendCompletion completion) {
+        return sendGroup(groupId, text, null, completion);
+    }
+
+    RemoteIMGroupMessage sendGroupMedia(String groupId, RemoteIMMessage media) {
+        if (rooms() == null || media == null || !media.fromUserId().equals(chatState.ownerUserId())
+                || !groupId.equals(media.toUserId())) return null;
+        return sendGroup(groupId, media.text(), media, null);
+    }
+
+    private RemoteIMGroupMessage sendGroup(String groupId, String text, RemoteIMMessage media,
+                                             GroupSendCompletion completion) {
         String id = clean(groupId), body = clean(text);
-        if (!groupsById.containsKey(id) || body.isEmpty() || !groupSendReady()) {
+        if (!groupsById.containsKey(id) || (media == null && body.isEmpty()) || !groupSendReady()) {
             reportError("群聊未连接或消息为空");
             if (completion != null) completion.onFinished(null,"群聊未连接或消息为空");
             return null;
@@ -1220,7 +1340,7 @@ public final class RemoteIMSessionController {
         int generation = accountGeneration;
         String owner = chatState.ownerUserId();
         RemoteIMGroupMessage queued = new RemoteIMGroupMessage(null, "", id, owner,
-            body, System.currentTimeMillis(), RemoteIMGroupMessage.Status.PENDING);
+            body, System.currentTimeMillis(), RemoteIMGroupMessage.Status.PENDING).withMedia(media);
         if (completion != null) groupSendWaiters.put(queued.id(),completion);
         mergeGroupMessage(queued);
         persistGroupMessage(queued);
@@ -1301,10 +1421,10 @@ public final class RemoteIMSessionController {
         groupPageCancellations.put(id, cancellation);
         loadingGroupIds.add(id);
         notifyStateChanged();
-        // Online and offline UI/host reads share the existing local worker and
-        // keyset. SDK live/offline delivery and send receipts still write this
-        // database; reading history never starts a second transport history path.
-        loadCachedGroupMessages(id, initial, owner, generation, request, cancellation);
+        ChatRooms route = rooms();
+        if (route != null && chat.ready() && (initial || !historyBefore.getOrDefault(id, "").isEmpty()))
+            loadRemoteGroupPage(route, id, initial, owner, generation, request, cancellation);
+        else loadCachedGroupMessages(id, initial, owner, generation, request, cancellation);
     }
 
     private void loadCachedGroupMessages(String groupId, boolean initial, String owner,
@@ -1330,7 +1450,7 @@ public final class RemoteIMSessionController {
                 // Sender profiles remain metadata refreshes, independent of the
                 // local page receipt and never a source of message history.
                 refreshGroupSenderNames(page);
-                hasEarlierByGroupId.put(groupId,page.size() == 20);
+                hasEarlierByGroupId.put(groupId,page.size() == 20 || !historyBefore.getOrDefault(groupId, "").isEmpty());
                 notifyStateChanged();
                 finishGroupHistoryWaiters(groupId,null);
             });
@@ -1357,9 +1477,13 @@ public final class RemoteIMSessionController {
     private boolean mergeGroupMessage(RemoteIMGroupMessage incoming) {
         List<RemoteIMGroupMessage> messages = groupMessagesById.computeIfAbsent(incoming.groupId(),
             ignored -> new ArrayList<>());
-        for (RemoteIMGroupMessage current : messages) {
+        for (int i = 0; i < messages.size(); i++) {
+            RemoteIMGroupMessage current = messages.get(i);
             if (current.id().equals(incoming.id()) || (!incoming.remoteId().isEmpty()
-                && incoming.remoteId().equals(current.remoteId()))) return false;
+                    && incoming.remoteId().equals(current.remoteId()))) {
+                if (incoming.recalled()) messages.set(i,incoming);
+                return false;
+            }
         }
         messages.add(incoming);
         messages.sort((left,right) -> {
@@ -1390,14 +1514,22 @@ public final class RemoteIMSessionController {
     }
 
     public RemoteIMClient.ConnectionState connectionState() {
+        if (rooms() != null) return chat.ready() ? RemoteIMClient.ConnectionState.CONNECTED
+            : roomConnectionFailed ? RemoteIMClient.ConnectionState.FAILED : RemoteIMClient.ConnectionState.CONNECTING;
         return connectionState;
     }
 
     public String connectionDetail() {
+        if (rooms() != null) return chat.ready() ? "消息已连接" : "正在重连";
         return connectionDetail;
     }
 
     public void retryConnection() {
+        if (rooms() != null && !chat.ready()) {
+            roomConnectionFailed = false;
+            rooms().reconnect();
+            return;
+        }
         if (productionMode && !requiresLogin()
             && connectionState != RemoteIMClient.ConnectionState.CONNECTING)
             connect();
@@ -1407,6 +1539,7 @@ public final class RemoteIMSessionController {
         if (!productionMode || destroyed) return;
         appForeground = foreground;
         if (studio != null) studio.foreground(foreground);
+        if (foreground && rooms() != null && !chat.ready()) rooms().reconnect();
         scheduleSessionValidation();
     }
 
@@ -1731,7 +1864,7 @@ public final class RemoteIMSessionController {
                         persistContact(contact);
                         added.add(userId);
                     }
-                    if (!added.isEmpty()) refreshContactMetadata(added);
+                    if (rooms() != null || !added.isEmpty()) refreshContactMetadata(added);
                     notifyStateChanged();
                 });
             } catch (Exception failure) {
@@ -2571,7 +2704,14 @@ public final class RemoteIMSessionController {
     }
 
     private void refreshContactMetadata(List<String> userIds) {
-        if (!productionMode || userIds == null || userIds.isEmpty()) return;
+        if (!productionMode || userIds == null || (rooms() == null && userIds.isEmpty())) return;
+        if (rooms() != null) {
+            List<String> visible = new ArrayList<>();
+            for (RemoteIMContact item : chatState.contacts())
+                if (acceptedFriendUserIds.contains(item.userId())) visible.add(item.userId());
+            rooms().observe(visible);
+            return;
+        }
         client.refreshProfiles(userIds);
         client.refreshAndSubscribePresence(userIds);
     }
@@ -2881,7 +3021,7 @@ public final class RemoteIMSessionController {
         if (!knownContact) {
             refreshContactMetadata(Collections.singletonList(incoming.fromUserId()));
         }
-        if (wasInserted) {
+        if (wasInserted && !roomFlags(false, incoming.fromUserId()).muted) {
             listener.onNewIncomingMessage(
                 message,
                 visibleConversationUserId.equals(incoming.fromUserId())
@@ -3000,13 +3140,81 @@ public final class RemoteIMSessionController {
         if (requiresLogin() || !owner.equals(chatState.ownerUserId()) || !mergeGroupMessage(message)) return;
         if (!persisted) persistGroupMessage(message);
         refreshGroupSenderNames(Collections.singletonList(message));
-        if (!message.senderId().equals(owner) && !message.groupId().equals(visibleGroupId))
+        if (!message.senderId().equals(owner) && !message.groupId().equals(visibleGroupId)) {
             unreadByGroupId.put(message.groupId(), groupUnreadCount(message.groupId()) + 1);
+            if (listener != null && rooms() != null && !roomFlags(true, message.groupId()).muted)
+                listener.onGroupArrival(message);
+        }
         if (!groupsById.containsKey(message.groupId())) refreshJoinedGroups();
         notifyStateChanged();
     }
 
     private final class ClientListener implements RemoteIMClient.Listener {
+        @Override public void onChatConnection(ChatRooms route, boolean online) {
+            runOnMain(() -> {
+                if (destroyed || rooms() != route) return;
+                roomConnectionFailed = !online;
+                if (online) {
+                    refreshAcceptedFriends();
+                    refreshContactMetadata();
+                    refreshJoinedGroups();
+                    AvatarImageLoader.beginConnection();
+                } else presenceByUserId.clear();
+                notifyStateChanged();
+            });
+        }
+        @Override public void onRoomChanges(ChatRooms route) {
+            runOnMain(() -> { if (!destroyed && route == rooms()) notifyStateChanged(); });
+        }
+        @Override public void onDirectory(ChatRooms route, Map<String,String> avatars,
+                Map<String,RemoteIMClient.PresenceStatus> states) {
+            runOnMain(() -> {
+                if (destroyed || rooms() != route || !chat.ready()) return;
+                String self = chatState.ownerUserId();
+                boolean changed = false;
+                for (RemoteIMContact old : new ArrayList<>(chatState.contacts())) {
+                    String id = old.userId();
+                    if (!acceptedFriendUserIds.contains(id)) continue;
+                    if (states.containsKey(id) && presenceByUserId.put(id,states.get(id)) != states.get(id))
+                        changed = true;
+                    if (avatars.containsKey(id) && !old.avatarUrl().equals(avatars.get(id))) {
+                        RemoteIMContact update = chatState.replaceAvatar(id, avatars.get(id));
+                        if (update != null) {
+                            persistContact(update);
+                            if (!update.avatarUrl().isEmpty()) AvatarImageLoader.prefetch(update.avatarUrl());
+                            changed = true;
+                        }
+                    }
+                }
+                if (avatars.containsKey(self) && avatarRequest == null && !avatars.get(self).equals(selfAvatarUrl)) {
+                    installSelfProfile(self, selfProfile().displayName(), avatars.get(self));
+                    changed = true;
+                }
+                if (changed) notifyStateChanged();
+            });
+        }
+        @Override public java.util.concurrent.CompletableFuture<Boolean> recall(String owner, String peer,
+                String group, String id, String sender, long time, java.util.function.BooleanSupplier current) {
+            return java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                if (!current.getAsBoolean() || peer.isEmpty() == group.isEmpty()) return false;
+                if (group.isEmpty()) {
+                    RemoteIMMessage removed = historyStore.recallDirect(owner, peer, id, sender, time);
+                    runOnMain(() -> {
+                        if (!current.getAsBoolean() || !owner.equals(chatState.ownerUserId())) return;
+                        if (!chatState.enrichPersistedMessage(removed)) chatState.addRestoredMessage(removed);
+                        notifyStateChanged();
+                    });
+                } else {
+                    RemoteIMGroupMessage removed = historyStore.recallGroup(owner,group,id,sender,time);
+                    runOnMain(() -> {
+                        if (!current.getAsBoolean() || !owner.equals(chatState.ownerUserId())) return;
+                        mergeGroupMessage(removed);
+                        notifyStateChanged();
+                    });
+                }
+                return current.getAsBoolean();
+            }, ioExecutor);
+        }
         @Override public void unavailable(String message) { reportError(message); }
 
         @Override public java.util.concurrent.CompletableFuture<Boolean> persist(
@@ -3052,6 +3260,7 @@ public final class RemoteIMSessionController {
         }
 
         @Override public void onSelfProfileUpdated(RemoteIMClient.SelfProfile profile) {
+            if (rooms() != null) return;
             final int generation = accountGeneration;
             runOnMain(() -> {
                 if (generation != accountGeneration || requiresLogin() ||
@@ -3083,7 +3292,7 @@ public final class RemoteIMSessionController {
                     restoreToolHistory();
                     final int generation = accountGeneration;
                     final String owner = settings.loginUserId();
-                    client.getSelfProfile(owner,
+                    if (rooms() == null) client.getSelfProfile(owner,
                         () -> !destroyed && generation == accountGeneration &&
                             owner.equals(settings.loginUserId()),
                         new RemoteIMClient.SelfProfileCompletion() {
@@ -3200,6 +3409,7 @@ public final class RemoteIMSessionController {
                 if (destroyed || requiresLogin() || generation != accountGeneration
                     || !owner.equals(chatState.ownerUserId())) return;
                 selfProfileState.activate(owner, nickname());
+                if (rooms() != null) return;
                 for (RemoteIMContact contact : contacts) {
                     // SDK 回调排队到 main 期间也可能完成头像写入，故应用前再次核对读代际。
                     if (contact != null && owner.equals(contact.userId()) && client != null
@@ -3225,7 +3435,7 @@ public final class RemoteIMSessionController {
         @Override
         public void onPresenceUpdated(Map<String, RemoteIMClient.PresenceStatus> statuses) {
             runOnMain(() -> {
-                presenceByUserId.putAll(statuses);
+                if (rooms() == null) presenceByUserId.putAll(statuses);
                 notifyStateChanged();
             });
         }

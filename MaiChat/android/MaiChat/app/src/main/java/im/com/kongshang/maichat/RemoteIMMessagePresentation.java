@@ -36,7 +36,19 @@ final class RemoteIMMessagePresentation {
         List<MessagePresentation.Block> blocks = new ArrayList<>();
         boolean outgoing = owner.equals(message.senderId());
         if (!outgoing) blocks.add(new MessagePresentation.Metadata("sender:" + message.id(), source, senderName));
-        blocks.add(new MessagePresentation.Text("body:" + message.id(), source, 0, message.text(), false, false));
+        // Adapt the group envelope, then use the ordinary renderer for attachments,
+        // caption placement, original-file names and playable voice durations.
+        MessagePresentation content = null;
+        RemoteIMMessage media = message.media();
+        if (media != null) {
+            RemoteIMMessage typed = new RemoteIMMessage(message.id(), message.remoteId(), message.senderId(),
+                message.groupId(), media.text(), outgoing ? RemoteIMMessage.Direction.OUTGOING : RemoteIMMessage.Direction.INCOMING,
+                RemoteIMMessage.Status.valueOf(message.status().name()), message.createdAtMillis(), media.imageAttachment(),
+                media.voiceAttachment(), media.fileAttachment(), media.videoAttachment(), RemoteIMOrigin.HUMAN);
+            typed.setCaptionAbove(media.captionAbove());
+            content = project(scope, typed, null, null, null, id -> senderName, message.text());
+            blocks.addAll(content.blocks);
+        } else blocks.add(new MessagePresentation.Text("body:" + message.id(), source, 0, message.text(), false, false));
         EnumMap<MessagePresentation.Action, Boolean> actions = new EnumMap<>(MessagePresentation.Action.class);
         // The ordinary group-send API has no quote field. The common menu must
         // not invent a private-message/SDK target for a group source.
@@ -48,7 +60,8 @@ final class RemoteIMMessagePresentation {
             + "\n时间：" + message.createdAtMillis() + "\n内容：\n" + message.text();
         return new MessagePresentation(scope, source, message.id(), message.createdAtMillis(), outgoing ? MessagePresentation.Direction.OUTGOING
             : MessagePresentation.Direction.INCOMING, delivery, blocks, actions, message.text(), info,
-            new MessagePresentation.Forward(Collections.singletonList(new MessagePresentation.ForwardPart(message.text(), null))), true);
+            content != null ? content.forward :
+                new MessagePresentation.Forward(Collections.singletonList(new MessagePresentation.ForwardPart(message.text(), null))), true);
     }
     static MessagePresentation project(MessagePresentation.Scope scope, RemoteIMMessage message,
             RemoteIMApprovalDisplayPolicy.State approval, RemoteIMToolCard card,

@@ -53,6 +53,18 @@ public class StudioInboxTest {
             (dest,done) -> fail("The reducer must not start downloads"));
     }
 
+    @Test public void lateCommentaryIsAcceptedAfterFinalButInvalidPartsAreRejected() throws Exception {
+        StudioFrame input = StudioFrame.input("a","s","start",null);
+        StudioInbox.Turn turn = new StudioInbox.Turn(input);
+        a.room("s").turns.add(turn);
+        assertTrue(reply("im-a",frame("a","s","final","result",input.id,"final answer")));
+        JSONObject piece = new JSONObject().put("state","commentary").put("itemId","item_a").put("text","step");
+        assertTrue(reply("im-a",frame("a","s","late","progress",input.id,piece.toString())));
+        assertEquals("final answer",turn.response);
+        assertThrows(java.io.IOException.class, () -> text(frame("a","s","invalid","progress",input.id,
+            piece.put("part",1).toString())));
+    }
+
     @Test public void catalogOnlyCommitsOnMatchingEndAndExpires() throws Exception {
         StudioFrame request = a.list();
         JSONObject sent = new JSONObject(new String(request.encode(),StandardCharsets.UTF_8));
@@ -173,5 +185,42 @@ public class StudioInboxTest {
         assertFalse(StudioRoutes.selected("", "maiim"));
         assertFalse(StudioRoutes.selected("maiim", "tencent"));
         assertFalse(StudioRoutes.selected("tencent", "maiim"));
+    }
+
+    private JSONObject comment(String envelope, String reply, String item, int seq, int part, int parts, String text)
+            throws Exception {
+        JSONObject data = new JSONObject().put("state","commentary").put("itemId",item).put("text",text)
+            .put("seq",seq).put("part",part).put("parts",parts);
+        return frame("a","s",envelope,"progress",reply,data.toString());
+    }
+
+    @Test public void longAnswerEndBeforePartsShowsPendingThenOnlyCompleteBody() throws Exception {
+        StudioFrame input = StudioFrame.input("a","s","start",null);
+        StudioInbox.Turn turn = new StudioInbox.Turn(input);
+        a.room("s").turns.add(turn);
+        assertTrue(reply("im-a",frame("a","s","end-final-abc123","result",input.id,"已完成（长答复见分段消息）")));
+        assertEquals("正在接收长答复…",turn.visibleResponse());
+        assertTrue(reply("im-a",comment("p2",input.id,"final-abc123",3,2,2,"下文")));
+        assertTrue(reply("im-a",comment("p2copy",input.id,"final-abc123",3,2,2,"下文")));
+        assertFalse(reply("im-a",comment("conflict",input.id,"final-abc123",3,2,2,"冲突")));
+        assertTrue(turn.commentary.complete().isEmpty());
+        assertTrue(reply("im-a",comment("p1",input.id,"final-abc123",3,1,2,"上文")));
+        assertEquals("上文下文",turn.visibleResponse());
+        assertTrue(reply("im-a",comment("step",input.id,"normal",1,1,1,"第一段")));
+        assertEquals("第一段",turn.commentary.complete().get(0).body);
+        assertEquals(2,turn.commentary.complete().size());
+        assertEquals(1,a.room("s").unread);
+        assertEquals("上文下文",new StudioRecent(a,a.room("s")).preview);
+    }
+
+    @Test public void shortResultRequiresBothMarkerIdAndExactText() throws Exception {
+        for (String id : new String[]{"normal","end-final-abc123"}) {
+            StudioFrame input = StudioFrame.input("a","s","start",null);
+            StudioInbox.Turn turn = new StudioInbox.Turn(input);
+            a.room("s").turns.add(turn);
+            String value = id.startsWith("end") ? "真实答复" : "已完成（长答复见分段消息）";
+            assertTrue(reply("im-a",frame("a","s",id,"result",input.id,value)));
+            assertEquals(value,turn.visibleResponse());
+        }
     }
 }

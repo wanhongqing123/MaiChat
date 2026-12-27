@@ -16,6 +16,7 @@ final class StudioFrame {
     private static final Pattern RESERVED = Pattern.compile("(?i)(con|aux|nul|prn|com[1-9]|lpt[1-9])(\\..*)?");
     final String device, session, id, kind, text, replyTo;
     final Attachment file;
+    final StudioCommentary.Piece commentary;
 
     static final class Attachment {
         final String name, kind;
@@ -65,6 +66,8 @@ final class StudioFrame {
         this.text = text;
         this.replyTo = replyTo;
         this.file = file;
+        // Reject malformed or unbounded chunks before a delivery can be acknowledged.
+        commentary = "progress".equals(kind) ? StudioCommentary.Piece.parse(text) : null;
     }
 
     static StudioFrame list(String device) throws IOException {

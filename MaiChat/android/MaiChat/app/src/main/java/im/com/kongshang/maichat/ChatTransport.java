@@ -17,6 +17,8 @@ public interface ChatTransport {
         @Override public boolean ready() { return false; }
     };
     default boolean ready() { return true; }
+    // Optional capabilities are bound to the same ordinary login as send/poll.
+    default ChatRooms rooms() { return null; }
     // Relay packets have a separate C2C ingress. A missing handler must not
     // acknowledge them, render their JSON or retry through a different SDK.
     default void sendRelay(String owner, String peer, String id, String payload,
@@ -45,6 +47,12 @@ public interface ChatTransport {
         default CompletableFuture<Boolean> persist(String owner, RemoteIMGroupMessage group, BooleanSupplier current) {
             return CompletableFuture.completedFuture(false);
         }
+        default void onChatConnection(ChatRooms owner, boolean online) {}
+        default void onRoomChanges(ChatRooms owner) {}
+        default void onDirectory(ChatRooms owner, java.util.Map<String,String> avatars,
+                java.util.Map<String,RemoteIMClient.PresenceStatus> status) {}
+        default CompletableFuture<Boolean> recall(String login, String peer, String group, String id,
+                String sender, long created, BooleanSupplier current) { return CompletableFuture.completedFuture(false); }
         default void unavailable(String message) {}
     }
     void sendMessage(RemoteIMMessage draft, RemoteIMClient.SendCompletion done);

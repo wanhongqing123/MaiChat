@@ -21,6 +21,8 @@ public class TencentIMToolIngressTest {
         AtomicReference<Object[]> received = new AtomicReference<>();
         TencentIMClient.Listener listener = (TencentIMClient.Listener) Proxy.newProxyInstance(
             TencentIMClient.Listener.class.getClassLoader(), new Class<?>[]{TencentIMClient.Listener.class}, (p,m,args) -> {
+                // Java proxies do not inherit the default ordinary-routing predicate.
+                if (m.getName().equals("acceptsOrdinary")) return true;
                 if (m.getName().equals("onIncomingToolFrame")) received.set(args);
                 if (m.getName().equals("onIncomingMessage")) ordinary.incrementAndGet();
                 if (m.getName().equals("persistRawMetadata")) persistence.incrementAndGet();
@@ -47,6 +49,8 @@ public class TencentIMToolIngressTest {
         AtomicInteger captured = new AtomicInteger(), delivered = new AtomicInteger();
         TencentIMClient.Listener listener = (TencentIMClient.Listener) Proxy.newProxyInstance(
             TencentIMClient.Listener.class.getClassLoader(), new Class<?>[]{TencentIMClient.Listener.class}, (p,m,args) -> {
+                // Java proxies do not inherit the default ordinary-routing predicate.
+                if (m.getName().equals("acceptsOrdinary")) return true;
                 if (m.getName().equals("captureToolFrameGuard")) { captured.incrementAndGet(); return (java.util.function.BooleanSupplier) current::get; }
                 if (m.getName().equals("onIncomingToolFrame")) delivered.incrementAndGet();
                 return null;
@@ -74,6 +78,8 @@ public class TencentIMToolIngressTest {
         AtomicInteger epoch = new AtomicInteger(), delivered = new AtomicInteger();
         TencentIMClient.Listener listener = (TencentIMClient.Listener) Proxy.newProxyInstance(
             TencentIMClient.Listener.class.getClassLoader(), new Class<?>[]{TencentIMClient.Listener.class}, (p,m,args) -> {
+                // Java proxies do not inherit the default ordinary-routing predicate.
+                if (m.getName().equals("acceptsOrdinary")) return true;
                 if (m.getName().equals("captureToolFrameGuard")) {
                     int captured = epoch.get(); return (java.util.function.BooleanSupplier) () -> epoch.get() == captured;
                 }

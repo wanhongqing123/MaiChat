@@ -76,6 +76,18 @@ public final class ChatState {
         contacts.add(contact.withGroupName(groupName));
     }
 
+    // A confirmed empty URL removes an old avatar; an omitted profile never calls this.
+    RemoteIMContact replaceAvatar(String userId, String url) {
+        for (int i = 0; i < contacts.size(); ++i) {
+            RemoteIMContact old = contacts.get(i);
+            if (!old.userId().equals(userId)) continue;
+            RemoteIMContact changed = new RemoteIMContact(userId, old.displayName(), url, old.groupName());
+            contacts.set(i,changed);
+            return changed;
+        }
+        return null;
+    }
+
     public RemoteIMContact setContactDisplayName(String userId, String displayName) {
         for (int index = 0; index < contacts.size(); index += 1) {
             RemoteIMContact current = contacts.get(index);

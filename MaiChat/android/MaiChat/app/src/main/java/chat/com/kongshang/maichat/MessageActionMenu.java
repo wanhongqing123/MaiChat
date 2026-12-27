@@ -42,6 +42,8 @@ final class MessageActionMenu implements AutoCloseable {
         add(card, value, binding, targetBlockKey, actions, MessagePresentation.Action.FORWARD, "转发");
         add(card, value, binding, targetBlockKey, actions, MessagePresentation.Action.COPY_BODY, "复制消息内容");
         add(card, value, binding, targetBlockKey, actions, MessagePresentation.Action.COPY_INFO, "复制完整信息");
+        if (value.enabled(MessagePresentation.Action.RECALL))
+            add(card, value, binding, targetBlockKey, actions, MessagePresentation.Action.RECALL, "撤回");
         if (value.actions.containsKey(MessagePresentation.Action.SAVE_MEDIA))
             add(card, value, binding, targetBlockKey, actions, MessagePresentation.Action.SAVE_MEDIA, "保存到相册");
         if (value.actions.containsKey(MessagePresentation.Action.SHARE_MEDIA))

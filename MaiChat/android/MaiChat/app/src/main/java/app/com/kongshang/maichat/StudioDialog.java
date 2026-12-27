@@ -307,8 +307,12 @@ final class StudioDialog extends Dialog {
             if (turn.input != null)
                 message(turn.input.id, StudioRecent.caption(turn.input), turn.upload, true,
                     turn.created, StudioRecent.seconds(turn.input), "发送失败".equals(turn.status));
+            if (turn.input != null) for (StudioCommentary.Paragraph paragraph : turn.commentary.complete()) {
+                if (paragraph.key.equals(turn.longItem)) continue;
+                message("commentary/" + turn.input.id + "/" + paragraph.key, paragraph.body, null, false, 0, 0, false);
+            }
             if (turn.response != null)
-                message(turn.responseId, turn.response, null, false, turn.answered, 0, "失败".equals(turn.status));
+                message(turn.responseId, turn.visibleResponse(), null, false, turn.answered, 0, "失败".equals(turn.status));
             for (StudioInbox.Shared share : turn.files) {
                 if (share.local != null)
                     message(share.frame.id, StudioRecent.caption(share.frame), share.local, false,

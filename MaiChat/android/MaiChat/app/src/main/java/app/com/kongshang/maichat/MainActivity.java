@@ -150,6 +150,11 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     private static final String TAG = "MaiChat.notify";
     private static final String MESSAGE_CHANNEL_ID = "maichat-new-messages";
     private static final String MESSAGE_GROUP_KEY = "maichat-private-messages";
+    private static final String EXTRA_NOTIFICATION_GROUP = "notification-group-id";
+    private static final String EXTRA_NOTIFICATION_OWNER = "notification-owner";
+    private static final int PICK_GROUP_MEDIA = 1652;
+    private String pickedGroup;
+    private ChatRooms pickedRoute;
     private static final String EXTRA_NOTIFICATION_PEER = "notification-peer-user-id";
 
     private RemoteIMSessionController session;
@@ -372,6 +377,8 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     private LinearLayout currentConversationRows;
     private long renderedConversationFingerprint;
     private String pendingNotificationPeerUserId = "";
+    private String pendingNotificationOwner;
+    private boolean pendingNotificationGroup;
     private volatile boolean activityInForeground;
     private int sessionUnread;
     private static final String SESSION_ALERT = "maichat-session-summary";
@@ -699,6 +706,8 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                 showInitialLogin = true;
             } else if (!session.isRestoringAccount() && !loginSubmitting) {
                 showInitialLogin = false;
+                // A group notification can be tapped before the roster arrives.
+                openPendingNotificationConversationIfPossible();
             }
             renderPreservingInput();
         });
@@ -725,14 +734,31 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         RemoteIMMessage message,
         boolean conversationVisible
     ) {
-        if (destroyed || message == null) return;
+        if (destroyed || message == null || session.roomFlags(false,message.fromUserId()).muted) return;
         MaiChatPreferences.MessageNotificationState queued = MaiChatPreferences.messageNotificationState(this);
-        runOnUiThread(() -> showNewMessageNotification(message, queued));
+        runOnUiThread(() -> showNewMessageNotification(message, queued, ""));
+    }
+
+    @Override public void onGroupArrival(RemoteIMGroupMessage group) {
+        if (destroyed || session.roomFlags(true,group.groupId()).muted) return;
+        RemoteIMMessage row = new RemoteIMMessage(group.id(), group.remoteId(), group.senderId(),
+            session.chatState().ownerUserId(), group.text(), RemoteIMMessage.Direction.INCOMING,
+            RemoteIMMessage.Status.RECEIVED, group.createdAtMillis(),null,null,null,null,RemoteIMOrigin.HUMAN);
+        showNewMessageNotification(row, MaiChatPreferences.messageNotificationState(this), group.groupId());
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == PICK_GROUP_MEDIA) {
+            ChatRooms route = pickedRoute;
+            String id = pickedGroup;
+            pickedRoute = null; pickedGroup = null;
+            if (resultCode == RESULT_OK && data != null && data.getData() != null && route != null
+                    && route == session.rooms() && id.equals(activeGroupId))
+                confirm("发送附件", "将所选文件发送到当前群聊？", "发送", () -> sendGroupFile(route,id,data.getData()));
+            return;
+        }
         if (requestCode == StudioDialog.CAPTURE) {
             if (studioDialog != null) studioDialog.captured(resultCode == RESULT_OK, data);
             return;
@@ -930,7 +956,11 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     }
 
     private void showNewMessageNotification(RemoteIMMessage message,
-                                            MaiChatPreferences.MessageNotificationState queued) {
+                                            MaiChatPreferences.MessageNotificationState queued, String groupId) {
+        if (!message.toUserId().equals(session.chatState().ownerUserId())) return;
+        boolean group = !groupId.isEmpty();
+        String destination = group ? groupId : message.fromUserId();
+        if (session.roomFlags(group, destination).muted) return;
         if (!RemoteIMNewMessageNotificationPolicy.shouldNotify(
             true,
             activityInForeground
@@ -947,11 +977,13 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             return;
         }
 
-        String peerUserId = message.fromUserId();
-        RemoteIMContact sender = contact(peerUserId);
-        String title = sender == null ? peerUserId : sender.displayName();
+        String peerUserId = group ? "group:" + groupId : destination;
+        RemoteIMContact sender = contact(message.fromUserId());
+        String title = sender == null ? message.fromUserId() : sender.displayName();
+        if (group) title = session.group(groupId) == null ? "群消息" : session.group(groupId).name();
         Intent openIntent = new Intent(this, MainActivity.class)
-            .putExtra(EXTRA_NOTIFICATION_PEER, peerUserId)
+            .putExtra(EXTRA_NOTIFICATION_OWNER, session.chatState().ownerUserId())
+            .putExtra(group ? EXTRA_NOTIFICATION_GROUP : EXTRA_NOTIFICATION_PEER, destination)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent pendingIntent = PendingIntent.getActivity(
             this,
@@ -959,7 +991,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
-        int unreadCount = Math.max(1, session.unreadCount(peerUserId));
+        int unreadCount = Math.max(1, group ? session.groupUnreadCount(groupId) : session.unreadCount(peerUserId));
         String preview = RemoteIMNewMessageNotificationPolicy.aggregatedPreview(
             message,
             unreadCount
@@ -974,14 +1006,15 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setGroup(MESSAGE_GROUP_KEY)
-            .setNumber(unreadCount);
+            .setNumber(session.rooms() == null ? unreadCount : Math.max(1, session.totalUnreadCount()));
         // Re-read at the posting boundary. A muted arrival or an old callback
         // cannot reappear when DND is disabled before that callback executes.
         MaiChatPreferences.MessageNotificationState current = MaiChatPreferences.messageNotificationState(this);
         if (!RemoteIMNewMessageNotificationPolicy.shouldNotify(
             true, activityInForeground, queued.doNotDisturb, queued.epoch,
             current.doNotDisturb, current.epoch)) return;
-        NotificationManagerCompat.from(this).notify(notificationId(peerUserId), builder.build());
+        if (!session.roomFlags(group, destination).muted)
+            NotificationManagerCompat.from(this).notify(notificationId(peerUserId), builder.build());
         Log.i(TAG, "notification-requested peer=" + peerUserId
             + " unread=" + session.unreadCount(peerUserId));
     }
@@ -1015,20 +1048,32 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             if (!session.requiresLogin()) { activeTab = RemoteIMTab.ASSISTANT; render(); }
             return;
         }
-        String peerUserId = intent.getStringExtra(EXTRA_NOTIFICATION_PEER);
+        String group = intent.getStringExtra(EXTRA_NOTIFICATION_GROUP);
+        String peer = intent.getStringExtra(EXTRA_NOTIFICATION_PEER);
+        if (group == null && peer == null) return;
+        pendingNotificationOwner = intent.getStringExtra(EXTRA_NOTIFICATION_OWNER);
+        pendingNotificationGroup = group != null;
+        pendingNotificationPeerUserId = (group != null ? group : peer).trim();
+        intent.removeExtra(EXTRA_NOTIFICATION_OWNER);
+        intent.removeExtra(EXTRA_NOTIFICATION_GROUP);
         intent.removeExtra(EXTRA_NOTIFICATION_PEER);
-        if (peerUserId == null || peerUserId.trim().isEmpty()) return;
-        pendingNotificationPeerUserId = peerUserId.trim();
         openPendingNotificationConversationIfPossible();
     }
 
     private void openPendingNotificationConversationIfPossible() {
         if (pendingNotificationPeerUserId.isEmpty() || session == null || session.requiresLogin()) return;
-        String peerUserId = pendingNotificationPeerUserId;
+        // On cold start, wait for the actual owner and group catalog before
+        // consuming a tap. Never navigate a stale notification into a new login.
+        if (pendingNotificationOwner != null && !pendingNotificationOwner.equals(session.chatState().ownerUserId())) {
+            pendingNotificationPeerUserId = "";
+            return;
+        }
+        String destination = pendingNotificationPeerUserId;
+        if (pendingNotificationGroup && session.group(destination) == null) return;
         pendingNotificationPeerUserId = "";
-        openChat(peerUserId);
-        NotificationManagerCompat.from(this).cancel(notificationId(peerUserId));
-        Log.i(TAG, "notification-clicked peer=" + peerUserId);
+        if (pendingNotificationGroup) openGroup(destination);
+        else openChat(destination);
+        NotificationManagerCompat.from(this).cancel(notificationId(pendingNotificationGroup ? "group:" + destination : destination));
     }
 
     private void setDoNotDisturb(boolean enabled) {
@@ -2119,13 +2164,15 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             badge.setIncludeFontPadding(false);
             badge.setGravity(Gravity.CENTER);
             badge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            if (assistant) {
-                badge.setText(sessionUnread > 99 ? "99+" : String.valueOf(sessionUnread));
+            boolean countBadge = assistant || session.rooms() != null;
+            if (countBadge) {
+                int count = assistant ? sessionUnread : session.totalUnreadCount();
+                badge.setText(count > 99 ? "99+" : String.valueOf(count));
                 badge.setMinimumWidth(dp(16));
                 badge.setPadding(dp(4), 0, dp(4), 0);
             }
             FrameLayout.LayoutParams badgeParams = new FrameLayout.LayoutParams(
-                assistant ? -2 : dp(6), dp(assistant ? 16 : 6), Gravity.CENTER);
+                countBadge ? -2 : dp(6), dp(countBadge ? 16 : 6), Gravity.CENTER);
             badge.setTranslationX(dp(12));
             badge.setTranslationY(-dp(10));
             button.addView(badge, badgeParams);
@@ -2250,6 +2297,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         long hash = session.connectionState().hashCode();
         for (RemoteIMContact contact : session.chatState().contacts()) {
             hash = hash * 31 + contact.userId().hashCode();
+            hash = hash * 31 + (session.roomFlags(false, contact.userId()).pinned ? 1 : 0);
             hash = hash * 31 + contact.displayName().hashCode();
             hash = hash * 31 + contact.avatarUrl().hashCode();
             hash = hash * 31 + session.presenceStatus(contact.userId()).hashCode();
@@ -2264,7 +2312,8 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             hash = hash * 31 + group.groupId().hashCode();
             hash = hash * 31 + group.name().hashCode();
             RemoteIMGroupMessage latest = session.latestGroupMessage(group.groupId());
-            if (latest != null) hash = hash * 31 + latest.id().hashCode();
+            if (latest != null) hash = hash * 31 + latest.id().hashCode() + latest.text().hashCode();
+            hash = hash * 31 + (session.roomFlags(true, group.groupId()).pinned ? 1 : 0);
             hash = hash * 31 + session.groupUnreadCount(group.groupId());
         }
         return hash * 31 + session.mediaRevision();
@@ -2330,6 +2379,8 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         conversations.addAll(groups); conversations.addAll(contacts);
         conversations.addAll(StudioRecent.list(session.studio(), query));
         conversations.sort((left,right) -> {
+            int pinned = Boolean.compare(pinnedRoom(right), pinnedRoom(left));
+            if (pinned != 0) return pinned;
             long leftTime = conversationTime(left), rightTime = conversationTime(right);
             return leftTime == rightTime ? conversationTitle(left).compareToIgnoreCase(conversationTitle(right))
                 : Long.compare(rightTime,leftTime);
@@ -2403,6 +2454,11 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             empty.addView(explanation, explanationParams);
             rows.addView(empty, matchWrap());
         }
+    }
+
+    private boolean pinnedRoom(Object item) {
+        if (item instanceof RemoteIMGroup) return session.roomFlags(true, ((RemoteIMGroup)item).groupId()).pinned;
+        return item instanceof RemoteIMContact && session.roomFlags(false, ((RemoteIMContact)item).userId()).pinned;
     }
 
     private long conversationTime(Object item) {
@@ -2866,6 +2922,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         labels.addView(MaiChatTheme.text(this,group.memberCount() + " 位成员", MaiChatTypographyTokens.Role.METADATA,
             MaiChatTheme.SECONDARY),match(dp(18)));
         header.addView(labels,new LinearLayout.LayoutParams(0,dp(46),1));
+        if (session.rooms() != null) header.addView(roomButton(true, groupId), dp(44), dp(44));
         content.addView(header,match(dp(58)));
 
         groupScroll = new HistoryScrollView(this);
@@ -2912,6 +2969,18 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                 groupDrafts.put(displayedOwner + "\0" + groupId,value.toString());
             }
         });
+        if (session.rooms() != null) {
+            View media = chatChrome.attachmentToggle();
+            media.setOnClickListener(v -> {
+                if (!groupId.equals(activeGroupId) || !session.groupSendReady() || pickedRoute != null) return;
+                pickedGroup = groupId;
+                pickedRoute = session.rooms();
+                try { startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_GROUP_MEDIA); }
+                catch (RuntimeException failed) { pickedRoute = null; pickedGroup = null; toast("无法打开文件选择器"); }
+            });
+            composer.addView(media,dp(44),dp(44));
+        }
         composer.addView(groupDraftInput,new LinearLayout.LayoutParams(0,dp(44),1));
         TextView send = MaiChatTheme.symbol(this,"↑",23,MaiChatTheme.ON_ACCENT);
         send.setGravity(Gravity.CENTER);
@@ -2979,7 +3048,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         List<MarkdownRenderer.Presentation> prepare = new ArrayList<>();
         for (RemoteIMGroupMessage message : window) {
             MessagePresentation value = RemoteIMMessagePresentation.projectGroup(scope, message, owner, session.groupSenderName(message.senderId()));
-            values.add(value);
+            values.add(withRecall(value));
             View existing = rows.findViewWithTag("group-message:" + message.id());
             if (!(existing instanceof MessageRowView) || !((MessageRowView) existing).presentationMatches(value))
                 prepare.add(new MarkdownRenderer.Presentation(message.text(), message.createdAtMillis()));
@@ -3140,12 +3209,116 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
 
 
     // 作用：构建聊天详情标题栏与当前联系人的操作入口。
+    private MessagePresentation withRecall(MessagePresentation value) {
+        if (session == null || session.rooms() == null || value.direction != MessagePresentation.Direction.OUTGOING
+                || value.delivery != MessagePresentation.Delivery.NONE || value.source.transportMessageId.isEmpty()
+                || "消息已撤回".equals(value.copyBody)) return value;
+        long age = System.currentTimeMillis() - value.createdAtMillis;
+        if (age < 0 || age > 120000) return value;
+        java.util.EnumMap<MessagePresentation.Action,Boolean> actions = new java.util.EnumMap<>(MessagePresentation.Action.class);
+        actions.putAll(value.actions);
+        actions.put(MessagePresentation.Action.RECALL, true);
+        return value.withActions(actions);
+    }
+
+    private View roomButton(boolean group, String id) {
+        View button = navigationIcon(R.drawable.ic_ai_more, "会话设置");
+        ChatRooms route = session.rooms();
+        java.util.function.BooleanSupplier current = () -> !destroyed && route != null && route == session.rooms()
+            && id.equals(group ? activeGroupId : activeChatUserId);
+        button.setOnClickListener(v -> {
+            if (!current.getAsBoolean()) return;
+            ChatRooms.Flags flags = route.flags(group,id);
+            List<String> choices = new ArrayList<>();
+            choices.add(flags.pinned ? "取消置顶" : "置顶");
+            choices.add(flags.muted ? "关闭消息免打扰" : "消息免打扰");
+            if (group) Collections.addAll(choices, "邀请好友", "成员禁言", "解散群聊");
+            new AlertDialog.Builder(this).setTitle("会话设置").setItems(choices.toArray(new String[0]), (d,i) -> {
+                if (!current.getAsBoolean()) return;
+                if (i < 2) {
+                    session.editRoom(route.preference(group,id,i == 0,i == 0 ? !flags.pinned : !flags.muted), null);
+                } else if (i == 4) {
+                    confirm("解散群聊", "解散后所有成员都将退出，确认继续？", "解散", () -> {
+                        if (current.getAsBoolean()) session.editRoom(route.dismiss(id), () -> {
+                            if (current.getAsBoolean()) finishGroupBack();
+                            session.refreshJoinedGroups();
+                        });
+                    });
+                } else route.members(id).whenComplete((members, error) -> runOnUiThread(() -> {
+                    if (!current.getAsBoolean()) return;
+                    if (error != null) { toast("暂时无法获取成员列表"); return; }
+                    List<String> candidates = new ArrayList<>(), labels = new ArrayList<>();
+                    if (i == 2) {
+                        for (RemoteIMContact friend : session.acceptedFriends()) {
+                            if (members.contains(friend.userId())) continue;
+                            candidates.add(friend.userId()); labels.add(friend.displayName());
+                        }
+                    } else for (String member : members) {
+                        if (member.equals(displayedOwner)) continue;
+                        candidates.add(member); labels.add(session.groupSenderName(member));
+                    }
+                    if (candidates.isEmpty()) { toast("暂无可选成员"); return; }
+                    new AlertDialog.Builder(this).setTitle(choices.get(i)).setItems(labels.toArray(new String[0]), (list,index) -> {
+                        if (!current.getAsBoolean()) return;
+                        String member = candidates.get(index);
+                        if (i == 2) {
+                            confirm("邀请好友", "邀请 " + labels.get(index) + " 加入群聊？", "邀请", () -> {
+                                if (current.getAsBoolean())
+                                    session.editRoom(route.invite(id, Collections.singletonList(member)), session::refreshJoinedGroups);
+                            });
+                        } else new AlertDialog.Builder(this).setTitle(labels.get(index))
+                            .setItems(new String[]{"禁言 10 分钟", "禁言 1 小时", "解除禁言"}, (menu, duration) -> {
+                                if (current.getAsBoolean()) session.editRoom(route.mute(id,member,
+                                    new int[]{600,3600,0}[duration]), () -> toast("成员设置已更新"));
+                            }).show();
+                    }).show();
+                }));
+            }).show();
+        });
+        return button;
+    }
+
+    // Copy only the explicitly selected document into the ordinary media root.
+    // Keep the group and login fixed across the picker and background decode.
+    private void sendGroupFile(ChatRooms route, String group, Uri uri) {
+        if (route != session.rooms() || !group.equals(activeGroupId)) return;
+        String owner = displayedOwner;
+        mediaExecutor.execute(() -> {
+            File target = null;
+            try {
+                String name = queryDisplayName(uri);
+                if (name == null || name.trim().isEmpty()) name = "attachment";
+                String type = getContentResolver().getType(uri);
+                if (type == null) type = "application/octet-stream";
+                target = mediaStore.createOutgoingFile(name);
+                try (java.io.InputStream data = getContentResolver().openInputStream(uri);
+                     java.io.OutputStream out = new java.io.FileOutputStream(target)) {
+                    StudioFiles.copy(data,out);
+                }
+                RemoteIMMessage draft = GroupMedia.fromFile(mediaStore,owner,group,target,name,type);
+                File copied = target;
+                runOnUiThread(() -> {
+                    if (destroyed || route != session.rooms() || !group.equals(activeGroupId)
+                            || session.sendGroupMedia(group,draft) == null) {
+                        mediaExecutor.execute(copied::delete);
+                        return;
+                    }
+                    groupStickToLatest = true;
+                });
+            } catch (Exception failed) {
+                if (target != null) target.delete();
+                runOnUiThread(() -> { if (!destroyed && route == session.rooms()) toast("无法发送附件，请检查文件及 20 MiB 大小限制"); });
+            }
+        });
+    }
+
     private View chatDetailHeader(RemoteIMContact contact) {
         TextView title = chatChrome.chatTitle(contact.displayName());
         LinearLayout header = chatChrome.chatHeader(title, () -> {
             if (renderedLandscapeIm) finishChatBack();
             else if (swipeBack != null) swipeBack.goBack();
         });
+        if (session.rooms() != null) header.addView(roomButton(false, contact.userId()), dp(44), dp(44));
         // This development-only menu is not a second chat send button.
         // Availability, peer and login are rechecked on each action.
         if (session.relayForFriend(contact.userId()) != null) {
@@ -3311,6 +3484,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             switch (action) {
                 case COPY_BODY: copyToClipboard(value.copyBody); break;
                 case COPY_INFO: copyToClipboard(value.copyInfo); break;
+                case RECALL: session.recall(scope.conversationId, "", value.source.transportMessageId, value.createdAtMillis); break;
                 case QUOTE:
                     pendingQuote = MessageQuote.from(message()); render();
                     if (messageInput != null) { messageInput.requestFocus(); messageInput.post(() ->
@@ -3447,18 +3621,51 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             switch (action) {
                 case COPY_BODY: copyToClipboard(value.copyBody); break;
                 case COPY_INFO: copyToClipboard(value.copyInfo); break;
+                case RECALL: session.recall("", scope.conversationId, value.source.transportMessageId, value.createdAtMillis); break;
                 case FORWARD: showForwardContentDialog(value.forward, () -> ownerCurrentForWorker(binding) && scope.conversationId.equals(activeGroupId)); break;
                 default: break;
             }
         }
+        @Override public void preview(MessagePresentation.Binding token, MessagePresentation.Media media, View anchor) {
+            if (!current(token) || media.originalPath.isEmpty()) return;
+            try {
+                Uri uri = FileProvider.getUriForFile(MainActivity.this, getPackageName()+".files",new File(media.originalPath));
+                startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(uri,media.mimeType)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+            } catch (RuntimeException failure) { toast("无法打开群附件"); }
+        }
+        @Override public void mediaAction(MessagePresentation.Binding token, MessagePresentation.Media media,
+                MessagePresentation.MediaAction action) {
+            if (!current(token)) return;
+            if (action == MessagePresentation.MediaAction.PLAY) {
+                String key = audioOwner(token,media);
+                voicePlayback.toggle(key, media.originalPath, () -> ownerCurrentForWorker(token),
+                    playing -> refreshGroupAudio(), MainActivity.this::refreshGroupAudio,
+                    error -> { if (current(token)) toast(error); });
+            } else if (action == MessagePresentation.MediaAction.OPEN) preview(token,media,null);
+        }
+        @Override public void observeMedia(MessagePresentation.Binding token, MessagePresentation.Media media,
+                java.util.function.Consumer<MessagePresentation.Media> updated) {
+            if (voicePlayback != null && media.kind == MessagePresentation.MediaKind.VOICE) {
+                boolean playing = voicePlayback.isPlaying(audioOwner(token,media));
+                if (playing != media.playing) updated.accept(media.withPlaying(playing));
+            }
+        }
         @Override public void disclosure(MessagePresentation.Binding binding, String key, boolean expanded,
-                java.util.function.Consumer<MessagePresentation> updated) { throw new UnsupportedOperationException("Group text has no disclosure"); }
+                java.util.function.Consumer<MessagePresentation> updated) { throw new UnsupportedOperationException("Group messages have no disclosure"); }
     }
     static String audioOwner(MessagePresentation.Binding binding, MessagePresentation.Media media) {
         MessagePresentation.Scope scope = binding.visibleScope;
         return new JSONArray().put(scope.accountId).put(scope.accountGeneration).put(scope.channel.name())
             .put(scope.conversationId).put(scope.deviceSlot).put(scope.ownerLoginId).put(binding.displayRowId).put(media.key)
             .put(media.originalPath).put(media.local == null ? "" : media.local.resolvedPath).put(media.receiptGeneration).toString();
+    }
+    private void refreshGroupAudio() {
+        if (groupRows == null || destroyed) return;
+        for (int i = 0; i < groupRows.getChildCount(); i++) {
+            View row = groupRows.getChildAt(i);
+            if (row instanceof MessageRowView) ((MessageRowView)row).refreshAudio();
+        }
     }
     private void refreshMessageAudio() {
         if (destroyed || currentMessageList == null) return;
@@ -3508,8 +3715,8 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         MessageRowView row;
         if (host == null) row = new MessageRowView(this, new ImRowActions(scope, message, disclosure, approvalState), messageMenu(), sharedMessageArtifacts);
         else { host.initial = message.snapshot(); host.approval = approvalState; row = (MessageRowView) convert; }
-        row.bind(RemoteIMMessagePresentation.project(scope, message, approvalState, card, disclosure,
-            sender -> quoteSenderName(sender, peer), fullMessageText(message)));
+        row.bind(withRecall(RemoteIMMessagePresentation.project(scope, message, approvalState, card, disclosure,
+            sender -> quoteSenderName(sender, peer), fullMessageText(message))));
         return row;
     }
 

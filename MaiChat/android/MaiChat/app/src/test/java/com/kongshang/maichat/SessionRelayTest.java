@@ -167,6 +167,8 @@ public class SessionRelayTest {
                 .put("content",id.equals("foreign") ? "{}" : body));
         }
         MaiIMChat chat = new MaiIMChat("owner", (op, request) -> {
+            if ("connect".equals(op)) return new StudioPhone.Reply(200, new JSONObject().put("ok",true).put("user_id","owner"));
+            if ("preferences".equals(op)) return new StudioPhone.Reply(200, new JSONObject().put("rooms",new JSONArray()));
             if ("poll".equals(op)) return new StudioPhone.Reply(200, new JSONObject().put("messages",rows));
             if ("ack".equals(op)) settlement.complete(request.getJSONArray("ids"));
             return new StudioPhone.Reply(200,new JSONObject().put("ok",true));
