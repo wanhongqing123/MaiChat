@@ -1,7 +1,8 @@
 'use strict';
 
 // The queue owns delivery. APNs only signals that a previously followed
-// Session has mail; no prompt, reply, account, device name or room is sent.
+// Session has mail. Only a directory lookup key leaves the service, never
+// the prompt, reply, account, device name, session title or raw session ID.
 const {createPrivateKey,sign}=require('node:crypto');
 const {readFileSync}=require('node:fs');
 const http2=require('node:http2');
@@ -20,6 +21,8 @@ function appleProvider(env,connect=http2.connect,now=Date.now) {
   let connection,auth,renew=0;
   const close=()=>{connection?.destroy();connection=undefined;};
   function send(token,summary={}) {
+    if (!summary.chat && !/^[a-f0-9]{64}$/.test(summary.room || ''))
+      throw Error('Missing Session notification route');
     const time=now();
     if (!auth || time>=renew) {
       const data=encode({alg:'ES256',kid})+'.'+encode({iss:team,iat:Math.floor(time/1000)});
@@ -36,7 +39,7 @@ function appleProvider(env,connect=http2.connect,now=Date.now) {
       let status=0;
       const stream=connection.request({':method':'POST',':path':'/3/device/'+token,
         authorization:'bearer '+auth,'apns-topic':'com.kongshang.maichat','apns-push-type':'alert',
-        'apns-expiration':'0','apns-collapse-id':summary.chat?'maiim-chat-summary':'remote-im-message-session-summary'});
+        'apns-expiration':'0','apns-collapse-id':summary.chat?'maiim-chat-summary':summary.room});
       stream.setTimeout(8000,()=>stream.destroy());
       stream.on('response',headers=>{status=headers[':status'];});
       stream.on('error',()=>resolve(0));
@@ -45,7 +48,7 @@ function appleProvider(env,connect=http2.connect,now=Date.now) {
       stream.end(JSON.stringify(summary.chat ? {
         aps:{alert:{title:'麦作',body:'你有新消息'},sound:'default',badge:summary.badge},maiim_chat:true
       } : {aps:{alert:{title:'创作中心',body:'远端会话有新回复'},sound:'default'},
-        maiim_session:true}));
+        maiim_session:true,maiim_room:summary.room}));
     });
   }
   return {send,close,mode};
@@ -76,11 +79,15 @@ function sessionPush(db,provider,now=Date.now,options=null) {
       .run(accountId,viewer,slot,loginSessionId,token,now()+7*86400000);
     chat?.bind(principal,viewer,registration.chat===true);
   });
-  const next=db.prepare(`SELECT p.account_id,p.viewer,p.login,p.token,MAX(m.created) AS through
+  // One room per installation per tick keeps the existing per-device
+  // retry budget. A successful push only consumes that room's alerts.
+  const next=db.prepare(`SELECT * FROM (
+    SELECT p.account_id,p.viewer,p.login,p.token,m.room,MAX(m.created) AS through,
+      ROW_NUMBER() OVER (PARTITION BY p.account_id,p.viewer ORDER BY MIN(m.created),m.room) AS position
     FROM maiim_push p JOIN sync_devices d ON d.account_id=p.account_id AND d.slot=p.slot AND d.login_session_id=p.login
     JOIN maiim_pending m ON m.account_id=p.account_id AND m.viewer=p.viewer
     WHERE p.until_at>? AND p.retry_at<=? AND m.expires>? AND m.alert=1 AND m.created<=?
-    GROUP BY p.account_id,p.viewer LIMIT 16`);
+    GROUP BY p.account_id,p.viewer,m.room) WHERE position=1 ORDER BY through LIMIT 16`);
   // Presence may replace an installation while APNs is replying. Only the
   // registration that started this attempt can consume or cancel its alert.
   const claim=db.prepare(`UPDATE maiim_push SET retry_at=?
@@ -89,11 +96,11 @@ function sessionPush(db,provider,now=Date.now,options=null) {
     WHERE account_id=? AND viewer=? AND login=? AND token=? AND retry_at=?`);
   const remove=db.prepare(`DELETE FROM maiim_push
     WHERE account_id=? AND viewer=? AND login=? AND token=? AND retry_at=?`);
-  const sent=db.prepare('UPDATE maiim_pending SET alert=0 WHERE account_id=? AND viewer=? AND created<=?');
+  const sent=db.prepare('UPDATE maiim_pending SET alert=0 WHERE account_id=? AND viewer=? AND room=? AND created<=?');
   const finish=db.transaction((entry,args,deadline,status)=>{
     if (status===410) remove.run(...args,deadline);
     if (status===200 && release.run(...args,deadline).changes)
-      sent.run(entry.account_id,entry.viewer,entry.through);
+      sent.run(entry.account_id,entry.viewer,entry.room,entry.through);
   });
   let running=false,closed=false;
   async function tick() {
@@ -108,7 +115,7 @@ function sessionPush(db,provider,now=Date.now,options=null) {
         const deadline=at+60000;
         if (!claim.run(deadline,...args).changes) return;
         let status;
-        try { status=await provider.send(entry.token); } catch { return; }
+        try { status=await provider.send(entry.token,{room:entry.room}); } catch { return; }
         if (closed || !db.open) return;
         finish(entry,args,deadline,status);
       }));

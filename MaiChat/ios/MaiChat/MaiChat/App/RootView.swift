@@ -729,7 +729,9 @@ struct RootView: View {
                 guard !appState.shouldShowInitialLogin,
                       let route = systemNotificationCenter.consumePendingRoute() else { return }
                 switch route {
-                case .session: openAssistant()
+                case .session(let room):
+                    if let room { AIAssistantModel.shared.openNotificationSession(room) }
+                    openAssistant()
                 case .chat:
                     activeChatContact = nil
                     activeChatGroup = nil

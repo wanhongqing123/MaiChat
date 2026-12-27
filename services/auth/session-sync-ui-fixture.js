@@ -419,6 +419,17 @@ async function start() {
       response.end('paired');
       return;
     }
+    if (request.url==='/test/mac-notification-target') {
+      // Two equal titles, with the requested room deliberately second.
+      macSessions=[{...macSessions[0],id:'ses_other',updated_at:Date.now()+1000},macSessions[0]];
+      await call(macToken,'POST','/v1/session-sync/presence',{
+        device_id:'localmacfixture',maiim_version:1,maiim_actions:1,maiim_controls:1,
+        name:'测试 Mac',sessions:macSessions});
+      const catalog=await call(macToken,'GET','/v1/session-sync/sessions');
+      const target=catalog.body.sessions.find(row=>row.id===sessionID && row.device_slot==='mac');
+      response.writeHead(target?.notification_route?200:404);
+      return response.end(target?.notification_route||'');
+    }
     if (request.url==='/test/mac-reply-retry' || request.url==='/test/mac-reconnect-step') {
       // Use a fresh marker to distinguish a real reconnect from a previously
       // stored fixture response. The ordinary viewer never downloads a remote

@@ -546,6 +546,7 @@ struct AIRemoteSession: Decodable, Identifiable, Sendable, Equatable {
     var defaultReasoningEffort: String? = nil
     var wire: String? = nil
     var unreadCount: Int? = nil
+    var notificationRoute: String? = nil
 
     var id: String { "\(deviceSlot):\(deviceID):\(sessionID)" }
     var displayTitle: String { title == "New session" ? "新对话" : title }
@@ -571,6 +572,7 @@ struct AIRemoteSession: Decodable, Identifiable, Sendable, Equatable {
         case invokeEpoch = "invoke_epoch"
         case sessionEpoch = "session_epoch"
         case unreadCount = "unread_count"
+        case notificationRoute = "notification_route"
         case inputParts = "maiim_parts"
         case controlsVersion = "maiim_controls"
         case title, busy, online, turnId
@@ -2946,6 +2948,8 @@ final class AIAssistantModel: ObservableObject {
     private var remotePushTask: Task<Void, Never>?
     private var remoteCommandsInProgress: Set<String> = []
     @Published private(set) var pendingRemoteSelection: AIRemoteSession?
+    @Published private(set) var pendingNotificationRoom: String?
+    private var notificationTimeout: Task<Void, Never>?
     private var pendingRemoteSelectionStarted = Date.distantPast
     private var remoteTransfers: [String: AIRemoteTransfer] = [:]
     private var pendingRemoteCommands: [String: Date] = [:]
@@ -3530,7 +3534,10 @@ final class AIAssistantModel: ObservableObject {
         visible = true
         guard appearingTask == nil else { return }
         appearingTask = Task { @MainActor in
-            defer { appearingTask = nil }
+            defer {
+                appearingTask = nil
+                openPendingNotificationIfReady()
+            }
             await prepareFirstPage()
             guard firstPageError.isEmpty, !Task.isCancelled else { return }
             if let pending = pendingInitialPage {
@@ -3563,6 +3570,7 @@ final class AIAssistantModel: ObservableObject {
     }
 
     private func stopRemoteSync() {
+        cancelNotificationSelection()
         cancelAllToolDetailRequests()
         remoteToolDetails.removeAll()
         latestModelCommandByRemote.removeAll()
@@ -3743,6 +3751,7 @@ final class AIAssistantModel: ObservableObject {
         }
         setMessagePresentationPageActive(active)
         if active && poll == nil && ready { appear() }
+        if active { openPendingNotificationIfReady() }
     }
     private func startPolling() {
         poll?.cancel()
@@ -3784,6 +3793,7 @@ final class AIAssistantModel: ObservableObject {
 
     private func applyRemoteCatalog(_ catalog: [AIRemoteSession],
                                     devices: [AIRemoteDevice]) {
+        defer { openPendingNotificationIfReady() }
         let previous = remoteSessions
         remoteSessions = catalog.filter { $0.deviceSlot != syncDeviceSlot }.map { discovered in
             var current = discovered
@@ -3926,7 +3936,8 @@ final class AIAssistantModel: ObservableObject {
                         self.selectedRemote?.unreadCount = room.unreadCount
                     }
                     let total = self.remoteSessions.reduce(0) { $0 + ($1.unreadCount ?? 0) }
-                    RemoteIMSystemNotificationCenter.shared.setSessionUnread(total, notify: notify)
+                    RemoteIMSystemNotificationCenter.shared.setSessionUnread(
+                        total, room: room.notificationRoute, roomUnread: room.unreadCount ?? 0, notify: notify)
                 }
             }
             await self.remoteTransport.setCatalogHandler { [weak self] catalog, devices in
@@ -4045,9 +4056,43 @@ final class AIAssistantModel: ObservableObject {
         }
     }
 
+    // 点击只携带不透明的目录标识。冷启动可能先收到点击，再接入账号、目录和本地页。
+    // 只允许当前账号目录中的唯一匹配项，绝不按标题、列表位置或最近未读猜测。
+    func openNotificationSession(_ room: String) {
+        guard RemoteIMSystemNotificationCenter.validRoom(room) else { return }
+        cancelNotificationSelection()
+        pendingNotificationRoom = room
+        notificationTimeout = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(20))
+            guard !Task.isCancelled, let self, self.pendingNotificationRoom == room else { return }
+            self.pendingNotificationRoom = nil
+            self.showTransientError("暂时无法打开通知中的会话，请检查设备连接或会话列表")
+        }
+        openPendingNotificationIfReady()
+    }
+
+    private func cancelNotificationSelection() {
+        notificationTimeout?.cancel()
+        notificationTimeout = nil
+        pendingNotificationRoom = nil
+    }
+
+    private func openPendingNotificationIfReady() {
+        guard let key = pendingNotificationRoom, self === Self.shared, visible, pageActive,
+              ready, appearingTask == nil, remoteSessions.contains(where: { $0.notificationRoute == key }) else { return }
+        Task { @MainActor [weak self] in
+            guard let self, self === Self.shared, self.visible, self.pageActive,
+                  self.pendingNotificationRoom == key else { return }
+            let matches = self.remoteSessions.filter { $0.notificationRoute == key }
+            guard matches.count == 1, let target = matches.first else { return }
+            await self.selectRemoteConversation(target)
+        }
+    }
+
     func selectRemoteConversation(_ remote: AIRemoteSession) async {
+        cancelNotificationSelection()
         logAIHistoryEvent("remote-select-request slot=\(remote.deviceSlot) online=\(remoteIsOnline(remote))")
-        guard remoteSessions.contains(where: { $0.id == remote.id }) else {
+        guard remoteSessions.contains(where: { $0.sameRoom(as: remote) }) else {
             showTransientError("这段会话已不在设备目录中")
             return
         }
@@ -4079,6 +4124,11 @@ final class AIAssistantModel: ObservableObject {
             guard generation == submissionGeneration, account == screenFrameCurrentAccountID,
                   selection == selectionGeneration, pendingRemoteSelection?.id == remote.id,
                   pendingRemoteSelection?.loginSessionID == remote.loginSessionID else { return }
+            guard remoteSessions.contains(where: { $0.sameRoom(as: remote) }) else {
+                pendingRemoteSelection = nil
+                showTransientError("这段会话已不在设备目录中")
+                return
+            }
             applyRemoteHistory(data, source: remote, older: false)
             if selectedRemote?.id == remote.id, selectedRemote?.loginSessionID == remote.loginSessionID {
                 await requestRemoteConfiguration(remote)
@@ -6106,6 +6156,7 @@ final class AIAssistantModel: ObservableObject {
     /// 打开指定会话：先读取目标最近一页，再在无动画事务中替换可见消息。
     /// 读取期间保留原会话；并发切换通过代次丢弃过时结果，失败时不清空旧画面。
     func selectConversation(_ id: String) async {
+        cancelNotificationSelection()
         pendingRemoteSelection = nil
         if id.isEmpty {
             selectionGeneration &+= 1
@@ -6166,6 +6217,7 @@ final class AIAssistantModel: ObservableObject {
         }
     }
     func create() async {
+        cancelNotificationSelection()
         guard !isSubmitting, !isCreatingConversation else { return }
         isCreatingConversation = true
         defer { isCreatingConversation = false }

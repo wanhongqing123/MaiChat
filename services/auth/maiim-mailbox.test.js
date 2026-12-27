@@ -26,7 +26,7 @@ function fixture(t) {
   const read=(body={},target=id)=>mail.follow(route,viewer.slot,target,body);
   const row=(text,extra={})=>({id:'reply',role:'assistant',parts:[{kind:'text',text}],...extra});
   const publish=(text,extra)=>mail.publish(route,[row(text,extra)],[],{through:1});
-  return {reopen,read,id,viewer,publish,now,get db(){return db;},advance:ms=>{time+=ms;mail.cleanup();}};
+  return {reopen,read,id,viewer,publish,now,get mail(){return mail;},get db(){return db;},advance:ms=>{time+=ms;mail.cleanup();}};
 }
 
 test('subscribed devices alone recover committed rows across relay restart; stale ACKs cannot remove edits',t=>{
@@ -83,6 +83,30 @@ test('notification delay allows local ACK, push never acknowledges mail, disable
   await push.tick();
   assert.equal(posted,1);
   push.close();
+});
+
+test('alerts coalesce only in their own room, preserving the other room and a new epoch',async t=>{
+  const f=fixture(t);
+  f.db.prepare(`INSERT INTO sync_devices(account_id,slot,login_session_id,device_id,name,last_seen)
+    VALUES('account','ios_phone','phone','handset','device',?)`).run(f.now());
+  const summaries=[];
+  const push=sessionPush(f.db,{mode:'sandbox',send:async(_,s)=>{summaries.push(s);return 200;},close(){}},f.now);
+  t.after(()=>push.close());
+  push.bind(f.viewer,f.id,{enabled:true,mode:'sandbox',token:randomBytes(32).toString('hex')});
+  for(const [id,epoch] of [['alpha','one'],['beta','one'],['alpha','two']]) {
+    const route=['account','mac','owner',id,epoch];
+    f.mail.follow(route,f.viewer.slot,f.id,{});
+    f.mail.publish(route,['first','second'].map(key=>({id:key,role:'assistant',
+      parts:[{kind:'text',text:'private reply'}]})),[],{through:1});
+  }
+  f.advance(4000);
+  for(let tick=0;tick<4;tick++) await push.tick();
+  assert.equal(summaries.length,3);
+  assert.equal(new Set(summaries.map(s=>s.room)).size,3);
+  for(const s of summaries) {
+    assert.deepEqual(Object.keys(s),['room']);
+    assert.match(s.room,/^[a-f0-9]{64}$/);
+  }
 });
 
 for (const change of ['token','login','heartbeat']) {

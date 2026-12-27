@@ -206,6 +206,10 @@ struct AIAssistantView: View {
                         }
                         .padding()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if model.pendingNotificationRoom != nil {
+                        ProgressView("正在定位通知中的会话")
+                            .accessibilityIdentifier("ai-session-notification-pending")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if model.preparingFirstPage {
                         ProgressView("正在打开创作中心")
                             .accessibilityIdentifier("ai-creator-preparing")
@@ -603,6 +607,9 @@ struct AIAssistantView: View {
         }
         .onChange(of: model.selectedRemote?.id) { remote in
             if remote != nil { browser.leaveSession() }
+        }
+        .onChange(of: model.pendingNotificationRoom) { route in
+            if route != nil { closeSessionDrawer() }
         }
         .onChange(of: appState.maiChatAccountID) { _ in
             browser.close()

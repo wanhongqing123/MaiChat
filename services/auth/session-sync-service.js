@@ -768,6 +768,8 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
         .all(principal.accountId);
       return reply(200, { sessions: rows.map(({ last_seen, receipt_epoch, input_parts, controls, change_seq, attention, invoke_epoch, ...row }) => ({ ...row,
         ...(invoke_epoch ? {invoke_epoch}:{}),
+        ...(receipt_epoch || invoke_epoch ? {notification_route:mailbox.roomKey([
+          principal.accountId,row.device_slot,row.login_session_id,row.id,receipt_epoch||invoke_epoch])} : {}),
         ...(pending([principal.accountId,row.device_slot,row.login_session_id,row.id,receipt_epoch||invoke_epoch])
           ? {pending_mail:true}:{}),
         ...(input_parts ? {maiim_parts:1} : {}),

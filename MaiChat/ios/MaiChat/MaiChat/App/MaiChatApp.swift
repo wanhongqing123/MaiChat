@@ -127,7 +127,7 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
     private var latestBadgeCount: Int?
     private var friendUnread = 0
     @Published private(set) var sessionUnread = 0
-    private let sessionIdentifier = "remote-im-message-session-summary"
+    private let sessionPrefix = "remote-im-message-session-"
     // Only signed push builds register a token. Never persist it in app
     // preferences, diagnostic output or the local conversation database.
     enum SessionPushRegistration: Equatable, Sendable {
@@ -153,13 +153,13 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
         guard !data.isEmpty else { return }
         updateSessionPush { sessionDeviceToken = data.map { String(format: "%02x", $0) }.joined() }
     }
-    private var sessionPost: Task<Void, Never>?
+    private var sessionPosts: [String:Task<Void, Never>] = [:]
     @Published private(set) var isDoNotDisturbEnabled: Bool
     @Published private(set) var pendingRouteRevision: UInt64 = 0
     @Published private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
     // 冷启动时通知点击可能先于 RootView 到达，保留最近一次目标直至前台消费。
     enum NotificationRoute: Sendable {
-        case session
+        case session(String?)
         case chat
         case peer(String)
     }
@@ -181,10 +181,14 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
         // 模拟系统在 RootView 建立前送达的通知点击，不申请真实推送权限。
         if ProcessInfo.processInfo.arguments.contains("--app-bars-layout-ui-test") {
             switch ProcessInfo.processInfo.environment["MAICHAT_NOTIFICATION_LAUNCH"] {
-            case "session": queueNotificationRoute(.session)
+            case "session": queueNotificationRoute(.session(nil))
             case "chat": queueNotificationRoute(.chat)
             default: break
             }
+        }
+        if ProcessInfo.processInfo.environment["MAICHAT_LOCAL_UI_AUTH_PORT"] == "18190",
+           let room = ProcessInfo.processInfo.environment["MAICHAT_TEST_SESSION_ROUTE"] {
+            queueNotificationRoute(.session(room))
         }
         #endif
         if isDoNotDisturbEnabled { _ = clearOwnedNotifications(revision: preferences.revision) }
@@ -312,17 +316,35 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
     }
 
     // Combine only the system badge. Never overwrite the Tencent conversation count.
-    func setSessionUnread(_ total: Int, notify: Bool = false) {
-        guard total != sessionUnread else { return }
+    func setSessionUnread(_ total: Int, room: String? = nil, roomUnread: Int = 0, notify: Bool = false) {
         let increased = total > sessionUnread
-        sessionUnread = max(0, total)
-        updateBadgeCount(friendUnread)
-        sessionPost?.cancel()
-        delivery.removePending([sessionIdentifier])
-        delivery.removeDelivered([sessionIdentifier])
+        if total != sessionUnread {
+            sessionUnread = max(0, total)
+            updateBadgeCount(friendUnread)
+        }
+        // 每个房间单独合并。查看 A 不得取消 B 的待发通知或覆盖 B 的点击目标。
+        if total <= 0 {
+            sessionPosts.values.forEach { $0.cancel() }
+            sessionPosts.removeAll()
+            let ids = knownIdentifiers.filter { $0.hasPrefix(sessionPrefix) }
+            delivery.removePending(Array(ids))
+            delivery.removeDelivered(Array(ids))
+            knownIdentifiers.subtract(ids)
+            return
+        }
+        guard let room, Self.validRoom(room) else { return }
+        let identifier = sessionPrefix + room
+        if roomUnread <= 0 {
+            sessionPosts.removeValue(forKey: room)?.cancel()
+            delivery.removePending([identifier])
+            delivery.removeDelivered([identifier])
+            knownIdentifiers.remove(identifier)
+            return
+        }
         guard increased, notify, UIApplication.shared.applicationState != .active,
               let permit = prepareNotification() else { return }
-        sessionPost = Task { @MainActor [weak self] in
+        sessionPosts[room]?.cancel()
+        sessionPosts[room] = Task { @MainActor [weak self] in
             // Coalesce bursts and never put conversation contents on the lock screen.
             try? await Task.sleep(for: .milliseconds(250))
             guard let self, !Task.isCancelled, self.preferences.allowsNotification(permit) else { return }
@@ -332,15 +354,17 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
                   UIApplication.shared.applicationState != .active else { return }
             let content = UNMutableNotificationContent()
             content.title = "创作中心"
-            content.body = "远端会话有 \(total) 条未读消息"
+            content.body = "远端会话有 \(roomUnread) 条未读消息"
+            content.userInfo = ["maiim_session": true, "maiim_room": room]
             content.sound = .default
             content.badge = NSNumber(value: self.latestBadgeCount ?? total)
-            self.knownIdentifiers.insert(self.sessionIdentifier)
-            try? await self.delivery.add(UNNotificationRequest(identifier: self.sessionIdentifier,
+            self.knownIdentifiers.insert(identifier)
+            try? await self.delivery.add(UNNotificationRequest(identifier: identifier,
                                                                 content: content, trigger: nil))
-            if !self.preferences.allowsNotification(permit) || self.sessionUnread == 0 {
-                self.delivery.removeDelivered([self.sessionIdentifier])
+            if !self.preferences.allowsNotification(permit) || self.sessionUnread == 0 || !self.knownIdentifiers.contains(identifier) {
+                self.delivery.removeDelivered([identifier])
             }
+            if !Task.isCancelled { self.sessionPosts[room] = nil }
             if let badge = self.latestBadgeCount { self.delivery.setBadgeCount(badge) }
         }
     }
@@ -355,6 +379,10 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
     func consumePendingRoute() -> NotificationRoute? {
         defer { pendingRoute = nil }
         return pendingRoute
+    }
+
+    nonisolated static func validRoom(_ key: String) -> Bool {
+        key.utf8.count == 64 && key.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 
     nonisolated func userNotificationCenter(
@@ -377,7 +405,8 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
             route = .chat
         } else if request.identifier == "remote-im-message-session-summary" ||
                     request.content.userInfo["maiim_session"] as? Bool == true {
-            route = .session
+            let room = request.content.userInfo["maiim_room"] as? String
+            route = .session(room.flatMap { Self.validRoom($0) ? $0 : nil })
         } else if let peer = request.content.userInfo["peerUserID"] as? String,
                   !peer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             route = .peer(peer)

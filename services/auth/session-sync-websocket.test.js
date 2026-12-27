@@ -782,7 +782,7 @@ test('offline installation drains a newly created connector room on relogin befo
   const registration={enabled:true,mode:'sandbox',token:require('node:crypto').randomBytes(32).toString('hex')};
   const alerts=[];
   const push=require('./maiim-push').sessionPush(db,{mode:'sandbox',close(){},
-    async send(token){ alerts.push(token===registration.token); return 200; }},()=>Date.now()+5000);
+    async send(token,summary){ alerts.push({matching:token===registration.token,summary}); return 200; }},()=>Date.now()+5000);
   const server=createServer(service,authorize,{push});
   server.listen(0,'127.0.0.1'); await once(server,'listening');
   const url='ws://127.0.0.1:'+server.address().port+'/v1/session-sync/ws';
@@ -818,7 +818,8 @@ test('offline installation drains a newly created connector room on relogin befo
     }
     await push.tick();
     await push.tick();
-    assert.deepEqual(alerts,[true]);
+    assert.equal(alerts.length,1);
+    assert.ok(alerts[0].matching);
     assert.ok(!JSON.stringify(host.received).includes(registration.token));
     host.socket.close(); await once(host.socket,'close');
     const again=await open('again');
@@ -826,6 +827,8 @@ test('offline installation drains a newly created connector room on relogin befo
     const room=catalog.sessions[0];
     assert.equal(room.pending_mail,true);
     assert.equal(room.id,'hcx_new');
+    assert.match(room.notification_route,/^[0-9a-f]{64}$/);
+    assert.deepEqual(alerts[0].summary,{room:room.notification_route});
     const route={owner_slot:'mac',owner_login:'host',session_id:room.id,session_epoch:room.invoke_epoch,mailbox:1};
     const first=(await again.request('pending','room.follow',route)).body.mail;
     assert.equal(first.more,true);

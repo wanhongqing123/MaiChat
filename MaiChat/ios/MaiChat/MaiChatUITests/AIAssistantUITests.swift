@@ -4295,6 +4295,35 @@ final class AIAssistantUITests: XCTestCase {
         try await verifyRemoteInputPipeline(maiim: true)
     }
 
+    @MainActor func testNotificationSelectsTheExactRemoteRoomOnColdLaunch() async throws {
+        continueAfterFailure = false
+        let base = "http://127.0.0.1:18190/test/"
+        guard let probe = try? await URLSession.shared.data(from: URL(string: base + "status")!),
+              (probe.1 as? HTTPURLResponse)?.statusCode == 200 else { throw XCTSkip("需要本地同步测试服务") }
+        let (certificate, _) = try await URLSession.shared.data(from: URL(string: base + "cert")!)
+        let (key, _) = try await URLSession.shared.data(from: URL(string: base + "mac-notification-target")!)
+        XCTAssertEqual(key.count, 64)
+        let app = XCUIApplication()
+        app.launchEnvironment["MAICHAT_LOCAL_UI_PHONE"] = "sync-ui-test"
+        app.launchEnvironment["MAICHAT_LOCAL_UI_PASSWORD"] = "local sync UI test passphrase"
+        app.launchEnvironment["MAICHAT_LOCAL_UI_AUTH_PORT"] = "18190"
+        app.launchEnvironment["MAICHAT_LOCAL_UI_CA_BASE64"] = certificate.base64EncodedString()
+        app.launchEnvironment["MAICHAT_TEST_SESSION_ROUTE"] = String(decoding: key, as: UTF8.self)
+        app.launchArguments = ["-maichat.notification-preprompt-dismissed", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        if app.buttons["稍后"].waitForExistence(timeout: 3) { app.buttons["稍后"].tap() }
+        // No tap on Creator, the drawer or the desired room. Only this
+        // room receives the unique live message over the actual socket.
+        XCTAssertTrue(app.textViews["ai-composer"].waitForExistence(timeout: 30))
+        let (data, _) = try await URLSession.shared.data(from: URL(string: base + "mac-reconnect-step")!)
+        let marker = String(decoding: data, as: UTF8.self)
+        XCTAssertNotNil(UUID(uuidString: marker))
+        let matched = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", marker))
+        XCTAssertTrue(matched.firstMatch.waitForExistence(timeout: 15))
+        XCTAssertEqual(matched.count, 1)
+    }
+
     @MainActor func testSessionUnreadAfterTabSwitch() async throws {
         let base = "http://127.0.0.1:18190"
         guard let probe = try? await URLSession.shared.data(from: URL(string: base + "/test/status")!),

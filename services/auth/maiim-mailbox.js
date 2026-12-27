@@ -112,6 +112,8 @@ function createMailbox(db,now) {
     queue.cleanup();
     clearOld.run(now()-lifetime*4);
   }
-  return {publish,follow,viewer,revoke,cleanup,pendingRooms};
+  // The same opaque key identifies queued mail and the owner's current
+  // directory entry. It grants no access to history or commands.
+  return {publish,follow,viewer,revoke,cleanup,pendingRooms,roomKey:digest};
 }
 module.exports={installMailbox,createMailbox};
