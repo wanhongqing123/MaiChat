@@ -12,186 +12,130 @@ footer{background:#142f45;color:#ecf4fc;border-radius:18px;padding:21px 28px;mar
 <body><main>
 <header id="top"><small>工程架构　/　2026 年 12 月 27 日　/　源码快照</small>
 <h1>MaiChat 会话架构与新 Agent 接入评估</h1>
-<p>三个来源可以共用消息语义。接入成本主要取决于新引擎如何创建和恢复会话、报告工具状态，以及是否支持取消、交互与历史回放。</p>
+<p>各来源先产出会话事件，再分给界面和远端发送器。接入成本主要取决于新引擎如何创建和恢复会话、报告工具状态，以及是否支持取消、交互与历史回放。</p>
 <nav><a href="#local">01 本地会话</a><a href="#remote">02 远端通信</a><a href="#extend">03 新增 Agent</a><a href="#tested">功能复验</a></nav></header>
 <article id="local"><figure>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 1320" role="img" aria-label="本地会话如何运行">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 1320" role="img" aria-label="先统一事件，再分给两端">
 <style>.label{font-family:"PingFang SC","Microsoft YaHei",Arial,sans-serif}.mono{font-family:Menlo,monospace}</style>
 <rect x="0" y="0" width="960" height="1320" rx="0" fill="#F4F7FA" stroke="none" stroke-width="2"/>
 <rect x="44" y="42" width="10" height="32" rx="4" fill="#1460BB" stroke="none" stroke-width="2"/>
 <rect x="60" y="32" width="10" height="42" rx="4" fill="#1460BB" stroke="none" stroke-width="2"/>
 <rect x="76" y="48" width="10" height="26" rx="4" fill="#1460BB" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="610" x="103" y="67" fill="#1460BB" font-size="26" font-weight="700" text-anchor="start">MaiChat   /   本地会话 · 桌面端现状</text>
+<text class="label" data-limit="610" x="103" y="67" fill="#1460BB" font-size="26" font-weight="700" text-anchor="start">MaiChat   /   会话架构 · 修订版</text>
 <text class="mono" data-limit="0" x="916" y="67" fill="#415F72" font-size="24" font-weight="600" text-anchor="end">01  /  03</text>
-<text class="label" data-limit="870" x="44" y="146" fill="#122D44" font-size="54" font-weight="760" text-anchor="start">本地会话如何运行</text>
-<text class="label" data-limit="875" x="46" y="199" fill="#415F72" font-size="29" font-weight="470" text-anchor="start">命令向上交给执行端，事件向下更新界面。本地不经 MaiIM。</text>
-<rect x="44" y="246" width="278" height="126" rx="18" fill="#E7F1FF" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="252" x="183.0" y="302.7" fill="#1460BB" font-size="31" font-weight="700" text-anchor="middle">官方 Codex</text>
-<text class="label" data-limit="252" x="183.0" y="344.7" fill="#415F72" font-size="25" font-weight="520" text-anchor="middle">连接器 · 外部 CLI</text>
-<rect x="341" y="246" width="278" height="126" rx="18" fill="#E7F1FF" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="252" x="480.0" y="302.7" fill="#1460BB" font-size="31" font-weight="700" text-anchor="middle">CodexAgent</text>
-<text class="label" data-limit="252" x="480.0" y="344.7" fill="#415F72" font-size="25" font-weight="520" text-anchor="middle">Rust · 进程内</text>
-<rect x="638" y="246" width="278" height="126" rx="18" fill="#F0EBFC" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="252" x="777.0" y="302.7" fill="#6D48BC" font-size="31" font-weight="700" text-anchor="middle">自研 MaiAgent</text>
-<text class="label" data-limit="252" x="777.0" y="344.7" fill="#415F72" font-size="25" font-weight="520" text-anchor="middle">C++ · 进程内</text>
-<path d="M183 384L183 426" stroke="#1460BB" stroke-width="3.3" fill="none"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#1460BB" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(183 426) rotate(90.0)"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#1460BB" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(183 384) rotate(270.0)"/>
-<path d="M480 384L480 426" stroke="#1460BB" stroke-width="3.3" fill="none"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#1460BB" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(480 426) rotate(90.0)"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#1460BB" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(480 384) rotate(270.0)"/>
-<path d="M777 384L777 426" stroke="#6D48BC" stroke-width="3.3" fill="none"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#6D48BC" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(777 426) rotate(90.0)"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#6D48BC" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(777 384) rotate(270.0)"/>
-<rect x="44" y="438" width="575" height="120" rx="18" fill="#FFFFFF" stroke="#D7E3E9" stroke-width="2"/>
-<text class="label" data-limit="555" x="331.5" y="486" fill="#1460BB" font-size="31" font-weight="700" text-anchor="middle">MaiConversationSource</text>
-<text class="label" data-limit="555" x="331.5" y="530" fill="#415F72" font-size="25" font-weight="500" text-anchor="middle">统一入口 · 声明能力、接收命令、发出事件</text>
-<rect x="638" y="438" width="278" height="120" rx="18" fill="#FFFFFF" stroke="#D7E3E9" stroke-width="2"/>
-<text class="label" data-limit="258" x="777.0" y="486" fill="#6D48BC" font-size="31" font-weight="700" text-anchor="middle">AgentController</text>
-<text class="label" data-limit="258" x="777.0" y="530" fill="#415F72" font-size="25" font-weight="500" text-anchor="middle">本地事件与存储读取</text>
-<path d="M331 569L331 613" stroke="#1460BB" stroke-width="3.3" fill="none"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#1460BB" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(331 613) rotate(90.0)"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#1460BB" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(331 569) rotate(270.0)"/>
-<path d="M777 569L777 613" stroke="#6D48BC" stroke-width="3.3" fill="none"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#6D48BC" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(777 613) rotate(90.0)"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#6D48BC" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(777 569) rotate(270.0)"/>
-<rect x="44" y="624" width="575" height="120" rx="18" fill="#FFFFFF" stroke="#D7E3E9" stroke-width="2"/>
-<text class="label" data-limit="555" x="331.5" y="672" fill="#1460BB" font-size="31" font-weight="700" text-anchor="middle">ConversationSourceView</text>
-<text class="label" data-limit="555" x="331.5" y="716" fill="#415F72" font-size="25" font-weight="500" text-anchor="middle">连接器与内嵌 Codex 共用会话视图</text>
-<rect x="638" y="624" width="278" height="120" rx="18" fill="#FFFFFF" stroke="#D7E3E9" stroke-width="2"/>
-<text class="label" data-limit="258" x="777.0" y="672" fill="#6D48BC" font-size="31" font-weight="700" text-anchor="middle">AgentChatPanel</text>
-<text class="label" data-limit="258" x="777.0" y="716" fill="#415F72" font-size="25" font-weight="500" text-anchor="middle">自研创作面板</text>
-<path d="M331 755L331 795" stroke="#1460BB" stroke-width="3.3" fill="none"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#1460BB" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(331 795) rotate(90.0)"/>
-<path d="M777 755L777 795" stroke="#6D48BC" stroke-width="3.3" fill="none"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#6D48BC" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(777 795) rotate(90.0)"/>
-<rect x="44" y="807" width="872" height="147" rx="21" fill="#122D44" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="805" x="480" y="860" fill="#FFFFFF" font-size="34" font-weight="710" text-anchor="middle">共用消息行   ConversationMessageView</text>
-<text class="label" data-limit="820" x="480" y="913" fill="#CDE8F2" font-size="27" font-weight="480" text-anchor="middle">共享正文、工具状态和相邻分组规则，保留各自的运行时。</text>
-<text class="label" data-limit="840" x="47" y="1021" fill="#122D44" font-size="30" font-weight="700" text-anchor="start">一轮任务可以有多次公开回复</text>
-<rect x="44" y="1051" width="116.26297577854673" height="77" rx="15" fill="#E7F1FF" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="98.26297577854673" x="102.13148788927336" y="1100" fill="#1460BB" font-size="27" font-weight="680" text-anchor="middle">正文</text>
-<path d="M169.26297577854672 1089L201.26297577854672 1089" stroke="#637D8C" stroke-width="3.3" fill="none"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#637D8C" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(201.26297577854672 1089) rotate(0.0)"/>
-<rect x="210.26297577854672" y="1051" width="161.60553633217995" height="77" rx="15" fill="#DDF5EE" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="143.60553633217995" x="291.06574394463667" y="1100" fill="#007A6E" font-size="27" font-weight="680" text-anchor="middle">Shell × 2</text>
-<path d="M380.86851211072667 1089L412.86851211072667 1089" stroke="#637D8C" stroke-width="3.3" fill="none"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#637D8C" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(412.86851211072667 1089) rotate(0.0)"/>
-<rect x="421.86851211072667" y="1051" width="116.26297577854673" height="77" rx="15" fill="#E7F1FF" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="98.26297577854673" x="480.00000000000006" y="1100" fill="#1460BB" font-size="27" font-weight="680" text-anchor="middle">正文</text>
-<path d="M547.1314878892734 1089L579.1314878892734 1089" stroke="#637D8C" stroke-width="3.3" fill="none"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#637D8C" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(579.1314878892734 1089) rotate(0.0)"/>
-<rect x="588.1314878892733" y="1051" width="161.60553633217995" height="77" rx="15" fill="#DDF5EE" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="143.60553633217995" x="668.9342560553633" y="1100" fill="#007A6E" font-size="27" font-weight="680" text-anchor="middle">Shell × 3</text>
-<path d="M758.7370242214533 1089L790.7370242214533 1089" stroke="#637D8C" stroke-width="3.3" fill="none"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#637D8C" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(790.7370242214533 1089) rotate(0.0)"/>
-<rect x="799.7370242214533" y="1051" width="116.26297577854673" height="77" rx="15" fill="#E7F1FF" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="98.26297577854673" x="857.8685121107267" y="1100" fill="#1460BB" font-size="27" font-weight="680" text-anchor="middle">结论</text>
-<text class="label" data-limit="874" x="45" y="1190" fill="#415F72" font-size="28" font-weight="500" text-anchor="start">一段正文会分开前后两组工具。步骤完成后，整轮仍可继续。</text>
+<text class="label" data-limit="870" x="44" y="146" fill="#122D44" font-size="54" font-weight="760" text-anchor="start">先统一事件，再分给两端</text>
+<text class="label" data-limit="875" x="46" y="199" fill="#415F72" font-size="29" font-weight="470" text-anchor="start">每个来源解释自己的原生事件，界面和远端复用同一份语义。</text>
+<rect x="44" y="241" width="274" height="113" rx="18" fill="#E7F1FF" stroke="none" stroke-width="2"/>
+<text class="label" data-limit="248" x="181.0" y="291.85" fill="#1460BB" font-size="31" font-weight="700" text-anchor="middle">Codex 连接器</text>
+<text class="label" data-limit="248" x="181.0" y="333.85" fill="#415F72" font-size="25" font-weight="520" text-anchor="middle">本机外部 CLI</text>
+<rect x="343" y="241" width="274" height="113" rx="18" fill="#E7F1FF" stroke="none" stroke-width="2"/>
+<text class="label" data-limit="248" x="480.0" y="291.85" fill="#1460BB" font-size="31" font-weight="700" text-anchor="middle">CodexAgent</text>
+<text class="label" data-limit="248" x="480.0" y="333.85" fill="#415F72" font-size="25" font-weight="520" text-anchor="middle">进程内 Rust</text>
+<rect x="642" y="241" width="274" height="113" rx="18" fill="#E7F1FF" stroke="none" stroke-width="2"/>
+<text class="label" data-limit="248" x="779.0" y="291.85" fill="#1460BB" font-size="31" font-weight="700" text-anchor="middle">自研 MaiAgent</text>
+<text class="label" data-limit="248" x="779.0" y="333.85" fill="#415F72" font-size="25" font-weight="520" text-anchor="middle">进程内 C++</text>
+<path d="M181 366L181 404" stroke="#1460BB" stroke-width="3.3" fill="none"/>
+<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#1460BB" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(181 404) rotate(90.0)"/>
+<path d="M480 366L480 404" stroke="#1460BB" stroke-width="3.3" fill="none"/>
+<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#1460BB" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(480 404) rotate(90.0)"/>
+<path d="M779 366L779 404" stroke="#1460BB" stroke-width="3.3" fill="none"/>
+<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#1460BB" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(779 404) rotate(90.0)"/>
+<rect x="44" y="415" width="872" height="119" rx="19" fill="#FFFFFF" stroke="#C4D9EB" stroke-width="2"/>
+<text class="label" data-limit="0" x="480" y="464" fill="#1460BB" font-size="35" font-weight="700" text-anchor="middle">MaiConversationSource</text>
+<text class="label" data-limit="0" x="480" y="504" fill="#415F72" font-size="27" font-weight="550" text-anchor="middle">共用会话接口  ·  能力声明、命令、事件和历史</text>
+<path d="M288 545L288 614" stroke="#1460BB" stroke-width="3.3" fill="none"/>
+<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#1460BB" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(288 614) rotate(90.0)"/>
+<rect x="505" y="552" width="411" height="45" rx="13" fill="#F0EBFC" stroke="none" stroke-width="2"/>
+<text class="label" data-limit="395" x="710.5" y="583" fill="#6D48BC" font-size="24" font-weight="660" text-anchor="middle">MaiStudio  /  Multi-AI Code</text>
+<path d="M707 601L707 622" stroke="#6D48BC" stroke-width="3.3" fill="none"/>
+<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#6D48BC" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(707 622) rotate(90.0)"/>
+<rect x="44" y="623" width="872" height="161" rx="24" fill="#122D44" stroke="none" stroke-width="2"/>
+<text class="label" data-limit="804" x="480" y="680" fill="#FFFFFF" font-size="36" font-weight="720" text-anchor="middle">统一会话事件   ·   MaiConversation</text>
+<text class="label" data-limit="797" x="480" y="731" fill="#CDE8F2" font-size="29" font-weight="520" text-anchor="middle">正文、工具、状态、审批、提问、回执、轮次结果</text>
+<path d="M480 784L480 823" stroke="#415F72" stroke-width="3" fill="none"/>
+<path d="M250 823L710 823" stroke="#415F72" stroke-width="3" fill="none"/>
+<path d="M250 823L250 864" stroke="#415F72" stroke-width="3.3" fill="none"/>
+<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#415F72" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(250 864) rotate(90.0)"/>
+<path d="M710 823L710 864" stroke="#415F72" stroke-width="3.3" fill="none"/>
+<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#415F72" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(710 864) rotate(90.0)"/>
+<rect x="44" y="875" width="418" height="184" rx="21" fill="#E7F1FF" stroke="none" stroke-width="2"/>
+<text class="label" data-limit="0" x="253" y="927" fill="#1460BB" font-size="32" font-weight="700" text-anchor="middle">本地界面</text>
+<text class="label" data-limit="394" x="253" y="983" fill="#122D44" font-size="26" font-weight="690" text-anchor="middle">ConversationSourceView</text>
+<text class="label" data-limit="395" x="253" y="1027" fill="#415F72" font-size="25" font-weight="500" text-anchor="middle">桌面共用同一会话视图</text>
+<rect x="498" y="875" width="418" height="184" rx="21" fill="#DDF5EE" stroke="none" stroke-width="2"/>
+<text class="label" data-limit="0" x="707" y="927" fill="#007A6E" font-size="32" font-weight="700" text-anchor="middle">远端发送</text>
+<text class="label" data-limit="394" x="707" y="983" fill="#122D44" font-size="26" font-weight="690" text-anchor="middle">mai.conversation v1</text>
+<text class="label" data-limit="395" x="707" y="1027" fill="#415F72" font-size="25" font-weight="500" text-anchor="middle">按会话选 MaiIM 或腾讯 IM</text>
+<rect x="44" y="1092" width="872" height="117" rx="18" fill="#FFFFFF" stroke="#DAE6EE" stroke-width="2"/>
+<text class="label" data-limit="0" x="70" y="1138" fill="#122D44" font-size="29" font-weight="700" text-anchor="start">共用接口不会改变默认引擎</text>
+<text class="label" data-limit="0" x="70" y="1182" fill="#415F72" font-size="25" font-weight="480" text-anchor="823">桌面创作仍使用 CodexAgent。自研引擎用真实内存会话验收。</text>
 <path d="M46 1240L914 1240" stroke="#CCDCE4" stroke-width="2" fill="none"/>
-<text class="label" data-limit="662" x="46" y="1287" fill="#415F72" font-size="22" font-weight="550" text-anchor="start">实线表示已接入的路径  ·  以 Mac 桌面代码为准</text>
+<text class="label" data-limit="662" x="46" y="1287" fill="#415F72" font-size="22" font-weight="550" text-anchor="start">蓝色为桌面 C++ 入口  ·  紫色为 Electron 来源</text>
 <text class="mono" data-limit="0" x="914" y="1287" fill="#637D8C" font-size="22" font-weight="550" text-anchor="end">2026.12.27</text>
 </svg>
 </figure><section>
 <h2>共用哪些部分，哪些还分开？</h2>
-<p>官方连接器和内嵌 CodexAgent 都实现 <code>MaiConversationSource</code>。自研 MaiAgent 的桌面创作面板仍经 <code>AgentController</code> 读取原生消息。三者共用消息行和步骤规则。</p>
+<p>桌面三种来源都能通过 <code>MaiConversationSource</code> 接入 <code>ConversationSourceView</code>。自研端把 AgentController 留在源内部，原有面板只作测试对照。正式桌面创作中心仍选 CodexAgent，未添加引擎切换菜单。</p>
 <h3>操作与事件</h3>
 <p>宿主用 <code>capabilities()</code> 查询可用操作，通过 <code>open()</code> 订阅事件，使用 <code>dispatch()</code> 提交命令。<code>close()</code> 结束订阅。停止执行需要单独的中断命令。</p>
 <h3>消息与轮次</h3>
 <p>同一轮可以多次产生正文和工具。连接器按已完成的 commentary 或 partial_answer 呈现阶段正文。一个工具结束只更新该工具，任务结果由轮次事件决定。</p>
 <details><summary>展开查看关键标识</summary><p>会话由后端、账号和会话 ID 定位。<code>generation</code> 标识当前订阅，<code>sequence</code> 标识该订阅的事件顺序。<code>requestId</code> 关联一次操作，<code>turnId</code> 关联一轮任务，消息与片段各有自己的 id。界面时间仅用于展示。</p></details>
-<p class="refs">源码定位　<a href="https://github.com/wanhongqing123/MaiChat/blob/6396c8369c1b922e6cd90d97aece102839823cb9/MaiChat/Conversation/MaiConversationProtocol.h#L250">MaiConversationProtocol.h</a>　·　<a href="https://github.com/wanhongqing123/MaiChat/blob/6396c8369c1b922e6cd90d97aece102839823cb9/MaiChat/desktop/src/connector/HostCodexSource.h#L92">HostCodexSource.h</a>　·　<a href="https://github.com/wanhongqing123/MaiChat/blob/6396c8369c1b922e6cd90d97aece102839823cb9/MaiChat/desktop/src/agent/DesktopCodexConversationSource.h#L20">DesktopCodexConversationSource.h</a>　·　<a href="https://github.com/wanhongqing123/MaiChat/blob/6396c8369c1b922e6cd90d97aece102839823cb9/MaiChat/desktop/src/agent/AgentChatPanel.cpp#L2515">AgentChatPanel.cpp</a></p>
+<p class="refs">源码定位　<a href="https://github.com/wanhongqing123/MaiChat/blob/d5d6032c7f05d28b648dacde253b4a376afa2846/MaiChat/Conversation/MaiConversationProtocol.h#L250">MaiConversationProtocol.h</a>　·　<a href="https://github.com/wanhongqing123/MaiChat/blob/d5d6032c7f05d28b648dacde253b4a376afa2846/MaiChat/desktop/src/connector/HostCodexSource.h#L92">HostCodexSource.h</a>　·　<a href="https://github.com/wanhongqing123/MaiChat/blob/d5d6032c7f05d28b648dacde253b4a376afa2846/MaiChat/desktop/src/agent/DesktopCodexConversationSource.h#L20">DesktopCodexConversationSource.h</a>　·　<a href="https://github.com/wanhongqing123/MaiChat/blob/d5d6032c7f05d28b648dacde253b4a376afa2846/MaiChat/desktop/src/agent/DesktopMaiAgentConversationSource.cpp#L158">DesktopMaiAgentConversationSource.cpp</a></p>
 </section></article>
 <article id="remote"><figure>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 1320" role="img" aria-label="远端会话走哪条路">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 1320" role="img" aria-label="远端会话共用一套事件头">
 <style>.label{font-family:"PingFang SC","Microsoft YaHei",Arial,sans-serif}.mono{font-family:Menlo,monospace}</style>
 <rect x="0" y="0" width="960" height="1320" rx="0" fill="#F4F7FA" stroke="none" stroke-width="2"/>
 <rect x="44" y="42" width="10" height="32" rx="4" fill="#007A6E" stroke="none" stroke-width="2"/>
 <rect x="60" y="32" width="10" height="42" rx="4" fill="#007A6E" stroke="none" stroke-width="2"/>
 <rect x="76" y="48" width="10" height="26" rx="4" fill="#007A6E" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="610" x="103" y="67" fill="#007A6E" font-size="26" font-weight="700" text-anchor="start">MaiChat   /   远端通信 · 当前实现</text>
+<text class="label" data-limit="610" x="103" y="67" fill="#007A6E" font-size="26" font-weight="700" text-anchor="start">MaiChat   /   远端通信 · 修订版</text>
 <text class="mono" data-limit="0" x="916" y="67" fill="#415F72" font-size="24" font-weight="600" text-anchor="end">02  /  03</text>
-<text class="label" data-limit="870" x="44" y="146" fill="#122D44" font-size="54" font-weight="760" text-anchor="start">远端会话走哪条路</text>
-<text class="label" data-limit="875" x="46" y="199" fill="#415F72" font-size="29" font-weight="470" text-anchor="start">三条路径共用展示规则，消息如何传送由各自的通道决定。</text>
-<rect x="44" y="240" width="872" height="234" rx="22" fill="#FFFFFF" stroke="#DDE6EB" stroke-width="2"/>
-<rect x="70" y="269" width="8" height="35" rx="4" fill="#1460BB" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="604" x="94" y="298" fill="#122D44" font-size="32" font-weight="710" text-anchor="start">同账号 · 远端创作和连接器</text>
-<rect x="697" y="263" width="191" height="45" rx="13" fill="#E7F1FF" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="175" x="792.5" y="294" fill="#1460BB" font-size="24" font-weight="660" text-anchor="middle">Session Sync</text>
-<rect x="72" y="326" width="150.73684210526315" height="77" rx="15" fill="#EFF4F7" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="132.73684210526315" x="147.36842105263156" y="375" fill="#415F72" font-size="27" font-weight="680" text-anchor="middle">查看端</text>
-<path d="M231.73684210526315 364L263.7368421052631 364" stroke="#637D8C" stroke-width="3.3" fill="none"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#637D8C" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(263.7368421052631 364) rotate(0.0)"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#637D8C" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(231.73684210526315 364) rotate(180.0)"/>
-<rect x="272.7368421052631" y="326" width="339.1578947368421" height="77" rx="15" fill="#E7F1FF" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="321.1578947368421" x="442.31578947368416" y="375" fill="#1460BB" font-size="27" font-weight="680" text-anchor="middle">MaiIM SessionClient</text>
-<path d="M620.8947368421052 364L652.8947368421052 364" stroke="#637D8C" stroke-width="3.3" fill="none"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#637D8C" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(652.8947368421052 364) rotate(0.0)"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#637D8C" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(620.8947368421052 364) rotate(180.0)"/>
-<rect x="661.8947368421052" y="326" width="226.10526315789474" height="77" rx="15" fill="#EFF4F7" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="208.10526315789474" x="774.9473684210526" y="375" fill="#415F72" font-size="27" font-weight="680" text-anchor="middle">会话所属设备</text>
-<text class="label" data-limit="813" x="73" y="449" fill="#415F72" font-size="26" font-weight="490" text-anchor="start">同步会话目录、操作、历史和增量消息，执行留在所属设备。</text>
-<rect x="44" y="498" width="872" height="281" rx="22" fill="#FFFFFF" stroke="#DDE6EB" stroke-width="2"/>
-<rect x="70" y="527" width="8" height="35" rx="4" fill="#007A6E" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="501" x="94" y="556" fill="#122D44" font-size="32" font-weight="710" text-anchor="start">MaiStudio · 工作站</text>
-<rect x="594" y="521" width="294" height="45" rx="13" fill="#DDF5EE" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="278" x="741.0" y="552" fill="#007A6E" font-size="24" font-weight="660" text-anchor="middle">maistudio.session v1</text>
-<rect x="72" y="584" width="142.0042643923241" height="77" rx="15" fill="#EFF4F7" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="124.0042643923241" x="143.00213219616205" y="633" fill="#415F72" font-size="28" font-weight="680" text-anchor="middle">麦作</text>
-<path d="M223.0042643923241 622L255.0042643923241 622" stroke="#637D8C" stroke-width="3.3" fill="none"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#637D8C" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(255.0042643923241 622) rotate(0.0)"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#637D8C" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(223.0042643923241 622) rotate(180.0)"/>
-<rect x="264.0042643923241" y="584" width="178.92537313432837" height="77" rx="15" fill="#DDF5EE" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="160.92537313432837" x="353.46695095948826" y="633" fill="#007A6E" font-size="28" font-weight="680" text-anchor="middle">IM 通道</text>
-<path d="M451.92963752665247 622L483.92963752665247 622" stroke="#637D8C" stroke-width="3.3" fill="none"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#637D8C" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(483.92963752665247 622) rotate(0.0)"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#637D8C" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(451.92963752665247 622) rotate(180.0)"/>
-<rect x="492.92963752665247" y="584" width="195.96588486140726" height="77" rx="15" fill="#DDF5EE" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="177.96588486140726" x="590.9125799573561" y="633" fill="#007A6E" font-size="28" font-weight="680" text-anchor="middle">Mailbox</text>
-<path d="M697.8955223880597 622L729.8955223880597 622" stroke="#637D8C" stroke-width="3.3" fill="none"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#637D8C" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(729.8955223880597 622) rotate(0.0)"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#637D8C" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(697.8955223880597 622) rotate(180.0)"/>
-<rect x="738.8955223880597" y="584" width="149.10447761194033" height="77" rx="15" fill="#EFF4F7" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="131.10447761194033" x="813.4477611940299" y="633" fill="#415F72" font-size="28" font-weight="680" text-anchor="middle">Agent</text>
-<text class="label" data-limit="809" x="73" y="707" fill="#415F72" font-size="26" font-weight="490" text-anchor="start">工作站默认使用 MaiIM，也支持授权指定的腾讯 IM。</text>
-<text class="label" data-limit="809" x="73" y="749" fill="#415F72" font-size="26" font-weight="490" text-anchor="start">progress 携带公开步骤，按 seq 排序，分片收齐后显示。</text>
-<rect x="44" y="803" width="872" height="229" rx="22" fill="#FFFFFF" stroke="#DDE6EB" stroke-width="2"/>
-<rect x="70" y="832" width="8" height="35" rx="4" fill="#6D48BC" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="650" x="94" y="861" fill="#122D44" font-size="32" font-weight="710" text-anchor="start">Multi-AI Code · 定制 Codex</text>
-<rect x="743" y="826" width="145" height="45" rx="13" fill="#F0EBFC" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="129" x="815.5" y="857" fill="#6D48BC" font-size="24" font-weight="660" text-anchor="middle">普通 IM</text>
-<rect x="72" y="888" width="161.7609108159393" height="77" rx="15" fill="#EFF4F7" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="143.7609108159393" x="152.88045540796963" y="937" fill="#415F72" font-size="26" font-weight="680" text-anchor="middle">内核事件</text>
-<path d="M242.7609108159393 926L274.76091081593927 926" stroke="#637D8C" stroke-width="3.3" fill="none"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#637D8C" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(274.76091081593927 926) rotate(0.0)"/>
-<rect x="283.76091081593927" y="888" width="241.37760910815942" height="77" rx="15" fill="#F0EBFC" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="223.37760910815942" x="404.44971537001896" y="937" fill="#6D48BC" font-size="26" font-weight="680" text-anchor="middle">正文与工具分流</text>
-<path d="M534.1385199240987 926L566.1385199240987 926" stroke="#637D8C" stroke-width="3.3" fill="none"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#637D8C" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(566.1385199240987 926) rotate(0.0)"/>
-<rect x="575.1385199240987" y="888" width="156.7058823529412" height="77" rx="15" fill="#F0EBFC" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="138.7058823529412" x="653.4914611005693" y="937" fill="#6D48BC" font-size="26" font-weight="680" text-anchor="middle">腾讯 IM</text>
-<path d="M740.8444022770399 926L772.8444022770399 926" stroke="#637D8C" stroke-width="3.3" fill="none"/>
-<path d="M-12 -7 L0 0 L-12 7" fill="none" stroke="#637D8C" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" transform="translate(772.8444022770399 926) rotate(0.0)"/>
-<rect x="781.8444022770399" y="888" width="106.15559772296015" height="77" rx="15" fill="#EFF4F7" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="88.15559772296015" x="834.92220113852" y="937" fill="#415F72" font-size="26" font-weight="680" text-anchor="middle">麦作</text>
-<text class="label" data-limit="811" x="73" y="1007" fill="#415F72" font-size="26" font-weight="490" text-anchor="start">回复发普通文本，工具详情走专用分片消息，接收端组装卡片。</text>
-<rect x="44" y="1059" width="872" height="149" rx="20" fill="#122D44" stroke="none" stroke-width="2"/>
-<text class="label" data-limit="785" x="76" y="1106" fill="#FFFFFF" font-size="28" font-weight="680" text-anchor="start">工作站一轮任务的回包顺序</text>
-<text class="label" data-limit="812" x="480" y="1167" fill="#BBF1DD" font-size="25" font-weight="600" text-anchor="middle">input    →    receipt    →    progress × N    →    result / error</text>
+<text class="label" data-limit="870" x="44" y="146" fill="#122D44" font-size="54" font-weight="760" text-anchor="start">远端会话共用一套事件头</text>
+<text class="label" data-limit="875" x="46" y="199" fill="#415F72" font-size="29" font-weight="470" text-anchor="start">应用层标明发生了什么，传输层负责把内容送到指定会话。</text>
+<rect x="44" y="241" width="872" height="196" rx="22" fill="#122D44" stroke="none" stroke-width="2"/>
+<text class="label" data-limit="0" x="77" y="295" fill="#FFFFFF" font-size="35" font-weight="700" text-anchor="start">mai.conversation   /   v1</text>
+<text class="label" data-limit="0" x="77" y="352" fill="#D4EBFC" font-size="27" font-weight="590" text-anchor="807">kind  事件类型     sessionId  会话     turnId  轮次</text>
+<text class="label" data-limit="0" x="77" y="397" fill="#B8F2DF" font-size="25" font-weight="550" text-anchor="805">id  逻辑项     seq  可选顺序     state  状态     fragment  分片</text>
+<text class="label" data-limit="840" x="47" y="495" fill="#122D44" font-size="30" font-weight="700" text-anchor="start">同一事件头，三种传输封装</text>
+<rect x="44" y="522" width="872" height="153" rx="22" fill="#FFFFFF" stroke="#DDE6EB" stroke-width="2"/>
+<rect x="70" y="551" width="8" height="35" rx="4" fill="#1460BB" stroke="none" stroke-width="2"/>
+<text class="label" data-limit="613" x="94" y="580" fill="#122D44" font-size="32" font-weight="710" text-anchor="start">同账号 Session Sync</text>
+<rect x="706" y="545" width="182" height="45" rx="13" fill="#E7F1FF" stroke="none" stroke-width="2"/>
+<text class="label" data-limit="166" x="797.0" y="576" fill="#1460BB" font-size="24" font-weight="660" text-anchor="middle">MaiIM</text>
+<text class="label" data-limit="0" x="73" y="635" fill="#415F72" font-size="27" font-weight="490" text-anchor="815">消息随房间增量发送，运行状态、交互和结果单独处理。</text>
+<rect x="44" y="704" width="872" height="153" rx="22" fill="#FFFFFF" stroke="#DDE6EB" stroke-width="2"/>
+<rect x="70" y="733" width="8" height="35" rx="4" fill="#007A6E" stroke="none" stroke-width="2"/>
+<text class="label" data-limit="613" x="94" y="762" fill="#122D44" font-size="32" font-weight="710" text-anchor="start">MaiStudio 工作站</text>
+<rect x="706" y="727" width="182" height="45" rx="13" fill="#DDF5EE" stroke="none" stroke-width="2"/>
+<text class="label" data-limit="166" x="797.0" y="758" fill="#007A6E" font-size="24" font-weight="660" text-anchor="middle">默认 MaiIM</text>
+<text class="label" data-limit="0" x="73" y="817" fill="#415F72" font-size="27" font-weight="490" text-anchor="815">按原输入关联进度。长文本按分片号合并，收齐后展示。</text>
+<rect x="44" y="886" width="872" height="153" rx="22" fill="#FFFFFF" stroke="#DDE6EB" stroke-width="2"/>
+<rect x="70" y="915" width="8" height="35" rx="4" fill="#6D48BC" stroke="none" stroke-width="2"/>
+<text class="label" data-limit="613" x="94" y="944" fill="#122D44" font-size="32" font-weight="710" text-anchor="start">Multi-AI Code</text>
+<rect x="706" y="909" width="182" height="45" rx="13" fill="#F0EBFC" stroke="none" stroke-width="2"/>
+<text class="label" data-limit="166" x="797.0" y="940" fill="#6D48BC" font-size="24" font-weight="660" text-anchor="middle">腾讯 IM</text>
+<text class="label" data-limit="0" x="73" y="999" fill="#415F72" font-size="27" font-weight="490" text-anchor="815">文本元素承载正文，工具详情走分片，活动状态独立发送。</text>
+<rect x="44" y="1078" width="872" height="130" rx="18" fill="#FFFFFF" stroke="#D7E4EC" stroke-width="2"/>
+<text class="label" data-limit="0" x="71" y="1128" fill="#122D44" font-size="28" font-weight="690" text-anchor="813">投递确认、输入受理、步骤完成、整轮结束各自独立。</text>
+<text class="label" data-limit="0" x="71" y="1174" fill="#415F72" font-size="27" font-weight="490" text-anchor="start">同一会话按授权走选定通道，正文只传一次。</text>
 <path d="M46 1240L914 1240" stroke="#CCDCE4" stroke-width="2" fill="none"/>
-<text class="label" data-limit="662" x="46" y="1287" fill="#415F72" font-size="22" font-weight="550" text-anchor="start">示意为业务顺序  ·  投递确认、任务受理和最终结果分别处理</text>
+<text class="label" data-limit="662" x="46" y="1287" fill="#415F72" font-size="22" font-weight="550" text-anchor="start">协议层复用事件语义  ·  各通道保留各自的寻址和回执</text>
 <text class="mono" data-limit="0" x="914" y="1287" fill="#637D8C" font-size="22" font-weight="550" text-anchor="end">2026.12.27</text>
 </svg>
 </figure><section>
 <h2>公开消息和传输信封各管什么？</h2>
-<p><code>MaiConversation</code> 描述用户看到的步骤。<code>MaiIM</code> 负责跨设备通道上的寻址、投递和确认。不同通道对公开内容的打包方式仍然不同。</p>
+<p><code>MaiConversation</code> 描述用户看到的步骤。<code>MaiIM</code> 负责跨设备通道上的寻址、投递和确认。三条链路共用 <code>mai.conversation v1</code> 事件头，各自承载原生正文、详情与控制请求。</p>
 <h3>同账号会话</h3>
-<p>桌面端通过 <code>SessionTransport</code> 调用 <code>MaiIM::SessionClient</code>。房间同步可以加入历史、附件和详情索引。整行不能直接交给严格的展示快照解码器。</p>
+<p>桌面端通过 <code>SessionTransport</code> 调用 <code>MaiIM::SessionClient</code>。房间增量携带公开步骤、活动或明确结果。历史、媒体引用和详情仍按需读取，空闲不代表成功。</p>
 <h3>MaiStudio 工作站</h3>
-<p>输入帧的 <code>id</code> 对应回包的 <code>replyTo</code> 和展示步骤的 <code>turnId</code>。发件箱按首次观察分配 <code>seq</code>。接收端按原始输入和步骤 ID 合并，长正文按分片索引拼接。</p>
+<p>输入帧的 <code>id</code> 对应回包的 <code>replyTo</code> 和展示步骤的 <code>turnId</code>。执行端按首次观察分配 <code>seq</code>。接收端按原始输入和步骤 ID 合并，长正文按分片索引拼接。</p>
+<h3>Multi-AI Code</h3>
+<p>普通机器回复使用文本元素和云端事件头。工具详情随专用分片重组，活动状态使用短时消息。每个通道单独维护投递进度。</p>
 <details><summary>展开查看不同回包的语义</summary>
 <p>ACK 表示投递确认，receipt 表示输入受理，progress 可能是状态提示或一个公开步骤，result 和 error 表示业务结果。长答复的结束标记可以先到，正文完整后再显示。普通 IM 仍把文本与工具详情分开传送。</p></details>
-<p class="refs">源码定位　<a href="https://github.com/wanhongqing123/MaiChat/blob/6396c8369c1b922e6cd90d97aece102839823cb9/MaiChat/desktop/src/agent/DesktopSessionSyncChannel.cpp#L63">DesktopSessionSyncChannel.cpp</a>　·　<a href="https://github.com/wanhongqing123/MaiChat/blob/6396c8369c1b922e6cd90d97aece102839823cb9/MaiChat/desktop/src/agent/DesktopSessionMessage.h#L10">DesktopSessionMessage.h</a>　·　<a href="https://github.com/wanhongqing123/multi-ai-code/blob/9043c799a687b41032354023c2217e92be9ac9d2/electron/studio/workstationFactory.ts#L12">workstationFactory.ts</a>　·　<a href="https://github.com/wanhongqing123/multi-ai-code/blob/9043c799a687b41032354023c2217e92be9ac9d2/electron/studio/mailbox.ts#L123">mailbox.ts</a>　·　<a href="https://github.com/wanhongqing123/multi-ai-code/blob/a3f7464507880037c1db56ec310300db30ea00b8/electron/remote-im/outputForwarding.ts#L461">outputForwarding.ts</a>　·　<a href="https://github.com/wanhongqing123/multi-ai-code/blob/a3f7464507880037c1db56ec310300db30ea00b8/electron/remote-im/toolForwarding.ts#L66">toolForwarding.ts</a></p>
+<p class="refs">源码定位　<a href="https://github.com/wanhongqing123/MaiChat/blob/d5d6032c7f05d28b648dacde253b4a376afa2846/MaiChat/desktop/src/agent/DesktopSessionSyncChannel.cpp#L63">DesktopSessionSyncChannel.cpp</a>　·　<a href="https://github.com/wanhongqing123/MaiChat/blob/d5d6032c7f05d28b648dacde253b4a376afa2846/MaiChat/Conversation/MaiRemoteEvent.h#L10">MaiRemoteEvent.h</a>　·　<a href="https://github.com/wanhongqing123/multi-ai-code/blob/850e1df3ae1f57a85e8811e8e05b9130bc5d631c/electron/studio/workstationFactory.ts#L12">workstationFactory.ts</a>　·　<a href="https://github.com/wanhongqing123/multi-ai-code/blob/850e1df3ae1f57a85e8811e8e05b9130bc5d631c/electron/studio/mailbox.ts#L123">mailbox.ts</a>　·　<a href="https://github.com/wanhongqing123/multi-ai-code/blob/256425dbc481e2a4d5ab7e003319c1335589ef60/electron/remote-im/outputForwarding.ts#L461">outputForwarding.ts</a>　·　<a href="https://github.com/wanhongqing123/multi-ai-code/blob/256425dbc481e2a4d5ab7e003319c1335589ef60/electron/remote-im/toolForwarding.ts#L66">toolForwarding.ts</a></p>
 </section></article>
 <article id="extend"><figure>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 1320" role="img" aria-label="新 Agent 从哪里接入">
@@ -271,12 +215,12 @@ footer{background:#142f45;color:#ecf4fc;border-radius:18px;padding:21px 28px;mar
 <details><summary>展开查看新类型的接入成本</summary>
 <p>普通文本与已知工具可直接复用现有显示。新工具先映射为通用工具摘要。专属交互卡片才需要扩展类型和客户端展示。工作站当前只映射命令、文件变更、动态工具、MCP 工具和搜索，运行时还需定义自己支持的能力。</p>
 <p>建议将 C++ 和 TypeScript 的协议样例纳入同一套跨仓测试。当前两个 Electron 分支的步骤实现和类型定义一致，但仍各自保存一份副本。</p></details>
-<p class="refs">源码定位　<a href="https://github.com/wanhongqing123/MaiChat/blob/6396c8369c1b922e6cd90d97aece102839823cb9/MaiChat/desktop/src/ui/ConversationSourceView.cpp#L1596">ConversationSourceView.cpp</a>　·　<a href="https://github.com/wanhongqing123/multi-ai-code/blob/9043c799a687b41032354023c2217e92be9ac9d2/electron/studio/main.ts#L256">main.ts</a>　·　<a href="https://github.com/wanhongqing123/multi-ai-code/blob/9043c799a687b41032354023c2217e92be9ac9d2/electron/studio/studio.ts#L831">studio.ts</a>　·　<a href="https://github.com/wanhongqing123/multi-ai-code/blob/9043c799a687b41032354023c2217e92be9ac9d2/electron/studio/commentary.ts#L55">commentary.ts</a>　·　<a href="https://github.com/wanhongqing123/MaiChat/blob/6396c8369c1b922e6cd90d97aece102839823cb9/MaiChat/Conversation/WIRE.md#L1">WIRE.md</a></p>
+<p class="refs">源码定位　<a href="https://github.com/wanhongqing123/MaiChat/blob/d5d6032c7f05d28b648dacde253b4a376afa2846/MaiChat/desktop/src/ui/ConversationSourceView.cpp#L1596">ConversationSourceView.cpp</a>　·　<a href="https://github.com/wanhongqing123/multi-ai-code/blob/850e1df3ae1f57a85e8811e8e05b9130bc5d631c/electron/studio/main.ts#L256">main.ts</a>　·　<a href="https://github.com/wanhongqing123/multi-ai-code/blob/850e1df3ae1f57a85e8811e8e05b9130bc5d631c/electron/studio/studio.ts#L831">studio.ts</a>　·　<a href="https://github.com/wanhongqing123/multi-ai-code/blob/850e1df3ae1f57a85e8811e8e05b9130bc5d631c/electron/studio/commentary.ts#L55">commentary.ts</a>　·　<a href="https://github.com/wanhongqing123/MaiChat/blob/d5d6032c7f05d28b648dacde253b4a376afa2846/MaiChat/Conversation/WIRE.md#L1">WIRE.md</a></p>
 </section></article>
-<footer id="tested"><small>MaiChat 6396c8369　/　MaiStudio 9043c799a　/　Multi-AI Code a3f746450</small>
+<footer id="tested"><small>MaiChat d5d6032c7　/　MaiStudio 850e1df3a　/　Multi-AI Code 256425dbc</small>
 <h2>本次功能复验</h2>
-<p>用独立 C++ 提纲助手连接真实会话核心。一次发送产生正文、工具、正文，两个进程内观察端均收到相同顺序和一次轮次结束。此试验没有接入真实第三方引擎。</p>
+<p>自研核心用内存会话接入共享视图，订阅、收发、工具分组、审批、提问、回放及内嵌 Codex 单次投影共 7 项通过。旧面板中的视频和子任务卡片等专有交互尚未逐项迁移验证。</p>
 <p>使用 MaiStudio 发件箱生成的合成数据，在 Swift 和 Android 收件箱逆序重放。两端都还原五步与完整长答复，Swift 每帧后重开存档。Multi-AI Code 四种工具终态重复投递后各生成一张卡片。</p>
-<p>会话协议、SessionIM、MaiIM 的 CTest 分别通过 8、5、5 项。MaiStudio 114 项、Multi-AI Code 定向 74 项通过。Mac 的连接器通用测试 28 项通过、3 项跳过，另用隔离的实际 Codex CLI 做了步骤回环和 3 组同账号 WSS 回环。</p>
-<p>范围限于指定版本、既有本地测试和合成数据。没有使用线上账号、重新安装设备或进行安全漏洞评估。</p></footer>
+<p>会话协议、SessionIM、MaiIM 的 CTest 分别通过 8、5、5 项。MaiStudio 114 项、Multi-AI Code 定向 662 项通过、4 项跳过，同账号服务 56 项通过。Mac 的连接器通用测试 28 项通过、3 项跳过，另用隔离的实际 Codex CLI 做了步骤回环和 3 组同账号 WSS 回环。</p>
+<p>范围限于指定版本、既有本地测试和合成数据。Mac 和 iOS 模拟器已验收指定流程，Android 使用 JVM。未在 Windows、真实手机和生产环境联调。</p></footer>
 </main></body></html>
