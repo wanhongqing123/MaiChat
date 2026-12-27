@@ -3,7 +3,8 @@ require 'json'
 pin = JSON.parse(File.read(File.join(__dir__, 'source.json'))).fetch('revision')
 Pod::Spec.new do |s|
   s.name = 'WebRTC'
-  s.version = "0.0.0.mc#{pin[0,12]}"
+  # A prerelease of 0.0.0 sorts below CocoaPods’ implicit minimum of zero.
+  s.version = "0.0.1.mc#{pin[0,12]}"
   s.summary = 'Google WebRTC from the MaiChat source pin'
   s.homepage = 'https://webrtc.org/'
   s.license = { :type => 'BSD', :file => 'LICENSE.md' }

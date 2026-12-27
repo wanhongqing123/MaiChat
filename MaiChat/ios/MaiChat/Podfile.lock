@@ -3,7 +3,7 @@ PODS:
   - onnxruntime-c (1.26.0-local)
   - QCloudRealTime (3.1.40)
   - TXIMSDK_Plus_iOS_XCFramework (9.0.7659)
-  - WebRTC (0.0.0.mc4861d8c0bf59)
+  - WebRTC (0.0.1.mc4861d8c0bf59)
 
 DEPENDENCIES:
   - AliyunNUI (from `Vendor/AliyunNUI/AliyunNUI.podspec`)
@@ -31,7 +31,7 @@ SPEC CHECKSUMS:
   onnxruntime-c: 8cf5ffa046ef6eb471b031cd9065dfafc52a6bcd
   QCloudRealTime: bd3f4a6301d321cd55c94b3440d1af7e7d51def8
   TXIMSDK_Plus_iOS_XCFramework: 650f87c12836d2e29f42faca4a665e92047bdaca
-  WebRTC: 444775251e648ea87fa995d8ba538b75b38c3a03
+  WebRTC: c415c92b1a5fb8ce258e904fd4197ad4e953c46b
 
 PODFILE CHECKSUM: 9bf072895d2605568ed83a1301938fd34e3dc9d4
 
