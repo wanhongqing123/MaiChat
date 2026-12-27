@@ -137,7 +137,7 @@ void DesktopCodexBackend::start() {
         }
         runtime_ = std::make_unique<DesktopCodexRuntime>(std::move(loaded.first));
         connect(runtime_.get(), &DesktopCodexRuntime::aboutToInterrupt, this, &DesktopCodexBackend::cancelHostTools);
-        connect(runtime_.get(), &DesktopCodexRuntime::eventReady, this, &DesktopCodexBackend::enqueue);
+        connect(runtime_.get(), &DesktopCodexRuntime::conversationFrame, this, &DesktopCodexBackend::enqueue);
         connect(runtime_.get(), &DesktopCodexRuntime::errorCode, this, &DesktopCodexBackend::fail);
         // The timeline follows turn activity and completed messages, as IM
         // does. Avoid serializing and reparsing a Markdown table per token.
@@ -295,7 +295,7 @@ std::shared_ptr<MaiConversationSource> DesktopCodexBackend::source(const QString
     if (usageByThread_.contains(thread)) result->setLastUsage(usageByThread_.value(thread));
     return result;
 }
-void DesktopCodexBackend::enqueue(const QByteArray& event) {
+void DesktopCodexBackend::enqueue(const DesktopCodexFrame& event) {
     if (failed_) return;
     pendingBytes_ += std::size_t(event.size());
     pending_.push_back(event);
@@ -328,9 +328,9 @@ void DesktopCodexBackend::parseNext() {
 }
 
 DesktopCodexBackend::Metadata DesktopCodexBackend::decodeMetadata(
-        const QByteArray& event, bool sync, const QString& account) {
+        const DesktopCodexFrame& event, bool sync, const QString& account) {
     Metadata result;
-    const auto value = QJsonDocument::fromJson(event).object();
+    const auto value = event.envelope();
     result.kind = value.value("kind").toString();
     result.request = value.value("request_id").toString();
     result.thread = value.value("thread_id").toString();
@@ -357,7 +357,7 @@ DesktopCodexBackend::Metadata DesktopCodexBackend::decodeMetadata(
         result.eventType == "item_started" || result.eventType == "item_completed";
     if (!result.thread.isEmpty() && (forward || archive)) {
         MaiConversationScope scope{{"codex", account.toStdString(), result.thread.toStdString()}, 1};
-        auto projected = maiProjectCodexConversationEvent(scope, std::string_view(event.constData(), event.size()));
+        auto projected = event.project(scope);
         if (archive) for (const auto& e : projected) DesktopTextCapsule::record(scope.identity, e.body);
         if (forward) result.events = std::move(projected);
     }

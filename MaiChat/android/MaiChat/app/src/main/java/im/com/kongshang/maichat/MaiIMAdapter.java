@@ -62,6 +62,10 @@ final class MaiIMAdapter implements AutoCloseable {
             create.put("frame", frame.outgoing());
         }
         JSONObject message = perform(create, null, authorized).getJSONObject("message");
+        // Preserve the session header across native SDK frame construction.
+        // Its validated route, target grant and original input stay intact.
+        if ("input".equals(frame.kind))
+            message.getJSONObject("frame").put("conversation", frame.outgoing().getJSONObject("conversation"));
         return perform(operation("send").put("message", message), original, authorized).getJSONObject("result");
     }
 

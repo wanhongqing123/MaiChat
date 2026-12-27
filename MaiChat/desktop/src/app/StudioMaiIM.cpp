@@ -315,6 +315,15 @@ MaiIM::MessageManager::Transport InstalledChannel::studioTransport(const QString
             const MaiIM::SessionRoute target{{device.toStdString(), room.toStdString(), peer.grant.toStdString()}, {}};
             message = inbox_->CreateSessionTextMessage(target, frame["text"].toString().toStdString(),
                                                        frame["id"].toString().toStdString());
+            // Preserve the application header across the SDK's address
+            // construction. Its verified route and grant remain untouched.
+            if (message && frame.contains("conversation")) {
+                auto bound = parse(message.json);
+                auto inner = bound["frame"].toObject();
+                inner["conversation"] = frame["conversation"];
+                bound["frame"] = inner;
+                message.json = bytes(bound);
+            }
         } else {
             message = inbox_->CreateCustomMessage(draft.data);
         }

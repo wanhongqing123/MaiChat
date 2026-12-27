@@ -1,3 +1,4 @@
+// Only linked by tests exercising the pre-unification UI.
 // 文件作用：桌面端创作中心和 Agent 会话；AgentChatPanel 负责面板呈现、输入处理和状态反馈，本文件给出其声明。
 // 类型关系：AgentChatPanel final : public QWidget；审阅时可据此追踪父类、接口或回调契约。
 // 对外边界：本文件给出 AgentChatPanel 的类型和函数声明；参数、返回值和对象生命周期以此为准。
@@ -37,11 +38,6 @@ public:
     // controller 必须活得比这个面板久。面板只借着用，不接管。
     explicit AgentChatPanel(AgentController& controller, QWidget* parent = nullptr);
     ~AgentChatPanel() override;
-
-    // The same welcome cards can fill another engine's draft. Visibility is
-    // limited to the host tool declarations actually supplied by that source.
-    static QWidget* createWelcome(QWidget* parent, const std::vector<MaiToolSpec>& tools,
-                                  std::function<void(const QString&)> fillDraft);
 
     // The window supplies ordinary IM forward/preview/save actions. Source
     // ownership, preparation and reply/tool/permission callbacks stay here.

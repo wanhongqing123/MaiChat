@@ -985,6 +985,8 @@ add_library(maichat_agent
   src/agent/DesktopCodexSyncHost.cpp
   src/agent/DesktopCodexSyncHost.h
   src/agent/DesktopCodexRuntime.cpp
+  src/agent/DesktopMaiAgentConversationSource.cpp
+  src/agent/DesktopMaiAgentConversationSource.h
   src/agent/DesktopCodexConversationSource.cpp
   src/agent/DesktopCodexConversationSource.h
   src/agent/DesktopCodexRuntime.h
@@ -992,8 +994,8 @@ add_library(maichat_agent
   src/MaiChatTools/DesktopPdfRenderer.cpp
   src/MaiChatTools/DesktopPdfPasswordPrompt.h
   src/MaiChatTools/DesktopPdfPasswordPrompt.cpp
-  src/agent/AgentChatPanel.h
-  src/agent/AgentChatPanel.cpp
+  src/agent/CreatorWelcome.h
+  src/agent/CreatorWelcome.cpp
   src/agent/CreatorMediaProjection.h
   src/agent/CreatorMediaProjection.cpp
   src/agent/CreatorToolSourceDisplay.h
@@ -1320,6 +1322,11 @@ if(WIN32 AND MAICHAT_RVM_WINDOWS_ASSETS_AVAILABLE)
   add_dependencies(agent_controller_test maichat)
   target_compile_definitions(agent_controller_test PRIVATE MAICHAT_TEST_RVM_BUNDLED=1)
 endif()
+
+add_executable(maiagent_conversation_source_test tests/MaiAgentConversationSourceTest.cpp)
+target_link_libraries(maiagent_conversation_source_test PRIVATE maichat_agent remote_im_desktop_ui Qt6::Test)
+add_test(NAME maiagent_conversation_source_test COMMAND maiagent_conversation_source_test)
+set_tests_properties(maiagent_conversation_source_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 add_executable(agent_panel_session_test tests/AgentPanelSessionTest.cpp)
 target_include_directories(agent_panel_session_test PRIVATE ../MaiChatTools)
@@ -2551,3 +2558,21 @@ endforeach()
 
 # Validate the completed graph after all product and standalone test targets exist.
 include(cmake/VerifyConversationPresentation.cmake)
+
+
+# Preserve the historical comparisons without building or linking the
+# previous full Creator UI into the product or the common source tests.
+add_library(creator_comparison_fixture STATIC EXCLUDE_FROM_ALL
+  tests/fixtures/agent/AgentChatPanel.h tests/fixtures/agent/AgentChatPanel.cpp)
+target_include_directories(creator_comparison_fixture PUBLIC tests/fixtures PRIVATE
+  ../MaiChatTools ../Media ../../MaiAgent/third_party/nlohmann)
+target_link_libraries(creator_comparison_fixture PRIVATE maichat_agent
+  maichat_conversation_maiagent maichat_image_presentation Qt6::Svg mai_im_history)
+foreach(comparison IN ITEMS agent_panel_session_test creator_automatic_history_test
+    agent_file_delivery_ui_test desktop_computer_agent_integration_test
+    desktop_screenshot_integration_test creator_shared_message_row_test
+    agent_page_visual_probe desktop_session_im_bridge_test creator_retry_progress_test)
+  if(TARGET ${comparison})
+    target_link_libraries(${comparison} PRIVATE creator_comparison_fixture)
+  endif()
+endforeach()

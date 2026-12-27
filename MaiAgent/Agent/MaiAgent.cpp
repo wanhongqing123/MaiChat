@@ -1819,8 +1819,21 @@ const MaiEventBus& MaiAgent::eventBus() const {
 }
 
 MaiResult<std::string> MaiAgent::submit(const MaiOperation& operation) {
+    return submitOperation(operation, nullptr);
+}
+
+MaiResult<std::string> MaiAgent::submitPrompt(const MaiSendPrompt& prompt,
+                                              std::string& userMessageId) {
+    std::string stored;
+    auto result = submitOperation(prompt, &stored);
+    userMessageId = std::move(stored);
+    return result;
+}
+
+MaiResult<std::string> MaiAgent::submitOperation(const MaiOperation& operation,
+                                                 std::string* userMessageId) {
     return std::visit(
-        [this](const auto& operation) -> MaiResult<std::string> {
+        [this, userMessageId](const auto& operation) -> MaiResult<std::string> {
             using T = std::decay_t<decltype(operation)>;
 
             if constexpr (std::is_same_v<T, MaiCreateSession>) {
@@ -2392,6 +2405,8 @@ MaiResult<std::string> MaiAgent::submit(const MaiOperation& operation) {
                 });
                 mRuntime->markWorkerStarted();
                 turn->signalReady();
+                // 和本次提交一一对应。其他入口即使同时提交了补充消息，也不会抢走此回执。
+                if (userMessageId) *userMessageId = user.id;
                 return assistant.id;
 
             } else if constexpr (std::is_same_v<T, MaiInterrupt>) {

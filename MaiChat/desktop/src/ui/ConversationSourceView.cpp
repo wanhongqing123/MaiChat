@@ -1989,16 +1989,17 @@ void ConversationSourceView::refreshToolGroups() {
             continue;
         }
         const auto message = state_->messages.find(bytes(tool->presentation.messageId));
-        const auto group = message == state_->messages.end() ? std::nullopt : historyGroup(message->second);
-        if (!group) {
+        // A MaiAgent message can contain several tool runs separated by
+        // text. The current row is a tool; only adjacent rows may join it.
+        if (message == state_->messages.end() || message->second.turnId.empty() || message->second.quote) {
             flush();
             if (auto row = state_->rows.value(key)) row->presentToolGroup(nullptr, 0, false);
             continue;
         }
         const auto name = tool->presentation.toolName;
         const auto status = tool->presentation.state;
-        if (turn != *group) flush();
-        turn = *group;
+        if (turn != message->second.turnId) flush();
+        turn = message->second.turnId;
         members.append(key);
         tools.append(name);
         states.append(status);

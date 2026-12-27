@@ -259,6 +259,7 @@ add_library(maichat_mobile STATIC
   MaiLocalInference.cpp
   ../MaiIM/MaiIM.cpp
   ../Conversation/MaiConversationWire.cpp
+  ../Conversation/MaiAgentConversationProjection.cpp
   ../SessionIM/MaiStudioConversation.cpp
   ../Media/MaiGraphicsPresenter.cpp
   ../Media/MaiVideoPlayback.cpp

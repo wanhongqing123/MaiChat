@@ -601,6 +601,7 @@ void DesktopCodexSyncHost::flush() {
         }
         QJsonObject page{{"busy", !room.turn.isEmpty()}, {"turnId", room.turn},
                          {"permissions", permissions}, {"questions", questions}};
+        if (!room.outcome.isEmpty()) page["outcome"]=room.outcome;
         const auto available = sync_.messageBudget(thread, page);
         int chunkBudget = 4;
         while (budget && (!room.dirty.isEmpty() || !room.textChunks.isEmpty())) {
@@ -1146,8 +1147,15 @@ void DesktopCodexSyncHost::observe(const QString& thread, const QString& kind, c
                 }
             }
         } else if (const auto* outcome = std::get_if<MaiConversationTurnOutcome>(&body)) {
+            const auto finished=text(outcome->turnId);
+            if (!finished.isEmpty() && (room.turn.isEmpty() || room.turn==finished)) {
+                const auto state=outcome->state==MaiConversationTurnState::Completed ? "completed" :
+                    outcome->state==MaiConversationTurnState::Canceled ? "canceled" : "error";
+                room.outcome={{"id",finished},{"state",state}};
+                changed=true;
+            }
             const auto run = scheduled_.value(thread);
-            if (!run.turn.isEmpty() && run.turn == text(outcome->turnId)) {
+            if (!run.turn.isEmpty() && run.turn == finished) {
                 scheduled_.remove(thread);
                 const bool success = outcome->state == MaiConversationTurnState::Completed;
                 taskWorker_.start([store = store_, task = run.task.toStdString(), success] {
@@ -1155,7 +1163,10 @@ void DesktopCodexSyncHost::observe(const QString& thread, const QString& kind, c
                 });
             }
         } else if (const auto* activity = std::get_if<MaiConversationActivity>(&body)) {
-            if (activity->running) room.turn = text(activity->turnId);
+            if (activity->running) {
+                room.turn = text(activity->turnId);
+                room.outcome = {};
+            }
             else if (room.turn == text(activity->turnId)) {
                 room.turn.clear();
                 room.streaming.clear();

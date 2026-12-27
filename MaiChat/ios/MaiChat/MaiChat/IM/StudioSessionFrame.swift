@@ -17,13 +17,26 @@ struct StudioSessionFrame: Codable, Equatable, Sendable {
     let to: Address
     let text: String
     let replyTo: String?
+    // Only the surrounding, authenticated frame is a delivery address.
+    struct Event: Codable, Equatable, Sendable {
+        let ns: String
+        let v: Int
+        let kind, sessionId, turnId, id: String
+        var state: String?
+        var seq: Int?
+        struct Fragment: Codable, Equatable, Sendable { let index, count: Int }
+        var fragment: Fragment?
+    }
+    var conversation: Event?
 
     static func list(device: String) -> Self {
         inputFrame(device, "catalog", "list", "sessions")
     }
 
     static func input(device: String, session: String, text: String) -> Self {
-        inputFrame(device, session, "input", text)
+        var frame = inputFrame(device, session, "input", text)
+        frame.conversation = Event(ns:"mai.conversation", v:1, kind:"input", sessionId:session, turnId:frame.id, id:frame.id)
+        return frame
     }
 
     private static func inputFrame(_ device: String, _ session: String, _ kind: String, _ text: String) -> Self {
@@ -46,6 +59,18 @@ struct StudioSessionFrame: Codable, Equatable, Sendable {
         let outgoing = from == Self.phone
         let remote = outgoing ? to : from
         guard !["owner", "inbox", "catalog"].contains(remote.device) else { return false }
+        if let event = conversation {
+            guard event.ns == "mai.conversation", event.v == 1, event.sessionId == remote.session,
+                  event.turnId == (replyTo ?? id), Self.validID(event.id) else { return false }
+            if kind == "progress" {
+                guard let part = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String:Any]
+                else { return false }
+                if part["messageVersion"] != nil {
+                    guard ["tool","message"].contains(event.kind), event.id == part["id"] as? String,
+                          let seq = event.seq, seq == part["seq"] as? Int else { return false }
+                } else if event.state != part["state"] as? String { return false }
+            } else if event.kind != kind || event.id != id { return false }
+        }
         if outgoing {
             return replyTo == nil && ((kind == "list" && remote.session == "catalog") ||
                 (kind == "input" && remote.session != "catalog"))

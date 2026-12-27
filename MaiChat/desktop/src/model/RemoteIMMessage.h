@@ -206,6 +206,8 @@ struct RemoteIMMessage {
     bool hasApprovalDecision = false;
     // Custom tool frames are transport-only control data. Only merged canonical
     // cards enter chat history; neither representation is Agent input.
+    // Optional display context. Never used to address commands or replace the provider ID.
+    QString conversationTurn;
     QString toolFrameJson;
     bool hasToolFrame = false;
     quint64 toolFrameGeneration = 0;

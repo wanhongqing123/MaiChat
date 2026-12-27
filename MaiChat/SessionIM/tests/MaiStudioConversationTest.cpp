@@ -1,6 +1,7 @@
 // No SDK is linked. Recreate the inbox from serialized state after each
 // delivery and verify ordering separately from the transport acknowledgements.
 #include "MaiStudioConversation.h"
+#include "MaiSessionEvents.h"
 #include "MaiConversationWire.h"
 #include "json.hpp"
 #include <cassert>
@@ -8,6 +9,24 @@
 using Json = nlohmann::json;
 
 int main() {
+    // Use the same event identity as the Electron producers, while the
+    // native room retains ownership of its original parts and cursors.
+    const Json row = {{"id","step"},{"role","assistant"},{"turnId","turn"},
+                      {"parts",Json::array({{{"id","call"},{"kind","tool"},{"state","declined"}}})}};
+    const Json original = {{"session_id","room"},{"messages",Json::array({row})},{"busy",true},{"turnId","turn"}};
+    const auto wire = Json::parse(MaiConversation::sessionEvents("publish",original.dump()));
+    const auto event = MaiConversation::readRemoteHeader(wire.at("messages")[0].at("conversation"));
+    assert(event && event->kind=="tool" && event->id=="step" && event->turnId=="turn" &&
+           event->state=="declined" && event->sessionId=="room");
+    assert(wire.at("messages")[0]["parts"]==row.at("parts"));
+    const auto activity = MaiConversation::readRemoteHeader(wire.at("conversation"));
+    assert(activity && activity->kind=="activity" && activity->state=="running");
+    auto terminal = original;
+    terminal["busy"]=false;
+    terminal["outcome"]={{"state","canceled"},{"id","turn"}};
+    const auto ended=Json::parse(MaiConversation::sessionEvents("publish",terminal.dump()));
+    assert(ended.at("conversation").at("state")=="idle" && ended.at("outcome").at("state")=="canceled");
+    assert(MaiConversation::sessionEvents("history",original.dump())==original.dump());
     Json rows = Json::array();
     int unread = 0;
     const auto receive = [&](const Json& frame) {

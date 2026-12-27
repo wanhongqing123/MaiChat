@@ -1,4 +1,5 @@
 #include "../../../MaiIM/SessionClient.h"
+#include "../../../SessionIM/MaiSessionEvents.h"
 #include "agent/DesktopSessionSyncChannel.h"
 
 #include <algorithm>
@@ -236,8 +237,9 @@ void DesktopSessionSyncChannel::request(const QString& path, const QByteArray& m
     if (operation == "presence" && desktopHandler_) content.insert("remote_desktop", 1);
     // One SDK transaction owns directory pagination on every platform.
     pending_.insert(id, std::move(completion));
-    const auto status = socket_->request(id.toStdString(), operation.toStdString(),
+    const auto payload = MaiConversation::sessionEvents(operation.toStdString(),
         QJsonDocument(content).toJson(QJsonDocument::Compact).toStdString());
+    const auto status = socket_->request(id.toStdString(), operation.toStdString(), payload);
     if (status != IM::SessionTransport::Status::Queued) {
         const Completion failed = pending_.take(id);
         failed({}, status == IM::SessionTransport::Status::Disconnected

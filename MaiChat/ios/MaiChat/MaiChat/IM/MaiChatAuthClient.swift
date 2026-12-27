@@ -658,7 +658,15 @@ actor MaiChatAuthClient {
                 create["text"] = frame["text"]
             } else { create["target_grant"] = expectedGrant }
         }
-        guard let message = try sdk.call(create)["message"] else { throw StudioFileError.invalid }
+        guard var message = try sdk.call(create)["message"] as? [String:Any] else { throw StudioFileError.invalid }
+        // SessionRoute constructs a fresh SDK frame. Add only the public
+        // event header; do not overwrite its target, input ID or grant.
+        if var bound = message["frame"] as? [String:Any], bound["kind"] as? String == "input",
+           let session = (bound["to"] as? [String:String])?["session"], let id = bound["id"] as? String {
+            bound["conversation"] = ["ns":"mai.conversation","v":1,"kind":"input","id":id,
+                                     "turnId":id,"sessionId":session]
+            message["frame"] = bound
+        }
         _ = try await studioRun(["op":"send", "message":message], file:file)
     }
 

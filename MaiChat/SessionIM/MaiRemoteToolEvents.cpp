@@ -1,4 +1,5 @@
 #include "MaiRemoteToolEvents.h"
+#include "../Conversation/MaiRemoteEvent.h"
 
 #include <algorithm>
 #include <deque>
@@ -338,6 +339,15 @@ struct MaiRemoteToolEvents::Impl {
             !integer(event, "sequence", &sequence)) return result(Status::Invalid);
         const auto kind = field(event, "kind");
         if (kind != "tool_started" && kind != "tool_output_delta" && kind != "tool_completed") return result(Status::Invalid);
+        // Keep the provider's per-call sequence for details. The display
+        // event is bound to this call and never supplies an execution handle.
+        std::optional<MaiConversation::RemoteEvent> header;
+        if (event.contains("conversation")) {
+            header = MaiConversation::readRemoteHeader(event.at("conversation"));
+            if (!header || header->sessionId!=source || header->turnId!=field(event,"turnId") ||
+                header->id!=field(event,"itemId") || header->kind!=(kind=="tool_output_delta" ? "tool.delta":"tool"))
+                return result(Status::Invalid);
+        }
         std::uint64_t originalBytes = 0;
         const std::string type = field(event, "toolType");
         Json item;
@@ -391,7 +401,13 @@ struct MaiRemoteToolEvents::Impl {
                     value["output"] = limitedOutput(*output, limits.maxOutputBytes, &outputTruncated);
                     value["outputTruncated"] = outputTruncated;
                 }
-                const auto phase = phaseFor(item, type);
+                auto phase = phaseFor(item, type);
+                if (header) {
+                    const auto& state = header->state;
+                    if (state=="declined" || state=="canceled" || state=="error" || state=="unknown" || state=="completed")
+                        phase = state=="error" ? "failed" : state;
+                    else return result(Status::Invalid);
+                }
                 value["phase"] = phase;
                 value["running"] = false;
                 value["completed"] = true;

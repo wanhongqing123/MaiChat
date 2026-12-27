@@ -239,7 +239,19 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
       const epoch = (row.kind === 'session.input' || row.kind === 'session.control') && maiim.forInbox(row.id);
       // Bind queued native input to the receiving login even if the client
       // reconnects between reading the inbox and reaching its owner queue.
-      return { ...row, payload: JSON.parse(row.payload),
+      const payload = JSON.parse(row.payload);
+      // Commands retain their existing closed schema. The relay binds the
+      // public identity after resolving the route, outside the command body.
+      let conversation;
+      if (epoch || row.kind==='session.receipt') {
+        const kind = row.kind==='session.receipt' ? 'receipt' : row.kind==='session.input' ? 'input' :
+          payload.action==='permission' ? 'approval' : payload.action==='answer' ? 'question' : 'interrupt';
+        const id=payload.request_id;
+        if (id) conversation={ns:'mai.conversation',v:1,kind,id,sessionId:row.session_id,
+          turnId:payload.result?.turnId || payload.turnId || (kind==='input'?id:''),
+          ...(payload.state ? {state:payload.state} : {})};
+      }
+      return { ...row, payload, ...(conversation ? {conversation} : {}),
         ...(epoch ? {session_epoch:epoch, to_login_session_id:principal.loginSessionId} : {}) };
     });
   });
@@ -445,6 +457,21 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
     const event={type:'room.live',owner_slot:slot,owner_login:loginSessionId,session_id:body.session_id,
       session_epoch:row.receipt_epoch||row.invoke_epoch,body:{ok:true,busy:!!row.busy,turnId:row.turn_id,
         ...controls,questionMessages:body.questionMessages||[],messages:changed,deleted:body.removed_ids||[]}};
+    // Forward the application event for the current live room. Room state,
+    // recipient filtering and delivery cursors remain owned by the relay.
+    const header=body.conversation;
+    if (header?.ns==='mai.conversation' && header.v===1 && header.kind==='activity' &&
+        header.sessionId===body.session_id && header.turnId===(row.turn_id||''))
+      event.body.conversation={ns:'mai.conversation',v:1,kind:'activity',sessionId:body.session_id,
+        turnId:row.turn_id||'',id:row.turn_id||body.session_id,state:row.busy?'running':'idle'};
+    // Idle can also mean reconnect or detach. Only explicit owner facts
+    // carry a terminal outcome. Never forward an arbitrary status body.
+    const outcome=body.outcome;
+    if (outcome?.ns==='mai.conversation' && outcome.v===1 && outcome.sessionId===body.session_id &&
+        validId(outcome.id) && outcome.id===outcome.turnId &&
+        ['completed','canceled','error'].includes(outcome.state))
+      event.body.outcome={ns:'mai.conversation',v:1,kind:outcome.state==='error'?'error':'result',
+        sessionId:body.session_id,turnId:outcome.id,id:outcome.id,state:outcome.state};
     const version=body.delivery;
     if (Number.isSafeInteger(version?.after) && version.after>=0 &&
         Number.isSafeInteger(version.through) && version.through>version.after)

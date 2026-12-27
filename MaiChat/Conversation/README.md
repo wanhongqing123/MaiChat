@@ -35,7 +35,10 @@ The embedded Codex backend requests `completed_agent_messages_only`. Assistant
 commentary and final text arrive on individual completed items. Tool items keep
 their own start and finish states. Turns supply activity, cancellation and
 completion without resending the answer. Reopening a thread uses its snapshot
-and ordinary history. The desktop MaiAgent panel displays committed text parts.
+and ordinary history. The desktop MaiAgent source uses the same ConversationSourceView as both Codex sources.
+The original panel is a test fixture only. Desktop Creator still selects embedded
+Codex by default. The in-process MaiAgent source can be bound explicitly with
+`bindMaiAgentConversation` or exposed via `MaiConversationSession` ports.
 The external CLI connector keeps its own transport. Completed public
 `commentary` and `partial_answer` items retain their own IDs and separate
 adjacent tool runs. Final and unphased answers wait for a successful turn.

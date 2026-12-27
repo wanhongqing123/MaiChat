@@ -61,6 +61,8 @@ test('accept, owner commit and receipt lookup survive a dropped connection and r
   assert.equal(item.session_epoch, f.session_epoch);
   assert.equal(item.to_login_session_id, target.to_login_session_id);
   assert.equal(item.kind,'session.input');
+  assert.deepEqual(item.conversation,{ns:'mai.conversation',v:1,kind:'input',
+    sessionId:item.session_id,turnId:command.request_id,id:command.request_id});
   assert.deepEqual(item.payload, {request_id:command.request_id,text:command.text});
   await f.call('desktop','ack',{ids:[item.id]});
   assert.equal(f.db.prepare('SELECT acked_at FROM sync_envelopes WHERE id=?').pluck().get(item.id),null);

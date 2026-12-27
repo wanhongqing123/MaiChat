@@ -20,7 +20,6 @@
 #include <memory>
 
 #include "agent/AgentController.h"
-#include "agent/AgentChatPanel.h"
 #include "app/RemoteIMApplication.h"
 #include "im/FakeRemoteIMClient.h"
 #include "ui/MainWindow.h"

@@ -1,4 +1,5 @@
 #include "SessionClient.h"
+#include "../SessionIM/MaiSessionEvents.h"
 
 #include "MaiSessionTimeline.h"
 
@@ -56,7 +57,7 @@ int maiimSessionRequest(MaiIMSessionHandle* handle, const char* id, const char* 
                         const char* body, size_t length) {
     if (!handle || !id || !operation || !body || !length || length > 8 * 1024 * 1024) return 0;
     try {
-        return handle->socket->request(id, operation, std::string(body, length)) ==
+        return handle->socket->request(id, operation, MaiConversation::sessionEvents(operation, std::string(body, length))) ==
             MaiIM::SessionTransport::Status::Queued;
     } catch (...) { return 0; }
 }

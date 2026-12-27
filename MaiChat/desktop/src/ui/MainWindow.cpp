@@ -177,7 +177,7 @@
 
 #include "MaiChatTools/MaiChatHostTools.h"
 #include "MaiChatTools/DesktopCloudDriveTools.h"
-#include "agent/AgentChatPanel.h"
+#include "agent/CreatorWelcome.h"
 #include "agent/AgentToolGroupWidget.h"
 #include "agent/RemoteIMToolCardWidget.h"
 #include "agent/AgentSessionList.h"
@@ -5805,7 +5805,7 @@ void MainWindow::installCodexWelcome() {
   std::vector<MaiToolSpec> tools;
   for (const auto& spec : service->codexSpecs()) tools.push_back(spec.tool);
   const QPointer<ConversationSourceView> panel(codexPanel_);
-  panel->setWelcome(AgentChatPanel::createWelcome(panel, tools, [panel](const QString& example) {
+  panel->setWelcome(createCreatorWelcome(panel, tools, [panel](const QString& example) {
     if (panel) panel->appendDraft(example);
   }));
 }

@@ -16,6 +16,43 @@ IM / Multi-AI Code / MaiStudio / Codex 连接器 / CodexAgent / MaiAgent
 
 原生事件、公开展示消息和实时命令分开。原生 Codex 的 item 完成只确定一个步骤。turn 完成才结束本轮。IM 投递成功、已读、已受理、轮次结果分别更新自己的状态。收到文本、历史记录、工具摘要或导入会话时，不得据此创建审批句柄、启动工具或恢复写权限。
 
+## 先产生事件，再分发
+
+同一来源先产生带稳定身份的业务事件。本地订阅者负责界面，远端订阅者只取允许发布的部分，二者独立维持订阅代次、请求回执和生命周期。不要从已经渲染的文字反推工具，也不要为远端再执行一次请求。
+
+- 外部连接器以 MaiConversationSession 向观察端发放端口。内嵌 CodexAgent 在 DesktopCodexFrame 内为一次原生事件共享解析和投影，界面、归档和同步消费同一投影，保留各自的上下文。
+- 自研 MaiAgent 通过 DesktopMaiAgentConversationSource 使用原核心的串行工作线程。普通提交一次返回用户消息 ID 和轮次 ID。暂停观察不停止运行，工具详情按版本读取。桌面入口保持 CodexAgent，原 AgentChatPanel 只用于隔离的历史对照测试。移动端使用原生界面和同一个 C++ 工具状态投影。
+- MaiStudio 将公开步骤交给 Mailbox.publish，发件箱不再接收原始工具回调。定制 Codex 的 Multi-AI Code 保留内部事件，在业务输出处投影再交给 IM。
+
+## 远端事件协议 mai.conversation v1
+
+一个远端事件由 **conversation 事件头和一份内容** 组成。事件头定义业务身份与语义，正文、结构化片段、工具详情和附件只占用一个通道内容位置。新后端先实现命令与事件，再复用已有传输绑定。传输层的路由、消息 ID、登录代次与投递确认独立维护。事件头不能用于选择收件人、创建可执行的审批请求或代替账号授权。
+
+示例为一个已拒绝的工具步骤。所有通道都使用以下事件头。
+
+```json
+{"ns":"mai.conversation","v":1,"kind":"tool","sessionId":"room","turnId":"turn","id":"step","state":"declined"}
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| ns、v | 固定为 mai.conversation 和 1，独立于 IM 信封和引擎版本 |
+| kind | input、message、tool、tool.delta、activity、receipt、result、error、approval、question、interrupt、attachment、remove。各来源只发送实际支持的类型 |
+| sessionId、turnId、id | 会话、所属轮次和逻辑项。没有真实轮次时允许空 turnId。工作站用原 input.id 标记本次交互。不得把 TIM 分片 ID 用作工具身份 |
+| state | 工具使用下文的状态。活动使用 running、thinking、waiting、tool 或 idle。停止活动不等于执行成功，只有来源的明确结果才结束业务轮次 |
+| seq | 可选的来源序号。工作站按步骤排序，活动租约按活动序号更新。原始工具输出的分片序列只在该工具内比较 |
+| fragment | 可选的 index 和 count，均从 1 计数，同一逻辑项各片沿用同一 id。字节传输层可有独立的重组索引 |
+
+| 传输绑定 | 事件头与内容 |
+| --- | --- |
+| 同账号 Session Sync | 房间行的 conversation 与 parts 同行，房间活动与 outcome 分开。服务在输入、控制、回执出队时用原始请求生成事件头，命令参数仍走原操作校验。活动、审批和问题由房间投影提供。独立会话绑定在进入 SDK 前序列化这些值 |
+| MaiStudio | maistudio.session 的 conversation 与 text 同帧，progress 正文采用下文的公开快照。结果、回执、状态与独立附件沿用工作站业务语义。由已选通道投递，同一消息只发一次 |
+| Multi-AI Code | 定制 Codex 公开文字的 conversation 放在 TIM 云端元数据，正文留在原生 TextElem。工具在重组后的事件中携带 conversation，原始详情与增量按专用通道处理。临时活动随原有到期时间发送 |
+
+这三种绑定对正文和控制参数的物理封装仍不同。普通人际聊天、设备目录、文件字节、服务登录和审批执行协议不由此事件头替换。不能用应用层 seq 在不同通道之间构造全局排序。
+
+[C++ 事件头](MaiRemoteEvent.h) · [同账号绑定](../SessionIM/MaiSessionEvents.h) · [MaiStudio 类型](https://github.com/wanhongqing123/multi-ai-code/blob/850e1df3ae1f57a85e8811e8e05b9130bc5d631c/electron/conversation/remote.ts) · [Multi-AI Code 类型](https://github.com/wanhongqing123/multi-ai-code/blob/256425dbc481e2a4d5ab7e003319c1335589ef60/electron/conversation/remote.ts)
+
 ## 数据
 
 [本地值类型](MaiConversationMessage.h)和[命令与事件](MaiConversationProtocol.h)不依赖 SDK。
@@ -74,7 +111,7 @@ IM / Multi-AI Code / MaiStudio / Codex 连接器 / CodexAgent / MaiAgent
 | MaiStudio | 同一 TypeScript 定义产生展示步骤，工作站发件箱持久化并重试 | 只给发起输入的已授权目标发送公开摘要 |
 | MaiChat | SessionIM/MaiStudioConversation 与 Android 收件箱核对会话及输入，再按序展示 | MaiIM 只处理寻址和传输，原 maiim_studio_commentary 接口移除 |
 
-同一消息协议允许不同的载体。普通 IM、同账号 Session Sync 和工作站有各自的授权、分片及回执要求。不要把来源的完整内部事件直接转发到其他通道。
+新来源只应发布确认可见的步骤。不要把来源的完整内部事件直接转发到其他通道。
 
 ## 独立验收
 

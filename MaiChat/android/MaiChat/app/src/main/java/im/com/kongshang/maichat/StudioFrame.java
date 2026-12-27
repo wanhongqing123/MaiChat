@@ -95,6 +95,9 @@ final class StudioFrame {
         JSONObject data = new JSONObject().put("ns", NS).put("v", 1).put("id", id).put("kind", kind)
             .put("from", new JSONObject().put("device", "owner").put("session", "inbox"))
             .put("to", new JSONObject().put("device", device).put("session", session)).put("text", text);
+        // No second copy of the user text in the event identity.
+        if ("input".equals(kind)) data.put("conversation",new JSONObject().put("ns","mai.conversation")
+            .put("v",1).put("kind","input").put("id",id).put("turnId",id).put("sessionId",session));
         if (utf8(data.toString()) > 10000) throw new IOException("消息过长");
         return data;
     }
@@ -155,6 +158,21 @@ final class StudioFrame {
             || !"inbox".equals(to.opt("session"))) throw invalid();
         String kind = string(data,"kind"), session = string(from,"session");
         String reply = data.has("replyTo") ? string(data,"replyTo") : null;
+        // Validate the common event separately from the delivery address.
+        if (data.has("conversation")) {
+            JSONObject header = data.getJSONObject("conversation");
+            if (!"mai.conversation".equals(header.opt("ns")) || !Integer.valueOf(1).equals(header.opt("v"))
+                || !session.equals(header.opt("sessionId")) || reply == null || !reply.equals(header.opt("turnId")))
+                throw invalid();
+            if ("progress".equals(kind)) {
+                JSONObject part = new JSONObject(string(data,"text"));
+                if (part.has("messageVersion")) {
+                    if (!("message".equals(header.opt("kind")) || "tool".equals(header.opt("kind")))
+                        || !string(part,"id").equals(header.opt("id")) || part.getInt("seq")!=header.getInt("seq"))
+                        throw invalid();
+                } else if (!string(part,"state").equals(header.opt("state"))) throw invalid();
+            } else if (!kind.equals(header.opt("kind")) || !string(data,"id").equals(header.opt("id"))) throw invalid();
+        }
         boolean catalog = "catalog".equals(session);
         boolean valid = isFile ? !catalog && "attachment".equals(kind)
             : catalog ? ("changed".equals(kind) && reply == null || "end".equals(kind) && reply != null)

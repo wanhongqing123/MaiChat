@@ -1,6 +1,8 @@
 // 文件作用：移动端 C++ Agent 适配层；MaiMobileAgent 负责移动 Agent 生命周期、工具注册和宿主回调，本文件给出其实现。
 // 直接依赖：MaiMobileHostTools.h、MaiAgent.h、MaiAgentSendMediaTool.h、MaiAppStorageTool.h；实现与这些接口协作。
 #include "MaiMobileAgent.h"
+#include "../Conversation/MaiAgentConversationProjection.h"
+#include "../Conversation/MaiConversationStep.h"
 #include "MaiMobileToolHostState.h"
 #include "MaiMobileToolHost.h"
 #include "MaiMobileModelRetryState.h"
@@ -1280,16 +1282,18 @@ struct MaiMobileAgent {
                     [&](const auto& body) {
                         using T = std::decay_t<decltype(body)>;
                         if constexpr (std::is_same_v<T, MaiToolPart>) {
+                            // Native detail fields stay on the host. The tool and its
+                            // execution facts use the desktop conversation projection.
+                            const auto step = maiProjectAgentTool(body);
                             value.update({{"kind", "tool"},
-                                          {"tool", body.tool},
+                                          {"tool", step.toolName},
                                           {"detailRevision", maiToolDetailRevision(body)},
                                           {"detailsAvailable", true},
                                           {"input", body.input},
                                           {"output", body.output},
                                           {"error", body.error},
-                                          {"state", body.state == MaiToolState::Canceled && body.execution &&
-                                              body.execution->permissionDeclined ? "declined" : maiToolStateToString(body.state)}});
-                            // Keep an explicit refusal distinct from an interrupted tool in mobile history.
+                                          {"state", maiConversationToolStateName(step.toolState)}});
+                            if (step.exitCode) value["exitCode"] = *step.exitCode;
                             // 可选身份元数据不撑破同步消息预算；省略异常值而不截断伪造另一个callId。
                             // revision仍覆盖完整源值，按需详情读取也保留该源值。
                             if (body.callId.size() <= 128) value["callId"] = body.callId;

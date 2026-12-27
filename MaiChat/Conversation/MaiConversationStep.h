@@ -37,3 +37,19 @@ inline void maiConversationSetTool(MaiConversationPart& part, std::string_view n
     part.exitCode = exitCode;
     part.durationMillis = duration && std::isfinite(*duration) && *duration >= 0 ? duration : std::nullopt;
 }
+
+// Stable public names for the Qt and mobile renderers. Unknown values must
+// never be presented as completed commands.
+inline const char* maiConversationToolStateName(MaiConversationToolState state) {
+    using State = MaiConversationToolState;
+    switch (state) {
+        case State::Pending: return "pending";
+        case State::Running: return "running";
+        case State::Completed: return "completed";
+        case State::Failed: return "error";
+        case State::Declined: return "declined";
+        case State::Canceled: return "canceled";
+        case State::Unknown: return "unknown";
+    }
+    return "unknown";
+}

@@ -18,6 +18,7 @@
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include "../../../Conversation/MaiRemoteEvent.h"
 #include <QJsonObject>
 #include <QPointer>
 #include <QRegularExpression>
@@ -79,6 +80,9 @@ constexpr qint64 kMaximumVideoBytes = 1024LL * 1024 * 1024;
 constexpr qint64 kMaximumVideoCoverBytes = 16LL * 1024 * 1024;
 
 struct ParsedCloudMetadata {
+    // TIM text stays a normal text element. Only an explicit machine
+    // envelope can carry a public Agent step; it cannot authorize an action.
+    std::optional<MaiConversation::RemoteEvent> conversation;
     RemoteIMMessageOrigin origin = RemoteIMMessageOrigin::Unknown;
     bool captionAbove = false;
     RemoteIMQuote quote;
@@ -254,6 +258,11 @@ ParsedCloudMetadata messageMetadata(const QJsonObject& message) {
         parsed.origin = RemoteIMMessageOrigin::Human;
     } else if (origin == QStringLiteral("machine")) {
         parsed.origin = RemoteIMMessageOrigin::Machine;
+        if (metadata["conversation"].isObject()) {
+            const auto bytes = QJsonDocument(metadata["conversation"].toObject()).toJson(QJsonDocument::Compact);
+            parsed.conversation = MaiConversation::readRemoteHeader(
+                nlohmann::json::parse(bytes.toStdString(),nullptr,false));
+        }
     } else {
         return ParsedCloudMetadata{};
     }
@@ -1987,6 +1996,8 @@ void TimSdkRemoteIMClient::handleIncomingMessage(const QJsonObject& message) {
             if (text.trimmed().isEmpty()) continue;
             RemoteIMMessage textMessage = baseMessage(elemIndex);
             textMessage.text = text;
+            if (metadata.conversation)
+                textMessage.conversationTurn = QString::fromStdString(metadata.conversation->turnId);
             if (metadata.hasApprovalRequest) {
                 textMessage.approvalRequest = metadata.approvalRequest;
                 textMessage.hasApprovalRequest = true;

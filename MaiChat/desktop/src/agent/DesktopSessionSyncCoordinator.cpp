@@ -35,7 +35,8 @@ QString newId() {
 }
 
 QJsonObject roomState(const QJsonObject& source) {
-    return {{QStringLiteral("permissions"), source.value(QStringLiteral("permissions")).toArray()},
+    return {{QStringLiteral("outcome"), source.value(QStringLiteral("outcome"))},
+            {QStringLiteral("permissions"), source.value(QStringLiteral("permissions")).toArray()},
             {QStringLiteral("questions"), source.value(QStringLiteral("questions")).toArray()},
             {QStringLiteral("questionMessages"), source.value(QStringLiteral("questionMessages")).toArray()},
             {QStringLiteral("busy"), source.value(QStringLiteral("busy"))},

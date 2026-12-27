@@ -1,4 +1,6 @@
 #include "agent/DesktopCodexRuntime.h"
+#include "MaiCodexConversationProjection.h"
+#include <mutex>
 #include "MaiConversationProtocol.h"
 #include <QJsonArray>
 
@@ -145,10 +147,43 @@ struct DesktopCodexRuntime::State {
     std::shared_ptr<codex_agent::Runtime> runtime;
 };
 
+struct DesktopCodexFrame::Data {
+    explicit Data(QByteArray value) : raw(std::move(value)) {}
+    QByteArray raw;
+    QJsonObject metadata;
+    std::once_flag decoded, projected;
+    std::vector<MaiConversationEvent> events;
+};
+DesktopCodexFrame::DesktopCodexFrame(QByteArray bytes) : data_(std::make_shared<Data>(std::move(bytes))) {}
+qsizetype DesktopCodexFrame::size() const { return data_->raw.size(); }
+QJsonObject DesktopCodexFrame::envelope() const {
+    std::call_once(data_->decoded,[this] { data_->metadata=QJsonDocument::fromJson(data_->raw).object(); });
+    return data_->metadata;
+}
+std::vector<MaiConversationEvent> DesktopCodexFrame::project(const MaiConversationScope& scope) const {
+    // Inspect the thread before entering call_once. An unrelated view must
+    // never consume the projection for a background owner's subscription.
+    if (scope.identity.backendId!="codex" || scope.identity.conversationId.empty() ||
+        envelope()["thread_id"].toString().toStdString()!=scope.identity.conversationId) return {};
+    std::call_once(data_->projected,[this,&scope] {
+        data_->events=maiProjectCodexConversationEvent(scope,
+            std::string_view(data_->raw.constData(),std::size_t(data_->raw.size())));
+    });
+    auto result=data_->events;
+    for (auto& event:result) {
+        if (event.scope.identity.accountId!=scope.identity.accountId) return {};
+        event.scope=scope;
+    }
+    return result;
+}
+
 DesktopCodexRuntime::DesktopCodexRuntime(std::shared_ptr<DesktopCodexModule> module, QObject* parent)
     : QObject(parent), state_(std::make_shared<State>()) {
     Q_ASSERT(QCoreApplication::instance() && QThread::currentThread() == QCoreApplication::instance()->thread());
     state_->context->owner = this;
+    connect(this, &DesktopCodexRuntime::eventReady, this, [this](const QByteArray& bytes) {
+        emit conversationFrame(DesktopCodexFrame(bytes));
+    });
     if (module) {
         const auto context = state_->context;
         state_->runtime =

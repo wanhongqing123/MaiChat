@@ -12,14 +12,29 @@
 #include <string>
 
 #include "MaiCodexCredentialBridge.h"
+#include "MaiConversationProtocol.h"
 #include <CodexAgent/Runtime.h>
 
-struct MaiConversationSend;
+// One immutable occurrence, shared by the local subscription, history
+// archive and sync owner. Each observer retains its own delivery generation.
+// Projection is lazy on the existing worker queues; there is no global cache.
+class DesktopCodexFrame {
+public:
+    explicit DesktopCodexFrame(QByteArray bytes);
+    qsizetype size() const;
+    QJsonObject envelope() const;
+    std::vector<MaiConversationEvent> project(const MaiConversationScope& scope) const;
+
+private:
+    struct Data;
+    std::shared_ptr<Data> data_;
+};
 
 // Slice work into turns of the event loop. These are scheduling hints:
 // all remaining events stay queued and one large event always makes progress.
-inline std::vector<QByteArray> takeCodexBatch(std::deque<QByteArray>& pending, std::size_t& bytes) {
-    std::vector<QByteArray> result;
+template <class Frame>
+inline std::vector<Frame> takeCodexBatch(std::deque<Frame>& pending, std::size_t& bytes) {
+    std::vector<Frame> result;
     const auto before = bytes;
     while (!pending.empty() && result.size() < 64 && before - bytes < 256 * 1024) {
         bytes -= std::size_t(pending.front().size());
@@ -81,6 +96,7 @@ public:
 signals:
     void aboutToInterrupt(const QString& thread);
     void eventReady(const QByteArray& privateBackendEvent);
+    void conversationFrame(const DesktopCodexFrame& frame);
     void errorCode(const QString& code);
     void closed();
 

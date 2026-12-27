@@ -100,7 +100,7 @@ private:
     std::unique_ptr<DesktopCodexRuntime> runtime_;
     std::vector<MaiConversationSessionInfo> sessions_;
     std::vector<MaiConversationSessionInfo> liveSessions_;
-    std::deque<QByteArray> pending_;
+    std::deque<DesktopCodexFrame> pending_;
     std::size_t pendingBytes_ = 0;
     bool loading_ = false, ready_ = false, parsing_ = false, failed_ = false;
     bool catalogDirty_ = false, appendCatalog_ = false;
@@ -119,9 +119,9 @@ private:
     // Set only while the original, already-open thread awaits its native rename receipt.
     QString renameToolId_;
     bool dispatchSessionAction();
-    void enqueue(const QByteArray& event);
+    void enqueue(const DesktopCodexFrame& event);
     void parseNext();
-    static Metadata decodeMetadata(const QByteArray& event, bool sync, const QString& account);
+    static Metadata decodeMetadata(const DesktopCodexFrame& event, bool sync, const QString& account);
     void apply(Metadata metadata);
     void fail(const QString& code);
     struct ToolJob {

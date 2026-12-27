@@ -86,7 +86,6 @@
 #include <QTest>
 #include <QToolTip>
 #include <QHelpEvent>
-#include "agent/AgentChatPanel.h"
 #include "agent/AgentController.h"
 #include "agent/AgentSessionList.h"
 #include "agent/DesktopSessionSyncCoordinator.h"
@@ -582,7 +581,14 @@ void MainWindowLayoutTest::studioMaiIMUsesInstalledRouteAndAck() {
                 incoming.append(QJsonObject{{"id",id},{"sender","ms_owned"},{"frame",frame}});
             };
             if(sent["kind"]=="list"){push("session","room","Design");push("end","catalog","done");}
-            else {push("receipt","room","ok");push("result","room","finished");}
+            else {
+                const auto event = sent["conversation"].toObject();
+                QCOMPARE(event["ns"].toString(),QStringLiteral("mai.conversation"));
+                QCOMPARE(event["kind"].toString(),QStringLiteral("input"));
+                QCOMPARE(event["sessionId"].toString(),QStringLiteral("room"));
+                QCOMPARE(event["turnId"],sent["id"]);
+                push("receipt","room","ok");push("result","room","finished");
+            }
             if (sent["text"] == "step-replay") {
                 // The real SDK sees opaque progress frames. The application
                 // binds the request and folds a duplicated step after result.
@@ -4301,7 +4307,8 @@ void MainWindowLayoutTest::codexCreationMenuUsesTheSharedCatalogAndCanCancel() {
     QCOMPARE(editor->toPlainText(), QStringLiteral("owned blank draft"));
     QVERIFY(source->identity().conversationId.empty());
     QVERIFY(!window.findChild<AgentController*>());
-    QVERIFY(!window.findChild<AgentChatPanel*>());
+    // No dependency on the retired panel, even for checking it is absent.
+    for (auto* child : window.findChildren<QWidget*>()) QVERIFY(!child->inherits("AgentChatPanel"));
     auto* list = window.findChild<AgentSessionList*>();
     QVERIFY(list);
     list->setCodexSessions({{"thread-one", "first", "model"}, {"thread-two", "second", "model"}});

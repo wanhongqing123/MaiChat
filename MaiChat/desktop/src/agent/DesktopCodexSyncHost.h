@@ -64,6 +64,8 @@ private:
     void relayCommand(const QString& id);
     struct Room {
         QString turn, policy;
+        // The last explicit outcome is separate from the busy/idle signal.
+        QJsonObject outcome;
         QHash<QString, MaiConversationApproval> approvals;
         QHash<QString, MaiConversationQuestion> questions;
         QMap<QString, QJsonObject> dirty;

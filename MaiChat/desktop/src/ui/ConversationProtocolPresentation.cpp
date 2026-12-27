@@ -14,6 +14,7 @@ QString text(const std::string& value) {
 MaiConversationMessage projectImConversationMessage(const RemoteIMMessage& source) {
     MaiConversationMessage result;
     result.id = utf8(source.id);
+    result.turnId = utf8(source.conversationTurn);
     result.role = source.origin == RemoteIMMessageOrigin::Machine || source.hasToolCard
                       ? MaiConversationRole::Assistant : MaiConversationRole::User;
     result.direction = source.direction == RemoteIMMessageDirection::Outgoing ? MaiConversationDirection::Outgoing

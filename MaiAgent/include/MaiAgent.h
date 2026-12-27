@@ -430,6 +430,11 @@ public:
     // InvalidInput（空 prompt 等）。界面据此决定是弹错误、还是提示"先等这一轮跑完"。
     MaiResult<std::string> submit(const MaiOperation& operation);
 
+    // 和 submit(MaiSendPrompt) 共用一次提交，成功时同时返回本轮 ID 和落库的用户消息 ID。
+    // 只在调用期间写 userMessageId，失败时清空。宿主不能按相邻消息或相同正文猜测回执。
+    // 后台轮次仍由原核心执行；返回不代表模型生成已经结束。
+    MaiResult<std::string> submitPrompt(const MaiSendPrompt& prompt, std::string& userMessageId);
+
     // 中断指定活动轮次。非空 expectedTurnId 必须等于该会话最初的 assistant ID；
     // 查找、比较、设置取消及唤醒审批/提问在同一 Runtime 锁内完成，避免旧 Stop 误取消新轮。
     // 空 expectedTurnId 保留 MaiInterrupt 的“中断当前轮”语义；两入口共用同一实现。
@@ -446,6 +451,8 @@ public:
     const MaiEventBus& eventBus() const;
 
 private:
+    MaiResult<std::string> submitOperation(const MaiOperation& operation,
+                                           std::string* userMessageId);
     void pollSpecialistTasks();
     void forwardSpecialistReply(const MaiSpecialistTask& task);
     // pimpl。实现体叫 Runtime 而不是 Implementation：后者任何一个 pimpl 类都能叫，等于没说。

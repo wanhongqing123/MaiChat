@@ -53,7 +53,7 @@ private:
     MaiConversationScope scope_;
     std::optional<MaiConversationUsage> lastUsage_;
     EventHandler handler_;
-    std::deque<QByteArray> pending_;
+    std::deque<DesktopCodexFrame> pending_;
     std::size_t pendingBytes_ = 0;
     std::uint64_t activation_ = 0, sequence_ = 0;
     bool parsing_ = false;
@@ -61,7 +61,7 @@ private:
     bool waitingSnapshot_ = false;
     bool historyReady_ = true;
     std::string snapshotRequest_;
-    void enqueue(const QByteArray&);
+    void enqueue(const DesktopCodexFrame&);
     void parseNext();
     void publish(MaiConversationEventBody);
     void requestLiveControls();

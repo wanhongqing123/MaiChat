@@ -78,7 +78,7 @@ QString DesktopCodexConversationSource::preparedImagePath(const std::string& id)
 DesktopCodexConversationSource::DesktopCodexConversationSource(DesktopCodexRuntime& runtime, std::string account,
                                                                std::string nativeThread, QObject* parent)
     : QObject(parent), runtime_(&runtime), account_(std::move(account)), thread_(std::move(nativeThread)) {
-    connect(runtime_, &DesktopCodexRuntime::eventReady, this, [this](const QByteArray& value) { enqueue(value); });
+    connect(runtime_, &DesktopCodexRuntime::conversationFrame, this, &DesktopCodexConversationSource::enqueue);
     connect(runtime_, &DesktopCodexRuntime::errorCode, this, [this](const QString&) {
         ++activation_;
         deliveryFailed_ = true;
@@ -358,7 +358,7 @@ void DesktopCodexConversationSource::dispatch(MaiConversationCommand command) {
         publish(MaiConversationFailure{command.requestId, "not_queued", "Backend request was not queued"});
     }
 }
-void DesktopCodexConversationSource::enqueue(const QByteArray& bytes) {
+void DesktopCodexConversationSource::enqueue(const DesktopCodexFrame& bytes) {
     if (!handler_ || deliveryFailed_) return;
     pendingBytes_ += std::size_t(bytes.size());
     pending_.push_back(bytes);
@@ -432,9 +432,8 @@ void DesktopCodexConversationSource::parseNext() {
             });
     watcher->setFuture(QtConcurrent::run([batch = std::move(batch), scope, workspace, paths] {
         std::vector<MaiConversationEvent> events;
-        for (const auto& bytes : batch) {
-            auto projected = maiProjectCodexConversationEvent(scope,
-                std::string_view(bytes.constData(), std::size_t(bytes.size())));
+        for (const auto& frame : batch) {
+            auto projected = frame.project(scope);
             for (auto& event : projected) {
                 // A passive history read reports only to the sync owner.
                 if (const auto* failure = std::get_if<MaiConversationFailure>(&event.body);

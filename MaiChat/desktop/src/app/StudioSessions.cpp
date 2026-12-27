@@ -1,5 +1,6 @@
 #include "im/AttachmentMetadata.h"
 #include "../../../SessionIM/MaiStudioConversation.h"
+#include "../../../Conversation/MaiRemoteEvent.h"
 #include "app/StudioSessions.h"
 #include <QCryptographicHash>
 #include <QDir>
@@ -360,8 +361,11 @@ QString StudioSessions::send(QString text, const QString& path, bool image) {
         return tr("请输入消息");
     if (text.trimmed().isEmpty())
         text = image ? tr("请查看图片") : tr("请查看文件");
-    const auto input = frame(device_, session, "input", text);
+    auto input = frame(device_, session, "input", text);
     const auto id = input["id"].toString();
+    // One logical input owns the remote turn until the sender closes it.
+    const auto event = MaiConversation::remoteHeader({"input",session.toStdString(),id.toStdString(),id.toStdString()});
+    input["conversation"] = QJsonDocument::fromJson(QByteArray::fromStdString(event.dump())).object();
     auto data = encode(input);
     QJsonObject row{{"id", id}, {"text", text}, {"out", true}, {"time", now()}, {"status", "sending"}};
     QString owned, name;
@@ -529,6 +533,22 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
               : devices_.value(dev).im!=sender) ||
         text.trimmed().isEmpty() || text.toUtf8().size()>8000 || (f.contains("replyTo") && !validId(reply))) {
         return Outcome::Retry;
+    }
+    // All three session carriers use the same application identity. An IM
+    // delivery ID is independent from the step ID shared by all fragments.
+    if (f.contains("conversation")) {
+        const auto header=MaiConversation::readRemoteHeader(nlohmann::json::parse(
+            encode(f["conversation"].toObject()).toStdString(),nullptr,false));
+        if (!header || header->sessionId!=session.toStdString() ||
+            header->turnId!=(copy?id:reply).toStdString()) return Outcome::Retry;
+        if (kind=="progress") {
+            const auto part=QJsonDocument::fromJson(text.toUtf8()).object();
+            if (part.contains("messageVersion")) {
+                if (header->id!=part["id"].toString().toStdString() || !header->seq ||
+                    *header->seq!=quint64(part["seq"].toInteger()) ||
+                    (header->kind!="message" && header->kind!="tool")) return Outcome::Retry;
+            } else if (header->state!=part["state"].toString().toStdString()) return Outcome::Retry;
+        } else if (header->kind!=kind.toStdString() || header->id!=id.toStdString()) return Outcome::Retry;
     }
     if (!file && kind == "changed" && reply.isEmpty() && session == "catalog") {
         if (dev == device_ && !pending_.contains(dev))
