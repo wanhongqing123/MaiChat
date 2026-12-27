@@ -98,6 +98,53 @@ public final class SharedMessageRichEquivalenceTest {
         assertEquals(RAW,imText.getContentDescription());assertEquals(RAW,creatorText.getContentDescription());
         assertEquals("Adapter/view work cannot rewrite the original source",before,original.toString());
     }
+    // ListView can reattach a history row without creating a new renderer.
+    // A detached run must not accumulate stale clickable copies of its cards.
+    @Test public void recycledHistoryKeepsOneCardPerCallAndOpensTheTappedDetail() throws Exception {
+        JSONArray parts = new JSONArray();
+        for (int i = 0; i < 2; i++) {
+            parts.put(new JSONObject().put("id", "part-" + i).put("kind", "tool")
+                    .put("tool", "same-tool").put("callId", "call-" + i)
+                    .put("state", "completed").put("input", "{}").put("output", "result-" + i));
+        }
+        JSONObject message = new JSONObject().put("id", "history").put("role", "assistant")
+                .put("sessionId", "owned-session").put("parts", parts);
+        JSONObject data = new JSONObject().put("sessions", new JSONArray()).put("messages", new JSONArray().put(message));
+        panel.onState(OwnedPresentationState.publish(controller, data, null, "owned-session"));
+        android.widget.BaseAdapter adapter = ReflectionHelpers.getField(panel, "adapter");
+        LinearLayout host = new LinearLayout(activity);
+        activity.setContentView(host);
+        View row = adapter.getView(0, null, host);
+        host.addView(row);
+        assertTrue(row.isAttachedToWindow());
+        for (int i = 0; i < 2; i++) {
+            host.removeView(row);
+            assertFalse(row.isAttachedToWindow());
+            host.addView(row);
+            java.util.List<MessageToolCardView> cards = new java.util.ArrayList<>();
+            collectCards(row, cards);
+            assertEquals(2, cards.size());
+            ViewGroup calls = (ViewGroup) cards.get(0).getParent();
+            View summary = ((ViewGroup) calls.getParent()).getChildAt(0);
+            assertTrue(summary.performClick());
+            assertTrue(cards.get(1).isShown());
+            assertTrue(cards.get(1).getChildAt(0).performClick());
+            assertFalse(cards.get(0).getChildAt(1).isShown());
+            assertTrue(cards.get(1).getChildAt(1).isShown());
+            assertTrue(cards.get(1).getChildAt(0).performClick());
+            assertTrue(summary.performClick());
+            assertFalse(cards.get(1).isShown());
+        }
+    }
+
+    private static void collectCards(View view, java.util.List<MessageToolCardView> cards) {
+        if (view instanceof MessageToolCardView) cards.add((MessageToolCardView) view);
+        else if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) collectCards(group.getChildAt(i), cards);
+        }
+    }
+
     @Test public void orderedTextToolMediaKeepTrueIdsAndExactSelectableFieldsWithoutMutatingSource() throws Exception {
         String command=" \tpython - <<'PY'\nprint('🙂 <owned>')\nPY\t ";
         String directory=" /owned/工作目录 🙂\t ",output=" \n<raw-output>🙂\t ";

@@ -258,7 +258,11 @@ final class MessageRowView extends LinearLayout {
             summary.setContentDescription(block.title); summary.setOnClickListener(ignored -> disclose(block.key, !block.expanded));
             calls.setVisibility(block.expanded ? VISIBLE : GONE); bindChildren(calls, mounted, block.calls);
         }
-        @Override void release() { for (Node node : mounted.values()) node.release(); mounted.clear(); }
+        @Override void release() {
+            // ListView may reattach this run with its children still in calls.
+            // Keep their keys so the next bind updates the original clickable cards.
+            for (Node node : mounted.values()) node.release();
+        }
     }
     private final class DecisionNode extends Node {
         final TextView title, description;
