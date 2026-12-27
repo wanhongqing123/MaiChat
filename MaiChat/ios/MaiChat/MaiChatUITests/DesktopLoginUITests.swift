@@ -4,6 +4,111 @@ import AVFoundation
 import CryptoKit
 
 final class DesktopLoginUITests: XCTestCase {
+    #if targetEnvironment(simulator)
+    // This test runs concurrently on an owned iPhone and iPad simulator.
+    // The fixture sends one direct and one group message. Only the apps'
+    // real read actions are allowed to move the service's read cursors.
+    @MainActor func testNativeChatTwoInstallationsShareReadProgress() async throws {
+        continueAfterFailure = false
+        guard let role = ProcessInfo.processInfo.environment["MAICHAT_TEST_PAIR_ROLE"],
+              ["iphone", "ipad"].contains(role) else { throw XCTSkip("需要双端回环服务") }
+        let origin = "http://127.0.0.1:18190/test/"
+        struct State: Decodable {
+            let started: Bool
+            let group_id: String?
+            let delivered, direct, group: Int?
+        }
+        func step(_ action: String) async throws -> State {
+            var request = URLRequest(url: URL(string: origin + "chat-pair/" + action)!)
+            request.httpMethod = "POST"
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(State.self, from: data)
+        }
+        func waitForState(_ condition: (State) -> Bool) async throws -> State {
+            let deadline = ContinuousClock.now + .seconds(50)
+            var state = try await step("status")
+            while !condition(state) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(400))
+                state = try await step("status")
+            }
+            XCTAssertTrue(condition(state), "对端尚未完成预期操作")
+            return state
+        }
+        let (certificate, _) = try await URLSession.shared.data(from: URL(string: origin + "cert")!)
+        let app = XCUIApplication()
+        app.launchEnvironment["MAICHAT_IM_TRANSPORT"] = "maiim"
+        app.launchEnvironment["MAICHAT_LOCAL_UI_PHONE"] = "sync-ui-test"
+        app.launchEnvironment["MAICHAT_LOCAL_UI_PASSWORD"] = "local sync UI test passphrase"
+        app.launchEnvironment["MAICHAT_LOCAL_UI_AUTH_PORT"] = "18190"
+        app.launchEnvironment["MAICHAT_LOCAL_UI_CA_BASE64"] = certificate.base64EncodedString()
+        app.launchArguments = ["-maichat.notification-preprompt-dismissed", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["消息"].waitForExistence(timeout: 30))
+        if app.buttons["稍后"].waitForExistence(timeout: 2) { app.buttons["稍后"].tap() }
+        _ = try await step(role + "-ready")
+        let state = try await waitForState { $0.started }
+        let direct = app.buttons["im-conversation-sync-ui-viewer"]
+        let group = app.buttons["im-group-conversation-" + (try XCTUnwrap(state.group_id))]
+        func check(_ row: XCUIElement, unread: Bool) async {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                row.exists && row.label.contains("1 条未读消息") == unread
+            }, object: nil)
+            let result = await XCTWaiter.fulfillment(of: [ready], timeout: 25)
+            XCTAssertEqual(result, .completed, "期望未读 \(unread)，实际 \(row.exists ? row.label : "无会话")")
+        }
+        func capture(_ label: String) {
+            let proof = XCTAttachment(screenshot: app.screenshot())
+            proof.name = role + "-" + label
+            proof.lifetime = .keepAlways
+            add(proof)
+        }
+        await check(direct, unread: true)
+        await check(group, unread: true)
+        capture("both-unread")
+        _ = try await step(role + "-delivered")
+        _ = try await waitForState { $0.delivered == 2 }
+        if role == "iphone" {
+            direct.tap()
+            XCTAssertTrue(app.buttons["返回会话列表"].waitForExistence(timeout: 10))
+            _ = try await waitForState { $0.direct == 1 && $0.group == 0 }
+            app.buttons["返回会话列表"].tap()
+        }
+        await check(direct, unread: false)
+        await check(group, unread: true)
+        capture("group-unread")
+        if role == "ipad" {
+            group.tap()
+            XCTAssertTrue(app.buttons["返回会话列表"].waitForExistence(timeout: 10))
+            _ = try await waitForState { $0.direct == 1 && $0.group == 1 }
+            app.buttons["返回会话列表"].tap()
+        }
+        await check(group, unread: false)
+        await check(direct, unread: false)
+        capture("both-read")
+        _ = try await step(role + "-read")
+        for row in [direct, group] {
+            let redacted = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "label CONTAINS %@", "消息已撤回"), object: row)
+            let result = await XCTWaiter.fulfillment(of: [redacted], timeout: 25)
+            XCTAssertEqual(result, .completed, "撤回后的会话预览 \(row.label)")
+            XCTAssertFalse(row.label.contains("条未读消息"))
+        }
+        capture("both-recalled")
+        app.buttons["好友列表"].tap()
+        let peer = app.buttons["friend-profile-sync-ui-viewer"]
+        for (index, status) in ["在线", "离线", "在线"].enumerated() {
+            let changed = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "label CONTAINS %@", status), object: peer)
+            let result = await XCTWaiter.fulfillment(of: [changed], timeout: 18)
+            XCTAssertEqual(result, .completed, "好友状态 \(status)，实际 \(peer.exists ? peer.label : "无好友")")
+            capture("presence-\(index)")
+            if index < 2 { _ = try await step(role + (index == 0 ? "-online" : "-offline")) }
+        }
+    }
+    #endif
+
     // The test process acts only as the other end of the wire. The app
     // approves, polls, uploads and ACKs via the production Swift/SDK bridge.
     @MainActor func testStudioMaiIMDelivery() async throws {

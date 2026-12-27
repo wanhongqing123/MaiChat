@@ -10,7 +10,8 @@ function fixture(t) {
   const friends={alice:['bob','carol'],bob:['alice'],carol:['alice']};
   const service=createSessionSyncService({db,now:()=>at,authorize:async h=>({
     accountId:h.user,imUserId:h.user,loginSessionId:h.login,slot:h.slot}),
-    chat:{friendAccess:async(h,r)=>r.action==='chat-users' ? friends[h.user]||[] : friends[h.user]?.includes(r.peer_im_id),
+    chat:{friendAccess:async(h,r)=>r.action==='chat-users'
+      ? (friends[h.user]||[]).map(peer=>({peer,imUserId:peer})) : friends[h.user]?.includes(r.peer_im_id),
       storage:{upload:()=>({}),verify:()=>true,read:()=> 'signed'}}});
   const call=(user,op,body={},login=user,slot='mac')=>service.handle({method:'POST',
     path:'/v1/session-sync/im/'+op,headers:{user,login,slot},body});

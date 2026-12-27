@@ -53,7 +53,7 @@ function chatState(db,now,friendAccess,valid,blocked) {
   async function snapshot(users,user,headers) {
     const friends=await friendAccess(headers,{action:'chat-users'});
     if (!Array.isArray(friends)) throw Error('Friend list unavailable');
-    const accepted=new Set(friends);
+    const accepted=new Set(friends.map(row=>row.imUserId));
     expire();
     const peers=users.filter(peer=>peer===user || (accepted.has(peer) &&
       !blocked.get(user,peer) && !blocked.get(peer,user)));

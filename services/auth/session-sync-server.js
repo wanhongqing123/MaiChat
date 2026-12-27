@@ -513,7 +513,10 @@ function createFriendAccess(origin, fetcher = fetch) {
       if (response.status !== 200) throw new Error('Friend list unavailable');
       const { friends } = await response.json();
       if (!Array.isArray(friends)) throw new Error('Invalid friend list');
-      if (request.action === 'chat-users') return friends.map(row=>row.im_user_id);
+      // The trial list is indexed by account ID. A user's IM address can
+      // differ and must only be used for delivery after that filter.
+      if (request.action === 'chat-users')
+        return friends.map(row=>({peer:row.account_id,imUserId:row.im_user_id}));
       const match = friends.find(friend => friend?.im_user_id === request.peer_im_id);
       return match ? { peer:match.account_id } : null;
     }

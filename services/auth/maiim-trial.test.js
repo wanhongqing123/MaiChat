@@ -51,3 +51,28 @@ test('upgrade an old account database without deleting friends or inheriting old
   db.exec("DELETE FROM friendships WHERE right_user_id='bob'");
   assert.equal(db.prepare('SELECT COUNT(*) n FROM friend_session_epochs').get().n,0);
 });
+
+test('a trial directory follows approved account IDs while returning IM IDs, presence and avatars',async t=>{
+  const db=openSessionSyncStore(':memory:');
+  t.after(()=>db.close());
+  const {createFriendAccess}=require('./session-sync-server');
+  const friends=[{account_id:'bob',im_user_id:'buddy_2'},{account_id:'carol',im_user_id:'other_3'}];
+  const friendAccess=createFriendAccess('http://127.0.0.1:9101',async url=>{
+    assert.equal(new URL(url).pathname,'/v1/friends');
+    return Response.json({friends});
+  });
+  const authorize=async h=>({accountId:h.id,imUserId:h.id==='bob'?'buddy_2':'alice_im',slot:'ios_phone',loginSessionId:h.id});
+  const service=createSessionSyncService({db,authorize,trialAccounts:trialAccounts('alice,bob'),chat:{friendAccess}});
+  const send=(id,op,body={})=>service.handle({method:'POST',headers:{id},path:'/v1/session-sync/im/'+op,body});
+  const users=['alice_im','buddy_2','other_3'];
+  const avatar='https://ichat.life/maichat/avatars/bob/2026-12-28/123e4567-e89b-42d3-a456-426614174000.jpg';
+  assert.equal((await send('bob','connect')).statusCode,200);
+  assert.equal((await send('bob','set-avatar',{avatar_url:avatar})).statusCode,200);
+  const online=await send('alice','watch',{users});
+  assert.equal(online.statusCode,200);
+  assert.deepEqual(online.body.status,{alice_im:'offline',buddy_2:'online'});
+  assert.equal(online.body.profiles.buddy_2,avatar);
+  assert.ok(!Object.hasOwn(online.body.profiles,'other_3'));
+  assert.equal((await send('bob','disconnect')).statusCode,200);
+  assert.deepEqual((await send('alice','user-status',{users})).body.status,{alice_im:'offline',buddy_2:'offline'});
+});

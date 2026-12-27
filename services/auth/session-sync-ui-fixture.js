@@ -13,7 +13,7 @@ const { openStore } = require('./store');
 const { createAuthService } = require('./service');
 const { openSessionSyncStore } = require('./session-sync-store');
 const { createSessionSyncService } = require('./session-sync-service');
-const { attachWebSocket, createAccountAuthorizer } = require('./session-sync-server');
+const { attachWebSocket, createAccountAuthorizer, createFriendAccess } = require('./session-sync-server');
 
 const port = Number(process.env.MAICHAT_SYNC_UI_AUTH_PORT || 18190);
 const socketPort = Number(process.env.MAICHAT_SYNC_UI_SOCKET_PORT || 18191);
@@ -50,7 +50,10 @@ const auth = createAuthService({
     deleteObject: async key => { circleObjects.delete(key); }
   }
 });
+const chatPair = process.env.MAICHAT_TEST_CHAT_PAIR === '1';
 const sync = createSessionSyncService({ db: syncDb,
+  ...(chatPair ? {trialAccounts:new Set([accountID,viewerAccountID]),
+    chat:{friendAccess:createFriendAccess(`http://127.0.0.1:${port}`)}} : {}),
   authorize: createAccountAuthorizer(`http://127.0.0.1:${port}`) });
 let macToken;
 let phoneSession;
@@ -420,7 +423,20 @@ async function start() {
       age_confirmed_14_plus: true, device_slot: 'mac' } });
   if (login.statusCode !== 200) throw new Error('Could not log in fake Mac');
   macToken = login.body.access_token;
+  const pair = chatPair ? await require('./fixtures/maiim-device-pair')({
+    auth,sync,owner:accountID,peer:viewerAccountID,password,macToken
+  }) : null;
   const server = http.createServer(async (request, response) => {
+    if (pair && request.url.startsWith('/test/chat-pair/')) {
+      response.setHeader('Content-Type','application/json');
+      try {
+        if (request.method !== 'POST') throw new Error('POST required');
+        return response.end(JSON.stringify(await pair(request.url.slice('/test/chat-pair/'.length))));
+      } catch {
+        response.writeHead(400);
+        return response.end('{}');
+      }
+    }
     if (request.url === '/test/desktop-owner' && process.env.MAICHAT_OWNED_SYNC_UI) {
       response.writeHead(200);
       response.end('paired');
@@ -486,7 +502,7 @@ async function start() {
       const envelopes = syncDb.prepare(
         'SELECT kind,from_slot,to_slot,acked_at FROM sync_envelopes ORDER BY id').all();
       response.writeHead(200, { 'Content-Type': 'application/json' });
-      response.end(JSON.stringify({ slots: devices.map(device => device.slot),
+      response.end(JSON.stringify({ ...(pair?{pairPid:process.pid}:{}), slots: devices.map(device => device.slot),
         phoneSocketGeneration, pages, deltas, invocations,
         phonePresenceMs: syncDb.prepare(`SELECT last_seen FROM sync_devices
           WHERE slot='${phoneSlot}'`).get()?.last_seen || 0,

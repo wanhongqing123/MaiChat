@@ -33,8 +33,9 @@ async function run() {
     authorize:async h=>({accountId:h.user,imUserId:h.user,slot:h.phone?'ios_phone':'mac',
       loginSessionId:h.phone?'bob-mobile':h.user}),
     chat:{friendAccess:async (h,r)=>{
-      const ids=friends.handle('GET','/v1/friends',{}, {user_id:h.user}).body.friends.map(row=>row.im_user_id);
-      return r.action==='chat-users'?ids:ids.includes(r.peer_im_id);
+      const rows=friends.handle('GET','/v1/friends',{}, {user_id:h.user}).body.friends;
+      return r.action==='chat-users' ? rows.map(row=>({peer:row.account_id,imUserId:row.im_user_id}))
+        : rows.some(row=>row.im_user_id===r.peer_im_id);
     },
       groupMembers:chatDirectory({team:['alice','bob']}),storage}});
   const child=spawn(process.argv[2],[],{stdio:['pipe','pipe','inherit'],timeout:20000});

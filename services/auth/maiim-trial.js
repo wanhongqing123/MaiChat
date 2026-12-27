@@ -16,6 +16,9 @@ function restrictTrial(options,accounts) {
   if (!options || !accounts) return options;
   return {...options,friendAccess:async (headers,request)=>{
     const relation=await options.friendAccess(headers,request);
+    if (request.action==='chat-users') {
+      return Array.isArray(relation) ? relation.filter(row=>accounts.has(row.peer)) : null;
+    }
     return relation && accounts.has(relation.peer)?relation:null;
   }};
 }

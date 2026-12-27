@@ -19,7 +19,7 @@ function setup(t) {
   const service=createSessionSyncService({db,now:()=>clock,authorize:async h=>({
     accountId:h.user,imUserId:h.user,loginSessionId:h.login,slot:'mac'
   }),chat:{storage,groupMembers:groups,friendAccess:async(h,r)=>r.action==='chat-users'
-    ? (h.user==='bob'?['alice']:[]) : [h.user,r.peer_im_id].sort().join()==='alice,bob'}});
+    ? (h.user==='bob'?[{peer:'alice',imUserId:'alice'}]:[]) : [h.user,r.peer_im_id].sort().join()==='alice,bob'}});
   const call=(user,op,body={},login=user)=>service.handle({method:'POST',path:'/v1/session-sync/im/'+op,
     headers:{user,login},body});
   return {call,objects,uploads,advance:ms=>clock+=ms};
