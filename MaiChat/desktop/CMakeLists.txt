@@ -36,18 +36,29 @@ set(CMAKE_AUTORCC ON)
 
 option(MAICHAT_LOCAL_PREVIEW "Use an isolated local-preview data/settings identity" OFF)
 option(MAICHAT_USE_FAKE_CLIENT "Use the fake IM client for desktop UI development" OFF)
-# Apple 端用固定版本的原生 WebRTC。Windows 保持独立。
+# The Windows DLL and macOS framework use the same WebRTC source pin.
 option(MAICHAT_ENABLE_REMOTE_DESKTOP "Build remote desktop support" ON)
 
-if(MAICHAT_ENABLE_REMOTE_DESKTOP)
-  if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/WebRtcWindows.cmake")
+if(MAICHAT_ENABLE_REMOTE_DESKTOP AND (WIN32 OR APPLE))
+  find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  if(WIN32)
+    set(_rtc_platform windows)
     include(cmake/WebRtcWindows.cmake)
-  elseif(APPLE)
-    execute_process(COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/../RemoteDesktop/fetch-apple.sh"
-                    COMMAND_ERROR_IS_FATAL ANY)
-    set(MAICHAT_WEBRTC "${CMAKE_CURRENT_SOURCE_DIR}/../../.cache/webrtc/159.0.0/WebRTC.xcframework/macos-x86_64_arm64/WebRTC.framework")
+  else()
+    set(_rtc_platform macos)
   endif()
-
+  set(MAICHAT_WEBRTC_SDK "${CMAKE_CURRENT_SOURCE_DIR}/../../.cache/webrtc/${_rtc_platform}")
+  set(_rtc_verify "${CMAKE_CURRENT_SOURCE_DIR}/../RemoteDesktop/webrtc/build.py")
+  set(_rtc_pin "${CMAKE_CURRENT_SOURCE_DIR}/../RemoteDesktop/webrtc/REVISION")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_rtc_pin}")
+  file(STRINGS "${_rtc_pin}" _rtc_revision LIMIT_COUNT 1)
+  execute_process(COMMAND "${Python3_EXECUTABLE}" "${_rtc_verify}" verify "${_rtc_platform}"
+                  COMMAND_ERROR_IS_FATAL ANY)
+  add_custom_target(maichat_verify_webrtc
+    COMMAND "${Python3_EXECUTABLE}" "${_rtc_verify}" verify "${_rtc_platform}" VERBATIM)
+  if(APPLE)
+    set(MAICHAT_WEBRTC "${MAICHAT_WEBRTC_SDK}/WebRTC.framework")
+  endif()
 endif()
 
 # 所有桌面目标使用 desktop/qt 的同一份 UI 源码 SDK；网络和媒体使用普通 C++/原生后端。
@@ -477,10 +488,15 @@ if(APPLE)
     "-framework ApplicationServices"
     "-framework IOKit")
 endif()
+if(TARGET maichat_verify_webrtc)
+  # Report the exact same pin that was verified before linking on both desktops.
+  target_compile_definitions(remote_im_core PRIVATE MAICHAT_WEBRTC_SOURCE_REVISION="${_rtc_revision}")
+endif()
 if(COMMAND maichat_enable_windows_webrtc)
   maichat_enable_windows_webrtc(remote_im_core)
   target_compile_definitions(remote_im_core PUBLIC MAICHAT_REMOTE_WEBRTC=1)
 elseif(APPLE AND MAICHAT_ENABLE_REMOTE_DESKTOP)
+  add_dependencies(remote_im_core maichat_verify_webrtc)
   target_sources(remote_im_core PRIVATE ../RemoteDesktop/MCRemotePeer.m src/remote/WebRtcEngineMac.mm)
   set_source_files_properties(../RemoteDesktop/MCRemotePeer.m src/remote/WebRtcEngineMac.mm
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
@@ -864,7 +880,7 @@ if(APPLE)
   if(MAICHAT_WEBRTC)
     add_custom_command(TARGET maichat POST_BUILD
       COMMAND /usr/bin/ditto "${MAICHAT_WEBRTC}" "$<TARGET_BUNDLE_DIR:maichat>/Contents/Frameworks/WebRTC.framework"
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${MAICHAT_WEBRTC}/../../LICENSE"
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${MAICHAT_WEBRTC_SDK}/LICENSE.md"
               "$<TARGET_BUNDLE_DIR:maichat>/Contents/Resources/WebRTC-LICENSE"
       COMMENT "Embedding native WebRTC for remote desktop")
   endif()

@@ -3,14 +3,14 @@ PODS:
   - onnxruntime-c (1.26.0-local)
   - QCloudRealTime (3.1.40)
   - TXIMSDK_Plus_iOS_XCFramework (9.0.7659)
-  - WebRTC (159.0.0)
+  - WebRTC (0.0.0.mc4861d8c0bf59)
 
 DEPENDENCIES:
   - AliyunNUI (from `Vendor/AliyunNUI/AliyunNUI.podspec`)
   - onnxruntime-c (from `../../../MaiAgent/build/vendor/onnxruntime-ios-pods/onnxruntime-c`)
   - QCloudRealTime (from `Vendor/TencentASR/QCloudRealTime.podspec`)
   - TXIMSDK_Plus_iOS_XCFramework
-  - WebRTC (from `../../RemoteDesktop/WebRTC.podspec`)
+  - WebRTC (from `../../../.cache/webrtc/ios`)
 
 SPEC REPOS:
   trunk:
@@ -24,15 +24,15 @@ EXTERNAL SOURCES:
   QCloudRealTime:
     :podspec: Vendor/TencentASR/QCloudRealTime.podspec
   WebRTC:
-    :podspec: "../../RemoteDesktop/WebRTC.podspec"
+    :path: "../../../.cache/webrtc/ios"
 
 SPEC CHECKSUMS:
   AliyunNUI: b24dfc54b9a9780a239d5741ac7c4899f16e4f58
   onnxruntime-c: 8cf5ffa046ef6eb471b031cd9065dfafc52a6bcd
   QCloudRealTime: bd3f4a6301d321cd55c94b3440d1af7e7d51def8
   TXIMSDK_Plus_iOS_XCFramework: 650f87c12836d2e29f42faca4a665e92047bdaca
-  WebRTC: af81f9b7ee854a61d9ed3587e6df8c5f53903283
+  WebRTC: 444775251e648ea87fa995d8ba538b75b38c3a03
 
-PODFILE CHECKSUM: 20a85b81e52866365565fd074a1bfb4953f8a957
+PODFILE CHECKSUM: 9bf072895d2605568ed83a1301938fd34e3dc9d4
 
 COCOAPODS: 1.16.2

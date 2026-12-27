@@ -1,0 +1,42 @@
+# Linked by the same toolchain and libc++ as the WebRTC objects. Only the
+# existing WindowsPeer.h C ABI crosses into the MSVC/Qt application.
+if (is_win && !build_with_chromium) {
+  rtc_shared_library("maichat_webrtc") {
+    sources = [
+      "maichat_peer/WindowsPeer.cpp",
+      "maichat_peer/WindowsPeer.h",
+    ]
+    include_dirs = [
+      "//third_party/abseil-cpp",
+      "//third_party/libyuv/include",
+    ]
+    # The aggregate archive does not export the legacy video factory entry
+    # points used by WindowsPeer. Link both from this same checkout.
+    deps = [
+      ":webrtc",
+      "//api/video_codecs:builtin_video_decoder_factory",
+      "//api/video_codecs:builtin_video_encoder_factory",
+    ]
+    libs = [
+      "bcrypt.lib",
+      "crypt32.lib",
+      "d3d11.lib",
+      "dmoguids.lib",
+      "dwmapi.lib",
+      "dxgi.lib",
+      "iphlpapi.lib",
+      "msdmo.lib",
+      "ntdll.lib",
+      "ole32.lib",
+      "oleaut32.lib",
+      "secur32.lib",
+      "shlwapi.lib",
+      "strmiids.lib",
+      "synchronization.lib",
+      "userenv.lib",
+      "winmm.lib",
+      "wmcodecdspuuid.lib",
+      "ws2_32.lib",
+    ]
+  }
+}

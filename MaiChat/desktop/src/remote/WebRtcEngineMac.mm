@@ -83,7 +83,7 @@ namespace RemoteDesktop {
 class WebRtcEngineMac final : public IWebRtcEngine {
 public:
     ~WebRtcEngineMac() override { stop(); }
-    QString sdkVersion() const override { return QStringLiteral("Google WebRTC M159"); }
+    QString sdkVersion() const override { return QStringLiteral("Google WebRTC " MAICHAT_WEBRTC_SOURCE_REVISION); }
     void setCustomMessageCallback(CustomMessageCallback value) override { input_ = std::move(value); }
     void setRemoteVideoCallback(RemoteVideoCallback value) override { video_ = std::move(value); }
     void setErrorCallback(ErrorCallback value) override { error_ = std::move(value); }
