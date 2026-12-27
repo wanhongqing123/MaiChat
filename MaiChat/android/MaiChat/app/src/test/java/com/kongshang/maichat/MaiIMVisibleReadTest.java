@@ -34,6 +34,10 @@ import org.robolectric.util.ReflectionHelpers;
 public class MaiIMVisibleReadTest {
     @Rule public final TemporaryFolder root = new TemporaryFolder();
     private final List<JSONObject> reads = new CopyOnWriteArrayList<>();
+    private final List<JSONObject> queries = new CopyOnWriteArrayList<>();
+    private final java.util.Queue<JSONObject> pages = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private final CountDownLatch queryEntered = new CountDownLatch(1);
+    private volatile boolean holdQuery;
     private final AtomicBoolean valid = new AtomicBoolean(true);
     private final CountDownLatch ack = new CountDownLatch(1);
     private final CountDownLatch release = new CountDownLatch(1);
@@ -76,6 +80,11 @@ public class MaiIMVisibleReadTest {
                             .put("group_id", "").put("created", 1L).put("kind", "text").put("content", "test"));
                     reply.put("messages", rows); break;
                 case "ack": if ("delivery".equals(body.getJSONArray("ids").getString(0))) ack.countDown(); break;
+                case "conversations":
+                    queries.add(body);
+                    queryEntered.countDown();
+                    if (holdQuery && !release.await(8, TimeUnit.SECONDS)) throw new java.io.IOException();
+                    return new StudioPhone.Reply(200, pages.remove());
                 case "mark-read": reads.add(body); break;
                 case "disconnect": break;
                 default: throw new AssertionError(op);
@@ -246,6 +255,9 @@ public class MaiIMVisibleReadTest {
             session.setConversationVisible("peer", true);
             session.setGroupConversationVisible("peer", true);
             drain();
+            directory();
+            finishRefresh();
+            assertTrue(queries.isEmpty());
             assertNull(tencent.rooms());
             assertTrue(reads.isEmpty());
             assertEquals(0, session.unreadCount("peer"));
@@ -275,5 +287,165 @@ public class MaiIMVisibleReadTest {
         foreground(true);
         expect(1, "group_id", "mi_resume");
         assertEquals(0, session.groupUnreadCount("peer"));
+    }
+
+    private JSONObject entry(String room, String last, int count) throws Exception {
+        return new JSONObject().put("room", room).put("last", new JSONObject().put("id", last)).put("unread", count);
+    }
+
+    private JSONObject page(JSONObject... rows) throws Exception {
+        return new JSONObject().put("conversations", new JSONArray(java.util.Arrays.asList(rows))).put("more", false);
+    }
+
+    private void directory() {
+        events.onDirectory(route, java.util.Collections.emptyMap(), java.util.Collections.emptyMap());
+    }
+
+    private void finishRefresh() throws Exception {
+        ExecutorService observer = ReflectionHelpers.getField(route, "observer");
+        observer.submit(() -> {}).get(5, TimeUnit.SECONDS);
+        drain();
+        assertTrue("remote counters must not send mark-read", reads.isEmpty());
+    }
+
+    @Test public void pagedReadCountsMatchOnlyTheExactRoomAndLastMessage() throws Exception {
+        events.persist("owner", group("mi_group", 2), valid::get).get(5, TimeUnit.SECONDS);
+        events.persist(incoming("mi_latest", 3), valid::get).get(5, TimeUnit.SECONDS);
+        drain();
+        assertEquals(2, session.unreadCount("peer"));
+        pages.add(page(entry("direct:peer", "mi_latest", 1), entry("group:other", "mi_group", 0))
+                .put("more", true).put("next_cursor", "mi_cursor"));
+        pages.add(page(entry("group:peer", "mi_group", 0)));
+        directory();
+        finishRefresh();
+        assertEquals(2, queries.size());
+        assertTrue(queries.get(0).getInt("count") > 0 && queries.get(0).getInt("count") <= 100);
+        assertFalse(queries.get(0).has("before"));
+        assertEquals("mi_cursor", queries.get(1).getString("before"));
+        assertEquals(1, session.unreadCount("peer"));
+        assertEquals(0, session.groupUnreadCount("peer"));
+        directory();
+        finishRefresh();
+        assertEquals("directory events are throttled", 2, queries.size());
+    }
+
+    @Test public void duplicateDeliveryMismatchAndLargerRemoteCountNeverClearOrIncrease() throws Exception {
+        events.persist(incoming("mi_first", 1), valid::get).get(5, TimeUnit.SECONDS);
+        events.persist("owner", group("mi_other", 2), valid::get).get(5, TimeUnit.SECONDS);
+        drain();
+        pages.add(page(entry("direct:peer", "mi_other", 0), entry("group:peer", "mi_other", 6)));
+        directory();
+        finishRefresh();
+        assertEquals(1, queries.size());
+        assertEquals(1, session.unreadCount("peer"));
+        assertEquals(1, session.groupUnreadCount("peer"));
+    }
+
+    @Test public void lateReadDoesNotEraseNewArrivalOrBlockOrdinaryWorker() throws Exception {
+        pages.add(page(entry("direct:peer", "mi_first", 0)));
+        holdQuery = true;
+        directory();
+        assertTrue(queryEntered.await(3, TimeUnit.SECONDS));
+        events.persist(incoming("mi_late", 2), valid::get).get(5, TimeUnit.SECONDS);
+        drain();
+        assertEquals(2, session.unreadCount("peer"));
+        directory();
+        release.countDown();
+        finishRefresh();
+        assertEquals(1, queries.size());
+        assertEquals(2, session.unreadCount("peer"));
+    }
+
+    @Test public void oldOwnerCannotPublishACompletedReadSnapshot() throws Exception {
+        pages.add(page(entry("direct:peer", "mi_first", 0)));
+        directory();
+        ExecutorService observer = ReflectionHelpers.getField(route, "observer");
+        observer.submit(() -> {}).get(5, TimeUnit.SECONDS);
+        assertEquals(1, queries.size());
+        ReflectionHelpers.setField(session, "accountGeneration", session.accountGeneration() + 1);
+        finishRefresh();
+        assertEquals(1, session.unreadCount("peer"));
+    }
+
+    @Test public void disconnectDiscardsSnapshotAndReconnectCanFetchAgain() throws Exception {
+        pages.add(page(entry("direct:peer", "mi_first", 0)));
+        holdQuery = true;
+        directory();
+        assertTrue(queryEntered.await(3, TimeUnit.SECONDS));
+        events.onChatConnection(route, false);
+        release.countDown();
+        finishRefresh();
+        assertEquals(1, session.unreadCount("peer"));
+        // Simulate the connection callback without any external account services.
+        ReflectionHelpers.setField(session, "productionMode", false);
+        pages.add(page(entry("direct:peer", "mi_first", 0)));
+        events.onChatConnection(route, true);
+        finishRefresh();
+        assertEquals(2, queries.size());
+        assertEquals(0, session.unreadCount("peer"));
+        directory();
+        finishRefresh();
+        assertEquals(2, queries.size());
+    }
+
+    @Test public void noLocalUnreadSkipsNetworkEvenAfterCooldown() throws Exception {
+        pages.add(page(entry("direct:peer", "mi_first", 0)));
+        directory();
+        finishRefresh();
+        assertEquals(0, session.totalUnreadCount());
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMinutes(1));
+        directory();
+        finishRefresh();
+        assertEquals(1, queries.size());
+    }
+
+    @Test public void newerGroupHeadRejectsLateZeroEvenWhenUnreadCountDidNotChange() throws Exception {
+        events.persist("owner", group("mi_seen", 2), valid::get).get(5, TimeUnit.SECONDS);
+        drain();
+        pages.add(page(entry("group:peer", "mi_seen", 0)));
+        holdQuery = true;
+        directory();
+        assertTrue(queryEntered.await(3, TimeUnit.SECONDS));
+        // The account's own newer message changes the head without creating unread.
+        RemoteIMGroupMessage own = new RemoteIMGroupMessage(null, "mi_self", "peer", "owner", "copy", 3,
+                RemoteIMGroupMessage.Status.SENT);
+        events.persist("owner", own, valid::get).get(5, TimeUnit.SECONDS);
+        drain();
+        assertEquals("mi_self", session.latestGroupMessage("peer").remoteId());
+        assertEquals(1, session.groupUnreadCount("peer"));
+        release.countDown();
+        finishRefresh();
+        assertEquals(1, session.groupUnreadCount("peer"));
+    }
+
+    @Test public void repeatedMessageAndRepeatedSnapshotNeverRecreateClearedUnread() throws Exception {
+        pages.add(page(entry("direct:peer", "mi_first", 0), entry("direct:peer", "mi_first", 5)));
+        directory();
+        finishRefresh();
+        assertEquals(0, session.unreadCount("peer"));
+        events.persist(incoming("mi_first", 1), valid::get).get(5, TimeUnit.SECONDS);
+        events.persist("owner", group("mi_again", 3), valid::get).get(5, TimeUnit.SECONDS);
+        drain();
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(10));
+        pages.add(page(entry("direct:peer", "mi_first", 1), entry("group:peer", "mi_again", 0)));
+        directory();
+        finishRefresh();
+        assertEquals(2, queries.size());
+        assertEquals(0, session.totalUnreadCount());
+    }
+
+    @Test public void malformedCountAndCyclicCursorDoNotClearUnreadOrSpin() throws Exception {
+        pages.add(page(entry("direct:peer", "mi_first", 0).put("unread", "0")));
+        directory();
+        finishRefresh();
+        assertEquals(1, session.unreadCount("peer"));
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(10));
+        JSONObject empty = page().put("more", true).put("next_cursor", "duplicate");
+        pages.add(empty);
+        pages.add(empty);
+        directory();
+        finishRefresh();
+        assertEquals(3, queries.size());
+        assertEquals(1, session.unreadCount("peer"));
     }
 }

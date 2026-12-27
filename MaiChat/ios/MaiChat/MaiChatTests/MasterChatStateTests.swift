@@ -332,6 +332,22 @@ final class MasterChatStateTests: XCTestCase {
         XCTAssertFalse(RemoteIMGroupActivationCodec.isActivation(Data("ordinary message".utf8)))
     }
 
+    func testOtherLoginReadRequiresLatestMessageInTheSameConversation() throws {
+        var state = MasterChatState(ownerUserID: "owner")
+        try state.upsertFriend(userID: "alice")
+        _ = state.receiveText("first", fromUserID: "alice", remoteID: "mi_first")
+        _ = state.receiveGroupText("group", groupID: "alice", fromUserID: "alice", remoteID: "mi_group")
+        _ = state.receiveText("second", fromUserID: "alice", remoteID: "mi_last")
+        let peer = RemoteIMConversationID.direct("alice")
+        XCTAssertNil(state.reconciledUnread(in: peer, latest: "mi_first", local: 2, remote: 0))
+        XCTAssertNil(state.reconciledUnread(in: peer, latest: "mi_group", local: 2, remote: 0))
+        XCTAssertEqual(state.reconciledUnread(in: .group("alice"), latest: "mi_group", local: 1, remote: 0), 0)
+        XCTAssertEqual(state.reconciledUnread(in: peer, latest: "mi_last", local: 2, remote: 1), 1)
+        XCTAssertNil(state.reconciledUnread(in: peer, latest: "mi_last", local: 1, remote: 1))
+        XCTAssertNil(state.reconciledUnread(in: peer, latest: "mi_last", local: 0, remote: 2))
+        XCTAssertNil(state.reconciledUnread(in: peer, latest: "mi_last", local: 2, remote: -1))
+    }
+
     func testGroupMessagesStaySeparateFromDirectConversationsAndSurviveContactRemoval() throws {
         var state = MasterChatState(ownerUserID: "owner")
         try state.upsertFriend(userID: "alice")

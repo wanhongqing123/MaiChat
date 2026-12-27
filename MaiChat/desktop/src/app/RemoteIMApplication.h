@@ -5,6 +5,7 @@
 #pragma once
 
 #include <QHash>
+#include <QElapsedTimer>
 #include <QJsonObject>
 #include <QObject>
 #include <QString>
@@ -346,6 +347,9 @@ private:
     std::function<AvatarAccess()> avatarAccessProvider_;
     void applyRecall(const QString& id, const QString& group, std::function<void(bool)> saved);
     void refreshNativePreferences();
+    void refreshNativeUnread(quint64 generation, std::string cursor = {});
+    QElapsedTimer unreadRefresh_;
+    QSet<QString> unreadCursors_;
     QSet<QString> pinnedRooms_, mutedRooms_;
     quint64 preferenceGeneration_ = 0;
     QSet<QString> onlinePeers_;

@@ -1934,6 +1934,8 @@ void RemoteIMApplication::connectToService(int sdkAppId, const QString& userSig)
             [self,generation](bool) {
                 if (!self || generation != self->connectionGeneration_ || self->disconnecting_) return;
                 self->nativeRetry_ = 0;
+                self->unreadRefresh_.invalidate();
+                self->unreadCursors_.clear();
                 self->connected_ = true;
                 self->requestLocalMetadata();
                 emit self->connectionChanged(true);
@@ -3809,7 +3811,10 @@ void RemoteIMApplication::watchNativeProfiles(quint64 generation, std::string cu
                         break;
                     }
                 }
-                if (!offset && self && self->connectionReady()) self->refreshNativePreferences();
+                if (!offset && self && self->connectionReady()) {
+                    self->refreshNativePreferences();
+                    if (self) self->refreshNativeUnread(generation);
+                }
                 if (changed && self) emit self->stateChanged();
             },
             [self,generation,offset](IM::SendError,const std::string&) {
@@ -3819,6 +3824,60 @@ void RemoteIMApplication::watchNativeProfiles(quint64 generation, std::string cu
             }
         });
     }
+}
+
+// 跟随现有账号订阅，不在收件或持久化队列上等待。服务快照落后于本机时
+// 保留新消息的未读；这里不打开会话，也不会向服务提交已读。
+void RemoteIMApplication::refreshNativeUnread(quint64 generation, std::string cursor) {
+    if (!nativeChat_ || generation != connectionGeneration_ || !connectionReady()) return;
+    if (cursor.empty() && (!unreadCursors_.isEmpty() ||
+            (unreadRefresh_.isValid() && !unreadRefresh_.hasExpired(2000)))) return;
+    if (!state_.hasUnreadPeers() && std::none_of(groupUnreadCounts_.cbegin(), groupUnreadCounts_.cend(),
+            [](int n) { return n > 0; })) {
+        unreadCursors_.clear();
+        return;
+    }
+    const auto key = QString::fromStdString(cursor);
+    if (unreadCursors_.contains(key)) {
+        unreadCursors_.clear();
+        return;
+    }
+    unreadCursors_.insert(key);
+    unreadRefresh_.start();
+    const QPointer<RemoteIMApplication> self(this);
+    im_->Conversations().GetConversationList(cursor, 50, {
+        [self,generation](const auto& page) {
+            if (!self || self->connectionGeneration_ != generation) return;
+            bool changed = false;
+            for (const auto& row : page.items) {
+                const auto room = QString::fromStdString(row.conversationID);
+                const auto latest = QString::fromStdString(row.lastMessage.messageID);
+                if (row.unreadCount > INT_MAX || !latest.startsWith("mi_")) continue;
+                const int count = static_cast<int>(row.unreadCount);
+                if (room.startsWith("direct:")) {
+                    changed |= self->state_.reconcileUnread(room.mid(7), latest, count);
+                } else if (room.startsWith("group:")) {
+                    const auto group = room.mid(6);
+                    if (count >= self->groupUnreadCount(group)) continue;
+                    const auto rows = self->groupMessages_.value(group);
+                    const auto tail = std::find_if(rows.crbegin(), rows.crend(), [](const auto& item) {
+                        return item.id.startsWith("mi_");
+                    });
+                    if (tail == rows.crend() || tail->id != latest) continue;
+                    self->groupUnreadCounts_[group] = count;
+                    changed = true;
+                }
+            }
+            if (page.isFinished || page.nextCursor.empty()) self->unreadCursors_.clear();
+            else QTimer::singleShot(0, self, [self,generation,next=page.nextCursor] {
+                if (self) self->refreshNativeUnread(generation, next);
+            });
+            if (changed) emit self->stateChanged();
+        },
+        [self,generation](IM::SendError, const std::string&) {
+            if (self && self->connectionGeneration_ == generation) self->unreadCursors_.clear();
+        }
+    });
 }
 
 void RemoteIMApplication::refreshNativePreferences() {

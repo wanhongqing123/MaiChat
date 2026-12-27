@@ -21,6 +21,8 @@ struct IMInboxSink {
     let contacts: () -> [String]
     let snapshot: (MaiChatAuthClient.ChatSnapshot) -> Void
     let preferences: ([MaiChatAuthClient.ChatPreference]) -> Void
+    let hasUnread: () -> Bool
+    let reconcileUnread: ([MaiChatAuthClient.ChatSummary]) -> Void
     let contains: (String) async throws -> Bool
     let commit: (String, String, String, IMReceivedContent) async throws -> Bool
     let custom: (String, Data) async -> Bool

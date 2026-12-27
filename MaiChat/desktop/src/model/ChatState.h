@@ -26,6 +26,9 @@ public:
     // 会话未读数（红点）：仅统计「非当前选中会话」的实时新消息；打开会话即清零。
     // 历史恢复/漫游补充（appendMessageForRestore）不计入。内存态，重启归零。
     int unreadCount(const QString& peerId) const;
+    bool hasUnreadPeers() const;
+    // 其他安装的已读只能下调当前普通会话的计数，不能影响选中项。
+    bool reconcileUnread(const QString& peerId, const QString& latestId, int unread);
     // Studio borrows the IM surface but does not change the last real peer.
     void setPeerViewSuspended(bool value) { peerViewSuspended_ = value; }
 

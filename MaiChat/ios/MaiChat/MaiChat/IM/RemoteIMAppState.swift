@@ -84,6 +84,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         didSet {
             if oldValue != masterUserID {
                 sessionSharing?.stop()
+                visibleReadTask?.cancel()
                 chatPollTask?.cancel()
                 chatPollTask = nil
                 workstation.stop()
@@ -145,6 +146,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         didSet {
             if oldValue != hasUnifiedAccount {
                 sessionSharing?.stop()
+                visibleReadTask?.cancel()
                 chatPollTask?.cancel()
                 chatPollTask = nil
                 workstation.stop()
@@ -208,6 +210,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     private var nativeGroupLoaded = Set<String>()
     let sessionSharing: SessionSharing?
     private var chatPollTask: Task<Void, Never>?
+    private var visibleReadTask: Task<Void, Never>?
     private let workstation: any WorkstationChannel
     let studioInbox: StudioInbox = {
         #if DEBUG && targetEnvironment(simulator)
@@ -1477,6 +1480,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                 )
             }
             connectionState = .connected
+            resumeVisibleChatRead()
             profileFetchGeneration += 1
             profileRefreshUserIDsInFlight.removeAll()
             profileFetchedForConnection.removeAll()
@@ -2152,6 +2156,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             startHistoryReserve(.group(groupID))
             unreadCountByGroupID[groupID] = nil
         } else if visibleGroupID == groupID {
+            visibleReadTask?.cancel()
             stopHistoryReserve(.group(groupID))
             visibleGroupID = nil
         }
@@ -2321,6 +2326,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             }
             groupHistoryStateByID[groupID] = state
             refillHistoryReserve(.group(groupID))
+            markChatReadIfVisible(peer: "", group: groupID)
             objectWillChange.send()
         } catch {
             guard remoteDiagnosticsIdentity == identity,
@@ -2410,6 +2416,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             startHistoryReserve(.peer(cleanUserID))
             shouldPersistSettings = unreadCountByUserID.removeValue(forKey: cleanUserID) != nil
         } else if visibleConversationUserID == cleanUserID {
+            visibleReadTask?.cancel()
             stopHistoryReserve(.peer(cleanUserID))
             visibleConversationUserID = nil
         }
@@ -2803,6 +2810,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                 }
             )
             refillHistoryReserve(.peer(cleanUserID))
+            markChatReadIfVisible(peer: cleanUserID, group: "")
             objectWillChange.send()
         } catch {
             guard isCurrentHistoryLoad(
@@ -3595,7 +3603,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             Task { @MainActor [weak self] in await self?.refreshJoinedGroups() }
         }
         if event.fromUserID != chatState.ownerUserID,
-           visibleGroupID != event.groupID {
+           (visibleGroupID != event.groupID || (nativeChat && UIApplication.shared.applicationState != .active)) {
             unreadCountByGroupID[event.groupID, default: 0] += 1
         }
     }
@@ -3869,7 +3877,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
 
     private func updateUnreadAfterReceiving(from userID: String, wasInserted: Bool) {
         guard wasInserted else { return }
-        if visibleConversationUserID == userID {
+        if visibleConversationUserID == userID && (!nativeChat || UIApplication.shared.applicationState == .active) {
             unreadCountByUserID[userID] = nil
         } else {
             unreadCountByUserID[userID, default: 0] += 1
@@ -4786,6 +4794,14 @@ extension RemoteIMAppState {
                 guard let self,self.accountAuthenticationGeneration == generation else { return }
                 self.applyChatPreferences(rows)
             },
+            hasUnread: { [weak self] in
+                guard let self, self.accountAuthenticationGeneration == generation else { return false }
+                return self.totalUnreadCount > 0
+            },
+            reconcileUnread: { [weak self] rows in
+                guard let self, self.accountAuthenticationGeneration == generation else { return }
+                self.applyChatUnread(rows)
+            },
             contains: { [weak self] id in
                 guard let self, self.accountAuthenticationGeneration == generation else { throw CancellationError() }
                 return try await self.historyPersistence.containsMessage(remoteID: id,
@@ -4817,7 +4833,8 @@ extension RemoteIMAppState {
             let previous = chatState.messages.count
             chatState.mergeMessages([message])
             enqueueHistoryUpsert(message)
-            if previous != chatState.messages.count && visibleGroupID != group {
+            if previous != chatState.messages.count &&
+                (visibleGroupID != group || UIApplication.shared.applicationState != .active) {
                 unreadCountByGroupID[group, default:0] += 1
             }
         case .text(let item): await receive(item)
@@ -4836,17 +4853,42 @@ extension RemoteIMAppState {
         return committed
     }
 
+    // 应用退到后台时页面仍可能挂载。恢复前台后同步该页面的实际阅读位置，
+    // 避免将后台投递当成已读，或因页面没有重新 onAppear 而漏交回执。
+    func suspendVisibleChatRead() {
+        visibleReadTask?.cancel()
+    }
+
+    func resumeVisibleChatRead() {
+        guard nativeChat, connectionState == .connected, UIApplication.shared.applicationState == .active else { return }
+        if let group = visibleGroupID {
+            markChatReadIfVisible(peer: "", group: group)
+            if unreadCountByGroupID.removeValue(forKey: group) != nil { synchronizeSystemNotificationBadge() }
+        } else if let peer = visibleConversationUserID {
+            markChatReadIfVisible(peer: peer, group: "")
+            if unreadCountByUserID.removeValue(forKey: peer) != nil {
+                settingsStore.save(currentStoredSettings())
+                clearSystemNotification(for: peer)
+            }
+        }
+    }
+
     // A login may synchronize in the background. Only a visible conversation
     // in the foreground reports user reads; never treat transport ACK as read.
     private func markChatReadIfVisible(peer: String, group: String) {
-        guard UIApplication.shared.applicationState == .active,
+        guard nativeChat, connectionState == .connected, UIApplication.shared.applicationState == .active,
               group.isEmpty ? visibleConversationUserID == peer : visibleGroupID == group else { return }
         let rows = group.isEmpty ? chatState.messages(with: peer) : chatState.messages(inGroup: group)
         guard let last = rows.last(where: { $0.fromUserID != chatState.ownerUserID && $0.remoteID.map(messageManager.supportsReadReceipt(for:)) == true }),
               let id = last.remoteID else { return }
         let generation = accountAuthenticationGeneration
-        Task { [weak self] in
-            guard let self, self.accountAuthenticationGeneration == generation else { return }
+        visibleReadTask?.cancel()
+        visibleReadTask = Task { [weak self] in
+            guard let self, !Task.isCancelled, self.accountAuthenticationGeneration == generation,
+                  await self.flushHistoryPersistence(), !Task.isCancelled,
+                  self.accountAuthenticationGeneration == generation, self.connectionState == .connected,
+                  UIApplication.shared.applicationState == .active,
+                  group.isEmpty ? self.visibleConversationUserID == peer : self.visibleGroupID == group else { return }
             try? await self.messageManager.markRead(peer: peer, group: group, through: id)
         }
     }
@@ -4855,6 +4897,35 @@ extension RemoteIMAppState {
 // These actions use the selected account channel and the ordinary history
 // writer. Late responses from a previous account must not mutate this one.
 extension RemoteIMAppState {
+    private func applyChatUnread(_ rows: [MaiChatAuthClient.ChatSummary]) {
+        guard nativeChat, connectionState == .connected else { return }
+        var direct = unreadCountByUserID, groups = unreadCountByGroupID
+        for row in rows {
+            if row.room.hasPrefix("direct:") {
+                let peer = String(row.room.dropFirst(7))
+                guard let local = direct[peer],
+                      let count = chatState.reconciledUnread(in: .direct(peer), latest: row.last.id,
+                                                             local: local, remote: row.unread) else { continue }
+                direct[peer] = count == 0 ? nil : count
+            } else if row.room.hasPrefix("group:") {
+                let group = String(row.room.dropFirst(6))
+                guard let local = groups[group],
+                      let count = chatState.reconciledUnread(in: .group(group), latest: row.last.id,
+                                                             local: local, remote: row.unread) else { continue }
+                groups[group] = count == 0 ? nil : count
+            }
+        }
+        let cleared = unreadCountByUserID.keys.filter { direct[$0] == nil }
+        guard direct != unreadCountByUserID || groups != unreadCountByGroupID else { return }
+        if direct != unreadCountByUserID {
+            unreadCountByUserID = direct
+            settingsStore.save(currentStoredSettings())
+        }
+        if groups != unreadCountByGroupID { unreadCountByGroupID = groups }
+        for peer in cleared { clearSystemNotification(for: peer) }
+        synchronizeSystemNotificationBadge()
+    }
+
     private func applyChatPreferences(_ rows: [MaiChatAuthClient.ChatPreference]) {
         let pins = Set(rows.filter(\.pinned).map(\.room))
         let quiet = Set(rows.filter(\.muted).map(\.room))
@@ -4947,6 +5018,7 @@ extension RemoteIMAppState {
                 nativeGroupLoaded.insert(group)
             }
             if earlier { visibleGroupMessageLimitByID[group,default:messagePageSize] += page.messages.count }
+            else { markChatReadIfVisible(peer: "", group: group) }
             objectWillChange.send()
         } catch {
             if epoch == accountAuthenticationGeneration { showTransientError("群历史同步失败，可重新进入重试") }

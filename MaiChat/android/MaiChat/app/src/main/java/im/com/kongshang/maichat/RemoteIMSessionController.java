@@ -397,6 +397,7 @@ public final class RemoteIMSessionController {
     // Reconnects preserve the process route. A new login owns a fresh receiver
     // and worker, never the previous account’s pending sends or receipts.
     private void retireChat() {
+        invalidateUnreadRefresh();
         endReadVisit();
         ++chatEpoch;
         historyBefore.clear();
@@ -1135,6 +1136,89 @@ public final class RemoteIMSessionController {
             () -> rooms() == route && !destroyed).whenComplete((ok, failure) -> {
                 if (failure != null && rooms() == route) reportError("撤回已确认，正在等待本地记录更新");
             }));
+    }
+
+    // Directory callbacks can arrive once per watch batch. Keep only one
+    // reconciliation per login/connection, with a cooldown even after errors.
+    private static final long UNREAD_REFRESH_MS = 8000L;
+    private volatile long unreadEpoch;
+    private long nextUnreadRefresh;
+    private boolean refreshingUnread;
+
+    private void invalidateUnreadRefresh() {
+        ++unreadEpoch;
+        refreshingUnread = false;
+        nextUnreadRefresh = 0;
+    }
+
+    private Map<String, RemoteIMMessage> unreadPeerHeads(ChatRooms route) {
+        Map<String, RemoteIMMessage> heads = new HashMap<>();
+        if (unreadByUserId.isEmpty()) return heads;
+        String owner = chatState.ownerUserId();
+        // One pass over the loaded messages, not one sort per unread contact.
+        for (RemoteIMMessage message : chatState.messages()) {
+            String peer = owner.equals(message.fromUserId()) ? message.toUserId() : message.fromUserId();
+            if (unreadCount(peer) <= 0 || !route.acceptsReadId(message.remoteId())) continue;
+            RemoteIMMessage old = heads.get(peer);
+            if (old == null || message.createdAtMillis() >= old.createdAtMillis()) heads.put(peer, message);
+        }
+        return heads;
+    }
+
+    private String unreadGroupHead(ChatRooms route, String group) {
+        List<RemoteIMGroupMessage> rows = groupMessagesById.get(group);
+        if (rows != null) for (int i = rows.size() - 1; i >= 0; --i) {
+            String id = rows.get(i).remoteId();
+            if (route.acceptsReadId(id)) return id;
+        }
+        return "";
+    }
+
+    private void refreshUnread(ChatRooms route) {
+        if (route == null || route != rooms() || !chat.ready() || requiresLogin() || roomConnectionFailed
+                || refreshingUnread || (unreadByUserId.isEmpty() && unreadByGroupId.isEmpty())) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now < nextUnreadRefresh) return;
+        List<ChatRooms.Unread> targets = new ArrayList<>();
+        for (Map.Entry<String, RemoteIMMessage> entry : unreadPeerHeads(route).entrySet()) {
+            String peer = entry.getKey();
+            targets.add(new ChatRooms.Unread(false, peer, entry.getValue().remoteId(), unreadCount(peer)));
+        }
+        for (Map.Entry<String, Integer> entry : unreadByGroupId.entrySet()) {
+            if (entry.getValue() <= 0) continue;
+            String id = unreadGroupHead(route, entry.getKey());
+            if (!id.isEmpty()) targets.add(new ChatRooms.Unread(true, entry.getKey(), id, entry.getValue()));
+        }
+        if (targets.isEmpty()) return;
+        refreshingUnread = true;
+        nextUnreadRefresh = now + UNREAD_REFRESH_MS;
+        long epoch = unreadEpoch;
+        int generation = accountGeneration;
+        java.util.function.BooleanSupplier active = () -> !destroyed && epoch == unreadEpoch
+                && generation == accountGeneration && route == rooms();
+        route.unreadCounts(targets, active).whenComplete((lower, failure) -> runOnMain(() -> {
+            if (!active.getAsBoolean()) return;
+            refreshingUnread = false;
+            if (failure != null || lower.isEmpty() || !chat.ready()) return;
+            // Revalidate both the local head and the original count on main.
+            // A late page must not clear arrivals or recreate a locally read badge.
+            Map<String, RemoteIMMessage> peers = unreadPeerHeads(route);
+            boolean changed = false;
+            for (Map.Entry<ChatRooms.Unread, Integer> entry : lower.entrySet()) {
+                ChatRooms.Unread target = entry.getKey();
+                int count = entry.getValue();
+                Map<String, Integer> counts = target.group ? unreadByGroupId : unreadByUserId;
+                if (count < 0 || count >= target.count || counts.getOrDefault(target.id, 0) != target.count) continue;
+                RemoteIMMessage direct = peers.get(target.id);
+                String head = target.group ? unreadGroupHead(route, target.id)
+                        : direct == null ? "" : direct.remoteId();
+                if (!target.lastId.equals(head)) continue;
+                if (count == 0) counts.remove(target.id);
+                else counts.put(target.id, count);
+                changed = true;
+            }
+            if (changed) notifyStateChanged();
+        }));
     }
 
     private boolean roomConnectionFailed;
@@ -3252,11 +3336,15 @@ public final class RemoteIMSessionController {
                 roomConnectionFailed = !online;
                 if (online) {
                     readVisibleHistory();
+                    refreshUnread(route);
                     refreshAcceptedFriends();
                     refreshContactMetadata();
                     refreshJoinedGroups();
                     AvatarImageLoader.beginConnection();
-                } else presenceByUserId.clear();
+                } else {
+                    invalidateUnreadRefresh();
+                    presenceByUserId.clear();
+                }
                 notifyStateChanged();
             });
         }
@@ -3267,6 +3355,7 @@ public final class RemoteIMSessionController {
                 Map<String,RemoteIMClient.PresenceStatus> states) {
             runOnMain(() -> {
                 if (destroyed || rooms() != route || !chat.ready()) return;
+                refreshUnread(route);
                 String self = chatState.ownerUserId();
                 boolean changed = false;
                 for (RemoteIMContact old : new ArrayList<>(chatState.contacts())) {

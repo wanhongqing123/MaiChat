@@ -130,6 +130,7 @@
 #include "storage/LocalMessageDatabase.h"
 #include "ui/MainWindow.h"
 #include "ui/UiZoom.h"
+#include "ui/SlashCommandDefinitions.h"
 
 namespace {
 
@@ -1956,7 +1957,7 @@ void MainWindowLayoutTest::clickingQuoteBlockJumpsToTheOriginalMessage() {
     QWidget* block = settledQuoteBlock(window);
     QVERIFY2(block != nullptr, "带引用的消息必须渲染出引用块");
     QVERIFY2(block->height() > 0, "引用块必须已经完成布局，否则点击坐标是假的");
-    QCOMPARE(block->property("quoteMsgId").toString(), quote.msgId);
+    QCOMPARE(block->property("quoteTargetId").toString(), quote.msgId);
 
     const auto highlightedRow = [&window]() -> QWidget* {
         QWidget* found = nullptr;
@@ -4297,6 +4298,13 @@ void MainWindowLayoutTest::codexCreationMenuUsesTheSharedCatalogAndCanCancel() {
     if (const auto capture = qEnvironmentVariable("MAICHAT_TEST_PACKAGED_CREATOR"); !capture.isEmpty())
         QVERIFY(popup->grab().save(capture + ".models.png"));
     popup->close();
+    // 此用例向 Qt 文件对话框发送取消。系统文件面板由独立的事件循环接管，
+    // 只在本次点击期间使用可由测试驱动的 Qt 对话框。
+    const bool nativeDisabled = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    const auto restoreDialogs = qScopeGuard([nativeDisabled] {
+        QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, nativeDisabled);
+    });
     QTimer::singleShot(0, &window, [] {
         auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
         if (dialog) dialog->reject();
@@ -4590,7 +4598,8 @@ void MainWindowLayoutTest::remoteDesktopAgentAndConnectorGroups() {
     QCOMPARE(rowFor("device:mac:mac")->data(Qt::UserRole + 5).toInt(), 1);
     auto* child = list->item(list->row(rowFor(pc)) + 1);
     QCOMPARE(child->text(), QString("查看当前分支"));
-    QVERIFY(child->data(Qt::UserRole + 12).toBool());
+    // 在线连接器会话允许操作，离线条目才禁用菜单。
+    QVERIFY(!child->data(Qt::UserRole + 12).toBool());
     QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(child).center());
     auto* editor = panel->findChild<QTextEdit*>("remoteAgentComposer");
     QTRY_VERIFY(editor && editor->isVisible());
@@ -4692,6 +4701,18 @@ void MainWindowLayoutTest::remoteDesktopAgentAndConnectorGroups() {
     QVERIFY(macDialog->findChild<QPushButton*>("appTextInputConfirm")->isEnabled());
     QTest::keyClick(macDialog, Qt::Key_Escape);
     QCOMPARE(sent.size(), 3);
+    mac["online"] = false;
+    apple["online"] = false;
+    sync.acceptDevices({windows, mac});
+    sync.acceptCatalog({project, agent, apple});
+    const auto offline = [&]() -> bool {
+        const auto* header = rowFor("device:mac:mac");
+        if (!header) return false;
+        const auto* item = list->item(list->row(header) + 1);
+        return item && item->data(Qt::UserRole + 2).toJsonObject()["id"] == "hcx_apple"
+            && item->data(Qt::UserRole + 12).toBool();
+    };
+    QTRY_VERIFY(offline());
     window.setSessionSyncCoordinator(nullptr);
 }
 
@@ -6687,7 +6708,7 @@ void MainWindowLayoutTest::doNotDisturbReadsLatestPreferenceAndRetainsIncomingMe
     QSettings().setValue(QStringLiteral("maichat.preferences.do-not-disturb"), true);
     QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("dnd-owned-peer")).size(), 1);
     QCOMPARE(app.chatState().unreadCount(QStringLiteral("dnd-owned-peer")), 1);
-    QCOMPARE(stored->loadRecentMessages(QStringLiteral("dnd-owned-peer"), 10).size(), 1);
+    QTRY_COMPARE(stored->loadRecentMessages(QStringLiteral("dnd-owned-peer"), 10).size(), 1);
     QCOMPARE(submissions.count, 0);
     QVERIFY(tray->isVisible());
 
@@ -6695,9 +6716,9 @@ void MainWindowLayoutTest::doNotDisturbReadsLatestPreferenceAndRetainsIncomingMe
     QCoreApplication::processEvents();
     QCOMPARE(submissions.count, 0); // Disabling does not replay silent history.
     incoming->emitIncomingText(QStringLiteral("dnd-owned-peer"), QStringLiteral("owned new realtime message"));
-    QCOMPARE(submissions.count, 1); // Silent traffic did not consume the delivery gate.
+    QTRY_COMPARE(submissions.count, 1); // Silent traffic did not consume the delivery gate.
     QCOMPARE(app.chatState().unreadCount(QStringLiteral("dnd-owned-peer")), 2);
-    QCOMPARE(stored->loadRecentMessages(QStringLiteral("dnd-owned-peer"), 10).size(), 2);
+    QTRY_COMPARE(stored->loadRecentMessages(QStringLiteral("dnd-owned-peer"), 10).size(), 2);
 }
 
 void MainWindowLayoutTest::doNotDisturbSwitchPersistsAndClearsNotificationDeliveryState() {
@@ -7018,7 +7039,12 @@ void MainWindowLayoutTest::addContactButtonRemainsVisibleWithoutSearch() {
     QVERIFY(conversations != nullptr);
     QVERIFY(search != nullptr);
     QVERIFY(contactsSearch != nullptr);
-    QCOMPARE(addButtons.first()->parentWidget(), conversations->parentWidget());
+    auto* toolbar = conversations->parentWidget()->findChild<QWidget*>(QStringLiteral("conversationToolbar"));
+    QVERIFY(toolbar);
+    QCOMPARE(addButtons.first()->parentWidget(), toolbar);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QVERIFY(addButtons.first()->isVisible());
     QVERIFY(search->isHidden());
     QVERIFY(contactsSearch->isHidden());
 }
@@ -7562,7 +7588,11 @@ void MainWindowLayoutTest::receivedMessagesKeepTheSameLeftEdge() {
     QVERIFY(row);
     QVERIFY(view);
     QTRY_COMPARE(view->mapTo(row, QPoint()).x(), 0);
-    QTRY_VERIFY(view->mapTo(row, QPoint()).y() <= UiZoom::s(8));
+    // 正文首行按排版行距调整上下留白，总内边距仍为两侧各 8。
+    const int padding = UiZoom::s(8);
+    const int inset = qMin(padding, qRound(UiZoom::textPixels(UiZoom::TextRole::Body) *
+                                            TypographyTokens::kLineGapRatio / 2));
+    QTRY_COMPARE(view->mapTo(row, QPoint()).y(), padding + inset);
     QTRY_VERIFY(view->width() >= row->contentsRect().width() - UiZoom::s(14) - 2);
 }
 
@@ -7645,7 +7675,10 @@ void MainWindowLayoutTest::slashCommandMenuSendsWithoutChangingDraft() {
     auto* button = window.findChild<QPushButton*>(QStringLiteral("composerCommandButton"));
     auto* menu = window.findChild<QMenu*>(QStringLiteral("composerCommandMenu"));
     QVERIFY(editor && button && menu);
-    QCOMPARE(menu->actions().size(), 12);
+    const auto definitions = slashCommandDefinitions();
+    QCOMPARE(menu->actions().size(), definitions.size());
+    for (qsizetype index = 0; index < definitions.size(); ++index)
+        QCOMPARE(menu->actions().at(index)->objectName(), definitions.at(index).objectName);
     QSignalSpy shown(menu, &QMenu::aboutToShow);
     editor->setPlainText(QStringLiteral("Keep my draft"));
     QEvent enterButton(QEvent::Enter);
@@ -7898,7 +7931,7 @@ void MainWindowLayoutTest::connectionStatusLivesInSelfProfile() {
     QVERIFY2(qAlpha(image.pixel(image.width() / 2, image.height() / 2)) > 200, "状态点中心是透明的，等于没画");
 
     app.connectToService(1, QStringLiteral("test-user-sig"));
-    QCOMPARE(statusDot->property("connected").toBool(), true);
+    QTRY_COMPARE(statusDot->property("connected").toBool(), true);
     QCOMPARE(statusText->text(), QStringLiteral("消息已连接"));
     QCOMPARE(statusDot->text(), QString());
     QVERIFY(statusDot->toolTip().contains(QStringLiteral("已连接")));

@@ -92,6 +92,7 @@ private struct AccountMessages: IIMClient {
             // worker to the same account generation as the inbox.
             let updates = Task { @MainActor in
                 var cursor = ""
+                var nextUnreadCheck = ContinuousClock.now
                 while !Task.isCancelled {
                     guard let owner = sink.owner() else {
                         cursor = ""
@@ -110,6 +111,11 @@ private struct AccountMessages: IIMClient {
                         guard !Task.isCancelled, sink.owner() == owner else { continue }
                         let prefs = try await account.chatPreferences()
                         if !Task.isCancelled, sink.owner() == owner { sink.preferences(prefs) }
+                        if !Task.isCancelled, sink.owner() == owner, sink.hasUnread(),
+                           ContinuousClock.now >= nextUnreadCheck {
+                            nextUnreadCheck = .now + .seconds(2)
+                            await refreshUnread(owner: owner, sink: sink)
+                        }
                         try await Task.sleep(for:.milliseconds(250))
                     } catch {
                         cursor = ""
@@ -136,6 +142,20 @@ private struct AccountMessages: IIMClient {
                 } catch { cursor = nil }
                 try? await Task.sleep(for: .milliseconds(cursor == nil ? 2000 : 200))
             }
+        }
+    }
+
+    // 订阅更新只对齐已读进度。分页短暂失败不阻塞收件，也不清空本地计数。
+    private func refreshUnread(owner: String, sink: IMInboxSink) async {
+        var before: String?
+        var seen = Set<String>()
+        while !Task.isCancelled, sink.owner() == owner, sink.hasUnread() {
+            guard let page = try? await account.chatSummaries(before: before),
+                  !Task.isCancelled, sink.owner() == owner else { return }
+            sink.reconcileUnread(page.conversations)
+            guard page.more, let next = page.next_cursor, !next.isEmpty,
+                  seen.insert(next).inserted else { return }
+            before = next
         }
     }
 

@@ -270,6 +270,51 @@ final class MaiIMChat implements ChatTransport, ChatRooms {
         } catch (java.util.concurrent.RejectedExecutionException stopped) { /* login closed */ }
     }
 
+    // Read-only reconciliation shares the directory worker. A slow page must
+    // never hold the send/poll/ACK queue. Cursors are opaque, even on empty pages.
+    @Override public CompletableFuture<Map<Unread, Integer>> unreadCounts(List<Unread> targets,
+                                                                          BooleanSupplier active) {
+        CompletableFuture<Map<Unread, Integer>> result = new CompletableFuture<>();
+        try {
+            observer.execute(() -> {
+                try {
+                    Map<String, Unread> pending = new HashMap<>();
+                    for (Unread target : targets) pending.put(key(target.group, target.id), target);
+                    Map<Unread, Integer> lower = new HashMap<>();
+                    Set<String> cursors = new HashSet<>();
+                    String before = "";
+                    BooleanSupplier live = () -> ready() && active.getAsBoolean();
+                    while (!pending.isEmpty()) {
+                        if (!live.getAsBoolean()) throw new IOException();
+                        JSONObject request = new JSONObject().put("count", 100);
+                        if (!before.isEmpty()) request.put("before", before);
+                        StudioPhone.Reply reply = api.postWhileCurrent("conversations", request, live);
+                        if (reply.status != 200 || !live.getAsBoolean()) throw new IOException();
+                        JSONArray rows = reply.body.getJSONArray("conversations");
+                        if (rows.length() > 100) throw new IOException();
+                        for (int i = 0; i < rows.length(); i++) {
+                            JSONObject row = rows.getJSONObject(i);
+                            Unread target = pending.remove(row.opt("room"));
+                            if (target == null) continue;
+                            JSONObject last = row.optJSONObject("last");
+                            if (last == null || !target.lastId.equals(last.opt("id"))) continue;
+                            // Missing/invalid counts must not be interpreted as a zero.
+                            Object value = row.opt("unread");
+                            if (!(value instanceof Integer || value instanceof Long)) continue;
+                            long count = ((Number) value).longValue();
+                            if (count >= 0 && count < target.count) lower.put(target, (int) count);
+                        }
+                        if (pending.isEmpty() || !reply.body.getBoolean("more")) break;
+                        before = required(reply.body, "next_cursor");
+                        if (!cursors.add(before)) throw new IOException();
+                    }
+                    result.complete(lower);
+                } catch (Exception failure) { result.completeExceptionally(failure); }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException stopped) { result.completeExceptionally(stopped); }
+        return result;
+    }
+
     @Override public CompletableFuture<Page> history(String group, String before, BooleanSupplier valid) {
         return submit(() -> {
             if (!valid.getAsBoolean()) throw new IOException();

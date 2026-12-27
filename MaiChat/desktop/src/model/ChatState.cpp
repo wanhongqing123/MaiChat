@@ -27,6 +27,22 @@ int ChatState::unreadCount(const QString& peerId) const {
     return unreadCounts_.value(clean(peerId), 0);
 }
 
+bool ChatState::hasUnreadPeers() const {
+    return std::any_of(unreadCounts_.cbegin(), unreadCounts_.cend(), [](int n) { return n > 0; });
+}
+
+bool ChatState::reconcileUnread(const QString& peerId, const QString& latestId, int unread) {
+    if (unread < 0 || unread >= unreadCount(peerId) || !latestId.startsWith("mi_")) return false;
+    const auto rows = messagesWith(peerId);
+    const auto tail = std::find_if(rows.crbegin(), rows.crend(), [](const auto& row) {
+        return row.id.startsWith("mi_");
+    });
+    if (tail == rows.crend() || tail->id != latestId) return false;
+    if (unread) unreadCounts_[peerId] = unread;
+    else unreadCounts_.remove(peerId);
+    return true;
+}
+
 void ChatState::upsertContact(const RemoteIMContact& contact) {
     const QString userId = clean(contact.userId);
     if (userId.isEmpty()) return;

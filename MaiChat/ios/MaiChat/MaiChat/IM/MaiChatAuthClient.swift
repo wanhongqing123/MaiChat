@@ -1596,6 +1596,26 @@ extension MaiChatAuthClient {
         let room: String
         let pinned, muted: Bool
     }
+    // 仅读取会话页的身份和计数，历史内容仍经过普通投递与落库路径。
+    struct ChatSummary: Decodable, Sendable {
+        struct Last: Decodable, Sendable { let id: String }
+        let room: String
+        let last: Last
+        let unread: Int
+    }
+    struct ChatSummaryPage: Decodable, Sendable {
+        let conversations: [ChatSummary]
+        let more: Bool
+        let next_cursor: String?
+    }
+    func chatSummaries(before: String?) async throws -> ChatSummaryPage {
+        var body: [String: Any] = ["count": 50]
+        if let before { body["before"] = before }
+        let data = try await chatPost("conversations", body: body)
+        let page = try JSONDecoder().decode(ChatSummaryPage.self, from: data)
+        guard page.conversations.count <= 50 else { throw MaiChatAuthError.invalidServerResponse }
+        return page
+    }
     func connectChat(owner: String) async throws {
         struct Identity: Decodable { let user_id: String }
         let data = try await chatPost("connect",body:[:])

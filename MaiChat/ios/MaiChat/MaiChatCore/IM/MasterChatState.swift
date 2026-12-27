@@ -2226,6 +2226,16 @@ public struct MasterChatState: Equatable {
         return conversationMessagesByID[.direct(cleanPeerID)]?.count ?? 0
     }
 
+    /// 只采纳与本地最新服务消息对齐的已读进度。旧响应不能抹去刚收到的新消息，
+    /// 也不能给已读会话恢复未读。普通聊天、同名群聊各用自己的消息索引。
+    public func reconciledUnread(in room: RemoteIMConversationID, latest: String,
+                                 local: Int, remote: Int) -> Int? {
+        guard remote >= 0, remote < local, latest.hasPrefix("mi_"), latest.count > 3,
+              let tail = conversationMessagesByID[room]?.last(where: { $0.remoteID?.hasPrefix("mi_") == true }),
+              tail.remoteID == latest else { return nil }
+        return remote
+    }
+
     public func messages(inGroup groupID: String) -> [RemoteIMMessage] {
         conversationMessagesByID[.group(groupID)] ?? []
     }

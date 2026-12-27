@@ -512,11 +512,13 @@ struct RootView: View {
                 IOSBackgroundActivityKeeper.shared.end(cause: "scene-active")
                 // 从系统设置返回时同步授权变化，不重新弹出授权对话框。
                 Task { await systemNotificationCenter.refreshAuthorizationStatus() }
+                appState.resumeVisibleChatRead()
                 appState.synchronizeSystemNotificationBadge()
                 schedulePendingNotificationRoute(sceneIsActive: true)
                 return
             }
             guard phase == .inactive || phase == .background else { return }
+            appState.suspendVisibleChatRead()
             if phase == .background {
                 IOSBackgroundActivityKeeper.shared.beginIfNeeded()
             }

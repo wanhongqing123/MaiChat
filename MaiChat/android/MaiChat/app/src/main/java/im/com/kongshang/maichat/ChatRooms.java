@@ -15,6 +15,20 @@ interface ChatRooms {
         final String before;
         Page(List<RemoteIMGroupMessage> messages, String before) { this.messages = messages; this.before = before; }
     }
+    // Immutable local snapshot. Counts are returned only for matched snapshots.
+    final class Unread {
+        final boolean group;
+        final String id, lastId;
+        final int count;
+        Unread(boolean group, String id, String lastId, int count) {
+            this.group = group;
+            this.id = id;
+            this.lastId = lastId;
+            this.count = count;
+        }
+    }
+    CompletableFuture<java.util.Map<Unread, Integer>> unreadCounts(List<Unread> targets,
+            java.util.function.BooleanSupplier active);
     void observe(List<String> users);
     void reconnect();
     // The selected route owns the server ID namespace. A delivery receipt

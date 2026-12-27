@@ -3043,6 +3043,8 @@ void RemoteIMApplicationTest::nativeTrialUsesSameChatEntryAndConfirmsAfterPersis
     auto client = std::make_unique<FakeRemoteIMClient>();
     auto* other = client.get();
     int sends = 0, acks = 0, settings = 0;
+    int unreadQueries = 0;
+    bool readOnPhone = false;
     bool pinned=false;
     auto post = [&](std::string op, std::string payload, DesktopChatReply done) {
         const auto body = QJsonDocument::fromJson(QByteArray::fromStdString(payload)).object();
@@ -3052,6 +3054,12 @@ void RemoteIMApplicationTest::nativeTrialUsesSameChatEntryAndConfirmsAfterPersis
             done(200,R"({"cursor":"profile","profiles":{},"status":{}})");
         } else if (op == "preferences") {
             done(200,pinned ? R"({"rooms":[{"room":"direct:peer","pinned":true,"muted":false}]})" : R"({"rooms":[]})");
+        } else if (op == "conversations") {
+            ++unreadQueries;
+            // A stale snapshot with zero unread must not clear a later delivery.
+            const std::string latest = readOnPhone ? "mi_in" : "mi_old";
+            done(200, R"({"more":false,"conversations":[{"room":"direct:peer","unread":0,"last":{"id":")"
+                + latest + R"(","operation":"in","group_id":"","sender":"peer","receiver":"owner","kind":"text","content":"back","created":123001}}]})");
         } else if (op == "set-preferences") {
             pinned=body["pinned"].toBool();
             done(200,R"({"ok":true})");
@@ -3100,6 +3108,7 @@ void RemoteIMApplicationTest::nativeTrialUsesSameChatEntryAndConfirmsAfterPersis
     app.changePreference("peer",false,true);
     QVERIFY(app.pinned("direct:peer"));
     app.addContact("peer", "Peer");
+    app.chatState().setPeerViewSuspended(true);
     int notifications = 0;
     const auto token = app.imClient().Events().AddAdvancedMsgListener([&](const IM::ReceivedMessage& item) {
         QCOMPARE(item.messageID, std::string("mi_in"));
@@ -3114,6 +3123,11 @@ void RemoteIMApplicationTest::nativeTrialUsesSameChatEntryAndConfirmsAfterPersis
     QTRY_VERIFY_WITH_TIMEOUT(acks > 0, 4000);
     QTRY_COMPARE(app.chatState().messagesWith("peer").size(), 3);
     QTRY_COMPARE(notifications, 1);
+    QTRY_COMPARE(app.chatState().unreadCount("peer"), 1);
+    QTRY_VERIFY_WITH_TIMEOUT(unreadQueries > 0, 2500);
+    QCOMPARE(app.chatState().unreadCount("peer"), 1);
+    readOnPhone = true;
+    QTRY_COMPARE_WITH_TIMEOUT(app.chatState().unreadCount("peer"), 0, 6000);
     app.imClient().Events().RemoveAdvancedMsgListener(token);
     const auto list = app.chatState().messagesWith("peer");
     QVERIFY(std::any_of(list.begin(),list.end(),[](const auto& m){return m.id=="mi_in" && m.text=="back";}));

@@ -623,7 +623,7 @@ public final class MaiChatAuthClient {
                 // Studio and relay have separate namespaces.
                 if (!operation.matches("send|poll|ack|defer|upload|download|connect|disconnect|watch|profiles|user-status"
                         + "|set-avatar|groups|create-group|group-members|invite-members|mute-member|dismiss-group"
-                        + "|preferences|set-preferences|history|mark-read|recall")) throw new IOException("不支持的消息操作");
+                        + "|preferences|set-preferences|history|conversations|mark-read|recall")) throw new IOException("不支持的消息操作");
                 return postIM(owner, generation, "session-sync/im/" + operation, body, current);
             }
         };
