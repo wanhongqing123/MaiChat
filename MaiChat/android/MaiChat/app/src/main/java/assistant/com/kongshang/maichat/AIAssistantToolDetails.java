@@ -250,7 +250,7 @@ final class AIAssistantToolDetails {
     }
     static boolean validField(String field) { return field.equals("input") || field.equals("output") || field.equals("error"); }
     private static boolean validState(Object value) {
-        return value instanceof String && java.util.Arrays.asList("pending", "running", "completed", "error", "canceled").contains(value);
+        return value instanceof String && java.util.Arrays.asList("pending", "running", "completed", "error", "canceled", "declined").contains(value);
     }
     private static boolean validRevision(Object value) {
         if (!(value instanceof String) || ((String) value).length() != 64) return false;

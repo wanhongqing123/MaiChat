@@ -111,6 +111,19 @@ MaiResult<MaiToolDetailPage> maiReadToolDetail(const MaiSessionStore& store,
         return {MaiErrorCode::Busy,
                 "detail_changed: Tool detail changed; read again from the first page."};
 
+    // 原始字段和保留输出共用同一组身份和执行事实。
+    MaiToolDetailPage page;
+    page.messageId = message.id;
+    page.partId = found->id;
+    page.callId = tool->callId;
+    page.tool = tool->tool;
+    page.state = tool->state;
+    page.field = query.field;
+    page.revision = revision;
+    if (tool->execution) {
+        page.permissionDeclined = tool->execution->permissionDeclined;
+        page.exitCode = tool->execution->exitCode;
+    }
     if (query.field == "output" && tool->execution && !tool->execution->outputId.empty()) {
         // 输出句柄只指向同一个源 part；句柄本身不赋予访问另一段输出的能力。
         const auto retained = store.readToolOutput(sessionId, {tool->execution->outputId});
@@ -129,14 +142,6 @@ MaiResult<MaiToolDetailPage> maiReadToolDetail(const MaiSessionStore& store,
                                                        query.maxBytes});
             if (!selected) return selected.error();
             const auto& bytes = selected.value();
-            MaiToolDetailPage page;
-            page.messageId = message.id;
-            page.partId = found->id;
-            page.callId = tool->callId;
-            page.tool = tool->tool;
-            page.state = tool->state;
-            page.field = query.field;
-            page.revision = revision;
             page.text = bytes.text;
             page.offsetBytes = bytes.offsetBytes;
             page.sourceBytesRead = bytes.sourceBytesRead;
@@ -159,14 +164,6 @@ MaiResult<MaiToolDetailPage> maiReadToolDetail(const MaiSessionStore& store,
     if (end == query.offsetBytes && end != source.size())
         return {MaiErrorCode::InvalidInput,
                 "Tool detail budget is too small for the next UTF-8 scalar."};
-    MaiToolDetailPage page;
-    page.messageId = message.id;
-    page.partId = found->id;
-    page.callId = tool->callId;
-    page.tool = tool->tool;
-    page.state = tool->state;
-    page.field = query.field;
-    page.revision = revision;
     page.text = source.substr(query.offsetBytes, end - query.offsetBytes);
     page.offsetBytes = query.offsetBytes;
     page.sourceBytesRead = end - query.offsetBytes;

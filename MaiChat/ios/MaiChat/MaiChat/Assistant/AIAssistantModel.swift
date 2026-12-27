@@ -1726,7 +1726,7 @@ struct AIRemoteToolDetailPage: Decodable, Sendable {
               revision.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
               query.detailRevision == nil || query.detailRevision == revision,
               let tool, !tool.isEmpty, expectedTool == nil || expectedTool == tool,
-              let state, ["pending", "running", "completed", "error", "canceled"].contains(state),
+              let state, ["pending", "running", "completed", "error", "canceled", "declined"].contains(state),
               expectedState == nil || state == expectedState,
               expectedCall?.isEmpty != false || callID == expectedCall,
               let read = sourceBytesRead, read <= UInt64(query.limit),

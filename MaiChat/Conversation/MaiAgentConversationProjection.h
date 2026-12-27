@@ -4,6 +4,9 @@
 
 struct MaiMessage;
 struct MaiToolPart;
+struct MaiToolDetailPage;
+// A paged read must use the same public terminal state as the matching row.
+const char* maiAgentDetailState(const MaiToolDetailPage& page);
 // Use the same execution facts locally and in an owner snapshot.
 MaiConversationPart maiProjectAgentTool(const MaiToolPart& tool);
 

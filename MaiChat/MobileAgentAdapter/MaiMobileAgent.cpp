@@ -1775,7 +1775,7 @@ struct MaiMobileAgent {
                          {"partId", page.partId},
                          {"callId", page.callId},
                          {"tool", page.tool},
-                         {"state", maiToolStateToString(page.state)},
+                         {"state", maiAgentDetailState(page)},
                          {"field", page.field},
                          {"detailRevision", page.revision},
                          {"offset", page.offsetBytes},

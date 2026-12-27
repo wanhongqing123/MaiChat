@@ -3,23 +3,38 @@
 #include <type_traits>
 
 #include "MaiMessage.h"
+#include "MaiToolDetail.h"
 #include "MaiConversationStep.h"
 
-MaiConversationPart maiProjectAgentTool(const MaiToolPart& tool) {
+namespace {
+MaiConversationPart projectTool(const std::string& name, MaiToolState nativeState, bool declined,
+                                std::optional<int> exitCode) {
     // MaiAgent's persisted enum is independent of display/transport codes.
     const char* state = "unknown";
-    switch (tool.state) {
+    switch (nativeState) {
         case MaiToolState::Pending: state = "pending"; break;
         case MaiToolState::Running: state = "running"; break;
         case MaiToolState::Completed: state = "completed"; break;
         case MaiToolState::Error: state = "error"; break;
         case MaiToolState::Canceled:
-            state = tool.execution && tool.execution->permissionDeclined ? "declined" : "canceled";
+            state = declined ? "declined" : "canceled";
             break;
     }
     MaiConversationPart part;
-    maiConversationSetTool(part,tool.tool,state,tool.execution ? tool.execution->exitCode : std::nullopt);
+    maiConversationSetTool(part, name, state, exitCode);
     return part;
+}
+
+}  // namespace
+
+MaiConversationPart maiProjectAgentTool(const MaiToolPart& tool) {
+    return projectTool(tool.tool, tool.state, tool.execution && tool.execution->permissionDeclined,
+                       tool.execution ? tool.execution->exitCode : std::nullopt);
+}
+
+const char* maiAgentDetailState(const MaiToolDetailPage& page) {
+    const auto projected = projectTool(page.tool, page.state, page.permissionDeclined, page.exitCode);
+    return maiConversationToolStateName(projected.toolState);
 }
 
 MaiConversationMessage maiProjectAgentConversationMessage(const MaiMessage& message) {

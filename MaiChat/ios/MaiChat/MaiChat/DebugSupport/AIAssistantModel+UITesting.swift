@@ -261,6 +261,15 @@ extension AIAssistantModel {
                 let validPage = try JSONDecoder().decode(AIRemoteToolDetailPage.self,
                     from: JSONSerialization.data(withJSONObject: valid))
                 require(validPage.isValidPage(for: query, tool: fixture.1.tool, callID: "known-call", state: fixture.1.state), "known call control page invalid")
+                // A completed rejection must not be reinterpreted as interruption.
+                var denied = valid
+                denied["state"] = "declined"
+                let deniedPage = try JSONDecoder().decode(AIRemoteToolDetailPage.self,
+                    from: JSONSerialization.data(withJSONObject: denied))
+                require(deniedPage.isValidPage(for: query, tool: fixture.1.tool, callID: "known-call", state: "declined"),
+                        "declined detail page invalid")
+                require(!deniedPage.isValidPage(for: query, tool: fixture.1.tool, callID: "known-call", state: "canceled"),
+                        "decline cannot be mistaken for cancellation")
                 for replacement in [nil, ""] as [String?] {
                     var wrong = valid
                     if let replacement { wrong["callId"] = replacement } else { wrong.removeValue(forKey: "callId") }

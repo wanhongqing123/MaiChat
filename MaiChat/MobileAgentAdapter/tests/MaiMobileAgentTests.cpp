@@ -1002,6 +1002,25 @@ static void toolDetailContract(const std::string& only = "") {
     const std::string textPartId = MaiIdGenerator::newPartId();
     message.parts.push_back({partId, tool, message.created});
     message.parts.push_back({textPartId, MaiTextPart{"owned sibling text"}, message.created});
+    // Summary and field pages must agree for the same stored execution facts.
+    const auto deniedId = MaiIdGenerator::newPartId();
+    const auto failedId = MaiIdGenerator::newPartId();
+    if (only.empty()) {
+        MaiToolPart edge;
+        edge.tool = "exec_command";
+        edge.callId = "owned-denied";
+        edge.state = MaiToolState::Canceled;
+        edge.execution.emplace();
+        edge.execution->started = false;
+        edge.execution->permissionDeclined = true;
+        message.parts.push_back({deniedId, edge, message.created});
+        edge.callId = "owned-exit";
+        edge.state = MaiToolState::Completed;
+        edge.execution->started = true;
+        edge.execution->permissionDeclined = false;
+        edge.execution->exitCode = 7;
+        message.parts.push_back({failedId, edge, message.created});
+    }
     {
         auto store = makeMaiCurrentSessionStore(database);
         CHECK(store);
@@ -1011,6 +1030,15 @@ static void toolDetailContract(const std::string& only = "") {
     reopen();
     const Json base{{"op", "tool_detail"},     {"session", owner}, {"requestId", "owned-detail-read"},
                     {"messageId", message.id}, {"partId", partId}, {"field", "output"}};
+    if (only.empty()) {
+        for (const auto& id : {deniedId, failedId}) {
+            auto query = base;
+            query["partId"] = id;
+            const auto read = call(fixture.agent, query);
+            CHECK(read.at("ok") == true);
+            CHECK(read.at("state") == (id == deniedId ? "declined" : "error"));
+        }
+    }
     if (only == "binding") {
         // A request below the control-message budget must not become a larger
         // failure just because an invalid JSON binding value is echoed back.

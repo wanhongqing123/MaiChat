@@ -41,6 +41,16 @@ public final class AIAssistantToolDetailsTest {
         return details.snapshot().getJSONObject(AIAssistantToolDetails.key("message", "part")).getJSONObject("output");
     }
 
+    @Test public void declinedDetailKeepsTheExactApprovalState() throws Exception {
+        AIAssistantToolDetails details = selected();
+        JSONObject metadata = part(REVISION).put("state", "declined");
+        AIAssistantToolDetails.Ticket request = details.begin("message", metadata, "output", false, false);
+        assertNotNull(request);
+        details.bind(request, "read");
+        assertFalse(details.accept("read", envelope(), response(request, "", 0, false).put("state", "canceled")));
+        assertTrue(details.accept("read", envelope(), response(request, "", 0, false).put("state", "declined")));
+    }
+
     @Test public void expandingReadsOneBoundedPageAndMoreUsesSourceBytes() throws Exception {
         AIAssistantToolDetails details = selected();
         AIAssistantToolDetails.Ticket first = details.begin("message", part(REVISION), "output", false, false);

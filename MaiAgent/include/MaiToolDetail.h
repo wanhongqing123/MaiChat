@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstddef>
+#include <optional>
 #include <string>
 
 #include "MaiError.h"
@@ -36,6 +37,9 @@ struct MaiToolDetailPage {
     // 0 表示读完；非零时必须保留同一 revision 继续，不混入更新后的输出。
     std::size_t nextOffsetBytes = 0;
     bool textIsValidUtf8 = true;
+    // 与本页同一版本的执行事实。保留缺省状态，不能按错误正文推测审批决定。
+    bool permissionDeclined = false;
+    std::optional<int> exitCode;
 };
 
 // 对 tool/state/callId/input/output/error 及可选 execution 的原字节按长度分帧计算 SHA256。

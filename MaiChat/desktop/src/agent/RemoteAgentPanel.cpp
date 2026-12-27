@@ -1483,7 +1483,7 @@ bool RemoteAgentPanel::receiveToolDetailResult(const QJsonObject& owner, const Q
     const bool freshBusyIdentity = detail->busyIdentityPending && detail->revision.isEmpty() && detail->state.isEmpty();
     const bool knownState = state == QStringLiteral("pending") || state == QStringLiteral("running") ||
                             state == QStringLiteral("completed") || state == QStringLiteral("error") ||
-                            state == QStringLiteral("canceled");
+                            state == QStringLiteral("canceled") || state == QStringLiteral("declined");
     if (!validDetailRevision(revision) || (!detail->revision.isEmpty() && revision != detail->revision) ||
         (!read.command.value(QStringLiteral("detailRevision")).toString().isEmpty() &&
          revision != read.command.value(QStringLiteral("detailRevision")).toString()) ||
@@ -2858,7 +2858,7 @@ void RemoteAgentPanel::receivePayload(const QJsonObject& remote, const QString& 
             if (part.value(QStringLiteral("kind")) != QStringLiteral("tool") || partId.isEmpty()) continue;
             const auto state = part.value(QStringLiteral("state")).toString();
             if (state == QStringLiteral("completed") || state == QStringLiteral("error") ||
-                state == QStringLiteral("canceled")) {
+                state == QStringLiteral("canceled") || state == QStringLiteral("declined")) {
                 completedTools += QJsonDocument(QJsonArray{partId, part.value(QStringLiteral("callId")), state})
                                       .toJson(QJsonDocument::Compact);
             }

@@ -611,7 +611,7 @@ QJsonObject DesktopSessionSyncHost::applyCommand(const QString& sessionId, const
         result.insert(QStringLiteral("ok"), true);
         result.insert(QStringLiteral("callId"), text(page.callId));
         result.insert(QStringLiteral("tool"), text(page.tool));
-        result.insert(QStringLiteral("state"), QString::fromLatin1(maiToolStateToString(page.state)));
+        result.insert(QStringLiteral("state"), QString::fromLatin1(maiAgentDetailState(page)));
         result.insert(QStringLiteral("detailRevision"), text(page.revision));
         result.insert(QStringLiteral("text"), text(page.text));
         result.insert(QStringLiteral("offset"), double(page.offsetBytes));
