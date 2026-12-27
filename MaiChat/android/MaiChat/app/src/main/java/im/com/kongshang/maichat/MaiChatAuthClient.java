@@ -613,12 +613,19 @@ public final class MaiChatAuthClient {
 
     // Bind every request, including acknowledgements, to the originating login.
     StudioPhone.Mail ordinaryMail(String owner, long generation) {
-        return (operation, body) -> {
-            // Closed list for ordinary login and room operations. Studio and relay have separate namespaces.
-            if (!operation.matches("send|poll|ack|defer|upload|download|connect|disconnect|watch|profiles|user-status"
-                    + "|set-avatar|groups|create-group|group-members|invite-members|mute-member|dismiss-group"
-                    + "|preferences|set-preferences|history|recall")) throw new IOException("不支持的消息操作");
-            return postIM(owner, generation, "session-sync/im/" + operation, body);
+        return new StudioPhone.Mail() {
+            @Override public StudioPhone.Reply post(String operation, JSONObject body) throws Exception {
+                return postWhileCurrent(operation, body, () -> true);
+            }
+
+            @Override public StudioPhone.Reply postWhileCurrent(String operation, JSONObject body,
+                    java.util.function.BooleanSupplier current) throws Exception {
+                // Studio and relay have separate namespaces.
+                if (!operation.matches("send|poll|ack|defer|upload|download|connect|disconnect|watch|profiles|user-status"
+                        + "|set-avatar|groups|create-group|group-members|invite-members|mute-member|dismiss-group"
+                        + "|preferences|set-preferences|history|mark-read|recall")) throw new IOException("不支持的消息操作");
+                return postIM(owner, generation, "session-sync/im/" + operation, body, current);
+            }
         };
     }
 
@@ -631,6 +638,11 @@ public final class MaiChatAuthClient {
     }
 
     private StudioPhone.Reply postIM(String owner, long generation, String path, JSONObject body) throws Exception {
+        return postIM(owner, generation, path, body, () -> true);
+    }
+
+    private StudioPhone.Reply postIM(String owner, long generation, String path, JSONObject body,
+                                      java.util.function.BooleanSupplier current) throws Exception {
         URL endpoint = new URL(BASE_URL + path);
         byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
         String rejected = null;
@@ -638,6 +650,8 @@ public final class MaiChatAuthClient {
             synchronized (this) { requireAccountSession(owner, generation); }
             String bearer = accessForRequest(owner, rejected);
             synchronized (this) { requireAccountSession(owner, generation); }
+            // Recheck visibility after a token refresh, including a 401 retry.
+            if (!current.getAsBoolean()) throw new IOException();
             MaiChatAuthTransport.Result raw = MaiChatAuthTransport.perform(endpoint, "POST", payload, bearer);
             synchronized (this) { requireAccountSession(owner, generation); }
             JSONObject result = new JSONObject();

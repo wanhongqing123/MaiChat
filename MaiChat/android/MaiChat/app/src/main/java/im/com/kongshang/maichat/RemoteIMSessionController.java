@@ -397,6 +397,7 @@ public final class RemoteIMSessionController {
     // Reconnects preserve the process route. A new login owns a fresh receiver
     // and worker, never the previous account’s pending sends or receipts.
     private void retireChat() {
+        endReadVisit();
         ++chatEpoch;
         historyBefore.clear();
         roomConnectionFailed = false;
@@ -1234,9 +1235,13 @@ public final class RemoteIMSessionController {
         String id = clean(groupId);
         if (visible) {
             if (!visibleGroupId.isEmpty() && !visibleGroupId.equals(id)) cancelGroupPage(visibleGroupId);
+            if (!visibleConversationUserId.isEmpty()) setConversationVisible(visibleConversationUserId, false);
+            if (!visibleGroupId.equals(id)) endReadVisit();
             visibleGroupId = id;
-            unreadByGroupId.remove(id);
+            if (rooms() == null) unreadByGroupId.remove(id);
+            else readVisibleHistory();
         } else if (visibleGroupId.equals(id)) {
+            endReadVisit();
             visibleGroupId = "";
             cancelGroupPage(id);
         }
@@ -1276,7 +1281,10 @@ public final class RemoteIMSessionController {
                     historyBefore.keySet().retainAll(joined);
                     for (String pending : new ArrayList<>(loadingGroupIds))
                         if (!joined.contains(pending)) cancelGroupPage(pending);
-                    if (!joined.contains(visibleGroupId)) visibleGroupId = "";
+                    if (!visibleGroupId.isEmpty() && !joined.contains(visibleGroupId)) {
+                        endReadVisit();
+                        visibleGroupId = "";
+                    }
                     List<RemoteIMGroup> snapshot = new ArrayList<>(groupsById.values());
                     enqueueIO(() -> historyStore.replaceGroups(owner, snapshot));
                     notifyStateChanged();
@@ -1447,6 +1455,7 @@ public final class RemoteIMSessionController {
                 loadingGroupIds.remove(groupId);
                 groupPageCancellations.remove(groupId, cancellation);
                 for (RemoteIMGroupMessage message : page) mergeGroupMessage(message);
+                if (initial && groupId.equals(visibleGroupId)) readVisibleHistory();
                 // Sender profiles remain metadata refreshes, independent of the
                 // local page receipt and never a source of message history.
                 refreshGroupSenderNames(page);
@@ -1535,9 +1544,85 @@ public final class RemoteIMSessionController {
             connect();
     }
 
+    // Only the main thread examines conversation state. The mailbox worker
+    // checks this visit again immediately before dispatch, even after A -> B -> A.
+    private volatile long readVisit;
+    private boolean conversationFocused = true;
+    private String reportedThrough = "";
+
+    private void endReadVisit() {
+        ++readVisit;
+        reportedThrough = "";
+    }
+
+    private boolean readingRoom() {
+        return appForeground && conversationFocused && !destroyed && !requiresLogin();
+    }
+
+    void setConversationFocused(boolean focused) {
+        if (conversationFocused == focused) return;
+        conversationFocused = focused;
+        if (focused) readVisibleHistory();
+        else endReadVisit();
+    }
+
+    // Restored rows and the first SQL page are already durable. Ignore drafts,
+    // self echoes and identifiers from another route in a shared local history.
+    private void readVisibleHistory() {
+        ChatRooms route = rooms();
+        if (route == null || !readingRoom()) return;
+        if (!visibleGroupId.isEmpty()) {
+            String group = visibleGroupId;
+            if (unreadByGroupId.remove(group) != null) notifyStateChanged();
+            List<RemoteIMGroupMessage> rows = groupMessagesById.get(group);
+            if (rows == null) return;
+            for (int i = rows.size() - 1; i >= 0; --i) {
+                RemoteIMGroupMessage row = rows.get(i);
+                if (row.status() == RemoteIMGroupMessage.Status.RECEIVED
+                        && !row.senderId().equals(chatState.ownerUserId()) && route.acceptsReadId(row.remoteId())) {
+                    reportRead(true, group, row.remoteId());
+                    break;
+                }
+            }
+        } else if (!visibleConversationUserId.isEmpty()) {
+            String peer = visibleConversationUserId;
+            if (unreadByUserId.remove(peer) != null) notifyStateChanged();
+            List<RemoteIMMessage> rows = chatState.messagesWith(peer);
+            for (int i = rows.size() - 1; i >= 0; --i) {
+                RemoteIMMessage row = rows.get(i);
+                if (row.direction() == RemoteIMMessage.Direction.INCOMING && peer.equals(row.fromUserId())
+                        && chatState.ownerUserId().equals(row.toUserId()) && route.acceptsReadId(row.remoteId())) {
+                    reportRead(false, peer, row.remoteId());
+                    break;
+                }
+            }
+        }
+    }
+
+    private void reportRead(boolean group, String id, String through) {
+        ChatRooms route = rooms();
+        if (route == null || !readingRoom() || !chat.ready() || id.isEmpty()
+                || !id.equals(group ? visibleGroupId : visibleConversationUserId)
+                || !route.acceptsReadId(through) || through.equals(reportedThrough)) return;
+        long visit = readVisit;
+        int generation = accountGeneration;
+        reportedThrough = through;
+        route.markRead(group, id, through, () -> readVisit == visit && generation == accountGeneration
+                        && rooms() == route && !destroyed)
+                .whenComplete((ignored, failure) -> {
+                    // An unconfirmed cursor may be offered again on the next
+                    // visible load or reconnect, never via a delivery ACK.
+                    if (failure != null) runOnMain(() -> {
+                        if (readVisit == visit && through.equals(reportedThrough)) reportedThrough = "";
+                    });
+                });
+    }
+
     public void setAppForeground(boolean foreground) {
         if (!productionMode || destroyed) return;
         appForeground = foreground;
+        if (foreground) readVisibleHistory();
+        else endReadVisit();
         if (studio != null) studio.foreground(foreground);
         if (foreground && rooms() != null && !chat.ready()) rooms().reconnect();
         scheduleSessionValidation();
@@ -2418,7 +2503,7 @@ public final class RemoteIMSessionController {
         String previous = chatState.selectedPeerId();
         if (previous != null && !previous.equals(clean(userId))) cancelConversationPage(previous);
         chatState.selectPeer(userId);
-        unreadByUserId.remove(clean(userId));
+        if (rooms() == null) unreadByUserId.remove(clean(userId));
         notifyStateChanged();
     }
 
@@ -2428,9 +2513,13 @@ public final class RemoteIMSessionController {
         if (visible) {
             if (!visibleConversationUserId.isEmpty() && !visibleConversationUserId.equals(cleanUserId))
                 cancelConversationPage(visibleConversationUserId);
+            if (!visibleGroupId.isEmpty()) setGroupConversationVisible(visibleGroupId, false);
+            if (!visibleConversationUserId.equals(cleanUserId)) endReadVisit();
             visibleConversationUserId = cleanUserId;
-            unreadByUserId.remove(cleanUserId);
+            if (rooms() == null) unreadByUserId.remove(cleanUserId);
+            else readVisibleHistory();
         } else if (visibleConversationUserId.equals(cleanUserId)) {
+            endReadVisit();
             visibleConversationUserId = "";
             cancelConversationPage(cleanUserId);
             if (productionMode) chatState.retainRecentMessages(cleanUserId, 20);
@@ -2501,6 +2590,7 @@ public final class RemoteIMSessionController {
                         || chatState.messageWithRemoteId(message.remoteId()) == null)) additional.add(message);
                 }
                 chatState.mergeMessages(additional);
+                if (initial && peer.equals(visibleConversationUserId)) readVisibleHistory();
                 hasEarlierByUserId.put(peer, page.hasEarlier());
                 updateOldestLoadedCursor(peer, page.messages());
                 notifyStateChanged();
@@ -3010,7 +3100,10 @@ public final class RemoteIMSessionController {
         RemoteIMContact contact = findContact(incoming.fromUserId());
         persistContact(contact);
         if (!persisted) persistMessage(message);
-        if (wasInserted && !visibleConversationUserId.equals(incoming.fromUserId())) {
+        boolean visible = visibleConversationUserId.equals(incoming.fromUserId())
+                && (rooms() == null || readingRoom());
+        if (persisted && wasInserted && visible) reportRead(false, incoming.fromUserId(), incoming.remoteId());
+        if (wasInserted && !visible) {
             unreadByUserId.put(
                 incoming.fromUserId(),
                 unreadByUserId.getOrDefault(incoming.fromUserId(), 0) + 1
@@ -3024,7 +3117,7 @@ public final class RemoteIMSessionController {
         if (wasInserted && !roomFlags(false, incoming.fromUserId()).muted) {
             listener.onNewIncomingMessage(
                 message,
-                visibleConversationUserId.equals(incoming.fromUserId())
+                visible
             );
         }
         notifyStateChanged();
@@ -3140,7 +3233,10 @@ public final class RemoteIMSessionController {
         if (requiresLogin() || !owner.equals(chatState.ownerUserId()) || !mergeGroupMessage(message)) return;
         if (!persisted) persistGroupMessage(message);
         refreshGroupSenderNames(Collections.singletonList(message));
-        if (!message.senderId().equals(owner) && !message.groupId().equals(visibleGroupId)) {
+        boolean visible = message.groupId().equals(visibleGroupId) && (rooms() == null || readingRoom());
+        if (persisted && visible && !message.senderId().equals(owner))
+            reportRead(true, message.groupId(), message.remoteId());
+        if (!message.senderId().equals(owner) && !visible) {
             unreadByGroupId.put(message.groupId(), groupUnreadCount(message.groupId()) + 1);
             if (listener != null && rooms() != null && !roomFlags(true, message.groupId()).muted)
                 listener.onGroupArrival(message);
@@ -3155,6 +3251,7 @@ public final class RemoteIMSessionController {
                 if (destroyed || rooms() != route) return;
                 roomConnectionFailed = !online;
                 if (online) {
+                    readVisibleHistory();
                     refreshAcceptedFriends();
                     refreshContactMetadata();
                     refreshJoinedGroups();

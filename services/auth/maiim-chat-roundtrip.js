@@ -30,7 +30,8 @@ async function run() {
   };
   let clock=Date.now();
   const service=createSessionSyncService({db,now:()=>clock,
-    authorize:async h=>({accountId:h.user,imUserId:h.user,slot:'mac',loginSessionId:h.user}),
+    authorize:async h=>({accountId:h.user,imUserId:h.user,slot:h.phone?'ios_phone':'mac',
+      loginSessionId:h.phone?'bob-mobile':h.user}),
     chat:{friendAccess:async (h,r)=>{
       const ids=friends.handle('GET','/v1/friends',{}, {user_id:h.user}).body.friends.map(row=>row.im_user_id);
       return r.action==='chat-users'?ids:ids.includes(r.peer_im_id);
@@ -63,7 +64,9 @@ async function run() {
         }
         response={ok:blobs.get(body.url)===body.size};
       } else {
-        response=await service.handle({method:'POST',path:'/v1/session-sync/im/'+action,body,headers:{user}});
+        // Two independent installations share Bob's account, never an ACK cursor.
+        const headers=user==='bob-mobile'?{user:'bob',phone:true}:{user};
+        response=await service.handle({method:'POST',path:'/v1/session-sync/im/'+action,body,headers});
       }
       child.stdin.write(JSON.stringify(response)+'\n');
     }

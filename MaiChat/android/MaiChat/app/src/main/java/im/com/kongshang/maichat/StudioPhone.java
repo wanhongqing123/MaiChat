@@ -15,6 +15,13 @@ final class StudioPhone {
     // allows discovery against the authenticated legacy directory.
     interface Mail {
         Reply post(String operation, JSONObject body) throws Exception;
+
+        // A queued UI operation can expire while the account refreshes access.
+        default Reply postWhileCurrent(String operation, JSONObject body, java.util.function.BooleanSupplier current)
+                throws Exception {
+            if (!current.getAsBoolean()) throw new IOException();
+            return post(operation, body);
+        }
     }
     static final class Reply {
         final int status;

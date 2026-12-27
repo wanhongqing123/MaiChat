@@ -17,6 +17,11 @@ interface ChatRooms {
     }
     void observe(List<String> users);
     void reconnect();
+    // The selected route owns the server ID namespace. A delivery receipt
+    // cannot advance a read cursor or substitute for a visible conversation.
+    boolean acceptsReadId(String remoteId);
+    CompletableFuture<Void> markRead(boolean group, String id, String through,
+                                     java.util.function.BooleanSupplier visible);
     Flags flags(boolean group, String id);
     CompletableFuture<Void> preference(boolean group, String id, boolean pin, boolean value);
     CompletableFuture<Void> avatar(String url, java.util.function.BooleanSupplier current);

@@ -466,13 +466,22 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         return true;
     }
 
+    // Dialogs (including Studio) can cover chat without pausing this Activity.
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (session != null) session.setConversationFocused(hasFocus);
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
         if (networkRouter != null) networkRouter.setForeground(true);
         MobileScreenCaptureService.setAppForeground(true);
         activityInForeground = true;
-        if (session != null) session.setAppForeground(true);
+        if (session != null) {
+            session.setConversationFocused(hasWindowFocus());
+            session.setAppForeground(true);
+        }
         if (showInitialLogin && expireSmsChallenge()) render();
         if (socialBindingVisible && socialBindingExpired()) {
             socialBindingError = "授权已过期，请返回重新授权";
@@ -1228,9 +1237,11 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             retainedAppearance = null;
         }
         if (activeChatUserId != null && contact(activeChatUserId) == null) {
+            session.setConversationVisible(activeChatUserId, false);
             activeChatUserId = null; chatBackdrop = null;
         }
         if (activeGroupId != null && session.group(activeGroupId) == null) {
+            session.setGroupConversationVisible(activeGroupId, false);
             activeGroupId = null; renderedGroupId = null;
             groupScroll = null; groupRows = null; groupDraftInput = null;
             chatBackdrop = null;
@@ -2184,6 +2195,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                 view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
             if (tab == RemoteIMTab.ME && activeTab == RemoteIMTab.ME) mePage = MePage.HOME;
             activeTab = tab;
+            if (activeChatUserId != null) session.setConversationVisible(activeChatUserId, false);
             activeChatUserId = null;
             if (activeGroupId != null) session.setGroupConversationVisible(activeGroupId, false);
             activeGroupId = null;
@@ -2769,6 +2781,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             chatBackdrop = renderedLandscapeIm ? null : root;
             returnTab = activeTab;
         }
+        activeGroupId = null;
         session.selectContact(userId);
         session.setConversationVisible(userId, true);
         session.loadInitialMessages(userId);
@@ -2792,6 +2805,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         }
         RemoteIMContact opened = session.openMessageSearchHit(hit);
         if (opened == null) return;
+        activeGroupId = null;
         session.setConversationVisible(opened.userId(), true);
         activeChatUserId = opened.userId();
         activeTab = RemoteIMTab.MESSAGES;
@@ -2802,7 +2816,10 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
 
     private void renderChatDetail(String userId) {
         RemoteIMContact peer = contact(userId);
-        if (peer == null) { activeChatUserId = null; renderConversationList(); return; }
+        if (peer == null) {
+            session.setConversationVisible(userId, false);
+            activeChatUserId = null; renderConversationList(); return;
+        }
         renderedChatUserId = userId;
         earlierPresentationPending = false;
         chatHistoryOwner = session.chatState().ownerUserId();
@@ -2894,7 +2911,10 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
 
     private void renderGroupDetail(String groupId) {
         RemoteIMGroup group = session.group(groupId);
-        if (group == null) { activeGroupId = null; renderConversationList(); return; }
+        if (group == null) {
+            session.setGroupConversationVisible(groupId, false);
+            activeGroupId = null; renderConversationList(); return;
+        }
         renderedGroupId = groupId;
         if (groupRows != null && groupAnchorLayout != null) groupRows.removeOnLayoutChangeListener(groupAnchorLayout);
         groupAnchorLayout = null; groupHistoryPending = false;
@@ -3366,6 +3386,8 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         rememberDraft();
         hideKeyboard();
         if (!controller.isActive()) controller.requestView(peer);
+        if (activeChatUserId != null) session.setConversationVisible(activeChatUserId, false);
+        if (activeGroupId != null) session.setGroupConversationVisible(activeGroupId, false);
         activeChatUserId = null;
         activeGroupId = null;
         activeTab = RemoteIMTab.REMOTE;

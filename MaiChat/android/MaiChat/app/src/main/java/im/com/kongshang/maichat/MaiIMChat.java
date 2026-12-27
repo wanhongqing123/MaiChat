@@ -73,6 +73,23 @@ final class MaiIMChat implements ChatTransport, ChatRooms {
         worker.shutdown();
     }
 
+    @Override public boolean acceptsReadId(String remoteId) {
+        return remoteId != null && remoteId.startsWith("mi_") && remoteId.length() > 3;
+    }
+
+    @Override public CompletableFuture<Void> markRead(boolean group, String id, String through,
+                                                       BooleanSupplier visible) {
+        return submit(() -> {
+            // A poll or attachment download may have kept this request queued
+            // past a pause, room change or logout. Never use a delivery_id here.
+            if (id.isEmpty() || !acceptsReadId(through) || !visible.getAsBoolean()) throw new IOException();
+            JSONObject request = new JSONObject().put(group ? "group_id" : "receiver", id).put("through", through);
+            StudioPhone.Reply reply = api.postWhileCurrent("mark-read", request, () -> ready() && visible.getAsBoolean());
+            if (reply.status != 200 || !Boolean.TRUE.equals(reply.body.opt("ok"))) throw new IOException();
+            return null;
+        });
+    }
+
     private void connect() throws Exception {
         JSONObject response = post("connect", new JSONObject());
         if (!response.optBoolean("ok") || !login.equals(required(response, "user_id"))) throw new IOException();

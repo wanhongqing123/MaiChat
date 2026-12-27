@@ -34,9 +34,11 @@ int main() {
     unsigned changes=0;
     auto unexpected=[](auto,const auto& e){throw std::runtime_error(e);};
     ValueCallback<bool> changed{[&](bool ok){CHECK(ok);++changes;},unexpected};
-    IM::MessageEvents aliceEvents,bobEvents;
+    IM::MessageEvents aliceEvents,bobEvents,mobileEvents;
     ChatClient aliceClient(aliceEvents,alice,account("alice"),ChatTransport(alice));
     ChatClient bobClient(bobEvents,bob,account("bob"),ChatTransport(bob));
+    const auto mobile=as("bob-mobile");
+    ChatClient phone(mobileEvents,mobile,account("bob"),ChatTransport(mobile));
     IM::IIMClient& sender=aliceClient;
     IM::IIMClient& recipient=bobClient;
     auto& from=sender.Friends();
@@ -110,6 +112,31 @@ int main() {
     unsigned queries=0;
     auto error=[](auto,const auto& e){throw std::runtime_error(e);};
     auto& chats=recipient.Conversations();
+    // A desktop commit must not consume the phone's delivery. Reading on one
+    // device, in contrast, affects both instances of the account.
+    unsigned checks=0;
+    phone.Poll("bob","",{[&](const auto& page){
+        CHECK(page.items.size()==3 && page.isFinished);
+        CHECK(page.items.front().message.messageID==first && page.items.back().message.messageID==imageID);
+        for (const auto& item:page.items) {
+            phone.SettleDelivery(item.ticket,true,{[&](bool ok){CHECK(ok);++checks;},error});
+        }
+    },error});
+    CHECK(checks==3);
+    phone.Poll("bob","",{[&](const auto& page){CHECK(page.items.empty());++checks;},error});
+    auto expectRoom=[&](IM::IIMClient& client,const std::string& room,const std::string& latest,std::uint64_t unread) {
+        bool seen=false;
+        client.Conversations().GetConversationList("",10,{[&](const auto& page){
+            for(const auto& row:page.items) if (row.conversationID==room) {
+                CHECK(!seen);
+                CHECK(row.lastMessage.messageID==latest);
+                CHECK(row.unreadCount==unread);
+                seen=true;
+            }
+        },error});
+        CHECK(seen);
+    };
+    expectRoom(phone,"direct:alice",imageID,3);
     chats.GetTotalUnreadMessageCount({[&](auto n){CHECK(n==3);++queries;},error});
     chats.GetConversationList("",10,{[&](const auto& page){
         CHECK(page.isFinished && page.items.size()==1 && page.items[0].unreadCount==3);
@@ -128,7 +155,11 @@ int main() {
         CHECK(page.isFinished && page.items.size()==1 && page.items[0].messageID==first);
         ++queries;
     },error});
+    phone.Messages().SendMessageReadReceipts("alice","",first,{[&](bool ok){CHECK(ok);++checks;},error});
+    expectRoom(recipient,"direct:alice",imageID,2);
     target.SendMessageReadReceipts("alice","",imageID,{[&](bool ok){CHECK(ok);++queries;},error});
+    expectRoom(phone,"direct:alice",imageID,0);
+    CHECK(checks==5);
     chats.GetTotalUnreadMessageCount({[&](auto n){CHECK(n==0);++queries;},error});
     source.GetMessageReadReceipts({first,imageID},{[&](const auto& items){
         CHECK(items.size()==2 && items[0].readCount==1 && items[1].readAtMillis>0);
@@ -228,7 +259,11 @@ int main() {
         CHECK(page.items[1].groupID==id && page.items[1].content.sha256==digest);
         ++queries;
     },error});
-    target.SendMessageReadReceipts("",id,audioID,{[&](bool ok){CHECK(ok);++queries;},error});
+    // The most recent group post is Bob's own reply, never an unread item.
+    expectRoom(phone,"group:"+id,remote,2);
+    phone.Messages().SendMessageReadReceipts("",id,audioID,{[&](bool ok){CHECK(ok);++queries;},error});
+    expectRoom(recipient,"group:"+id,remote,0);
+    expectRoom(phone,"group:"+id,remote,0);
     source.GetMessageReadReceipts({audioID},{[&](const auto& items){
         CHECK(items.size()==1 && items.front().readCount==1);
         ++queries;
