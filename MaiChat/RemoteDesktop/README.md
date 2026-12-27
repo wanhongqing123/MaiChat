@@ -24,6 +24,10 @@ python3 MaiChat/RemoteDesktop/webrtc/build.py check
 
 Windows 打包 Android 时，从受控 Linux 构建机复制整个 `.cache/webrtc/android/` 目录，保持目录结构。每端保留 `source.json` 和 `LICENSE.md`。清单记录源码提交、构建脚本指纹、产物 SHA-256。摘要用于发现错版和文件变化，跨机传输仍须使用可信构建来源。用 `python3 MaiChat/RemoteDesktop/webrtc/build.py verify android` 检查，其他端将 android 换成 windows、macos 或 ios。完成后按原步骤运行 Gradle、桌面 CMake 或在 MaiChat/ios/MaiChat 下执行 pod install。缺失或错版会中止构建，没有远程二进制回退。
 
+### Android Java 和 JNI
+
+M161 的原始 dist_jar 按 Java 25 编译，缺少最终的 JNI Zero 代理。构建脚本用同一检出的源码、枚举生成器和 JNI Zero 重新生成 Java 17 类，并逐一检查两份原生库导出的 JNI 名称。保持 GN 编出的两份 .so 原样。上游 libjingle 未链接独立的 LibaomAv1Encoder JNI 实现，Android 控制端只收视频，不打包这个无对应原生实现的编码器包装类。升级时如导出集合变化，构建会失败并要求复查。旧版 AAR 不能通过新校验。
+
 ## 没有 Linux 主机时构建 Android 库
 
 主仓的 `Build WebRTC Android` 工作流需要手动触发。它在 GitHub 托管的 Ubuntu 虚拟机上检出构建脚本和 WebRTC 子模块，用 DEPS 固定的工具构建 AAR。只上传 `libwebrtc.aar`、`source.json` 和 `LICENSE.md`，保留 14 天。任务不需要签名材料，不签 APK，也不修改 Release。仓库是公开的，产物也按公开文件处理。

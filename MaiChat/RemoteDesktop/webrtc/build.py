@@ -1,7 +1,6 @@
 """Build WebRTC from the project's gitlink. Run 'verify' on every consuming host."""
 import argparse
 import hashlib
-import io
 import json
 import os
 import platform
@@ -61,6 +60,8 @@ def digest(path):
 def recipe(target):
     # Normalize checkouts made with different core.autocrlf settings.
     sources = [Path(__file__)]
+    if target == 'android':
+        sources.append(HERE / 'android_bindings.py')
     if target == 'windows':
         sources += [HERE / 'peer.gn', PEER / 'WindowsPeer.cpp', PEER / 'WindowsPeer.h']
     if target == 'ios':
@@ -80,9 +81,8 @@ def validate(folder, target):
         with zipfile.ZipFile(required('libwebrtc.aar')) as aar:
             if 'AndroidManifest.xml' not in aar.namelist():
                 raise ValueError('Missing Android manifest')
-            with zipfile.ZipFile(io.BytesIO(aar.read('classes.jar'))) as jar:
-                if 'org/webrtc/PeerConnection.class' not in jar.namelist():
-                    raise ValueError('Missing org.webrtc Java API')
+            import android_bindings
+            android_bindings.check_classes(aar.read('classes.jar'))
             libs = {name for name in aar.namelist() if name.startswith('jni/') and name.endswith('.so')}
             if libs != {f'jni/{abi}/libjingle_peerconnection_so.so' for abi in ABIS}:
                 raise ValueError('Expected exactly ARMv7 and ARM64 WebRTC JNI')
@@ -285,6 +285,8 @@ def build(target, pin, work, folder, jobs):
             run(src, sys.executable, 'tools_webrtc/android/build_aar.py',
                 '--build-dir', src / 'out_maichat_aar', '--output', stage / 'libwebrtc.aar',
                 '--arch', *ABIS, '--extra-ninja-switches=-local_jobs=' + str(jobs))
+            import android_bindings
+            android_bindings.repack(src, stage / 'libwebrtc.aar')
         elif target == 'ios':
             out = src / 'out_maichat_ios'
             run(src, sys.executable, 'tools_webrtc/ios/build_ios_libs.py',

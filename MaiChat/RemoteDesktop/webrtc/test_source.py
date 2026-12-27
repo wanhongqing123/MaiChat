@@ -21,7 +21,8 @@ class SourceTest(unittest.TestCase):
     def aar(self, abis=('armeabi-v7a', 'arm64-v8a')):
         jar = io.BytesIO()
         with zipfile.ZipFile(jar, 'w') as data:
-            data.writestr('org/webrtc/PeerConnection.class', b'class')
+            for name in ['org/webrtc/PeerConnection', 'org/webrtc/DataChannelJni', 'org/jni_zero/GEN_JNI', 'J/N']:
+                data.writestr(name + '.class', bytes.fromhex('cafebabe0000003d'))
         with zipfile.ZipFile(self.folder / 'libwebrtc.aar', 'w') as data:
             data.writestr('AndroidManifest.xml', b'manifest')
             data.writestr('classes.jar', jar.getvalue())
@@ -29,6 +30,17 @@ class SourceTest(unittest.TestCase):
                 code = 183 if abi == 'arm64-v8a' else 40
                 data.writestr(f'jni/{abi}/libjingle_peerconnection_so.so',
                               b'\x7fELF' + bytes(14) + code.to_bytes(2, 'little'))
+
+    def test_reject_chromium_25_and_placeholder_jni(self):
+        import android_bindings
+        for major, final in [(69, True), (61, False)]:
+            jar = io.BytesIO()
+            with zipfile.ZipFile(jar, 'w') as z:
+                for name in ['org/webrtc/PeerConnection', 'org/webrtc/DataChannelJni', 'org/jni_zero/GEN_JNI', 'J/N']:
+                    if name != 'J/N' or final:
+                        z.writestr(name + '.class', bytes.fromhex('cafebabe000000') + bytes([major]))
+            with self.assertRaises(ValueError):
+                android_bindings.check_classes(jar.getvalue())
 
     def test_pin_matches_gitlink_and_upstream(self):
         self.assertEqual(rtc.revision(), rtc.git(rtc.MODULE, 'rev-parse', 'HEAD'))
