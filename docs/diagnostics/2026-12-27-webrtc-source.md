@@ -20,3 +20,13 @@
 ## Windows 到 Linux 构建边界复核
 
 13:18 在已同步的固定上游源码中执行 gn gen，将 target_os 设为 android、target_cpu 设为 arm64。Windows 下返回 1，build/config/BUILDCONFIG.gn 第 263 行要求 host_os 为 linux。当前机器没有 WSL、Docker 或 Xcode。已准备手动触发的 Ubuntu 工作流和 Windows 导入工具。本地执行脚本语法、DEPS 解析、异常包拒绝与已校验 AAR 导入测试。测试用合成包不用于实际安装。尚未在托管机器完成原生构建。
+
+## 14:50 双架构云构建与 Apple 端复核
+
+[Android 构建 52067062195](https://github.com/wanhongqing123/MaiChat/actions/runs/52067062195) 的 android 作业成功，产物对应 `39445780b3c776f807aaf60e1c7c5ebe331a8eae`，WebRTC 源码锁定于 `4861d8c0bf592de7af462ca4f507f86f9f281796`。
+
+Mac 端独立下载该工作流原件，在临时目录执行仓库的 build.verify，核对源码版本和构建清单。libwebrtc.aar 的 SHA-256 为 `67479688c53ba62968639e32d5bd83a818ab0e75c776a42879060c0fc8da2701`。归档 CRC 验证通过。classes.jar 中 516 个类的主版本全部为 61（Java 17）。arm64-v8a 和 armeabi-v7a 各包含一份 libjingle_peerconnection_so.so。已清理下载副本，未替换本机 Android SDK 缓存。
+
+Windows 端报告使用云端原件完成 assembleRelease，两种 ABI 各核对 188 个 JNI 导出，并确认 APK 中两份原生库和许可证与云端原件逐字节一致。PKD130 分别指定两个 ABI 运行 DesktopVideoPeer，创建仅接收视频的 offer、两条数据通道并关闭，未创建音轨。该测试未接入真实 TURN，也未覆盖端到端媒体传输。没有改动用户安装或已发布的 7.1.15。此前 08 的 Windows 回归和 Android 功能补丁仍按 399c9a6a9 独立基线记录。
+
+Apple 端的独立检出和合并后的工作区均通过源码锁定检查和 12 项构建脚本测试。独立检出已从 gclient sync 进入 runhooks，当前仍在准备构建工具。尚未验证生成的 Apple framework、iOS 应用或 Mac 应用。
