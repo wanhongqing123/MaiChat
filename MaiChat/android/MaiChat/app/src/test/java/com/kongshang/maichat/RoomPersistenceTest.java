@@ -52,8 +52,7 @@ public class RoomPersistenceTest {
     }
 
     private JSONObject progress(String id, String reply, String item, int part, String body) throws Exception {
-        return StudioInboxTest.frame("pc","room",id,"progress",reply,new JSONObject().put("state","commentary")
-            .put("itemId",item).put("seq",1).put("part",part).put("parts",2).put("text",body).toString());
+        return StudioInboxTest.frame("pc","room",id,"progress",reply,StudioInboxTest.step("room",reply,item,1,part,2,body).toString());
     }
     @Test public void progressJournalSurvivesRestartAndDeduplicatesWithinRequestOnly() throws Exception {
         // Robolectric includes the full method name in cacheDir. Use an owned

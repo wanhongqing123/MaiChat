@@ -8,6 +8,9 @@ struct ConversationSnapshot {
     MaiConversationMessage message;
     bool active = false;
     std::uint64_t seq = 0;
+    // Only single-text snapshots may be fragmented. Zero means atomic.
+    unsigned fragmentIndex = 0;
+    unsigned fragmentCount = 0;
 };
 
 // Public, display-only projection. Empty/nullopt means invalid or no public

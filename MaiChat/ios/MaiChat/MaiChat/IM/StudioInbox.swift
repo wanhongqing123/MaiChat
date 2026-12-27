@@ -401,7 +401,7 @@ final class StudioInbox: ObservableObject {
 
     func storedProgress(_ frame: StudioSessionFrame) -> Bool {
         guard frame.kind == "progress", let data = try? JSONSerialization.jsonObject(with: Data(frame.text.utf8)) as? [String:Any],
-              data["state"] as? String == "commentary" || data["messageVersion"] != nil else { return true }
+              data["messageVersion"] != nil else { return true }
         // A failed write is retried for this exact device before acknowledging.
         return seen[frame.from]?.contains(frame.id) == true && save(frame.from.device)
     }
@@ -477,7 +477,7 @@ final class StudioInbox: ObservableObject {
         default:
             guard let key = frame.replyTo, let index = indexOf(key, a) else { return }
             if frame.kind == "progress", let data = try? JSONSerialization.jsonObject(with: Data(frame.text.utf8)) as? [String:Any],
-               data["state"] as? String == "commentary" || data["messageVersion"] != nil {
+               data["messageVersion"] != nil {
                 guard var turn = turns[a]?[index], let complete = turn.mergeCommentary(frame.text, from: a) else { return }
                 turns[a]?[index] = turn
                 if complete && visible != a { unread[a, default: 0] += 1 }

@@ -192,8 +192,10 @@ std::string phaseFor(const Json& item, const std::string& type) {
     const auto success = item.find("success");
     const auto code = item.find("exitCode");
     const auto error = item.find("error");
-    if (status == "failed" || status == "error" || status == "declined" || status == "interrupted" ||
-        status == "canceled" || status == "cancelled" ||
+    // Refused approval and interrupted execution have distinct meanings.
+    if (status == "declined") return "declined";
+    if (status == "canceled" || status == "cancelled" || status == "interrupted") return "canceled";
+    if (status == "failed" || status == "error" ||
         (success != item.end() && success->is_boolean() && !success->get<bool>()) ||
         (code != item.end() && code->is_number_integer() && *code != 0) ||
         (error != item.end() && !error->is_null() && !(error->is_string() && error->get<std::string>().empty()))) {
@@ -519,7 +521,7 @@ MaiRemoteToolEvents::Result MaiRemoteToolEvents::restoreCard(
         const bool failed = value["failed"].get<bool>();
         if ((phase == "running" && (!running || completed || failed)) ||
             (phase != "running" && (running || !completed || (failed != (phase == "failed")))) ||
-            (phase != "running" && phase != "completed" && phase != "failed" && phase != "unknown")) return result(Status::Invalid);
+            (phase != "running" && phase != "completed" && phase != "failed" && phase != "declined" && phase != "canceled" && phase != "unknown")) return result(Status::Invalid);
         Json identity = value;
         identity["sessionId"] = field(value, "sourceSessionId");
         const auto key = callKey(scope, peer, identity);

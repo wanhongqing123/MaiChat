@@ -102,4 +102,4 @@ C 接口的 create 可传 `sessionRoute.to={device,session,epoch}`、`id`、`tex
 - FriendshipManager 的 WatchProfiles 按游标读取可见好友状态和头像，SetSelfAvatar 提交已有头像上传流程的稳定地址。
 - GroupManager 支持 InviteGroupMember、MuteGroupMember 和 DismissGroup。MessageManager 支持 RevokeMessage。收到 recalled 后用原 ID 替换本地记录，再确认新的投递票据。
 - ConversationManager 的 SetPreferences 支持单独更新置顶或免打扰，GetPreferences 读取账号设置。
-- maiim_studio_commentary 是按原输入隔离的公开正文分片合并函数。宿主只把完成归属验证的帧交给它。将 entries 与原请求一起保存，completed 非空才增加一次未读。SDK 不将工具参数、思考、审批或普通状态作为正文。
+- 工作站公开步骤的解析、分片归并与展示由应用层 SessionIM/MaiStudioConversation 负责。SDK 只投递消息。

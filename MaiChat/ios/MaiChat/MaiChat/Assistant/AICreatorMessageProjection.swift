@@ -207,13 +207,14 @@ enum AICreatorMessageProjection {
                         result[index].value.content = .tool(displayed)
                     }
                     let phase = tool.completed ? "completed" : tool.pending ? "pending"
-                        : tool.status == "已取消" ? "canceled" : "unknown"
+                        : tool.status == "已拒绝" ? "declined" : tool.status == "已取消" ? "canceled" : "unknown"
                     return (shell: shell, phase: phase, running: tool.running, failed: tool.failed)
                 }
                 title = ConversationToolSummary.title(cards, external: connector)
             } else {
                 let state = tools.contains { $0.running } ? "运行中" : tools.contains { $0.pending } ? "等待授权"
                     : tools.contains { $0.failed } ? "有失败"
+                    : tools.contains { $0.status == "已拒绝" } ? (tools.count == 1 ? "已拒绝" : "有拒绝")
                     : tools.allSatisfy { $0.status == "已取消" } ? "已取消"
                     : tools.contains { $0.status == "已取消" } ? "部分取消" : "已完成"
                 var names: [(String, Int)] = []
@@ -291,6 +292,7 @@ enum AICreatorMessageProjection {
         }
         return ConversationMessagePresentation.Tool(partID: part.id, name: name,
             status: failed ? "失败" : state == "completed" ? "已完成" : running ? "运行中"
+                : state == "declined" ? "已拒绝"
                 : state == "pending" ? "等待授权" : ["canceled", "cancelled"].contains(state) ? "已取消" : "状态未知",
             running: running, failed: failed, pending: state == "pending", completed: state == "completed",
             directoryIsRequested: fields.directoryIsRequested, fields: prepared, sourceRevision: part.toolDetailIdentity, command: command)

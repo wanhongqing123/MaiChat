@@ -38,6 +38,8 @@ struct MaiToolExecution {
     std::string outputId;
     std::string taskId;
     std::string recoveryTool;
+    // 仅在审批明确拒绝、工具尚未启动时置位。超时、中断和旧记录不能推断为拒绝。
+    bool permissionDeclined = false;
 };
 
 // 稳定字符串边界用于消息存储和上下文，不向公开头泄露序列化库类型。

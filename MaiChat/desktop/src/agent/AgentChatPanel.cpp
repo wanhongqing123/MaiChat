@@ -3,6 +3,9 @@
 // 直接依赖：MaiPathGuard.h、agent/AgentController.h、markdown/MarkdownView.h、ui/ComposerResizeSplitter.h；实现与这些接口协作。
 #include "ui/UiPalette.h"
 #include "agent/AgentChatPanel.h"
+#include "agent/DesktopConversationToolState.h"
+#include "MaiAgentConversationProjection.h"
+#include "MaiConversationStep.h"
 #include "agent/DesktopAccountModelClient.h"
 #include "agent/CreatorMediaProjection.h"
 #include "agent/CreatorToolSourceDisplay.h"
@@ -1124,9 +1127,10 @@ CreatorLocalToolSnapshot prepareCreatorLocalTool(
     auto& value = result.presentation;
     value.messageId = messageId;
     value.partId = fromUtf8(part.id);
-    value.toolName = fromUtf8(tool.tool);
-    value.state = QString::fromLatin1(maiToolStateToString(tool.state));
-    if (tool.execution) value.detailSummary = conversationExecutionSummary(std::nullopt, tool.execution->exitCode);
+    const auto step = maiProjectAgentTool(tool);
+    value.toolName = fromUtf8(step.toolName);
+    value.state = desktopConversationToolState(step.toolState);
+    if (tool.execution) value.detailSummary = conversationExecutionSummary(step.durationMillis, step.exitCode);
     result.callId = fromUtf8(tool.callId);
     result.revision = fromUtf8(maiToolDetailRevision(tool));
     const QString input = fromUtf8(tool.input);
@@ -3449,7 +3453,7 @@ bool AgentChatPanel::appendStoredMessage(const MaiMessage& message, const MaiSes
         const QString partId = fromUtf8(part.id);
         if (const auto* text = std::get_if<MaiTextPart>(&part.body)) {
             // A history refresh during a turn must not reveal a half-written item.
-            if (part.modelDraft || text->text.empty()) continue;
+            if (!maiConversationTextVisible(text->text, !part.modelDraft)) continue;
             const QString content = fromUtf8(text->text);
             textFragments.push_back(content);
             if (message.completed == 0 && !content.isEmpty()) activeAssistantHasVisibleActivity = true;

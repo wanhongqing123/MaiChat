@@ -14,14 +14,40 @@ final class StudioCommentary {
         final String item, text;
         final long seq;
         final int part, parts;
-        private Piece(JSONObject raw) throws IOException {
-            item = StudioFrame.string(raw, "itemId");
-            text = StudioFrame.string(raw, "text");
-            if (!StudioFrame.validId(item) || text.isEmpty() || raw.has("part") != raw.has("parts"))
-                throw new IOException("无效的正文片段");
-            seq = raw.has("seq") ? number(raw,"seq",0,Integer.MAX_VALUE) : Long.MAX_VALUE;
-            parts = raw.has("parts") ? number(raw,"parts",1,256) : 1;
-            part = raw.has("part") ? number(raw,"part",1,parts) : 1;
+        // Bind each public step to the authenticated enclosing input. Only
+        // explicit body fields and short tool labels reach the chat surface.
+        private Piece(JSONObject raw, String session, String input) throws IOException {
+            number(raw,"messageVersion",1,1);
+            item = StudioFrame.string(raw,"id");
+            org.json.JSONArray list = raw.optJSONArray("parts");
+            JSONObject value = list == null ? null : list.optJSONObject(0);
+            if (!StudioFrame.validId(item) || !session.equals(raw.opt("sessionId")) || input == null
+                || !input.equals(raw.opt("turnId")) || !"assistant".equals(raw.opt("role"))
+                || !Boolean.FALSE.equals(raw.opt("active")) || value == null || list.length()!=1
+                || !item.equals(value.opt("id")) || raw.has("quote"))
+                throw new IOException("无效的会话步骤");
+            seq = number(raw,"seq",1,1000000);
+            JSONObject slice = raw.optJSONObject("fragment");
+            if (raw.has("fragment") && slice == null) throw new IOException("分片格式无效");
+            parts = slice == null ? 1 : number(slice,"count",2,256);
+            part = slice == null ? 1 : number(slice,"index",1,parts);
+            if ("text".equals(value.opt("kind"))) {
+                text = StudioFrame.string(value,"text");
+                if (text.isEmpty() || text.indexOf(0)>=0) throw new IOException("无效的正文片段");
+            } else if ("tool".equals(value.opt("kind")) && slice == null && !item.startsWith("final-")) {
+                String name = StudioFrame.string(value,"tool");
+                if (!StudioFrame.validId(name)) throw new IOException("无效的工具类型");
+                String status;
+                switch (StudioFrame.string(value,"state")) {
+                    case "completed": status = "已完成"; break;
+                    case "declined": status = "已拒绝"; break;
+                    case "canceled": status = "已取消"; break;
+                    case "error": status = "失败"; break;
+                    case "unknown": status = "状态未知"; break;
+                    default: throw new IOException("无效的工具状态");
+                }
+                text = ("commandExecution".equals(name) ? "Shell" : name) + " · " + status;
+            } else throw new IOException("无效的会话步骤");
         }
         private static int number(JSONObject raw, String field, int min, int max) throws IOException {
             Object value = raw.opt(field);
@@ -30,10 +56,10 @@ final class StudioCommentary {
             if (n < min || n > max) throw new IOException("分片序号超出范围");
             return (int)n;
         }
-        static Piece parse(String text) throws IOException {
+        static Piece parse(String text, String session, String input) throws IOException {
             try {
                 JSONObject data = new JSONObject(text);
-                return "commentary".equals(data.opt("state")) ? new Piece(data) : null;
+                return data.has("messageVersion") ? new Piece(data,session,input) : null;
             } catch (org.json.JSONException invalid) { throw new IOException("进度格式无效"); }
         }
     }
@@ -61,6 +87,10 @@ final class StudioCommentary {
 
     private final Map<String,Paragraph> byItem = new LinkedHashMap<>();
     boolean add(Piece piece) {
+        if (!byItem.containsKey(piece.item)) {
+            if (byItem.size()>=512) return false;
+            for (Paragraph existing : byItem.values()) if (existing.seq == piece.seq) return false;
+        }
         return byItem.computeIfAbsent(piece.item, unused -> new Paragraph(piece)).add(piece);
     }
     List<Paragraph> complete() {

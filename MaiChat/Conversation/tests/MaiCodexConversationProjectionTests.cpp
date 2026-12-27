@@ -74,7 +74,8 @@ int main(int argc, char** argv) {
         wrong.identity.conversationId = "different-owner";
         if (!maiProjectCodexConversationEvent(wrong, packet.dump()).empty()) return 9;
     }
-    if (snapshots != 4 || terminal != 1 || receipts != 1 || receiptMessage != userId || userId.empty() ||
+    // Two user snapshots and only the completed assistant item.
+    if (snapshots != 3 || terminal != 1 || receipts != 1 || receiptMessage != userId || userId.empty() ||
         assistantId != "owned-answer")
         return 10;
     auto failed = packets.back();

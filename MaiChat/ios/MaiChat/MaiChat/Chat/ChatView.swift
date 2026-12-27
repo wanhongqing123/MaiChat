@@ -3961,6 +3961,7 @@ private struct MessageBubbleView: View {
         } else if let card = message.toolCard, message.approvalDecision == nil {
             let phase = card.phase.lowercased()
             let status = card.failed ? "失败" : card.running ? "运行中" : phase == "pending" ? "等待授权"
+                : phase == "declined" ? "已拒绝"
                 : ["cancelled", "canceled", "interrupted"].contains(phase) ? "已中止" : card.completed ? "已完成" : "状态未知"
             let ready = preparedToolRevision == toolRevision
             value.content = .tool(.init(partID: card.cardKey, name: card.toolName, status: status,

@@ -19,6 +19,14 @@ endif()
 option(MAI_SESSION_IM_BUILD_TESTS "Build owned portable routing tests" ${MAI_SESSION_IM_TEST_DEFAULT})
 if(MAI_SESSION_IM_BUILD_TESTS)
     find_package(Threads REQUIRED)
+    # Test the application protocol without a message transport or a GUI.
+    add_executable(mai_studio_conversation_test tests/MaiStudioConversationTest.cpp
+        MaiStudioConversation.cpp ../Conversation/MaiConversationWire.cpp)
+    target_compile_features(mai_studio_conversation_test PRIVATE cxx_std_17)
+    target_include_directories(mai_studio_conversation_test PRIVATE
+        . ../Conversation ../../MaiAgent/third_party/nlohmann)
+    target_compile_options(mai_studio_conversation_test PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/UNDEBUG,-UNDEBUG>)
+    add_test(NAME mai_studio_conversation_test COMMAND mai_studio_conversation_test)
     add_executable(mai_session_relay_test tests/MaiSessionRelayTest.cpp)
     target_link_libraries(mai_session_relay_test PRIVATE mai_session_im)
     add_test(NAME mai_session_relay_test COMMAND mai_session_relay_test)

@@ -58,11 +58,11 @@ public class StudioInboxTest {
         StudioInbox.Turn turn = new StudioInbox.Turn(input);
         a.room("s").turns.add(turn);
         assertTrue(reply("im-a",frame("a","s","final","result",input.id,"final answer")));
-        JSONObject piece = new JSONObject().put("state","commentary").put("itemId","item_a").put("text","step");
+        JSONObject piece = step("s",input.id,"item_a",1,1,1,"step");
         assertTrue(reply("im-a",frame("a","s","late","progress",input.id,piece.toString())));
         assertEquals("final answer",turn.response);
         assertThrows(java.io.IOException.class, () -> text(frame("a","s","invalid","progress",input.id,
-            piece.put("part",1).toString())));
+            piece.put("fragment",new JSONObject().put("index",1)).toString())));
     }
 
     @Test public void catalogOnlyCommitsOnMatchingEndAndExpires() throws Exception {
@@ -187,10 +187,28 @@ public class StudioInboxTest {
         assertFalse(StudioRoutes.selected("tencent", "maiim"));
     }
 
+    static JSONObject step(String room, String reply, String item, int seq, int part, int parts, String text)
+            throws Exception {
+        JSONObject data = new JSONObject().put("messageVersion",1).put("sessionId",room).put("turnId",reply)
+            .put("id",item).put("seq",seq).put("role","assistant").put("created",0).put("completed",0)
+            .put("active",false).put("parts",new JSONArray().put(new JSONObject().put("id",item)
+                .put("created",0).put("kind","text").put("text",text)));
+        if (parts>1) data.put("fragment",new JSONObject().put("index",part).put("count",parts));
+        return data;
+    }
+
+    @Test public void stepsStayWithTheAuthorizedInput() throws Exception {
+        JSONObject data = step("s","request","cmd",1,1,1,"unused");
+        data.getJSONArray("parts").put(0,new JSONObject().put("id","cmd").put("created",0)
+            .put("kind","tool").put("tool","commandExecution").put("state","declined"));
+        assertEquals("Shell · 已拒绝", StudioCommentary.Piece.parse(data.toString(),"s","request").text);
+        assertThrows(IOException.class, () -> StudioCommentary.Piece.parse(data.toString(),"s","other"));
+        assertThrows(IOException.class, () -> StudioCommentary.Piece.parse(data.toString(),"other","request"));
+    }
+
     private JSONObject comment(String envelope, String reply, String item, int seq, int part, int parts, String text)
             throws Exception {
-        JSONObject data = new JSONObject().put("state","commentary").put("itemId",item).put("text",text)
-            .put("seq",seq).put("part",part).put("parts",parts);
+        JSONObject data = step("s",reply,item,seq,part,parts,text);
         return frame("a","s",envelope,"progress",reply,data.toString());
     }
 

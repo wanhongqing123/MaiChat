@@ -12,7 +12,7 @@ enum class MaiConversationRole { User, Assistant, System };
 enum class MaiConversationDirection { Incoming, Outgoing };
 enum class MaiConversationDelivery { Sending, Sent, Received, Failed };
 enum class MaiConversationPartKind { Text, Reasoning, Tool, Image, Audio, Video, File };
-enum class MaiConversationToolState { Pending, Running, Completed, Failed, Canceled, Unknown };
+enum class MaiConversationToolState { Pending, Running, Completed, Failed, Canceled, Unknown, Declined };
 
 struct MaiConversationPart {
     std::string id;

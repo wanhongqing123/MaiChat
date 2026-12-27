@@ -229,8 +229,7 @@ public class StudioChannelTest {
         assertNull(find(dialog.getWindow().getDecorView(),"已完成"));
         assertEquals("周报已生成。\n下一步是核对上线时间。",
             StudioRecent.list(channel, "").get(0).room.turns.get(0).response);
-        receive("shared","progress","late",task.id,new JSONObject().put("state","commentary")
-            .put("itemId","step1").put("text","先汇总本周完成的工作。").toString());
+        receive("shared","progress","late",task.id,StudioInboxTest.step("shared",task.id,"step1",1,1,1,"先汇总本周完成的工作。").toString());
         assertEquals("先汇总本周完成的工作。", StudioRecent.list(channel,"").get(0).room.turns.get(0)
             .commentary.complete().get(0).body);
         snapshot("result");
@@ -240,9 +239,10 @@ public class StudioChannelTest {
         StudioFrame second = sent.get(2);
         receive("shared","result","end-final-abc",second.id,"已完成（长答复见分段消息）");
         snapshot("waiting");
-        JSONObject body = new JSONObject().put("state","commentary").put("seq",1).put("itemId","final-abc").put("parts",2);
-        receive("shared","progress","last",second.id,body.put("part",2).put("text","没有重复显示。").toString());
-        receive("shared","progress","first",second.id,body.put("part",1).put("text","分段正文已合并，").toString());
+        receive("shared","progress","last",second.id,StudioInboxTest.step("shared",second.id,
+            "final-abc",1,2,2,"没有重复显示。").toString());
+        receive("shared","progress","first",second.id,StudioInboxTest.step("shared",second.id,
+            "final-abc",1,1,2,"分段正文已合并，").toString());
         assertEquals("分段正文已合并，没有重复显示。",StudioRecent.list(channel,"").get(0).preview);
         snapshot("assembled");
         dialog.onBackPressed();

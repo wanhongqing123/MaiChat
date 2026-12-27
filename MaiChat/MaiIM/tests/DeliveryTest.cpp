@@ -8,38 +8,7 @@
 using J = nlohmann::json;
 using MaiIM::Client;
 static J parse(const MaiIM::Step& step) { return J::parse(step.json); }
-// The same public intermediate reply can be delivered under different
-// envelope IDs. Rehydrate after every part, as the mobile inbox does.
-static void publicCommentary() {
-    J rows=J::array();
-    unsigned shown=0;
-    auto merge=[&](const J& part) {
-        char* raw=maiim_studio_commentary(rows.dump().c_str(),part.dump().c_str());
-        if (!raw) return false;
-        auto result=J::parse(raw);
-        maiim_free(raw);
-        rows=result.at("entries");
-        if (!result.at("completed").get<std::string>().empty()) ++shown;
-        return true;
-    };
-    J item={{"state","commentary"},{"itemId","final-demo"},{"seq",2},{"part",2},{"parts",2},{"text","second"}};
-    assert(merge(item) && merge(item) && shown==0 && !rows[0].contains("text"));
-    item["text"]="conflicting";
-    assert(!merge(item));
-    item["part"]=1;
-    item["text"]="first\n";
-    assert(merge(item) && merge(item) && shown==1);
-    assert(merge({{"state","commentary"},{"itemId","intro"},{"seq",1},{"text","visible"}}));
-    assert(rows.size()==2 && shown==2 && rows[0]["text"]=="visible" && rows[1]["text"]=="first\nsecond");
-    item["parts"]=257;
-    assert(!merge(item));
-    item.erase("parts");
-    assert(!merge(item));
-    assert(!merge({{"state","item"},{"itemId","command"},{"text","private"}}));
-}
-
 int main() {
-    publicCommentary();
     const J owner = {{"device","owner"},{"session","inbox"}};
     const J machine = {{"device","computer"},{"session","work"}};
     const J config = {{"device","owner"},{"self","human"},{"human","human"},{"expires",4102444800000LL},

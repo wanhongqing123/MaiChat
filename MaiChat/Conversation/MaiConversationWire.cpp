@@ -1,5 +1,6 @@
 // Display snapshots are independent of transport, storage and the native Agent.
 #include "MaiConversationWire.h"
+#include "MaiConversationStep.h"
 #include "../../MaiAgent/third_party/nlohmann/json.hpp"
 #include <algorithm>
 #include <cmath>
@@ -18,7 +19,7 @@ constexpr std::size_t limit = 8 * 1024 * 1024;
 constexpr std::uint64_t maxInteger = 9007199254740991ULL;
 constexpr const char* roles[] = {"user", "assistant", "system"};
 constexpr const char* kinds[] = {"text", "reasoning", "tool", "image", "audio", "video", "file"};
-constexpr const char* states[] = {"pending", "running", "completed", "error", "canceled", "unknown"};
+constexpr const char* states[] = {"pending", "running", "completed", "error", "canceled", "unknown", "declined"};
 
 template<class T, std::size_t N>
 T lookup(const char* const (&names)[N], const Json& value) {
@@ -47,6 +48,12 @@ Json project(const std::string& session, const ConversationSnapshot& snapshot) {
                 {"role",roles[unsigned(m.role)]},{"created",m.createdMillis},{"completed",m.completedMillis},
                 {"active",snapshot.active},{"parts",Json::array()}};
     if (snapshot.seq) row["seq"] = snapshot.seq;
+    if (snapshot.fragmentIndex || snapshot.fragmentCount) {
+        if (!snapshot.seq || snapshot.active || snapshot.fragmentCount < 2 || snapshot.fragmentCount > 256 ||
+            !snapshot.fragmentIndex || snapshot.fragmentIndex > snapshot.fragmentCount || m.parts.size() != 1 ||
+            m.parts.front().kind != Kind::Text || m.parts.front().text.empty() || m.quote) return {};
+        row["fragment"] = {{"index",snapshot.fragmentIndex},{"count",snapshot.fragmentCount}};
+    }
     if (m.quote) {
         if (!token(m.quote->messageId) || m.quote->preview.size() > 8192 ||
             m.quote->preview.find('\0') != std::string::npos) return {};
@@ -63,7 +70,7 @@ Json project(const std::string& session, const ConversationSnapshot& snapshot) {
             part["text"] = p.text;
         } else if (p.kind == Kind::Tool) {
             if (!token(p.toolName) || unsigned(p.toolState) >= std::size(states)) return {};
-            part["tool"] = p.toolName;
+            part["tool"] = std::string(maiConversationOperation(p.toolName));
             part["state"] = states[unsigned(p.toolState)];
             if (p.exitCode) part["exitCode"] = *p.exitCode;
         } else {
@@ -108,6 +115,12 @@ std::optional<ConversationSnapshot> decode(const std::string& session, const Jso
     if (row.contains("seq")) {
         if (!row.at("seq").is_number_unsigned()) return {};
         row.at("seq").get_to(result.seq);
+    }
+    if (row.contains("fragment")) {
+        const auto& f = row.at("fragment");
+        if (!f.at("index").is_number_unsigned() || !f.at("count").is_number_unsigned()) return {};
+        f.at("index").get_to(result.fragmentIndex);
+        f.at("count").get_to(result.fragmentCount);
     }
     const auto stamp = [](const Json& value) {
         if (!value.is_number_unsigned()) throw std::invalid_argument("invalid conversation timestamp");

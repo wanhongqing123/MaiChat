@@ -1,5 +1,7 @@
 #include "agent/DesktopTextCapsule.h"
 #include "connector/HostCodexSource.h"
+#include "MaiConversationStep.h"
+#include <limits>
 #include <QDateTime>
 #include <QCryptographicHash>
 #include <QDir>
@@ -60,6 +62,7 @@ std::optional<MaiConversationMessage> project(const QJsonObject& item, const QSt
     m.completedMillis = done ? (end ? end : when) : 0;
     MaiConversationPart part;
     part.id = bytes(id);
+    part.createdMillis = when;
     if (kind == "userMessage") {
         m.role = MaiConversationRole::User;
         m.direction = MaiConversationDirection::Outgoing;
@@ -74,29 +77,24 @@ std::optional<MaiConversationMessage> project(const QJsonObject& item, const QSt
         part.text = bytes(value(item, "text"));
     } else if (kind == "commandExecution" || kind == "fileChange" || kind == "mcpToolCall" ||
                kind == "dynamicToolCall" || kind == "webSearch" || kind == "collabAgentToolCall") {
-        part.kind = MaiConversationPartKind::Tool;
-        part.toolName = bytes(item["tool"].toString(kind));
+        auto name = bytes(item["tool"].toString(kind));
         // Only a short label travels with the row. The complete fields stay
         // in the per-thread cache and are read when a disclosure opens.
         if (kind == "commandExecution") {
-            part.toolName = "commandExecution";
+            name = "commandExecution";
             part.text = bytes(value(item,"command").simplified().left(180));
         }
         if (kind == "webSearch") part.text = bytes(searchPreview(item));
-        const auto status = value(item, "status");
-        using State = MaiConversationToolState;
-        part.toolState = status == "failed" || status == "declined" ? State::Failed
-                         : status == "completed"                    ? State::Completed
-                         // WebSearchItem has no status; item/completed is its terminal event.
-                         : kind == "webSearch" && status.isEmpty() && done ? State::Completed
-                         : done                                     ? State::Unknown
-                                                                    : State::Running;
-        if (status == "interrupted" || status == "cancelled" || status == "canceled") part.toolState = State::Canceled;
-        if (item["exitCode"].isDouble()) {
-            part.exitCode = item["exitCode"].toInt();
-            if (*part.exitCode != 0 && part.toolState == State::Completed) part.toolState = State::Failed;
-        }
-        if (item["durationMs"].isDouble()) part.durationMillis = item["durationMs"].toDouble();
+        auto status = value(item, "status");
+        // A search has no native status. Only its completion proves success.
+        if (status.isEmpty() && !done) status = "running";
+        if (status.isEmpty() && done && kind == "webSearch") status = "completed";
+        const auto code = item["exitCode"].toInteger(std::numeric_limits<qint64>::max());
+        std::optional<int> exit;
+        if (code >= std::numeric_limits<int>::min() && code <= std::numeric_limits<int>::max()) exit = int(code);
+        std::optional<double> duration;
+        if (item["durationMs"].isDouble()) duration = item["durationMs"].toDouble();
+        maiConversationSetTool(part, name, bytes(status), exit, duration);
     } else
         return {};
     m.parts.push_back(std::move(part));
@@ -111,11 +109,12 @@ bool isStepText(const QJsonObject& item) {
 
 bool committedText(const QJsonObject& item, bool completedTurn, bool completedItem) {
     const auto status = value(item, "status");
-    if ((!status.isEmpty() && status != "completed") || value(item, "text").trimmed().isEmpty()) return false;
+    if (!status.isEmpty() && status != "completed") return false;
     const auto display = item["moderation"].toObject()["display"].toObject();
-    if (!display.isEmpty() && display["mode"] != "show") return false;
-    return completedTurn || (isStepText(item) &&
+    const bool committed = completedTurn || (isStepText(item) &&
         (completedItem || status == "completed" || item["completedAtMs"].toInteger() > 0));
+    return maiConversationTextVisible(bytes(value(item, "text").trimmed()), committed,
+                                      display.isEmpty() || display["mode"] == "show");
 }
 } // namespace
 

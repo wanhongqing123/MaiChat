@@ -1,6 +1,6 @@
 // Public display snapshots only. No transport, credentials or live actions.
 // Protocol constraints and native conformance fixtures are in WIRE.md.
-export type ToolState = "pending" | "running" | "completed" | "error" | "canceled" | "unknown";
+export type ToolState = "pending" | "running" | "completed" | "error" | "canceled" | "declined" | "unknown";
 export type ConversationPart = Readonly<{ id: string; created: number } & (
     | { kind: "text"; text: string }
     | { kind: "tool"; tool: string; state: ToolState; durationMs?: number; exitCode?: number }
@@ -26,8 +26,9 @@ export type StudioStep = Omit<ConversationSnapshot, "quote" | "parts"> & {
     readonly role: "assistant";
     readonly active: false;
     readonly seq: number;
+    readonly fragment?: Readonly<{index:number; count:number}>;
     readonly parts: readonly [
         Extract<ConversationPart, {kind:"text"}> |
-        (Extract<ConversationPart, {kind:"tool"}> & {readonly state:"completed"|"error"|"canceled"})
+        (Extract<ConversationPart, {kind:"tool"}> & {readonly state:"completed"|"error"|"canceled"|"declined"|"unknown"})
     ];
 };

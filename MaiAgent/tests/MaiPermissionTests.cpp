@@ -506,6 +506,19 @@ void test_reject_blocks_write_and_tells_model() {
     CHECK(toolPartState(*agent, sessionId, state));
     CHECK(state == MaiToolState::Canceled);
 
+    // 界面根据持久化的裁决区分取消和拒绝，不解析模型提示文字。
+    bool declined = false;
+    for (const auto& message : agent->listMessages(sessionId)) {
+        for (const auto& part : message.parts) {
+            const auto* tool = std::get_if<MaiToolPart>(&part.body);
+            if (!tool || !tool->execution) continue;
+            MaiToolExecution restored;
+            CHECK(maiParseToolExecution(maiSerializeToolExecution(*tool->execution), restored));
+            declined |= restored.permissionDeclined && restored.started == false;
+        }
+    }
+    CHECK(declined);
+
     // 模型得知道发生了什么，而且得被明确告知别重试——否则它会拿同样的参数把 12 圈烧光。
     const std::string toolResultText = lastToolResultText(*model);
     CHECK(toolResultText.find("denied") != std::string::npos);

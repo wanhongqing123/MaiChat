@@ -1,4 +1,5 @@
 #include "ui/ConversationProtocolPresentation.h"
+#include "MaiConversationStep.h"
 
 namespace {
 std::string utf8(const QString& value) {
@@ -43,12 +44,7 @@ MaiConversationMessage projectImConversationMessage(const RemoteIMMessage& sourc
         const auto item = card.card["item"].toObject();
         if (item["durationMs"].isDouble()) tool.durationMillis = item["durationMs"].toDouble();
         if (item["exitCode"].isDouble()) tool.exitCode = item["exitCode"].toInt();
-        using State = MaiConversationToolState;
-        if (card.state == "completed") tool.toolState = State::Completed;
-        else if (card.state == "error") tool.toolState = State::Failed;
-        else if (card.state == "pending") tool.toolState = State::Pending;
-        else if (card.state == "running") tool.toolState = State::Running;
-        else if (card.state == "canceled" || card.state == "cancelled") tool.toolState = State::Canceled;
+        tool.toolState = maiConversationToolState(utf8(card.state), tool.exitCode);
     } else {
         const auto caption = [&] {
             if (!source.text.isEmpty()) append(MaiConversationPartKind::Text).text = utf8(source.text);

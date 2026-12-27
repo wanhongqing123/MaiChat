@@ -114,7 +114,8 @@ final class StudioStore implements AutoCloseable {
                 "SELECT frame FROM events WHERE scope=? AND session=? AND commentary=?",
                 new String[]{scope,frame.session,itemKey(frame)})) {
             while (rows.moveToNext()) {
-                StudioCommentary.Piece old = StudioCommentary.Piece.parse(new JSONObject(rows.getString(0)).getString("text"));
+                StudioCommentary.Piece old = StudioCommentary.Piece.parse(
+                    new JSONObject(rows.getString(0)).getString("text"), frame.session, frame.replyTo);
                 if (old == null || old.parts != piece.parts || old.seq != piece.seq
                         || old.part == piece.part && !piece.text.equals(old.text))
                     throw new IllegalStateException("Conflicting progress chunk");

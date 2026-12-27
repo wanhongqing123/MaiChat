@@ -1,11 +1,11 @@
-// Host adapter only. Studio v1 still transports completed commentary in
-// fragments. Never pass an Agent event, tool or execution handle to the SDK.
+// Display assembly is owned by the application. The IM transport does not
+// parse Agent events, order steps, or grant permission to execute anything.
 #include "MaiStudioConversation.h"
 #include "../Conversation/MaiConversationWire.h"
-#include "../MaiIM/MaiIMC.h"
+#include <algorithm>
 #include "../../MaiAgent/third_party/nlohmann/json.hpp"
 #include <cstring>
-#include <memory>
+
 
 namespace {
 using J = nlohmann::json;
@@ -18,7 +18,9 @@ static std::string studioCard(const std::string& peer, const std::string& sessio
     const auto scope = J::array({"studio",peer,session}).dump();
     const bool failed = p.toolState == MaiConversationToolState::Failed;
     const bool canceled = p.toolState == MaiConversationToolState::Canceled;
-    const auto phase = failed ? "failed" : canceled ? "canceled" : "completed";
+    const auto phase = failed ? "failed" : canceled ? "canceled" :
+        p.toolState == MaiConversationToolState::Declined ? "declined" :
+        p.toolState == MaiConversationToolState::Completed ? "completed" : "unknown";
     J item = {{"id",p.id},{"type",p.toolName},{"tool",p.toolName},{"status",phase}};
     if (p.durationMillis) item["durationMs"] = *p.durationMillis;
     if (p.exitCode) item["exitCode"] = *p.exitCode;
@@ -37,39 +39,64 @@ extern "C" char* mai_studio_merge(const char* peer, const char* session, const c
     if (!peer || !*peer || !session || !input || !*input || !saved || !event ||
         std::strlen(event)>8000 || std::strlen(saved)>8*1024*1024) return nullptr;
     try {
-        auto e = J::parse(event);
+        auto step = MaiConversation::DecodeConversation(session,event);
+        if (!step || !step->seq || step->seq > 1000000 || step->active || step->message.turnId != input ||
+            step->message.role != MaiConversationRole::Assistant || step->message.quote ||
+            step->message.parts.size() != 1) return nullptr;
+        const auto& p = step->message.parts.front();
+        const auto& id = step->message.id;
+        if (p.id != id || id.size() > 96) return nullptr;
         std::string card;
-        if (e.contains("messageVersion")) {
-            const auto step = MaiConversation::DecodeConversation(session,event);
-            if (!step || !step->seq || step->seq>1000000 || step->active || step->message.turnId!=input ||
-                step->message.role!=MaiConversationRole::Assistant || step->message.quote ||
-                step->message.parts.size()!=1) return nullptr;
-            const auto& p=step->message.parts.front();
-            if (p.id!=step->message.id) return nullptr;
-            if (p.kind==MaiConversationPartKind::Tool) {
-                using State=MaiConversationToolState;
-                if (p.id.rfind("final-",0)==0 || (p.toolState!=State::Completed &&
-                    p.toolState!=State::Failed && p.toolState!=State::Canceled)) return nullptr;
-                card=studioCard(peer,session,*step);
-            } else if (p.kind!=MaiConversationPartKind::Text) return nullptr;
-            e={{"state","commentary"},{"itemId",p.id},{"seq",step->seq},
-               {"text",card.empty()?p.text:p.toolName}};
+        if (p.kind == MaiConversationPartKind::Tool) {
+            using State = MaiConversationToolState;
+            if (id.rfind("final-",0)==0 || p.toolState == State::Pending || p.toolState == State::Running)
+                return nullptr;
+            card = studioCard(peer,session,*step);
+        } else if (p.kind != MaiConversationPartKind::Text || p.text.empty()) return nullptr;
+        auto rows = J::parse(saved);
+        if (!rows.is_array()) return nullptr;
+        const unsigned total = step->fragmentCount ? step->fragmentCount : 1;
+        const unsigned index = step->fragmentIndex ? step->fragmentIndex - 1 : 0;
+        auto found = rows.end();
+        for (auto it=rows.begin(); it!=rows.end(); ++it) {
+            if (it->at("itemId")==id) found=it;
+            else if (it->at("seq")==step->seq) return nullptr;
         }
-        // A complete step is a one-piece transfer. The existing fragment
-        // store owns ordering and deduplication across both carrier versions.
-        std::unique_ptr<char,decltype(&maiim_free)> merged(
-            maiim_studio_commentary(saved,e.dump().c_str()),maiim_free);
-        if (!merged) return nullptr;
-        auto result = J::parse(merged.get());
-        const auto id = e.at("itemId").get<std::string>();
-        for (auto& row : result.at("entries")) {
-            if (row.at("itemId")!=id) continue;
-            if (result.at("completed")==id) {
+        // All fragments and their stable index live under the already
+        // authenticated input. Persist intermediate state before ACK.
+        if (found==rows.end()) {
+            if (rows.size()>=512) return nullptr;
+            J pieces = J::array();
+            for (unsigned i=0; i<total; ++i) pieces.push_back(nullptr);
+            rows.push_back({{"itemId",id},{"seq",step->seq},{"pieces",std::move(pieces)}});
+            found=rows.end()-1;
+        }
+        auto& row = *found;
+        if (row.at("seq")!=step->seq) return nullptr;
+        const auto& body = card.empty() ? p.text : p.toolName;
+        bool complete = false;
+        if (row.contains("text")) {
+            if (row.value("toolCard","")!=card || (total==1 && row.at("text")!=body)) return nullptr;
+        } else {
+            auto& pieces = row.at("pieces");
+            if (!pieces.is_array() || pieces.size()!=total) return nullptr;
+            auto& slot = pieces.at(index);
+            if (!slot.is_null() && slot!=body) return nullptr;
+            slot = body;
+            if (std::all_of(pieces.begin(),pieces.end(),[](const J& value){ return value.is_string(); })) {
+                std::string text;
+                for (const auto& piece : pieces) text += piece.get_ref<const std::string&>();
+                if (text.find_first_not_of(" \r\n\t")==std::string::npos) return nullptr;
+                row.erase("pieces");
+                row["text"]=std::move(text);
                 if (!card.empty()) row["toolCard"]=card;
-            } else if (row.value("toolCard","")!=card ||
-                       (!e.contains("part") && row.at("text")!=e.at("text"))) return nullptr;
+                complete=true;
+            }
         }
-        const auto bytes = result.dump();
+        std::stable_sort(rows.begin(),rows.end(),[](const J& a,const J& b) {
+            return a.at("seq") < b.at("seq");
+        });
+        const auto bytes = J{{"entries",std::move(rows)},{"completed",complete?id:""}}.dump();
         if (bytes.size()>8*1024*1024) return nullptr;
         auto* copy = new char[bytes.size()+1];
         std::memcpy(copy,bytes.c_str(),bytes.size()+1);

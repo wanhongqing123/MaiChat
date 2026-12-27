@@ -20,6 +20,12 @@ target_compile_features(maichat_conversation_maiagent PUBLIC cxx_std_17)
 target_include_directories(maichat_conversation_maiagent PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../MaiAgent/include)
 target_link_libraries(maichat_conversation_maiagent PUBLIC maichat_conversation_protocol)
 if(BUILD_TESTING)
+  add_executable(mai_agent_step_test tests/MaiAgentStepTests.cpp)
+  target_include_directories(mai_agent_step_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../MaiAgent/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../MaiAgent/third_party/nlohmann)
+  target_link_libraries(mai_agent_step_test PRIVATE maichat_conversation_codex maichat_conversation_maiagent)
+  add_test(NAME mai_agent_step_test COMMAND mai_agent_step_test)
   add_executable(mai_conversation_wire_test tests/MaiConversationWireTests.cpp)
   target_link_libraries(mai_conversation_wire_test PRIVATE maichat_conversation_protocol)
   add_test(NAME mai_conversation_wire_test COMMAND mai_conversation_wire_test

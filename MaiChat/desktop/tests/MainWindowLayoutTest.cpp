@@ -883,13 +883,21 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
             const auto progress=[&](QString text) {
                 fixture->receive("progress","fixture",text,request,"ms_win","win1");
             };
-            progress(R"({"state":"commentary","itemId":"two","seq":3,"text":"存。","part":2,"parts":2})");
+            const auto publicText = [&](const char* id, int seq, const char* text, unsigned index=0) {
+                MaiConversationMessage message;
+                message.id=id;
+                message.turnId=request.toStdString();
+                message.parts.push_back({id,MaiConversationPartKind::Text,text});
+                progress(QString::fromStdString(MaiConversation::EncodeConversation("fixture",
+                    {message,false,unsigned(seq),index,index ? 2u : 0u})));
+            };
+            publicText("two",3,"存。",2);
             progress(R"({"state":"item","kind":"command","text":"hidden"})");
             QCOMPARE(studio->messages().size(),2);
             fixture->receive("result","fixture","处理结果",request,"ms_win","win1");
-            progress(R"({"state":"commentary","itemId":"two","seq":3,"text":"检查缓","part":1,"parts":2})");
-            progress(R"({"state":"commentary","itemId":"one","seq":1,"text":"只读检查。"})");
-            progress(R"({"state":"commentary","itemId":"one","seq":1,"text":"只读检查。"})");
+            publicText("two",3,"检查缓",1);
+            publicText("one",1,"只读检查。");
+            publicText("one",1,"只读检查。");
             // A completed step delivered after the result has one stable
             // position between its neighboring public text messages.
             const auto tool = QString::fromLatin1(R"({"messageVersion":1,"sessionId":"fixture","id":"shell","turnId":"%1","role":"assistant","seq":2,"active":false,"created":0,"completed":0,"parts":[{"kind":"tool","tool":"commandExecution","state":"completed","id":"shell","created":0}]})").arg(request);

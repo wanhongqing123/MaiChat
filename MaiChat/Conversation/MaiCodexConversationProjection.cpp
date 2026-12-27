@@ -1,6 +1,7 @@
 #include "MaiCodexConversationProjection.h"
 
 #include "json.hpp"
+#include "MaiConversationStep.h"
 #include <limits>
 #include <algorithm>
 
@@ -81,13 +82,6 @@ std::int64_t count(const Json& object, const char* field) {
     const auto value = it->get<std::int64_t>();
     return value >= 0 ? value : -1;
 }
-MaiConversationToolState state(const std::string& value) {
-    if (value == "in_progress" || value == "inProgress") return MaiConversationToolState::Running;
-    if (value == "completed") return MaiConversationToolState::Completed;
-    if (value == "failed") return MaiConversationToolState::Failed;
-    if (value == "declined" || value == "canceled") return MaiConversationToolState::Canceled;
-    return MaiConversationToolState::Unknown;
-}
 struct Snapshot {
     std::optional<MaiConversationMessage> message;
     std::string hiddenId;
@@ -105,6 +99,7 @@ Snapshot projectSnapshot(const Json& msg) {
     // Codex exposes one stable item identity for an atomic message's
     // text content; no synthetic backend content-part ID is created.
     part.id = message.id;
+    part.createdMillis = message.createdMillis;
     const auto itemType = string(item, "type");
     if (itemType == "UserMessage" || itemType == "AgentMessage") {
         const bool user = itemType == "UserMessage";
@@ -136,6 +131,10 @@ Snapshot projectSnapshot(const Json& msg) {
                 message.parts.push_back(std::move(image));
             }
         }
+        // Completed-only sources normally suppress starts before delivery.
+        // An older producer may still send them. Never publish their draft.
+        if (!user && !maiConversationTextVisible(part.text, string(msg,"type") != "item_started" &&
+            (!item.contains("status") || string(item,"status") == "completed"))) return snapshot;
         part.kind = MaiConversationPartKind::Text;
         if (!message.parts.empty()) {
             // Older desktop builds prepended this marker. Strip it only when
@@ -148,11 +147,11 @@ Snapshot projectSnapshot(const Json& msg) {
             return snapshot;
         }
     } else if (itemType == "CommandExecution" || itemType == "FileChange" || itemType == "McpToolCall" || itemType == "DynamicToolCall") {
-        part.kind = MaiConversationPartKind::Tool;
         // The patch itself stays in the original item store until expanded.
-        part.toolName = itemType == "CommandExecution" ? "exec_command" :
+        const std::string name = itemType == "CommandExecution" ? "exec_command" :
                         itemType == "FileChange" ? "fileChange" : string(item, "tool");
-        part.toolState = state(string(item, "status"));
+        std::optional<int> exitCode;
+        std::optional<double> millis;
         // Live and stored native commands carry seconds/nanoseconds. Keep
         // status metadata separate from the lazy command and output pages.
         if (itemType == "CommandExecution") {
@@ -160,13 +159,14 @@ Snapshot projectSnapshot(const Json& msg) {
                 duration->contains("secs") && duration->at("secs").is_number_unsigned() &&
                 duration->contains("nanos") && duration->at("nanos").is_number_unsigned() &&
                 duration->at("nanos") < 1000000000)
-                part.durationMillis = duration->at("secs").get<double>() * 1000 +
+                millis = duration->at("secs").get<double>() * 1000 +
                                       duration->at("nanos").get<double>() / 1000000;
             if (const auto code = item.find("exit_code"); code != item.end() && code->is_number_integer() &&
                 code->get<double>() >= std::numeric_limits<int>::min() &&
                 code->get<double>() <= std::numeric_limits<int>::max())
-                part.exitCode = code->get<int>();
+                exitCode = code->get<int>();
         }
+        maiConversationSetTool(part, name, string(item, "status"), exitCode, millis);
     } else {
         return snapshot;  // Source-specific/opaque items are not generic text.
     }

@@ -231,7 +231,7 @@ final class MasterChatStateTests: XCTestCase {
         let complete = ["phase": "completed", "running": false, "completed": true] as [String: Any]
         let baseline = ownedToolMessage(try ownedToolCard(key: "owned-complete", fields: complete))
         for (phase, expected) in [("running", "运行中"), ("pending", "等待授权"), ("failed", "有失败"),
-                                  ("canceled", "部分取消"), ("unknown", "状态未知"), ("completed", "已完成")] {
+                                  ("canceled", "部分取消"), ("declined", "有拒绝"), ("unknown", "状态未知"), ("completed", "已完成")] {
             let current = ownedToolMessage(try ownedToolCard(key: "owned-status", fields: [
                 "phase": phase, "running": phase == "running", "failed": phase == "failed", "completed": phase != "running"
             ]))

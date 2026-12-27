@@ -69,6 +69,8 @@ std::string maiSerializeToolExecution(const MaiToolExecution& execution) {
                 {"timed_out", execution.timedOut},
                 {"canceled", execution.canceled},
                 {"output_truncated", execution.outputTruncated}};
+    // 单独持久化审批事实，不改变原有执行状态或模型回灌。
+    if (execution.permissionDeclined) result["permission_declined"] = true;
     if (execution.started) result["started"] = *execution.started;
     if (execution.exitCode) result["exit_code"] = *execution.exitCode;
     if (!execution.outputId.empty()) result["output_id"] = execution.outputId;
@@ -98,6 +100,7 @@ bool maiParseToolExecution(const std::string& source, MaiToolExecution& out) {
         return false;
     for (const auto& field : {std::make_pair("timed_out", &parsed.timedOut),
                               std::make_pair("canceled", &parsed.canceled),
+                              std::make_pair("permission_declined", &parsed.permissionDeclined),
                               std::make_pair("output_truncated", &parsed.outputTruncated)}) {
         const auto found = object.find(field.first);
         if (found == object.end()) continue;

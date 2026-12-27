@@ -3,6 +3,24 @@
 #include <type_traits>
 
 #include "MaiMessage.h"
+#include "MaiConversationStep.h"
+
+MaiConversationPart maiProjectAgentTool(const MaiToolPart& tool) {
+    // MaiAgent's persisted enum is independent of display/transport codes.
+    const char* state = "unknown";
+    switch (tool.state) {
+        case MaiToolState::Pending: state = "pending"; break;
+        case MaiToolState::Running: state = "running"; break;
+        case MaiToolState::Completed: state = "completed"; break;
+        case MaiToolState::Error: state = "error"; break;
+        case MaiToolState::Canceled:
+            state = tool.execution && tool.execution->permissionDeclined ? "declined" : "canceled";
+            break;
+    }
+    MaiConversationPart part;
+    maiConversationSetTool(part,tool.tool,state,tool.execution ? tool.execution->exitCode : std::nullopt);
+    return part;
+}
 
 MaiConversationMessage maiProjectAgentConversationMessage(const MaiMessage& message) {
     MaiConversationMessage result;
@@ -25,9 +43,6 @@ MaiConversationMessage maiProjectAgentConversationMessage(const MaiMessage& mess
             continue;
         }
         MaiConversationPart part;
-        part.id = source.id;
-        part.createdMillis = source.created;
-        part.modelDraft = source.modelDraft;
         std::visit(
             [&](const auto& body) {
                 using Body = std::decay_t<decltype(body)>;
@@ -38,15 +53,7 @@ MaiConversationMessage maiProjectAgentConversationMessage(const MaiMessage& mess
                     part.kind = MaiConversationPartKind::Reasoning;
                     part.text = body.text;
                 } else if constexpr (std::is_same_v<Body, MaiToolPart>) {
-                    part.kind = MaiConversationPartKind::Tool;
-                    part.toolName = body.tool;
-                    switch (body.state) {
-                        case MaiToolState::Pending: part.toolState = MaiConversationToolState::Pending; break;
-                        case MaiToolState::Running: part.toolState = MaiConversationToolState::Running; break;
-                        case MaiToolState::Completed: part.toolState = MaiConversationToolState::Completed; break;
-                        case MaiToolState::Error: part.toolState = MaiConversationToolState::Failed; break;
-                        case MaiToolState::Canceled: part.toolState = MaiConversationToolState::Canceled; break;
-                    }
+                    part = maiProjectAgentTool(body);
                 } else if constexpr (std::is_same_v<Body, MaiImagePart>) {
                     part.kind = MaiConversationPartKind::Image;
                     part.attachmentId = source.id;
@@ -58,6 +65,9 @@ MaiConversationMessage maiProjectAgentConversationMessage(const MaiMessage& mess
                 }
             },
             source.body);
+        part.id = source.id;
+        part.createdMillis = source.created;
+        part.modelDraft = source.modelDraft;
         result.parts.push_back(std::move(part));
     }
     return result;

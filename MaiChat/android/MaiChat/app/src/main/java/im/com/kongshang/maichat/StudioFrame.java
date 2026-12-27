@@ -67,7 +67,7 @@ final class StudioFrame {
         this.replyTo = replyTo;
         this.file = file;
         // Reject malformed or unbounded chunks before a delivery can be acknowledged.
-        commentary = "progress".equals(kind) ? StudioCommentary.Piece.parse(text) : null;
+        commentary = "progress".equals(kind) ? StudioCommentary.Piece.parse(text,session,replyTo) : null;
     }
 
     static StudioFrame list(String device) throws IOException {

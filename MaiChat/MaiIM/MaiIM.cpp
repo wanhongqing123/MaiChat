@@ -375,61 +375,6 @@ extern "C" char* maiim_call(MaiIMClient* client,const char* request) {
     try { return copyString(run(client,J::parse(request?request:"")).dump()); }
     catch(...) { return copyString(R"({"ok":false,"error":"invalid_json"})"); }
 }
-// One authenticated input owns this state. Only a complete public commentary
-// item becomes visible. Transport IDs are independent of logical part IDs.
-extern "C" char* maiim_studio_commentary(const char* saved,const char* event) {
-    if (!saved || !event || std::strlen(event)>8000 || std::strlen(saved)>8*1024*1024) return nullptr;
-    try {
-        const auto e=J::parse(event);
-        auto rows=J::parse(saved);
-        const auto id=str(e,"itemId");
-        if (!rows.is_array() || str(e,"state")!="commentary" || !key(id) ||
-            e.contains("part")!=e.contains("parts") || !e.at("text").is_string()) return nullptr;
-        const auto field=[&](const char* name,unsigned fallback,unsigned maximum){
-            if (!e.contains(name)) return fallback;
-            const auto& value=e.at(name);
-            return value.is_number_unsigned() && value>0 && value<=maximum ? value.get<unsigned>() : 0u;
-        };
-        const auto total=field("parts",1,256), part=field("part",1,total);
-        const auto seq=field("seq",0,1000000);
-        const auto piece=str(e,"text");
-        if (part==0 || total==0 || (e.contains("seq") && !seq) || piece.empty() ||
-            piece.find('\0')!=std::string::npos) return nullptr;
-        auto found=std::find_if(rows.begin(),rows.end(),[&](const J& row){return str(row,"itemId")==id;});
-        if (found==rows.end()) {
-            if (rows.size()>=512) return nullptr;
-            J parts=J::array();
-            for (unsigned i=0;i<total;++i) parts.push_back(nullptr);
-            rows.push_back({{"itemId",id},{"seq",seq},{"pieces",std::move(parts)}});
-            found=rows.end()-1;
-        }
-        auto& row=*found;
-        bool complete=false;
-        if (row.at("seq")!=seq) return nullptr;
-        if (!row.contains("text")) {
-            auto& parts=row.at("pieces");
-            if (!parts.is_array() || parts.size()!=total) return nullptr;
-            auto& slot=parts.at(part-1);
-            if (!slot.is_null() && slot!=piece) return nullptr;
-            slot=piece;
-            if (std::all_of(parts.begin(),parts.end(),[](const J& value){return value.is_string();})) {
-                std::string text;
-                for (const auto& value:parts) text+=value.get_ref<const std::string&>();
-                if (text.find_first_not_of(" \r\n\t")==std::string::npos) return nullptr;
-                row.erase("pieces");
-                row["text"]=std::move(text);
-                complete=true;
-            }
-        }
-        std::stable_sort(rows.begin(),rows.end(),[](const J& a,const J& b){
-            const auto x=a.at("seq").get<unsigned>(),y=b.at("seq").get<unsigned>();
-            return (x?x:1000001)<(y?y:1000001);
-        });
-        const auto result=J{{"entries",std::move(rows)},{"completed",complete?id:""}}.dump();
-        return result.size()<=8*1024*1024 ? copyString(result) : nullptr;
-    } catch (const std::exception&) { return nullptr; }
-}
-
 extern "C" void maiim_free(char* result) { delete[] result; }
 
 namespace MaiIM {

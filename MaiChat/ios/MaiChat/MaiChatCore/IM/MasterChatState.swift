@@ -1546,10 +1546,13 @@ public enum ConversationToolSummary {
             if card.running || phase == "running" { return 0 }
             if phase == "pending" { return 1 }
             if card.failed || phase == "failed" || phase == "error" { return 2 }
-            if phase == "canceled" || phase == "cancelled" { return 3 }
-            return phase == "completed" ? 5 : 4
-        }.min() ?? 4
-        let state = ["运行中", "等待授权", "有失败", "部分取消", "状态未知", "已完成"][rank]
+            if phase == "declined" { return 3 }
+            if phase == "canceled" || phase == "cancelled" || phase == "interrupted" { return 4 }
+            return phase == "completed" ? 6 : 5
+        }.min() ?? 5
+        // A declined request never started and is distinct from cancellation.
+        let refused = cards.allSatisfy { $0.phase == "declined" } ? "已拒绝" : "有拒绝"
+        let state = ["运行中", "等待授权", "有失败", refused, "部分取消", "状态未知", "已完成"][rank]
         // External Codex can call third-party tools; their names do not imply ownership.
         let category = external ? "工具调用" : "内置工具调用"
         let title: String

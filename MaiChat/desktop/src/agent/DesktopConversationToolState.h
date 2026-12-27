@@ -11,6 +11,7 @@ inline QString desktopConversationToolState(MaiConversationToolState state) {
         case MaiConversationToolState::Running: return QStringLiteral("running");
         case MaiConversationToolState::Completed: return QStringLiteral("completed");
         case MaiConversationToolState::Failed: return QStringLiteral("error");
+        case MaiConversationToolState::Declined: return QStringLiteral("declined");
         case MaiConversationToolState::Canceled: return QStringLiteral("canceled");
         case MaiConversationToolState::Unknown: return QStringLiteral("unknown");
     }

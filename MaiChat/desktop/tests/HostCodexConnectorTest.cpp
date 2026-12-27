@@ -206,6 +206,9 @@ int fixture() {
                 QJsonObject second{{"type","agentMessage"},{"id","step2"},{"text","checking"},{"phase","partial_answer"}};
                 QJsonObject later=tool;
                 later["id"]="cmd2";
+                // Exercise the same two outcomes as the portable Agent fixture.
+                tool["status"]="declined";
+                later["exitCode"]=7;
                 QJsonObject last{{"type","agentMessage"},{"id","final"},{"text","done"},{"phase","final_answer"}};
                 const bool snapshotOnly = prompt == "boundary-snapshot";
                 const bool success = snapshotOnly || prompt == "boundary-completed";
@@ -755,11 +758,13 @@ class HostCodexConnectorTest final : public QObject {
                                          "real-turn/step2","real-turn/cmd2"};
         if (success) expected.push_back("real-turn/final");
         QCOMPARE(liveOrder,expected);
+        QCOMPARE(page->messages.size(),expected.size());
+        QCOMPARE(page->messages.at(2).parts.front().toolState, MaiConversationToolState::Declined);
+        QCOMPARE(page->messages.at(4).parts.front().toolState, MaiConversationToolState::Failed);
         QCOMPARE(replies.size(),size_t(success ? 3 : 2));
         QCOMPARE(replies[0].parts.front().text,std::string("progress"));
         QCOMPARE(replies[1].parts.front().text,std::string("checking"));
         if (success) QCOMPARE(replies[2].parts.front().text,std::string("done"));
-        QCOMPARE(page->messages.size(),expected.size());
         for (size_t n=0;n<expected.size();++n) {
             const auto& item=page->messages[n];
             QCOMPARE(item.id,expected[n]);

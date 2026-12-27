@@ -1287,7 +1287,9 @@ struct MaiMobileAgent {
                                           {"input", body.input},
                                           {"output", body.output},
                                           {"error", body.error},
-                                          {"state", maiToolStateToString(body.state)}});
+                                          {"state", body.state == MaiToolState::Canceled && body.execution &&
+                                              body.execution->permissionDeclined ? "declined" : maiToolStateToString(body.state)}});
+                            // Keep an explicit refusal distinct from an interrupted tool in mobile history.
                             // 可选身份元数据不撑破同步消息预算；省略异常值而不截断伪造另一个callId。
                             // revision仍覆盖完整源值，按需详情读取也保留该源值。
                             if (body.callId.size() <= 128) value["callId"] = body.callId;

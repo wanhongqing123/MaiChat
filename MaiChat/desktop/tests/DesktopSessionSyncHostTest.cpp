@@ -3042,7 +3042,9 @@ void DesktopSessionSyncHostTest::projectsOnlySafeCurlFailureSummaries() {
         const QJsonArray parts = snapshot.value(QStringLiteral("parts")).toArray();
         QCOMPARE(parts.size(), 3);
         const QJsonObject projected = parts.first().toObject();
-        QCOMPARE(projected.value(QStringLiteral("tool")).toString(), toolName);
+        // Command aliases share one public type. Neither carries shell details here.
+        QCOMPARE(projected.value(QStringLiteral("tool")).toString(),
+                 toolName == "shell" ? QStringLiteral("commandExecution") : toolName);
         QCOMPARE(projected.value(QStringLiteral("state")).toString(),
                  QString::fromLatin1(maiToolStateToString(static_cast<MaiToolState>(toolState))));
         QVERIFY(!projected.contains(QStringLiteral("input")));

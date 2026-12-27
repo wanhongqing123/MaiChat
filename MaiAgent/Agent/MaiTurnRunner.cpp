@@ -2240,7 +2240,13 @@ MaiToolResult MaiTurnRunner::checkPermission(const MaiToolInvocation& call,
         // 中断时整轮马上就结束了，那句"换个做法"没人会读到，只会被存进历史误导下一轮。
         if (cancel.load(std::memory_order_relaxed))
             return MaiToolResult::failure(MaiErrorCode::Canceled, "Interrupted.");
-        return MaiToolResult::failure(MaiErrorCode::Canceled, kDeniedHint);
+        // 记录本次真实的审批裁决。中断、超时和重复请求去重均不能生成拒绝事实。
+        auto execution = notStartedExecution();
+        execution.permissionDeclined = true;
+        execution.canceled = true;
+        execution.nextAction = MaiToolNextAction::AskUser;
+        return MaiToolResult::failure(MaiErrorCode::Canceled, kDeniedHint)
+            .withExecution(std::move(execution));
     }
     return {};
 }

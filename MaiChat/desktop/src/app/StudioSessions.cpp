@@ -640,7 +640,7 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
     }
     auto request = rows[index].toObject();
     const auto progress = kind=="progress" ? QJsonDocument::fromJson(text.toUtf8()).object() : QJsonObject{};
-    if (progress["state"]=="commentary" || progress.contains("messageVersion")) {
+    if (progress.contains("messageVersion")) {
         const auto before=QJsonDocument(request["commentary"].toArray()).toJson(QJsonDocument::Compact);
         auto* raw=mai_studio_merge(k.toUtf8(),session.toUtf8(),reply.toUtf8(),
                                      before.constData(),text.toUtf8());
