@@ -778,7 +778,12 @@ test('offline installation drains a newly created connector room on relogin befo
     if (token==='host') return {accountId,slot:'mac',loginSessionId:token};
     if (token==='first'||token==='again') return {accountId,slot:'ios_phone',loginSessionId:token};
   };
-  const server=createServer(createSessionSyncService({db,authorize}),authorize);
+  const service=createSessionSyncService({db,authorize});
+  const registration={enabled:true,mode:'sandbox',token:require('node:crypto').randomBytes(32).toString('hex')};
+  const alerts=[];
+  const push=require('./maiim-push').sessionPush(db,{mode:'sandbox',close(){},
+    async send(token){ alerts.push(token===registration.token); return 200; }},()=>Date.now()+5000);
+  const server=createServer(service,authorize,{push});
   server.listen(0,'127.0.0.1'); await once(server,'listening');
   const url='ws://127.0.0.1:'+server.address().port+'/v1/session-sync/ws';
   const clients=[];
@@ -787,12 +792,20 @@ test('offline installation drains a newly created connector room on relogin befo
     clients.push(client);
     await once(client.socket,'open');
     const host=token==='host';
-    const {body,status}=await client.request('login','presence',{
+    const presence={
       device_id:host?'mac-install':'phone-install',name:token,maiim_sync:1,maiim_version:1,maiim_actions:1,
       maiim_local:1,maiim_mailbox:1,maiim_resume:1,maiim_all_rooms:1,
-      sessions:host?[{id:'hcx_new',title:'owned',updated_at:1}]:[]});
+      sessions:host?[{id:'hcx_new',title:'owned',updated_at:1}]:[]};
+    const {body,status}=await client.request('login','presence',presence);
     assert.equal(status,200);
     assert.equal(body.maiim_all_rooms,1);
+    // The initial presence can precede APNs registration. Reuse the same
+    // socket and directory, as on iOS when the token callback arrives.
+    if (token==='first') {
+      const update=await client.request('push','presence',{...presence,session_push:registration});
+      assert.equal(update.status,200);
+      assert.ok(!JSON.stringify(update).includes(registration.token));
+    }
     return client;
   };
   try {
@@ -803,6 +816,10 @@ test('offline installation drains a newly created connector room on relogin befo
       const message={id:'msg'+index,role:'assistant',parts:[{id:'p',kind:'text',text:'owned '+index}]};
       assert.equal((await host.request('send'+index,'room.live',{session_id:'hcx_new',messages:[message]})).status,200);
     }
+    await push.tick();
+    await push.tick();
+    assert.deepEqual(alerts,[true]);
+    assert.ok(!JSON.stringify(host.received).includes(registration.token));
     host.socket.close(); await once(host.socket,'close');
     const again=await open('again');
     const catalog=await again.next(frame=>frame.type==='catalog' && frame.sessions.length===1);
@@ -826,6 +843,7 @@ test('offline installation drains a newly created connector room on relogin befo
     await new Promise(resolve=>server.close(resolve));
     // HTTP close does not wait for the upgraded sockets' disconnect writes.
     await server.drainSessions();
+    push.close();
     db.close();
   }
 });

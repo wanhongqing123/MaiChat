@@ -954,6 +954,37 @@ final class MySettingsUITests: XCTestCase {
         runNotificationContract("interleavings")
     }
 
+    @MainActor func testSessionPushRegistrationFollowsAuthorizationTokenAndMute() {
+        runNotificationContract("push-registration")
+    }
+
+    @MainActor func testNotificationTapBeforeRootViewOpensRequestedTabOnce() {
+        continueAfterFailure = false
+        for target in ["session", "chat"] {
+            let app = XCUIApplication()
+            app.launchArguments = ["--ai-ui-test", "--app-bars-layout-ui-test", "--my-settings-ui-test"]
+            app.launchEnvironment["MAICHAT_NOTIFICATION_LAUNCH"] = target
+            app.launch()
+            defer { app.terminate() }
+            let destination = target == "session" ? app.textViews["ai-composer"] : app.buttons["im-conversation-bars-peer-34"]
+            let selected = app.buttons[target == "session" ? "创作中心" : "消息"].firstMatch
+            XCTAssertTrue(destination.waitForExistence(timeout: 12), target)
+            XCTAssertTrue(destination.isHittable)
+            XCTAssertTrue((selected.value as? String)?.contains("已选择") == true)
+            capture(app, "notification-cold-\(target)")
+            app.buttons["我的"].firstMatch.tap()
+            let settings = app.buttons["my-preferences-entry"]
+            XCTAssertTrue(settings.waitForExistence(timeout: 5))
+            XCUIDevice.shared.press(.home)
+            app.activate()
+            // 创作中心切页后仍挂载，直接核对回前台后可操作的页面。
+            XCTAssertTrue(settings.waitForExistence(timeout: 5) && settings.isHittable)
+            XCTAssertTrue((app.buttons["我的"].firstMatch.value as? String)?.contains("已选择") == true)
+            XCTAssertFalse((selected.value as? String)?.contains("已选择") == true)
+            capture(app, "notification-resumed-\(target)")
+        }
+    }
+
     @MainActor private func runNotificationContract(_ scenario: String) {
         continueAfterFailure = false
         let app = XCUIApplication()

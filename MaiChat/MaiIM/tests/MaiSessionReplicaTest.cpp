@@ -24,6 +24,27 @@ int main(int argc, char** argv) {
         client.incoming(Json{{"type","catalog"},{"revision","1"},{"devices",Json::array()},
             {"sessions",Json::array({row("A",1),row("B",1)})}}.dump());
     };
+    {
+        // A late registration or mute change must send presence even when
+        // the room list is unchanged. Idle heartbeats carry no push data.
+        MaiSessionReplica client("push",argv[1],send,deliver);
+        start(client,"phone");
+        auto update=presence;
+        update["body"]["session_push"]={{"enabled",true},{"mode","sandbox"},{"token","test-only"}};
+        client.outgoing(update.dump());
+        assert(sent.back()["op"]=="presence");
+        assert(sent.back()["body"]["session_push"]==update["body"]["session_push"]);
+        client.incoming(Json{{"type","response"},{"id","p"},{"status",200},
+            {"body",{{"maiim_sync",1},{"maiim_local",1},{"login_session_id","phone"}}}}.dump());
+        client.outgoing(update.dump());
+        assert(sent.back()["op"]=="heartbeat" && !sent.back()["body"].contains("session_push"));
+        client.incoming(Json{{"type","response"},{"id","p"},{"status",200},{"body",Json::object()}}.dump());
+        update["body"]["session_push"]={{"enabled",false}};
+        client.outgoing(update.dump());
+        assert(sent.back()["op"]=="presence" && sent.back()["body"]["session_push"]==update["body"]["session_push"]);
+        sent.clear();
+        received.clear();
+    }
     auto select=[](MaiSessionReplica& client,std::string room,int id) {
         client.outgoing(Json{{"op","history"},{"id",std::to_string(id)},{"body",
             {{"owner_slot","mac"},{"session_id",room},{"limit",8},{"before",""}}}}.dump());

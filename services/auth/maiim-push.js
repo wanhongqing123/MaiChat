@@ -71,15 +71,30 @@ function sessionPush(db,provider,now=Date.now,options=null) {
     db.prepare('DELETE FROM maiim_push WHERE token=? AND (account_id<>? OR viewer<>?)').run(token,accountId,viewer);
     db.prepare(`INSERT INTO maiim_push(account_id,viewer,slot,login,token,until_at,retry_at)
       VALUES(?,?,?,?,?,?,0) ON CONFLICT(account_id,viewer) DO UPDATE SET
+      retry_at=CASE WHEN login=excluded.login AND token=excluded.token THEN retry_at ELSE 0 END,
       login=excluded.login,token=excluded.token,until_at=excluded.until_at`)
       .run(accountId,viewer,slot,loginSessionId,token,now()+7*86400000);
     chat?.bind(principal,viewer,registration.chat===true);
   });
-  const next=db.prepare(`SELECT p.account_id,p.viewer,p.token,MAX(m.created) AS through
+  const next=db.prepare(`SELECT p.account_id,p.viewer,p.login,p.token,MAX(m.created) AS through
     FROM maiim_push p JOIN sync_devices d ON d.account_id=p.account_id AND d.slot=p.slot AND d.login_session_id=p.login
     JOIN maiim_pending m ON m.account_id=p.account_id AND m.viewer=p.viewer
     WHERE p.until_at>? AND p.retry_at<=? AND m.expires>? AND m.alert=1 AND m.created<=?
     GROUP BY p.account_id,p.viewer LIMIT 16`);
+  // Presence may replace an installation while APNs is replying. Only the
+  // registration that started this attempt can consume or cancel its alert.
+  const claim=db.prepare(`UPDATE maiim_push SET retry_at=?
+    WHERE account_id=? AND viewer=? AND login=? AND token=?`);
+  const release=db.prepare(`UPDATE maiim_push SET retry_at=0
+    WHERE account_id=? AND viewer=? AND login=? AND token=? AND retry_at=?`);
+  const remove=db.prepare(`DELETE FROM maiim_push
+    WHERE account_id=? AND viewer=? AND login=? AND token=? AND retry_at=?`);
+  const sent=db.prepare('UPDATE maiim_pending SET alert=0 WHERE account_id=? AND viewer=? AND created<=?');
+  const finish=db.transaction((entry,args,deadline,status)=>{
+    if (status===410) remove.run(...args,deadline);
+    if (status===200 && release.run(...args,deadline).changes)
+      sent.run(entry.account_id,entry.viewer,entry.through);
+  });
   let running=false,closed=false;
   async function tick() {
     if (closed || running) return;
@@ -89,18 +104,13 @@ function sessionPush(db,provider,now=Date.now,options=null) {
       db.prepare('DELETE FROM maiim_push WHERE until_at<=?').run(at);
       // Give foreground clients time to commit and acknowledge first.
       await Promise.all(next.all(at,at,at,at-3000).map(async entry=>{
-        const args=[entry.account_id,entry.viewer,entry.token];
-        db.prepare('UPDATE maiim_push SET retry_at=? WHERE account_id=? AND viewer=? AND token=?')
-          .run(at+60000,...args);
+        const args=[entry.account_id,entry.viewer,entry.login,entry.token];
+        const deadline=at+60000;
+        if (!claim.run(deadline,...args).changes) return;
         let status;
         try { status=await provider.send(entry.token); } catch { return; }
         if (closed || !db.open) return;
-        if (status===410) db.prepare('DELETE FROM maiim_push WHERE account_id=? AND viewer=? AND token=?').run(...args);
-        if (status===200) {
-          db.prepare('UPDATE maiim_pending SET alert=0 WHERE account_id=? AND viewer=? AND created<=?')
-            .run(entry.account_id,entry.viewer,entry.through);
-          db.prepare('UPDATE maiim_push SET retry_at=0 WHERE account_id=? AND viewer=? AND token=?').run(...args);
-        }
+        finish(entry,args,deadline,status);
       }));
     if (!closed && db.open && chat) await chat.tick(provider,()=>closed);
     } finally { running=false; }

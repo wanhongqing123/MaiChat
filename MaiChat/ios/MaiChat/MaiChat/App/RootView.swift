@@ -468,6 +468,7 @@ struct RootView: View {
                 hasOpenedAssistant = false
                 return
             }
+            schedulePendingNotificationRoute(sceneIsActive: scenePhase == .active)
             Task {
                 await offerNotificationPermissionIfNeeded()
             }
@@ -494,8 +495,6 @@ struct RootView: View {
                 self.pendingCreatedGroup = nil
             }
         }
-        .onChange(of: systemNotificationCenter.chatRouteRevision) { _ in selectedTab = .messages }
-        .onChange(of: systemNotificationCenter.sessionRouteRevision) { _ in openAssistant() }
         .onChange(of: systemNotificationCenter.pendingRouteRevision) { _ in
             schedulePendingNotificationRoute(sceneIsActive: scenePhase == .active)
         }
@@ -511,6 +510,8 @@ struct RootView: View {
             )
             if phase == .active {
                 IOSBackgroundActivityKeeper.shared.end(cause: "scene-active")
+                // 从系统设置返回时同步授权变化，不重新弹出授权对话框。
+                Task { await systemNotificationCenter.refreshAuthorizationStatus() }
                 appState.synchronizeSystemNotificationBadge()
                 schedulePendingNotificationRoute(sceneIsActive: true)
                 return
@@ -723,9 +724,16 @@ struct RootView: View {
         // 避免在 UIKit 状态恢复事务中直接跳转会话。
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
-                guard let peerUserID = systemNotificationCenter.consumePendingPeerUserID()
-                else { return }
-                openNotificationConversation(peerUserID)
+                guard !appState.shouldShowInitialLogin,
+                      let route = systemNotificationCenter.consumePendingRoute() else { return }
+                switch route {
+                case .session: openAssistant()
+                case .chat:
+                    activeChatContact = nil
+                    activeChatGroup = nil
+                    selectedTab = .messages
+                case .peer(let peer): openNotificationConversation(peer)
+                }
             }
         }
     }

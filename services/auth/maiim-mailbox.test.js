@@ -84,3 +84,45 @@ test('notification delay allows local ACK, push never acknowledges mail, disable
   assert.equal(posted,1);
   push.close();
 });
+
+for (const change of ['token','login','heartbeat']) {
+  test('pending Session notification follows the current registration after '+change,async t=>{
+    const f=fixture(t);
+    f.db.prepare(`INSERT INTO sync_devices(account_id,slot,login_session_id,device_id,name,last_seen)
+      VALUES('account','ios_phone','phone','handset','device',?)`).run(f.now());
+    const registration={enabled:true,mode:'sandbox',token:randomBytes(32).toString('hex')};
+    let finish,posted=0;
+    const push=sessionPush(f.db,{mode:'sandbox',close(){},send(token){
+      ++posted;
+      if (posted===1) return new Promise(resolve=>{finish=resolve;});
+      assert.ok(token===registration.token);
+      return 200;
+    }},f.now);
+    t.after(()=>push.close());
+    push.bind(f.viewer,f.id,registration);
+    f.read();
+    f.publish('background');
+    f.advance(3500);
+    const first=push.tick();
+    assert.equal(posted,1);
+    if (change==='token') registration.token=randomBytes(32).toString('hex');
+    if (change==='login') {
+      f.viewer.loginSessionId='next';
+      f.db.prepare("UPDATE sync_devices SET login_session_id='next' WHERE slot='ios_phone'").run();
+    }
+    push.bind(f.viewer,f.id,registration);
+    // A late success or rejection belongs to the outgoing registration.
+    finish(change==='token'?200:change==='login'?410:503);
+    await first;
+    await push.tick();
+    if (change==='heartbeat') {
+      assert.equal(posted,1);
+      f.advance(60000);
+      await push.tick();
+    }
+    assert.equal(posted,2);
+    await push.tick();
+    assert.equal(posted,2);
+    assert.equal(f.read().messages.length,1);
+  });
+}

@@ -768,6 +768,12 @@ private actor AIRemoteSessionTransport {
     private var presenceOrder: [String] = []
     private var presenceTimestamp: Int64 = 0
     private var lastPresenceBody: [String: Any]?
+    // 唤醒已有的收件轮询，沿用登录、目录和登记顺序。离线时由重连读取最新状态。
+    private var pushRegistrationChanged = false
+    func refreshPushRegistration() {
+        pushRegistrationChanged = true
+        finishIdlePoll()
+    }
     private var authorizedBearer: String?
     private var reauthTask: Task<Void, Error>?
     private var connectionWaiters: [CheckedContinuation<Void, any Error>] = []
@@ -1043,14 +1049,17 @@ private actor AIRemoteSessionTransport {
         let generation = connectionGeneration
         var announcement = body
         #if MAICHAT_SESSION_APNS
-        let (enabled, token) = await MainActor.run {
-            let center = RemoteIMSystemNotificationCenter.shared
-            return (center.sessionPushEnabled, center.sessionDeviceToken)
+        pushRegistrationChanged = false
+        let registration = await MainActor.run {
+            RemoteIMSystemNotificationCenter.shared.sessionPushRegistration
         }
         guard generation == connectionGeneration else { throw CancellationError() }
-        if !enabled {
+        switch registration {
+        case .pending:
+            break
+        case .disabled:
             announcement["session_push"] = ["enabled": false]
-        } else if let token {
+        case .enabled(let token):
             #if MAICHAT_APNS_PRODUCTION
             let mode = "production"
             #else
@@ -1223,18 +1232,22 @@ private actor AIRemoteSessionTransport {
     func poll() async throws -> [Envelope] {
         try await connect()
         try await ensurePresence()
+        if pushRegistrationChanged, let lastPresenceBody {
+            try await announcePresence(lastPresenceBody)
+        }
         if !inbox.isEmpty {
             let messages = inbox
             inbox.removeAll()
             return messages
         }
-        return try await withCheckedThrowingContinuation { continuation in
-            waitingInbox = continuation
-            Task {
-                try? await Task.sleep(for: .seconds(10))
-                self.finishIdlePoll()
-            }
+        // 登记变化及收件均可提前结束等待，旧超时不得唤醒下一轮。
+        if pushRegistrationChanged { return [] }
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(10))
+            if !Task.isCancelled { self.finishIdlePoll() }
         }
+        defer { timeout.cancel() }
+        return try await withCheckedThrowingContinuation { waitingInbox = $0 }
     }
 
     private func finishIdlePoll() {
@@ -3869,6 +3882,14 @@ final class AIAssistantModel: ObservableObject {
 
     private func startRemotePolling() {
         guard remotePoll == nil else { return }
+        #if MAICHAT_SESSION_APNS
+        if self === Self.shared {
+            RemoteIMSystemNotificationCenter.shared.sessionPushRegistrationDidChange = { [weak self] in
+                guard let self, self === Self.shared, self.remotePoll != nil else { return }
+                Task { await self.remoteTransport.refreshPushRegistration() }
+            }
+        }
+        #endif
         remotePoll = Task { [weak self] in
             guard let self else { return }
             await self.remoteTransport.setDesktopHandler { [weak self] from, text in

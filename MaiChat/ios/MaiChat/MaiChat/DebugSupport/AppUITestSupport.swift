@@ -270,13 +270,15 @@ private final class RemoteIMDNDProbeDelivery: RemoteIMNotificationDelivery {
     var requests: [String: UNNotificationRequest] = [:]
     var addCalls = 0
     var authorizationCalls = 0
+    var authorization: UNAuthorizationStatus = .authorized
     var badge = -1
     var failNextAdd = false
     func authorizationStatus() async -> UNAuthorizationStatus {
         authorizationCalls += 1
+        let status = authorization
         let gate = authorizationGate; authorizationGate = nil
         if let gate { await gate.enter() }
-        return .authorized
+        return status
     }
     func add(_ request: UNNotificationRequest) async throws {
         addCalls += 1
@@ -341,6 +343,37 @@ private struct RemoteIMDNDContractProbe: View {
         }
         do {
             switch scenario {
+            case "push-registration":
+                // 先连接后授权、令牌轮换、免打扰期间回调，以及旧查询迟到。
+                var updates = 0
+                notifications.sessionPushRegistrationDidChange = { updates += 1 }
+                let first = Data(repeating: 1, count: 32)
+                let next = Data(repeating: 2, count: 32)
+                notifications.acceptSessionToken(first)
+                try require(updates == 0 && notifications.sessionPushRegistration == .pending, "early-unregister")
+                await notifications.refreshAuthorizationStatus()
+                notifications.acceptSessionToken(first)
+                try require(updates == 1 && notifications.sessionPushRegistration == .enabled(String(repeating: "01", count: 32)),
+                            "initial-registration")
+                if let cleanup = notifications.setDoNotDisturb(true) { await cleanup.value }
+                notifications.acceptSessionToken(next)
+                try require(updates == 2 && notifications.sessionPushRegistration == .disabled, "muted-registration")
+                notifications.setDoNotDisturb(false)
+                try require(updates == 3 && notifications.sessionPushRegistration == .enabled(String(repeating: "02", count: 32)),
+                            "token-replacement")
+                let query = RemoteIMDNDProbeGate()
+                delivery.authorizationGate = query
+                let old = Task { @MainActor in await notifications.refreshAuthorizationStatus() }
+                await query.waitUntilEntered()
+                delivery.authorization = .denied
+                await notifications.refreshAuthorizationStatus()
+                query.release()
+                await old.value
+                try require(updates == 4 && notifications.sessionPushRegistration == .disabled, "stale-authorization")
+                delivery.authorization = .authorized
+                await notifications.refreshAuthorizationStatus()
+                notifications.acceptSessionToken(first)
+                try require(updates == 6, "new-authorization-or-token")
             case "stale-permit":
                 notifications.updateBadgeCount(1)
                 let oldPermit = notifications.prepareNotification()

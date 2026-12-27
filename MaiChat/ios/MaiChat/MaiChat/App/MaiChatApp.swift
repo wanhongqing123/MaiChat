@@ -127,24 +127,43 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
     private var latestBadgeCount: Int?
     private var friendUnread = 0
     @Published private(set) var sessionUnread = 0
-    @Published private(set) var sessionRouteRevision = 0
-    @Published private(set) var chatRouteRevision = 0
     private let sessionIdentifier = "remote-im-message-session-summary"
     // Only signed push builds register a token. Never persist it in app
     // preferences, diagnostic output or the local conversation database.
-    private(set) var sessionDeviceToken: String?
-    func acceptSessionToken(_ data: Data) {
-        sessionDeviceToken = data.map { String(format: "%02x", $0) }.joined()
+    enum SessionPushRegistration: Equatable, Sendable {
+        case pending
+        case disabled
+        case enabled(String)
     }
-    var sessionPushEnabled: Bool {
-        !isDoNotDisturbEnabled && (authorizationStatus == .authorized ||
-            authorizationStatus == .provisional || authorizationStatus == .ephemeral)
+    private var sessionDeviceToken: String?
+    var sessionPushRegistrationDidChange: (() -> Void)?
+    var sessionPushRegistration: SessionPushRegistration {
+        if isDoNotDisturbEnabled || authorizationStatus == .denied { return .disabled }
+        // 首次系统查询与 APNs 回调没有先后保证。等待期间不撤销上次有效登记。
+        guard authorizationStatus == .authorized || authorizationStatus == .provisional ||
+                authorizationStatus == .ephemeral, let sessionDeviceToken else { return .pending }
+        return .enabled(sessionDeviceToken)
+    }
+    private func updateSessionPush(_ change: () -> Void) {
+        let previous = sessionPushRegistration
+        change()
+        if previous != sessionPushRegistration { sessionPushRegistrationDidChange?() }
+    }
+    func acceptSessionToken(_ data: Data) {
+        guard !data.isEmpty else { return }
+        updateSessionPush { sessionDeviceToken = data.map { String(format: "%02x", $0) }.joined() }
     }
     private var sessionPost: Task<Void, Never>?
     @Published private(set) var isDoNotDisturbEnabled: Bool
     @Published private(set) var pendingRouteRevision: UInt64 = 0
     @Published private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
-    private(set) var pendingPeerUserID: String?
+    // 冷启动时通知点击可能先于 RootView 到达，保留最近一次目标直至前台消费。
+    enum NotificationRoute: Sendable {
+        case session
+        case chat
+        case peer(String)
+    }
+    private var pendingRoute: NotificationRoute?
 
     init(defaults: UserDefaults = .standard, delivery: (any RemoteIMNotificationDelivery)? = nil) {
         let center = UNUserNotificationCenter.current()
@@ -158,14 +177,24 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
 
     func install() {
         center.delegate = self
+        #if DEBUG && targetEnvironment(simulator)
+        // 模拟系统在 RootView 建立前送达的通知点击，不申请真实推送权限。
+        if ProcessInfo.processInfo.arguments.contains("--app-bars-layout-ui-test") {
+            switch ProcessInfo.processInfo.environment["MAICHAT_NOTIFICATION_LAUNCH"] {
+            case "session": queueNotificationRoute(.session)
+            case "chat": queueNotificationRoute(.chat)
+            default: break
+            }
+        }
+        #endif
         if isDoNotDisturbEnabled { _ = clearOwnedNotifications(revision: preferences.revision) }
     }
 
-    /// 普通设置入口只改变本机提醒；消息、未读、账号及连接均不在此处修改。
+    /// 只更新本机提醒及其远端登记，消息和未读计数保持不变。
     @discardableResult
     func setDoNotDisturb(_ enabled: Bool) -> Task<Void, Never>? {
         guard preferences.setDoNotDisturb(enabled) else { return nil }
-        isDoNotDisturbEnabled = enabled
+        updateSessionPush { isDoNotDisturbEnabled = enabled }
         guard enabled else { return nil }
         let identifiers = Array(knownIdentifiers)
         delivery.removePending(identifiers)
@@ -192,15 +221,19 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
     }
 
     func requestAuthorizationIfNeeded() async {
-        let status = await delivery.authorizationStatus()
-        authorizationStatus = status
-        guard status == .notDetermined else { return }
+        await refreshAuthorizationStatus()
+        guard authorizationStatus == .notDetermined else { return }
         _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
         await refreshAuthorizationStatus()
     }
 
+    private var authorizationQuery: UInt64 = 0
     func refreshAuthorizationStatus() async {
-        authorizationStatus = await delivery.authorizationStatus()
+        authorizationQuery &+= 1
+        let query = authorizationQuery
+        let status = await delivery.authorizationStatus()
+        guard query == authorizationQuery else { return }
+        updateSessionPush { authorizationStatus = status }
     }
 
     func post(
@@ -319,9 +352,9 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
         delivery.setBadgeCount(count)
     }
 
-    func consumePendingPeerUserID() -> String? {
-        defer { pendingPeerUserID = nil }
-        return pendingPeerUserID
+    func consumePendingRoute() -> NotificationRoute? {
+        defer { pendingRoute = nil }
+        return pendingRoute
     }
 
     nonisolated func userNotificationCenter(
@@ -338,21 +371,17 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        // Generic APNs summaries carry no private conversation identifier.
-        if response.notification.request.content.userInfo["maiim_chat"] as? Bool == true {
-            completionHandler()
-            Task { @MainActor [weak self] in self?.chatRouteRevision &+= 1 }
-            return
-        }
-        if response.notification.request.identifier == "remote-im-message-session-summary" ||
-            response.notification.request.content.userInfo["maiim_session"] as? Bool == true {
-            completionHandler()
-            Task { @MainActor [weak self] in self?.sessionRouteRevision &+= 1 }
-            return
-        }
-        guard let peerUserID = response.notification.request.content.userInfo["peerUserID"] as? String,
-              !peerUserID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else {
+        let request = response.notification.request
+        let route: NotificationRoute
+        if request.content.userInfo["maiim_chat"] as? Bool == true {
+            route = .chat
+        } else if request.identifier == "remote-im-message-session-summary" ||
+                    request.content.userInfo["maiim_session"] as? Bool == true {
+            route = .session
+        } else if let peer = request.content.userInfo["peerUserID"] as? String,
+                  !peer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            route = .peer(peer)
+        } else {
             completionHandler()
             return
         }
@@ -362,14 +391,15 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
         // 改由带完成回调的入口显式切到 GCD 主队列，越过真实线程边界后再断言 actor 隔离。
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
-                self?.queueNotificationConversation(peerUserID)
+                self?.queueNotificationRoute(route)
             }
         }
     }
 
-    private func queueNotificationConversation(_ peerUserID: String) {
-        pendingPeerUserID = peerUserID
+    private func queueNotificationRoute(_ route: NotificationRoute) {
+        pendingRoute = route
         pendingRouteRevision &+= 1
+        guard case .peer(let peerUserID) = route else { return }
         AppDiagnosticLog.shared.record(
             level: .info,
             category: "remote-im",
