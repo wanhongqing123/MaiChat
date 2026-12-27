@@ -95,3 +95,11 @@ C 接口的 create 可传 `sessionRoute.to={device,session,epoch}`、`id`、`tex
 麦作客户端使用 `SessionClient.cmake` 中的 `MaiIM::Sessions`。C++ 入口为 `SessionClient.h` 的 `MaiIM::SessionClient::request`，C 入口为 `maiimSessionRequest`。两者使用相同的请求 ID、操作和 JSON 正文。SDK 统一完成封包和会话目录分页，授权与业务回执保持独立。连接、传输选择、按安装收件、版本确认和时间线都在本目录内。好友消息绑定到本地 Agent 的业务规则仍由 SessionIM 处理。
 
 独立分发的五件 SDK ZIP 供 MaiStudio 链接工作站接口。使用原生会话组件的宿主另外编译 SDK 的 Sessions 目标并提供现有的网络、TLS、SQLite 和线程依赖。两者均使用 MaiChat/VERSION，不能从工作站 ZIP 推断其中含原生会话组件或腾讯全量接口。
+
+## 普通聊天和工作站的增量接口
+
+- ChatClient 的 Connect 使用宿主当前账号的授权，检查响应中的用户身份。Disconnect 仅移除当前登录的在线标记。重连不切换 IM 提供者。
+- FriendshipManager 的 WatchProfiles 按游标读取可见好友状态和头像，SetSelfAvatar 提交已有头像上传流程的稳定地址。
+- GroupManager 支持 InviteGroupMember、MuteGroupMember 和 DismissGroup。MessageManager 支持 RevokeMessage。收到 recalled 后用原 ID 替换本地记录，再确认新的投递票据。
+- ConversationManager 的 SetPreferences 支持单独更新置顶或免打扰，GetPreferences 读取账号设置。
+- maiim_studio_commentary 是按原输入隔离的公开正文分片合并函数。宿主只把完成归属验证的帧交给它。将 entries 与原请求一起保存，completed 非空才增加一次未读。SDK 不将工具参数、思考、审批或普通状态作为正文。

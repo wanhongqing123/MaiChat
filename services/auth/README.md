@@ -1030,3 +1030,15 @@ find-messages 只读本账号可见消息，最多 100 个 ID，响应过大需�
 输入只允许文字，结果只取与宿主确认的执行轮次相同、已完成的助手文字。无可靠轮次就不猜测结果。撤权时取消尚未被取走的输入，已经开始的工作不能由撤权推断成未执行。正式环境切换之前还需独立确认访问范围和账号数据维护。
 
 从仓库根目录执行 `node --test services/auth/maiim-relay.test.js services/auth/maiim-relay-process.test.js services/auth/account-friends.test.js`。进程测试使用回环 HTTP、隔离账号服务和 SQLite，不需要真实用户凭据。
+
+### MaiIM 普通聊天的连接、群和会话设置
+
+保留上述账号认证和灰度名单。此次更新没有修改默认线路，也不会自动给旧客户端开放群媒体。客户端和服务需要配套验收。
+
+- connect 校验当前账号并返回 user_id。poll 维持当前安装的在线状态，disconnect 仅移除此登录。watch 接收 users、上次的 after 和最多 10000 毫秒的 wait_ms。响应带 cursor、status 和 profiles，刷新时重新核对好友和屏蔽关系。在线状态与等待通知限于当前消息进程。
+- set-avatar 只接受已登录账号使用头像上传流程取得的稳定 avatar_url。profiles 返回本人及可见好友的头像地址。客户端继续使用现有 OSS 上传流程，不提交本地路径、临时签名或图片正文。
+- invite-members、dismiss-group 和 mute-member 使用 group_id。仅自建群群主能修改。邀请使用 members，要求均为已确认好友，群总人数上限 20。禁言使用 member 与 seconds，0 解除，最长 30 天。预设测试群不可修改。检查群成员身份后方可拉取历史和申请下载。已签发的链接按原时限失效。
+- recall 使用消息 id，仅发送者在两分钟内可撤回普通消息。服务更换投递票据，在原消息位置保留同 ID 的撤回标记，去除正文和附件引用。客户端保存替换结果后才确认。撤回不会删除其他人已经独立保存的文件。
+- set-preferences 在 receiver 和 group_id 中任选一项，并传 pinned 或 muted。preferences 返回 rooms。置顶影响会话排序，免打扰保留未读。具备推送签名的 iOS 构建在既有 session_push 注册中显式设置 chat 后才接收普通聊天摘要。通知不携带正文或联系人标识。APNs 需要原有凭据和匹配的签名环境，默认不开启。
+
+工作站保持 maistudio.session v1。progress 中只有 state 为 commentary 的公开段落会作为正文显示，按原始请求与 itemId 去重。分片序号 part 从 1 起，parts 不超过 256，seq 用于段落排序。长终态正文和普通进度使用相同的可靠收件路径。客户端必须在分片落盘后再确认，不能以已收到终态为由丢弃迟到正文。
