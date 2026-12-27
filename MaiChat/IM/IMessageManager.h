@@ -12,6 +12,7 @@ namespace IM {
 class IMessageManager {
 public:
     virtual ~IMessageManager() = default;
+    virtual void RevokeMessage(const std::string& id,ValueCallback<bool> cb) const { unsupported(cb); }
     virtual std::string SendMessage(MessageDraft draft, std::string receiver, std::string groupID,
                                     SendCallback callback) const = 0;
     virtual bool SupportsReadReceiptsFor(const std::string&) const { return false; }

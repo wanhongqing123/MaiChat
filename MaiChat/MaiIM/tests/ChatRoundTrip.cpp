@@ -244,6 +244,34 @@ int main() {
         CHECK(rows.size()==1 && rows[0].userID=="bob" && rows[0].online);
         ++changes;
     },error});
+    unsigned parity=0;
+    ValueCallback<bool> confirmed{[&](bool ok){CHECK(ok);++parity;},unexpected};
+    sender.Connect("alice",confirmed);
+    recipient.Connect("bob",confirmed);
+    from.SetSelfAvatar("https://ichat.life/maichat/avatars/alice/2026-12-27/123e4567-e89b-42d3-a456-426614174000.jpg",confirmed);
+    to.WatchProfiles({"alice"},"",{[&](const auto& page) {
+        CHECK(!page.cursor.empty() && page.profiles.size()==1 && page.profiles[0].online);
+        CHECK(!page.profiles[0].avatarURL.empty());
+        ++parity;
+    },unexpected});
+    groups.InviteGroupMember(id,{"bob"},confirmed);
+    groups.MuteGroupMember(id,"bob",10,confirmed);
+    CHECK(call("bob","send",{{"group_id",id},{"operation","muted"},{"kind","text"},{"content","no"}})
+          .at("statusCode")==403);
+    groups.MuteGroupMember(id,"bob",0,confirmed);
+    chats.SetPreferences("alice","",true,true,confirmed);
+    chats.GetPreferences({[&](const auto& list){
+        CHECK(list.size()==1 && list.front().room=="direct:alice" && list.front().pinned && list.front().muted);
+        ++parity;
+    },unexpected});
+    source.RevokeMessage(audioID,confirmed);
+    target.FindMessages({audioID},{[&](const auto& messages){
+        CHECK(messages.size()==1 && messages[0].recalled && messages[0].fileID.empty());
+        ++parity;
+    },unexpected});
+    groups.DismissGroup(id,confirmed);
+    recipient.Disconnect(confirmed);
+    CHECK(parity==13);
     to.SetBlocked("alice",true,changed);
     to.GetBlackList({[&](const auto& users){
         CHECK(users==std::vector<std::string>({"alice"}));

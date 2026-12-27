@@ -1438,7 +1438,9 @@ extension MaiChatAuthClient {
         let file_id: String?
         let caption_above: Bool?
         let quote: RemoteIMQuote?
-        let id, sender, receiver, group_id, kind, content, delivery_id: String
+        let id, sender, receiver, group_id, kind, content: String
+        let delivery_id: String?
+        let recalled, muted: Bool?
         let created: Int64
     }
     struct ChatPage: Decodable, Sendable {
@@ -1476,7 +1478,7 @@ extension MaiChatAuthClient {
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    func sendChat(id: UUID, to peer: String, payload: ConversationPayload) async throws -> RemoteIMSendReceipt {
+    func sendChat(id: UUID, to peer: String, payload: ConversationPayload, inGroup: Bool = false) async throws -> RemoteIMSendReceipt {
         let generation = sessionVersion
         var request: [String:Any] = ["receiver":peer, "group_id":"", "operation":id.uuidString,
                                     "kind":payload.kind, "content":""]
@@ -1508,6 +1510,10 @@ extension MaiChatAuthClient {
             duration = video.durationSeconds
             request["content"] = caption ?? ""
             request["caption_above"] = above
+        }
+        if inGroup {
+            request["receiver"] = ""
+            request["group_id"] = peer
         }
         // Private snapshot prevents an edit between hashing and uploading.
         var snapshot: StudioFile?
@@ -1573,6 +1579,90 @@ extension MaiChatAuthClient {
             return target
         }
     }
+    struct ChatSnapshot: Decodable, Sendable {
+        let profiles: [String:String]
+        let status: [String:RemoteIMPresenceStatus]
+        let cursor: String
+    }
+    struct ChatPreference: Decodable, Sendable {
+        let room: String
+        let pinned, muted: Bool
+    }
+    func connectChat(owner: String) async throws {
+        struct Identity: Decodable { let user_id: String }
+        let data = try await chatPost("connect",body:[:])
+        guard try JSONDecoder().decode(Identity.self,from:data).user_id == owner else {
+            throw MaiChatAuthError.identityMismatch
+        }
+    }
+    func disconnectChat() async { _ = try? await chatPost("disconnect",body:[:]) }
+    func watchChat(_ users: [String], cursor: String) async throws -> ChatSnapshot {
+        let data = try await chatPost("watch",body:["users":users,"after":cursor,"wait_ms":cursor.isEmpty ? 0:8000])
+        return try JSONDecoder().decode(ChatSnapshot.self,from:data)
+    }
+    func chatPreferences() async throws -> [ChatPreference] {
+        struct List: Decodable { let rooms: [ChatPreference] }
+        let data = try await chatPost("preferences",body:[:])
+        return try JSONDecoder().decode(List.self,from:data).rooms
+    }
+    func changeChat(_ action: String, fields: [String:String], flags: [String:Bool] = [:], seconds: Int? = nil) async throws {
+        guard ["invite-members","dismiss-group","leave-group","mute-member","remove-member","recall",
+               "set-avatar","set-preferences"].contains(action) else { throw MaiChatAuthError.invalidServerResponse }
+        var body: [String:Any] = fields
+        for (key,value) in flags { body[key] = value }
+        if let seconds { body["seconds"] = seconds }
+        if action == "invite-members",let member=fields["member"] {
+            body["member"]=nil
+            body["members"]=[member]
+        }
+        let response = try await chatPost(action,body:body)
+        guard try JSONDecoder().decode(ChatMutation.self,from:response).ok else {
+            throw MaiChatAuthError.invalidServerResponse
+        }
+    }
+    func chatMembers(_ group: String) async throws -> [String] {
+        struct Members: Decodable { let members:[String] }
+        let data = try await chatPost("group-members",body:["group_id":group])
+        return try JSONDecoder().decode(Members.self,from:data).members
+    }
+    func groupPage(_ group: String,before: String?) async throws -> ChatPage {
+        var query: [String:Any]=["group_id":group,"count":20]
+        if let before { query["before"]=before }
+        let data=try await chatPost("history",body:query)
+        let page=try JSONDecoder().decode(ChatPage.self,from:data)
+        guard page.messages.count<=20, page.messages.allSatisfy({$0.group_id==group && $0.receiver.isEmpty}) else {
+            throw MaiChatAuthError.invalidServerResponse
+        }
+        return page
+    }
+
+    // Both live and historical group rows use the same verified download.
+    func groupRecord(_ item: ChatDelivery, owner: String) async throws -> RemoteIMMessage {
+        guard item.id.hasPrefix("mi_"), !item.group_id.isEmpty, item.receiver.isEmpty,
+              item.created>0, !item.sender.isEmpty else { throw MaiChatAuthError.invalidServerResponse }
+        let outgoing = item.sender==owner
+        var voice: RemoteIMVoiceAttachment?, image: RemoteIMImageAttachment?
+        var file: RemoteIMFileAttachment?, video: RemoteIMVideoAttachment?
+        var text=item.content
+        if let info=item.attachment {
+            guard info.kind==item.kind else { throw StudioFileError.invalid }
+            let url=try await downloadChat(item, owner:owner)
+            switch info.kind {
+            case "voice": voice = .init(localFilePath:url.path,durationSeconds:info.duration ?? 1,remoteID:item.id)
+            case "image": image = .init(localFilePath:url.path,remoteID:item.id,sizeBytes:info.size)
+            case "file": file = .init(localFilePath:url.path,fileName:info.name,mimeType:"application/octet-stream",remoteID:item.id,sizeBytes:info.size)
+            case "video": video = .init(localPath:url.path,durationSeconds:info.duration ?? 0,width:0,height:0,sizeBytes:Int64(info.size))
+            default: throw StudioFileError.invalid
+            }
+            if text.isEmpty { text = info.kind == "file" ? info.name : (info.kind == "image" ? "[图片]" : info.kind == "voice" ? "[语音]" : "[视频]") }
+        } else if item.kind != "text" || text.isEmpty { throw MaiChatAuthError.invalidServerResponse }
+        return RemoteIMMessage(remoteID:item.id,fromUserID:item.sender,toUserID:item.group_id,groupID:item.group_id,
+            text:text,mediaCaption:item.attachment != nil && !item.content.isEmpty ? item.content : nil,
+            captionAbove:item.caption_above ?? false,quote:item.quote,voiceAttachment:voice,imageAttachment:image,
+            fileAttachment:file,videoAttachment:video,direction:outgoing ? .outgoing:.incoming,status:outgoing ? .sent:.received,
+            createdAt:Date(timeIntervalSince1970:Double(item.created)/1000))
+    }
+
     func chatPage(after: String?) async throws -> ChatPage {
         let response = try await chatPost("poll", body: after.map { ["after": $0] } ?? [:])
         let page = try JSONDecoder().decode(ChatPage.self, from: response)

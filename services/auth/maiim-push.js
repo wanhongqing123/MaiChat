@@ -19,7 +19,7 @@ function appleProvider(env,connect=http2.connect,now=Date.now) {
   const encode=value=>Buffer.from(JSON.stringify(value)).toString('base64url');
   let connection,auth,renew=0;
   const close=()=>{connection?.destroy();connection=undefined;};
-  function send(token) {
+  function send(token,summary={}) {
     const time=now();
     if (!auth || time>=renew) {
       const data=encode({alg:'ES256',kid})+'.'+encode({iss:team,iat:Math.floor(time/1000)});
@@ -36,13 +36,15 @@ function appleProvider(env,connect=http2.connect,now=Date.now) {
       let status=0;
       const stream=connection.request({':method':'POST',':path':'/3/device/'+token,
         authorization:'bearer '+auth,'apns-topic':'com.kongshang.maichat','apns-push-type':'alert',
-        'apns-expiration':'0','apns-collapse-id':'remote-im-message-session-summary'});
+        'apns-expiration':'0','apns-collapse-id':summary.chat?'maiim-chat-summary':'remote-im-message-session-summary'});
       stream.setTimeout(8000,()=>stream.destroy());
       stream.on('response',headers=>{status=headers[':status'];});
       stream.on('error',()=>resolve(0));
       stream.on('close',()=>resolve(status));
       stream.resume();
-      stream.end(JSON.stringify({aps:{alert:{title:'创作中心',body:'远端会话有新回复'},sound:'default'},
+      stream.end(JSON.stringify(summary.chat ? {
+        aps:{alert:{title:'麦作',body:'你有新消息'},sound:'default',badge:summary.badge},maiim_chat:true
+      } : {aps:{alert:{title:'创作中心',body:'远端会话有新回复'},sound:'default'},
         maiim_session:true}));
     });
   }
@@ -51,8 +53,9 @@ function appleProvider(env,connect=http2.connect,now=Date.now) {
 
 // This adapter runs alongside the standalone writer only. An exclusive
 // writer must own these changes when using a replicated delivery store.
-function sessionPush(db,provider,now=Date.now) {
+function sessionPush(db,provider,now=Date.now,options=null) {
   if (!provider) return null;
+  const chat=options && require('./maiim-chat-push').chatPush(db,now,options);
   const bind=db.transaction((principal,viewer,registration)=>{
     const {accountId,slot,loginSessionId}=principal;
     if (!['ios_phone','tablet'].includes(slot) || !registration) return;
@@ -70,6 +73,7 @@ function sessionPush(db,provider,now=Date.now) {
       VALUES(?,?,?,?,?,?,0) ON CONFLICT(account_id,viewer) DO UPDATE SET
       login=excluded.login,token=excluded.token,until_at=excluded.until_at`)
       .run(accountId,viewer,slot,loginSessionId,token,now()+7*86400000);
+    chat?.bind(principal,viewer,registration.chat===true);
   });
   const next=db.prepare(`SELECT p.account_id,p.viewer,p.token,MAX(m.created) AS through
     FROM maiim_push p JOIN sync_devices d ON d.account_id=p.account_id AND d.slot=p.slot AND d.login_session_id=p.login
@@ -98,6 +102,7 @@ function sessionPush(db,provider,now=Date.now) {
           db.prepare('UPDATE maiim_push SET retry_at=0 WHERE account_id=? AND viewer=? AND token=?').run(...args);
         }
       }));
+    if (!closed && db.open && chat) await chat.tick(provider,()=>closed);
     } finally { running=false; }
   }
   return {bind,tick,close(){closed=true;provider.close();}};

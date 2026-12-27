@@ -20,6 +20,7 @@ struct Callbacks {
     std::function<bool()> isCurrent;
     std::function<void()> reply;
     std::function<void()> forward;
+        std::function<void()> recall;
     std::function<void()> copy;
     std::function<void()> copySource;
     std::function<void()> copyLink;

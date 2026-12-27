@@ -77,6 +77,7 @@ void ConversationMessageActions::populate(ActionPopup& popup, QWidget* owner, co
     add(QStringLiteral("回复"), MessageContextMenu::icon(MessageContextMenu::Icon::Reply), "messageReplyAction",
         actions.reply);
     add(QStringLiteral("转发"), icon(Icon::Forward), "messageForwardAction", actions.forward);
+    add(QStringLiteral("撤回"), {}, "messageRecallAction", actions.recall);
     if ((actions.reply || actions.forward) && (actions.copy || actions.copySource || actions.copyLink ||
                                                actions.preview || actions.save || actions.selectAll))
         popup.addSeparator();

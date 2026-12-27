@@ -220,6 +220,7 @@ public:
     // 以消息 id 为主键 INSERT OR IGNORE；返回是否真的插入（false=已存在，
     // 供 SDK 漫游合并去重）。peer 为会话对端（按方向由调用方计算）。
     bool insertMessageIfAbsent(const RemoteIMMessage& message, const QString& peer);
+    bool redactMessage(const QString& id,const QString& group);
     bool updateMessageStatus(const QString& messageId, RemoteIMMessageStatus status);
     bool updateMessageTime(const QString& messageId, qint64 createdAtMillis);
     // 出站消息发送成功后把临时 UUID 主键换成 SDK 稳定 id；若稳定 id 已存在

@@ -608,7 +608,17 @@ enum StudioContactUITest {
                 try reply("end", "catalog", "done")
             } else if request.kind == "input" {
                 try reply("receipt", "owned", "已接收")
+                if request.text == "hello" {
+                    try reply("progress", "owned", #"{"state":"commentary","itemId":"step1","seq":1,"text":"我先只读检查磁盘剩余空间。"}"#)
+                    try reply("progress", "owned", #"{"state":"item","kind":"command","text":"不可展示工具原文"}"#)
+                    try reply("progress", "owned", #"{"state":"commentary","itemId":"step2","seq":2,"text":"缓存。","part":2,"parts":2}"#)
+                }
                 try reply("result", "owned", "收到 " + request.text)
+                if request.text == "hello" {
+                    for _ in 0..<2 {
+                        try reply("progress", "owned", #"{"state":"commentary","itemId":"step2","seq":2,"text":"正在检查","part":1,"parts":2}"#)
+                    }
+                }
             }
         }
     }

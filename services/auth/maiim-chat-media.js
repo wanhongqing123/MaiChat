@@ -65,7 +65,7 @@ function chatMedia(db,now,storage,lifetime,groupMembers) {
       const row=read.get(file,account,now(),now());
       const item=row && JSON.parse(row.payload);
       // A retained history copy alone does not authorize a fresh read URL.
-      if (!item || (item.group_id && !(await groupMembers(item.group_id))?.includes(user)))
+      if (!item || item.recalled || !item.attachment || (item.group_id && !(await groupMembers(item.group_id))?.includes(user)))
         return {statusCode:403,body:{error:'Attachment unavailable'}};
       if (!storage) return unavailable();
       try {

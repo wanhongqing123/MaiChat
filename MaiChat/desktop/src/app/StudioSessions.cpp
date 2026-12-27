@@ -1,4 +1,5 @@
 #include "im/AttachmentMetadata.h"
+#include "../../../MaiIM/MaiIMC.h"
 #include "app/StudioSessions.h"
 #include <QCryptographicHash>
 #include <QDir>
@@ -27,6 +28,8 @@ int voiceDuration(const QJsonObject& file) {
 }
 
 QString previewText(const QJsonObject& row) {
+    if (!row["commentaryPreview"].toString().isEmpty())
+        return row["commentaryPreview"].toString().simplified().left(160);
     const auto file = row["attachment"].toObject();
     if (voiceDuration(file)) return QObject::tr("[语音]");
     if (file["kind"] == "image") return QObject::tr("[图片]");
@@ -462,6 +465,36 @@ QList<RemoteIMMessage> StudioSessions::messages() const {
         if (out && !warning.isEmpty())
             m.text += (m.text.isEmpty() ? QString() : QStringLiteral("\n")) + warning;
         result.append(m);
+        if (out) {
+            // Commentary is not a terminal reply. Order by the sender's
+            // sequence even if parts arrived after the final answer.
+            for (const auto& value:r["commentary"].toArray()) {
+                const auto item=value.toObject();
+                if (!item["text"].isString()) continue;
+                RemoteIMMessage partial;
+                partial.id=m.id+"/commentary/"+item["itemId"].toString();
+                partial.fromUserId=selected_;
+                partial.toUserId=human_;
+                partial.direction=RemoteIMMessageDirection::Incoming;
+                partial.status=RemoteIMMessageStatus::Received;
+                partial.origin=RemoteIMMessageOrigin::Machine;
+                partial.createdAtMillis=item["time"].toInteger(m.createdAtMillis);
+                partial.text=item["text"].toString();
+                result.append(partial);
+            }
+            if (r["waitingForLongResult"].toBool()) {
+                RemoteIMMessage pending;
+                pending.id=m.id+"/pending";
+                pending.fromUserId=selected_;
+                pending.toUserId=human_;
+                pending.direction=RemoteIMMessageDirection::Incoming;
+                pending.status=RemoteIMMessageStatus::Received;
+                pending.origin=RemoteIMMessageOrigin::Machine;
+                pending.createdAtMillis=m.createdAtMillis;
+                pending.text=tr("正在接收长答复…");
+                result.append(pending);
+            }
+        }
     }
     return result;
 }
@@ -600,12 +633,48 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
         return Outcome::Downloading;
     }
     auto request = rows[index].toObject();
+    if (kind=="progress" && QJsonDocument::fromJson(text.toUtf8()).object()["state"]=="commentary") {
+        const auto before=QJsonDocument(request["commentary"].toArray()).toJson(QJsonDocument::Compact);
+        auto* raw=maiim_studio_commentary(before.constData(),text.toUtf8().constData());
+        if (!raw) return Outcome::Retry;
+        const auto step=QJsonDocument::fromJson(raw).object();
+        maiim_free(raw);
+        auto entries=step["entries"].toArray();
+        const auto complete=step["completed"].toString();
+        QString preview;
+        for (int n=0;n<entries.size();++n) {
+            auto entry=entries.at(n).toObject();
+            if (entry["itemId"]==complete) {
+                entry["time"]=now();
+                entries[n]=entry;
+                if (request["longResultId"]==complete) request["waitingForLongResult"]=false;
+            }
+            if (entry["text"].isString()) preview=entry["text"].toString();
+        }
+        request["commentary"]=entries;
+        request["commentaryPreview"]=preview;
+        rows[index]=request;
+        return commitRows(k,rows,!complete.isEmpty()) ? Outcome::Stored : Outcome::Retry;
+    }
     const auto previous = request["status"].toString();
     if (previous == "result" || previous == "error")
         return Outcome::Stored;
     const bool terminal = kind == "result" || kind == "error";
     if (terminal) {
         request["status"] = kind;
+        static const QRegularExpression marker(R"(^end-final-[0-9a-f]{64}\z)");
+        if (kind=="result" && marker.match(id).hasMatch() && text=="已完成（长答复见分段消息）") {
+            const auto longId=id.mid(4);
+            request["longResultId"]=longId;
+            request["waitingForLongResult"]=true;
+            for (const auto& part:request["commentary"].toArray()) {
+                const auto entry=part.toObject();
+                if (entry["itemId"]==longId && entry["text"].isString()) request["waitingForLongResult"]=false;
+            }
+            request["lastEvent"]=id;
+            rows[index]=request;
+            return commitRows(k,rows,false) ? Outcome::Stored : Outcome::Retry;
+        }
         rows.append(incoming);
     } else if (kind == "receipt") {
         if (previous != "sending" && previous != "sent" && previous != "failed" && previous != "unknown")

@@ -17,11 +17,29 @@ struct ReceivedMessage {
     std::int64_t timestampMillis = 0;
     MessageDraft content;
     std::string fileID;
+    // Metadata accepted by the same verified download step for history
+    // and realtime delivery. Never a signed URL or a local path.
+    std::string fileEnvelope;
+    bool recalled = false;
+    bool muted = false;
 };
 struct Conversation {
     std::string conversationID;
     ReceivedMessage lastMessage;
     std::uint64_t unreadCount = 0;
+    bool pinned = false, muted = false;
+};
+struct RoomPreference {
+    std::string room;
+    bool pinned = false, muted = false;
+};
+struct ProfileUpdate {
+    std::string userID, avatarURL;
+    bool online = false;
+};
+struct ProfilePage {
+    std::string cursor;
+    std::vector<ProfileUpdate> profiles;
 };
 struct MessageReadReceipt {
     std::string messageID;

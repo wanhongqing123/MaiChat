@@ -109,6 +109,12 @@ public:
     bool isConnected() const;
     // Automatic input/delivery must stop when logout begins, before the SDK's
     // asynchronous disconnected signal. A generation never grants authority.
+    void sendGroupAttachment(const QString& group,const QString& path);
+    bool usesMaiIM() const { return nativeChat_; }
+    bool pinned(const QString& room) const { return pinnedRooms_.contains(room); }
+    bool muted(const QString& room) const { return mutedRooms_.contains(room); }
+    void changePreference(const QString& id, bool group, bool pin);
+    void recallNative(const QString& id, const QString& group = {});
     bool connectionReady() const { return connected_ && !disconnecting_; }
     quint64 connectionGeneration() const { return connectionGeneration_; }
     struct IMHistorySource {
@@ -338,6 +344,19 @@ private:
     void finishIMMetadataBatch(quint64 sequence, bool parsed, quint64 generation);
     std::function<AccountProfile()> accountProfileProvider_;
     std::function<AvatarAccess()> avatarAccessProvider_;
+    void applyRecall(const QString& id, const QString& group, std::function<void(bool)> saved);
+    void refreshNativePreferences();
+    QSet<QString> pinnedRooms_, mutedRooms_;
+    quint64 preferenceGeneration_ = 0;
+    QSet<QString> onlinePeers_;
+    void syncNativeGroup(const QString& group, bool earlier, HistoryPageCompletion done = {},
+                         std::shared_ptr<std::atomic_bool> canceled = {});
+    QHash<QString,QString> nativeBefore_;
+    QSet<QString> nativeLoading_;
+    DesktopChatPost nativePost_;
+    bool nativeChat_ = false;
+    int nativeRetry_ = 0;
+    void watchNativeProfiles(quint64 generation, std::string cursor = {});
     quint64 connectionGeneration_ = 0;
     quint64 immediateLiveIngressId_ = 0;
     quint64 avatarUpdateGeneration_ = 0;

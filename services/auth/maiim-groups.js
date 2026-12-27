@@ -11,6 +11,9 @@ function groupDirectory(db,now,trial,friendAccess) {
     CREATE TABLE IF NOT EXISTS maiim_group_members(
       group_id TEXT NOT NULL REFERENCES maiim_groups(id) ON DELETE CASCADE,
       member TEXT NOT NULL, PRIMARY KEY(group_id,member));
+    CREATE TABLE IF NOT EXISTS maiim_group_mutes(
+      group_id TEXT,member TEXT,until_at INTEGER NOT NULL,PRIMARY KEY(group_id,member),
+      FOREIGN KEY(group_id,member) REFERENCES maiim_group_members(group_id,member) ON DELETE CASCADE);
     CREATE INDEX IF NOT EXISTS maiim_joins ON maiim_group_members(member,group_id)`);
   const roster=db.prepare('SELECT member FROM maiim_group_members WHERE group_id=? ORDER BY member');
   const joined=db.prepare(`SELECT g.id,g.name FROM maiim_groups g JOIN maiim_group_members m
@@ -25,6 +28,7 @@ function groupDirectory(db,now,trial,friendAccess) {
   const create=db.transaction((user,operation,name,members)=>{
     const existing=prior.get(user,operation);
     const initial=JSON.stringify(members);
+    if (existing && !roster.all(existing.id).length) return reply(409,{error:"Group dismissed"});
     if (existing) return existing.initial_members===initial && existing.name===name ?
       reply(200,describe(existing)) : reply(409,{error:'Operation conflicts'});
     const id='mig_'+randomUUID();
@@ -40,16 +44,51 @@ function groupDirectory(db,now,trial,friendAccess) {
     const creator=owner.get(id)?.owner;
     if (!creator || member===creator || (member!==user && user!==creator)) return denied();
     if (!remove.run(id,member).changes) return denied();
+    db.prepare('DELETE FROM maiim_chat_settings WHERE owner=? AND room=?').run(member,'group:'+id);
+    return reply(200,{ok:true});
+  });
+  const mute=db.prepare('INSERT OR REPLACE INTO maiim_group_mutes VALUES(?,?,?)');
+  const silenced=db.prepare('SELECT 1 FROM maiim_group_mutes WHERE group_id=? AND member=? AND until_at>?');
+  const isMember=db.prepare('SELECT 1 FROM maiim_group_members WHERE group_id=? AND member=?');
+  const admin=db.transaction((user,id,action,body)=>{
+    // Keep the group row as a tombstone for the original create operation.
+    if (owner.get(id)?.owner!==user || !isMember.get(id,user)) return denied();
+    if (action==='dismiss-group') {
+      db.prepare('DELETE FROM maiim_group_members WHERE group_id=?').run(id);
+      db.prepare('DELETE FROM maiim_chat_settings WHERE room=?').run('group:'+id);
+    } else if (action==='mute-member') {
+      const {member,seconds}=body;
+      if (typeof member!=='string'||member===user||!isMember.get(id,member)) return denied();
+      if (!Number.isInteger(seconds)||seconds<0||seconds>30*86400)
+        return reply(400,{error:'Invalid mute duration'});
+      mute.run(id,member,seconds ? now()+seconds*1000 : 0);
+    } else {
+      const next=new Set([...members(id),...body.members]);
+      if (next.size>20) return reply(400,{error:'Group full'});
+      for (const peer of body.members) if (!isMember.get(id,peer)) add.run(id,peer);
+    }
     return reply(200,{ok:true});
   });
   return {
     members,
-    async manage(user,action,{group_id:id,member}) {
+    canPost:(id,user)=>!id.startsWith('mig_') || (!!isMember.get(id,user) && !silenced.get(id,user,now())),
+    async manage(user,action,body,headers) {
+      const {group_id:id,member}=body;
       if (typeof id!=='string'||!id||id.length>128) return denied();
       if (action==='group-members') {
         const rows=await members(id);
         return rows?.includes(user) ? reply(200,{group_id:id,members:rows}) : denied();
       }
+      if (action==='invite-members') {
+        if (owner.get(id)?.owner!==user || !isMember.get(id,user)) return denied();
+        const peers=body.members;
+        if (!Array.isArray(peers)||!peers.length||peers.length>19||peers.includes(user)||
+            new Set(peers).size!==peers.length||peers.some(v=>typeof v!=='string'||!/^[a-zA-Z0-9_@.:-]{1,128}$/.test(v)))
+          return reply(400,{error:'Invalid members'});
+        for (const peer of peers) if (!await friendAccess(headers,{action:'chat',peer_im_id:peer})) return denied();
+        return admin.immediate(user,id,action,body);
+      }
+      if (action==='dismiss-group'||action==='mute-member') return admin.immediate(user,id,action,body);
       if (action==='leave-group') return drop.immediate(user,id,user);
       if (typeof member!=='string'||member===user||!member||member.length>128) return denied();
       return drop.immediate(user,id,member);

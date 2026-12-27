@@ -1462,6 +1462,23 @@ final class LocalChatHistoryStore {
         }
     }
 
+    // Update unloaded messages too. A receipt must wait for this write.
+    func redact(remoteID: String, sdkAppID: Int?, owner: String) throws {
+        guard remoteID.hasPrefix("mi_"), !owner.isEmpty else { throw LocalChatMessageQueryError.invalid("Invalid address") }
+        try withDatabase { database in
+            let statement = try prepare(database, sql: """
+                UPDATE messages SET text='消息已撤回',voice_attachment=NULL,image_attachment=NULL,
+                    file_attachment=NULL,video_attachment=NULL,media_caption=NULL,quote=NULL
+                WHERE sdk_app_id=? AND owner_user_id=? AND remote_id=? AND tool_card_json IS NULL
+                """)
+            defer { sqlite3_finalize(statement) }
+            try bindText(accountKey(for: sdkAppID), to: statement, at: 1, database: database)
+            try bindText(owner, to: statement, at: 2, database: database)
+            try bindText(remoteID, to: statement, at: 3, database: database)
+            guard sqlite3_step(statement)==SQLITE_DONE else { throw databaseError(database) }
+        }
+    }
+
     func containsMessage(
         remoteID: String,
         sdkAppID: Int?,
@@ -2598,6 +2615,10 @@ actor LocalChatHistoryPersistence {
             query: query,
             limit: limit
         )
+    }
+
+    func redact(remoteID: String, sdkAppID: Int?, owner: String) throws {
+        try store.redact(remoteID: remoteID,sdkAppID: sdkAppID,owner: owner)
     }
 
     func containsMessage(

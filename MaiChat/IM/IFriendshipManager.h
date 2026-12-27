@@ -22,6 +22,8 @@ struct UserStatus {
 class IFriendshipManager {
 public:
     virtual ~IFriendshipManager() = default;
+    virtual void SetSelfAvatar(const std::string& url,ValueCallback<bool> cb) const { unsupported(cb); }
+    virtual void WatchProfiles(const std::vector<std::string>& users,const std::string& cursor,ValueCallback<ProfilePage> cb) const { unsupported(cb); }
     virtual void RefreshFriendList() const = 0;
     virtual void GetFriendList(ValueCallback<std::vector<FriendInfo>> cb) const { unsupported(cb); }
     virtual void GetBlackList(ValueCallback<std::vector<std::string>> cb) const { unsupported(cb); }

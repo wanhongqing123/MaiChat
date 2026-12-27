@@ -27,6 +27,9 @@ char* maiim_chat_create(const char* operation, const char* receiver, const char*
 // Shared ordinary-message steps. Supply action, message metadata and the
 // last HTTP reply. Results contain no credentials or local filesystem paths.
 char* maiim_chat_step(const char* request_json);
+// Merge one progress event into this request's saved JSON array. The
+// returned completed ID is empty for duplicate or incomplete items.
+char* maiim_studio_commentary(const char* entries_json, const char* event_json);
 void maiim_free(char* result_json);
 void maiim_destroy(MaiIMClient* client);
 #ifdef __cplusplus

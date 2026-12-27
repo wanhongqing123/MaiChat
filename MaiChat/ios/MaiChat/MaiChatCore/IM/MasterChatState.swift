@@ -2903,6 +2903,16 @@ public struct MasterChatState: Equatable {
         return message
     }
 
+    // Redaction keeps timeline identity and removes all displayable media.
+    public mutating func redactChatMessage(remoteID: String) {
+        guard let previous = existingMessage(remoteID: remoteID), let index = messageIndexByID[previous.id] else { return }
+        let next = RemoteIMMessage(id: previous.id, remoteID: remoteID, fromUserID: previous.fromUserID,
+            toUserID: previous.toUserID, groupID: previous.groupID, text: "消息已撤回",
+            direction: previous.direction, status: previous.status, createdAt: previous.createdAt)
+        messages[index] = next
+        replaceCachedMessage(previous: previous, updated: next)
+    }
+
     public mutating func updateMessageStatus(
         id: UUID,
         status: RemoteIMMessageStatus

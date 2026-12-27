@@ -3,6 +3,7 @@
 // Both inbox and sender copy use the shared delivery store. A transport ACK
 // only suppresses redelivery for one login. Read markers belong to the user.
 // Opaque message IDs always resolve inside the current account and room.
+const {randomUUID}=require('node:crypto');
 function chatHistory(db, now, groups) {
   db.exec(`CREATE INDEX IF NOT EXISTS maiim_chat_history ON maiim_pending(account_id,room,viewer);
     CREATE TABLE IF NOT EXISTS maiim_chat_reads(
@@ -19,15 +20,19 @@ function chatHistory(db, now, groups) {
     SELECT account_id,message_id,@at,expires FROM maiim_pending WHERE ${scope}
     AND viewer='ordinary' AND room=@room AND rowid<=@pos`);
   const unread=db.prepare(`SELECT room,COUNT(*) AS n FROM maiim_pending WHERE ${scope}
-    AND viewer='ordinary' AND NOT EXISTS (SELECT 1 FROM maiim_chat_reads
+    AND viewer='ordinary' AND revision>=0 AND NOT EXISTS (SELECT 1 FROM maiim_chat_reads
     WHERE reader=@account AND message=message_id) GROUP BY room`);
   const list=db.prepare(`WITH threads AS (SELECT room,MAX(rowid) AS last,
-    SUM(CASE WHEN viewer='ordinary' AND NOT EXISTS (SELECT 1 FROM maiim_chat_reads
+    SUM(CASE WHEN viewer='ordinary' AND revision>=0 AND NOT EXISTS (SELECT 1 FROM maiim_chat_reads
       WHERE reader=@account AND message=message_id) THEN 1 ELSE 0 END) AS unread
     FROM maiim_pending WHERE ${scope} GROUP BY room)
-    SELECT p.payload,t.room,t.unread FROM threads t JOIN maiim_pending p ON p.rowid=t.last
-    WHERE (@pos IS NULL OR t.last<@pos) ORDER BY t.last DESC LIMIT @limit`);
-  const anchor=db.prepare(`SELECT rowid AS pos FROM maiim_pending WHERE ${scope} AND message_id=@id`);
+    SELECT p.payload,t.room,t.unread,COALESCE(s.pinned,0) AS pinned,COALESCE(s.muted,0) AS muted
+    FROM threads t JOIN maiim_pending p ON p.rowid=t.last
+    LEFT JOIN maiim_chat_settings s ON s.owner=@user AND s.room=t.room
+    WHERE (@pos IS NULL OR COALESCE(s.pinned,0)<@pin OR (COALESCE(s.pinned,0)=@pin AND t.last<@pos))
+    ORDER BY pinned DESC,t.last DESC LIMIT @limit`);
+  const anchor=db.prepare(`SELECT rowid AS pos,room FROM maiim_pending WHERE ${scope} AND message_id=@id`);
+  const setting=db.prepare('SELECT pinned FROM maiim_chat_settings WHERE owner=? AND room=?');
   const count=db.prepare(`SELECT count(*) AS read_count,MAX(at) AS read_at FROM maiim_chat_reads
     WHERE message=? AND expires>?`);
   const sent=db.prepare(`SELECT room FROM maiim_pending WHERE ${scope} AND viewer='sent' AND message_id=@id`);
@@ -41,7 +46,36 @@ function chatHistory(db, now, groups) {
   const ok=body=>({statusCode:200,body});
   const bad=()=>({statusCode:400,body:{error:'Invalid conversation cursor'}});
   const allowed=async (row,user)=>!row.room.startsWith('group:') || (await groups(row.room.slice(6)))?.includes(user);
+  // Preserve IDs and timeline positions, but replace each delivery ticket.
+  // A delayed acknowledgement of the previous payload cannot swallow recall.
+  const copies=db.prepare(`SELECT receipt,payload FROM maiim_pending
+    WHERE viewer IN ('ordinary','sent') AND message_id=? AND expires>?`);
+  const forget=db.prepare('DELETE FROM maiim_delivery_marks WHERE receipt=?');
+  const redact=db.prepare('UPDATE maiim_pending SET payload=?,receipt=?,alert=0,revision=-1 WHERE receipt=?');
+  const revoke=db.transaction((account,id,user)=>{
+    if (!sent.get({account,id,at:now()})) return bad();
+    const rows=copies.all(id,now());
+    for (const row of rows) {
+      const {sender,receiver,group_id,operation,created,kind,recalled}=JSON.parse(row.payload);
+      if (sender!==user || kind==='custom') return bad();
+      if (recalled) return ok({ok:true});
+      if (now()-created>120000) return {statusCode:409,body:{error:'Recall expired'}};
+    }
+    for (const row of rows) {
+      const {sender,receiver,group_id,operation,created}=JSON.parse(row.payload);
+      const payload=JSON.stringify({sender,receiver,group_id,operation,id,created,
+        kind:'text',content:'消息已撤回',recalled:true});
+      forget.run(row.receipt);
+      redact.run(payload,randomUUID(),row.receipt);
+    }
+    return ok({ok:true});
+  });
   return {
+    async recall(account,id,user) {
+      const own=sent.get({account,id,at:now()});
+      if (!own || !await allowed(own,user)) return {statusCode:403,body:{error:'Recall unavailable'}};
+      return revoke.immediate(account,id,user);
+    },
     sweep:()=>expire.run(now()),
     // Lookup is a history operation. Never return an inbox receipt, register
     // a delivery, or grant a fresh media URL just because an ID is known.
@@ -104,7 +138,8 @@ function chatHistory(db, now, groups) {
         pos=anchor.get({...args,id:body.before})?.pos;
         if (!pos) return bad();
       }
-      const rows=list.all({...args,pos,limit:limit+1});
+      const pin=pos ? (setting.get(user,anchor.get({...args,id:body.before}).room)?.pinned||0) : 0;
+      const rows=list.all({...args,user,pin,pos,limit:limit+1});
       const conversations=[];
       let total=0,next;
       for (const row of rows) {
@@ -113,7 +148,7 @@ function chatHistory(db, now, groups) {
         const last=JSON.parse(row.payload);
         next=last.id;
         if (!await allowed(row,user)) continue;
-        conversations.push({room:row.room,unread:row.unread,last});
+        conversations.push({room:row.room,unread:row.unread,last,pinned:!!row.pinned,muted:!!row.muted});
       }
       const more=!!next && next!==JSON.parse(rows.at(-1).payload).id;
       return ok({conversations,more,...(more?{next_cursor:next}:{})});

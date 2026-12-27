@@ -19,6 +19,8 @@ using IM::MessageReadReceipt;
 using IM::Page;
 using IM::ValueCallback;
 using IM::GroupInfo;
+using IM::RoomPreference;
+using IM::ProfilePage;
 
 using ChatReply = std::function<void(int, std::string)>;
 using ChatPost = std::function<void(std::string, std::string, ChatReply)>;
@@ -28,6 +30,8 @@ using ChatPost = std::function<void(std::string, std::string, ChatReply)>;
 using AccountRequest = std::function<void(std::string, std::string, std::string, ChatReply)>;
 class FriendshipManager final : public IM::IFriendshipManager {
 public:
+    void SetSelfAvatar(const std::string& url,ValueCallback<bool> cb) const override;
+    void WatchProfiles(const std::vector<std::string>& users,const std::string& cursor,ValueCallback<ProfilePage> cb) const override;
     using List = std::vector<IM::FriendInfo>;
     explicit FriendshipManager(AccountRequest request, ValueCallback<List> observer = {}, ChatPost chat = {})
         : request_(std::move(request)), observer_(std::move(observer)), chat_(std::move(chat)) {}
@@ -48,6 +52,7 @@ private:
 
 class MessageManager final : public IM::MessageManager {
 public:
+    void RevokeMessage(const std::string& id,ValueCallback<bool> cb) const override;
     explicit MessageManager(Transport transport, ChatPost queries = {})
         : IM::MessageManager(std::move(transport)), queries_(std::move(queries)) {}
     bool SupportsReadReceiptsFor(const std::string& id) const override { return id.rfind("mi_",0)==0; }
@@ -67,6 +72,9 @@ private:
 
 class GroupManager final : public IM::IGroupManager {
 public:
+    void InviteGroupMember(const std::string& group,const std::vector<std::string>& members,ValueCallback<bool> cb) const override;
+    void DismissGroup(const std::string& group,ValueCallback<bool> cb) const override;
+    void MuteGroupMember(const std::string& group,const std::string& peer,std::uint32_t seconds,ValueCallback<bool> cb) const override;
     explicit GroupManager(ChatPost post) : post_(std::move(post)) {}
     bool OwnsDirectoryEntry(const std::string& id) const override { return id.rfind("mig_",0)==0; }
     void GetJoinedGroupList(ValueCallback<std::vector<GroupInfo>> callback) const override;
@@ -81,6 +89,8 @@ private:
 
 class ConversationManager final : public IM::IConversationManager {
 public:
+    void SetPreferences(const std::string& peer,const std::string& group,std::optional<bool> pinned,std::optional<bool> muted,ValueCallback<bool> cb) const override;
+    void GetPreferences(ValueCallback<std::vector<RoomPreference>> cb) const override;
     explicit ConversationManager(ChatPost post) : post_(std::move(post)) {}
     void GetConversationList(const std::string& cursor, std::uint32_t count,
                              ValueCallback<Page<Conversation>> callback) const override;
@@ -103,6 +113,8 @@ void DownloadFile(ChatPost post, ChatTransfer transfer, const std::string& messa
 // event registry and publishes after a durable insert, never on a raw poll.
 class ChatClient final : public IM::IIMClient {
 public:
+    void Connect(const std::string& owner,ValueCallback<bool> cb) const override;
+    void Disconnect(ValueCallback<bool> cb) const override;
     struct Delivery {
         std::string ticket;
         ReceivedMessage message;

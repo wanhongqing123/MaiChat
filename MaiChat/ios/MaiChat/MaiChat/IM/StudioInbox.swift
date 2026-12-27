@@ -35,6 +35,23 @@ struct StudioRoster: Decodable, Sendable {
 @MainActor
 final class StudioInbox: ObservableObject {
     typealias Address = StudioSessionFrame.Address
+    // The SDK owns fragment validation, ordering and deduplication. The
+    // inbox persists that state with its authenticated input, including
+    // parts which have arrived before a connection or process restart.
+    struct Commentary: Codable {
+        let itemId: String
+        let seq: Int
+        let pieces: [String?]?
+        let text: String?
+    }
+    struct CommentaryChange: Decodable {
+        let entries: [Commentary]
+        let completed: String
+    }
+    struct Stamp: Codable {
+        var id = UUID()
+        var date = Date()
+    }
     struct Turn: Identifiable, Codable {
         var localID = UUID()
         var date = Date()
@@ -44,6 +61,37 @@ final class StudioInbox: ObservableObject {
         let input: String
         var status = "发送中"
         var response: String?
+        var longResultID: String?
+        var visibleResponse: String? {
+            guard let longResultID else { return response }
+            return stamps?[longResultID] == nil ? "正在接收长答复…" : nil
+        }
+        // Optional fields allow pre-commentary inbox archives to load.
+        var commentary: [Commentary]?
+        var stamps: [String:Stamp]?
+        var publicReplies: [(UUID,String,Date)] {
+            let items = (commentary ?? []).compactMap { item -> (UUID,String,Date)? in
+                guard let text = item.text, let stamp = stamps?[item.itemId] else { return nil }
+                return (stamp.id,text,stamp.date)
+            }
+            // Reorder late fragments only within their own request. The
+            // final answer stays last even when its frame arrived first.
+            let dates = items.map { min($0.2, replyDate ?? $0.2) }.sorted()
+            return zip(items,dates).map { ($0.0.0,$0.0.1,$0.1) }
+        }
+        mutating func mergeCommentary(_ event: String) -> Bool? {
+            guard let saved = try? JSONEncoder().encode(commentary ?? []),
+                  let raw = String(decoding:saved,as:UTF8.self).withCString({ maiim_studio_commentary($0,event) })
+            else { return nil }
+            defer { maiim_free(raw) }
+            guard let update = try? JSONDecoder().decode(CommentaryChange.self,from:Data(String(cString:raw).utf8))
+            else { return nil }
+            commentary = update.entries
+            if update.completed.isEmpty { return false }
+            if stamps == nil { stamps = [:] }
+            stamps?[update.completed] = Stamp()
+            return true
+        }
         var upload: StudioFile?
         var attachments: [SharedFile] = []
         var standalone = false
@@ -342,6 +390,13 @@ final class StudioInbox: ObservableObject {
         return indexOf(request,frame.from) != nil
     }
 
+    func storedProgress(_ frame: StudioSessionFrame) -> Bool {
+        guard frame.kind == "progress", let data = try? JSONSerialization.jsonObject(with: Data(frame.text.utf8)) as? [String:Any],
+              data["state"] as? String == "commentary" else { return true }
+        // A failed write is retried for this exact device before acknowledging.
+        return seen[frame.from]?.contains(frame.id) == true && save(frame.from.device)
+    }
+
     func confirmStored(_ address: Address) -> Bool {
         storageError == nil || save(address.device)
     }
@@ -390,7 +445,7 @@ final class StudioInbox: ObservableObject {
     }
 
     private func indexOf(_ id: String, _ addr: Address) -> Int? {
-        turns[addr]?.firstIndex { $0.id == id && $0.response == nil }
+        turns[addr]?.firstIndex { $0.id == id && !$0.standalone }
     }
 
     func receive(login: String, sender: String, frame: StudioSessionFrame) {
@@ -412,6 +467,15 @@ final class StudioInbox: ObservableObject {
             }
         default:
             guard let key = frame.replyTo, let index = indexOf(key, a) else { return }
+            if frame.kind == "progress", let data = try? JSONSerialization.jsonObject(with: Data(frame.text.utf8)) as? [String:Any],
+               data["state"] as? String == "commentary" {
+                guard var turn = turns[a]?[index], let complete = turn.mergeCommentary(frame.text) else { return }
+                turns[a]?[index] = turn
+                if complete && visible != a { unread[a, default: 0] += 1 }
+                seen[a,default:[]].insert(frame.id)
+                save(a.device)
+                return
+            }
             // 乱序的进度和重复结果都不能覆盖已经落库的终态。
             if turns[a]?[index].response != nil { return }
             switch frame.kind {
@@ -427,9 +491,12 @@ final class StudioInbox: ObservableObject {
                 turns[a]?[index].status = status
             case "result", "error":
                 turns[a]?[index].replyDate = Date()
+                let long = frame.kind == "result" && frame.id.range(of: "^end-final-[0-9a-f]{64}$", options: .regularExpression) != nil &&
+                    frame.text == "已完成（长答复见分段消息）"
+                if long { turns[a]?[index].longResultID = String(frame.id.dropFirst(4)) }
                 turns[a]?[index].response = frame.text
                 turns[a]?[index].status = frame.kind == "result" ? "已完成" : "失败"
-                if visible != a { unread[a, default: 0] += 1 }
+                if !long && visible != a { unread[a, default: 0] += 1 }
             default: return
             }
         }

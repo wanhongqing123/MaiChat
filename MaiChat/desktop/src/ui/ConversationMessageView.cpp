@@ -271,6 +271,7 @@ protected:
         actions.isCurrent = interactionGuardSnapshot();
         actions.reply = replyHandler_;
         actions.forward = forwardHandler_;
+        actions.recall = recallHandler_;
         actions.copy = [this] {
             if (hasSelection())
                 copySelection();
@@ -291,6 +292,7 @@ public:
     void setReplyHandler(std::function<void()> handler) {
         replyHandler_ = std::move(handler);
     }
+    void setRecallHandler(std::function<void()> handler) { recallHandler_=std::move(handler); }
     void setForwardHandler(std::function<void()> handler) {
         forwardHandler_ = std::move(handler);
     }
@@ -326,6 +328,7 @@ private:
     QAction* copyOriginalDataAction_ = nullptr;
     std::function<void()> replyHandler_;
     std::function<void()> forwardHandler_;
+    std::function<void()> recallHandler_;
 
     void updateContentHeight() {
         // 按**自己的宽度**量。原来这里有个 120 的下限（从 QTextBrowser
@@ -786,6 +789,7 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
         auto* markdownView = new ConversationMarkdownText(bubble);
         markdownView->setInteractionGuard(actionLease());
         text_ = markdownView;
+        markdownView->setRecallHandler(actions_.recall);
         if (actions_.reply) markdownView->setReplyHandler([this, quoted = message] { beginReplyTo(quoted); });
         if (actions_.forward)
             markdownView->setForwardHandler([this, forwarded = message] { openForwardDialog(forwarded); });
@@ -1078,6 +1082,7 @@ void ConversationMessageView::showMediaMenu(QWidget* source, const QPoint& posit
     ConversationMessageActions::Callbacks menu;
     menu.isCurrent = actionLease();
     menu.reply = actions_.reply;
+    menu.recall = actions_.recall;
     menu.forward = actions_.forward;
     const auto& message = presentation_.message;
     if (attachmentState_ != AttachmentState::Ready) {

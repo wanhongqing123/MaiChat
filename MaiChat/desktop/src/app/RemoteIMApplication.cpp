@@ -334,6 +334,8 @@ RemoteIMApplication::RemoteIMApplication(QString ownerUserId,
     }
     client_->setParent(this);
     // The host supplies lifecycle and persistence, never a provider name.
+    nativeChat_ = bool(bindings.post);
+    nativePost_ = bindings.post;
     DesktopIMSink sink;
     sink.generation = [this] { return connectionGeneration_; };
     sink.ready = [this] { return connectionReady(); };
@@ -352,6 +354,9 @@ RemoteIMApplication::RemoteIMApplication(QString ownerUserId,
     sink.custom = [this](const QString& peer, const QByteArray& data, DesktopIMSink::Commit done) {
         if (!connectionReady() || !customReceiver_ || !isAcceptedFriend(peer)) return done(false);
         customReceiver_(peer, data, std::move(done));
+    };
+    sink.recall = [this](const QString& id,const QString& group, DesktopIMSink::Commit done) {
+        applyRecall(id,group,std::move(done));
     };
     sink.directory = [this](const QList<RemoteIMGroup>& groups) {
         for (const auto& group : groups) mergeGroup(group);
@@ -890,7 +895,7 @@ int RemoteIMApplication::groupUnreadCount(const QString& groupId) const {
 }
 
 bool RemoteIMApplication::hasEarlierGroupMessages(const QString& groupId) const {
-    return groupHasEarlierLocal_.value(groupId.trimmed());
+    return groupHasEarlierLocal_.value(groupId.trimmed()) || !nativeBefore_.value(groupId.trimmed()).isEmpty();
 }
 
 bool RemoteIMApplication::hasLoadedGroupHistory(const QString& groupId) const {
@@ -946,6 +951,7 @@ void RemoteIMApplication::selectGroup(const QString& groupId) {
     selectedGroupId_ = id;
     if (supersedePreparation(pendingGroupHistory_, id)) discardGroupPreparation(id);
     loadRecentGroupHistory(id);
+    if (nativeChat_) syncNativeGroup(id,false);
     groupUnreadCounts_.remove(id);
     im_->Groups().MarkGroupRead(id.toStdString());
     emit groupsChanged();
@@ -989,6 +995,8 @@ void RemoteIMApplication::refreshGroups() {
                     return LocalMessagePersistenceResult{writer.removeGroup(id), false, {}};
                 });
                 ++self->groupHistoryEpochs_[group.groupId];
+                self->nativeBefore_.remove(group.groupId);
+                self->nativeLoading_.remove(group.groupId);
                 self->discardGroupPreparation(group.groupId);
                 self->groupMessages_.remove(group.groupId);
                 self->groupHistoryCursors_.remove(group.groupId);
@@ -1384,6 +1392,10 @@ void RemoteIMApplication::loadRecentGroupHistory(const QString& groupId) {
 
 void RemoteIMApplication::loadEarlierGroupMessages(const QString& groupId, HistoryPageCompletion completion,
                                                    std::shared_ptr<std::atomic_bool> canceled) {
+    if (nativeChat_ && !groupHasEarlierLocal_.value(groupId) && !nativeBefore_.value(groupId).isEmpty()) {
+        syncNativeGroup(groupId,true,std::move(completion),std::move(canceled));
+        return;
+    }
     readGroupHistory(groupId, std::move(completion), std::move(canceled), false);
 }
 
@@ -1915,6 +1927,39 @@ void RemoteIMApplication::connectToService(int sdkAppId, const QString& userSig)
     if (!self || self->connectionGeneration_ != generation || self->disconnecting_) return;
     drainIMHistoryFences();
     if (!self || self->connectionGeneration_ != generation || self->disconnecting_) return;
+    if (nativeChat_) {
+        // Ordinary MaiIM authenticates with the current account transport.
+        // Do not wait for a Tencent session or feed it a native credential.
+        im_->Connect(state_.ownerUserId().toStdString(), {
+            [self,generation](bool) {
+                if (!self || generation != self->connectionGeneration_ || self->disconnecting_) return;
+                self->nativeRetry_ = 0;
+                self->connected_ = true;
+                self->requestLocalMetadata();
+                emit self->connectionChanged(true);
+                if (!self || generation != self->connectionGeneration_) return;
+                self->refreshGroups();
+                if (!self || generation != self->connectionGeneration_) return;
+                self->refreshFriendList();
+                if (!self || generation != self->connectionGeneration_) return;
+                self->refreshNativePreferences();
+                if (self) self->watchNativeProfiles(generation);
+            },
+            [self,generation,sdkAppId](IM::SendError error,const std::string&) {
+                if (!self || generation != self->connectionGeneration_ || self->disconnecting_) return;
+                if (error != IM::SendError::Unavailable) {
+                    emit self->errorMessage(tr("当前账号无法连接 MaiIM"));
+                    return;
+                }
+                const int delay = 1000 << qMin(self->nativeRetry_, 4);
+                ++self->nativeRetry_;
+                QTimer::singleShot(delay,self,[self,generation,sdkAppId] {
+                    if (self && self->connectionGeneration_ == generation && !self->disconnecting_)
+                        self->connectToService(sdkAppId,{});
+                });
+            }});
+        return;
+    }
     client_->connectToService(sdkAppId, state_.ownerUserId(), userSig, [self, generation](bool ok, const QString& error) {
         if (!self) return;
         QMetaObject::invokeMethod(self, [self, generation, ok, error] {
@@ -1960,6 +2005,21 @@ void RemoteIMApplication::disconnectFromService(RemoteIMCompletion completion) {
     pendingMetadataBatches_.clear();
     drainIMHistoryFences();
     if (!self) return;
+    if (nativeChat_) {
+        // Invalidate the local generation immediately even if logout is offline.
+        im_->Disconnect({});
+        if (!self) return;
+        connected_ = disconnecting_ = false;
+        nativeRetry_ = 0;
+        ++preferenceGeneration_;
+        pinnedRooms_.clear(); mutedRooms_.clear(); onlinePeers_.clear();
+        nativeBefore_.clear(); nativeLoading_.clear();
+        auto callbacks = std::move(disconnectCallbacks_);
+        disconnectCallbacks_.clear();
+        emit connectionChanged(false);
+        for (auto& callback : callbacks) callback(true,{});
+        return;
+    }
     client_->disconnectFromService([self](bool ok, const QString& error) {
         if (!self) return;
         QMetaObject::invokeMethod(self, [self, ok, error] {
@@ -2153,6 +2213,21 @@ void RemoteIMApplication::updateAvatar(const QString &path,
                     return;
                 }
                 // 最后一刻在 SDK 所属 GUI 线程再次检查原账号；上传成功不等于资料已发布。
+                if (self->nativeChat_) {
+                    request->sdkDispatched = true;
+                    self->im_->Friends().SetSelfAvatar(uploaded.url.toStdString(), {
+                        [self,request,identityMatches,finish,url=uploaded.url](bool) {
+                            if (!self || request->finished) return;
+                            if (!identityMatches()) { finish({false, {}, QStringLiteral("identity_changed")}); return; }
+                            self->selfProfile_.avatarUrl = url;
+                            emit self->selfProfileChanged();
+                            if (self) finish({true,url,{}});
+                        },
+                        [self,request,finish](IM::SendError,const std::string&) {
+                            if (self && !request->finished) finish({false, {}, QStringLiteral("profile_update_failed")});
+                        }});
+                    return;
+                }
                 self->client_->setSelfAvatar(
                     uploaded.url,
                     [self, request, identityMatches, finish, url = uploaded.url](bool ok,
@@ -2281,6 +2356,7 @@ void RemoteIMApplication::refreshFriendList(bool changesOnly) {
                 if (self && self->connectionReady() && self->connectionGeneration_ == generation) {
                     QStringList profileIds = self->acceptedFriendIds_.values();
                     profileIds.sort();
+                    if (self->nativeChat_) return;
                     self->client_->refreshUserProfiles(profileIds);
                     if (!self || !self->connectionReady() || self->connectionGeneration_ != generation) return;
                     self->im_->Friends().RefreshFriendList();
@@ -3684,4 +3760,245 @@ void RemoteIMApplication::flushSessionReplies() {
                 });
         }
     });
+}
+
+// A subscription belongs to one login, just like the delivery cursor. Refresh
+// the contact list between snapshots so additions do not require a restart.
+void RemoteIMApplication::watchNativeProfiles(quint64 generation, std::string cursor) {
+    if (!nativeChat_ || generation != connectionGeneration_ || !connectionReady()) return;
+    const QPointer<RemoteIMApplication> self(this);
+    const auto owner=state_.ownerUserId();
+    QStringList peers=acceptedFriendIds_.values();
+    peers.sort();
+    peers.prepend(owner);
+    for (int offset=0;offset<peers.size();offset+=100) {
+        std::vector<std::string> ids;
+        for (const auto& id:peers.mid(offset,100)) ids.push_back(id.toStdString());
+        // One long poll plus bounded snapshots for larger directories.
+        im_->Friends().WatchProfiles(ids,offset ? "" : cursor,{
+            [self,generation,owner,offset](const IM::ProfilePage& page) {
+                if (!self || self->connectionGeneration_!=generation || !self->connectionReady()) return;
+                if (!offset) QTimer::singleShot(250,self,[self,generation,next=page.cursor] {
+                    if (self) self->watchNativeProfiles(generation,next);
+                });
+                bool changed=false;
+                for (const auto& person:page.profiles) {
+                    const auto id=QString::fromStdString(person.userID);
+                    const auto url=QString::fromStdString(person.avatarURL);
+                    if (id==owner) {
+                        if (!url.isEmpty() && self->selfProfile_.avatarUrl!=url) {
+                            self->selfProfile_.userId=owner;
+                            self->selfProfile_.avatarUrl=url;
+                            emit self->selfProfileChanged();
+                            if (!self || self->connectionGeneration_!=generation) return;
+                        }
+                        continue;
+                    }
+                    if (!self->acceptedFriendIds_.contains(id)) continue;
+                    if (person.online!=self->onlinePeers_.contains(id)) {
+                        if (person.online) self->onlinePeers_.insert(id);
+                        else self->onlinePeers_.remove(id);
+                        changed=true;
+                    }
+                    for (auto contact:self->state_.contacts()) {
+                        if (contact.userId!=id || url.isEmpty() || contact.avatarUrl==url) continue;
+                        contact.avatarUrl=url;
+                        self->state_.upsertContact(contact);
+                        self->persistContact(contact);
+                        changed=true;
+                        break;
+                    }
+                }
+                if (!offset && self && self->connectionReady()) self->refreshNativePreferences();
+                if (changed && self) emit self->stateChanged();
+            },
+            [self,generation,offset](IM::SendError,const std::string&) {
+                if (self && !offset) QTimer::singleShot(5000,self,[self,generation] {
+                    if (self) self->watchNativeProfiles(generation);
+                });
+            }
+        });
+    }
+}
+
+void RemoteIMApplication::refreshNativePreferences() {
+    const auto version=++preferenceGeneration_;
+    const auto gen=connectionGeneration_;
+    QPointer<RemoteIMApplication> self(this);
+    im_->Conversations().GetPreferences({[self,version,gen](const auto& rows) {
+        if (!self || version!=self->preferenceGeneration_ || gen!=self->connectionGeneration_) return;
+        QSet<QString> pin, mute;
+        for (const auto& item:rows) {
+            const auto room=QString::fromStdString(item.room);
+            if (item.pinned) pin.insert(room);
+            if (item.muted) mute.insert(room);
+        }
+        if (self->pinnedRooms_==pin && self->mutedRooms_==mute) return;
+        self->pinnedRooms_=pin;
+        self->mutedRooms_=mute;
+        emit self->stateChanged();
+    },{}});
+}
+
+void RemoteIMApplication::changePreference(const QString& id, bool group, bool pin) {
+    if (!nativeChat_ || !connectionReady()) return;
+    const auto room=(group ? QStringLiteral("group:") : QStringLiteral("direct:"))+id;
+    QPointer<RemoteIMApplication> self(this);
+    const auto gen=connectionGeneration_;
+    im_->Conversations().SetPreferences(group?"":id.toStdString(),group?id.toStdString():"",
+        pin?std::optional<bool>(!pinned(room)):std::nullopt, pin?std::nullopt:std::optional<bool>(!muted(room)),{
+            [self,gen](bool){if (self && self->connectionGeneration_==gen) self->refreshNativePreferences();},
+            [self,gen](IM::SendError,const std::string&) {
+                if (self && self->connectionGeneration_==gen) emit self->errorMessage(tr("会话设置未保存"));
+            }});
+}
+
+void RemoteIMApplication::recallNative(const QString& id,const QString& group) {
+    if (!nativeChat_ || !connectionReady() || !id.startsWith("mi_")) return;
+    const auto gen=connectionGeneration_;
+    QPointer<RemoteIMApplication> self(this);
+    im_->Messages().RevokeMessage(id.toStdString(), {
+        [self,gen,id,group](bool) {
+            if (self && self->connectionGeneration_==gen) self->applyRecall(id,group,{});
+        },
+        [self,gen](IM::SendError,const std::string&) {
+            if (self && self->connectionGeneration_==gen) emit self->errorMessage(tr("未能撤回消息，请检查网络和发送时间"));
+        }});
+}
+
+void RemoteIMApplication::applyRecall(const QString& id,const QString& group,std::function<void(bool)> saved) {
+    const auto gen=connectionGeneration_;
+    QPointer<RemoteIMApplication> self(this);
+    queuePrivateMutation([id,group](LocalMessageDatabase& writer){return writer.redactMessage(id,group);},
+        [self,gen,id,group,saved](const auto& result) {
+            if (!self || self->connectionGeneration_!=gen) return;
+            if (result.ok) {
+                if (group.isEmpty()) {
+                    self->state_.redactMessage(id);
+                    emit self->stateChanged();
+                } else {
+                    for (auto& row:self->groupMessages_[group]) if (row.id==id) {
+                        row.text=tr("消息已撤回");
+                        row.mediaPath.clear(); row.mediaKind.clear(); row.mediaName.clear(); row.durationSeconds=0;
+                    }
+                    emit self->groupsChanged();
+                }
+            }
+            if (saved) saved(result.ok);
+        });
+}
+
+// The desktop sends an explicitly selected image/file. No microphone or
+// second media uploader is introduced for group conversations.
+void RemoteIMApplication::sendGroupAttachment(const QString& group,const QString& path) {
+    if (!nativeChat_ || !connectionReady() || group.isEmpty() || group!=selectedGroupId_) return;
+    const QFileInfo file(path);
+    if (!file.isFile() || file.size()<1 || file.size()>20*1024*1024) {
+        emit errorMessage(tr("请选择不超过 20 MB 的文件"));
+        return;
+    }
+    const bool image=QStringList{"jpg","jpeg","png","gif","webp"}.contains(file.suffix().toLower());
+    auto draft=image?IM::IMessageManager::CreateImageMessage(path.toStdString()):
+        IM::IMessageManager::CreateFileMessage(path.toStdString(),file.fileName().toStdString());
+    draft.fileName=file.fileName().toStdString();
+    draft.sizeBytes=file.size();
+    const auto gen=connectionGeneration_;
+    const QPointer<RemoteIMApplication> self(this);
+    im_->Messages().SendMessage(std::move(draft),{},group.toStdString(),{
+        [self,gen,group,path,image](const IM::SendReceipt& receipt) {
+            if (!self || self->connectionGeneration_!=gen) return;
+            RemoteIMGroupMessage row;
+            row.id=QString::fromStdString(receipt.messageID);
+            row.senderId=self->state_.ownerUserId();
+            row.groupId=group;
+            row.fromSelf=true;
+            row.text=row.mediaName=QFileInfo(path).fileName();
+            row.mediaPath=path;
+            row.mediaKind=image?"image":"file";
+            row.createdAtMillis=receipt.timestampMillis;
+            self->ingestGroupMessages({row},false);
+        },
+        [self,gen](IM::SendError,const std::string&) {
+            if (self && self->connectionGeneration_==gen) emit self->errorMessage(tr("群附件未确认送达"));
+        },{}});
+}
+
+// Local pages still use their own ordered reader. A remote page has an opaque
+// cursor and is advanced only after its complete batch is persisted.
+void RemoteIMApplication::syncNativeGroup(const QString& group,bool earlier,HistoryPageCompletion done,
+                                           std::shared_ptr<std::atomic_bool> canceled) {
+    if (nativeLoading_.contains(group) || !connectionReady()) {
+        if (done) done(0,QStringLiteral("busy"));
+        return;
+    }
+    nativeLoading_.insert(group);
+    const auto gen=connectionGeneration_,epoch=groupHistoryEpochs_.value(group);
+    const auto owner=state_.ownerUserId();
+    const QPointer<RemoteIMApplication> self(this);
+    const auto current=[self,group,gen,epoch] {
+        return self && self->connectionGeneration_==gen && self->groupHistoryEpochs_.value(group)==epoch &&
+            self->connectionReady();
+    };
+    const auto finish=[self,group,current,done](int count,const QString& error) {
+        if (current()) self->nativeLoading_.remove(group);
+        if (self && done) done(count,error);
+    };
+    IM::HistoryOption query;
+    query.groupID=group.toStdString();
+    query.count=20;
+    if (earlier) query.before=nativeBefore_.value(group).toStdString();
+    im_->Messages().GetHistoryMessageList(query,{
+        [=](const IM::Page<IM::ReceivedMessage>& page) {
+            if (!current() || (canceled && canceled->load())) return finish(0,"canceled");
+            struct PageWork { QList<RemoteIMGroupMessage> rows; int remaining=1; bool failed=false; };
+            auto work=std::make_shared<PageWork>();
+            const auto next=QString::fromStdString(page.nextCursor);
+            auto completed=[=](bool ok) {
+                if (!ok) work->failed=true;
+                if (--work->remaining) return;
+                if (!current() || (canceled && canceled->load())) return finish(0,"canceled");
+                if (work->failed) return finish(0,"history_unavailable");
+                self->ingestGroupMessages(work->rows,false,[=](bool saved) {
+                    if (saved && current() && (earlier || !self->nativeBefore_.contains(group)))
+                        self->nativeBefore_[group]=next;
+                    finish(saved ? int(work->rows.size()) : 0,saved ? QString() : QStringLiteral("history_unavailable"));
+                },canceled);
+            };
+            for (const auto& item:page.items) {
+                if (item.groupID!=group.toStdString() || item.content.kind==IM::MessageKind::Custom) {
+                    work->failed=true; break;
+                }
+                RemoteIMGroupMessage row;
+                row.id=QString::fromStdString(item.messageID);
+                row.groupId=group;
+                row.senderId=QString::fromStdString(item.sender);
+                row.fromSelf=row.senderId==owner;
+                row.createdAtMillis=item.timestampMillis;
+                row.text=QString::fromStdString(item.content.text);
+                if (item.recalled) {
+                    ++work->remaining;
+                    self->applyRecall(row.id,group,completed);
+                } else if (item.fileEnvelope.empty()) work->rows.append(row);
+                else {
+                    const auto name=QString::fromStdString(item.content.fileName);
+                    const auto root=QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+                    if (root.isEmpty() || name.isEmpty() || name!=QFileInfo(name).fileName() || name=="." || name=="..") {
+                        work->failed=true; break;
+                    }
+                    row.mediaName=name;
+                    if (row.text.isEmpty()) row.text=name;
+                    row.mediaPath=root+"/ChatFiles/"+RemoteChatMedia::digest(owner.toUtf8()+'/'+row.id.toUtf8())+'/'+name;
+                    row.durationSeconds=int(item.content.duration);
+                    row.mediaKind=item.content.kind==IM::MessageKind::Sound?"voice":item.content.kind==IM::MessageKind::Image?
+                        "image":item.content.kind==IM::MessageKind::Video?"video":"file";
+                    ++work->remaining;
+                    MaiIM::DownloadFile(self->nativePost_,RemoteChatMedia::objects(self),item.fileEnvelope,
+                        row.mediaPath.toStdString(),[work,completed,row](bool ok) {
+                            if (ok) work->rows.append(row);
+                            completed(ok);
+                        });
+                }
+            }
+            completed(true);
+        },[finish](auto,const auto&){finish(0,"history_unavailable");}});
 }

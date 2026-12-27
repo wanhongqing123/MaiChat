@@ -35,6 +35,14 @@ public:
         }
     }
 
+    void Connect(const std::string& owner, IM::ValueCallback<bool> cb) const override {
+        if (native_) native_->Connect(owner, std::move(cb));
+        else IM::unsupported(cb);
+    }
+    void Disconnect(IM::ValueCallback<bool> cb) const override {
+        if (native_) native_->Disconnect(std::move(cb));
+        else IM::unsupported(cb);
+    }
     IM::IMessageManager& Messages() override { return native_ ? native_->Messages() : *messages_; }
     IM::IGroupManager& Groups() override { return native_ ? native_->Groups() : static_cast<IM::IGroupManager&>(*this); }
     IM::IConversationManager& Conversations() override {
@@ -203,6 +211,10 @@ inline void DesktopIMClient::pollChat(QString cursor) {
                     self->sink_.owner() != owner) return;
                 self->native_->SettleDelivery(delivery.toStdString(), ok);
             };
+            if (message.recalled) {
+                self->sink_.recall(id,group,settle);
+                continue;
+            }
             // A custom control message never becomes human text, including
             // when this client cannot resolve a matching application handler.
             if (draft.kind == IM::MessageKind::Custom && group.isEmpty() &&
@@ -210,7 +222,7 @@ inline void DesktopIMClient::pollChat(QString cursor) {
                 self->sink_.custom(sender, content.toUtf8(), settle);
                 continue;
             }
-            if (group.isEmpty() && !item.media.empty() && !RemoteDesktopSignals::isSignalText(content)) {
+            if (!item.media.empty() && !RemoteDesktopSignals::isSignalText(content)) {
                 if (self->chatDownloads_.contains(delivery)) continue;
                 const auto name = QString::fromStdString(draft.fileName);
                 if (name.isEmpty() || name != QFileInfo(name).fileName() || name == "." || name == "..") continue;
@@ -224,6 +236,16 @@ inline void DesktopIMClient::pollChat(QString cursor) {
                         if (!self) return;
                         self->chatDownloads_.remove(delivery);
                         if (!ok || generation != self->sink_.generation() || !self->sink_.ready()) return settle(false);
+                        if (!group.isEmpty()) {
+                            RemoteIMGroupMessage m;
+                            m.id=id; m.groupId=group; m.senderId=sender; m.createdAtMillis=created;
+                            m.mediaPath=path; m.mediaName=name; m.durationSeconds=int(draft.duration);
+                            m.mediaKind=draft.kind==IM::MessageKind::Image?"image":draft.kind==IM::MessageKind::Sound?"voice":
+                                        draft.kind==IM::MessageKind::Video?"video":"file";
+                            m.text=content.trimmed().isEmpty() ? name : content;
+                            self->sink_.group(m,settle);
+                            return;
+                        }
                         RemoteIMMessage row;
                         row.id = id;
                         row.fromUserId = sender;

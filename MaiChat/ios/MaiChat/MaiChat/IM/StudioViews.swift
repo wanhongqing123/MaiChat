@@ -167,7 +167,8 @@ extension StudioInbox {
                         attachment.info.kind == "image" ? "[图片]" : "[文件] " + attachment.info.name
                     include(attachment.date, label)
                 }
-                if let result = turn.response { include(turn.replyDate ?? turn.date, result) }
+                for (_,text,date) in turn.publicReplies { include(date,text) }
+                if let result = turn.visibleResponse { include(turn.replyDate ?? turn.date, result) }
             }
             guard let (date, text) = latest else { return nil }
             let computer = friend.device.deviceName.isEmpty ? friend.device.platform : friend.device.deviceName
@@ -385,7 +386,8 @@ private struct StudioConversationView: View {
                 let suffix = item.file == nil ? "\n" + (item.error ?? "正在下载 " + item.info.name) : ""
                 append(item.localID, item.text + suffix, item.date, item.file)
             }
-            if let result = turn.response { append(turn.replyID, result, turn.replyDate ?? turn.date, nil) }
+            for (id,text,date) in turn.publicReplies { append(id,text,date,nil) }
+            if let result = turn.visibleResponse { append(turn.replyID, result, turn.replyDate ?? turn.date, nil) }
         }
         return rows.sorted { $0.createdAt < $1.createdAt }
     }

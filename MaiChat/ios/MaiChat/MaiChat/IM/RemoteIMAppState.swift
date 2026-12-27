@@ -198,6 +198,14 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     private let settingsStore: LocalSettingsStore
     // Capture before login and retain across credential/session changes.
     private let messageManager: any IIMClient
+    var nativeChat: Bool { messageManager.deliversPresenceWithInbox }
+    @Published private(set) var pinnedRooms = Set<String>()
+    @Published private(set) var mutedRooms = Set<String>()
+    private var nativeReconnect: Task<Void,Never>?
+    private var nativeRetries = 0
+    private var nativeGroupBefore: [String:String] = [:]
+    private var nativeGroupLoading = Set<String>()
+    private var nativeGroupLoaded = Set<String>()
     let sessionSharing: SessionSharing?
     private var chatPollTask: Task<Void, Never>?
     private let workstation: any WorkstationChannel
@@ -802,7 +810,13 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                 throw MaiChatAvatarError.accountChanged
             }
             do {
-                try await client.setSelfAvatar(url: url, expectedUserID: userID, request: request)
+                if nativeChat {
+                    guard request.beginSDKMutation() else { throw CancellationError() }
+                    try await accountAuth.changeChat("set-avatar",fields:["avatar_url":url])
+                    request.confirmSDKMutation()
+                } else {
+                    try await client.setSelfAvatar(url: url, expectedUserID: userID, request: request)
+                }
             } catch is CancellationError { throw CancellationError() }
             catch { throw MaiChatAvatarError.sdkRejected }
             guard request.wasConfirmedBySDK else { throw MaiChatAvatarError.sdkRejected }
@@ -1341,6 +1355,10 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
 
     private func resetAccountPresentation(userID: String, saved: StoredRemoteIMSettings?) {
         accountRebuildRequestGeneration &+= 1
+        nativeReconnect?.cancel()
+        nativeRetries = 0
+        pinnedRooms = []; mutedRooms = []
+        nativeGroupBefore = [:]; nativeGroupLoading = []; nativeGroupLoaded = []
         historyAccountGeneration &+= 1
         profileFetchGeneration += 1
         profileRefreshUserIDsInFlight.removeAll()
@@ -1437,18 +1455,27 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                 userID: cleanMasterUserID
             )
             let identity = remoteDiagnosticsIdentity
-            guard let credential = try await accountAuth.credentialIfAvailable(
-                expectedUserID: cleanMasterUserID
-            ) else { throw MaiChatAuthError.sessionExpired }
-            guard credential.sdkAppId == sdkAppID else {
-                throw MaiChatAuthError.invalidServerResponse
+            if nativeChat {
+                // Keep the existing local history namespace without signing in
+                // to the platform IM SDK. Authentication belongs to the account.
+                try await accountAuth.connectChat(owner: cleanMasterUserID)
+                guard identity == remoteDiagnosticsIdentity, connectionState == .connecting else { return }
+                nativeRetries = 0
+                nativeReconnect?.cancel()
+            } else {
+                guard let credential = try await accountAuth.credentialIfAvailable(
+                    expectedUserID: cleanMasterUserID
+                ) else { throw MaiChatAuthError.sessionExpired }
+                guard credential.sdkAppId == sdkAppID else {
+                    throw MaiChatAuthError.invalidServerResponse
+                }
+                guard remoteDiagnosticsIdentity == identity else { return }
+                try await client.connect(
+                    sdkAppID: sdkAppID,
+                    userID: cleanMasterUserID,
+                    userSig: credential.userSig
+                )
             }
-            guard remoteDiagnosticsIdentity == identity else { return }
-            try await client.connect(
-                sdkAppID: sdkAppID,
-                userID: cleanMasterUserID,
-                userSig: credential.userSig
-            )
             connectionState = .connected
             profileFetchGeneration += 1
             profileRefreshUserIDsInFlight.removeAll()
@@ -1487,6 +1514,19 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                 hasUnifiedAccount = false
                 hasCompletedInitialLogin = false
             }
+            if nativeChat, hasUnifiedAccount {
+                let epoch = accountAuthenticationGeneration
+                let delay = 1 << min(nativeRetries,4)
+                nativeRetries += 1
+                nativeReconnect?.cancel()
+                nativeReconnect = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                    guard let self, self.accountAuthenticationGeneration == epoch,
+                          self.hasUnifiedAccount, self.connectionState == .failed else { return }
+                    self.nativeReconnect = nil
+                    await self.connect()
+                }
+            }
             let errorValue = error as NSError
             logIM(
                 level: .error,
@@ -1524,7 +1564,12 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         logIM(level: .info, event: "disconnect-start", userID: masterUserID)
         await remoteDesktop.stop(cause: "im-disconnect")
         stopAllActivity()
-        await client.disconnect()
+        nativeReconnect?.cancel()
+        nativeRetries = 0
+        if nativeChat {
+            connectionState = .disconnected
+            await accountAuth.disconnectChat()
+        } else { await client.disconnect() }
         presenceStatusByUserID = [:]
         pendingFriendRequests = []
         downloadingVideoKeys = []
@@ -2090,6 +2135,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         guard groups.contains(where: { $0.groupID == cleanGroupID }) else { return }
         chatState.selectGroup(groupID: cleanGroupID)
         visibleGroupMessageLimitByID[cleanGroupID] = messagePageSize
+        if nativeChat { Task { await syncGroupPage(cleanGroupID, earlier:false) } }
         unreadCountByGroupID[cleanGroupID] = nil
 #if targetEnvironment(simulator)
         if groupUIFixtureMode { return }
@@ -2158,6 +2204,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
 
     func hasEarlierGroupMessages(groupID: String) -> Bool {
         guard groups.contains(where: { $0.groupID == groupID }) else { return false }
+        if nativeChat && nativeGroupBefore[groupID] != nil { return true }
         return chatState.messages(inGroup: groupID).count > (visibleGroupMessageLimitByID[groupID] ?? messagePageSize) ||
             groupHistoryStateByID[groupID]?.hasEarlierMessages == true
     }
@@ -2292,6 +2339,10 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         if cached > visible {
             visibleGroupMessageLimitByID[groupID] = min(cached, visible + messagePageSize)
             objectWillChange.send()
+            return
+        }
+        if nativeChat && nativeGroupBefore[groupID] != nil {
+            await syncGroupPage(groupID,earlier:true)
             return
         }
         let identity = remoteDiagnosticsIdentity
@@ -3836,7 +3887,8 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             totalUnreadCount: totalUnreadCount
         )
         notifications.updateBadgeCount(badgeCount)
-        guard RemoteIMNewMessageNotificationPolicy.shouldNotify(
+        guard !mutedRooms.contains("direct:"+userID),
+              RemoteIMNewMessageNotificationPolicy.shouldNotify(
             wasInserted: wasInserted,
             isApplicationActive: isApplicationActive,
             incomingUserID: userID,
@@ -4719,9 +4771,20 @@ extension RemoteIMAppState {
             },
             accountTag: { [weak self] in self?.remoteDiagnosticsAccountTag ?? "" },
             contacts: { [weak self] in self?.chatState.contacts.map(\.userID) ?? [] },
-            presence: { [weak self] updates in
+            snapshot: { [weak self] snapshot in
                 guard let self, self.accountAuthenticationGeneration == generation else { return }
-                self.applyPresenceStatusUpdates(updates)
+                self.applyPresenceStatusUpdates(snapshot.status)
+                for (id,url) in snapshot.profiles where !url.isEmpty &&
+                    (id == self.masterUserID || self.acceptedFriendIMIDs.contains(id)) &&
+                    url.hasPrefix("https://ichat.life/maichat/avatars/") {
+                    let profile=self.profile(for:id)
+                    guard profile.avatarURL != url else { continue }
+                    self.userProfileByUserID[id] = .init(userID:id,displayName:profile.displayName,avatarURL:url)
+                }
+            },
+            preferences: { [weak self] rows in
+                guard let self,self.accountAuthenticationGeneration == generation else { return }
+                self.applyChatPreferences(rows)
             },
             contains: { [weak self] id in
                 guard let self, self.accountAuthenticationGeneration == generation else { throw CancellationError() }
@@ -4748,6 +4811,15 @@ extension RemoteIMAppState {
             else { return false }
         }
         switch event {
+        case .recall:
+            return try await persistRecall(id)
+        case .groupMedia(let message):
+            let previous = chatState.messages.count
+            chatState.mergeMessages([message])
+            enqueueHistoryUpsert(message)
+            if previous != chatState.messages.count && visibleGroupID != group {
+                unreadCountByGroupID[group, default:0] += 1
+            }
         case .text(let item): await receive(item)
         case .group(let item): await receive(item)
         case .image(let item): await receive(item)
@@ -4777,5 +4849,123 @@ extension RemoteIMAppState {
             guard let self, self.accountAuthenticationGeneration == generation else { return }
             try? await self.messageManager.markRead(peer: peer, group: group, through: id)
         }
+    }
+}
+
+// These actions use the selected account channel and the ordinary history
+// writer. Late responses from a previous account must not mutate this one.
+extension RemoteIMAppState {
+    private func applyChatPreferences(_ rows: [MaiChatAuthClient.ChatPreference]) {
+        let pins = Set(rows.filter(\.pinned).map(\.room))
+        let quiet = Set(rows.filter(\.muted).map(\.room))
+        if pins != pinnedRooms { pinnedRooms = pins }
+        if quiet != mutedRooms { mutedRooms = quiet }
+    }
+
+    func changePreference(_ room: String, pin: Bool) async {
+        guard nativeChat, connectionState == .connected else { return }
+        let epoch = accountAuthenticationGeneration
+        let group = room.hasPrefix("group:")
+        let peer = String(room.dropFirst(group ? 6 : 7))
+        guard group || room.hasPrefix("direct:") else { return }
+        do {
+            try await accountAuth.changeChat("set-preferences", fields: [group ? "group_id" : "receiver":peer],
+                flags: pin ? ["pinned":!pinnedRooms.contains(room)] : ["muted":!mutedRooms.contains(room)])
+            guard epoch == accountAuthenticationGeneration else { return }
+            let rows = try await accountAuth.chatPreferences()
+            if epoch == accountAuthenticationGeneration { applyChatPreferences(rows) }
+        } catch { if epoch == accountAuthenticationGeneration { showTransientError("会话设置未保存") } }
+    }
+
+    private func persistRecall(_ id: String) async throws -> Bool {
+        let epoch = accountAuthenticationGeneration
+        guard id.hasPrefix("mi_"), await flushHistoryPersistence(), epoch == accountAuthenticationGeneration else { return false }
+        try await historyPersistence.redact(remoteID:id,sdkAppID:chatHistorySDKAppID,owner:chatState.ownerUserID)
+        guard epoch == accountAuthenticationGeneration else { return false }
+        chatState.redactChatMessage(remoteID:id)
+        mediaFileRevision &+= 1
+        return true
+    }
+
+    func recallMessage(_ message: RemoteIMMessage) async {
+        guard nativeChat, message.fromUserID == chatState.ownerUserID,
+              let id = message.remoteID, id.hasPrefix("mi_") else { return }
+        let epoch = accountAuthenticationGeneration
+        do {
+            try await accountAuth.changeChat("recall",fields:["id":id])
+            guard epoch == accountAuthenticationGeneration else { return }
+            if try await !persistRecall(id) { showTransientError("撤回已提交，等待同步") }
+        } catch { if epoch == accountAuthenticationGeneration { showTransientError("未能撤回，请检查网络和发送时间") } }
+    }
+
+    func groupMembers(_ group: String) async -> [String] {
+        let epoch = accountAuthenticationGeneration
+        guard nativeChat, let ids = try? await accountAuth.chatMembers(group),
+              epoch == accountAuthenticationGeneration else { return [] }
+        return ids
+    }
+
+    func manageGroup(_ group: String, action: String, peer: String? = nil, seconds: Int? = nil) async -> Bool {
+        guard nativeChat, groups.contains(where: {$0.groupID == group}) else { return false }
+        let epoch = accountAuthenticationGeneration
+        var fields = ["group_id":group]
+        if let peer { fields["member"] = peer }
+        do {
+            try await accountAuth.changeChat(action,fields:fields,seconds:seconds)
+            guard epoch == accountAuthenticationGeneration else { return false }
+            await refreshJoinedGroups()
+            return true
+        } catch {
+            if epoch == accountAuthenticationGeneration { showTransientError("群设置未更新，请检查网络和群权限") }
+            return false
+        }
+    }
+
+    private func syncGroupPage(_ group: String, earlier: Bool) async {
+        guard nativeChat, connectionState == .connected, !nativeGroupLoading.contains(group),
+              groups.contains(where: { $0.groupID == group }) else { return }
+        let epoch = accountAuthenticationGeneration, owner = chatState.ownerUserID
+        nativeGroupLoading.insert(group)
+        defer { if epoch == accountAuthenticationGeneration { nativeGroupLoading.remove(group) } }
+        do {
+            let page = try await accountAuth.groupPage(group,before:earlier ? nativeGroupBefore[group] : nil)
+            for item in page.messages.reversed() {
+                guard epoch == accountAuthenticationGeneration, groups.contains(where: { $0.groupID == group })
+                else { return }
+                if item.recalled == true { _ = try await persistRecall(item.id); continue }
+                if try await historyPersistence.containsMessage(remoteID:item.id,sdkAppID:chatHistorySDKAppID,ownerUserID:owner) { continue }
+                guard epoch == accountAuthenticationGeneration else { return }
+                let row = try await accountAuth.groupRecord(item,owner:owner)
+                guard epoch == accountAuthenticationGeneration, groups.contains(where: { $0.groupID == group }),
+                      !chatState.messages.contains(where: { $0.remoteID == item.id }) else { continue }
+                chatState.mergeMessages([row])
+                enqueueHistoryUpsert(row)
+            }
+            guard epoch == accountAuthenticationGeneration else { return }
+            if earlier || !nativeGroupLoaded.contains(group) {
+                nativeGroupBefore[group] = page.more ? page.next_cursor : nil
+                nativeGroupLoaded.insert(group)
+            }
+            if earlier { visibleGroupMessageLimitByID[group,default:messagePageSize] += page.messages.count }
+            objectWillChange.send()
+        } catch {
+            if epoch == accountAuthenticationGeneration { showTransientError("群历史同步失败，可重新进入重试") }
+        }
+    }
+
+    func sendGroupAttachment(_ url: URL, group: String) async {
+        guard nativeChat, selectedGroupID == group, connectionState == .connected else { return }
+        let epoch = accountAuthenticationGeneration
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        let image = ["jpg","jpeg","png","webp","gif"].contains(url.pathExtension.lowercased())
+        let payload: ConversationPayload = image ?
+            .image(.init(fileURL:url,width:nil,height:nil,sizeBytes:nil),nil,false) :
+            .file(.init(fileURL:url,fileName:url.lastPathComponent,mimeType:"application/octet-stream",sizeBytes:nil),nil,false)
+        do {
+            _ = try await accountAuth.sendChat(id:UUID(),to:group,payload:payload,inGroup:true)
+            guard epoch == accountAuthenticationGeneration else { return }
+            await syncGroupPage(group,earlier:false)
+        } catch { if epoch == accountAuthenticationGeneration { showTransientError("群附件未确认送达") } }
     }
 }

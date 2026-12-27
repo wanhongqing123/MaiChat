@@ -494,6 +494,7 @@ struct RootView: View {
                 self.pendingCreatedGroup = nil
             }
         }
+        .onChange(of: systemNotificationCenter.chatRouteRevision) { _ in selectedTab = .messages }
         .onChange(of: systemNotificationCenter.sessionRouteRevision) { _ in openAssistant() }
         .onChange(of: systemNotificationCenter.pendingRouteRevision) { _ in
             schedulePendingNotificationRoute(sceneIsActive: scenePhase == .active)

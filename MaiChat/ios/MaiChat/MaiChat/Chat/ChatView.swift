@@ -1153,6 +1153,13 @@ private enum ConversationListItem: Identifiable {
     case group(RemoteIMGroup)
     case studio(StudioRecent)
 
+    var room: String? {
+        switch self {
+        case let .contact(contact): return "direct:" + contact.userID
+        case let .group(group): return "group:" + group.groupID
+        case .studio: return nil
+        }
+    }
     var id: String {
         switch self {
         case let .contact(contact): return "contact:\(contact.userID)"
@@ -1188,8 +1195,10 @@ private struct ConversationListView: View {
                         } else {
                             ForEach(conversations) { item in
                                 switch item {
-                                case let .contact(contact): conversationButton(contact)
-                                case let .group(group): groupConversationButton(group)
+                                case let .contact(contact):
+                                    conversationButton(contact).modifier(ChatPreferenceActions(room:"direct:"+contact.userID))
+                                case let .group(group):
+                                    groupConversationButton(group).modifier(ChatPreferenceActions(room:"group:"+group.groupID))
                                 case let .studio(recent): studioButton(recent)
                                 }
                             }
@@ -1361,12 +1370,33 @@ private struct ConversationListView: View {
                 appState.chatState.latestMessage(inGroup: group.groupID)?.createdAt ?? .distantPast
         }
         return items.sorted { left, right in
+            let lp = appState.pinnedRooms.contains(left.room ?? "")
+            let rp = appState.pinnedRooms.contains(right.room ?? "")
+            if lp != rp { return lp }
             let leftDate = dates[left.id] ?? .distantPast
             let rightDate = dates[right.id] ?? .distantPast
             return leftDate == rightDate ? left.id < right.id : leftDate > rightDate
         }
     }
 
+}
+
+private struct ChatPreferenceActions: ViewModifier {
+    @EnvironmentObject private var state: RemoteIMAppState
+    let room: String
+    @ViewBuilder func body(content: Content) -> some View {
+        if state.nativeChat {
+            content.swipeActions(edge:.leading,allowsFullSwipe:false) {
+                Button(state.pinnedRooms.contains(room) ? "取消置顶" : "置顶") {
+                    Task { await state.changePreference(room,pin:true) }
+                }.tint(.blue)
+                Button(state.mutedRooms.contains(room) ? "关闭免打扰" : "免打扰") {
+                    Task { await state.changePreference(room,pin:false) }
+                }.tint(.gray)
+            }
+            .accessibilityHint("右滑设置置顶和免打扰")
+        } else { content }
+    }
 }
 
 private struct GroupConversationRow: View {
@@ -1415,6 +1445,8 @@ private struct GroupConversationRow: View {
 }
 
 private struct GroupChatDetailView: View {
+    @State private var selectingFile = false
+    @State private var showingMembers = false
     let group: RemoteIMGroup
     @Binding var activeGroup: RemoteIMGroup?
     @EnvironmentObject private var appState: RemoteIMAppState
@@ -1460,6 +1492,12 @@ private struct GroupChatDetailView: View {
             },
             row: { message in
                 GroupChatMessageRow(message: message, senderName: appState.profile(for: message.fromUserID).displayName)
+                    .contextMenu {
+                        if appState.nativeChat, message.direction == .outgoing,
+                           message.remoteID?.hasPrefix("mi_") == true, message.text != "消息已撤回" {
+                            Button("撤回",role:.destructive) { Task { await appState.recallMessage(message) } }
+                        }
+                    }
             },
             footer: { EmptyView() },
             overlay: { _ in
@@ -1503,6 +1541,14 @@ private struct GroupChatDetailView: View {
                     .foregroundStyle(AppAppearance.secondary)
             }
             Spacer()
+            if appState.nativeChat {
+                Button { showingMembers = true } label: {
+                    Image(systemName:"person.2").frame(width:44,height:44)
+                }.accessibilityLabel("群管理")
+                .sheet(isPresented:$showingMembers) {
+                    NativeGroupMembers(group:group) { activeGroup = nil }
+                }
+            }
         }
         .foregroundStyle(AppAppearance.text)
         .padding(.horizontal, 10)
@@ -1514,6 +1560,14 @@ private struct GroupChatDetailView: View {
 
     private var composer: some View {
         HStack(alignment: .bottom, spacing: 10) {
+            if appState.nativeChat {
+                Button { selectingFile = true } label: { Image(systemName:"paperclip").frame(width:40,height:44) }
+                    .accessibilityLabel("发送群附件")
+                    .fileImporter(isPresented:$selectingFile,allowedContentTypes:[.data]) { result in
+                        guard case let .success(url) = result else { return }
+                        Task { await appState.sendGroupAttachment(url,group:group.groupID) }
+                    }
+            }
             TextField("发送文字消息", text: $draft, axis: .vertical)
                 .lineLimit(1...4)
                 .font(AppTypography.body)
@@ -1562,17 +1616,44 @@ private struct GroupChatDetailView: View {
     }
 }
 
+// Group and private timelines project the same verified attachment types.
+private func applyIMMedia(_ message: RemoteIMMessage,to value: inout ConversationMessagePresentation) {
+        if let media = message.videoAttachment {
+            value.content = .media(.init(kind: .video, state: .ready, path: media.localPath,
+                bytes: media.sizeBytes, width: media.width, height: media.height,
+                durationSeconds: media.durationSeconds, coverPath: media.coverPath, captionAbove: message.captionAbove))
+        } else if let media = message.imageAttachment {
+            value.content = .media(.init(kind: .image, state: .ready, path: media.localFilePath,
+                bytes: media.sizeBytes.map(Int64.init), width: media.width, height: media.height, captionAbove: message.captionAbove))
+        } else if let media = message.fileAttachment {
+            value.content = .media(.init(kind: .file, state: .ready, path: media.localFilePath, name: media.fileName,
+                mimeType: media.mimeType, bytes: media.sizeBytes.map(Int64.init), captionAbove: message.captionAbove))
+        } else if let media = message.voiceAttachment {
+            value.content = .media(.init(kind: .audio, state: .ready, path: media.localFilePath,
+                durationSeconds: media.durationSeconds, captionAbove: message.captionAbove))
+        }
+}
+
 private struct GroupChatMessageRow: View {
+    @State private var preview: URL?
     let message: RemoteIMMessage
     let senderName: String
 
     var body: some View {
         // 群聊沿用纯文本选择、成员名与发送状态。气泡边距和正文由通用渲染器排版。
         let outgoing = message.direction == .outgoing
-        let value = ConversationMessagePresentation(
+        let value = groupPresentation(outgoing)
+        return groupBody(value,outgoing)
+    }
+    private func groupPresentation(_ outgoing: Bool) -> ConversationMessagePresentation {
+        var value = ConversationMessagePresentation(
             id: message.id.uuidString, messageID: message.remoteID ?? message.id.uuidString,
             outgoing: outgoing, text: message.text, originalText: message.text,
             timestamp: RemoteIMTimestampTextPolicy.displayText(for: message.createdAt))
+        applyIMMedia(message,to:&value)
+        return value
+    }
+    private func groupBody(_ value:ConversationMessagePresentation,_ outgoing:Bool) -> some View {
         VStack(alignment: outgoing ? .trailing : .leading, spacing: 5) {
             if !outgoing {
                 Text(senderName)
@@ -1582,8 +1663,13 @@ private struct GroupChatMessageRow: View {
                     .padding(.leading, MessageBubbleMetrics.textHorizontalInset)
             }
             ConversationMessageView(value: value,
-                actions: ConversationMessageActions(bindingID: value.id, isCurrent: { true }),
+                actions: ConversationMessageActions(bindingID: value.id, isCurrent: { true },
+                    mediaOwnerID:"group/" + (message.groupID ?? ""),
+                    previewImage: { _,_,_,_ in if let path=message.imageAttachment?.localFilePath { preview=URL(fileURLWithPath:path) } },
+                    previewVideo: { if let path=message.videoAttachment?.localPath { preview=URL(fileURLWithPath:path) } },
+                    previewFile: { if let path=message.fileAttachment?.localFilePath { preview=URL(fileURLWithPath:path) } }),
                 toolState: .constant(.init()), literalText: true)
+                .quickLookPreview($preview)
             if message.status == .pending || message.status == .failed {
                 Text(message.status == .pending ? "发送中" : "发送失败")
                     .font(AppTypography.metadata)
@@ -2467,7 +2553,13 @@ private struct ChatDetailView: View {
                     report: {
                         reportingMessage = messageActionTarget.message
                         self.messageActionTarget = nil
-                    }
+                    },
+                    recall: appState.nativeChat && messageActionTarget.message.direction == .outgoing &&
+                        messageActionTarget.message.remoteID?.hasPrefix("mi_") == true &&
+                        messageActionTarget.message.text != "消息已撤回" ? {
+                            self.messageActionTarget = nil
+                            Task { await appState.recallMessage(messageActionTarget.message) }
+                        } : nil
                 )
                 .transition(.opacity)
                 .zIndex(30)
@@ -3851,20 +3943,8 @@ private struct MessageBubbleView: View {
         if let quote = message.quote {
             value.quote = .init(targetID: quote.messageID, sender: quote.senderID, digest: quote.digest)
         }
-        if let media = message.videoAttachment {
-            value.content = .media(.init(kind: .video, state: .ready, path: media.localPath,
-                bytes: media.sizeBytes, width: media.width, height: media.height,
-                durationSeconds: media.durationSeconds, coverPath: media.coverPath, captionAbove: message.captionAbove))
-        } else if let media = message.imageAttachment {
-            value.content = .media(.init(kind: .image, state: .ready, path: media.localFilePath,
-                bytes: media.sizeBytes.map(Int64.init), width: media.width, height: media.height, captionAbove: message.captionAbove))
-        } else if let media = message.fileAttachment {
-            value.content = .media(.init(kind: .file, state: .ready, path: media.localFilePath, name: media.fileName,
-                mimeType: media.mimeType, bytes: media.sizeBytes.map(Int64.init), captionAbove: message.captionAbove))
-        } else if let media = message.voiceAttachment {
-            value.content = .media(.init(kind: .audio, state: .ready, path: media.localFilePath,
-                durationSeconds: media.durationSeconds, captionAbove: message.captionAbove))
-        } else if let request = message.approvalRequest {
+        applyIMMedia(message,to:&value)
+        if let request = message.approvalRequest {
             let state: ConversationMessagePresentation.Permission.State
             switch approvalDecisionState {
             case .available: state = .available
@@ -3960,6 +4040,7 @@ struct MessageActionDialog: View {
     let canReport: Bool
     let report: (() -> Void)?
     var copyRaw: (() -> Void)? = nil
+    var recall: (() -> Void)? = nil
 
     var body: some View {
         GeometryReader { geometry in
@@ -3992,6 +4073,7 @@ struct MessageActionDialog: View {
                         if let forward { actionButton(title: "转发", systemImage: "arrowshape.turn.up.right", action: forward) }
                         if let copyAll { actionButton(title: "复制", systemImage: "doc.on.doc", action: copyAll) }
                         if let copyRaw { actionButton(title: "原文", systemImage: "doc.text", action: copyRaw) }
+                        if let recall { actionButton(title:"撤回",systemImage:"arrow.uturn.backward",action:recall) }
                         if canReport, let report {
                             actionButton(
                                 title: "举报",
@@ -7776,5 +7858,71 @@ private struct PressToTalkButton: View {
     private var borderColor: Color {
         if isCancelling { return AppAppearance.danger }
         return isPressing ? AppAppearance.accent : RemoteIMStyle.border
+    }
+}
+
+// Membership and permissions are confirmed by the current group directory.
+private struct NativeGroupMembers: View {
+    let group: RemoteIMGroup
+    let leave: () -> Void
+    @EnvironmentObject private var state: RemoteIMAppState
+    @Environment(\.dismiss) private var dismiss
+    @State private var ids = [String]()
+    @State private var busy = false
+    @State private var confirmation = ""
+    @State private var failure = false
+    var body: some View {
+        NavigationStack {
+            List {
+                if failure { Text("操作未完成，请检查群权限或重试").foregroundStyle(.red) }
+                Section("群成员") {
+                    ForEach(ids,id:\.self) { id in
+                        HStack {
+                            Text(state.profile(for:id).displayName)
+                            Spacer()
+                            if id != state.chatState.ownerUserID {
+                                Menu {
+                                    Button("禁言 1 小时") { change("mute-member",id,3600) }
+                                    Button("解除禁言") { change("mute-member",id,0) }
+                                    Button("移出群聊",role:.destructive) { change("remove-member",id) }
+                                } label: { Image(systemName:"ellipsis.circle") }
+                            }
+                        }
+                    }
+                }
+                let available = state.acceptedFriendIMIDs.subtracting(ids).sorted()
+                if !available.isEmpty {
+                    Section("邀请好友") {
+                        ForEach(available,id:\.self) { id in
+                            Button(state.profile(for:id).displayName) { change("invite-members",id) }
+                        }
+                    }
+                }
+                Section {
+                    Button("退出群聊",role:.destructive) { confirmation="leave-group" }
+                    Button("解散群聊",role:.destructive) { confirmation="dismiss-group" }
+                }
+            }
+            .disabled(busy)
+            .navigationTitle(group.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("完成") { dismiss() } }
+            .task { ids = await state.groupMembers(group.groupID); failure=ids.isEmpty }
+            .confirmationDialog("确认操作",isPresented:Binding(get:{ !confirmation.isEmpty },
+                set:{ if !$0 { confirmation="" } })) {
+                let action=confirmation
+                Button(action=="leave-group" ? "退出群聊" : "解散群聊",role:.destructive) { change(action) }
+            }
+        }
+    }
+    private func change(_ action:String,_ peer:String? = nil,_ seconds:Int? = nil) {
+        guard !busy else { return }
+        busy = true
+        Task {
+            defer { busy=false }
+            failure = !(await state.manageGroup(group.groupID,action:action,peer:peer,seconds:seconds))
+            if !failure && (action=="leave-group" || action=="dismiss-group") { dismiss(); leave() }
+            else { ids = await state.groupMembers(group.groupID) }
+        }
     }
 }

@@ -81,6 +81,7 @@ public:
         std::function<bool()> isCurrent;
         std::function<void()> reply;
         std::function<void()> forward;
+        std::function<void()> recall;
         std::function<void(const QString&, QWidget*)> previewImage;
         std::function<void(const VideoPlayback&)> previewVideo;
         // Completion returns on GUI. The row rechecks its captured source and

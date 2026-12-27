@@ -6,6 +6,9 @@ namespace IM {
 class IGroupManager {
 public:
     virtual ~IGroupManager() = default;
+    virtual void InviteGroupMember(const std::string& group,const std::vector<std::string>& members,ValueCallback<bool> cb) const { unsupported(cb); }
+    virtual void DismissGroup(const std::string& group,ValueCallback<bool> cb) const { unsupported(cb); }
+    virtual void MuteGroupMember(const std::string& group,const std::string& peer,std::uint32_t seconds,ValueCallback<bool> cb) const { unsupported(cb); }
     // Providers with account-level cursors instead use SendMessageReadReceipts.
     virtual void MarkGroupRead(const std::string&) const {}
     virtual bool OwnsDirectoryEntry(const std::string&) const { return true; }

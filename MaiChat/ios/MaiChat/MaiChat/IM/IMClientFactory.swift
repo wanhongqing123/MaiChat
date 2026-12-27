@@ -91,13 +91,30 @@ private struct AccountMessages: IIMClient {
             // A slow status refresh never holds the delivery cursor. Tie the
             // worker to the same account generation as the inbox.
             let updates = Task { @MainActor in
+                var cursor = ""
                 while !Task.isCancelled {
-                    do { try await Task.sleep(for: .seconds(20)) } catch { return }
-                    guard let owner = sink.owner() else { continue }
-                    let ids = sink.contacts()
-                    guard !ids.isEmpty, let rows = try? await presence(userIDs: ids),
-                          !Task.isCancelled, sink.owner() == owner else { continue }
-                    sink.presence(rows)
+                    guard let owner = sink.owner() else {
+                        cursor = ""
+                        try? await Task.sleep(for: .seconds(2))
+                        continue
+                    }
+                    do {
+                        let users = [owner] + sink.contacts().filter { $0 != owner }
+                        for start in stride(from: 0, to: users.count, by: 100) {
+                            let ids = Array(users[start..<min(start+100,users.count)])
+                            let snapshot = try await account.watchChat(ids, cursor: start == 0 ? cursor : "")
+                            guard !Task.isCancelled, sink.owner() == owner else { break }
+                            if start == 0 { cursor = snapshot.cursor }
+                            sink.snapshot(snapshot)
+                        }
+                        guard !Task.isCancelled, sink.owner() == owner else { continue }
+                        let prefs = try await account.chatPreferences()
+                        if !Task.isCancelled, sink.owner() == owner { sink.preferences(prefs) }
+                        try await Task.sleep(for:.milliseconds(250))
+                    } catch {
+                        cursor = ""
+                        try? await Task.sleep(for:.seconds(5))
+                    }
                 }
             }
             defer { updates.cancel() }
@@ -109,9 +126,10 @@ private struct AccountMessages: IIMClient {
                         for item in page.messages {
                             try Task.checkCancellation()
                             guard sink.owner() == owner else { break }
+                            guard let ticket = item.delivery_id, !ticket.isEmpty else { continue }
                             let stored = (try? await deliver(item, owner: owner, sink: sink)) ?? false
                             guard !Task.isCancelled, sink.owner() == owner else { break }
-                            try? await account.settleChat(item.delivery_id, stored: stored)
+                            try? await account.settleChat(ticket, stored: stored)
                         }
                         cursor = page.more ? page.next_cursor : nil
                     }
@@ -123,17 +141,26 @@ private struct AccountMessages: IIMClient {
 
     private func deliver(_ item: MaiChatAuthClient.ChatDelivery, owner: String, sink: IMInboxSink) async throws -> Bool {
         guard item.id.hasPrefix("mi_"), item.created > 0,
-              !item.sender.isEmpty, item.sender != owner, !RemoteDesktopSignal.isSignalText(item.content)
+              !item.sender.isEmpty, (item.sender != owner || item.recalled == true), !RemoteDesktopSignal.isSignalText(item.content)
         else { return false }
-        if item.kind == "custom" {
+        if item.kind == "custom" && item.recalled != true {
             guard item.group_id.isEmpty, item.receiver == owner, item.content.utf8.count <= 10000 else { return false }
             return await sink.custom(item.sender, Data(item.content.utf8))
+        }
+        if item.recalled == true {
+            guard item.kind == "text", item.attachment == nil,
+                  item.group_id.isEmpty ? (item.receiver == owner || item.sender == owner) : item.receiver.isEmpty else { return false }
+            return try await sink.commit(item.id,item.sender,item.group_id,.recall)
         }
         if try await sink.contains(item.id) { return true }
         guard !Task.isCancelled, sink.owner() == owner else { return false }
         let created = Date(timeIntervalSince1970: Double(item.created)/1000)
         let event: IMReceivedContent
-        if !item.group_id.isEmpty {
+        if !item.group_id.isEmpty && item.attachment != nil {
+            let record = try await account.groupRecord(item,owner:owner)
+            guard !Task.isCancelled, sink.owner()==owner else { return false }
+            event = .groupMedia(record)
+        } else if !item.group_id.isEmpty {
             guard item.kind == "text", !item.content.isEmpty, item.receiver.isEmpty else { return false }
             event = .group(.init(groupID: item.group_id, fromUserID: item.sender,
                                 text: item.content, remoteID: item.id, createdAt: created))

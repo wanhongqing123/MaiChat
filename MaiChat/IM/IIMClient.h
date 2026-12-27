@@ -15,6 +15,8 @@ namespace IM {
 class IIMClient {
 public:
     virtual ~IIMClient() = default;
+    virtual void Connect(const std::string& owner,ValueCallback<bool> cb) const { unsupported(cb); }
+    virtual void Disconnect(ValueCallback<bool> cb) const { unsupported(cb); }
     virtual IMessageManager& Messages() = 0;
     virtual IGroupManager& Groups() = 0;
     virtual IConversationManager& Conversations() = 0;

@@ -380,6 +380,7 @@ private:
     void refreshRemoteDesktopSettings();
     void openRemoteAccessibilitySettings();
     void editRemoteDesktopPassword();
+    void showNativeGroupMenu(const QString& group,QWidget* button,const std::vector<std::string>& members);
     void showConversationContextMenu(const QPoint& pos);
     void showContactContextMenu(QListWidget* list, const QPoint& pos);
     void deleteContactFromItem(QListWidgetItem* item);

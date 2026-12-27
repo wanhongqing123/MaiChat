@@ -32,8 +32,8 @@ function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),stor
   installDelivery(db,{fanout:true});
   const {attachment,chatMedia}=require('./maiim-chat-media');
   const media=chatMedia(db,now,storage,lifetime,groupMembers);
-  const history=require('./maiim-chat-history').chatHistory(db,now,groupMembers);
-  const queue = deliveryQueue(db,now,{fanout:true});
+
+  const queue = deliveryQueue(db,now,{fanout:true,includeOwnRecalls:true});
   db.exec(`CREATE TABLE IF NOT EXISTS maiim_chat_receipts(
     owner TEXT, operation TEXT, digest TEXT NOT NULL, message TEXT NOT NULL, created INTEGER NOT NULL,
     PRIMARY KEY(owner,operation));
@@ -42,16 +42,6 @@ function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),stor
   const save = db.prepare('INSERT INTO maiim_chat_receipts VALUES (?,?,?,?,?)');
   const expire = db.prepare('DELETE FROM maiim_chat_receipts WHERE created<=?');
   const account = id => 'chat:' + id;
-  // Polling proves recent activity of at least one ordinary client. Never
-  // expose the login, last-seen time, or Studio/Session device registrations.
-  const active=new Map();
-  function expirePresence() {
-    const at=now();
-    for (const [user,until] of active) {
-      if (until>at) break;
-      active.delete(user);
-    }
-  }
   // Account-wide settings survive a login replacement. Keep the public IM
   // address separate from the account used by the deletion workflow.
   db.exec(`CREATE TABLE IF NOT EXISTS maiim_chat_blocks(
@@ -63,6 +53,8 @@ function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),stor
   const block=db.prepare('INSERT OR IGNORE INTO maiim_chat_blocks VALUES(?,?,?)');
   const unblock=db.prepare('DELETE FROM maiim_chat_blocks WHERE owner=? AND peer=?');
   const blocked=db.prepare('SELECT 1 FROM maiim_chat_blocks WHERE owner=? AND peer=?');
+  const state=require('./maiim-chat-state').chatState(db,now,friendAccess,valid,blocked);
+  const history=require('./maiim-chat-history').chatHistory(db,now,groupMembers);
   const listBlocks=db.prepare('SELECT peer FROM maiim_chat_blocks WHERE owner=? ORDER BY peer');
   const clearOnce=db.prepare('INSERT OR IGNORE INTO maiim_chat_clears VALUES(?,?,?,?)');
   const cleared=db.prepare('SELECT room FROM maiim_chat_clears WHERE account_id=? AND operation=?');
@@ -87,6 +79,7 @@ function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),stor
     const prior = find.get(sender,operation);
     if (prior) return prior.digest===digest ? receipt(prior) : reply(409,{error:'Operation conflicts'});
     if (!group && blocked.get(receiver,sender)) return denied();
+    if (group && !groups.canPost(group,sender)) return denied();
     const message = 'mi_' + randomUUID(), created = now();
     const payload = JSON.stringify({...record,id:message,created});
     if (record.file_id && !media.bind(record.file_id,digest,message,created+lifetime)) return conflict();
@@ -124,16 +117,11 @@ function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),stor
     expireClears.run(now());
     history.sweep();
     media.sweep();
-    if (action==='user-status') {
-      if (!Array.isArray(body.users) || body.users.length>100 || !body.users.every(valid)) return bad();
-      const friends=await friendAccess(headers,{action:'chat-users'});
-      if (!Array.isArray(friends)) return denied();
-      const accepted=new Set(friends);
-      expirePresence();
-      const peers=body.users.filter(peer=>accepted.has(peer) &&
-        !blocked.get(sender,peer) && !blocked.get(peer,sender));
-      return reply(200,{status:Object.fromEntries(peers.map(peer=>[peer,active.has(peer)?'online':'offline']))});
-    }
+    if (action==='connect'||action==='disconnect') return state.heartbeat(principal,action==='connect');
+    if (['profiles','watch','user-status'].includes(action)) return state.watch(action,principal,body,headers);
+    if (action==='set-avatar') return state.setAvatar(principal,body.avatar_url);
+    if (action==='preferences') return state.preferences(sender);
+    if (action==='recall') return valid(body.id) ? history.recall(address.account,body.id,sender) : bad();
     if (action==='blocked') return reply(200,{users:listBlocks.all(sender).map(r=>r.peer)});
     if (action==='block' || action==='unblock') {
       if (!valid(body.peer) || body.peer===sender) return bad();
@@ -141,12 +129,13 @@ function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),stor
         if (!await friendAccess(headers,{action:'chat',peer_im_id:body.peer})) return denied();
         block.run(principal.accountId,sender,body.peer);
       } else unblock.run(sender,body.peer);
+      state.notify(sender);
       return reply(200,{ok:true});
     }
     if (action==='groups') return groups.list(sender);
     if (action==='create-group') return groups.create(sender,body,headers);
-    if (['group-members','remove-member','leave-group'].includes(action))
-      return groups.manage(sender,action,body);
+    if (['group-members','remove-member','leave-group','invite-members','dismiss-group','mute-member'].includes(action))
+      return groups.manage(sender,action,body,headers);
     if (action==='download') return valid(body.file_id) ? media.download(body.file_id,address.account,sender) : bad();
     if (action==='unread') return history.unread(address.account,sender);
     if (action==='conversations') return history.conversations(body,address.account,sender);
@@ -156,7 +145,7 @@ function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),stor
       if (action==='find-messages') return history.findMessages(body.ids,address.account,sender);
       return history.receipts(body.ids,address.account,sender);
     }
-    if (['send','upload','history','mark-read','clear-history'].includes(action)) {
+    if (['send','upload','history','mark-read','clear-history','set-preferences'].includes(action)) {
       const {operation,receiver='',group_id:group='',kind,content='',quote}=body;
       if (typeof receiver!=='string' || typeof group!=='string' ||
           (!!receiver===!!group) || !valid(receiver||group) || receiver===sender) return bad();
@@ -169,6 +158,8 @@ function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),stor
         if (!await friendAccess(headers,{action:'chat',peer_im_id:receiver})) return denied();
         targets = [receiver];
       }
+      if (action==='set-preferences')
+        return state.update.immediate(principal,group?'group:'+group:'direct:'+receiver,body);
       if (action==='clear-history') return valid(operation) ?
         clear.immediate(principal,group?'group:'+group:'direct:'+receiver,operation) : bad();
       if (action==='history'||action==='mark-read')
@@ -199,6 +190,7 @@ function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),stor
         return action==='upload'?reply(200,{accepted_id:prior.message,created:prior.created}):receipt(prior);
       }
       if (!group && blocked.get(receiver,sender)) return denied();
+      if (group && !groups.canPost(group,sender)) return denied();
       // A retry of a committed operation still succeeds if the quoted
       // original has since expired. New group quotes require a visible row.
       if (group && quote && !history.matchesQuote(address.account,'group:'+group,quote)) return bad();
@@ -218,9 +210,7 @@ function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),stor
     }
     if (action==='poll') {
       if (body.after!==undefined && !valid(body.after)) return bad();
-      expirePresence();
-      active.delete(sender);
-      active.set(sender,now()+45000);
+      state.heartbeat(principal);
       const page = queue.page(address,{after:body.after,limit:32,maxBytes:60000,copies:true});
       const messages = [];
       for (const row of page.rows) {
@@ -229,7 +219,8 @@ function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),stor
           queue.confirm(address,[row.receipt]);
           continue;
         }
-        messages.push({...item,delivery_id:row.receipt});
+        const room=item.group_id?'group:'+item.group_id:'direct:'+(item.sender===sender?item.receiver:item.sender);
+        messages.push({...item,delivery_id:row.receipt,...(state.muted(sender,room)?{muted:true}:{})});
       }
       return reply(200,{messages,more:page.more,...(page.more?{next_cursor:page.next}:{})});
     }

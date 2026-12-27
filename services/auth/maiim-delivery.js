@@ -29,14 +29,17 @@ function installDelivery(db,{fanout=false}={}) {
   `);
 }
 
-function deliveryQueue(db,now,{fanout=false}={}) {
+function deliveryQueue(db,now,{fanout=false,includeOwnRecalls=false}={}) {
   const put=db.prepare('INSERT OR REPLACE INTO maiim_pending VALUES(?,?,?,?,?,?,?,?,?,?)');
   const expire=db.prepare('DELETE FROM maiim_pending WHERE expires<=?');
   // Projection recipients read the very same version as the target, but
   // cannot claim, confirm or defer it on behalf of the target installation.
   const copyScope='p.receipt IN (SELECT receipt FROM maiim_copies WHERE receiver=@receiver)';
-  const audience=fanout?`(p.viewer=@viewer OR ${copyScope})`:'p.viewer=@viewer';
-  const scan=fanout?`(p.viewer=@viewer OR (@copies AND ${copyScope}))`:audience;
+  // A retraction is a replacement for an already stored row on all the
+  // sender's devices. Never replay the original sent text as inbound work.
+  const ordinary=includeOwnRecalls ? "(p.viewer=@viewer OR (p.viewer='sent' AND p.revision=-1))" : 'p.viewer=@viewer';
+  const audience=fanout?`(${ordinary} OR ${copyScope})`:'p.viewer=@viewer';
+  const scan=fanout?`(${ordinary} OR (@copies AND ${copyScope}))`:audience;
   const scope=`p.account_id=@account AND ${audience} AND p.receipt=@receipt AND p.expires>@now`;
   const settle=db.prepare(fanout ?
     `INSERT INTO maiim_delivery_marks(receipt,receiver,retry_at)

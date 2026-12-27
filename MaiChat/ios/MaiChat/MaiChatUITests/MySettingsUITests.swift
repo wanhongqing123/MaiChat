@@ -860,6 +860,13 @@ final class MySettingsUITests: XCTestCase {
         capture(app, "studio-input-typing")
         input.typeText("\n")
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "收到 hello")).firstMatch.waitForExistence(timeout: 6))
+        for line in ["我先只读检查磁盘剩余空间。", "正在检查缓存。"] {
+            let matches = app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@",line))
+            XCTAssertTrue(matches.firstMatch.waitForExistence(timeout: 4))
+            XCTAssertEqual(matches.count, 1)
+        }
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "不可展示工具原文")).firstMatch.exists)
+        capture(app,"studio-commentary")
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "已完成")).firstMatch.exists)
         app.buttons["返回会话列表"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["studio-session-owned"].firstMatch.waitForExistence(timeout: 4))

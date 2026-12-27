@@ -174,6 +174,7 @@ final class InstalledWorkstationChannel: WorkstationChannel {
             studioInbox.receiveFile(login: login, sender: item.sender, envelope: envelope, cached: cached)
         } else {
             studioInbox.receive(login: login, sender: item.sender, frame: frame)
+            guard studioInbox.storedProgress(frame) else { return false }
         }
         return studioInbox.confirmStored(address)
     }

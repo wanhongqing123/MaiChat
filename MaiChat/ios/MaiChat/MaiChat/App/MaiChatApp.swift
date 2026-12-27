@@ -128,6 +128,7 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
     private var friendUnread = 0
     @Published private(set) var sessionUnread = 0
     @Published private(set) var sessionRouteRevision = 0
+    @Published private(set) var chatRouteRevision = 0
     private let sessionIdentifier = "remote-im-message-session-summary"
     // Only signed push builds register a token. Never persist it in app
     // preferences, diagnostic output or the local conversation database.
@@ -337,6 +338,12 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
+        // Generic APNs summaries carry no private conversation identifier.
+        if response.notification.request.content.userInfo["maiim_chat"] as? Bool == true {
+            completionHandler()
+            Task { @MainActor [weak self] in self?.chatRouteRevision &+= 1 }
+            return
+        }
         if response.notification.request.identifier == "remote-im-message-session-summary" ||
             response.notification.request.content.userInfo["maiim_session"] as? Bool == true {
             completionHandler()

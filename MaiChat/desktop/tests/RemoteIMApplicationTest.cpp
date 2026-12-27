@@ -3043,9 +3043,21 @@ void RemoteIMApplicationTest::nativeTrialUsesSameChatEntryAndConfirmsAfterPersis
     auto client = std::make_unique<FakeRemoteIMClient>();
     auto* other = client.get();
     int sends = 0, acks = 0, settings = 0;
+    bool pinned=false;
     auto post = [&](std::string op, std::string payload, DesktopChatReply done) {
         const auto body = QJsonDocument::fromJson(QByteArray::fromStdString(payload)).object();
-        if (op == "send") {
+        if (op == "connect") {
+            done(200,R"({"ok":true,"user_id":"owner"})");
+        } else if (op == "watch") {
+            done(200,R"({"cursor":"profile","profiles":{},"status":{}})");
+        } else if (op == "preferences") {
+            done(200,pinned ? R"({"rooms":[{"room":"direct:peer","pinned":true,"muted":false}]})" : R"({"rooms":[]})");
+        } else if (op == "set-preferences") {
+            pinned=body["pinned"].toBool();
+            done(200,R"({"ok":true})");
+        } else if (op == "recall") {
+            done(200,R"({"ok":true})");
+        } else if (op == "send") {
             ++sends;
             QCOMPARE(body["receiver"].toString(), "peer");
             QVERIFY(!body["operation"].toString().isEmpty());
@@ -3083,6 +3095,10 @@ void RemoteIMApplicationTest::nativeTrialUsesSameChatEntryAndConfirmsAfterPersis
         ++settings;
     }, {}});
     QCOMPARE(settings, 2);
+    QVERIFY(other->connectedUserId().isEmpty());
+    QVERIFY(app.connectionReady());
+    app.changePreference("peer",false,true);
+    QVERIFY(app.pinned("direct:peer"));
     app.addContact("peer", "Peer");
     int notifications = 0;
     const auto token = app.imClient().Events().AddAdvancedMsgListener([&](const IM::ReceivedMessage& item) {
@@ -3101,4 +3117,10 @@ void RemoteIMApplicationTest::nativeTrialUsesSameChatEntryAndConfirmsAfterPersis
     app.imClient().Events().RemoveAdvancedMsgListener(token);
     const auto list = app.chatState().messagesWith("peer");
     QVERIFY(std::any_of(list.begin(),list.end(),[](const auto& m){return m.id=="mi_in" && m.text=="back";}));
+    app.recallNative("mi_out");
+    const auto wasRecalled=[&] {
+        const auto after=app.chatState().messagesWith("peer");
+        return std::any_of(after.begin(),after.end(),[](const auto& m){return m.id=="mi_out" && m.text==QStringLiteral("消息已撤回");});
+    };
+    QTRY_VERIFY(wasRecalled());
 }

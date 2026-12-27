@@ -375,6 +375,61 @@ extern "C" char* maiim_call(MaiIMClient* client,const char* request) {
     try { return copyString(run(client,J::parse(request?request:"")).dump()); }
     catch(...) { return copyString(R"({"ok":false,"error":"invalid_json"})"); }
 }
+// One authenticated input owns this state. Only a complete public commentary
+// item becomes visible. Transport IDs are independent of logical part IDs.
+extern "C" char* maiim_studio_commentary(const char* saved,const char* event) {
+    if (!saved || !event || std::strlen(event)>8000 || std::strlen(saved)>8*1024*1024) return nullptr;
+    try {
+        const auto e=J::parse(event);
+        auto rows=J::parse(saved);
+        const auto id=str(e,"itemId");
+        if (!rows.is_array() || str(e,"state")!="commentary" || !key(id) ||
+            e.contains("part")!=e.contains("parts") || !e.at("text").is_string()) return nullptr;
+        const auto field=[&](const char* name,unsigned fallback,unsigned maximum){
+            if (!e.contains(name)) return fallback;
+            const auto& value=e.at(name);
+            return value.is_number_unsigned() && value>0 && value<=maximum ? value.get<unsigned>() : 0u;
+        };
+        const auto total=field("parts",1,256), part=field("part",1,total);
+        const auto seq=field("seq",0,1000000);
+        const auto piece=str(e,"text");
+        if (part==0 || total==0 || (e.contains("seq") && !seq) || piece.empty() ||
+            piece.find('\0')!=std::string::npos) return nullptr;
+        auto found=std::find_if(rows.begin(),rows.end(),[&](const J& row){return str(row,"itemId")==id;});
+        if (found==rows.end()) {
+            if (rows.size()>=512) return nullptr;
+            J parts=J::array();
+            for (unsigned i=0;i<total;++i) parts.push_back(nullptr);
+            rows.push_back({{"itemId",id},{"seq",seq},{"pieces",std::move(parts)}});
+            found=rows.end()-1;
+        }
+        auto& row=*found;
+        bool complete=false;
+        if (row.at("seq")!=seq) return nullptr;
+        if (!row.contains("text")) {
+            auto& parts=row.at("pieces");
+            if (!parts.is_array() || parts.size()!=total) return nullptr;
+            auto& slot=parts.at(part-1);
+            if (!slot.is_null() && slot!=piece) return nullptr;
+            slot=piece;
+            if (std::all_of(parts.begin(),parts.end(),[](const J& value){return value.is_string();})) {
+                std::string text;
+                for (const auto& value:parts) text+=value.get_ref<const std::string&>();
+                if (text.find_first_not_of(" \r\n\t")==std::string::npos) return nullptr;
+                row.erase("pieces");
+                row["text"]=std::move(text);
+                complete=true;
+            }
+        }
+        std::stable_sort(rows.begin(),rows.end(),[](const J& a,const J& b){
+            const auto x=a.at("seq").get<unsigned>(),y=b.at("seq").get<unsigned>();
+            return (x?x:1000001)<(y?y:1000001);
+        });
+        const auto result=J{{"entries",std::move(rows)},{"completed",complete?id:""}}.dump();
+        return result.size()<=8*1024*1024 ? copyString(result) : nullptr;
+    } catch (const std::exception&) { return nullptr; }
+}
+
 extern "C" void maiim_free(char* result) { delete[] result; }
 
 namespace MaiIM {
@@ -630,6 +685,10 @@ ReceivedMessage decodeChatMessage(const J& row) {
     item.receiver=row.at("receiver");
     item.groupID=row.at("group_id");
     item.timestampMillis=row.at("created");
+    item.recalled=row.value("recalled",false);
+    item.muted=row.value("muted",false);
+    if (item.recalled && (str(row,"kind")!="text" || row.contains("attachment") || row.contains("quote")))
+        throw std::invalid_argument("invalid_recall");
     if (!key(item.messageID) || !key(item.sender) || item.receiver.empty()==item.groupID.empty() ||
         item.timestampMillis<=0) throw std::invalid_argument("invalid_address");
     auto& draft=item.content;
@@ -651,6 +710,8 @@ ReceivedMessage decodeChatMessage(const J& row) {
             draft.duration=info.value("duration",0);
             draft.captionAbove=row.at("caption_above");
             item.fileID=row.at("file_id");
+            if (!key(item.fileID)) throw std::invalid_argument("invalid_file");
+            item.fileEnvelope=J{{"kind",kind},{"file_id",item.fileID},{"attachment",info}}.dump();
         }
         if (row.contains("quote")) {
             const auto& q=row.at("quote");
@@ -745,7 +806,8 @@ void MaiIM::ConversationManager::GetConversationList(const std::string& cursor,s
     if (!cursor.empty()) body["before"]=cursor;
     queryChat(post_,"conversations",body,cb,[](const J& reply) {
         return decodeChatPage<Conversation>(reply,"conversations",[](const J& row) {
-            return Conversation{str(row,"room"),decodeChatMessage(row.at("last")),row.at("unread").get<std::uint64_t>()};
+            return Conversation{str(row,"room"),decodeChatMessage(row.at("last")),row.at("unread").get<std::uint64_t>(),
+                                row.value("pinned",false),row.value("muted",false)};
         });
     });
 }
@@ -827,14 +889,14 @@ void MaiIM::ChatClient::Poll(const std::string& owner,const std::string& after,
             item.message=decodeChatMessage(row);
             const auto& m=item.message;
             const auto& draft=m.content;
-            if (!key(item.ticket) || !tickets.insert(item.ticket).second || m.sender==owner ||
-                m.messageID.rfind("mi_",0)!=0 || (!m.receiver.empty() && m.receiver!=owner) ||
+            if (!key(item.ticket) || !tickets.insert(item.ticket).second || (m.sender==owner && !m.recalled) ||
+                m.messageID.rfind("mi_",0)!=0 || (!m.receiver.empty() && m.receiver!=owner && !(m.recalled && m.sender==owner)) ||
                 (!m.groupID.empty() && (!key(m.groupID) || draft.kind==MessageKind::Custom)) ||
                 !key(draft.clientID) || str(row,"content").size()>10000)
                 throw std::invalid_argument("invalid_delivery");
             if (draft.kind!=MessageKind::Text && draft.kind!=MessageKind::Custom) {
                 if (!key(m.fileID)) throw std::invalid_argument("invalid_file");
-                item.media=J{{"kind",row.at("kind")},{"file_id",m.fileID},{"attachment",row.at("attachment")}}.dump();
+                item.media=m.fileEnvelope;
             } else if (row.contains("attachment") || str(row,"content").empty()) {
                 throw std::invalid_argument("invalid_content");
             }
@@ -946,4 +1008,74 @@ void MaiIM::FriendshipManager::DecideApplication(const std::string& id,bool acce
             if (str(reply,"status")!=(accept?"accepted":"rejected")) throw std::invalid_argument("invalid_decision");
             return true;
         });
+}
+
+// The account transport authenticates each request. Refuse a renewed login
+// for a different account rather than adopting it in the existing inbox.
+void MaiIM::ChatClient::Connect(const std::string& owner,ValueCallback<bool> cb) const {
+    queryChat(post_,"connect",J::object(),cb,[owner](const J& response){
+        if (!key(owner) || str(response,"user_id")!=owner) throw std::invalid_argument("wrong_login");
+        return mutationConfirmed(response);
+    });
+}
+void MaiIM::ChatClient::Disconnect(ValueCallback<bool> cb) const {
+    queryChat(post_,"disconnect",J::object(),cb,mutationConfirmed);
+}
+void MaiIM::FriendshipManager::SetSelfAvatar(const std::string& url,ValueCallback<bool> cb) const {
+    queryChat(chat_,"set-avatar",{{"avatar_url",url}},cb,mutationConfirmed);
+}
+void MaiIM::FriendshipManager::WatchProfiles(const std::vector<std::string>& users,const std::string& cursor,
+                                            ValueCallback<ProfilePage> cb) const {
+    // A cursor is a snapshot of this subscription, never a login token.
+    queryChat(chat_,"watch",{{"users",users},{"after",cursor},{"wait_ms",cursor.empty()?0:8000}},cb,
+        [users](const J& data) {
+            ProfilePage page;
+            page.cursor=str(data,"cursor");
+            const auto& statuses=data.at("status");
+            const auto& profiles=data.at("profiles");
+            if (!key(page.cursor) || !statuses.is_object() || !profiles.is_object())
+                throw std::invalid_argument("invalid_snapshot");
+            for (const auto& id:users) {
+                if (!statuses.contains(id)) continue;
+                const auto state=str(statuses,id.c_str());
+                const auto url=profiles.at(id).get<std::string>();
+                if ((state!="online" && state!="offline") || (!url.empty() && url.rfind("https://ichat.life/maichat/avatars/",0)!=0))
+                    throw std::invalid_argument("invalid_profile");
+                page.profiles.push_back({id,url,state=="online"});
+            }
+            return page;
+        });
+}
+void MaiIM::GroupManager::InviteGroupMember(const std::string& group,const std::vector<std::string>& members,
+                                           ValueCallback<bool> cb) const {
+    queryChat(post_,"invite-members",{{"group_id",group},{"members",members}},cb,mutationConfirmed);
+}
+void MaiIM::GroupManager::MuteGroupMember(const std::string& group,const std::string& peer,std::uint32_t seconds,
+                                         ValueCallback<bool> cb) const {
+    queryChat(post_,"mute-member",{{"group_id",group},{"member",peer},{"seconds",seconds}},cb,mutationConfirmed);
+}
+void MaiIM::GroupManager::DismissGroup(const std::string& group,ValueCallback<bool> cb) const {
+    queryChat(post_,"dismiss-group",{{"group_id",group}},cb,mutationConfirmed);
+}
+void MaiIM::MessageManager::RevokeMessage(const std::string& id,ValueCallback<bool> cb) const {
+    queryChat(queries_,"recall",{{"id",id}},cb,mutationConfirmed);
+}
+void MaiIM::ConversationManager::SetPreferences(const std::string& peer,const std::string& group,
+                                               std::optional<bool> pinned,std::optional<bool> muted,ValueCallback<bool> cb) const {
+    if (peer.empty()==group.empty() || (!pinned && !muted)) {
+        if (cb.OnError) cb.OnError(SendError::InvalidArgument,"invalid_settings");
+        return;
+    }
+    J body={{"receiver",peer},{"group_id",group}};
+    if (pinned) body["pinned"]=*pinned;
+    if (muted) body["muted"]=*muted;
+    queryChat(post_,"set-preferences",body,cb,mutationConfirmed);
+}
+void MaiIM::ConversationManager::GetPreferences(ValueCallback<std::vector<RoomPreference>> cb) const {
+    queryChat(post_,"preferences",J::object(),cb,[](const J& reply){
+        if (!reply.at("rooms").is_array()) throw std::invalid_argument("invalid_rooms");
+        std::vector<RoomPreference> rooms;
+        for (const auto& row:reply.at("rooms")) rooms.push_back({row.at("room"),row.at("pinned"),row.at("muted")});
+        return rooms;
+    });
 }

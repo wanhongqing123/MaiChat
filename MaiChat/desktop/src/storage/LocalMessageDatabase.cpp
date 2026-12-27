@@ -328,7 +328,8 @@ LocalGroupHistoryRows readGroupHistoryRows(sqlite3* db, const QString& groupId, 
     if (!db || groupId.isEmpty() || limit <= 0) return {{}, QStringLiteral("invalid_group_history")};
     Statement query(db);
     query.prepare(
-        QStringLiteral("SELECT id, group_id, sender_id, text, created_at, seq, from_self, pending, failed "
+        QStringLiteral("SELECT id, group_id, sender_id, text, created_at, seq, from_self, pending, failed, "
+                       "media_path,media_name,media_kind,media_duration "
                        "FROM im_group_messages WHERE group_id = ? "
                        "AND (created_at < ? OR (created_at = ? AND id < ?)) "
                        "ORDER BY created_at DESC, id DESC LIMIT ?"));
@@ -342,7 +343,9 @@ LocalGroupHistoryRows readGroupHistoryRows(sqlite3* db, const QString& groupId, 
     while (query.next()) {
         result.messages.prepend({query.value(0).toString(), query.value(1).toString(), query.value(2).toString(),
                                  query.value(3).toString(), query.value(4).toLongLong(), query.value(5).toLongLong(),
-                                 query.value(6).toBool(), query.value(7).toBool(), query.value(8).toBool()});
+                                 query.value(6).toBool(), query.value(7).toBool(), query.value(8).toBool(),
+                                 query.value(9).toString(),query.value(10).toString(),query.value(11).toString(),
+                                 query.value(12).toInt()});
         if (prepareLimit <= limit) continue;
         const auto& row = result.messages.constFirst();
         bytes += sizeof(row) + 8 * quint64(row.id.size() + row.groupId.size() + row.senderId.size() + row.text.size());
@@ -910,6 +913,15 @@ bool LocalMessageDatabase::migrate() {
     if (!query.exec(QStringLiteral(
         "CREATE INDEX IF NOT EXISTS idx_im_group_messages_page "
         "ON im_group_messages(group_id, created_at, id)"))) return false;
+    // Each ALTER is part of the same open transaction as table creation.
+    QSet<QString> columns;
+    if (!query.exec(QStringLiteral("PRAGMA table_info(im_group_messages)"))) return false;
+    while (query.next()) columns.insert(query.value(1).toString());
+    for (const auto& name : {QStringLiteral("media_path"),QStringLiteral("media_name"),
+                            QStringLiteral("media_kind"),QStringLiteral("media_duration")}) {
+        if (!columns.contains(name) && !query.exec("ALTER TABLE im_group_messages ADD COLUMN " + name +
+                (name=="media_duration" ? " INTEGER DEFAULT 0" : " TEXT DEFAULT ''"))) return false;
+    }
     return transaction.commit();
 }
 
@@ -1414,6 +1426,22 @@ bool LocalMessageDatabase::adoptMessageId(const QString& oldId, const QString& n
     return transaction.commit();
 }
 
+bool LocalMessageDatabase::redactMessage(const QString& id,const QString& group) {
+    if (!isOpen() || !id.startsWith("mi_")) return false;
+    Statement query(db_);
+    if (group.isEmpty()) {
+        query.prepare(QStringLiteral("UPDATE messages SET text=?,has_image=0,image_path='',has_voice=0,voice_path='',"
+            "has_file=0,file_path='',file_name='',has_video=0,video_path='',video_name='',video_cover='',"
+            "quote_msg_id='',quote_digest='',quote_sender='',quote_kind='' WHERE id=?"));
+    } else {
+        query.prepare(QStringLiteral("UPDATE im_group_messages SET text=?,media_path='',media_name='',media_kind='',media_duration=0 WHERE id=? AND group_id=?"));
+    }
+    query.addBindValue(QStringLiteral("消息已撤回"));
+    query.addBindValue(id);
+    if (!group.isEmpty()) query.addBindValue(group);
+    return query.exec();
+}
+
 bool LocalMessageDatabase::updateMessageStatus(const QString& messageId, RemoteIMMessageStatus status) {
     RemoteDiagnostics::PerformanceSpan performance("history-write");
     if (!isOpen()) return false;
@@ -1489,8 +1517,8 @@ LocalMessagePersistenceResult LocalMessageDatabase::persistGroupMessage(const Re
     Statement query(db_);
     query.prepare(QStringLiteral(
         "INSERT OR IGNORE INTO im_group_messages "
-        "(id,group_id,sender_id,text,created_at,seq,from_self,pending,failed) "
-        "VALUES(?,?,?,?,?,?,?,?,?)"));
+        "(id,group_id,sender_id,text,created_at,seq,from_self,pending,failed,media_path,media_name,media_kind,media_duration) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)"));
     query.addBindValue(message.id);
     query.addBindValue(message.groupId);
     query.addBindValue(message.senderId);
@@ -1500,6 +1528,10 @@ LocalMessagePersistenceResult LocalMessageDatabase::persistGroupMessage(const Re
     query.addBindValue(message.fromSelf ? 1 : 0);
     query.addBindValue(message.pending ? 1 : 0);
     query.addBindValue(message.failed ? 1 : 0);
+    query.addBindValue(message.mediaPath);
+    query.addBindValue(message.mediaName);
+    query.addBindValue(message.mediaKind);
+    query.addBindValue(message.durationSeconds);
     if (!query.exec()) return {false, false, QStringLiteral("Group message could not be saved")};
     return {true, query.numRowsAffected() > 0, {}};
 }

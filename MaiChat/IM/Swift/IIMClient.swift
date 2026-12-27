@@ -6,6 +6,8 @@ import MaiChatCore
 enum IMReceivedContent {
     case text(IncomingRemoteIMText)
     case group(IncomingRemoteIMGroupText)
+    case groupMedia(RemoteIMMessage)
+    case recall
     case image(IncomingRemoteIMImage)
     case file(IncomingRemoteIMFile)
     case voice(IncomingRemoteIMVoice)
@@ -17,7 +19,8 @@ struct IMInboxSink {
     let owner: () -> String?
     let accountTag: () -> String
     let contacts: () -> [String]
-    let presence: ([String: RemoteIMPresenceStatus]) -> Void
+    let snapshot: (MaiChatAuthClient.ChatSnapshot) -> Void
+    let preferences: ([MaiChatAuthClient.ChatPreference]) -> Void
     let contains: (String) async throws -> Bool
     let commit: (String, String, String, IMReceivedContent) async throws -> Bool
     let custom: (String, Data) async -> Bool

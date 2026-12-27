@@ -33,7 +33,7 @@ function main(args = process.argv.slice(2), env = process.env) {
       [...TABLES, ...['maiim_session_receipts','maiim_room_changes','maiim_image_grants','maiim_peer_checkout']
         .filter(name=>exists.get(name))];
     // Additive queue tables may not exist on a pre-upgrade database.
-    for (const table of ['maiim_followers','maiim_pending','maiim_push','maiim_chat_blocks','maiim_chat_clears'])
+    for (const table of ['maiim_followers','maiim_pending','maiim_push','maiim_chat_blocks','maiim_chat_clears','maiim_chat_profiles','maiim_chat_settings'])
       if (exists.get(table)) tables.push(table);
     const counts = Object.fromEntries(tables.map(table => [table,
       sync.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE account_id=?`)

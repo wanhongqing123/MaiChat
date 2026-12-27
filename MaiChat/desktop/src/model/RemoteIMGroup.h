@@ -22,6 +22,11 @@ struct RemoteIMGroupMessage {
     bool fromSelf = false;
     bool pending = false;
     bool failed = false;
+    // Retain only the verified local file. Never persist signed URLs.
+    QString mediaPath;
+    QString mediaName;
+    QString mediaKind;
+    int durationSeconds = 0;
 };
 
 struct RemoteIMGroupHistoryPage {

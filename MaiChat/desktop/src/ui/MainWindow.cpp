@@ -138,6 +138,7 @@
 #include "ui/AddContactDialog.h"
 #include "ui/AppMessageDialog.h"
 #include "ui/DesktopStorageDialog.h"
+#include "ui/DesktopAudioPlayback.h"
 #include "ui/AppTextInputDialog.h"
 #include "ui/SlashCommandDefinitions.h"
 #include "ui/BroadcastDialog.h"
@@ -2684,7 +2685,25 @@ void MainWindow::buildUi() {
   UiZoom::setStyle(groupSubtitleLabel_, QStringLiteral("color:#a3a3a3;font-size: @metadata;"));
   groupHeaderLayout->addWidget(groupTitleLabel_);
   groupHeaderLayout->addWidget(groupSubtitleLabel_);
-  groupLayout->addWidget(groupHeader);
+  if (app_.usesMaiIM()) {
+    auto* bar=new QHBoxLayout;
+    bar->addWidget(groupHeader,1);
+    auto* manage=new QPushButton(tr("群管理"),groupConversationPane_);
+    manage->setObjectName("groupManage");
+    bar->addWidget(manage);
+    groupLayout->addLayout(bar);
+    connect(manage,&QPushButton::clicked,this,[this,manage] {
+        const auto id=activeGroupId_;
+        const auto generation=app_.connectionGeneration();
+        QPointer<MainWindow> self(this);
+        if (id.isEmpty()) return;
+        app_.imClient().Groups().GetGroupMemberList(id.toStdString(),{
+            [self,id,generation,button=QPointer<QPushButton>(manage)](const std::vector<std::string>& members) {
+                if (!self || !button || self->activeGroupId_!=id || generation!=self->app_.connectionGeneration()) return;
+                self->showNativeGroupMenu(id,button,members);
+            },[self](auto,const auto&) { if (self) self->showToast(tr("未能获取群成员"),14,2500); }});
+    });
+  } else groupLayout->addWidget(groupHeader);
   groupMessageScroll_ = new QScrollArea(groupConversationPane_);
   groupMessageScroll_->setObjectName(QStringLiteral("groupMessageScroll"));
   groupMessageScroll_->setWidgetResizable(true);
@@ -2748,6 +2767,16 @@ void MainWindow::buildUi() {
   groupSendButton_->setObjectName(QStringLiteral("groupSendButton"));
   groupSendButton_->setCursor(Qt::PointingHandCursor);
   groupSendButton_->setFixedSize(UiZoom::s(76), UiZoom::s(42));
+  if (app_.usesMaiIM()) {
+    auto* attach = new QPushButton(tr("附件"), groupComposer);
+    attach->setObjectName("groupAttachment");
+    connect(attach,&QPushButton::clicked,this,[this] {
+      const auto group=activeGroupId_;
+      const auto path=QFileDialog::getOpenFileName(this,tr("选择群聊附件"));
+      if (!path.isEmpty() && group==activeGroupId_) app_.sendGroupAttachment(group,path);
+    });
+    groupComposerLayout->addWidget(attach);
+  }
   groupComposerLayout->addWidget(groupMessageEditor_, 1);
   groupComposerLayout->addWidget(groupSendButton_, 0, Qt::AlignBottom);
   groupLayout->addWidget(groupComposer);
@@ -4313,6 +4342,12 @@ void MainWindow::refreshGroupConversation() {
   for (const auto& message : messages) {
       ids.insert(message.id);
       auto* row = groupRows_.value(message.id);
+      if (row && row->property("groupMedia").toString()!=message.mediaPath) {
+          groupMessageLayout_->removeWidget(row);
+          row->hide();
+          row->deleteLater();
+          row=nullptr;
+      }
       if (!row) {
           row = createGroupMessageRow(message);
           groupRows_.insert(message.id, row);
@@ -4483,6 +4518,43 @@ QWidget* MainWindow::createGroupMessageRow(const RemoteIMGroupMessage& message) 
         message.pending ? QStringLiteral("发送中…") :
         QDateTime::fromMSecsSinceEpoch(message.createdAtMillis).toString(QStringLiteral("HH:mm")));
     bubbleLayout->addWidget(senderLabel);
+    row->setProperty("groupMedia",message.mediaPath);
+    if (!message.mediaPath.isEmpty()) {
+        const bool voice=message.mediaKind=="voice";
+        auto* open=new QPushButton(voice ? tr("播放语音 %1 秒").arg(message.durationSeconds) :
+            message.mediaKind=="image" ? tr("查看图片") : tr("查看附件"),bubble);
+        open->setObjectName("groupOpenMedia");
+        bubbleLayout->addWidget(open);
+        if (voice) {
+            auto* audio=new DesktopAudioPlayback(open);
+            audio->setSource(message.mediaPath);
+            connect(open,&QPushButton::clicked,audio,[audio] {
+                if (audio->state()==DesktopAudioPlayback::State::Playing) audio->pause();
+                else audio->play();
+            });
+            connect(audio,&DesktopAudioPlayback::stateChanged,open,[open,audio,message] {
+                open->setText(audio->state()==DesktopAudioPlayback::State::Playing ? tr("暂停语音") :
+                              tr("播放语音 %1 秒").arg(message.durationSeconds));
+            });
+        } else connect(open,&QPushButton::clicked,this,[this,message,open] {
+            if (message.mediaKind=="image") openImagePreview(message.mediaPath,open);
+            else openFilePreview({message.mediaPath,message.mediaName,QStringLiteral("application/octet-stream"),
+                                  QFileInfo(message.mediaPath).size()});
+        });
+    }
+    if (app_.usesMaiIM() && message.fromSelf && message.id.startsWith("mi_")) {
+        body->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(body,&QWidget::customContextMenuRequested,this,[this,body,message](QPoint pos) {
+            ActionPopup popup(body);
+            auto* copy=popup.addAction(tr("复制"));
+            auto* revoke=popup.addAction(tr("撤回"));
+            QPointer<MainWindow> guard(this);
+            const auto chosen=popup.exec(body->mapToGlobal(pos));
+            if (!guard || activeGroupId_!=message.groupId) return;
+            if (chosen==copy) QApplication::clipboard()->setText(message.text);
+            if (chosen==revoke) app_.recallNative(message.id,message.groupId);
+        });
+    }
     bubbleLayout->addWidget(body);
     bubbleLayout->addWidget(meta, 0, Qt::AlignRight);
     rowLayout->addWidget(bubble);
@@ -4559,7 +4631,13 @@ void MainWindow::refreshContacts() {
     rows.append({QStringLiteral("studio:") + recent.key, recent.key, recent.title, recent.preview,
         clockText(recent.time), recent.time, recent.unread, false, {}, recent.device, recent.platform, recent.number});
   }
-  std::stable_sort(rows.begin(), rows.end(), [](const Summary& a, const Summary& b) {
+  const auto roomKey = [](const Summary& row) {
+    return (row.group ? QStringLiteral("group:") : QStringLiteral("direct:")) + row.id;
+  };
+  std::stable_sort(rows.begin(), rows.end(), [&](const Summary& a, const Summary& b) {
+    const bool left = a.device.isEmpty() && app_.pinned(roomKey(a));
+    const bool right = b.device.isEmpty() && app_.pinned(roomKey(b));
+    if (left != right) return left;
     if (a.timestamp != b.timestamp) return a.timestamp > b.timestamp;
     return a.key.localeAwareCompare(b.key) < 0;
   });
@@ -4569,7 +4647,8 @@ void MainWindow::refreshContacts() {
     item->setData(UserIdRole, row.id);
     item->setData(DisplayNameRole, row.title);
     item->setData(IsChatGroupRole, row.group);
-    item->setData(PreviewRole, row.preview);
+    const bool quiet = row.device.isEmpty() && app_.muted(roomKey(row));
+    item->setData(PreviewRole, quiet ? tr("[免打扰] ") + row.preview : row.preview);
     item->setData(TimeRole, row.time);
     item->setData(UnreadRole, row.unread);
     item->setData(AvatarUrlRole, row.avatar);
@@ -6081,6 +6160,7 @@ bool MainWindow::appIsForegroundVisible() const {
 
 void MainWindow::handleIncomingMessageForNotification(
     const QString &peerId, const RemoteIMMessage &message) {
+  if (app_.muted("direct:" + peerId)) return;
   // App reception, SQLite persistence and unread updates have already committed.
   // Consult the latest local preference before occupying any notification gate.
   if (MessageNotification::doNotDisturbEnabled()) {
@@ -8226,6 +8306,10 @@ QWidget* MainWindow::createMessageBubble(const RemoteIMMessage& message) {
     if (!studioMode_) actions.reply = [owner, message] {
         if (owner) owner->beginReplyTo(message);
     };
+    if (app_.usesMaiIM() && !studioMode_ && message.direction==RemoteIMMessageDirection::Outgoing &&
+        message.id.startsWith("mi_") && message.text!=tr("消息已撤回")) {
+      actions.recall=[owner,id=message.id] { if (owner) owner->app_.recallNative(id); };
+    }
     const QString peer = displayedPeer();
     actions.openQuote = [owner, peer](const QString& id) {
         if (owner && owner->displayedPeer() == peer) owner->jumpToQuotedMessage(id);
@@ -9513,7 +9597,27 @@ void MainWindow::showConversationContextMenu(const QPoint &pos) {
   QListWidgetItem *item = conversationList_->itemAt(pos);
   if (!item)
     return;
-  if (item->data(IsChatGroupRole).toBool() || item->data(StudioDeviceRole).isValid()) return;
+  if (item->data(StudioDeviceRole).isValid()) return;
+  if (app_.usesMaiIM()) {
+    const auto id = item->data(UserIdRole).toString();
+    const bool group = item->data(IsChatGroupRole).toBool();
+    const auto room = (group ? QStringLiteral("group:") : QStringLiteral("direct:")) + id;
+    QPointer<MainWindow> guard(this);
+    ActionPopup actions(this);
+    auto* pin = actions.addAction(app_.pinned(room) ? tr("取消置顶") : tr("置顶"));
+    auto* mute = actions.addAction(app_.muted(room) ? tr("关闭免打扰") : tr("消息免打扰"));
+    QAction* clear = group ? nullptr : actions.addAction(tr("删除消息"));
+    MessageContextMenu::applyStyle(actions);
+    auto* chosen = actions.exec(conversationList_->viewport()->mapToGlobal(pos));
+    if (!guard || !chosen) return;
+    if (chosen == pin || chosen == mute) app_.changePreference(id,group,chosen == pin);
+    if (chosen == clear) {
+      auto* current = conversationList_->itemAt(pos);
+      if (current && current->data(UserIdRole).toString()==id) clearMessagesFromItem(current);
+    }
+    return;
+  }
+  if (item->data(IsChatGroupRole).toBool()) return;
   conversationList_->setCurrentItem(item);
 
   QMenu menu(this);
@@ -9894,4 +9998,54 @@ void MainWindow::updateStudio() {
   chatConversationStack_->setCurrentWidget(studio_->selected().isEmpty() ? studioEmpty_ :
                                             chatConversationStack_->widget(0));
   refreshMessages();
+}
+
+// Recheck the visible room after each nested popup. No permission decision
+// is made from the displayed member list; the service verifies the owner.
+void MainWindow::showNativeGroupMenu(const QString& group,QWidget* button,const std::vector<std::string>& members) {
+    QPointer<MainWindow> self(this);
+    const auto generation=app_.connectionGeneration();
+    const auto current=[self,generation,group] {
+        return self && self->activeGroupId_==group && self->app_.connectionGeneration()==generation;
+    };
+    const auto point=button->mapToGlobal(QPoint(0,button->height()));
+    ActionPopup menu(button);
+    auto* invite=menu.addAction(tr("邀请好友"));
+    auto* mute=menu.addAction(tr("禁言一小时"));
+    auto* unmute=menu.addAction(tr("解除禁言"));
+    auto* leave=menu.addAction(tr("退出群聊"));
+    auto* dismiss=menu.addAction(tr("解散群聊"));
+    MessageContextMenu::applyStyle(menu);
+    auto* choice=menu.exec(point);
+    if (!choice || !current()) return;
+    IM::ValueCallback<bool> done{
+        [self,current](bool){ if (current()) {self->app_.refreshGroups(); self->showToast(tr("群设置已更新"),14,2200);} },
+        [self,current](auto,const auto&){if (current()) self->showToast(tr("操作未完成，请检查网络或群权限"),14,3000);}
+    };
+    const auto id=group.toStdString();
+    if (choice==leave || choice==dismiss) {
+        const auto title=choice==leave?tr("退出群聊"):tr("解散群聊");
+        if (!AppMessageDialog::confirm(this,title,tr("确认对当前群执行此操作？"),title,true) || !current()) return;
+        if (choice==leave) app_.imClient().Groups().QuitGroup(id,done);
+        else app_.imClient().Groups().DismissGroup(id,done);
+        return;
+    }
+    ActionPopup list(this);
+    QMap<QAction*,QString> people;
+    const auto add=[&](const QString& peer) {
+        if (peer==app_.chatState().ownerUserId()) return;
+        QString name=peer;
+        for (const auto& c:app_.chatState().contacts()) if (c.userId==peer && !c.displayName.isEmpty()) name=c.displayName;
+        people.insert(list.addAction(name),peer);
+    };
+    if (choice==invite) {
+        for (const auto& peer:app_.acceptedFriendIds())
+            if (std::find(members.begin(),members.end(),peer.toStdString())==members.end()) add(peer);
+    } else for (const auto& peer:members) add(QString::fromStdString(peer));
+    if (people.isEmpty()) { showToast(tr("没有可选联系人"),14,2200); return; }
+    MessageContextMenu::applyStyle(list);
+    const auto selected=people.value(list.exec(point)).toStdString();
+    if (selected.empty() || !current()) return;
+    if (choice==invite) app_.imClient().Groups().InviteGroupMember(id,{selected},done);
+    else if (choice==mute || choice==unmute) app_.imClient().Groups().MuteGroupMember(id,selected,choice==mute?3600:0,done);
 }

@@ -556,7 +556,7 @@ function start(env = process.env) {
     relay:env.MAIIM_SESSION_RELAY_ENABLED==='1' ? {friendAccess} : null });
   // Roll back framing independently of the durable input/receipt ledger.
   const {sessionPush,appleProvider}=require('./maiim-push');
-  const push=sessionPush(db,appleProvider(env));
+  const push=sessionPush(db,appleProvider(env),Date.now,chat && {trialAccounts,groupMembers:chat.groupMembers});
   const server = createServer(service, authorize, {
     push, friendAccess,
     tcp:env.MAIIM_TCP_PORT ? {

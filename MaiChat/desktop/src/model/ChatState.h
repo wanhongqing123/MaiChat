@@ -86,6 +86,7 @@ public:
                             const std::function<void(const RemoteIMMessage&)>& visit) const;
     int messageCountWith(const QString& peerId) const;
     bool latestMessageWith(const QString& peerId, RemoteIMMessage* message) const;
+    void redactMessage(const QString& id);
     bool updateMessageStatus(const QString& messageId, RemoteIMMessageStatus status);
     bool updateMessageTime(const QString& messageId, qint64 createdAtMillis);
     // 出站消息发送成功后，把本地临时 UUID 换成 SDK 确认的稳定 id（漫游重投可

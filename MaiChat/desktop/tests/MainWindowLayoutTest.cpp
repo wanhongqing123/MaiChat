@@ -858,6 +858,24 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
                 QTest::mouseClick(button, Qt::LeftButton);
                 QTRY_VERIFY(player->state() == DesktopAudioPlayback::State::Paused);
             }
+            const auto request=fixture->last["id"].toString();
+            const auto progress=[&](QString text) {
+                fixture->receive("progress","fixture",text,request,"ms_win","win1");
+            };
+            progress(R"({"state":"commentary","itemId":"two","seq":2,"text":"存。","part":2,"parts":2})");
+            progress(R"({"state":"item","kind":"command","text":"hidden"})");
+            QCOMPARE(studio->messages().size(),2);
+            fixture->receive("result","fixture","处理结果",request,"ms_win","win1");
+            progress(R"({"state":"commentary","itemId":"two","seq":2,"text":"检查缓","part":1,"parts":2})");
+            progress(R"({"state":"commentary","itemId":"one","seq":1,"text":"只读检查。"})");
+            progress(R"({"state":"commentary","itemId":"one","seq":1,"text":"只读检查。"})");
+            const auto projected=studio->messages();
+            QCOMPARE(projected.size(),5);
+            QCOMPARE(projected[1].text,QStringLiteral("只读检查。"));
+            QCOMPARE(projected[2].text,QStringLiteral("检查缓存。"));
+            QCOMPARE(projected.last().text,QStringLiteral("处理结果"));
+            QTest::qWait(150);
+            if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/commentary.png"));
             break;
         }
         editor->setPlainText("整理本周进度，列出两个重点。");

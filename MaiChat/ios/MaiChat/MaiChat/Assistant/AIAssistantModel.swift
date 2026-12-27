@@ -1056,7 +1056,8 @@ private actor AIRemoteSessionTransport {
             #else
             let mode = "sandbox"
             #endif
-            announcement["session_push"] = ["enabled": true, "token": token, "mode": mode] as [String: Any]
+            announcement["session_push"] = ["enabled": true, "token": token, "mode": mode,
+                "chat": ProcessInfo.processInfo.environment["MAICHAT_IM_TRANSPORT"] == "maiim"] as [String: Any]
         }
         #endif
         let response = try await requestConnected("presence", body: announcement)

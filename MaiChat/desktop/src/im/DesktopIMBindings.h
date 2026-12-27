@@ -25,6 +25,7 @@ struct DesktopIMSink {
     std::function<QString()> owner;
     std::function<void(const QList<RemoteIMGroup>&)> directory;
     std::function<void(const QString&, int)> unread;
+    std::function<void(const QString&,const QString&,Commit)> recall;
     std::function<void(const RemoteIMMessage&, Commit)> incoming;
     std::function<void(const RemoteIMGroupMessage&, Commit)> group;
     std::function<void(const QString&, const QByteArray&, Commit)> custom;

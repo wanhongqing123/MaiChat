@@ -453,6 +453,23 @@ bool ChatState::latestMessageWith(const QString& peerId, RemoteIMMessage* messag
     return true;
 }
 
+// Keep the stable row key, direction and timestamp while dropping all
+// presentation data including attachment locations and quotes.
+void ChatState::redactMessage(const QString& id) {
+    const auto index = messageIndexById_.value(id,-1);
+    if (index<0 || index>=messages_.size()) return;
+    const auto& old = messages_.at(index);
+    RemoteIMMessage row;
+    row.id = old.id;
+    row.fromUserId = old.fromUserId;
+    row.toUserId = old.toUserId;
+    row.direction = old.direction;
+    row.createdAtMillis = old.createdAtMillis;
+    row.status = old.status;
+    row.text = QStringLiteral("消息已撤回");
+    messages_[index] = row;
+}
+
 bool ChatState::updateMessageStatus(const QString& messageId, RemoteIMMessageStatus status) {
     const int index = messageIndexById_.value(messageId, -1);
     if (index < 0 || index >= messages_.size()) return false;
