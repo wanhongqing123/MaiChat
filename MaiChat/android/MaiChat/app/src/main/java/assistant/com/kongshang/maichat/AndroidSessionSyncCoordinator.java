@@ -747,6 +747,13 @@ final class AndroidSessionSyncCoordinator implements SessionTransport {
         JSONObject request = new JSONObject().put("session_id", session)
             .put("messages", messages == null ? new JSONArray() : messages)
             .put("busy", page.optBoolean("busy")).put("turnId", page.optString("turnId"));
+        // Do not treat idleness as completion or forward an unrelated payload.
+        JSONObject outcome = page.optJSONObject("outcome");
+        if (!request.optBoolean("busy") && outcome != null && !outcome.optString("id").isEmpty()) {
+            String state = outcome.optString("state");
+            if ("completed".equals(state) || "canceled".equals(state) || "error".equals(state))
+                request.put("outcome", new JSONObject().put("id", outcome.getString("id")).put("state", state));
+        }
         for (String name : new String[] {"permissions", "questions", "questionMessages"}) {
             JSONArray values = page.optJSONArray(name);
             request.put(name, values == null ? new JSONArray() : values);

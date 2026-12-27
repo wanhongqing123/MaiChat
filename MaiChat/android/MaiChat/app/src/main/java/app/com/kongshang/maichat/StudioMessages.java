@@ -15,6 +15,9 @@ final class StudioMessages implements MessageRowActions {
     private final StudioFiles local;
     private final VoicePlaybackController playback;
     private final String audio;
+    private StudioInbox.Device device;
+    private StudioInbox.Turn turn;
+    private List<StudioCommentary.Paragraph> steps;
     private BooleanSupplier attached = () -> false;
 
     StudioMessages(StudioDialog dialog, StudioInbox.Room room, String id, StudioFiles local,
@@ -52,6 +55,57 @@ final class StudioMessages implements MessageRowActions {
         return view;
     }
 
+    MessageRowView renderSteps(StudioInbox.Device owner, StudioInbox.Turn input,
+                               List<StudioCommentary.Paragraph> row) {
+        device = owner;
+        turn = input;
+        steps = row;
+        MessageRowView view = new MessageRowView(dialog.getContext(), this, null, null);
+        view.bind(presentation(owner, room, input, row));
+        return view;
+    }
+
+    // The authenticated device, room and input own the row. Only completed
+    // public facts are exposed, so a card can expand but cannot execute work.
+    static MessagePresentation presentation(StudioInbox.Device device, StudioInbox.Room room,
+                                            StudioInbox.Turn turn, List<StudioCommentary.Paragraph> steps) {
+        MessagePresentation.Scope scope = new MessagePresentation.Scope(device.peer, 0,
+            MessagePresentation.Channel.REMOTE_AGENT, room.id, device.id, device.grant);
+        String input = turn.input.id;
+        StudioCommentary.Paragraph first = steps.get(0);
+        String id = "commentary/" + input + "/" + first.key;
+        List<MessagePresentation.Block> blocks = new ArrayList<>();
+        List<MessagePresentation.Tool> tools = new ArrayList<>();
+        List<MessagePresentation.Source> members = new ArrayList<>();
+        ConversationToolStatus.Summary summary = new ConversationToolStatus.Summary();
+        for (StudioCommentary.Paragraph step : steps) {
+            MessagePresentation.Source source = new MessagePresentation.Source(scope, step.key, "", "", "",
+                step.key, "", input, "", input);
+            members.add(source);
+            StudioCommentary.Tool tool = step.tool;
+            if (tool == null) {
+                blocks.add(new MessagePresentation.Text(step.key, source, 0, step.body, false, false));
+                continue;
+            }
+            String label = ConversationToolStatus.label(tool.phase);
+            String metadata = "步骤 " + step.seq;
+            if (tool.duration != null) metadata += " · " + Math.round(tool.duration) + " 毫秒";
+            if (tool.exitCode != null) metadata += " · 退出码 " + tool.exitCode;
+            summary.add(tool.name, tool.phase);
+            tools.add(new MessagePresentation.Tool(step.key, source, 0, label + " " + tool.name,
+                tool.phase, label, metadata, "", Collections.emptyList(), "", turn.openSteps.contains(step.key), false));
+        }
+        if (tools.size() == 1) blocks.add(tools.get(0));
+        else if (!tools.isEmpty()) {
+            String key = "tools/" + first.key;
+            blocks.add(new MessagePresentation.ToolRun(key, members.get(0), 0, summary.title(), "",
+                tools, members, turn.openSteps.contains(key)));
+        }
+        return new MessagePresentation(scope, members.get(0), id, 0, MessagePresentation.Direction.INCOMING,
+            MessagePresentation.Delivery.NONE, blocks, Collections.emptyMap(), first.tool == null ? first.body : "",
+            "", null, false);
+    }
+
     @Override public void lifetime(MessagePresentation.Binding binding, BooleanSupplier value) { attached = value; }
     @Override public boolean current(MessagePresentation.Binding binding) {
         return attached.getAsBoolean() && dialog.live(room);
@@ -72,5 +126,10 @@ final class StudioMessages implements MessageRowActions {
     @Override public void perform(MessagePresentation.Action action, MessagePresentation value,
                                   MessagePresentation.Binding binding, String target) { }
     @Override public void disclosure(MessagePresentation.Binding binding, String key, boolean expanded,
-                                     Consumer<MessagePresentation> callback) { }
+                                     Consumer<MessagePresentation> callback) {
+        if (turn == null || !current(binding) || room.find(turn.input.id) != turn) return;
+        if (expanded) turn.openSteps.add(key);
+        else turn.openSteps.remove(key);
+        callback.accept(presentation(device, room, turn, steps));
+    }
 }

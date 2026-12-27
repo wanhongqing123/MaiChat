@@ -10,8 +10,38 @@ import org.json.JSONObject;
 // Display-only progress, scoped by the caller to one authorized device, room
 // and input. Never interpret its text as a command, attachment or final answer.
 final class StudioCommentary {
+    // Keep tool identity distinct from text, even when the visible label matches.
+    // Retain only public execution facts. Raw tool input/output never enters a card.
+    static final class Tool {
+        final String name, phase;
+        final Integer exitCode;
+        final Double duration;
+        Tool(JSONObject value) throws IOException {
+            String original = StudioFrame.string(value, "tool");
+            if (!StudioFrame.validId(original)) throw new IOException("无效的工具类型");
+            name = "commandExecution".equals(original) ? "Shell" : original;
+            switch (StudioFrame.string(value, "state")) {
+                case "completed": case "declined": case "canceled": case "error": case "unknown": break;
+                default: throw new IOException("无效的工具状态");
+            }
+            exitCode = value.has("exitCode")
+                ? Piece.number(value, "exitCode", Integer.MIN_VALUE, Integer.MAX_VALUE) : null;
+            Object millis = value.opt("durationMs");
+            if (value.has("durationMs") && (!(millis instanceof Number)
+                    || !Double.isFinite(((Number)millis).doubleValue()) || ((Number)millis).doubleValue() < 0))
+                throw new IOException("无效的工具时长");
+            duration = millis == null ? null : ((Number)millis).doubleValue();
+            phase = ConversationToolStatus.phase(value);
+        }
+        boolean same(Tool other) {
+            return other != null && name.equals(other.name) && phase.equals(other.phase)
+                && java.util.Objects.equals(exitCode, other.exitCode) && java.util.Objects.equals(duration, other.duration);
+        }
+    }
+
     static final class Piece {
         final String item, text;
+        final Tool tool;
         final long seq;
         final int part, parts;
         // Bind each public step to the authenticated enclosing input. Only
@@ -32,21 +62,12 @@ final class StudioCommentary {
             parts = slice == null ? 1 : number(slice,"count",2,256);
             part = slice == null ? 1 : number(slice,"index",1,parts);
             if ("text".equals(value.opt("kind"))) {
+                tool = null;
                 text = StudioFrame.string(value,"text");
                 if (text.isEmpty() || text.indexOf(0)>=0) throw new IOException("无效的正文片段");
             } else if ("tool".equals(value.opt("kind")) && slice == null && !item.startsWith("final-")) {
-                String name = StudioFrame.string(value,"tool");
-                if (!StudioFrame.validId(name)) throw new IOException("无效的工具类型");
-                String status;
-                switch (StudioFrame.string(value,"state")) {
-                    case "completed": status = "已完成"; break;
-                    case "declined": status = "已拒绝"; break;
-                    case "canceled": status = "已取消"; break;
-                    case "error": status = "失败"; break;
-                    case "unknown": status = "状态未知"; break;
-                    default: throw new IOException("无效的工具状态");
-                }
-                text = ("commandExecution".equals(name) ? "Shell" : name) + " · " + status;
+                tool = new Tool(value);
+                text = tool.name + " · " + ConversationToolStatus.label(tool.phase);
             } else throw new IOException("无效的会话步骤");
         }
         private static int number(JSONObject raw, String field, int min, int max) throws IOException {
@@ -67,16 +88,19 @@ final class StudioCommentary {
     static final class Paragraph {
         final String key;
         final long seq;
+        final Tool tool;
         final String[] chunks;
         int filled;
         String body;
         Paragraph(Piece piece) {
             key = piece.item;
+            tool = piece.tool;
             seq = piece.seq;
             chunks = new String[piece.parts];
         }
         boolean add(Piece piece) {
-            if (seq != piece.seq || piece.parts != chunks.length) return false;
+            if (seq != piece.seq || piece.parts != chunks.length ||
+                    (tool == null ? piece.tool != null : !tool.same(piece.tool))) return false;
             int index = piece.part - 1;
             if (chunks[index] != null) return chunks[index].equals(piece.text);
             chunks[index] = piece.text;
@@ -93,6 +117,21 @@ final class StudioCommentary {
         }
         return byItem.computeIfAbsent(piece.item, unused -> new Paragraph(piece)).add(piece);
     }
+    // A missing ordinal can still become text. Never merge across a gap,
+    // including while an earlier paragraph is waiting for its last chunk.
+    List<List<Paragraph>> rows(String finalItem) {
+        List<List<Paragraph>> rows = new ArrayList<>();
+        Paragraph previous = null;
+        for (Paragraph step : complete()) {
+            if (step.key.equals(finalItem)) continue;
+            if (step.tool == null || previous == null || previous.tool == null || previous.seq + 1 != step.seq)
+                rows.add(new ArrayList<>());
+            rows.get(rows.size() - 1).add(step);
+            previous = step;
+        }
+        return rows;
+    }
+
     List<Paragraph> complete() {
         List<Paragraph> result = new ArrayList<>();
         for (Paragraph p : byItem.values()) if (p.body != null) result.add(p);

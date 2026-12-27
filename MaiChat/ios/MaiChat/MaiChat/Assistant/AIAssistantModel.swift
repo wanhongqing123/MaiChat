@@ -1615,6 +1615,7 @@ struct AIPart: Codable, Identifiable, Sendable, Equatable {
     var callID: String? = nil
     var detailRevision: String? = nil
     var detailsAvailable: Bool? = nil
+    var exitCode: Int? = nil
 
     // A short inline failure is a snapshot summary, not all three detail fields.
     // Old peers may still supply complete inline data without capability metadata.
@@ -1636,7 +1637,7 @@ struct AIPart: Codable, Identifiable, Sendable, Equatable {
         case remotePartID = "remotePartId"
         case attachmentID = "attachment_id"
         case callID = "callId"
-        case detailRevision, detailsAvailable
+        case detailRevision, detailsAvailable, exitCode
     }
 
     // 问题沿用已持久化的工具片段位置；不再创建临时选项卡和第二个回答输入框。
@@ -1936,6 +1937,12 @@ struct AIAssistantOpenResult: Sendable {
     let workspacePath: String
     var configurationError: String? = nil
 }
+// The session activity flag is independent of the exact completed turn.
+struct AIStoredTurnOutcome: Codable, Sendable {
+    let id: String
+    let state: String
+}
+
 struct AIResponse: Codable, Sendable {
     let ok: Bool
     var nextBefore: String?
@@ -1956,6 +1963,7 @@ struct AIResponse: Codable, Sendable {
     var questions: [AIQuestion]?
     var busy: Bool?
     var turnId: String?
+    var outcome: AIStoredTurnOutcome?
     var modelRetry: ConversationRetryStatus?
     var configured: Bool?
     var model: String?
@@ -1974,7 +1982,7 @@ struct AIResponse: Codable, Sendable {
     enum CodingKeys: String, CodingKey {
         case nextBefore = "next_before"
         case ok, id, path, error, errorCode, changed, sessions, messages, messageUpdates, hasMessageUpdates, questionMessages, rootSessionId, permissions, questions
-        case busy, turnId, modelRetry, configured, model, reasoningEffort, defaultReasoningEffort, supportedReasoningEfforts, session, selectedModel, selectedReasoningEffort, selectedWire, wire, localGpuSelected, localGpuModelBytes, localGpuBackend
+        case busy, turnId, outcome, modelRetry, configured, model, reasoningEffort, defaultReasoningEffort, supportedReasoningEfforts, session, selectedModel, selectedReasoningEffort, selectedWire, wire, localGpuSelected, localGpuModelBytes, localGpuBackend
         case userMessageID = "user_message_id"
         case questionID = "question_id"
     }
@@ -3697,7 +3705,8 @@ final class AIAssistantModel: ObservableObject {
     private func remotePublishedStateDigest(_ payload: [String: Any]) throws -> String {
         let state: [String: Any] = ["permissions": payload["permissions"] ?? [], "questions": payload["questions"] ?? [],
             "questionMessages": payload["questionMessages"] ?? [], "busy": payload["busy"] ?? false,
-            "turnId": payload["turnId"] ?? "", "session": payload["session"] ?? "",
+            "turnId": payload["turnId"] ?? "", "outcome": payload["outcome"] ?? NSNull(),
+            "session": payload["session"] ?? "",
             "model": payload["model"] ?? "", "reasoningEffort": payload["reasoningEffort"] ?? "",
             "wire": payload["wire"] ?? "", "defaultReasoningEffort": payload["defaultReasoningEffort"] ?? "",
             "supportedReasoningEfforts": payload["supportedReasoningEfforts"] ?? []]
@@ -5214,6 +5223,10 @@ final class AIAssistantModel: ObservableObject {
                     with: JSONEncoder().encode(state.permissions ?? [])),
                 "questions": try JSONSerialization.jsonObject(
                     with: JSONEncoder().encode(state.questions ?? []))]
+        if state.busy == false, let terminal = state.outcome, !terminal.id.isEmpty,
+           ["completed", "canceled", "error"].contains(terminal.state) {
+            payload["outcome"] = ["id": terminal.id, "state": terminal.state]
+        }
         // Missing metadata remains missing when relaying an older native owner;
         // the receiver may use its exact-model display fallback without us
         // claiming that an older CAPI already implements the new levels.

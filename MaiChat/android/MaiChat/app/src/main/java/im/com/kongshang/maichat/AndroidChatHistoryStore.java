@@ -292,53 +292,57 @@ public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
     @Override
     public void onUpgrade(SQLiteDatabase database, int oldVersion, int newVersion) {
         if (oldVersion == newVersion) return;
+        // Upgrades may stop at an intermediate schema. Reject unsupported
+        // transitions before writing; never rebuild a user's message history.
+        if (oldVersion < 1 || oldVersion > newVersion || newVersion > DATABASE_VERSION)
+            throw new IllegalStateException("Unsupported chat history schema transition");
         int version = oldVersion;
-        if (version < 2) {
+        if (version < 2 && newVersion >= 2) {
             addVideoColumns(database);
             version = 2;
         }
-        if (version < 3) {
+        if (version < 3 && newVersion >= 3) {
             addApprovalColumns(database);
             version = 3;
         }
-        if (version < 4) {
+        if (version < 4 && newVersion >= 4) {
             database.execSQL("ALTER TABLE contacts ADD COLUMN group_name TEXT NOT NULL DEFAULT ''");
             createContactGroupsTable(database);
             version = 4;
         }
-        if (version < 5) {
+        if (version < 5 && newVersion >= 5) {
             database.execSQL(
                 "ALTER TABLE messages ADD COLUMN caption_above INTEGER NOT NULL DEFAULT 0"
             );
             version = 5;
         }
-        if (version < 6) {
+        if (version < 6 && newVersion >= 6) {
             addQuoteColumns(database);
             version = 6;
         }
-        if (version < 7) {
+        if (version < 7 && newVersion >= 7) {
             createGroupTables(database);
             version = 7;
         }
-        if (version < 8) {
+        if (version < 8 && newVersion >= 8) {
             database.execSQL("DELETE FROM group_messages WHERE remote_id<>'' AND rowid NOT IN "
                 + "(SELECT MAX(rowid) FROM group_messages WHERE remote_id<>'' "
                 + "GROUP BY owner_id,group_id,remote_id)");
             createGroupRemoteUniqueIndex(database);
             version = 8;
         }
-        if (version < 9) {
+        if (version < 9 && newVersion >= 9) {
             createOwnerHistoryIndex(database);
             version = 9;
         }
-        if (version < 10) {
+        if (version < 10 && newVersion >= 10) {
             database.execSQL("ALTER TABLE messages ADD COLUMN tool_card_json TEXT NOT NULL DEFAULT ''");
             database.execSQL("ALTER TABLE messages ADD COLUMN tool_card_scope TEXT NOT NULL DEFAULT ''");
             database.execSQL("ALTER TABLE messages ADD COLUMN tool_card_completed INTEGER NOT NULL DEFAULT 1");
             createToolFrameTable(database);
             version = 10;
         }
-        if (version < 11) {
+        if (version < 11 && newVersion >= 11) {
             // Older upgrades may already have created the current group table.
             try (Cursor c = database.rawQuery("SELECT * FROM group_messages LIMIT 0", null)) {
                 if (c.getColumnIndex("media_json") < 0)
@@ -348,13 +352,7 @@ public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
             }
             version = 11;
         }
-        if (version != newVersion) {
-            // 只有在没有可用迁移路径时才重建。重建会清空用户本地聊天记录，
-            // 为了加几列而删历史，这个代价不该由用户承担，所以放在最后一步。
-            database.execSQL("DROP TABLE IF EXISTS messages");
-            database.execSQL("DROP TABLE IF EXISTS contacts");
-            onCreate(database);
-        }
+        if (version != newVersion) throw new IllegalStateException("Missing chat history migration");
     }
 
     private static void createOwnerHistoryIndex(SQLiteDatabase database) {

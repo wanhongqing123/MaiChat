@@ -32,6 +32,8 @@ final class StudioInbox {
     static final class Turn {
         final StudioFrame input;
         final StudioCommentary commentary = new StudioCommentary();
+        // Disclosure state expires with this authorized input. It never grants tool access.
+        final Set<String> openSteps = new HashSet<>();
         final List<Shared> files = new ArrayList<>();
         StudioFiles upload;
         String status, response;

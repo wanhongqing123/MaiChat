@@ -811,7 +811,8 @@ struct MaiAgent::Runtime {
                     turn->acceptingSteering = false;
                     return error;
                 }
-                if (const MaiError error = consumeInputsLocked(sessionId, turn->pendingSteering)) {
+                if (const MaiError error =
+                        consumeInputsLocked(sessionId, turn->pendingSteering, turn->id)) {
                     turn->acceptingSteering = false;
                     return error;
                 }
@@ -841,8 +842,8 @@ struct MaiAgent::Runtime {
     }
 
     // Runtime 锁在外，turn 锁在内；当前工具结束且剩余项补齐未执行回执后，才清掉 pending。
-    MaiError consumeInputsLocked(const std::string& sessionId,
-                                 const std::vector<std::string>& ids) {
+    MaiError consumeInputsLocked(const std::string& sessionId, const std::vector<std::string>& ids,
+                                 const std::string& turnId) {
         auto& queue = inputQueues[sessionId];
         for (auto it = queue.begin(); it != queue.end();) {
             if (std::find(ids.begin(), ids.end(), it->id) == ids.end()) {
@@ -850,6 +851,8 @@ struct MaiAgent::Runtime {
                 continue;
             }
             MaiMessage consumed = *it;
+            // 队列输入直到实际消费才确定轮次。暂停中的输入不应继承已结束的轮次。
+            consumed.turnId = turnId;
             consumed.pendingInput = false;
             store->putMessage(sessionId, consumed);
             if (const auto error = store->lastWriteError()) return error;
@@ -883,7 +886,7 @@ struct MaiAgent::Runtime {
         if (store->lastWriteError()) return {};
         std::vector<std::string> inputs;
         for (const auto& message : inputQueues[sessionId]) inputs.push_back(message.id);
-        if (consumeInputsLocked(sessionId, inputs)) return {};
+        if (consumeInputsLocked(sessionId, inputs, assistant.id)) return {};
         auto turn = std::make_shared<ActiveTurn>();
         turn->id = assistant.id;
         turn->acceptingSteering = true;
@@ -2111,6 +2114,8 @@ MaiResult<std::string> MaiAgent::submitOperation(const MaiOperation& operation,
                         return {MaiErrorCode::InvalidInput,
                                 "the expected session directory changed"};
                     user.id = MaiIdGenerator::newMessageId();
+                    // 定向补充已经过轮次校验，不能等到回放时再按消息顺序判断。
+                    user.turnId = turn.id;
                     user.role = MaiRole::User;
                     user.created = MaiTime::getCurrentTime();
                     user.completed = user.created;

@@ -212,6 +212,52 @@ public class StudioInboxTest {
         return frame("a","s",envelope,"progress",reply,data.toString());
     }
 
+    private JSONObject tool(StudioFrame input, int seq, String state, int exit) throws Exception {
+        String item = "tool-" + seq;
+        JSONObject packet = step("s", input.id, item, seq, 1, 1, "unused");
+        packet.getJSONArray("parts").put(0, new JSONObject().put("kind","tool").put("id",item)
+            .put("tool","commandExecution").put("state",state).put("exitCode",exit)
+            .put("durationMs",13).put("input","never expose tool input"));
+        return frame("a","s","envelope-" + seq,"progress",input.id,packet.toString());
+    }
+
+    @Test public void publicToolsGroupOnlyAcrossAdjacentStepsOfOneInput() throws Exception {
+        StudioFrame input = StudioFrame.input("a","s","start",null);
+        StudioInbox.Turn turn = new StudioInbox.Turn(input);
+        StudioInbox.Room room = a.room("s");
+        room.turns.add(turn);
+        assertTrue(reply("im-a", tool(input,4,"completed",7)));
+        assertTrue(reply("im-a", tool(input,1,"declined",0)));
+        assertEquals(2, turn.commentary.rows(null).size());
+        assertTrue(reply("im-a", tool(input,2,"completed",0)));
+        assertTrue(reply("im-a", comment("stage",input.id,"middle",3,1,1,"continue")));
+        java.util.List<java.util.List<StudioCommentary.Paragraph>> rows = turn.commentary.rows(null);
+        assertEquals(3, rows.size());
+        MessagePresentation first = StudioMessages.presentation(a, room, turn, rows.get(0));
+        MessagePresentation.ToolRun run = (MessagePresentation.ToolRun) first.blocks.get(0);
+        assertEquals(2, run.calls.size());
+        assertFalse(run.expanded);
+        assertEquals(input.id, run.source.turnId);
+        assertEquals("tool-1", run.originalMembers.get(0).partId);
+        assertEquals("已拒绝", run.calls.get(0).statusLabel);
+        assertTrue(run.title.contains("有拒绝"));
+        assertTrue(run.calls.get(0).fields.isEmpty());
+        assertFalse(run.calls.get(0).readDetails);
+        assertFalse(run.calls.get(0).metadata.contains("never expose"));
+        turn.openSteps.add(run.key);
+        turn.openSteps.add("tool-2");
+        run = (MessagePresentation.ToolRun) StudioMessages.presentation(a, room, turn, rows.get(0)).blocks.get(0);
+        assertTrue(run.expanded && run.calls.get(1).expanded && !run.calls.get(0).expanded);
+        assertEquals("continue", StudioMessages.presentation(a,room,turn,rows.get(1)).copyBody);
+        MessagePresentation.Tool tail = (MessagePresentation.Tool)
+            StudioMessages.presentation(a, room, turn, rows.get(2)).blocks.get(0);
+        assertEquals("error", tail.phase);
+        assertTrue(tail.metadata.contains("退出码 7"));
+        assertEquals("Shell · 失败", new StudioRecent(a, room).preview);
+        assertFalse(reply("im-a",comment("collision",input.id,"tool-1",1,1,1,"Shell · 已拒绝")));
+        assertEquals(3, turn.commentary.rows(null).size());
+    }
+
     @Test public void longAnswerEndBeforePartsShowsPendingThenOnlyCompleteBody() throws Exception {
         StudioFrame input = StudioFrame.input("a","s","start",null);
         StudioInbox.Turn turn = new StudioInbox.Turn(input);

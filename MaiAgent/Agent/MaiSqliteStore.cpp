@@ -1452,8 +1452,19 @@ public:
         if (!executeTransactionStatement("COMMIT")) return;
         next.ownChanges = sqlite3_total_changes64(mDatabase);
         if (mRecentPersisted.size() >= 16 && !mRecentPersisted.count(key)) {
-            mRecentMessages.erase(mRecentPersisted.begin()->first);
-            mRecentPersisted.erase(mRecentPersisted.begin());
+            // 已提交行可从日志重建。优先保留仅在内存中的流式正文，
+            // 避免同轮连续补充输入把仍在输出的助手挤出当前页后丢掉正文。
+            // 所有槽位都在输出时仍按原上限淘汰，不扩大缓存。
+            auto victim = std::find_if(
+                mRecentPersisted.begin(), mRecentPersisted.end(), [&](const auto& entry) {
+                    const auto found = mRecentMessages.find(entry.first);
+                    return found == mRecentMessages.end() || !found->second.isInProgress() ||
+                           std::none_of(found->second.parts.begin(), found->second.parts.end(),
+                                        [](const auto& part) { return part.modelDraft; });
+                });
+            if (victim == mRecentPersisted.end()) victim = mRecentPersisted.begin();
+            mRecentMessages.erase(victim->first);
+            mRecentPersisted.erase(victim);
         }
         mRecentPersisted[key] = std::move(next);
         if (visible) {

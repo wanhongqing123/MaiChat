@@ -117,6 +117,7 @@ final class StudioStore implements AutoCloseable {
                 StudioCommentary.Piece old = StudioCommentary.Piece.parse(
                     new JSONObject(rows.getString(0)).getString("text"), frame.session, frame.replyTo);
                 if (old == null || old.parts != piece.parts || old.seq != piece.seq
+                        || (old.tool == null ? piece.tool != null : !old.tool.same(piece.tool))
                         || old.part == piece.part && !piece.text.equals(old.text))
                     throw new IllegalStateException("Conflicting progress chunk");
                 if (old.part == piece.part) return true;

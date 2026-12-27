@@ -1269,61 +1269,59 @@ struct MaiMobileAgent {
                                     {"historyDisplay", historyDisplayJson(history)}});
                 continue;
             }
+            // One common projection defines identity, order and tool state for all hosts.
+            // Host-only fields (local paths and paged tool data) belong to their exact
+            // source parts. A quoted message is metadata in the shared representation.
+            auto row = maiProjectAgentConversationMessage(message);
             Json parts = Json::array();
+            auto step = row.parts.begin();
             for (const auto& part : message.parts) {
-                if (const auto* reasoning = std::get_if<MaiReasoningPart>(&part.body);
-                    reasoning && reasoning->continuation && reasoning->text.empty()) {
-                    // 私有 response 续接载体不是空思考气泡，也不把签名状态带入 UI/IM。
-                    if (!message.isInProgress() && liveOverride == nullptr) liveParts.erase(part.id);
+                if (!message.isInProgress() && liveOverride == nullptr) liveParts.erase(part.id);
+                if (const auto* quote = std::get_if<MaiQuotePart>(&part.body)) {
+                    parts.push_back({{"id", part.id}, {"created", part.created}, {"kind", "quote"},
+                                     {"messageId", quote->messageId}, {"preview", quote->preview}});
                     continue;
                 }
-                Json value = {{"id", part.id}, {"created", part.created}};
-                std::visit(
-                    [&](const auto& body) {
-                        using T = std::decay_t<decltype(body)>;
-                        if constexpr (std::is_same_v<T, MaiToolPart>) {
-                            // Native detail fields stay on the host. The tool and its
-                            // execution facts use the desktop conversation projection.
-                            const auto step = maiProjectAgentTool(body);
-                            value.update({{"kind", "tool"},
-                                          {"tool", step.toolName},
-                                          {"detailRevision", maiToolDetailRevision(body)},
-                                          {"detailsAvailable", true},
-                                          {"input", body.input},
-                                          {"output", body.output},
-                                          {"error", body.error},
-                                          {"state", maiConversationToolStateName(step.toolState)}});
-                            if (step.exitCode) value["exitCode"] = *step.exitCode;
-                            // 可选身份元数据不撑破同步消息预算；省略异常值而不截断伪造另一个callId。
-                            // revision仍覆盖完整源值，按需详情读取也保留该源值。
-                            if (body.callId.size() <= 128) value["callId"] = body.callId;
-                        } else if constexpr (std::is_same_v<T, MaiImagePart>) {
-                            value.update({{"kind", "image"}, {"path", body.path}, {"mimeType", body.mimeType}});
-                        } else if constexpr (std::is_same_v<T, MaiVideoPart>) {
-                            value.update({{"kind", "video"}, {"path", body.path}, {"mimeType", body.mimeType}});
-                        } else if constexpr (std::is_same_v<T, MaiQuotePart>) {
-                            value.update({{"kind", "quote"}, {"messageId", body.messageId}, {"preview", body.preview}});
-                        } else {
-                            std::string text = body.text;
-                            const auto& streams = liveOverride ? *liveOverride : liveParts;
-                            auto live = streams.find(part.id);
-                            if (message.isInProgress() && live != streams.end() && live->second.size() > text.size())
-                                text = live->second;
-                            value.update(
-                                {{"kind", std::is_same_v<T, MaiTextPart> ? "text" : "reasoning"}, {"text", text}});
-                        }
-                    },
-                    part.body);
+                // The projector omits empty native response boundaries.
+                if (step == row.parts.end() || step->id != part.id) continue;
+                auto& projected = *step++;
+                if (projected.modelDraft && (liveOverride || !message.isInProgress())) continue;
+                Json value = {{"id", projected.id}, {"created", projected.createdMillis}};
+                if (const auto* tool = std::get_if<MaiToolPart>(&part.body)) {
+                    value.update({{"kind", "tool"},
+                                  {"tool", projected.toolName},
+                                  {"detailRevision", maiToolDetailRevision(*tool)},
+                                  {"detailsAvailable", true},
+                                  {"input", tool->input},
+                                  {"output", tool->output},
+                                  {"error", tool->error},
+                                  {"state", maiConversationToolStateName(projected.toolState)}});
+                    if (projected.exitCode) value["exitCode"] = *projected.exitCode;
+                    if (tool->callId.size() <= 128) value["callId"] = tool->callId;
+                } else if (const auto* image = std::get_if<MaiImagePart>(&part.body)) {
+                    value.update({{"kind", "image"}, {"path", image->path}, {"mimeType", image->mimeType}});
+                } else if (const auto* video = std::get_if<MaiVideoPart>(&part.body)) {
+                    value.update({{"kind", "video"}, {"path", video->path}, {"mimeType", video->mimeType}});
+                } else {
+                    const bool reasoning = projected.kind == MaiConversationPartKind::Reasoning;
+                    if (reasoning && (liveOverride || (std::get<MaiReasoningPart>(part.body).continuation &&
+                                                        projected.text.empty()))) continue;
+                    const auto& streams = liveOverride ? *liveOverride : liveParts;
+                    auto live = streams.find(projected.id);
+                    if (message.isInProgress() && live != streams.end() && live->second.size() > projected.text.size())
+                        projected.text = live->second;
+                    value.update({{"kind", reasoning ? "reasoning" : "text"}, {"text", std::move(projected.text)}});
+                }
                 parts.push_back(std::move(value));
-                if (!message.isInProgress() && liveOverride == nullptr) liveParts.erase(part.id);
             }
-            messages.push_back({{"id", message.id},
+            messages.push_back({{"id", row.id},
                                 {"sessionId", sessionId},
-                                {"role", maiRoleToString(message.role)},
-                                {"created", message.created},
-                                {"completed", message.completed},
-                                {"active", message.isInProgress() && sessionBusy && message.id == latestId},
-                                {"parts", parts}});
+                                {"turnId", row.turnId},
+                                {"role", row.role == MaiConversationRole::User ? "user" : "assistant"},
+                                {"created", row.createdMillis},
+                                {"completed", row.completedMillis},
+                                {"active", message.isInProgress() && sessionBusy && row.id == latestId},
+                                {"parts", std::move(parts)}});
         }
         return messages;
     }
@@ -1453,6 +1451,19 @@ struct MaiMobileAgent {
     }
 
     // 作用：读取指定会话的有限消息快照和任务状态，计量身份始终绑定 selected。
+    // A quiet room can be new, canceled or failed. Publish only a durable
+    // terminal state, never a guessed success or a provider error payload.
+    Json terminalOutcome(const std::string& sessionId, bool busy) {
+        if (sessionId.empty() || busy) return nullptr;
+        const auto result = agent->getTurnOutcome(sessionId);
+        if (!result || result.value().status == MaiTurnStatus::Running) return nullptr;
+        const auto& outcome = result.value();
+        const char* state = outcome.status == MaiTurnStatus::Completed ? "completed"
+                            : outcome.status == MaiTurnStatus::Interrupted ? "canceled"
+                                                                         : "error";
+        return {{"id", outcome.turnId}, {"state", state}};
+    }
+
     Json modelRetryJson(const std::string& session, const std::string& activeTurn, bool busy) {
         std::lock_guard<std::mutex> lock(mutex);
         const auto retry = modelRetries.current(session, activeTurn, busy);
@@ -1579,6 +1590,7 @@ struct MaiMobileAgent {
                 {"questionMessages", serializeQuestionMessages(cachedQuestionTranscript)},
                 {"busy", busy},
                 {"turnId", selectedTurn},
+                {"outcome", terminalOutcome(selected, sessionBusy)},
                 {"modelRetry", selectedRetry},
                 {"model", model},
                 {"wire", maiWireApiToString(primaryWire)},
@@ -1690,7 +1702,9 @@ struct MaiMobileAgent {
                 {"questions", serializePendingQuestions(questionTranscript)},
                 {"questionMessages", serializeQuestionMessages(questionTranscript)},
                 {"busy", busy},
-                {"turnId", selectedTurn}, {"modelRetry", selectedRetry}};
+                {"turnId", selectedTurn},
+                {"outcome", terminalOutcome(sessionId, busy)},
+                {"modelRetry", selectedRetry}};
     }
 
     // 详情读取不消费增量快照。所有失败也带回原请求绑定，宿主可丢弃已切页/切账号的迟到响应。
@@ -2035,14 +2049,12 @@ struct MaiMobileAgent {
                 acceptedUserId = id;
                 acceptedTurnId = r["turnId"];
             } else {
-                id = result(agent->submit(MaiSendPrompt{session, r.at("text"), std::move(images), std::move(videos),
-                                                        r.value("quoteMessageId", std::string{})}));
+                // The core returns both identities from the same admission.
+                // Never recover a receipt by reading the previous history row.
+                id = result(agent->submitPrompt(
+                    MaiSendPrompt{session, r.at("text"), std::move(images), std::move(videos),
+                                  r.value("quoteMessageId", std::string{})}, acceptedUserId));
                 acceptedTurnId = id;
-                // Send returns the initial assistant ID. Its immediately preceding
-                // row in the same conversation is the submitted user; a strict
-                // before cursor stays tied to this receipt even after new output.
-                const auto previous = agent->listMessagesPage(session, id, 1);
-                if (!previous.empty() && previous.front().role == MaiRole::User) acceptedUserId = previous.front().id;
             }
         } else if (op == "stop") {
             // 可选轮次来自点击时的所有者快照；兼容旧调用，但不能让迟到取消影响新任务。

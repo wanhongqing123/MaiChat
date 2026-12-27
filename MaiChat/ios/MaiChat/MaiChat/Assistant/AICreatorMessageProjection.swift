@@ -214,9 +214,11 @@ enum AICreatorMessageProjection {
             } else {
                 let state = tools.contains { $0.running } ? "运行中" : tools.contains { $0.pending } ? "等待授权"
                     : tools.contains { $0.failed } ? "有失败"
-                    : tools.contains { $0.status == "已拒绝" } ? (tools.count == 1 ? "已拒绝" : "有拒绝")
+                    : tools.allSatisfy { $0.status == "已拒绝" } ? "已拒绝"
+                    : tools.contains { $0.status == "已拒绝" } ? "有拒绝"
                     : tools.allSatisfy { $0.status == "已取消" } ? "已取消"
-                    : tools.contains { $0.status == "已取消" } ? "部分取消" : "已完成"
+                    : tools.contains { $0.status == "已取消" } ? "部分取消"
+                    : tools.allSatisfy { $0.completed } ? "已完成" : "状态未知"
                 var names: [(String, Int)] = []
                 for tool in tools {
                     if let index = names.firstIndex(where: { $0.0 == tool.name }) { names[index].1 += 1 }
@@ -252,8 +254,12 @@ enum AICreatorMessageProjection {
         let preview = part.tool == "commandExecution" ? part.text : nil
         let fields = ToolCallDisplayFields(toolName: part.tool ?? "", input: completeInput ?? part.input,
                                           output: completeOutput ?? part.output)
-        let state = details?.state ?? part.state ?? "unknown"
-        let failed = state == "error" || state == "failed"
+        // An exit code can disprove success, but cannot override a denied
+        // request, interruption or an operation still in progress.
+        let raw = details?.state ?? part.state ?? "unknown"
+        let state = ["interrupted", "cancelled"].contains(raw) ? "canceled" : raw
+        let failed = state == "error" || state == "failed" ||
+            ((part.exitCode ?? 0) != 0 && !["declined", "canceled", "running", "pending"].contains(state))
         let running = state == "running"
         var prepared: [ConversationMessagePresentation.Tool.FieldKind: ConversationMessagePresentation.Tool.Field] = [
             .input: .init(text: part.input == nil ? (preview ?? "") : fields.parameters, loaded: part.input != nil || preview?.isEmpty == false),
@@ -294,7 +300,7 @@ enum AICreatorMessageProjection {
             status: failed ? "失败" : state == "completed" ? "已完成" : running ? "运行中"
                 : state == "declined" ? "已拒绝"
                 : state == "pending" ? "等待授权" : ["canceled", "cancelled"].contains(state) ? "已取消" : "状态未知",
-            running: running, failed: failed, pending: state == "pending", completed: state == "completed",
+            running: running, failed: failed, pending: state == "pending", completed: state == "completed" && !failed,
             directoryIsRequested: fields.directoryIsRequested, fields: prepared, sourceRevision: part.toolDetailIdentity, command: command)
     }
 

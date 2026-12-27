@@ -156,7 +156,8 @@ int main() {
             response.set_content(MaiResponsesFixture::completed(Json::array({tool})), "text/event-stream");
         } else if (index == 2 || index == 4 || index == 6) {
             const Json tool{
-                {"call_id", "synthetic-question"},
+                // Different turns in the same child session must have distinct calls.
+                {"call_id", "synthetic-question-" + std::to_string(index)},
                 {"type", "function_call"},
                 {"name", "question"}, {"arguments", R"({"question":"Which result should be kept?"})"}};
             response.set_content(MaiResponsesFixture::completed(Json::array({tool})), "text/event-stream");
@@ -209,6 +210,8 @@ int main() {
         check(initialRows.at("messages").size() == 1 && initialRows.at("messages").front().at("role") == "user" &&
                   initialRows.at("messages").front().at("id") == initialUser,
               "send receipt user identity was not the actual persisted predecessor");
+        check(initialRows.at("messages").front().value("turnId", "") == turn,
+              "initial prompt lost its owning turn in mobile history");
         const Json exactUser = call(handle, {{"op", "message"}, {"session", session}, {"id", initialUser}});
         check(exactUser.at("ok") && exactUser.at("messages").size() == 1 &&
                   exactUser.at("messages").front().at("id") == initialUser &&
@@ -228,6 +231,8 @@ int main() {
         }
         const auto snapshot = [&] { return call(handle, {{"op", "snapshot"}, {"session", session}, {"force", true}}); };
         check(snapshot().at("turnId") == turn, "snapshot changed the stable turn identity");
+        check(call(handle, {{"op", "remote_snapshot"}, {"session", session}}).at("outcome").is_null(),
+              "running turn reported a terminal result");
         // 带轮次的 Stop 是点击时的取消目标，旧消息不能取消已经替换的新任务。
         const auto wrongStop = call(handle, {{"op", "stop"}, {"session", session}, {"turnId", "old-turn"}});
         check(!wrongStop.at("ok") && wrongStop.value("errorCode", "") == "not_found",
@@ -295,6 +300,11 @@ int main() {
         }
         check(!completed.at("busy").get<bool>(), "steered turn did not finish");
         check(completed.at("turnId") == "", "idle snapshot retained an active turn");
+        const auto remoteEnd = call(handle, {{"op", "remote_snapshot"}, {"session", session}});
+        check(remoteEnd.at("outcome").at("id") == turn && remoteEnd.at("outcome").at("state") == "completed",
+              "remote outcome was not bound to the initial turn after steering");
+        for (const auto& message : completed.at("messages"))
+            check(message.at("turnId") == turn, "completed input or segment lost its turn");
         const Json finishedPage = boundedSnapshot();
         check(finishedPage.at("messageUpdates").size() <= 20, "mobile update metadata exceeded one old page");
         bool oldAssistantCompleted = false;
@@ -329,7 +339,8 @@ int main() {
         const Json receiptPage = call(handle, {{"op", "message"}, {"session", session}, {"id", acceptedUserId}});
         check(receiptPage.at("ok") && receiptPage.at("messages").size() == 1 &&
                   receiptPage.at("messages")[0].at("id") == acceptedUserId &&
-                  receiptPage.at("messages")[0].at("role") == "user",
+                  receiptPage.at("messages")[0].at("role") == "user" &&
+                  receiptPage.at("messages")[0].value("turnId", "") == turn,
               "exact receipt lookup lost the accepted user behind newer assistant messages");
         Json late = steer;
         late["requestId"] = "synthetic-idle-input";
@@ -446,9 +457,10 @@ int main() {
         std::puts("PASS: mobile question answer notification, authoritative pending clear, stale-answer rejection");
 
         // 子任务的问答是原工具片段的只读投影，不复制进根会话，也不带出子任务其它正文。
+        // Use the same versioned index as the running mobile controller.
         const std::string childSession = MaiIdGenerator::newSessionId();
         {
-            auto saved = makeMaiSqliteStore(workspace.append(MaiFilePath::fromUtf8("sessions.sqlite")).toUtf8());
+            auto saved = makeMaiCurrentSessionStore(workspace.append(MaiFilePath::fromUtf8("sessions.sqlite")).toUtf8());
             check(bool(saved), "child fixture store did not open");
             MaiSession child;
             child.id = childSession;
@@ -526,7 +538,7 @@ int main() {
         // 存储探针不发 Core 事件：同一远端 revision 必须复用小问答窗口，
         // 本机 force snapshot 也不能消费或使远端缓存失效；下一条结构事件才重新读取。
         {
-            auto saved = makeMaiSqliteStore(workspace.append(MaiFilePath::fromUtf8("sessions.sqlite")).toUtf8());
+            auto saved = makeMaiCurrentSessionStore(workspace.append(MaiFilePath::fromUtf8("sessions.sqlite")).toUtf8());
             check(bool(saved), "remote question cache fixture store did not open");
             MaiMessage extra;
             extra.id = MaiIdGenerator::newMessageId();
@@ -535,6 +547,8 @@ int main() {
             extra.completed = extra.created;
             MaiToolPart tool;
             tool.tool = "question";
+            // The next actual model request replays this synthetic tool call.
+            tool.callId = "cache-probe";
             tool.input = R"({"question":"Cached history probe?"})";
             tool.output = "Probe result";
             tool.state = MaiToolState::Completed;
@@ -567,7 +581,7 @@ int main() {
         const Json oldQuestion = oldPending.at("questions").front();
         const std::string excludedMessage = MaiIdGenerator::newMessageId();
         {
-            auto saved = makeMaiSqliteStore(workspace.append(MaiFilePath::fromUtf8("sessions.sqlite")).toUtf8());
+            auto saved = makeMaiCurrentSessionStore(workspace.append(MaiFilePath::fromUtf8("sessions.sqlite")).toUtf8());
             check(bool(saved), "owner window fixture store did not open");
             const auto created = MaiTime::getCurrentTime();
             for (int index = 0; index < 65; ++index) {
@@ -647,22 +661,29 @@ int main() {
                       .at("ok"),
                   "native old-window supplement was rejected");
         windowEmitTail = true;
-        Json oldTailUpdate;
-        bool sawNativeTail = false;
-        for (int attempt = 0; attempt < 500; ++attempt) {
-            oldTailUpdate =
-                call(handle, {{"op", "remote_snapshot"}, {"session", windowSession}, {"includeMessageUpdates", true}});
-            for (const auto& message : oldTailUpdate.at("messages"))
-                check(message.at("id") != windowTurn,
-                      "native fixture did not move the original assistant outside latest twenty");
-            for (const auto& message : oldTailUpdate.value("messageUpdates", Json::array()))
+        // Before the provider commits the response, the owner can see the
+        // live draft but peers must not receive it. Exercise both read paths.
+        const auto hasTail = [&](const Json& state) {
+            for (const auto& message : state.value("messageUpdates", Json::array()))
                 if (message.at("id") == windowTurn)
                     for (const auto& part : message.at("parts"))
-                        sawNativeTail |= part.value("text", "").find("Native live tail") != std::string::npos;
-            if (sawNativeTail) break;
+                        if (part.value("text", "").find("Native live tail") != std::string::npos) return true;
+            return false;
+        };
+        bool localTail = false;
+        for (int attempt = 0; attempt < 500; ++attempt) {
+            const auto local = call(handle, {{"op", "snapshot"}, {"session", windowSession}, {"force", true},
+                                             {"messageLimit", 8}, {"includeMessageUpdates", true}});
+            const auto remote = call(handle, {{"op", "remote_snapshot"}, {"session", windowSession},
+                                              {"includeMessageUpdates", true}});
+            for (const auto& message : remote.at("messages"))
+                check(message.at("id") != windowTurn, "active assistant still in latest twenty rows");
+            check(!hasTail(remote), "uncommitted model draft reached a remote snapshot");
+            localTail |= hasTail(local);
+            if (windowTailSent && localTail) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
-        check(sawNativeTail, "remote producer omitted live tail of assistant outside latest twenty");
+        check(localTail, "owner lost a live update outside the current page");
         const auto ordinaryRuntime = call(handle, {{"op", "remote_snapshot"}, {"session", windowSession}});
         check(ordinaryRuntime.value("messageUpdates", Json::array()).empty(),
               "ordinary runtime read consumed producer updates");
@@ -677,6 +698,14 @@ int main() {
             if (!windowPending.at("questions").empty()) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
+        bool committedTail = false;
+        for (int attempt = 0; attempt < 100 && !committedTail; ++attempt) {
+            const auto remote = call(handle, {{"op", "remote_snapshot"}, {"session", windowSession},
+                                              {"includeMessageUpdates", true}});
+            committedTail = hasTail(remote);
+            if (!committedTail) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        check(committedTail, "remote producer lost the committed old-page reply");
         check(windowPending.at("questions").size() == 1 && windowPending.at("turnId") == windowTurn,
               "reviewed question lost its original stable task identity");
         const std::string questionMessageID = windowPending.at("questions").front().at("messageId");
@@ -744,7 +773,7 @@ int main() {
         }
         check(windowIdle, "native old-window task did not finish before the local configuration gate");
         std::puts(
-            "PASS: remote-only old-owner live tail, question completion, opt-in isolation, terminal point updates");
+            "PASS: local live tail, remote commit, question completion, opt-in isolation, terminal point updates");
 
         // 配置检查不启动推理；真实 GGUF 生成与工具闭环由本地主模型专测/正常 App 另验。
         // 这里独立证明参数不回绕、损坏文件不覆盖配置，失败不偷偷降级到 HTTP。

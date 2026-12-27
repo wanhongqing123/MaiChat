@@ -1291,6 +1291,44 @@ void test_survives_reopen() {
 }
 
 // 新流式草稿只保留在内存展示；重启只回读已完成的片段。旧草稿另由冻结迁移夹具保留。
+// 同轮输入超过缓存窗口时，已落库的用户行不能挤掉仅存于内存的助手草稿。
+void test_live_draft_survives_newer_durable_inputs() {
+    TempDir temp;
+    const auto path = temp.file("live-draft.db");
+    const auto session = MaiIdGenerator::newSessionId();
+    const auto id = MaiIdGenerator::newMessageId();
+    {
+        auto opened = makeMaiSqliteStore(path);
+        CHECK(opened);
+        if (!opened) return;
+        auto store = std::move(opened.value());
+        store->putSession(makeSession(session, "live draft", 42));
+        auto message = makeMessage(id, MaiRole::Assistant);
+        message.completed = 0;
+        message.turnId = id;
+        auto draft = textPart(MaiIdGenerator::newPartId(), "LIVE_DRAFT");
+        draft.modelDraft = true;
+        message.parts.push_back(draft);
+        store->putMessage(session, message);
+        for (int i = 0; i < 32; ++i) {
+            auto input = makeMessage(MaiIdGenerator::newMessageId(), MaiRole::User);
+            input.turnId = id;
+            input.parts.push_back(textPart(MaiIdGenerator::newPartId(), "Follow-up"));
+            store->putMessage(session, input);
+            CHECK(!store->lastWriteError());
+        }
+        MaiMessage current;
+        CHECK(store->getMessage(session, id, current));
+        CHECK(current.parts.size() == 1 && current.parts[0].modelDraft);
+    }
+    auto reopened = makeMaiSqliteStore(path);
+    CHECK(reopened);
+    if (!reopened) return;
+    MaiMessage restored;
+    CHECK(reopened.value()->getMessage(session, id, restored));
+    CHECK(restored.parts.empty());
+}
+
 void test_new_model_draft_is_ephemeral_and_completed_history_survives() {
     TempDir temp;
     const auto path = temp.file("draft.db");
@@ -2094,6 +2132,7 @@ static void test_read_stamp_guards_standard_external_revisions() {
 int main(int argc, char** argv) {
     test_fixed_tool_model_output();
     if (argc == 2 && std::string(argv[1]) == "--fixed-model-output") return failures ? 1 : 0;
+    test_live_draft_survives_newer_durable_inputs();
     test_new_model_draft_is_ephemeral_and_completed_history_survives();
     test_turn_outcomes_survive_storage_and_recover_without_replay();
     test_v13_turn_migration_keeps_legacy_outcomes_unknown();

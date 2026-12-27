@@ -44,6 +44,9 @@ final class StudioRecent {
         title = device.name + " · " + device.sessions.getOrDefault(room.id, room.id);
         for (StudioInbox.Turn turn : room.turns) {
             if (turn.input != null) consider(turn.created, summary(turn.input));
+            // A late progress packet cannot displace the final answer.
+            if (turn.response == null)
+                for (StudioCommentary.Paragraph step : turn.commentary.complete()) consider(turn.created, step.body);
             consider(turn.answered, turn.visibleResponse());
             for (StudioInbox.Shared shared : turn.files) consider(shared.created, summary(shared.frame));
         }

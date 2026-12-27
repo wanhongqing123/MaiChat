@@ -451,6 +451,7 @@ static void stopSamplingKeepsNewInputPaused(bool queueInput) {
         MaiMessage stored;
         CHECK(agent.getMessage(session, queued, stored));
         CHECK(stored.pendingInput);
+        CHECK(stored.turnId.empty());
         CHECK(stored.text() == "Keep this pending input");
     }
     const auto outcome = agent.getTurnOutcome(session, turn);
@@ -550,6 +551,7 @@ static void newInputsReplanAfterOneTool(bool failedFirst, bool steer) {
     std::vector<MaiToolState> states;
     for (const auto& message : agent.listMessages(session)) {
         CHECK(!message.pendingInput);
+        CHECK(message.turnId == turn);
         for (const auto& part : message.parts)
             if (const auto* stored = std::get_if<MaiToolPart>(&part.body))
                 states.push_back(stored->state);

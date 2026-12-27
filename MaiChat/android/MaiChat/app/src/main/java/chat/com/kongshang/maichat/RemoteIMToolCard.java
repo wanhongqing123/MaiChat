@@ -90,6 +90,6 @@ final class RemoteIMToolCard {
     }
     private static String status(String phase) {
         return phase.equals("running") ? "正在运行" : phase.equals("completed") ? "已运行"
-            : phase.equals("failed") ? "运行失败" : "状态未知";
+            : phase.equals("failed") ? "运行失败" : ConversationToolStatus.label(phase);
     }
 }

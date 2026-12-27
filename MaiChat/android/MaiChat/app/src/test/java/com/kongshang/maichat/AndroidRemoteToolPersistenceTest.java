@@ -21,6 +21,23 @@ import org.robolectric.annotation.Config;
 public class AndroidRemoteToolPersistenceTest {
     private static final String SCOPE = "[\"123\",\"owner\"]";
 
+    @Test public void groupMediaUpgradeRetainsOldTextAndRejectsUnknownTargets() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            SQLiteDatabase db = fixture.store.getWritableDatabase();
+            db.execSQL("DROP TABLE group_messages");
+            db.execSQL("CREATE TABLE group_messages(owner_id TEXT,id TEXT,body TEXT)");
+            db.execSQL("INSERT INTO group_messages VALUES('owner','old','keep')");
+            fixture.store.onUpgrade(db, 10, 11);
+            assertThrows(IllegalStateException.class, () -> fixture.store.onUpgrade(db, 11, 999));
+            try (Cursor rows = db.rawQuery("SELECT body, media_json, recalled FROM group_messages WHERE id='old'", null)) {
+                assertTrue(rows.moveToFirst());
+                assertEquals("keep", rows.getString(0));
+                assertEquals("", rows.getString(1));
+                assertEquals(0, rows.getInt(2));
+            }
+        }
+    }
+
     @Test public void migrationAddsToolColumnsWithoutReplacingExistingMessages() throws Exception {
         try (Fixture fixture = new Fixture()) {
             SQLiteDatabase db = fixture.store.getWritableDatabase();

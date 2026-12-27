@@ -21,6 +21,21 @@ public final class AIAssistantToolSummaryTest {
         assertEquals("工具调用 1 次，运行中 · shell ×1", AIAssistantPanel.toolGroupTitle(groups.get("c")));
     }
 
+    @Test public void declinedAndUnknownAreNotRunningOrCompleted() throws Exception {
+        JSONObject tool = new JSONObject().put("kind", "tool").put("id", "a")
+            .put("tool", "shell").put("state", "declined");
+        JSONArray group = new JSONArray().put(tool);
+        assertEquals("工具调用 1 次，已拒绝 · shell ×1", AIAssistantPanel.toolGroupTitle(group));
+        tool.put("state", "unknown");
+        assertEquals("工具调用 1 次，状态未知 · shell ×1", AIAssistantPanel.toolGroupTitle(group));
+        tool.put("state", "completed").put("exitCode", 7);
+        assertEquals("工具调用 1 次，有失败 · shell ×1", AIAssistantPanel.toolGroupTitle(group));
+        tool.put("state", "canceled");
+        assertEquals("工具调用 1 次，已取消 · shell ×1", AIAssistantPanel.toolGroupTitle(group));
+        group.put(new JSONObject(tool.toString()).put("id", "b").put("state", "declined"));
+        assertEquals("工具调用 2 次，有拒绝 · shell ×2", AIAssistantPanel.toolGroupTitle(group));
+    }
+
     @Test public void groupsToolCallsIntoOneStatusLine() throws Exception {
         JSONArray parts = new JSONArray()
             .put(new JSONObject().put("kind", "text").put("text", "hello"))

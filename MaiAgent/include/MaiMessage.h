@@ -190,7 +190,7 @@ struct MaiMessage {
     // 仅初始 assistant 持有整轮状态，分段 completed 不替代此终态。
     // 追加末尾保留旧聚合字段位置；无值表示旧数据/导入资料，没有可推断的执行结果。
     std::optional<MaiTurnOutcome> turnOutcome;
-    // 直接提交的首条用户输入与核心 assistant 分段指向同一初始 assistant。
+    // 首条输入、定向补充、已消费的队列输入和各助手分段均指向初始 assistant。
     // 历史或其他未指定轮次的数据可为空，不能按相邻位置猜归属。
     std::string turnId;
 

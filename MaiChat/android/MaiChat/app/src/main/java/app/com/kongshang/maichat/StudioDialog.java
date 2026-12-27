@@ -307,9 +307,11 @@ final class StudioDialog extends Dialog {
             if (turn.input != null)
                 message(turn.input.id, StudioRecent.caption(turn.input), turn.upload, true,
                     turn.created, StudioRecent.seconds(turn.input), "发送失败".equals(turn.status));
-            if (turn.input != null) for (StudioCommentary.Paragraph paragraph : turn.commentary.complete()) {
-                if (paragraph.key.equals(turn.longItem)) continue;
-                message("commentary/" + turn.input.id + "/" + paragraph.key, paragraph.body, null, false, 0, 0, false);
+            if (turn.input != null) for (java.util.List<StudioCommentary.Paragraph> steps :
+                    turn.commentary.rows(turn.longItem)) {
+                if (rows.getChildCount() > 0) separator(rows);
+                StudioMessages actions = new StudioMessages(this, room, turn.input.id, null, playback);
+                rows.addView(actions.renderSteps(device, turn, steps), -1, -2);
             }
             if (turn.response != null)
                 message(turn.responseId, turn.visibleResponse(), null, false, turn.answered, 0, "失败".equals(turn.status));

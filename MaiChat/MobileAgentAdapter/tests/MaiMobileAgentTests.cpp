@@ -1003,7 +1003,7 @@ static void toolDetailContract(const std::string& only = "") {
     message.parts.push_back({partId, tool, message.created});
     message.parts.push_back({textPartId, MaiTextPart{"owned sibling text"}, message.created});
     {
-        auto store = makeMaiSqliteStore(database);
+        auto store = makeMaiCurrentSessionStore(database);
         CHECK(store);
         store.value()->putMessage(owner, message);
         CHECK(!store.value()->lastWriteError());
@@ -1172,53 +1172,15 @@ static void toolDetailContract(const std::string& only = "") {
     const std::string invalidPartId = MaiIdGenerator::newPartId();
     MaiToolPart invalid = tool;
     invalid.callId = "call_owned_invalid_utf8";
-    invalid.output = "owned legacy fixture placeholder";
+    // The current journal preserves non-UTF-8 values through its binary codec.
+    // Exercise the real store rather than editing its disposable SQLite index.
+    invalid.output = std::string("\xff\x80x", 3);
     message.parts.push_back({invalidPartId, invalid, message.created});
     {
-        auto store = makeMaiSqliteStore(database);
+        auto store = makeMaiCurrentSessionStore(database);
         CHECK(store);
         store.value()->putMessage(owner, message);
         CHECK(!store.value()->lastWriteError());
-    }
-    // Ordinary writes correctly normalize UTF-8. A legacy-reader test therefore
-    // creates its own row normally, then injects exact historical bytes through
-    // a bound BLOB->TEXT update. No production store behavior is bypassed outside
-    // this disposable, closed fixture database.
-    const std::string legacyBytes("\xff\x80x", 3);
-    {
-        sqlite3* rawDatabase = nullptr;
-        const int opened = sqlite3_open_v2(database.c_str(), &rawDatabase, SQLITE_OPEN_READWRITE, nullptr);
-        std::unique_ptr<sqlite3, decltype(&sqlite3_close)> legacy(rawDatabase, sqlite3_close);
-        CHECK(opened == SQLITE_OK);
-        sqlite3_stmt* rawUpdate = nullptr;
-        const int prepared =
-            sqlite3_prepare_v2(legacy.get(),
-                               "UPDATE parts SET output=CAST(?1 AS TEXT) WHERE id=?2 AND message_id=?3 "
-                               "AND message_id IN (SELECT id FROM messages WHERE session_id=?4)",
-                               -1, &rawUpdate, nullptr);
-        std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> update(rawUpdate, sqlite3_finalize);
-        CHECK(prepared == SQLITE_OK);
-        CHECK(sqlite3_bind_blob(update.get(), 1, legacyBytes.data(), static_cast<int>(legacyBytes.size()),
-                                SQLITE_TRANSIENT) == SQLITE_OK);
-        CHECK(sqlite3_bind_text(update.get(), 2, invalidPartId.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK);
-        CHECK(sqlite3_bind_text(update.get(), 3, message.id.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK);
-        CHECK(sqlite3_bind_text(update.get(), 4, owner.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK);
-        CHECK(sqlite3_step(update.get()) == SQLITE_DONE && sqlite3_changes(legacy.get()) == 1);
-        update.reset();
-        sqlite3_stmt* rawRead = nullptr;
-        const int readPrepared = sqlite3_prepare_v2(
-            legacy.get(), "SELECT CAST(output AS BLOB),typeof(output) FROM parts WHERE id=?1 AND message_id=?2", -1,
-            &rawRead, nullptr);
-        std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> read(rawRead, sqlite3_finalize);
-        CHECK(readPrepared == SQLITE_OK);
-        CHECK(sqlite3_bind_text(read.get(), 1, invalidPartId.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK);
-        CHECK(sqlite3_bind_text(read.get(), 2, message.id.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK);
-        CHECK(sqlite3_step(read.get()) == SQLITE_ROW);
-        CHECK(sqlite3_column_bytes(read.get(), 0) == 3);
-        CHECK(std::memcmp(sqlite3_column_blob(read.get(), 0), legacyBytes.data(), legacyBytes.size()) == 0);
-        CHECK(std::strcmp(reinterpret_cast<const char*>(sqlite3_column_text(read.get(), 1)), "text") == 0);
-        std::fprintf(stderr, "OBSERVE: owned legacy tool output stored_bytes=%d\n",
-                     sqlite3_column_bytes(read.get(), 0));
     }
     reopen();
     Json stale = base;
@@ -1429,7 +1391,10 @@ static void fileCommandRequestContract() {
                 if (name == "exec_command") {
                     ++commands;
                     const auto& properties = tool.at("parameters").at("properties");
-                    inProcess = tool.value("description", "").find("in-process") != std::string::npos &&
+                    // Assert the actual capability boundary and command schema.
+                    inProcess = tool.value("description", "").find("No OS shell, process, PTY or session_id") !=
+                                    std::string::npos &&
+                                properties.at("cmd").at("type") == "string" &&
                                 !properties.contains("tty") && !properties.contains("shell") &&
                                 !properties.contains("login");
                 }
@@ -2089,7 +2054,7 @@ int main(int argc, char** argv) {
             CHECK(tool["name"] != "write_stdin");
             if (tool["name"] == "exec_command") {
                 hasInProcessCommands = true;
-                CHECK(tool.value("description", "").find("in-process") != std::string::npos);
+                CHECK(tool.value("description", "").find("No OS shell, process, PTY or session_id") != std::string::npos);
                 CHECK(!tool["parameters"]["properties"].contains("tty"));
             }
             if (tool["name"] == "apply_patch") hasApplyPatch = true;
@@ -2606,7 +2571,7 @@ int main(int argc, char** argv) {
         agent = nullptr;
         // 模拟进程被系统终止后残留的未完成记录；不能把它显示成仍在运行。
         {
-            auto saved = makeMaiSqliteStore(std::string(directory) + "/sessions.db");
+            auto saved = makeMaiCurrentSessionStore(std::string(directory) + "/sessions.db");
             CHECK(saved);
             MaiMessage orphan;
             orphan.id = MaiIdGenerator::newMessageId();

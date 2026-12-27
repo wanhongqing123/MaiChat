@@ -162,6 +162,13 @@ public final class AIAssistantQuestionConversationTest {
         assertEquals(1, root.length());
         assertTrue(publication.getBoolean("busy"));
         assertEquals("turn-one", publication.getString("turnId"));
+        page.put("outcome", new JSONObject().put("id","turn-one").put("state","canceled").put("debug","local"));
+        assertFalse(AndroidSessionSyncCoordinator.publishPayload("session-one",root,page).has("outcome"));
+        page.put("busy", false).put("turnId", "");
+        JSONObject end = AndroidSessionSyncCoordinator.publishPayload("session-one",root,page).getJSONObject("outcome");
+        assertEquals("turn-one", end.getString("id"));
+        assertEquals("canceled", end.getString("state"));
+        assertFalse(end.has("debug"));
         JSONObject legacy = AndroidSessionSyncCoordinator.publishPayload("session-one", root, new JSONObject());
         assertEquals(0, legacy.getJSONArray("questionMessages").length());
     }

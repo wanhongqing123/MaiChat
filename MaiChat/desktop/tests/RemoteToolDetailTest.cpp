@@ -723,7 +723,10 @@ void RemoteToolDetailTest::legacyGroupSummaryKeepsStatusPriority() {
     QCOMPARE(agentToolGroupTitle({"completed", "error", "pending"}), QStringLiteral("工具调用 3 次 · 等待授权"));
     QCOMPARE(agentToolGroupTitle({"canceled", "error"}), QStringLiteral("工具调用 2 次 · 有失败"));
     QCOMPARE(agentToolGroupTitle({"completed", "canceled"}), QStringLiteral("工具调用 2 次 · 部分取消"));
-    QCOMPARE(agentToolGroupTitle({"canceled"}), QStringLiteral("工具调用 1 次 · 部分取消"));
+    QCOMPARE(agentToolGroupTitle({"canceled"}), QStringLiteral("工具调用 1 次 · 已取消"));
+    QCOMPARE(agentToolGroupTitle({"interrupted", "cancelled"}), QStringLiteral("工具调用 2 次 · 已取消"));
+    QCOMPARE(agentToolGroupTitle({"declined", "declined"}), QStringLiteral("工具调用 2 次 · 已拒绝"));
+    QCOMPARE(agentToolGroupTitle({"failed", "completed"}), QStringLiteral("工具调用 2 次 · 有失败"));
     QCOMPARE(agentToolGroupTitle({"completed", "unrecognized"}), QStringLiteral("工具调用 2 次 · 状态未知"));
     QCOMPARE(agentToolGroupTitle({" Completed "}), QStringLiteral("工具调用 1 次 · 已完成"));
     QCOMPARE(agentToolGroupTitle({"completed", "error"}, {"shell"}), QStringLiteral("工具调用 2 次 · 有失败"));

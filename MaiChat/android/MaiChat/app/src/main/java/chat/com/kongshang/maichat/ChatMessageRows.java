@@ -5,7 +5,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -18,21 +17,16 @@ final class ChatMessageRows {
         final boolean expanded;
         Group(String key, List<RemoteIMMessage> values, List<RemoteIMToolCard> cards, boolean expanded) {
             this.key = key; this.members = Collections.unmodifiableList(new ArrayList<>(values)); this.expanded = expanded;
-            boolean running = false, failed = false, unknown = false, deliveryFailed = false;
-            Map<String, Integer> tools = new LinkedHashMap<>();
+            boolean deliveryFailed = false;
+            ConversationToolStatus.Summary summary = new ConversationToolStatus.Summary();
             for (int i = 0; i < cards.size(); i++) {
                 RemoteIMToolCard card = cards.get(i);
-                running |= card.phase.equals("running"); failed |= card.phase.equals("failed");
-                unknown |= !card.phase.equals("running") && !card.phase.equals("failed") && !card.phase.equals("completed");
-                tools.put(card.tool, tools.getOrDefault(card.tool, 0) + 1);
+                summary.add(card.tool, "failed".equals(card.phase) ? "error" : card.phase);
                 RemoteIMMessage message = values.get(i);
-                deliveryFailed |= message.direction() == RemoteIMMessage.Direction.OUTGOING && message.status() == RemoteIMMessage.Status.FAILED;
+                deliveryFailed |= message.direction() == RemoteIMMessage.Direction.OUTGOING &&
+                    message.status() == RemoteIMMessage.Status.FAILED;
             }
-            StringBuilder text = new StringBuilder("工具调用 ").append(cards.size()).append(" 次，")
-                .append(running ? "运行中" : failed ? "有失败" : unknown ? "状态未知" : "已完成");
-            for (Map.Entry<String, Integer> tool : tools.entrySet()) text.append(" · ").append(tool.getKey()).append(" ×").append(tool.getValue());
-            if (deliveryFailed) text.append(" · 发送失败");
-            title = text.toString();
+            title = summary.title() + (deliveryFailed ? " · 发送失败" : "");
         }
         boolean contains(String id) { for (RemoteIMMessage member : members) if (member.id().equals(id)) return true; return false; }
     }

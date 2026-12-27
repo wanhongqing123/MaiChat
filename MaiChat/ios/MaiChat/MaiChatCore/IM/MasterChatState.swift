@@ -1552,7 +1552,8 @@ public enum ConversationToolSummary {
         }.min() ?? 5
         // A declined request never started and is distinct from cancellation.
         let refused = cards.allSatisfy { $0.phase == "declined" } ? "已拒绝" : "有拒绝"
-        let state = ["运行中", "等待授权", "有失败", refused, "部分取消", "状态未知", "已完成"][rank]
+        let canceled = cards.allSatisfy { ["canceled", "cancelled", "interrupted"].contains($0.phase) }
+        let state = ["运行中", "等待授权", "有失败", refused, canceled ? "已取消" : "部分取消", "状态未知", "已完成"][rank]
         // External Codex can call third-party tools; their names do not imply ownership.
         let category = external ? "工具调用" : "内置工具调用"
         let title: String

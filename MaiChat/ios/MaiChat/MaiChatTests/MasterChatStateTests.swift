@@ -227,6 +227,15 @@ final class MasterChatStateTests: XCTestCase {
         XCTAssertEqual(ConversationToolSummary.title(cards), "内置工具调用 1 次 · Shell 执行 1 次 · 状态未知")
     }
 
+    func testTerminalGroupsDistinguishCompleteAndPartialCancellation() {
+        for (phases, label) in [(["canceled"], "已取消"), (["interrupted","canceled"], "已取消"),
+                                (["completed", "canceled"], "部分取消"), (["declined", "declined"], "已拒绝"),
+                                (["completed", "unknown"], "状态未知")] {
+            let cards = phases.map { (shell: true, phase: $0, running: false, failed: false) }
+            XCTAssertTrue(ConversationToolSummary.title(cards).hasSuffix("· " + label))
+        }
+    }
+
     func testToolGroupSummaryUsesExecutionCategoryAndStatusPriority() throws {
         let complete = ["phase": "completed", "running": false, "completed": true] as [String: Any]
         let baseline = ownedToolMessage(try ownedToolCard(key: "owned-complete", fields: complete))

@@ -79,7 +79,7 @@ QString agentToolStateText(const QString& state) {
     if (value == QStringLiteral("completed")) return QStringLiteral("已完成");
     if (value == QStringLiteral("error") || value == QStringLiteral("failed")) return QStringLiteral("失败");
     if (value == QStringLiteral("declined")) return QStringLiteral("已拒绝");
-    if (value == QStringLiteral("canceled")) return QStringLiteral("已取消");
+    if (value == "canceled" || value == "cancelled" || value == "interrupted") return QStringLiteral("已取消");
     return QStringLiteral("状态未知");
 }
 
@@ -88,15 +88,16 @@ QString agentToolGroupTitle(const QStringList& states, const QStringList& tools,
     bool pending = false;
     bool failed = false;
     int declined = 0;
-    bool canceled = false;
+    int canceled = 0;
     bool unknown = false;
     for (const QString& state : states) {
         const QString value = state.trimmed().toLower();
         running |= value == QStringLiteral("running");
         pending |= value == QStringLiteral("pending");
-        failed |= value == QStringLiteral("error");
+        failed |= value == QStringLiteral("error") || value == QStringLiteral("failed");
         declined += value == QStringLiteral("declined");
-        canceled |= value == QStringLiteral("canceled");
+        canceled += value == QStringLiteral("canceled") || value == QStringLiteral("cancelled") ||
+                    value == QStringLiteral("interrupted");
         unknown |= value != QStringLiteral("running") && value != QStringLiteral("pending") &&
                    value != QStringLiteral("error") && value != QStringLiteral("canceled") &&
                    value != QStringLiteral("completed") && value != QStringLiteral("declined");
@@ -107,7 +108,7 @@ QString agentToolGroupTitle(const QStringList& states, const QStringList& tools,
                           : pending  ? QStringLiteral("等待授权")
                           : failed   ? QStringLiteral("有失败")
                           : declined ? (declined == states.size() ? QStringLiteral("已拒绝") : QStringLiteral("有拒绝"))
-                          : canceled ? QStringLiteral("部分取消")
+                          : canceled ? (canceled == states.size() ? QStringLiteral("已取消") : QStringLiteral("部分取消"))
                           : unknown  ? QStringLiteral("状态未知")
                                      : QStringLiteral("已完成");
     const QString title = QStringLiteral("工具调用 %1 次 · %2").arg(states.size()).arg(state);

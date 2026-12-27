@@ -207,7 +207,8 @@ final class AIAssistantMessagePresentation {
             if (displayed.length() > 0) displayed.append("\n\n");
             displayed.append(field.equals("workingDirectory") ? "工作目录" : AIAssistantToolDetails.fieldTitle(field)).append('\n').append(entry.getValue());
         }
-        String phase = part.optString("state"), status = status(phase), stage = seedanceToolStage(part);
+        String phase = ConversationToolStatus.phase(part), status = ConversationToolStatus.label(phase);
+        String stage = seedanceToolStage(part);
         String title = stage == null ? status + " " + part.optString("tool") : stage;
         String note = inline ? "" : part.optString("error");
         if (!inline && !read) { fields.clear(); displayed.setLength(0); note = "所属设备未提供工具详情"; }
@@ -233,10 +234,6 @@ final class AIAssistantMessagePresentation {
     private static MessagePresentation.MediaKind mediaKind(String value) {
         return value.equals("image") ? MessagePresentation.MediaKind.IMAGE : value.equals("video") ? MessagePresentation.MediaKind.VIDEO
             : value.equals("audio") ? MessagePresentation.MediaKind.AUDIO : MessagePresentation.MediaKind.FILE;
-    }
-    private static String status(String state) {
-        return state.equals("completed") ? "已完成" : state.equals("canceled") ? "已取消" : state.equals("error") ? "失败"
-            : state.equals("pending") ? "等待授权" : "正在运行";
     }
     private static String basename(String path) { int slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')); return path.substring(slash + 1); }
     // Keep empty streaming placeholders in the model for timing and merge,
@@ -333,31 +330,14 @@ final class AIAssistantMessagePresentation {
 
     static String toolGroupTitle(JSONArray parts) {
         if (parts == null) return "";
-        int count = 0;
-        boolean running = false, pending = false, failed = false;
-        boolean canceled = false, allCanceled = true;
-        Map<String, Integer> names = new LinkedHashMap<>();
+        ConversationToolStatus.Summary summary = new ConversationToolStatus.Summary();
         for (int i = 0; i < parts.length(); i++) {
             JSONObject part = parts.optJSONObject(i);
             if (part == null || !part.optString("kind").equals("tool") ||
                 mediaFromToolOutput(part) != null || fileFromToolOutput(part) != null) continue;
-            count++;
-            String name = part.optString("tool", "工具");
-            names.put(name, names.getOrDefault(name, 0) + 1);
-            String state = part.optString("state");
-            running |= state.equals("running");
-            pending |= state.equals("pending");
-            failed |= state.equals("error");
-            canceled |= state.equals("canceled");
-            allCanceled &= state.equals("canceled");
+            summary.add(part.optString("tool", "工具"), ConversationToolStatus.phase(part));
         }
-        if (count == 0) return "";
-        String status = running ? "运行中" : pending ? "等待授权" : failed ? "有失败"
-            : allCanceled ? "已取消" : canceled ? "部分取消" : "已完成";
-        StringBuilder title = new StringBuilder("工具调用 ").append(count).append(" 次，").append(status);
-        for (Map.Entry<String, Integer> name : names.entrySet())
-            title.append(" · ").append(name.getKey()).append(" ×").append(name.getValue());
-        return title.toString();
+        return summary.title();
     }
     private static String seedanceToolStage(JSONObject part) {
         if (!part.optString("tool").equals("seedance_video")) return null;
