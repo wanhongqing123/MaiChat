@@ -4325,6 +4325,7 @@ final class AIAssistantUITests: XCTestCase {
     }
 
     @MainActor func testSessionUnreadAfterTabSwitch() async throws {
+        continueAfterFailure = false
         let base = "http://127.0.0.1:18190"
         guard let probe = try? await URLSession.shared.data(from: URL(string: base + "/test/status")!),
               (probe.1 as? HTTPURLResponse)?.statusCode == 200 else { throw XCTSkip("需要本地同步测试服务") }
@@ -4337,8 +4338,25 @@ final class AIAssistantUITests: XCTestCase {
         app.launchEnvironment["MAICHAT_LOCAL_UI_CA_BASE64"] = certificate.base64EncodedString()
         app.launch()
         guard app.buttons["创作中心"].waitForExistence(timeout: 30) else { XCTFail("测试账号未进入主界面"); return }
-        // An empty simulator shows the optional notification primer on first launch.
-        if app.buttons["稍后"].waitForExistence(timeout: 3) { app.buttons["稍后"].tap() }
+        defer { app.terminate() }
+        // 仅专用模拟器允许通知。默认运行不改变系统权限。
+        #if targetEnvironment(simulator)
+        let checkIcon = ProcessInfo.processInfo.environment["MAICHAT_TEST_SPRINGBOARD_BADGE"] == "1"
+        #else
+        let checkIcon = false
+        #endif
+        if checkIcon {
+            if app.buttons["开启通知"].waitForExistence(timeout: 5) {
+                app.buttons["开启通知"].tap()
+                let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+                let allow = springboard.alerts.buttons.matching(NSPredicate(
+                    format: "label IN %@", ["Allow", "允许"])).firstMatch
+                XCTAssertTrue(allow.waitForExistence(timeout: 6))
+                allow.tap()
+            }
+        } else if app.buttons["稍后"].waitForExistence(timeout: 3) {
+            app.buttons["稍后"].tap()
+        }
         let loaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             !app.staticTexts["正在加载"].exists && app.buttons["创作中心"].isHittable
         }, object: nil)
@@ -4360,7 +4378,10 @@ final class AIAssistantUITests: XCTestCase {
         let tab = app.buttons["创作中心"]
         XCTAssertTrue(tab.waitForExistence(timeout: 10))
         try await Task.sleep(for: .milliseconds(500))
-        _ = try await URLSession.shared.data(from: URL(string: base + "/test/mac-reply-retry")!)
+        let (payload, response) = try await URLSession.shared.data(from: URL(string: base + "/test/mac-reconnect-step")!)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let marker = String(decoding: payload, as: UTF8.self)
+        XCTAssertNotNil(UUID(uuidString: marker))
         let unread = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS '1 条未读'"), object: tab)
         let result = await XCTWaiter.fulfillment(of: [unread], timeout: 10)
         XCTAssertEqual(result, .completed)
@@ -4368,10 +4389,38 @@ final class AIAssistantUITests: XCTestCase {
         badge.name = "session-unread"
         badge.lifetime = .keepAlways
         add(badge)
+        if checkIcon { try await verifyHomeScreenBadge(app, unread: true) }
         tab.tap()
-        let reply = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "完成一轮回环测试")).firstMatch
+        let reply = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", marker)).firstMatch
         XCTAssertTrue(reply.waitForExistence(timeout: 10))
         XCTAssertFalse((tab.value as? String ?? "").contains("未读"))
+        if checkIcon { try await verifyHomeScreenBadge(app, unread: false) }
+    }
+
+    @MainActor private func verifyHomeScreenBadge(_ app: XCUIApplication, unread: Bool) async throws {
+        XCUIDevice.shared.press(.home)
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let icon = springboard.icons.matching(NSPredicate(format: "label IN %@", ["麦作", "MaiChat"])).firstMatch
+        if !icon.waitForExistence(timeout: 2) { springboard.swipeLeft() }
+        XCTAssertTrue(icon.waitForExistence(timeout: 5))
+        let updated = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let digits = (icon.value as? String ?? "").filter(\.isNumber)
+            return unread ? digits == "1" : digits.isEmpty
+        }, object: nil)
+        let result = await XCTWaiter.fulfillment(of: [updated], timeout: 8)
+        let proof = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        proof.name = unread ? "session-badge-before-read" : "session-badge-after-read"
+        proof.lifetime = .keepAlways
+        add(proof)
+        XCTAssertEqual(result, .completed, "Icon badge \(icon.value as? String ?? "empty")")
+        // 直接点击桌面图标并等待前台布局。激活动画期间标签存在但不一定能点击。
+        icon.tap()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 6))
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.buttons["创作中心"].isHittable
+        }, object: nil)
+        let ready = await XCTWaiter.fulfillment(of: [visible], timeout: 8)
+        XCTAssertEqual(ready, .completed)
     }
 
     @MainActor private func verifyRemoteInputPipeline(maiim: Bool) async throws {

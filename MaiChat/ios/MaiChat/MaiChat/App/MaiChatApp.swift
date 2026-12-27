@@ -126,6 +126,9 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
     private var knownIdentifiers: Set<String> = []
     private var latestBadgeCount: Int?
     private var friendUnread = 0
+    // 腾讯 SDK 退后台时会再次询问系统角标。弱引用当前客户端，避免通知中心
+    // 延长登录生命周期，或让 SDK 使用上一次只包含普通聊天的值。
+    private weak var badgeClient: (any RemoteIMClient)?
     @Published private(set) var sessionUnread = 0
     private let sessionPrefix = "remote-im-message-session-"
     // Only signed push builds register a token. Never persist it in app
@@ -369,10 +372,16 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
         }
     }
 
+    func bindApplicationBadge(to client: any RemoteIMClient, ordinaryUnread: Int) {
+        badgeClient = client
+        updateBadgeCount(ordinaryUnread)
+    }
+
     func updateBadgeCount(_ badgeCount: Int) {
         friendUnread = badgeCount
         let count = RemoteIMNewMessageNotificationPolicy.systemBadgeCount(totalUnreadCount: badgeCount + sessionUnread)
         latestBadgeCount = count
+        badgeClient?.updateApplicationBadgeCount(count)
         delivery.setBadgeCount(count)
     }
 

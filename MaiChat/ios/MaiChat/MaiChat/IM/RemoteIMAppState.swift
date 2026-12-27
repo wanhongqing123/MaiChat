@@ -135,11 +135,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         }
     }
     @Published private(set) var unreadCountByGroupID: [String: Int] = [:] {
-        didSet {
-            client.updateApplicationBadgeCount(
-                RemoteIMNewMessageNotificationPolicy.systemBadgeCount(totalUnreadCount: totalUnreadCount)
-            )
-        }
+        didSet { synchronizeSystemNotificationBadge() }
     }
     @Published var hasCompletedInitialLogin = false
     @Published private(set) var hasUnifiedAccount = false {
@@ -178,13 +174,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         return maiChatAccountID.isEmpty ? "账号 ID 待同步" : maiChatAccountID
     }
     @Published private(set) var unreadCountByUserID: [String: Int] = [:] {
-        didSet {
-            client.updateApplicationBadgeCount(
-                RemoteIMNewMessageNotificationPolicy.systemBadgeCount(
-                    totalUnreadCount: totalUnreadCount
-                )
-            )
-        }
+        didSet { synchronizeSystemNotificationBadge() }
     }
     @Published private(set) var userProfileByUserID: [String: RemoteIMUserProfile] = [:]
     @Published private(set) var downloadingVideoKeys = Set<String>()
@@ -433,11 +423,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                 avatarURL: avatarURL
             )
         }
-        self.client.updateApplicationBadgeCount(
-            RemoteIMNewMessageNotificationPolicy.systemBadgeCount(
-                totalUnreadCount: self.totalUnreadCount
-            )
-        )
+        RemoteIMSystemNotificationCenter.shared.bindApplicationBadge(to: client, ordinaryUnread: totalUnreadCount)
         workstation.subscribe(identity: { [weak self] in
             guard let self, self.hasUnifiedAccount else { return nil }
             return WorkstationAccount(owner: self.maiChatAccountID, login: self.masterUserID,
@@ -2400,11 +2386,8 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     }
 
     func synchronizeSystemNotificationBadge() {
-        let badgeCount = RemoteIMNewMessageNotificationPolicy.systemBadgeCount(
-            totalUnreadCount: totalUnreadCount
-        )
-        client.updateApplicationBadgeCount(badgeCount)
-        RemoteIMSystemNotificationCenter.shared.updateBadgeCount(badgeCount)
+        // 普通会话和创作中心保留独立计数，由通知中心合并一次后同步给 SDK 和系统。
+        RemoteIMSystemNotificationCenter.shared.updateBadgeCount(totalUnreadCount)
     }
 
     func setConversationVisible(userID: String, visible: Bool) {
