@@ -37,3 +37,7 @@ python3 MaiChat/ios/MaiChat/scripts/test-maiim-device-pair.py <MaiChat.xctestrun
 iOS 7.1.4 (365) 真机目标 Release 编译通过，主程序 SHA-256 为 `bbd34920fb6d4125ac034c89e3ba378e4bb21f0dbb2144cfe0be55b5f586b589`。此构建未签名、未安装。未改变任何线上默认通道或个人账号。头像外网上传、真实设备之间的普通 MaiIM 收发仍需专用测试账号。
 
 同源 Android Release 编译通过，检查未签名 APK 内有 arm64-v8a、armeabi-v7a 两份原生库。未覆盖 PKD130。Qt 的 watch 回调已有联系人头像更新和持久化操作。本轮仅在 Mac 运行桌面应用测试，Windows 未在此机运行。
+
+## 365 开发签名
+
+03:54 在本机另行签署 365，保留原始未签名构建。核对 364 的开发描述文件可用于该设备、主应用和开发推送环境。沿用原应用标识、同一系统签名身份和权限，应用与六个嵌入组件通过严格验签。签名后主程序 SHA-256 为 `4d158d8fcdca8fab9545c137ced25156f928923cd40da57cd1e5e026bbca1e1f`。本轮的原位更新候选包保留在本机忽略目录 `.cache/mobile-parity-1227/signed365/MaiChat.app`，用于后续真机验证。04:06 核对有线 iPhone 14 Pro Max 仍为 7.1.4 (364)，未执行安装、卸载、关闭进程或重新登记推送。

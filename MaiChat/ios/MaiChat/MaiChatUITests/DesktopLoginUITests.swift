@@ -168,6 +168,73 @@ final class DesktopLoginUITests: XCTestCase {
         XCTAssertFalse(photo.firstMatch.exists)
         capture("group-image-recalled")
     }
+
+    // The paired Electron process owns its QR, sessions and model stream.
+    // XCTest only drives the iOS application. It never writes a delivery.
+    @MainActor func testPairedStudioOpensTheRequestedSession() async throws {
+        continueAfterFailure = false
+        guard let port = ProcessInfo.processInfo.environment["MAICHAT_STUDIO_PAIR_PORT"],
+              let number = UInt16(port), number > 0 else { throw XCTSkip("需要隔离的 MaiStudio 工作站") }
+        struct Station: Decodable {
+            let request, device, marker: String
+            let ready: Bool
+        }
+        func station() async throws -> Station {
+            let url = URL(string: "http://127.0.0.1:\(number)/__test/paired-studio")!
+            let (data, response) = try await URLSession.shared.data(from: url)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Station.self, from: data)
+        }
+        let desktop = try await station()
+        XCTAssertNotNil(UUID(uuidString: desktop.request))
+        XCTAssertFalse(desktop.marker.isEmpty)
+        let app = XCUIApplication()
+        app.launchArguments = ["--studio-loopback-ui-test", "--studio-maiim-test"]
+        app.launchEnvironment["MAICHAT_LOCAL_UI_PHONE"] = "studio-mock"
+        app.launchEnvironment["MAICHAT_LOCAL_UI_AUTH_PORT"] = port
+        app.launchEnvironment["MAICHAT_LOCAL_UI_DESKTOP_QR"] = "maichat://auth/studio?request_id=" + desktop.request
+        app.launch()
+        defer { app.terminate() }
+        func tap(_ name: String) {
+            let element = app.descendants(matching: .any)[name].firstMatch
+            XCTAssertTrue(element.waitForExistence(timeout: 15))
+            element.tap()
+        }
+        tap("模拟识别二维码")
+        tap("desktop-login-approve")
+        XCTAssertTrue(app.staticTexts["已允许电脑登录"].waitForExistence(timeout: 10))
+        let deadline = ContinuousClock.now + .seconds(45)
+        var status = try await station()
+        while !status.ready && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(400))
+            status = try await station()
+        }
+        XCTAssertTrue(status.ready)
+        XCTAssertEqual(status.device, desktop.device)
+        tap("返回消息")
+        tap("studio-friend-" + desktop.device)
+        let rows = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier BEGINSWITH %@", "studio-session-"))
+        let target = rows.matching(NSPredicate(format: "label CONTAINS %@", "收件测试")).firstMatch
+        XCTAssertTrue(target.waitForExistence(timeout: 20))
+        XCTAssertTrue(rows.matching(NSPredicate(format: "label CONTAINS %@", "前台会话")).firstMatch.exists)
+        target.tap()
+        tap("studio-input")
+        app.descendants(matching: .any)["studio-input"].firstMatch.typeText("paired-" + desktop.marker + "\n")
+        func reply(_ label: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(
+                format: "label CONTAINS %@", label + desktop.marker)).firstMatch
+        }
+        XCTAssertTrue(reply("reply-").waitForExistence(timeout: 35))
+        tap("展开更多功能")
+        tap("联调文件")
+        tap("studio-send")
+        XCTAssertTrue(reply("file-ok-").waitForExistence(timeout: 35))
+        let proof = XCTAttachment(screenshot: app.screenshot())
+        proof.name = "paired-studio-text-and-file"
+        proof.lifetime = .keepAlways
+        add(proof)
+    }
     #endif
 
     // The test process acts only as the other end of the wire. The app

@@ -127,6 +127,23 @@ test('cancel while IM is pending prevents late enrollment and concurrent credent
   assert.deepEqual((await call('studio/devices',null,a)).body.devices,[]);
 });
 
+test('paired Studio UI fixture publishes only its invitation and readiness',async t=>{
+  let current;
+  const s=localStudio({pairedWorkstation:()=>current});
+  await new Promise(done=>s.listen(0,'127.0.0.1',done));
+  t.after(()=>s.close());
+  const url='http://127.0.0.1:'+s.address().port+'/__test/paired-studio';
+  assert.equal((await fetch(url)).status,404);
+  current={request:'invitation',device:'desktop',marker:'run',ready:false,extra:'not shared'};
+  const pending=await fetch(url);
+  assert.equal(pending.headers.get('cache-control'),'no-store');
+  assert.deepEqual(await pending.json(),{request:'invitation',device:'desktop',marker:'run',ready:false});
+  current.ready=true;
+  assert.equal((await (await fetch(url)).json()).ready,true);
+  assert.equal((await fetch(url,{method:'POST'})).status,404);
+  assert.equal((await fetch(url,{headers:{origin:'https://example.invalid'}})).status,403);
+});
+
 test('loopback service uses explicit mock, one-time claim, no chat or regular auth endpoints',async t=>{
   const s=localStudio();
   await new Promise(done=>s.listen(0,'127.0.0.1',done));
@@ -139,6 +156,7 @@ test('loopback service uses explicit mock, one-time claim, no chat or regular au
     return {status:r.status,...await r.json()};
   }
   const p='/v1/auth/studio/';
+  assert.equal((await send('/__test/paired-studio')).status,404);
   const {start,poll}=proof();
   const {request_id,qr_png_base64,display_code}=await send(p+'request',start);
   assert.match(qr_png_base64,/^iVBORw0KGgo/);

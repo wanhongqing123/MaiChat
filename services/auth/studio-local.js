@@ -7,7 +7,7 @@ const { createAuthService } = require('./service');
 const { openSessionSyncStore } = require('./session-sync-store');
 const { createSessionSyncService } = require('./session-sync-service');
 
-function localStudio() {
+function localStudio({pairedWorkstation}={}) {
   const db = openStore(':memory:');
   const key = () => randomBytes(32).toString('hex');
   let code;
@@ -69,6 +69,15 @@ function localStudio() {
   const api = createServer({ handle(req) {
     if (req.headers.origin || !/^(127\.0\.0\.1|localhost):\d+$/.test(req.headers.host || ''))
       return { statusCode: 403, body: {} };
+    // Only the paired desktop QA host can provide a scanned invitation and
+    // signal that both sessions exist. Never proxy approvals or message I/O.
+    if (pairedWorkstation && req.path==='/__test/paired-studio' && req.method==='GET') {
+      const pair=pairedWorkstation();
+      if (!pair) return {statusCode:404,body:{}};
+      const {request,device,marker,ready}=pair;
+      return {statusCode:200,body:{request,device,marker,ready:ready===true},
+        headers:{'Cache-Control':'no-store'}};
+    }
     if (['/__test/phone', '/v1/test/studio-phone'].includes(req.path) && req.method === 'POST') return phone ??= login();
     if (req.path==='/__test/sibling' && req.method==='POST') return sibling ??= loginSibling();
     if (!req.path.startsWith('/v1/auth/studio/')) return { statusCode: 404, body: {} };
