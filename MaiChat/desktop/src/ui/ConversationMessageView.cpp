@@ -23,7 +23,6 @@
 #include <QRegularExpression>
 #include <QResizeEvent>
 #include <QHideEvent>
-#include <QSlider>
 #include <QStyle>
 #include <QTimer>
 #include <QUrl>
@@ -588,7 +587,7 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
             contentRow->addWidget(imageLabel);
         }
     } else if (message.hasVoice) {
-        // One inline backend for IM and Creator, including metadata, progress
+        // One inline backend for IM and Creator, including duration
         // and retained-session pause. No OS association or second player path.
         auto* voiceCard = new QWidget(bubble);
         auto* voiceLayout = new QVBoxLayout(voiceCard);
@@ -624,10 +623,6 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
         voiceLine->addWidget(voiceButton, 1);
         voiceLine->addWidget(voiceDuration_);
         voiceLayout->addLayout(voiceLine);
-        voiceProgress_ = new QSlider(Qt::Horizontal, voiceCard);
-        voiceProgress_->setObjectName(QStringLiteral("messageVoiceProgress"));
-        voiceProgress_->setRange(0, 1000);
-        voiceLayout->addWidget(voiceProgress_);
         voicePlayback_ = new DesktopAudioPlayback(voiceCard);
         voicePlayback_->setObjectName(QStringLiteral("messageAudioPlayback"));
         voiceOwnerTimer_ = new QTimer(voiceCard);
@@ -636,7 +631,6 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
             if (!isCurrent()) pauseMedia();
         });
         connect(voicePlayback_, &DesktopAudioPlayback::stateChanged, this, [this] { refreshVoicePlayback(); });
-        connect(voicePlayback_, &DesktopAudioPlayback::positionChanged, this, [this] { refreshVoicePlayback(); });
         connect(voicePlayback_, &DesktopAudioPlayback::durationChanged, this, [this] { refreshVoicePlayback(); });
         connect(voicePlayback_, &DesktopAudioPlayback::errorOccurred, this, [this](const QString& error) {
             voice_->setToolTip(error);
@@ -649,20 +643,6 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
                 voicePlayback_->pause();
             else
                 voicePlayback_->play();
-        });
-        connect(voiceProgress_, &QSlider::sliderPressed, this, [this] { voiceSeekLease_ = attachmentLease(); });
-        connect(voiceProgress_, &QSlider::sliderReleased, this, [this] {
-            if (voiceSeekLease_ && voiceSeekLease_() && voicePlayback_->durationUs() > 0)
-                voicePlayback_->seek(voicePlayback_->durationUs() * voiceProgress_->value() / 1000);
-            voiceSeekLease_ = {};
-            refreshVoicePlayback();
-        });
-        connect(voiceProgress_, &QSlider::actionTriggered, this, [this](int) {
-            // Keyboard, wheel and page-step actions have no sliderReleased.
-            // A held thumb uses the captured press lease above instead.
-            if (!voiceProgress_->isSliderDown() && voiceProgress_->isEnabled() && isCurrent() &&
-                attachmentState_ == AttachmentState::Ready && voicePlayback_->durationUs() > 0)
-                voicePlayback_->seek(voicePlayback_->durationUs() * voiceProgress_->sliderPosition() / 1000);
         });
         voiceButton->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(voiceButton, &QWidget::customContextMenuRequested, this, [this, voiceButton](const QPoint& position) {
@@ -1328,7 +1308,6 @@ void ConversationMessageView::rebuildPermissionControls() {
 }
 
 void ConversationMessageView::pauseMedia() {
-    voiceSeekLease_ = {};
     if (voiceOwnerTimer_) voiceOwnerTimer_->stop();
     if (voicePlayback_ && (voicePlayback_->state() == DesktopAudioPlayback::State::Playing ||
                            voicePlayback_->state() == DesktopAudioPlayback::State::Starting))
@@ -1356,21 +1335,8 @@ void ConversationMessageView::refreshVoicePlayback() {
     const qint64 duration = voicePlayback_->durationUs() > 0
                                 ? voicePlayback_->durationUs() / 1000000
                                 : qMax(0, presentation_.message.voice.durationSeconds);
-    const qint64 position = qMax<qint64>(0, voicePlayback_->positionUs() / 1000000);
-    const auto timeText = [](qint64 seconds) {
-        return QStringLiteral("%1:%2").arg(seconds / 60).arg(seconds % 60, 2, 10, QLatin1Char('0'));
-    };
-    voiceDuration_->setText(position > 0 ? timeText(position) + QStringLiteral(" / ") + timeText(duration)
-                                       : timeText(duration));
-    const bool seekable = state == DesktopAudioPlayback::State::Playing || state == DesktopAudioPlayback::State::Paused;
-    voiceProgress_->setEnabled(ready && seekable && isCurrent() && voicePlayback_->durationUs() > 0);
-    if (!voiceProgress_->isSliderDown()) {
-        const auto total = voicePlayback_->durationUs();
-        voiceProgress_->setValue(total > 0
-                                     ? int(qBound<qint64>(qint64(0), voicePlayback_->positionUs() * 1000 / total,
-                                                         qint64(1000)))
-                                     : 0);
-    }
+    // Keep the duration and the row size stable across play and pause.
+    voiceDuration_->setText(QStringLiteral("%1:%2").arg(duration / 60).arg(duration % 60, 2, 10, QLatin1Char('0')));
 }
 
 void ConversationMessageView::updateActions(Actions actions) {
@@ -1379,7 +1345,6 @@ void ConversationMessageView::updateActions(Actions actions) {
 }
 
 void ConversationMessageView::bindActions(Actions actions) {
-    voiceSeekLease_ = {};
     videoPreparationPending_ = false;
     ++actionsEpoch_;
     actions_ = std::move(actions);

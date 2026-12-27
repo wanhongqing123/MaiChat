@@ -15,7 +15,6 @@ class MarkdownView;
 class AgentToolGroupWidget;
 class QLabel;
 class QPushButton;
-class QSlider;
 class QTimer;
 class QHideEvent;
 class DesktopAudioPlayback;
@@ -179,10 +178,8 @@ private:
     QLabel* image_ = nullptr;
     QPushButton* voice_ = nullptr;
     QLabel* voiceDuration_ = nullptr;
-    QSlider* voiceProgress_ = nullptr;
     QTimer* voiceOwnerTimer_ = nullptr;
     DesktopAudioPlayback* voicePlayback_ = nullptr;
-    std::function<bool()> voiceSeekLease_;
     bool videoPreparationPending_ = false;
     QPushButton* video_ = nullptr;
     QPushButton* file_ = nullptr;

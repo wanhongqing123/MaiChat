@@ -21,7 +21,7 @@ class StudioSessions final : public QObject {
     explicit StudioSessions(RemoteIMClient& client, QObject* parent = nullptr);
     void configure(QString owner, QString human, Loader loader);
     void refresh();
-    void list(const QString& device);
+    void list(const QString& device, bool manual = false);
     bool select(const QString& key);
     void leave();
     QString send(QString text, const QString& path, bool image);
@@ -36,6 +36,13 @@ class StudioSessions final : public QObject {
         int unread = 0;
     };
     QList<Item> entries() const;
+    // Present a shortcut to the original room, not another conversation store.
+    struct Recent {
+        QString device, key, title, preview, platform;
+        int number = 0, unread = 0;
+        qint64 time = 0;
+    };
+    QList<Recent> recent() const;
     int unread() const;
     QString notice() const { return notice_; }
     struct Friend {

@@ -137,6 +137,7 @@
 #include "markdown/PreviewText.h"
 #include "ui/AddContactDialog.h"
 #include "ui/AppMessageDialog.h"
+#include "ui/DesktopStorageDialog.h"
 #include "ui/AppTextInputDialog.h"
 #include "ui/SlashCommandDefinitions.h"
 #include "ui/BroadcastDialog.h"
@@ -647,6 +648,8 @@ static void drawUnreadBadge(QPainter *painter, const QStyleOptionViewItem &optio
     }
 }
 
+static void drawStudioAvatar(QPainter*, const QRect&, const QString&, int);
+
 class ConversationListDelegate final : public QStyledItemDelegate {
 public:
   explicit ConversationListDelegate(QObject *parent = nullptr)
@@ -683,7 +686,10 @@ public:
     const QRect avatarRect(rowRect.left() + UiZoom::s(12),
                            rowRect.top() + UiZoom::s(10), UiZoom::s(40),
                            UiZoom::s(40));
-    if (index.data(IsChatGroupRole).toBool()) {
+    if (index.data(StudioDeviceRole).isValid()) {
+      drawStudioAvatar(painter, avatarRect, index.data(StudioPlatformRole).toString(),
+                       index.data(StudioNumberRole).toInt());
+    } else if (index.data(IsChatGroupRole).toBool()) {
       painter->setPen(Qt::NoPen);
       painter->setBrush(UiPalette::resolveColor(QColor(QStringLiteral("#f0f0f0"))));
       painter->drawRoundedRect(avatarRect, UiZoom::s(9), UiZoom::s(9));
@@ -2418,11 +2424,11 @@ void MainWindow::buildUi() {
   conversationLayout->addWidget(studioPanel_, 1);
   studioPanel_->hide();
   connect(studioBack_, &QPushButton::clicked, this, [this] {
-    saveStudioDraft();
-    showContactsPage();
+    if (studioFromRecent_) showMessagesPage();
+    else showContactsPage();
   });
   connect(refreshStudio, &QPushButton::clicked, this, [this] {
-    studio_->list(studio_->currentDevice());
+    studio_->list(studio_->currentDevice(), true);
   });
   auto openStudioItem = [this](QListWidgetItem* item) {
     const auto key = item->data(Qt::UserRole).toString();
@@ -3280,6 +3286,28 @@ void MainWindow::buildUi() {
         applyUiZoom(false);
       });
 
+  auto* storageRow = createSettingsRow(tr("存储空间"), nullptr, {});
+  auto* storage = new QPushButton(tr("查看占用"), storageRow);
+  storage->setObjectName("settingsStorage");
+  qobject_cast<QHBoxLayout*>(storageRow->layout())->addWidget(storage);
+  appearanceLayout->addWidget(storageRow);
+  connect(storage, &QPushButton::clicked, this, [this] {
+    const auto owner = app_.chatState().ownerUserId();
+    const auto base = accountAgentDirectory(owner);
+    const auto temporary = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
+    const auto cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    if (owner.isEmpty() || base.isEmpty() || temporary.isEmpty() || cache.isEmpty()) {
+      showToast(tr("请登录后再查看存储空间"), 14, 2800);
+      return;
+    }
+    // Use exactly the directories registered by the desktop storage tool.
+    auto* dialog = new DesktopStorageDialog(
+        {QDir(temporary).filePath("MaiChatAgentTemp"), cache, QDir(base).filePath("Workspace")},
+        [this, owner] { return owner == app_.chatState().ownerUserId(); }, this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    connect(&app_, &RemoteIMApplication::connectionChanged, dialog, &QDialog::reject);
+    dialog->open();
+  });
   settingsLayout->addWidget(buildRemoteDesktopSettingsPanel(settingsContent));
   settingsLayout->addStretch(1);
 
@@ -4117,6 +4145,11 @@ void MainWindow::bindSignals() {
           [this](QListWidgetItem *current) {
             if (!current)
               return;
+            const auto device = current->data(StudioDeviceRole).toString();
+            if (!device.isEmpty()) {
+              openStudio(device, current->data(UserIdRole).toString());
+              return;
+            }
             if (current->data(IsChatGroupRole).toBool()) {
               openGroupConversation(current->data(UserIdRole).toString());
               return;
@@ -4188,7 +4221,7 @@ void MainWindow::refreshSelectedConversation() {
     QSignalBlocker blocker(conversationList_);
     for (int row = 0; row < conversationList_->count(); ++row) {
       QListWidgetItem *item = conversationList_->item(row);
-      if (item->data(UserIdRole).toString() != selectedPeer)
+      if (item->data(StudioDeviceRole).isValid() || item->data(UserIdRole).toString() != selectedPeer)
         continue;
       if (conversationList_->currentItem() != item)
         conversationList_->setCurrentItem(item);
@@ -4463,8 +4496,9 @@ void MainWindow::refreshContacts() {
   auto *scroll = conversationList_->verticalScrollBar();
   const int previousValue = scroll->value();
   const auto itemKey = [](const QListWidgetItem *item) {
-    return (item->data(IsChatGroupRole).toBool() ? QStringLiteral("group:") : QStringLiteral("peer:"))
-        + item->data(UserIdRole).toString();
+    const auto prefix = item->data(StudioDeviceRole).isValid() ? QStringLiteral("studio:") :
+        item->data(IsChatGroupRole).toBool() ? QStringLiteral("group:") : QStringLiteral("peer:");
+    return prefix + item->data(UserIdRole).toString();
   };
   const auto *anchor = conversationList_->itemAt(QPoint(5, 1));
   const QString anchorKey = anchor ? itemKey(anchor) : QString();
@@ -4479,8 +4513,7 @@ void MainWindow::refreshContacts() {
   // Ordinary metadata/state refreshes must not reset the model's range or
   // reselect an offscreen current item: both interrupt manual sidebar scrolling.
   // Reuse stable identities; only real additions/removals/reordering change rows.
-  const auto ensureItem = [&](const QString &id, bool group) {
-    const QString key = (group ? QStringLiteral("group:") : QStringLiteral("peer:")) + id;
+  const auto ensureItem = [&](const QString &key) {
     auto *item = remaining.take(key);
     if (!item) {
       item = new QListWidgetItem();
@@ -4492,86 +4525,62 @@ void MainWindow::refreshContacts() {
     ++nextRow;
     return item;
   };
-  QList<RemoteIMContact> contacts = app_.chatState().contacts();
-
-  // 会话列表按「最近一条消息」倒序：有新消息的人排到最前面。
-  //
-  // 此前直接沿用 contacts() 的顺序，而那是按 userId 排的字母序——
-  // 结果是刚回你消息的人可能排在第 11 位，而列表顶上是几周没说过话的。
-  // 从来没有过消息的联系人排在最后（按名字，保证顺序稳定，不会每次刷新乱跳）。
-  QHash<QString, qint64> latestAtByUserId;
-  QHash<QString, RemoteIMMessage> latestByUserId;
-  for (const RemoteIMContact &contact : contacts) {
+  // Merge display data only. Actions, drafts, delivery and unread state
+  // stay in their owning store even when two providers share a display name.
+  struct Summary {
+    QString key, id, title, preview, time;
+    qint64 timestamp;
+    int unread;
+    bool group = false;
+    QString avatar, device, platform;
+    int number = 0;
+  };
+  QList<Summary> rows;
+  for (const auto& contact : app_.chatState().contacts()) {
     RemoteIMMessage latest;
-    if (!app_.chatState().latestMessageWith(contact.userId, &latest))
-      continue;
-    latestAtByUserId.insert(contact.userId, latest.createdAtMillis);
-    latestByUserId.insert(contact.userId, latest);
+    const auto* last = app_.chatState().latestMessageWith(contact.userId, &latest) ? &latest : nullptr;
+    rows.append({QStringLiteral("peer:") + contact.userId, contact.userId,
+        contact.displayName.isEmpty() ? contact.userId : contact.displayName,
+        latestMessageText(last), latestMessageTime(last), last ? last->createdAtMillis : 0,
+        app_.chatState().unreadCount(contact.userId), false, contact.avatarUrl, {}, {}, 0});
   }
-  std::stable_sort(
-      contacts.begin(), contacts.end(),
-      [&latestAtByUserId](const RemoteIMContact &a, const RemoteIMContact &b) {
-        const bool aHas = latestAtByUserId.contains(a.userId);
-        const bool bHas = latestAtByUserId.contains(b.userId);
-        if (aHas != bHas)
-          return aHas; // 有消息的排在没消息的前面
-        if (!aHas)
-          return a.userId.localeAwareCompare(b.userId) < 0;
-        const qint64 aAt = latestAtByUserId.value(a.userId);
-        const qint64 bAt = latestAtByUserId.value(b.userId);
-        if (aAt != bAt)
-          return aAt > bAt;
-        // 时间完全相同时按名字排。产品口径：时间戳是秒级精度，同秒并列按首字母
-        // 即可，不引入「最后活动顺序」这类额外状态。名字排序同时保证了顺序稳定——
-        // 否则列表每次刷新都可能变一个样。
-        return a.userId.localeAwareCompare(b.userId) < 0;
-      });
-
-  QList<RemoteIMGroup> groups = app_.groups();
-  std::stable_sort(groups.begin(), groups.end(), [this](const auto& a, const auto& b) {
-    const auto left = app_.groupMessages(a.groupId);
-    const auto right = app_.groupMessages(b.groupId);
-    const qint64 leftTime = left.isEmpty() ? 0 : left.last().createdAtMillis;
-    const qint64 rightTime = right.isEmpty() ? 0 : right.last().createdAtMillis;
-    if (leftTime != rightTime) return leftTime > rightTime;
-    return a.name.localeAwareCompare(b.name) < 0;
-  });
-  for (const RemoteIMGroup& group : groups) {
+  const auto clockText = [](qint64 at) {
+    return at > 0 ? QDateTime::fromMSecsSinceEpoch(at).toString(QStringLiteral("HH:mm")) : QString();
+  };
+  for (const auto& group : app_.groups()) {
     const auto messages = app_.groupMessages(group.groupId);
     const auto latest = messages.isEmpty() ? RemoteIMGroupMessage{} : messages.last();
-    auto *item = ensureItem(group.groupId, true);
-    item->setSizeHint(QSize(0, UiZoom::s(76)));
-    item->setData(UserIdRole, group.groupId);
-    item->setData(IsChatGroupRole, true);
-    item->setData(DisplayNameRole, group.name);
-    item->setData(PreviewRole, group.pendingActivation
-        ? QStringLiteral("群已创建，请发一条消息激活") : latest.text);
-    item->setData(TimeRole, latest.createdAtMillis > 0
-        ? QDateTime::fromMSecsSinceEpoch(latest.createdAtMillis).toString(QStringLiteral("HH:mm"))
-        : QString());
-    item->setData(UnreadRole, app_.groupUnreadCount(group.groupId));
-    if (group.groupId == activeGroupId_) selectedItem = item;
+    rows.append({QStringLiteral("group:") + group.groupId, group.groupId, group.name,
+        group.pendingActivation ? QStringLiteral("群已创建，请发一条消息激活") : latest.text,
+        clockText(latest.createdAtMillis), latest.createdAtMillis, app_.groupUnreadCount(group.groupId),
+        true, {}, {}, {}, 0});
   }
-
-  for (int index = 0; index < contacts.size(); ++index) {
-    const RemoteIMContact &contact = contacts[index];
-    auto *item = ensureItem(contact.userId, false);
+  for (const auto& recent : studio_->recent()) {
+    rows.append({QStringLiteral("studio:") + recent.key, recent.key, recent.title, recent.preview,
+        clockText(recent.time), recent.time, recent.unread, false, {}, recent.device, recent.platform, recent.number});
+  }
+  std::stable_sort(rows.begin(), rows.end(), [](const Summary& a, const Summary& b) {
+    if (a.timestamp != b.timestamp) return a.timestamp > b.timestamp;
+    return a.key.localeAwareCompare(b.key) < 0;
+  });
+  for (const auto& row : rows) {
+    auto* item = ensureItem(row.key);
     item->setSizeHint(QSize(0, UiZoom::s(76)));
-    const bool hasLatestMessage = latestByUserId.contains(contact.userId);
-    const RemoteIMMessage latestMessage = latestByUserId.value(contact.userId);
-    item->setData(UserIdRole, contact.userId);
-    item->setData(DisplayNameRole, contact.displayName.isEmpty()
-                                       ? contact.userId
-                                       : contact.displayName);
-    item->setData(
-        PreviewRole,
-        latestMessageText(hasLatestMessage ? &latestMessage : nullptr));
-    item->setData(TimeRole, latestMessageTime(hasLatestMessage ? &latestMessage
-                                                               : nullptr));
-    item->setData(UnreadRole, app_.chatState().unreadCount(contact.userId));
-    item->setData(AvatarUrlRole, contact.avatarUrl);
-    if (activeGroupId_.isEmpty() && contact.userId == selectedPeer)
+    item->setData(UserIdRole, row.id);
+    item->setData(DisplayNameRole, row.title);
+    item->setData(IsChatGroupRole, row.group);
+    item->setData(PreviewRole, row.preview);
+    item->setData(TimeRole, row.time);
+    item->setData(UnreadRole, row.unread);
+    item->setData(AvatarUrlRole, row.avatar);
+    if (!row.device.isEmpty()) {
+      item->setData(StudioDeviceRole, row.device);
+      item->setData(StudioPlatformRole, row.platform);
+      item->setData(StudioNumberRole, row.number);
+      item->setData(Qt::AccessibleTextRole, row.title + " " + row.preview);
+    } else if (row.group ? row.id == activeGroupId_ : activeGroupId_.isEmpty() && row.id == selectedPeer) {
       selectedItem = item;
+    }
   }
   for (auto *item : remaining) delete item;
   if (conversationList_->currentItem() != selectedItem)
@@ -9504,7 +9513,7 @@ void MainWindow::showConversationContextMenu(const QPoint &pos) {
   QListWidgetItem *item = conversationList_->itemAt(pos);
   if (!item)
     return;
-  if (item->data(IsChatGroupRole).toBool()) return;
+  if (item->data(IsChatGroupRole).toBool() || item->data(StudioDeviceRole).isValid()) return;
   conversationList_->setCurrentItem(item);
 
   QMenu menu(this);
@@ -9680,7 +9689,7 @@ void MainWindow::deleteContactGroup(const QString &groupName) {
 }
 
 void MainWindow::clearMessagesFromItem(QListWidgetItem *item) {
-  if (!item)
+  if (!item || item->data(StudioDeviceRole).isValid() || item->data(IsChatGroupRole).toBool())
     return;
   const QString userId = item->data(UserIdRole).toString().trimmed();
   if (userId.isEmpty())
@@ -9787,7 +9796,10 @@ void MainWindow::saveStudioDraft() {
       !files.isEmpty() && files.first().kind == ComposerAttachment::Kind::Image,
       files.isEmpty() ? 0 : files.first().position);
 }
-void MainWindow::openStudio(const QString& device) {
+void MainWindow::openStudio(const QString& device, const QString& recentKey) {
+  studioFromRecent_ = !recentKey.isEmpty();
+  studioBack_->setAccessibleName(studioFromRecent_ ? tr("返回消息") : tr("返回好友列表"));
+  studioBack_->setToolTip(studioBack_->accessibleName());
   app_.setHumanTypingActive(false);
   app_.chatState().setPeerViewSuspended(true);
   activeGroupId_.clear();
@@ -9803,6 +9815,7 @@ void MainWindow::openStudio(const QString& device) {
   commandButton_->setToolTip(tr("选择原图或文件"));
   contentStack_->setCurrentWidget(messagesPage_);
   studio_->list(device);
+  if (studioFromRecent_ && studioMode_ && studio_->select(recentKey)) messageEditor_->setFocus();
   syncNavigationSelection();
 }
 void MainWindow::closeStudio() {
@@ -9826,6 +9839,7 @@ void MainWindow::closeStudio() {
 }
 void MainWindow::updateStudio() {
   if (!studioMode_) {
+    refreshContacts();
     if (contentStack_->currentWidget() == contactsPage_) refreshContactDirectory();
     return;
   }

@@ -388,7 +388,7 @@ private:
     QString contactName(const QString& userId) const;
     void updateConnectionIndicator();
 
-    void openStudio(const QString& device);
+    void openStudio(const QString& device, const QString& recentKey = {});
     void closeStudio();
     void updateStudio();
     void saveStudioDraft();
@@ -402,6 +402,7 @@ private:
     QLabel *studioNotice_ = nullptr, *studioHeading_ = nullptr;
     QListWidget* studioList_ = nullptr;
     bool studioMode_ = false;
+    bool studioFromRecent_ = false;
     bool restoringComposer_ = false;
     QHash<QString,QString> studioRenderedText_;
     int imSdkAppId_ = 0;

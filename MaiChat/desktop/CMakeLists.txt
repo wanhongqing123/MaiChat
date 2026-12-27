@@ -576,6 +576,8 @@ add_library(remote_im_desktop_ui
   src/app/StudioMaiIM.cpp
   src/app/StudioSessions.h
   src/ui/MainWindow.cpp
+  src/ui/DesktopStorageDialog.cpp
+  src/ui/DesktopStorageDialog.h
   src/ui/FriendSessionsDialog.cpp
   src/ui/FriendSessionsDialog.h
   src/connector/HostCodexPage.h

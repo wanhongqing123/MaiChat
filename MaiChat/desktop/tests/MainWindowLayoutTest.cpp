@@ -1,4 +1,5 @@
 #include <QPainter>
+#include "ui/DesktopStorageDialog.h"
 #include <QProcess>
 #include "agent/DesktopCodexBackend.h"
 #include "agent/DesktopAgentStoragePreparation.h"
@@ -323,6 +324,7 @@ class MainWindowLayoutTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void storageSummaryProtectsWorkspace();
     void studioSessionsUseOrdinaryComposer();
     void studioMaiIMUsesInstalledRouteAndAck();
     void ordinaryImDividersUseTheCommonRowPolicy();
@@ -627,9 +629,57 @@ void MainWindowLayoutTest::studioMaiIMUsesInstalledRouteAndAck() {
     incoming = delayed;
     QTRY_COMPARE_WITH_TIMEOUT(acked, 8, 8000);
     QCOMPARE(studio.messages().size(), 6);
-    QVERIFY(studio.messages().at(4).text.contains("已完成"));
+    QCOMPARE(studio.messages().at(4).text, QStringLiteral("lost-response"));
     QCOMPARE(sends, sentBefore + 1);
     QVERIFY(legacy.last.isEmpty());
+}
+
+void MainWindowLayoutTest::storageSummaryProtectsWorkspace() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    DesktopStorageDialog::Roots paths{dir.filePath("tmp"), dir.filePath("cache"), dir.filePath("workspace")};
+    auto create = [&](const QString& root, const QString& name, int size, bool old) {
+        QVERIFY(QDir().mkpath(root));
+        QFile f(QDir(root).filePath(name));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QCOMPARE(f.write(QByteArray(size, 'x')), size);
+        QVERIFY(f.flush());
+        if (old) QVERIFY(f.setFileTime(QDateTime::currentDateTime().addDays(-3), QFileDevice::FileModificationTime));
+    };
+    create(paths.temporary, "old.tmp", 5000, true);
+    create(paths.cache, "old.cache", 8000, true);
+    create(paths.cache, "new.cache", 7000, false);
+    create(paths.workspace, "keep.txt", 120000, true);
+    DesktopStorageDialog dialog(paths, []{ return true; }, nullptr);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    auto* preview = dialog.findChild<QPushButton*>("storagePreview");
+    QVERIFY(preview);
+    QTRY_VERIFY(preview->isEnabled());
+    QVERIFY(!dialog.findChild<QPushButton*>("storageClean-workspace"));
+    QVERIFY(dialog.findChild<QPushButton*>("storageClean-cache"));
+    const auto capture = qEnvironmentVariable("MAICHAT_STUDIO_CAPTURE");
+    if (!capture.isEmpty()) QVERIFY(dialog.grab().save(capture + "/storage.png"));
+    int confirmations = 0;
+    QTimer timer;
+    connect(&timer, &QTimer::timeout, &dialog, [&] {
+        auto* prompt = dialog.findChild<QDialog*>("appMessageDialog");
+        if (!prompt || !prompt->isVisible()) return;
+        const bool execute = confirmations++ == 1;
+        if (execute) create(paths.cache, "old.cache", 8001, false);
+        auto* button = prompt->findChild<QPushButton*>(execute ? "appMessageDanger" : "appMessageCancel");
+        if (button) button->click(); else prompt->reject();
+    });
+    timer.start(30);
+    preview->click();
+    QTRY_COMPARE(confirmations, 1);
+    QVERIFY(QFileInfo::exists(dir.filePath("tmp/old.tmp")));
+    preview->click();
+    QTRY_COMPARE(confirmations, 2);
+    QTRY_VERIFY(!QFileInfo::exists(dir.filePath("tmp/old.tmp")));
+    QVERIFY(QFileInfo::exists(dir.filePath("cache/old.cache")));
+    QVERIFY(QFileInfo::exists(dir.filePath("cache/new.cache")));
+    QVERIFY(QFileInfo::exists(dir.filePath("workspace/keep.txt")));
 }
 
 void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
@@ -781,6 +831,15 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
             send->click();
             QCOMPARE(fixture->lastPeer, "ms_win");
             QCOMPARE(fixture->last["to"].toObject()["device"].toString(),"win1");
+            // The Studio protocol carries voice metadata in the file name.
+            // This fixture checks the projection, not the platform decoder.
+            const auto voicePath = temp.filePath("studio-voice-7s.m4a");
+            QVERIFY(QFile::copy(path, voicePath));
+            fixture->receive("attachment","fixture","请听这条语音并回复",{},"ms_win","win1",voicePath);
+            QTRY_COMPARE(studio->messages().size(), 2);
+            const auto audio = studio->messages().last();
+            QVERIFY(audio.hasVoice && !audio.hasFile && audio.text.isEmpty());
+            QCOMPARE(audio.voice.durationSeconds, 7);
             break;
         }
         editor->setPlainText("整理本周进度，列出两个重点。");
@@ -789,7 +848,7 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         const auto id=fixture->last["id"].toString();
         fixture->receive("receipt","fixture","已收到",id);
         fixture->receive("progress","fixture",R"({"state":"running"})",id);
-        QVERIFY(studio->messages().first().text.contains("执行中"));
+        QCOMPARE(studio->messages().first().text, QStringLiteral("整理本周进度，列出两个重点。"));
         fixture->receive("result","fixture","手机回包","phone-only");
         fixture->receive("result","fixture","冒用身份",id,"untrusted");
         fixture->receive("result","other","串会话",id);
@@ -806,7 +865,7 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         choose("fixture");
         QCOMPARE(studio->unread(),0);
         QCOMPARE(editor->toPlainText(),"A 草稿");
-        QVERIFY(studio->messages().first().text.contains("已完成"));
+        QCOMPARE(studio->messages().first().text, QStringLiteral("整理本周进度，列出两个重点。"));
         shot("chat");
         fixture->receive("attachment","fixture","产品示意图",id,"ms_mac","mac1",imagePath,"image");
         fixture->receive("attachment","fixture","本周交付文件",{},"ms_mac","mac1",path);
@@ -846,6 +905,27 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         QCOMPARE(editor->toPlainText(),"A 草稿");
         click("messagesNavButton");
         QCOMPARE(app.chatState().unreadCount("friend"),0);
+        QCOMPARE(editor->toPlainText(),"普通草稿");
+        const auto recent = studio->recent();
+        QCOMPARE(recent.size(), 1);
+        QCOMPARE(recent.first().device, QString("mac1"));
+        QCOMPARE(recent.first().title, QStringLiteral("重新命名的设计 · MacBook Pro"));
+        auto* conversations = window.findChild<QListWidget*>("conversationList");
+        QVERIFY(conversations && conversations->isVisible());
+        QListWidgetItem* shortcut = nullptr;
+        for (int n=0; n<conversations->count(); ++n)
+            if (conversations->item(n)->data(Qt::UserRole).toString() == recent.first().key)
+                shortcut = conversations->item(n);
+        QVERIFY(shortcut);
+        shot("recent");
+        QTest::mouseClick(conversations->viewport(), Qt::LeftButton, Qt::NoModifier,
+                          conversations->visualItemRect(shortcut).center());
+        QTRY_COMPARE(studio->selected(), recent.first().key);
+        QCOMPARE(studio->messages().size(), 6);
+        QVERIFY(studio->notice().isEmpty());
+        QCOMPARE(editor->toPlainText(),"A 草稿");
+        click("studioBack");
+        QVERIFY(conversations->isVisible());
         QCOMPARE(editor->toPlainText(),"普通草稿");
     }
 }

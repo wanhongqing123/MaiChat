@@ -174,7 +174,8 @@ void RemoteIMToolCardWidget::refreshDetails() {
     if (card_["toolType"] == "commandExecution") {
         value.toolName = "commandExecution";
         value.displayName = prepared.fields.value("input").left(180).simplified();
-        if (card_["truncated"].toBool() || card_["incomplete"].toBool()) value.shellCommandLength = 0;
+        // Optional presentation flags must not insert nulls in the original card.
+        if (card_.value("truncated").toBool() || card_.value("incomplete").toBool()) value.shellCommandLength = 0;
     }
     applyPresentation(value);
     updateGeometry();

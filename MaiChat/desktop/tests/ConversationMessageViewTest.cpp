@@ -316,13 +316,12 @@ void ConversationMessageViewTest::inlineVoiceOwnsTheExistingPlayback() {
     QVERIFY(playback);
     auto* duration = row.findChild<QLabel*>(QStringLiteral("messageVoiceDuration"));
     auto* progress = row.findChild<QSlider*>(QStringLiteral("messageVoiceProgress"));
-    QVERIFY(duration && progress);
+    QVERIFY(duration && !progress);
     QTRY_COMPARE(duration->text(), QStringLiteral("0:05"));
     QCOMPARE(playback->state(), DesktopAudioPlayback::State::Stopped);
     button->click();
     QTRY_VERIFY(playback->state() == DesktopAudioPlayback::State::Playing && playback->positionUs() > 150000);
-    QVERIFY(progress->value() > 0);
-    QVERIFY(progress->isEnabled());
+    QCOMPARE(duration->text(), QStringLiteral("0:05"));
     ConversationMessageView::Permission permission;
     permission.targetId = QStringLiteral("owned-late-permission");
     permission.choices = {{ConversationMessageView::PermissionChoiceKind::Reject, "denied", "拒绝"}};
@@ -331,11 +330,8 @@ void ConversationMessageViewTest::inlineVoiceOwnsTheExistingPlayback() {
     row.updatePermission(std::nullopt);
     QCOMPARE(playback->state(), DesktopAudioPlayback::State::Playing);
     const auto beforeRebind = playback->positionUs();
-    progress->setSliderDown(true);
-    progress->setSliderPosition(900);
     row.updateActions(actions);
     QCOMPARE(playback->state(), DesktopAudioPlayback::State::Paused);
-    progress->setSliderDown(false);  // the old owner's release cannot seek the new binding
     const auto paused = playback->positionUs();
     QVERIFY(qAbs(paused - beforeRebind) < 60000);
     QTest::qWait(100);
@@ -343,10 +339,7 @@ void ConversationMessageViewTest::inlineVoiceOwnsTheExistingPlayback() {
     QCOMPARE(row.findChild<DesktopAudioPlayback*>(), playback);
     button->click();
     QTRY_VERIFY(playback->state() == DesktopAudioPlayback::State::Playing && playback->positionUs() > paused);
-    progress->setSliderDown(true);
-    progress->setSliderPosition(400);
-    progress->setSliderDown(false);
-    QTRY_VERIFY_WITH_TIMEOUT(playback->positionUs() > 1800000 && playback->positionUs() < 2800000, 1000);
+    QCOMPARE(duration->text(), QStringLiteral("0:05"));
     QHideEvent hidden;
     QApplication::sendEvent(&row, &hidden);
     QCOMPARE(playback->state(), DesktopAudioPlayback::State::Paused);

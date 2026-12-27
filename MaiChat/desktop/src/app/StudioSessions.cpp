@@ -17,6 +17,23 @@
 
 namespace {
 using IMMetadata::validFile;
+// Studio voice messages are regular file envelopes. Treat duration as
+// presentation metadata only, with the same limits as the mobile sender.
+int voiceDuration(const QJsonObject& file) {
+    if (file["kind"] != "file") return 0;
+    static const QRegularExpression voice(R"(^studio-voice-([1-9][0-9]{0,3})s\.m4a\z)");
+    const auto seconds = voice.match(file["name"].toString()).captured(1).toInt();
+    return seconds <= 1200 ? seconds : 0;
+}
+
+QString previewText(const QJsonObject& row) {
+    const auto file = row["attachment"].toObject();
+    if (voiceDuration(file)) return QObject::tr("[语音]");
+    if (file["kind"] == "image") return QObject::tr("[图片]");
+    if (!file.isEmpty()) return QObject::tr("[文件] ") + file["name"].toString();
+    return row["text"].toString().left(160).simplified();
+}
+
 QString digest(const QString& text) {
     return QString::fromLatin1(QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha256).toHex());
 }
@@ -205,7 +222,7 @@ void StudioSessions::leave() {
     selected_.clear();
     reading_ = false;
 }
-void StudioSessions::list(const QString& device) {
+void StudioSessions::list(const QString& device, bool manual) {
     if (!active(device)) {
         leave();
         emit problem(tr("授权已过期，请重新扫码"));
@@ -218,7 +235,10 @@ void StudioSessions::list(const QString& device) {
     const auto f = frame(device, "catalog", "list", "sessions");
     const auto id = f["id"].toString();
     pending_[device] = {id, {}};
-    notice_ = tr("正在刷新会话…");
+    const bool cached = std::any_of(rooms_.cbegin(), rooms_.cend(), [&](const auto& room) {
+        return room["device"] == device && !room["archived"].toBool();
+    });
+    notice_ = manual || !cached ? tr("正在刷新会话…") : QString();
     emit changed();
     const auto fail = [self = QPointer<StudioSessions>(this), device, id] {
         if (!self || self->pending_.value(device).id != id)
@@ -249,11 +269,30 @@ QList<StudioSessions::Item> StudioSessions::entries() const {
                              : !r["draft"].toObject().isEmpty() ? tr("[草稿]")
                              : rows.isEmpty()
                                  ? QString()
-                                 : rows.last().toObject()["text"].toString().simplified().left(54);
+                                 : previewText(rows.last().toObject()).left(54);
         result.append({it.key(), r["session"].toString(), r["title"].toString(), preview, r["unread"].toInt()});
     }
     std::sort(result.begin(), result.end(),
               [](const Item& a, const Item& b) { return a.title.localeAwareCompare(b.title) < 0; });
+    return result;
+}
+
+QList<StudioSessions::Recent> StudioSessions::recent() const {
+    QMap<QString, Friend> available;
+    for (const auto& device : friends({})) available.insert(device.device, device);
+    QList<Recent> result;
+    for (auto it = rooms_.cbegin(); it != rooms_.cend(); ++it) {
+        const auto& room = it.value();
+        const auto id = room["device"].toString();
+        const auto rows = room["rows"].toArray();
+        if (!available.contains(id) || rows.isEmpty() || room["archived"].toBool()) continue;
+        const auto& device = available[id];
+        const auto last = rows.last().toObject();
+        const auto name = devices_.value(id).name;
+        result.append({id, it.key(), room["title"].toString() + " · " + (name.isEmpty() ? device.platform : name),
+                       previewText(last), device.platform, device.avatarNumber, room["unread"].toInt(),
+                       last["time"].toInteger()});
+    }
     return result;
 }
 
@@ -386,10 +425,9 @@ void StudioSessions::completed(const QString& k, const QString& id, Submission s
 
 QList<RemoteIMMessage> StudioSessions::messages() const {
     QList<RemoteIMMessage> result;
-    static const QMap<QString, QString> status{
-        {"sending", tr("等待确认")},      {"sent", tr("等待回执")}, {"receipt", tr("已接收")},
-        {"running", tr("执行中")},        {"item", tr("执行中")},   {"approval", tr("请在电脑审批")},
-        {"question", tr("请在电脑回答")}, {"result", tr("已完成")}, {"error", tr("执行失败")},
+    // Routine acknowledgements never become copyable message text.
+    static const QMap<QString, QString> attention{
+        {"approval", tr("请在电脑审批")}, {"question", tr("请在电脑回答")},
         {"failed", tr("发送失败")}, {"unknown", tr("发送结果未知")}};
     for (const auto& entry : rooms_.value(selected_)["rows"].toArray()) {
         const auto r = entry.toObject();
@@ -405,12 +443,15 @@ QList<RemoteIMMessage> StudioSessions::messages() const {
                                              : RemoteIMMessageStatus::Sent;
         m.origin = out ? RemoteIMMessageOrigin::Human : RemoteIMMessageOrigin::Machine;
         m.text = r["text"].toString();
-        if (out)
-            m.text += "\n" + status.value(r["status"].toString());
+        const auto warning = attention.value(r["status"].toString());
         m.createdAtMillis = r["time"].toInteger();
         const auto file = r["attachment"].toObject();
         const auto path = r["path"].toString();
-        if (file["kind"] == "image") {
+        if (const int seconds = voiceDuration(file)) {
+            m.hasVoice = true;
+            m.voice = {path, seconds};
+            if (m.text == "请听这条语音并回复") m.text.clear();
+        } else if (file["kind"] == "image") {
             m.hasImage = true;
             m.image = {path, 0, 0, file["size"].toInteger()};
         } else if (!file.isEmpty()) {
@@ -418,6 +459,8 @@ QList<RemoteIMMessage> StudioSessions::messages() const {
             m.file = {path, file["name"].toString(), QMimeDatabase().mimeTypeForFile(path).name(),
                       file["size"].toInteger()};
         }
+        if (out && !warning.isEmpty())
+            m.text += (m.text.isEmpty() ? QString() : QStringLiteral("\n")) + warning;
         result.append(m);
     }
     return result;
