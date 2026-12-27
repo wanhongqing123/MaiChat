@@ -485,6 +485,10 @@ struct DesktopSessionImBridge::Runtime {
     struct Payload {
         Router::QueuedInput input;
         quint64 ingressId = 0;
+        // A follow-up can steer only the exact remote run already active
+        // at arrival. Persistence, attachment preparation and heartbeat
+        // delivery may all cross the boundary into a later turn.
+        std::uint64_t followupToken = 0;
         bool ready = false;
         QPointer<QTimer> readinessDeadline;
         QString text;
@@ -1545,9 +1549,14 @@ void DesktopSessionImBridge::acceptLive(quint64 ingressId, const RemoteIMMessage
     payload.input = *admitted.input;
     payload.ingressId = ingressId;
     payload.text = message.text;
-    for (auto it = runtime_->coreLeases.cbegin(); it != runtime_->coreLeases.cend(); ++it)
-        if (it->origin.binding.sessionId == payload.input.binding.sessionId && it->question)
-            payload.questionId = it->question->id;
+    for (auto it = runtime_->coreLeases.cbegin(); it != runtime_->coreLeases.cend(); ++it) {
+        if (it->origin.binding.sessionId != payload.input.binding.sessionId) continue;
+        if (it->question) payload.questionId = it->question->id;
+        const auto route = runtime_->active(it.key());
+        if (route && route->phase == Router::Phase::Running && route->receipt &&
+            route->receipt->turnId == runtime_->controller.agent().activeTurnId(payload.input.binding.sessionId))
+            payload.followupToken = it.key();
+    }
     if (message.hasQuote && !message.quote.digest.isEmpty())
         payload.text = QStringLiteral("\u5f15\u7528\uff1a%1\n\n%2").arg(message.quote.digest, payload.text);
     payload.stagingIdentity = attachmentIdentity(runtime_->app.client().currentAccount(), peer, message.id);
@@ -1909,6 +1918,11 @@ void DesktopSessionImBridge::processFollowup(quint64 token) {
     const auto input = reserved.reservation->input;
     const auto release = [&] { runtime_->router.releaseFollowup(token, input.inputId, *scope, binding.workspaceKey); };
     const auto payload = runtime_->payloads.constFind(input.inputId);
+    if (payload != runtime_->payloads.constEnd() && payload->followupToken != token) {
+        // Leave a previously queued request at the FIFO head for its own turn.
+        release();
+        return;
+    }
     if (payload == runtime_->payloads.constEnd() || !payload->ready || !payload->prepared) {
         release();
         if (payload != runtime_->payloads.constEnd() && payload->ready) preparePayload(input.inputId);

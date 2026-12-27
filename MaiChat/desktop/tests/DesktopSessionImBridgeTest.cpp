@@ -248,6 +248,7 @@ private:
 struct ModelState {
     std::atomic<int> calls{0};
     std::atomic<bool> blockFirst{false};
+    std::atomic<bool> blockSecond{false};
     std::atomic<bool> failFirst{false};
     std::atomic<int> failOnCall{0};
     std::atomic<bool> emptyReply{false};
@@ -308,7 +309,8 @@ public:
             state_->requests.push_back(request);
         }
         state_->entered.release();
-        if (call == 1 && state_->blockFirst) state_->release.tryAcquire(1, 5000);
+        if ((call == 1 && state_->blockFirst) || (call == 2 && state_->blockSecond))
+            state_->release.tryAcquire(1, 5000);
         if (call == 2 && state_->blockAfterObservation) {
             state_->toolEntered.release();
             state_->toolRelease.acquire();
@@ -1598,18 +1600,31 @@ void DesktopSessionImBridgeTest::busyLocalTurnIsNotSteeredAndPendingInputStaysOr
     Fixture f;
     QTRY_VERIFY(f.app.isConnected());
     f.model->blockFirst = true;
+    f.model->blockSecond = true;
     QVERIFY(f.controller.sendPrompt(f.session, QStringLiteral("local owner task")));
     QTRY_COMPARE(f.model->calls.load(), 1);
     QVERIFY(f.bind(QStringLiteral("friend"), f.session));
+    QSignalSpy stored(&f.app, &RemoteIMApplication::sessionImMessagePersisted);
     f.im->incoming(QStringLiteral("pending-one"), QStringLiteral("first remote task"));
     f.im->incoming(QStringLiteral("pending-two"), QStringLiteral("second remote task"));
-    QTest::qWait(40);
+    QTRY_COMPARE(stored.count(), 2);
     QCOMPARE(f.model->calls.load(), 1);
     int users = 0;
     for (const auto& message : f.controller.agent().listMessages(f.session.toStdString()))
         if (message.role == MaiRole::User) ++users;
     QCOMPARE(users, 1);
     f.model->release.release();
+    // The two incoming requests predate this new turn. Even when the
+    // heartbeat runs before its first output, neither may steer the other.
+    QTRY_COMPARE(f.model->calls.load(), 2);
+    auto* timer = f.bridge.findChild<QTimer*>("sessionImActivityHeartbeat");
+    QVERIFY(timer);
+    QVERIFY(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+    const auto storedRows = f.controller.agent().listMessages(f.session.toStdString());
+    const auto userCount = std::count_if(storedRows.begin(), storedRows.end(),
+                                        [](const auto& row) { return row.role == MaiRole::User; });
+    f.model->release.release();
+    QCOMPARE(userCount, 2);
     QTRY_COMPARE(f.im->sent.size(), 3);
     QCOMPARE(f.model->calls.load(), 3);
     QCOMPARE(f.im->sent[0].text, QStringLiteral("reply: local owner task"));
@@ -1680,13 +1695,26 @@ void DesktopSessionImBridgeTest::synchronousTakeoverBeforeSdkDispatchRevokesTheR
     QTRY_VERIFY(f.bridge.boundSession(QStringLiteral("friend")).isEmpty());
     QTRY_VERIFY(!f.controller.agent().isBusy(f.session.toStdString()));
     QVERIFY(f.im->sent.isEmpty());
-    const auto rows = f.app.chatState().messagesWith(QStringLiteral("friend"));
-    const auto revoked = std::find_if(rows.begin(), rows.end(), [](const RemoteIMMessage& row) {
-        return row.origin == RemoteIMMessageOrigin::Machine &&
-               row.text == QStringLiteral("reply: remote answer is revoked");
+    // markMessage settles the visible state after the private writer
+    // commits. Re-read the revoked row, not an old snapshot or the last row.
+    const auto revokedFailed = [](const auto& rows) {
+        return std::any_of(rows.cbegin(), rows.cend(), [](const RemoteIMMessage& row) {
+            return row.origin == RemoteIMMessageOrigin::Machine &&
+                   row.text == QStringLiteral("reply: remote answer is revoked") &&
+                   row.status == RemoteIMMessageStatus::Failed;
+        });
+    };
+    QTRY_VERIFY(revokedFailed(f.app.chatState().messagesWith(QStringLiteral("friend"))));
+    const auto current = f.app.chatState().messagesWith(QStringLiteral("friend"));
+    const auto revoked = std::find_if(current.cbegin(), current.cend(), [](const auto& row) {
+        return row.origin == RemoteIMMessageOrigin::Machine && row.text == "reply: remote answer is revoked";
     });
-    QVERIFY(revoked != rows.end());
-    QCOMPARE(revoked->status, RemoteIMMessageStatus::Failed);
+    QVERIFY(revoked != current.cend());
+    const auto durable = f.history->loadRecentMessages(QStringLiteral("friend"), 10);
+    QVERIFY(std::any_of(durable.cbegin(), durable.cend(), [&](const auto& row) {
+        return row.id == revoked->id && row.status == RemoteIMMessageStatus::Failed;
+    }));
+    QVERIFY(f.im->sent.isEmpty());
     // Explicit unbinding is a normal action. The pending local row records its
     // failed dispatch; the SDK must receive no old output after revocation.
 }

@@ -568,7 +568,12 @@ public final class ChatToolGroupsInstrumentedTest {
             Rect visible = new Rect();
             assertTrue(view.getGlobalVisibleRect(visible));
             assertTrue("The complete disclosure touch target is visible", visible.height() >= MaiChatTheme.dp(activity, 40));
-            point[0] = visible.centerX(); point[1] = visible.centerY();
+            // UiAutomation accepts screen coordinates. The root-relative
+            // visible rectangle excludes the status bar on a non-fullscreen host.
+            int[] origin = new int[2];
+            view.getRootView().getLocationOnScreen(origin);
+            point[0] = origin[0] + visible.centerX();
+            point[1] = origin[1] + visible.centerY();
         });
         long time = SystemClock.uptimeMillis();
         MotionEvent down = MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, point[0], point[1], 0);
