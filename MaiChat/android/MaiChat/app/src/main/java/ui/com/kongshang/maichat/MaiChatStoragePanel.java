@@ -48,22 +48,27 @@ public final class MaiChatStoragePanel extends LinearLayout implements AutoClose
     private void render(JSONObject output) {
         busy = false; removeAllViews();
         JSONArray summaries = output.optJSONArray("summaries");
+        // Mirror the preview allowlist. Read-only workspaces never contribute to reclaimable bytes.
         long total = 0;
-        if (summaries != null) for (int i = 0; i < summaries.length(); i++) total += summaries.optJSONObject(i).optLong("bytes");
+        if (summaries != null) for (int i = 0; i < summaries.length(); i++) {
+            JSONObject item = summaries.optJSONObject(i);
+            String target = item.optString("target");
+            if ("cache".equals(target) || "temporary".equals(target)) total += item.optLong("eligible_bytes");
+        }
         LinearLayout header = new LinearLayout(activity); header.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout summary = new LinearLayout(activity); summary.setOrientation(VERTICAL);
-        summary.addView(MaiChatTheme.text(activity, "所列目录占用", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.SECONDARY));
+        summary.addView(MaiChatTheme.text(activity, "预计可清理", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.SECONDARY));
         TextView amount = MaiChatTheme.label(activity, size(total), MaiChatTypographyTokens.Role.DISPLAY, MaiChatTheme.TEXT);
         amount.setPadding(0, dp(8), 0, 0); summary.addView(amount);
         header.addView(summary, new LayoutParams(0, -2, 1));
-        Button all = action("全部清理", true, output.optLong("candidate_files") > 0);
+        Button all = action("预览清理", true, output.optLong("candidate_files") > 0);
         all.setOnClickListener(v -> preview("all")); header.addView(all, new LayoutParams(-2, dp(44)));
         addView(header, new LayoutParams(-1, -2));
         operationStatus = MaiChatTheme.text(activity, "", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.SECONDARY);
         operationStatus.setVisibility(GONE); addView(operationStatus, new LayoutParams(-1, -2));
         if (!resultText.isEmpty()) text(resultText, MaiChatTheme.SECONDARY, MaiChatTypographyTokens.Role.DETAIL);
-        text("仅统计缓存、临时文件和当前工作区，不代表安装包或全 App 占用。工作区、聊天记录、模型和原片成品不开放清理。", MaiChatTheme.SECONDARY, MaiChatTypographyTokens.Role.DETAIL);
         if (output.optBoolean("limited")) text("统计已达到安全上限，以下数字可能不完整。", MaiChatTheme.SECONDARY, MaiChatTypographyTokens.Role.DETAIL);
+        text("分类占用", MaiChatTheme.TEXT, MaiChatTypographyTokens.Role.BODY);
         if (summaries != null) for (int i = 0; i < summaries.length(); i++) {
             JSONObject item = summaries.optJSONObject(i);
             String target = item.optString("target");
@@ -87,12 +92,24 @@ public final class MaiChatStoragePanel extends LinearLayout implements AutoClose
                 cardHeader.addView(clear, new LayoutParams(-2, dp(42)));
             }
             card.addView(cardHeader, new LayoutParams(-1, -2));
-            TextView note = MaiChatTheme.text(activity, workspace ? "保留原片、成品及聊天引用文件。"
-                : "可清理 " + size(item.optLong("eligible_bytes")) + " · " + item.optLong("eligible_files") + " 个文件\n"
-                    + ("cache".equals(target) ? "缓存可由对应功能重新生成或下载。" : "只处理过期中间产物，需要时重新执行对应任务。")
-                    + "最近24小时及受保护文件保留。", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.SECONDARY);
+            TextView note = MaiChatTheme.text(activity, workspace ? "受保护" :
+                "可清理 " + size(item.optLong("eligible_bytes")), MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.SECONDARY);
             note.setPadding(0, dp(10), 0, dp(6)); card.addView(note);
         }
+        Button rules = action("清理规则  ﹀", false, true);
+        LayoutParams rulesLayout = new LayoutParams(-1, dp(44));
+        rulesLayout.topMargin = dp(16);
+        addView(rules, rulesLayout);
+        TextView detail = MaiChatTheme.text(activity,
+            "仅清理至少 24 小时未修改的临时文件和缓存。部分内容可能需要重新下载。\n\n聊天记录、创作工作区、模型、云端文件和相册原件都会保留。统计范围仅限以上三类目录。",
+            MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.SECONDARY);
+        detail.setVisibility(GONE);
+        addView(detail, new LayoutParams(-1, -2));
+        rules.setOnClickListener(v -> {
+            boolean expand = detail.getVisibility() != VISIBLE;
+            detail.setVisibility(expand ? VISIBLE : GONE);
+            rules.setText(expand ? "清理规则  ︿" : "清理规则  ﹀");
+        });
         Button rescan = action("重新统计", false, true);
         rescan.setOnClickListener(v -> { if (!busy) refresh(); });
         LayoutParams rescanParams = new LayoutParams(-1, dp(44)); rescanParams.topMargin = dp(16);

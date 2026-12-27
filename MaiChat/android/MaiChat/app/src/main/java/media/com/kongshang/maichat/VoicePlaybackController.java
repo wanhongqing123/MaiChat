@@ -55,7 +55,10 @@ final class VoicePlaybackController {
         worker.post(() -> {
             if (closed || !requestedOwner.equals(owner) || !current.getAsBoolean()) return;
             if (player != null && this.owner.equals(owner) && this.path.equals(path)) {
+                // The row can be rebound while paused. Keep the prepared player
+                // and seek position but notify the current tap's observer.
                 processedIntent = intent;
+                playingChanged = changed;
                 desiredPlaying = !desiredPlaying;
                 if (prepared) {
                     try { if (desiredPlaying) player.start(); else player.pause(); }

@@ -62,7 +62,12 @@ public final class VoiceTranscriptionOverlay {
 
     public void show() {
         if (dismissed || layer != null || activity.isFinishing() || activity.isDestroyed()) return;
-        View decor = activity.getWindow().getDecorView();
+        attachTo(activity.getWindow().getDecorView());
+    }
+
+    // Dialog-based conversations own a separate window above the activity.
+    void attachTo(View decor) {
+        if (dismissed || layer != null || activity.isFinishing() || activity.isDestroyed()) return;
         if (!(decor instanceof ViewGroup)) return;
         layer = new FrameLayout(activity);
         layer.setBackgroundColor(0x40000000);

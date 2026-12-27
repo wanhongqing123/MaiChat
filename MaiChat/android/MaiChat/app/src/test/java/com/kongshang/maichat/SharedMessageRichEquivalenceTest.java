@@ -45,6 +45,7 @@ public final class SharedMessageRichEquivalenceTest {
     @Test public void creatorUserUsesTheSameMarkdownRendererAndOutgoingBubble() throws Exception { equivalent(true); }
     @Test public void markdownAndMultilineCaptionsNeverReserveATimestampColumn() throws Exception {
         for (String src : new String[] {
+                "```java\nString result = veryLongIdentifierForHorizontalScrolling;\n```",
                 "| 失败信息 | 预期 | 实际 |\n| --- | --- | --- |\n| 音频启动 | 成功 | 降级 |",
                 "1. 首次启动\n2. 再次打开\n3. 检查结果" }) {
             for (boolean attachment : new boolean[]{false, true}) {

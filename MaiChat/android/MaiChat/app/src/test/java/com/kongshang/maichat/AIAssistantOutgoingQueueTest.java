@@ -8,6 +8,37 @@ import org.json.JSONObject;
 import org.junit.Test;
 
 public final class AIAssistantOutgoingQueueTest {
+    @Test public void incompleteAndAmbiguousReceiptsCannotTriggerAutomaticResend() throws Exception {
+        assertTrue(AIAssistantSubmission.rejected(new JSONObject().put("ok", false)));
+        for (JSONObject reply : new JSONObject[] {new JSONObject(), new JSONObject().put("ok", "false"),
+                new JSONObject().put("ok", false).put("delivery_unknown", true),
+                new JSONObject().put("ok", false).put("user_message_id", "accepted"),
+                new JSONObject().put("ok", true)}) {
+            assertFalse(AIAssistantSubmission.rejected(AIAssistantSubmission.receipt(reply, "enqueue", "")));
+        }
+    }
+
+    @Test public void onlyDefiniteRejectionsSpendTwoPersistedRetries() throws Exception {
+        MemoryStorage storage = new MemoryStorage();
+        AIAssistantOutgoingQueue queue = new AIAssistantOutgoingQueue(storage);
+        String id = queue.enqueue("owner", payload("hello"));
+        for (int pass = 1; pass <= 3; pass++) {
+            queue.transition(id, "dispatching", null);
+            queue.reject(id, 10000);
+            queue = new AIAssistantOutgoingQueue(storage);
+            JSONObject row = queue.entry(id);
+            assertEquals(id, row.getString("id"));
+            assertEquals(pass == 3 ? "failed" : "queued", row.getString("state"));
+            if (pass < 3) assertEquals(10000 + pass * 1000, row.getLong("retryAt"));
+        }
+        String other = queue.enqueue("owner", payload("unknown"));
+        queue.transition(other, "dispatching", null);
+        queue.transition(other, "unknown", null);
+        queue.reject(other, 10000);
+        assertEquals("unknown", queue.entry(other).getString("state"));
+        assertFalse(queue.entry(other).has("retryAt"));
+    }
+
     private static final class MemoryStorage implements AIAssistantOutgoingQueue.Storage {
         String saved = "";
         boolean writable = true;

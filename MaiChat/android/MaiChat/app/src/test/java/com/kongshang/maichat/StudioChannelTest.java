@@ -43,6 +43,9 @@ public class StudioChannelTest {
 
     @Before public void open() throws Exception {
         activity = Robolectric.buildActivity(Activity.class).setup().get();
+        MaiChatTheme.configure(activity);
+        MaiChatTypography.configure(activity);
+        MarkdownRenderer.initialize(activity);
         roster = new JSONObject().put("app_id","maistudio").put("owner_id","account").put("human","phone")
             .put("devices",new JSONArray().put(new JSONObject().put("device_id","a").put("im_user_id","im-a")
                 .put("platform","windows").put("device_name","测试电脑")
@@ -120,6 +123,38 @@ public class StudioChannelTest {
         assertEquals(0, rows.getChildCount());
     }
 
+    @Test public void recentRowsReuseRoomAuthorizationDraftUnreadAndVoiceMetadata() throws Exception {
+        channel.refresh(); idle();
+        StudioInbox.Device current = channel.inbox.devices.get("a");
+        current.sessions.put("one", "计划");
+        current.sessions.put("two", "计划");
+        StudioInbox.Room first = current.room("one"), second = current.room("two");
+        StudioFrame voice = StudioFrame.input(current.id, first.id, StudioRecent.VOICE,
+            new StudioFrame.Attachment("studio-voice-12s.m4a", "file", 123));
+        first.turns.add(new StudioInbox.Turn(voice));
+        StudioRecent recent = StudioRecent.list(channel, "").get(0);
+        assertSame(first, recent.room);
+        assertEquals("[语音] 12″", recent.preview);
+        assertEquals("", StudioRecent.caption(voice));
+        assertEquals(1, StudioRecent.list(channel, "").size());
+        first.unread = 3;
+        second.unread = 7;
+        first.draft = "草稿一";
+        dialog = new StudioDialog(activity, channel);
+        dialog.showRoom(current, first);
+        idle();
+        assertEquals(0, first.unread);
+        assertEquals(7, second.unread);
+        EditText editor = org.robolectric.util.ReflectionHelpers.getField(dialog, "editor");
+        assertEquals("草稿一", editor.getText().toString());
+        editor.setText("草稿二");
+        dialog.dismiss();
+        assertEquals("草稿二", first.draft);
+        assertEquals("", second.draft);
+        current.expires = 1;
+        assertTrue(StudioRecent.list(channel, "").isEmpty());
+    }
+
     @After public void close() {
         if (dialog != null) dialog.dismiss();
         channel.close();
@@ -183,14 +218,17 @@ public class StudioChannelTest {
         click("项目周报");
         EditText input = org.robolectric.util.ReflectionHelpers.getField(dialog,"editor");
         input.setText("请整理本周进度\n列出下一步计划");
-        click("发送");
+        input.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
+        idle();
         StudioFrame task = sent.get(1);
         assertEquals("shared",task.session);
         assertEquals("请整理本周进度\n列出下一步计划",task.text);
         receive("shared","result","r",task.id,"周报已生成。\n下一步是核对上线时间。");
         receipts.get(1).accept(false);
         idle();
-        assertNotNull(find(dialog.getWindow().getDecorView(),"已完成"));
+        assertNull(find(dialog.getWindow().getDecorView(),"已完成"));
+        assertEquals("周报已生成。\n下一步是核对上线时间。",
+            StudioRecent.list(channel, "").get(0).room.turns.get(0).response);
         snapshot("result");
         dialog.onBackPressed();
         click("刷新");

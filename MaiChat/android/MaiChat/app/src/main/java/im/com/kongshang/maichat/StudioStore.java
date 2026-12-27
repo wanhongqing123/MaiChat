@@ -19,7 +19,12 @@ final class StudioStore implements AutoCloseable {
         final boolean outgoing;
         final StudioFiles original;
         final String status;
+        final long created;
         Entry(StudioFrame frame, boolean outgoing, StudioFiles original, String status) {
+            this(frame, outgoing, original, status, System.currentTimeMillis());
+        }
+        Entry(StudioFrame frame, boolean outgoing, StudioFiles original, String status, long created) {
+            this.created = created;
             this.frame = frame;
             this.outgoing = outgoing;
             this.original = original;
@@ -40,6 +45,12 @@ final class StudioStore implements AutoCloseable {
         db.execSQL("CREATE TABLE IF NOT EXISTS events (scope TEXT, session TEXT, id TEXT, outgoing INTEGER,"
             + " frame TEXT, attachment TEXT, folder TEXT, status TEXT, expires INTEGER,"
             + " UNIQUE(scope,session,id,outgoing))");
+        // Old rows have no reliable timestamp. Do not move them to the top
+        // of Recents every time the journal is replayed on startup.
+        try (Cursor c = db.rawQuery("SELECT * FROM events LIMIT 0", null)) {
+            if (c.getColumnIndex("created") < 0)
+                db.execSQL("ALTER TABLE events ADD COLUMN created INTEGER NOT NULL DEFAULT 0");
+        }
         String[] cutoff = {Long.toString(System.currentTimeMillis())};
         try (Cursor c = db.rawQuery("SELECT folder FROM events WHERE expires<=? AND folder IS NOT NULL", cutoff)) {
             while (c.moveToNext()) {
@@ -90,6 +101,7 @@ final class StudioStore implements AutoCloseable {
         values.put("frame", data.toString());
         values.put("status", entry.status);
         values.put("expires", expires);
+        values.put("created", entry.created);
         if (entry.original != null) {
             entry.original.verify();
             values.put("folder", entry.original.original.getParentFile().getName());
@@ -106,7 +118,7 @@ final class StudioStore implements AutoCloseable {
 
     List<Entry> history(String scope) throws Exception {
         List<Entry> result = new ArrayList<>();
-        try (Cursor c = db.rawQuery("SELECT frame,attachment,folder,outgoing,status FROM events WHERE scope=?"
+        try (Cursor c = db.rawQuery("SELECT frame,attachment,folder,outgoing,status,created FROM events WHERE scope=?"
                 + " ORDER BY rowid", new String[]{scope})) {
             while (c.moveToNext()) {
                 boolean outgoing = c.getInt(3) != 0;
@@ -117,7 +129,7 @@ final class StudioStore implements AutoCloseable {
                     original = StudioFiles.stored(folder(c.getString(2)), attachment);
                 }
                 result.add(new Entry(StudioFrame.decode(new JSONObject(c.getString(0)), attachment, outgoing),
-                    outgoing, original, c.getString(4)));
+                    outgoing, original, c.getString(4), c.getLong(5)));
             }
         }
         return result;

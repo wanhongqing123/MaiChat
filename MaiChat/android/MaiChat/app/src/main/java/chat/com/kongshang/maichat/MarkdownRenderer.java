@@ -177,6 +177,7 @@ public final class MarkdownRenderer {
         int end = styled.length();
         boolean separate = end > 0 && (styled.getSpans(end - 1, end,
             io.noties.markwon.ext.tables.TableRowSpan.class).length > 0 ||
+            styled.getSpans(end - 1, end, io.noties.markwon.core.spans.CodeBlockSpan.class).length > 0 ||
             styled.getSpans(end - 1, end, android.text.style.LeadingMarginSpan.class).length > 0);
         styled.append(separate ? "\n" : "  ");
         int start = styled.length();

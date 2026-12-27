@@ -77,6 +77,7 @@ public class MarkdownRendererTest {
     @Test public void timestampFollowsTheFinalTableOrListWithoutSharingItsLine() {
         initialize();
         MaiNativeMarkdown.Event[][] docs = {
+            document(event(1, 5, 0, 0, 0, 0, "", "java"), text("int answer = 42;\n", 4, null), leave(5)),
             document(enter(11), enter(12), enter(14), enter(15), text("项目", 0, null), leave(15),
                 enter(15), text("结果", 0, null), leave(15), leave(14), leave(12),
                 enter(13), enter(14), enter(6), text("长文本", 0, null), leave(6),

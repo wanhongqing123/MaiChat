@@ -115,6 +115,27 @@ final class AIAssistantOutgoingQueue {
         } catch (Exception failure) { throw io(failure); }
     }
 
+    // Only a definite rejection is safe to resubmit. Persist the budget with
+    // the original ID so a process restart cannot create a new retry cycle.
+    synchronized void reject(String id, long now) throws IOException {
+        try {
+            JSONArray next = copy(items);
+            for (int i = 0; i < next.length(); i++) {
+                JSONObject row = next.getJSONObject(i);
+                if (!id.equals(row.getString("id"))) continue;
+                String state = row.getString("state");
+                if (!"queued".equals(state) && !"preparing".equals(state)
+                        && !"dispatching".equals(state) && !"forwarded".equals(state)) return;
+                int count = row.optInt("rejections") + 1;
+                row.put("rejections", count);
+                if (count <= 2) row.put("state", "queued").put("retryAt", now + count * 1000L);
+                else row.put("state", "failed");
+                commit(next);
+                return;
+            }
+        } catch (Exception failure) { throw io(failure); }
+    }
+
     // Only owner-queued remote prompts can be resent across turn changes. The
     // same ID and prepared attachment references reach the owner's durable dedup.
     synchronized void retryInput(String id) throws IOException {
@@ -127,6 +148,7 @@ final class AIAssistantOutgoingQueue {
                 if (!entry.getJSONObject("payload").optString("operation").equals("enqueue") ||
                     (!state.equals("unknown") && !state.equals("failed")))
                     throw new IOException("This input cannot be retried");
+                entry.remove("retryAt"); entry.remove("rejections");
                 entry.put("state", "queued"); commit(next); return;
             }
             throw new IOException("Input was already acknowledged");
@@ -178,7 +200,8 @@ final class AIAssistantOutgoingQueue {
                 JSONObject entry = items.getJSONObject(i);
                 if (!id.equals(entry.optString("id"))) { next.put(new JSONObject(entry.toString())); continue; }
                 JSONObject payload = entry.getJSONObject("payload");
-                if (!entry.optString("state").equals("dispatching")
+                String state = entry.optString("state");
+                if (!(state.equals("dispatching") || state.equals("forwarded") || state.equals("unknown"))
                     || !payload.optString("operation").equals("answer") || questionId.isEmpty()
                     || !questionId.equals(payload.optString("questionId"))
                     || !id.equals(head(entry.getString("owner")).optString("id")))

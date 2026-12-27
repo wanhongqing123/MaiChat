@@ -24,6 +24,7 @@ final class VoiceRecordingController {
     interface Completion {
         void finished(File file, int seconds);
         void failed();
+        default void amplitude(int value) { }
         default void partial(String text) { }
         default void recognized(String text, File file, int seconds) { finished(file, seconds); }
     }
@@ -33,7 +34,10 @@ final class VoiceRecordingController {
         RealtimeSpeechStream stream;
         String text;
         int seconds;
-        boolean released, resultReady, asrFailed, cancelled, delivered;
+        boolean released, resultReady, asrFailed, delivered;
+        volatile boolean cancelled;
+        SpeechRecognitionProvider recordedProvider;
+        java.util.function.BooleanSupplier current = () -> true;
         Clip(File file, Completion completion, SpeechRecordingPlan plan) {
             this.file = file; this.completion = completion; this.plan = plan;
         }
@@ -73,6 +77,7 @@ final class VoiceRecordingController {
         // 快照属于这次按住；设置修改不会替换正在录音或等待final的服务。
         SpeechRecordingPlan plan = new SpeechRecordingPlan(
             ticketProvider == null ? SpeechRecognitionProvider.TENCENT : providerSelection.get(), ticketProvider != null);
+        SpeechRecognitionProvider recordedProvider = ticketProvider == null ? providerSelection.get() : plan.provider();
         AliyunCredentialProvider selectedAliyun = aliyunCredentials;
         if (closed || !active.compareAndSet(false, true)) return false;
         recordDiagnostic("asr-recorder-queued");
@@ -82,6 +87,7 @@ final class VoiceRecordingController {
                 Clip clip = new Clip(plan.usesPcm() ? store.createPcmVoiceRecordingFile()
                     : store.createRealtimeVoiceRecordingFile(), callback, plan);
                 recording = clip; clips.add(clip);
+                clip.recordedProvider = recordedProvider;
                 if (plan.usesPcm()) {
                     pcmRecorder = new PcmVoiceRecorder(clip.file, () -> worker.post(() -> {
                         if (closed || clip.cancelled || recording != clip) return;
@@ -107,7 +113,10 @@ final class VoiceRecordingController {
                     recordDiagnostic(plan.usesPcm() ? "asr-provider-aliyun" : "asr-provider-tencent");
                     requestAsrTicket(clip, ticketProvider, selectedAliyun);
                 }
-                else clip.resultReady = true;
+                else {
+                    clip.resultReady = true;
+                    sampleAmplitude(clip);
+                }
             } catch (Exception error) {
                 recordDiagnostic("asr-recorder-failed class=" + error.getClass().getSimpleName());
                 finishOnWorker(true);
@@ -126,7 +135,7 @@ final class VoiceRecordingController {
                     if (clip.plan.usesPcm()) {
                         if (aliyunProvider == null) throw new IllegalStateException("Aliyun credential provider is missing");
                         aliyun = aliyunProvider.issue();
-                    } else ticket = provider.issue();
+                    } else if (!closed && clip.current.getAsBoolean()) ticket = provider.issue();
                     recordDiagnostic("asr-ticket-ready");
                 }
                 catch (Exception error) {
@@ -136,6 +145,9 @@ final class VoiceRecordingController {
                 AliyunAsrCredential issuedAliyun = aliyun;
                 if (!worker.post(() -> {
                     if (closed || clip.cancelled || !clips.contains(clip)) return;
+                    if (!clip.current.getAsBoolean()) {
+                        clip.asrFailed = true; clip.resultReady = true; deliver(clip); return;
+                    }
                     if (clip.plan.usesPcm() ? issuedAliyun == null : issued == null) {
                         clip.asrFailed = true; clip.resultReady = true;
                         deliver(clip);
@@ -179,7 +191,62 @@ final class VoiceRecordingController {
             deliver(clip);
         }
     }
-    void finish(boolean cancel) { if (!closed) worker.post(() -> finishOnWorker(cancel)); }
+    // MediaRecorder must only be queried from its owning thread.
+    private void sampleAmplitude(Clip clip) {
+        if (recording != clip || closed || recorder == null) return;
+        try {
+            int peak = recorder.getMaxAmplitude();
+            main.post(() -> { if (!closed && !clip.cancelled) clip.completion.amplitude(peak); });
+        } catch (IllegalStateException ignored) { return; }
+        worker.postDelayed(() -> sampleAmplitude(clip), 65);
+    }
+
+    // The provider was frozen on DOWN. Neither credentials nor audio leave
+    // the device until the user releases in the transcription zone.
+    void finishAsDraft(AsrTicketProvider tencent, java.util.function.BooleanSupplier current) {
+        worker.post(() -> {
+            Clip clip = recording;
+            if (clip == null || closed) return;
+            clip.current = current;
+            clip.resultReady = false;
+            finishOnWorker(false);
+            if (clip.cancelled) return;
+            if (clip.recordedProvider == SpeechRecognitionProvider.TENCENT) {
+                requestAsrTicket(clip, tencent, null);
+                return;
+            }
+            try {
+                ticketWorker.execute(() -> {
+                    String value = null;
+                    try {
+                        value = RecordedSpeech.recognize(clip.file, aliyunCredentials,
+                            () -> !closed && !clip.cancelled && current.getAsBoolean());
+                    } catch (Exception failure) { recordDiagnostic("asr-recorded-failed"); }
+                    String text = value;
+                    worker.post(() -> {
+                        clip.asrFailed = text == null;
+                        clip.text = text;
+                        clip.resultReady = true;
+                        deliver(clip);
+                    });
+                });
+            } catch (RejectedExecutionException failure) {
+                clip.asrFailed = true; clip.resultReady = true; deliver(clip);
+            }
+        });
+    }
+
+    void finish(boolean cancel) {
+        if (!closed) worker.post(() -> {
+            finishOnWorker(cancel);
+            if (cancel) for (Clip clip : new HashSet<>(clips)) {
+                if (clip.current.getAsBoolean()) continue;
+                clip.cancelled = true;
+                if (clip.stream != null) clip.stream.cancel();
+                clip.file.delete(); clips.remove(clip);
+            }
+        });
+    }
     private void recordDiagnostic(String event) {
         // Release 现场只记录固定阶段、数字码和异常类型；严禁响应原文、URL、凭据和转写文字。
         if (event == null || !event.matches("asr-[a-z-]+(?: (?:curl|code|chars|samples)=-?[0-9]+| class=[A-Za-z0-9_$]+)?"))

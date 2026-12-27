@@ -145,6 +145,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     private static final int REQUEST_SCREEN_SHARE = 1012;
     private static final int REQUEST_CLOUD_DRIVE_MEDIA = 1013;
     private static final int REQUEST_PICK_AVATAR = 1014;
+    private final ChatChrome chatChrome = new ChatChrome(this);
     private StudioDialog studioDialog;
     private static final String TAG = "MaiChat.notify";
     private static final String MESSAGE_CHANNEL_ID = "maichat-new-messages";
@@ -286,7 +287,9 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
 
     private boolean voiceMode;
     private boolean holdingVoice;
-    private long voiceUiGeneration;
+    private volatile long voiceUiGeneration;
+    private VoiceHoldView heldButton;
+    private boolean voiceToDraft;
     private VoiceTranscriptionOverlay imTranscriptionOverlay;
     private VoiceTranscriptionResult imTranscription;
     private final ComposerVoiceResultGuard imVoiceResultGuard = new ComposerVoiceResultGuard();
@@ -298,7 +301,6 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     private final ExecutorService mediaExecutor = Executors.newSingleThreadExecutor();
     private SendTarget pendingAttachmentTarget;
     private SpeechRecognizer speechRecognizer;
-    private boolean cancelRecording;
     private VoicePlaybackController voicePlayback;
     private String playingMessageId;
     private File pendingCameraFile;
@@ -516,6 +518,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         allowKeyboardLocation = false;
         if (diagnostics != null) diagnostics.foreground(false);
         if (session != null) session.stopHumanTyping();
+        if (studioDialog != null) studioDialog.cancelMic();
         cancelVoiceRecording();
         super.onPause();
     }
@@ -730,6 +733,10 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == StudioDialog.CAPTURE) {
+            if (studioDialog != null) studioDialog.captured(resultCode == RESULT_OK, data);
+            return;
+        }
         if (requestCode == StudioDialog.PICK_FILE || requestCode == StudioDialog.PICK_PHOTO
                 || requestCode == StudioDialog.SAVE_FILE) {
             if (studioDialog != null && studioDialog.isShowing())
@@ -842,6 +849,10 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
         if (maiChatHostTools != null && maiChatHostTools.onPermissionResult(requestCode)) return;
+        if (requestCode == StudioDialog.CAPTURE) {
+            if (studioDialog != null) studioDialog.cameraPermission(granted);
+            return;
+        }
         if (requestCode == REQUEST_GALLERY_ACCESS) {
             Runnable action = pendingGalleryAction;
             pendingGalleryAction = null;
@@ -1293,6 +1304,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                         || activeFriendProfileUserId != null);
             }
             @Override public boolean keyboardVisible() { return keyboardVisible; }
+            @Override public boolean recordingVoice() { return holdingVoice; }
             @Override public void began() {
                 session.stopHumanTyping(); cancelVoiceRecording();
                 if (currentMessageList != null) currentMessageList.cancelPositionIntent();
@@ -2059,15 +2071,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     // The root already applies the system insets. Draw just the app bar
     // and its hairline so that the two edges keep the same visual weight.
     private android.graphics.drawable.Drawable barSurface(boolean topEdge) {
-        android.graphics.drawable.LayerDrawable result = new android.graphics.drawable.LayerDrawable(
-            new android.graphics.drawable.Drawable[] {
-                new android.graphics.drawable.ColorDrawable(MaiChatTheme.PAGE),
-                new android.graphics.drawable.ColorDrawable(
-                    androidx.core.graphics.ColorUtils.setAlphaComponent(MaiChatTheme.TEXT, 26))
-            });
-        result.setLayerHeight(1, Math.max(1, dp(.5f)));
-        result.setLayerGravity(1, Gravity.FILL_HORIZONTAL | (topEdge ? Gravity.TOP : Gravity.BOTTOM));
-        return result;
+        return chatChrome.barSurface(topEdge);
     }
 
     private View bottomTabBar() {
@@ -2204,6 +2208,33 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         rows.setOrientation(LinearLayout.VERTICAL);
         rows.setBackgroundColor(MaiChatTheme.PANEL);
         currentConversationRows = rows;
+        // Subscribe for exactly the lifetime of this list, including split view.
+        WorkstationChannel studio = session.studio();
+        if (studio != null) rows.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            Runnable unsubscribe;
+            final Runnable refresh = new Runnable() {
+                @Override public void run() {
+                    if (destroyed || rows != currentConversationRows || !rows.isAttachedToWindow()
+                            || session.studio() != studio) return;
+                    renderConversationRows(rows, "", Collections.emptyList(), false);
+                    long expiry = Long.MAX_VALUE;
+                    for (StudioInbox.Device d : studio.devices())
+                        if (studio.current(d)) expiry = Math.min(expiry, d.expires);
+                    if (expiry != Long.MAX_VALUE) rows.postDelayed(this, Math.max(1, expiry - System.currentTimeMillis()));
+                }
+            };
+            @Override public void onViewAttachedToWindow(View view) {
+                unsubscribe = studio.subscribe(() -> {
+                    rows.removeCallbacks(refresh);
+                    rows.post(refresh);
+                });
+                rows.post(refresh);
+            }
+            @Override public void onViewDetachedFromWindow(View view) {
+                rows.removeCallbacks(refresh);
+                if (unsubscribe != null) unsubscribe.run();
+            }
+        });
         scroll.addView(rows, matchWrap());
         content.addView(scroll, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -2297,6 +2328,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         });
         List<Object> conversations = new ArrayList<>();
         conversations.addAll(groups); conversations.addAll(contacts);
+        conversations.addAll(StudioRecent.list(session.studio(), query));
         conversations.sort((left,right) -> {
             long leftTime = conversationTime(left), rightTime = conversationTime(right);
             return leftTime == rightTime ? conversationTitle(left).compareToIgnoreCase(conversationTitle(right))
@@ -2305,6 +2337,12 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         if (!query.isEmpty() && !conversations.isEmpty())
             rows.addView(searchSectionLabel("会话"), match(dp(34)));
         for (Object item : conversations) {
+            if (item instanceof StudioRecent) {
+                StudioRecent recent = (StudioRecent)item;
+                rows.addView(summaryRow("工", recent.title, recent.preview, recent.time, recent.room.unread,
+                    false, () -> openStudio(recent.device, recent.room)), match(dp(72)));
+                continue;
+            }
             if (item instanceof RemoteIMGroup) {
                 rows.addView(groupConversationRow((RemoteIMGroup) item), match(dp(72)));
                 continue;
@@ -2338,7 +2376,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             }
         }
 
-        if (contacts.isEmpty() && groups.isEmpty()
+        if (conversations.isEmpty()
             && !searchingMessages
             && (messageHits == null || messageHits.isEmpty())) {
             String title = query.isEmpty() ? "暂无会话" : "没有搜索结果";
@@ -2368,6 +2406,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     }
 
     private long conversationTime(Object item) {
+        if (item instanceof StudioRecent) return ((StudioRecent)item).time;
         if (item instanceof RemoteIMGroup) {
             RemoteIMGroupMessage message = session.latestGroupMessage(((RemoteIMGroup) item).groupId());
             return message == null ? 0 : message.createdAtMillis();
@@ -2377,6 +2416,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     }
 
     private String conversationTitle(Object item) {
+        if (item instanceof StudioRecent) return ((StudioRecent)item).title;
         return item instanceof RemoteIMGroup ? ((RemoteIMGroup) item).name()
             : ((RemoteIMContact) item).displayName();
     }
@@ -2491,14 +2531,36 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         popup.showAsDropDown(anchor, -dp(128), dp(2));
     }
 
+    private void openStudio(StudioInbox.Device device, StudioInbox.Room room) {
+        WorkstationChannel studio = session.studio();
+        if (studio == null || !studio.current(device) || studioDialog != null) return;
+        StudioDialog next = new StudioDialog(this, studio);
+        next.setOnDismissListener(ignored -> {
+            if (studioDialog == next) studioDialog = null;
+            if (!destroyed && currentConversationRows != null && session.studio() == studio)
+                renderConversationRows(currentConversationRows, "", Collections.emptyList(), false);
+        });
+        if (room == null) next.showDevice(device);
+        else next.showRoom(device, room);
+        if (next.isShowing()) studioDialog = next;
+    }
+
     private View groupConversationRow(RemoteIMGroup group) {
+        RemoteIMGroupMessage latest = session.latestGroupMessage(group.groupId());
+        return summaryRow("群", group.name(), latest == null ? group.memberCount() + " 位成员" : latest.text(),
+            latest == null ? 0 : latest.createdAtMillis(), session.groupUnreadCount(group.groupId()),
+            renderedLandscapeIm && group.groupId().equals(activeGroupId), () -> openGroup(group.groupId()));
+    }
+
+    private View summaryRow(String avatarText, String name, String preview, long created, int unread,
+                            boolean selected, Runnable open) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(16), 0, dp(16), 0);
-        row.setBackgroundColor(renderedLandscapeIm && group.groupId().equals(activeGroupId)
+        row.setBackgroundColor(selected
             ? MaiChatTheme.ACCENT_SOFT : MaiChatTheme.PANEL);
-        TextView avatar = MaiChatTheme.label(this, "群", MaiChatTypographyTokens.Role.HEADING3, MaiChatTheme.LINK);
+        TextView avatar = MaiChatTheme.label(this, avatarText, MaiChatTypographyTokens.Role.HEADING3, MaiChatTheme.LINK);
         avatar.setGravity(Gravity.CENTER);
         avatar.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT_SOFT, 11, this));
         row.addView(avatar, new LinearLayout.LayoutParams(dp(42), dp(42)));
@@ -2510,24 +2572,21 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         row.addView(text, textParams);
         LinearLayout titleLine = new LinearLayout(this);
         titleLine.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = MaiChatTheme.label(this, group.name(), MaiChatTypographyTokens.Role.BODY, MaiChatTheme.TEXT);
+        TextView title = MaiChatTheme.label(this, name, MaiChatTypographyTokens.Role.BODY, MaiChatTheme.TEXT);
         title.setSingleLine(true); title.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         titleLine.addView(title, new LinearLayout.LayoutParams(0, dp(24), 1));
-        RemoteIMGroupMessage latest = session.latestGroupMessage(group.groupId());
-        if (latest != null) titleLine.addView(MaiChatTheme.text(this,
-            timestamp(latest.createdAtMillis()), MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY), wrapWrap());
+        if (created > 0) titleLine.addView(MaiChatTheme.text(this,
+            timestamp(created), MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY), wrapWrap());
         text.addView(titleLine, match(dp(24)));
         LinearLayout subtitleLine = new LinearLayout(this);
         subtitleLine.setGravity(Gravity.CENTER_VERTICAL);
-        String preview = latest == null ? group.memberCount() + " 位成员" : latest.text();
         TextView subtitle = MaiChatTheme.text(this, preview, MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.SECONDARY);
         subtitle.setSingleLine(true); subtitle.setEllipsize(TextUtils.TruncateAt.END);
         subtitleLine.addView(subtitle, new LinearLayout.LayoutParams(0, dp(22), 1));
-        int unread = session.groupUnreadCount(group.groupId());
         if (unread > 0) subtitleLine.addView(unreadBadge(unread), wrapWrap());
         text.addView(subtitleLine, match(dp(22)));
-        row.setContentDescription(group.name() + " 群聊" + (unread > 0 ? " " + unread + " 条未读" : ""));
-        row.setOnClickListener(view -> openGroup(group.groupId()));
+        row.setContentDescription(name + ("群".equals(avatarText) ? " 群聊" : " 工作站") + (unread > 0 ? " " + unread + " 条未读" : ""));
+        row.setOnClickListener(view -> open.run());
         return row;
     }
 
@@ -3078,36 +3137,15 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         });
     }
 
+
+
     // 作用：构建聊天详情标题栏与当前联系人的操作入口。
     private View chatDetailHeader(RemoteIMContact contact) {
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(8), dp(5), dp(8), dp(5));
-        header.setBackground(barSurface(false));
-
-        View back = symbolButton(
-            MaiChatSymbolView.Symbol.CHEVRON_LEFT,
-            MaiChatTheme.TEXT,
-            24,
-            Color.TRANSPARENT,
-            0
-        );
-        back.setContentDescription("返回会话列表");
-        MaiNavigationIcons.apply(back);
-        back.setOnClickListener(view -> {
+        TextView title = chatChrome.chatTitle(contact.displayName());
+        LinearLayout header = chatChrome.chatHeader(title, () -> {
             if (renderedLandscapeIm) finishChatBack();
             else if (swipeBack != null) swipeBack.goBack();
         });
-        header.addView(back, new LinearLayout.LayoutParams(dp(44), dp(44)));
-
-        TextView title = MaiChatTheme.label(this, contact.displayName(), MaiChatTypographyTokens.Role.BODY, MaiChatTheme.TEXT);
-        title.setTextSize(15);
-        title.setTypeface(MaiChatTypography.semibold());
-        title.setSingleLine(true);
-        title.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        title.setGravity(Gravity.CENTER);
-        header.addView(title, new LinearLayout.LayoutParams(0, dp(44), 1));
         // This development-only menu is not a second chat send button.
         // Availability, peer and login are rechecked on each action.
         if (session.relayForFriend(contact.userId()) != null) {
@@ -3310,7 +3348,6 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             if (action == MessagePresentation.MediaAction.PLAY && message().voiceAttachment() != null) {
                 if (voicePlayback == null) voicePlayback = new VoicePlaybackController();
                 String audio = audioOwner(binding, media);
-                if (voicePlayback.isActive(audio)) { voicePlayback.stopOwner(audio); return; }
                 voicePlayback.toggle(audio, media.originalPath, this::ownerCurrent, playing -> {
                     if (!current(binding)) return;
                     java.util.function.Consumer<MessagePresentation.Media> changed = mediaUpdates.get(media.key);
@@ -3571,37 +3608,40 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.BOTTOM);
 
-        View voiceToggle = symbolButton(
-            voiceMode ? MaiChatSymbolView.Symbol.KEYBOARD : MaiChatSymbolView.Symbol.SPEAKER,
-            MaiChatTheme.TEXT,
-            22,
-            MaiChatTheme.ACCENT_SOFT,
-            22
-        );
-        // Reuse the outline glyph; only its drawing changes, not the 44dp hit target.
-        voiceToggle.setBackground(ChatComposerStyle.circle(this, MaiChatTheme.ACCENT_SOFT, true));
-        voiceToggle.setContentDescription(voiceMode ? "切换键盘" : "切换语音");
+        View voiceToggle = chatChrome.voiceModeButton(voiceMode);
         voiceToggle.setOnClickListener(view -> setIMVoiceMode(!voiceMode));
         bar.addView(voiceToggle, new LinearLayout.LayoutParams(dp(44), dp(44)));
 
         if (voiceMode) {
-            TextView press = MaiChatTheme.label(this, "按住说话", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.TEXT);
-            press.setGravity(Gravity.CENTER);
-            press.setBackground(ChatComposerStyle.field(this, MaiChatTheme.PANEL));
+            VoiceHoldView press = new VoiceHoldView(this, new VoiceHoldView.Listener() {
+                @Override public boolean start(VoiceHoldView view) {
+                    if (!microphoneReady()) return false;
+                    heldButton = view;
+                    if (startVoiceRecording(false, 0, 0)) return true;
+                    heldButton = null;
+                    return false;
+                }
+                @Override public void release(VoiceHoldView.Action action) {
+                    if (!holdingVoice || heldButton == null) return;
+                    heldButton = null;
+                    if (action == VoiceHoldView.Action.CANCEL) cancelVoiceRecording();
+                    else if (action == VoiceHoldView.Action.DRAFT) {
+                        voiceToDraft = true;
+                        holdingVoice = false;
+                        updateSpeechPreview();
+                        long generation = voiceUiGeneration;
+                        MaiChatAuthClient auth = MaiChatAuthClient.shared(MainActivity.this);
+                        long login = auth.accountSessionGeneration();
+                        voiceRecorder.finishAsDraft(auth::realtimeAsrTicket,
+                            () -> generation == voiceUiGeneration && login == auth.accountSessionGeneration());
+                    } else finishVoiceRecording();
+                }
+            });
             LinearLayout.LayoutParams pressParams = new LinearLayout.LayoutParams(0, dp(44), 1);
             pressParams.setMargins(dp(4), 0, dp(4), 0);
             bar.addView(press, pressParams);
-            press.setOnTouchListener((view, event) -> handleVoiceTouch(view, event));
         } else {
-            messageInput = new GrowingMessageEditText(this);
-            messageInput.setText(draftText);
-            messageInput.setSelection(messageInput.length());
-            messageInput.setHint("可按住 转文字");
-            messageInput.setContentDescription("消息输入框，可按住转文字");
-            MaiChatTypography.apply(messageInput, MaiChatTypographyTokens.Role.BODY);
-            ChatComposerStyle.editor(messageInput);
-            messageInput.setTextColor(MaiChatTheme.TEXT);
-            messageInput.setHintTextColor(MaiChatTheme.SECONDARY);
+            messageInput = chatChrome.chatEditor(draftText);
             GrowingMessageEditText editor = messageInput;
             // 空框长按与 iOS 一样进入实时转写；有草稿时仍由系统处理选择、复制和粘贴。
             ComposerVoiceInput.attach(editor, new ComposerVoiceInput.Listener() {
@@ -3662,10 +3702,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             renderCommandSuggestions(suggestions, draftText);
         }
 
-        View plus = symbolButton(MaiChatSymbolView.Symbol.PLUS, MaiChatTheme.TEXT, 19,
-            MaiChatTheme.PANEL, 22);
-        plus.setBackground(ChatComposerStyle.circle(this, MaiChatTheme.PANEL, true));
-        plus.setContentDescription("添加附件");
+        View plus = chatChrome.attachmentToggle();
         plus.setOnClickListener(this::showAttachmentMenu);
         attachmentButton = plus;
         LinearLayout action = new LinearLayout(this);
@@ -3767,13 +3804,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         if (studio != null) {
             String nickname = session.nickname().trim();
             StudioContactRows devices = new StudioContactRows(this, studio,
-                nickname.isEmpty() ? session.accountId() : nickname, device -> {
-                    if (!studio.current() || studioDialog != null) return;
-                    StudioDialog next = new StudioDialog(this, studio);
-                    next.setOnDismissListener(ignored -> { if (studioDialog == next) studioDialog = null; });
-                    next.showDevice(device);
-                    if (next.isShowing()) studioDialog = next;
-                }, () -> renderContactRows(friends));
+                nickname.isEmpty() ? session.accountId() : nickname, device -> openStudio(device, null), () -> renderContactRows(friends));
             rows.addView(devices, 0, matchWrap());
         }
         rows.addView(friends, matchWrap());
@@ -3840,16 +3871,6 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         line.setMarginStart(dp(52));
         card.addView(divider, line);
         int height = dp(60);
-        if (session.isFriendSyncPending(contact.userId())) {
-            TextView status = MaiChatTheme.text(this, "聊天服务同步中", MaiChatTypographyTokens.Role.METADATA,
-                MaiChatTheme.SECONDARY);
-            LinearLayout.LayoutParams params = matchWrap();
-            params.setMarginStart(dp(52));
-            params.topMargin = dp(1);
-            status.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
-            height += params.topMargin + status.getMeasuredHeight();
-            card.addView(status, params);
-        }
         card.setOnClickListener(view -> openFriendProfile(contact.userId()));
         card.setOnLongClickListener(view -> {
             showContactGroupPicker(contact);
@@ -5492,36 +5513,18 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         }
     }
 
-    private boolean handleVoiceTouch(View view, MotionEvent event) {
-        switch (event.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                cancelRecording = false;
-                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                    startVoiceRecording();
-                } else {
-                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_RECORD_AUDIO);
-                }
-                view.setBackground(MaiChatTheme.bordered(MaiChatTheme.ACCENT_SOFT, MaiChatTheme.ACCENT, 14, this));
-                if (view instanceof TextView) ((TextView) view).setText("松开发送，上滑取消");
-                return true;
-            case MotionEvent.ACTION_MOVE:
-                cancelRecording = event.getY() < -dp(70);
-                if (view instanceof TextView) {
-                    ((TextView) view).setText(cancelRecording ? "松开取消" : "松开发送，上滑取消");
-                }
-                return true;
-            case MotionEvent.ACTION_UP:
-            case MotionEvent.ACTION_CANCEL:
-                view.setBackground(MaiChatTheme.bordered(MaiChatTheme.PANEL, MaiChatTheme.BORDER, 14, this));
-                if (view instanceof TextView) ((TextView) view).setText("按住说话");
-                if (cancelRecording || event.getActionMasked() == MotionEvent.ACTION_CANCEL) cancelVoiceRecording();
-                else finishVoiceRecording();
-                if (event.getActionMasked() == MotionEvent.ACTION_UP) view.performClick();
-                return true;
-            default:
-                return false;
-        }
+    // Both ordinary chats and workstation rooms use the same composer controls.
+    boolean microphoneReady() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) return true;
+        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_RECORD_AUDIO);
+        return false;
     }
+
+
+
+
+    VoiceRecordingController chatRecorder() { return voiceRecorder; }
+    VoicePlaybackController chatPlayback() { return voicePlayback; }
 
     private static final class SendTarget {
         final String peer, owner;
@@ -5547,13 +5550,13 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     }
     private void updateSpeechPreview() {
         if (speechPreview != null) {
-            speechPreview.setText(cancelRecording ? "松开取消" : speechText);
-            speechPreview.setVisibility(holdingVoice && imTranscriptionOverlay == null && videoDialog == null
+            speechPreview.setText(speechText);
+            speechPreview.setVisibility(holdingVoice && heldButton == null && imTranscriptionOverlay == null && videoDialog == null
                 ? View.VISIBLE : View.GONE);
         }
         if (videoTranscriptOverlay != null) {
             String text = assistantVoiceActive ? assistantVoiceText
-                : cancelRecording ? "松开取消" : speechText;
+                : speechText;
             videoTranscriptOverlay.setText(text.isEmpty() ? "正在听，请说话…" : text);
             videoTranscriptOverlay.setVisibility((holdingVoice && imTranscriptionOverlay == null) || assistantVoiceActive
                 ? View.VISIBLE : View.GONE);
@@ -5565,7 +5568,6 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         assistantVoiceText = text == null ? "" : text;
         updateSpeechPreview();
     }
-    private void startVoiceRecording() { startVoiceRecording(false, 0, 0); }
 
     // 独立语音按钮直接发语音；空编辑框长按才领取账号临时凭据并直连 ASR。
     private boolean startVoiceRecording(boolean transcribe, float rawX, float rawY) {
@@ -5573,12 +5575,16 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         SendTarget target = sendTarget();
         if (!canSend(target)) return false;
         stopAudioPlayback();
+        voiceToDraft = false;
         long uiGeneration = ++voiceUiGeneration;
         long revision = imVoiceResultGuard.snapshot();
         VoiceTranscriptionResult capture = transcribe ? new VoiceTranscriptionResult() : null;
         VoiceTranscriptionOverlay overlay = transcribe ? new VoiceTranscriptionOverlay(this, false, rawX, rawY,
             action -> finishIMTranscription(capture, action)) : null;
         boolean started = voiceRecorder.tryStart(new VoiceRecordingController.Completion() {
+            @Override public void amplitude(int peak) {
+                if (uiGeneration == voiceUiGeneration && heldButton != null) heldButton.amplitude(peak);
+            }
             @Override public void partial(String text) {
                 if (uiGeneration != voiceUiGeneration || !holdingVoice || !canSend(target)) return;
                 // 统一由浮层按真实宽度保留末 180 字及末八行，宿主不提前截短结果。
@@ -5596,29 +5602,23 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                     mediaExecutor.execute(file::delete);
                     return;
                 }
-                try {
-                    didSend(target, session.sendTextMessageTo(target.peer, text, target.quote));
-                    mediaExecutor.execute(file::delete);
-                } catch (IOException | RuntimeException error) {
-                    // 识别成功但发送失败保留文字供重试，不把转写手势改成发送语音。
-                    String draftKey = target.owner + "\0" + target.peer;
-                    String newerDraft = draftsByPeer.getOrDefault(draftKey, "");
-                    // 松手后用户可能已继续输入；失败恢复追加转写，不能覆盖后续草稿。
-                    String recovered = newerDraft.isEmpty() ? text : newerDraft + "\n" + text;
-                    draftsByPeer.put(draftKey, recovered);
-                    if (target.peer.equals(activeChatUserId) && target.owner.equals(displayedOwner)) {
-                        draftText = recovered;
-                        if (messageInput != null) messageInput.setText(recovered);
-                    }
-                    mediaExecutor.execute(file::delete);
-                    toast("文字发送失败，已保留草稿");
+                mediaExecutor.execute(file::delete);
+                if (!voiceToDraft || !target.peer.equals(activeChatUserId) || !target.owner.equals(displayedOwner)) return;
+                // Finish in edit mode, never submit a right-swipe transcript.
+                setIMVoiceMode(false);
+                String combined = draftText.isEmpty() ? text : draftText + "\n" + text;
+                draftText = combined;
+                if (messageInput != null) {
+                    messageInput.setText(combined);
+                    messageInput.setSelection(combined.length());
                 }
+                rememberDraft();
             }
             @Override public void finished(File file, int seconds) {
-                if (uiGeneration != voiceUiGeneration || !canSend(target) || transcribe) {
+                if (uiGeneration != voiceUiGeneration || !canSend(target) || transcribe || voiceToDraft) {
                     mediaExecutor.execute(file::delete);
                     if (transcribe) closeIMTranscription(capture);
-                    if (transcribe && uiGeneration == voiceUiGeneration && canSend(target))
+                    if ((transcribe || voiceToDraft) && uiGeneration == voiceUiGeneration && canSend(target))
                         toast("没有识别到文字");
                     return;
                 }
@@ -5628,14 +5628,15 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                 if (destroyed || uiGeneration != voiceUiGeneration) return;
                 if (transcribe) closeIMTranscription(capture);
                 holdingVoice = false; updateSpeechPreview();
-                toast(transcribe ? "语音转文字失败，请重试" : "录音失败，请重试");
+                if (heldButton != null) { heldButton.reset(); heldButton = null; }
+                toast(transcribe || voiceToDraft ? "语音转文字失败，请重试" : "录音失败，请重试");
             }
         }, transcribe ? () -> MaiChatAuthClient.shared(this).realtimeAsrTicket() : null);
         if (!started) {
             toast("麦克风正在被其他录音使用");
             return false;
         }
-        holdingVoice = true; cancelRecording = false; speechText = "正在听，请说话…";
+        holdingVoice = true; speechText = "正在听，请说话…";
         if (transcribe) {
             imTranscription = capture; imTranscriptionOverlay = overlay;
             overlay.show();
@@ -5705,6 +5706,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             imTranscription.invalidate();
             closeIMTranscription(imTranscription);
         }
+        if (heldButton != null) { heldButton.reset(); heldButton = null; }
         holdingVoice = false; voiceUiGeneration++; updateSpeechPreview();
         if (session != null) session.stopHumanTyping();
         if (voiceRecorder != null) voiceRecorder.finish(true);
@@ -7242,21 +7244,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         int backgroundColor,
         int cornerRadiusDp
     ) {
-        FrameLayout button = new FrameLayout(this);
-        button.setClickable(true);
-        button.setFocusable(true);
-        button.setBackground(
-            cornerRadiusDp > 0
-                ? MaiChatTheme.rounded(backgroundColor, cornerRadiusDp, this)
-                : new ColorDrawable(backgroundColor)
-        );
-        MaiChatSymbolView icon = new MaiChatSymbolView(this, symbol);
-        icon.setSymbolColor(color);
-        button.addView(
-            icon,
-            new FrameLayout.LayoutParams(dp(iconSizeDp), dp(iconSizeDp), Gravity.CENTER)
-        );
-        return button;
+        return chatChrome.symbolButton(symbol, color, iconSizeDp, backgroundColor, cornerRadiusDp);
     }
 
     private TextView remoteControlButton(String title, boolean selected) {

@@ -23,6 +23,8 @@ public class ChatSwipeBackTest {
     private static final class Host implements ChatSwipeBack.Host {
         final View page = new FrameLayout(ApplicationProvider.getApplicationContext());
         int began, completed, cancelled, hidden;
+        boolean holding;
+        @Override public boolean recordingVoice() { return holding; }
         Host() { page.layout(0, 0, 600, 900); }
         public View page() { return page; }
         public boolean canGoBack() { return true; }
@@ -47,6 +49,23 @@ public class ChatSwipeBackTest {
         assertEquals(0, host.completed); assertEquals(1, host.cancelled);
         assertEquals(0f, host.page.getTranslationX(), .01f);
     }
+    @Test public void rightSwipeAfterVoiceCaptureStaysWithComposerUntilRelease() {
+        Host host = new Host(); ChatSwipeBack back = new ChatSwipeBack(host);
+        touch(back, MotionEvent.ACTION_DOWN, 0, 175, 830);
+        // Capture can start on DOWN (original audio) or after long press (ASR).
+        host.holding = true;
+        touch(back, MotionEvent.ACTION_MOVE, 500, 240, 830);
+        host.holding = false; // A mid-gesture recorder error must not start navigation.
+        touch(back, MotionEvent.ACTION_MOVE, 900, 480, 820);
+        touch(back, MotionEvent.ACTION_UP, 1000, 480, 820);
+        assertEquals(0, host.began);
+        assertEquals(0f, host.page.getTranslationX(), .01f);
+        touch(back, MotionEvent.ACTION_DOWN, 1100, 100, 300);
+        touch(back, MotionEvent.ACTION_MOVE, 1300, 400, 305);
+        assertEquals(1, host.began);
+        touch(back, MotionEvent.ACTION_CANCEL, 1500, 400, 305);
+    }
+
     @Test public void verticalHistoryScrollDoesNotBeginBackNavigation() {
         Host host = new Host(); ChatSwipeBack back = new ChatSwipeBack(host);
         touch(back, MotionEvent.ACTION_DOWN, 0, 250, 300);

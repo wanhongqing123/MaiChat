@@ -19,6 +19,8 @@ public interface WorkstationChannel {
     void listSessions(StudioInbox.Device device);
     void send(StudioInbox.Device device, StudioInbox.Room room, String text, StudioFiles file) throws Exception;
     void download(StudioInbox.Device device, StudioInbox.Shared entry);
+    void prepareVoice(StudioInbox.Device device, java.io.File recording, int seconds,
+                      java.util.function.Consumer<StudioFiles> completion);
     void transfer(StudioInbox.Device device, ContentResolver resolver, Uri uri, StudioFiles export,
                   boolean photo, java.util.function.BiConsumer<Boolean, StudioFiles> completion);
 }

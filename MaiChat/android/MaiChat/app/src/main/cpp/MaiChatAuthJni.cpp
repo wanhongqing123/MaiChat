@@ -315,6 +315,7 @@ struct RequestOptions {
     long lowSpeedSeconds = 20;
     bool captureRedirectLocation = false;
     bool accountHeaders = true;
+    bool nlsToken = false;
     std::string contentType;
     RequestCancellation* cancellation = nullptr;
 };
@@ -351,7 +352,7 @@ RequestResult performCurl(const std::string& url, const std::string& method,
     const std::string contentType = options.contentType.empty() ? "application/json" : options.contentType;
     if ((method == "POST" || method == "PUT") && !headers.append("Content-Type: " + contentType))
         return {0, CURLE_OUT_OF_MEMORY, kSetup, {}};
-    if (!bearer.empty() && !headers.append("Authorization: Bearer " + bearer))
+    if (!bearer.empty() && !headers.append((options.nlsToken ? "X-NLS-Token: " : "Authorization: Bearer ") + bearer))
         return {0, CURLE_OUT_OF_MEMORY, kSetup, {}};
 
     Transfer transfer;
@@ -555,7 +556,13 @@ extern "C" JNIEXPORT jobject JNICALL Java_com_kongshang_maichat_MaiChatBinaryHtt
         }
         const bool json = method == "POST" && contentType == "application/json" && request.size() <= 32768;
         const bool image = method == "PUT" && contentType == "image/jpeg" && bearer.empty();
-        if ((!json && !image) || request.empty() || url.size() > 8192 || bearer.size() > 8192 ||
+        // Recorded speech is HTTPS POST only. Never forward a token to a
+        // caller-selected host, or send the account Authorization header.
+        const bool speech = method == "POST" && contentType == "application/octet-stream"
+            && url.rfind("https://nls-gateway-cn-shanghai.aliyuncs.com/stream/v1/asr?appkey=", 0) == 0
+            && !bearer.empty() && bearer.find_first_of("\r\n") == std::string::npos
+            && request.size() <= 1920000 && request.size() % 2 == 0;
+        if ((!json && !image && !speech) || request.empty() || url.size() > 8192 || bearer.size() > 8192 ||
             url.rfind("https://", 0) != 0 || ca.empty() || proxyHost.size() > 255 ||
             (proxyType != 0 && proxyType != 1 && proxyType != 2) ||
             (proxyType != 0 && (proxyHost.empty() || proxyPort <= 0 || proxyPort > 65535))) {
@@ -575,7 +582,8 @@ extern "C" JNIEXPORT jobject JNICALL Java_com_kongshang_maichat_MaiChatBinaryHtt
         RequestOptions options;
         options.contentType = contentType;
         options.cancellation = &cancellation;
-        options.responseLimit = 8192;
+        options.responseLimit = speech ? 128 * 1024 : 8192;
+        options.nlsToken = speech;
         options.accountHeaders = false;
         options.totalTimeoutMs = image ? 60000 : 30000;
         const RequestResult result = performCurl(url, method, request, bearer, ca,

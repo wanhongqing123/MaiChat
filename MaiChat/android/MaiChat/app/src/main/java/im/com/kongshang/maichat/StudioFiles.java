@@ -37,6 +37,48 @@ final class StudioFiles {
         return local;
     }
 
+    // Remux ADTS to the workstation's M4A container. Never re-encode the
+    // microphone samples, and never give the transport the recorder's path.
+    static StudioFiles voice(File directory, File source, int seconds) throws IOException {
+        String name = "studio-voice-" + Math.max(1, seconds) + "s.m4a";
+        File folder = new File(directory, UUID.randomUUID().toString());
+        if (!folder.mkdirs()) throw new IOException("无法准备录音");
+        File target = new File(folder, name);
+        android.media.MediaExtractor extractor = new android.media.MediaExtractor();
+        boolean done = false;
+        try {
+            extractor.setDataSource(source.getAbsolutePath());
+            extractor.selectTrack(0);
+            android.media.MediaFormat format = extractor.getTrackFormat(0);
+            android.media.MediaMuxer muxer = new android.media.MediaMuxer(target.getAbsolutePath(),
+                android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            try {
+                int track = muxer.addTrack(format);
+                muxer.start();
+                java.nio.ByteBuffer data = java.nio.ByteBuffer.allocateDirect(65536);
+                android.media.MediaCodec.BufferInfo info = new android.media.MediaCodec.BufferInfo();
+                int frames = 0;
+                while (extractor.getSampleTime() >= 0) {
+                    data.clear();
+                    int size = extractor.readSampleData(data, 0);
+                    if (size <= 0) throw new IOException("录音数据不完整");
+                    info.set(0, size, extractor.getSampleTime(), 0);
+                    muxer.writeSampleData(track, data, info);
+                    frames++;
+                    if (!extractor.advance()) break;
+                }
+                if (frames == 0) throw new IOException("录音为空");
+                muxer.stop();
+            } finally { muxer.release(); }
+            StudioFiles result = stored(folder, new StudioFrame.Attachment(name, "file", target.length()));
+            done = true;
+            return result;
+        } finally {
+            extractor.release();
+            if (!done) { target.delete(); folder.delete(); }
+        }
+    }
+
     static StudioFiles pick(File folder, ContentResolver resolver, Uri uri, boolean photo) throws IOException {
         if (!"content".equals(uri.getScheme())) throw new IOException("请从系统文件选择器选择附件");
         String name = null;

@@ -22,6 +22,7 @@ final class StudioInbox {
         Download download;
         StudioFiles local;
         String error;
+        long created;
         Shared(StudioFrame frame, Download download) {
             this.frame = frame;
             this.download = download;
@@ -33,6 +34,8 @@ final class StudioInbox {
         final List<Shared> files = new ArrayList<>();
         StudioFiles upload;
         String status, response;
+        long created = System.currentTimeMillis(), answered;
+        String responseId;
         Turn(StudioFrame input) {
             this.input = input;
             status = input == null ? "电脑分享" : "发送中";
@@ -46,6 +49,10 @@ final class StudioInbox {
         // A result from a second installation can precede its outgoing projection.
         final Map<String,Map<String,StudioStore.Entry>> waiting = new LinkedHashMap<>();
         final Map<String,String> pendingFiles = new LinkedHashMap<>();
+        // Drafts belong to this authorized installation and session, never
+        // to the navigation path used to enter it. Retiring a grant drops them.
+        String draft = "";
+        StudioFiles attachment;
         int unread;
         Room(String id) { this.id = id; }
         Turn find(String id) {
@@ -187,6 +194,7 @@ final class StudioInbox {
             Turn turn = room.find(f.id);
             if (turn == null) {
                 turn = new Turn(f);
+                turn.created = entry.created;
                 turn.upload = entry.original;
                 turn.status = entry.status;
                 room.turns.add(turn);
@@ -202,15 +210,15 @@ final class StudioInbox {
             return;
         }
         int unread = room.unread;
-        if (!apply(device, f, null, entry.original)) return;
+        if (!apply(device, f, null, entry.original, entry.created)) return;
         if (replay) room.unread = unread;
     }
 
     boolean apply(Device d, StudioFrame f, Download download) {
-        return apply(d, f, download, null);
+        return apply(d, f, download, null, System.currentTimeMillis());
     }
 
-    private boolean apply(Device d, StudioFrame f, Download download, StudioFiles original) {
+    private boolean apply(Device d, StudioFrame f, Download download, StudioFiles original, long created) {
         Room room = d.rooms.get(f.session);
         if (room != null && room.seen.contains(f.id)) return false;
         switch (f.kind) {
@@ -238,6 +246,7 @@ final class StudioInbox {
                 if (parent == null) return false;
                 if (f.replyTo == null) room.turns.add(parent);
                 Shared shared = new Shared(f, download);
+                shared.created = created;
                 shared.local = original;
                 parent.files.add(shared);
                 if (visible != room) room.unread++;
@@ -263,6 +272,8 @@ final class StudioInbox {
                     case "result": case "error":
                         turn.status = "result".equals(f.kind) ? "已完成" : "失败";
                         turn.response = f.text;
+                        turn.responseId = f.id;
+                        turn.answered = created;
                         if (visible != room) room.unread++;
                         break;
                     default: return false;

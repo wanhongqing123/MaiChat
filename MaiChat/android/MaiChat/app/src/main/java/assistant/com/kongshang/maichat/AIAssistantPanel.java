@@ -2026,27 +2026,33 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                     && owner.optString("login_session_id").equals(state.remoteSession.optString("login_session_id"));
             if (!sameOwner || AIAssistantOutgoingRows.preview(entry)) continue;
             String phase = entry.optString("state");
-            String label = phase.equals("unknown") ? "送达待确认，内容已保留" : phase.equals("failed")
-                ? "未受理，内容已保留" : phase.equals("dispatching") ? "正在发送"
-                : phase.equals("forwarded") ? "正在提交回答"
-                : phase.equals("preparing") ? "正在准备附件" : "排队中";
-            TextView retained = text(label + "\n" + payload.optString("text"), MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
+            // Recovery remains available through the dot. Accessibility labels
+            // describe it without inserting delivery prose in the conversation.
+            boolean unresolved = phase.equals("unknown") || phase.equals("failed");
+            TextView retained = text(payload.optString("text"), MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
             retained.setMaxLines(4); retained.setTextIsSelectable(true);
-            retained.setPadding(0, dp(4), 0, dp(4));
-            outgoingRows.addView(retained, matchWrap());
-            if ((phase.equals("unknown") || phase.equals("failed")) && payload.optString("operation").equals("enqueue")) {
-                outgoingRows.addView(button("重试确认", "使用原编号重试确认这条消息", view ->
-                    controller.retryRemoteInput(entry.optString("id"))), matchWrap());
-            } else if (phase.equals("failed")) {
-                Button restore = button("恢复草稿", "恢复未受理的内容", view -> {
-                    if (composer.length() > 0 || !currentAttachments().isEmpty()) {
-                        Toast.makeText(activity, "请先处理当前草稿，原内容仍已保留", Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    controller.restoreOutgoing(entry.optString("id"));
-                });
-                outgoingRows.addView(restore, matchWrap());
+            LinearLayout line = new LinearLayout(activity);
+            line.setGravity(Gravity.CENTER_VERTICAL);
+            line.addView(retained, new LinearLayout.LayoutParams(0, -2, 1));
+            if (unresolved) {
+                TextView dot = text("●", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.DANGER);
+                dot.setGravity(Gravity.CENTER);
+                if (payload.optString("operation").equals("enqueue")) {
+                    dot.setContentDescription("使用原编号重试确认这条消息");
+                    dot.setOnClickListener(v -> controller.retryRemoteInput(entry.optString("id")));
+                } else if (phase.equals("failed")) {
+                    dot.setContentDescription("恢复未受理的内容");
+                    dot.setOnClickListener(v -> {
+                        if (composer.length() > 0 || !currentAttachments().isEmpty()) {
+                            Toast.makeText(activity, "请先处理当前草稿，原内容仍已保留", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        controller.restoreOutgoing(entry.optString("id"));
+                    });
+                } else dot.setContentDescription("送达待确认");
+                line.addView(dot, dp(44), dp(44));
             }
+            outgoingRows.addView(line, matchWrap());
         }
         if (outgoingRows.getChildCount() > 0) {
             // 队列容量不等于页面高度；连续发送也必须始终留出消息视口和可编辑输入栏。

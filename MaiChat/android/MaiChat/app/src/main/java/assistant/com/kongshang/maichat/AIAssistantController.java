@@ -359,6 +359,7 @@ public final class AIAssistantController {
     private final java.util.LinkedHashMap<String, String> childPublishRoots = new java.util.LinkedHashMap<>();
     private android.content.SharedPreferences outgoingPreferences;
     private final Set<String> outgoingActiveOwners = new HashSet<>();
+    private final Set<String> delayedOwners = new HashSet<>();
     private final Map<String, String> outgoingActiveInputs = new HashMap<>();
     private final Map<String, OutgoingReceipt> outgoingReceipts = new HashMap<>();
     private final AIAssistantSessionModels.Remote remoteModels = new AIAssistantSessionModels.Remote();
@@ -3197,8 +3198,8 @@ public final class AIAssistantController {
             } else if (receipt.optBoolean("ok") && !receipt.optString("user_message_id").isEmpty()) {
                 outgoingQueue.accept(id, receipt.getString("user_message_id"), receipt.optString("turnId"));
                 outgoingRows.acknowledge(head, receipt.getString("user_message_id"));
-            } else outgoingQueue.transition(id, receipt.optBoolean("unknown") || receipt.optBoolean("delivery_unknown") || receipt.optBoolean("ok")
-                ? "unknown" : "failed", null);
+            } else if (AIAssistantSubmission.rejected(receipt)) outgoingQueue.reject(id, System.currentTimeMillis());
+            else if (!"unknown".equals(head.optString("state"))) outgoingQueue.transition(id, "unknown", null);
         } catch (Exception failure) { error = safeMessage(failure); }
         if (id.equals(outgoingActiveInputs.get(owner))) {
             outgoingActiveOwners.remove(owner); outgoingActiveInputs.remove(owner);
@@ -3212,6 +3213,18 @@ public final class AIAssistantController {
         try {
             JSONObject entry = outgoingQueue.head(owner);
             if (entry == null || !entry.optString("state").equals("queued")) return;
+            // The queue remains the sole dispatch gate even if another click
+            // wakes this owner during backoff or the app restarts.
+            long delay = entry.optLong("retryAt") - System.currentTimeMillis();
+            if (delay > 0) {
+                if (!delayedOwners.add(owner)) return;
+                worker.postDelayed(() -> {
+                    delayedOwners.remove(owner);
+                    if (!closed && accountAuth.accountSessionGeneration() == accountToolLoginGeneration)
+                        drainOutgoing(owner);
+                }, Math.min(delay, 2000L));
+                return;
+            }
             id = entry.getString("id");
             JSONObject payload = entry.getJSONObject("payload");
             String target = payload.optString("session");
@@ -3272,12 +3285,12 @@ public final class AIAssistantController {
         return payload.put("preparedAttachments", references);
     }
     private void failOutgoingPreparation(String owner, String id, Exception failure) {
-        error = safeMessage(failure);
+        if (id.isEmpty()) error = safeMessage(failure);
         if (!id.isEmpty()) try {
             JSONObject head = outgoingQueue.head(owner);
             if (head != null && id.equals(head.optString("id"))
                 && (head.optString("state").equals("queued") || head.optString("state").equals("preparing")))
-                outgoingQueue.transition(id, "failed", null);
+                outgoingQueue.reject(id, System.currentTimeMillis());
         } catch (Exception retained) { error = safeMessage(retained); }
         if (id.equals(outgoingActiveInputs.get(owner))) {
             outgoingActiveOwners.remove(owner); outgoingActiveInputs.remove(owner);
@@ -3312,7 +3325,9 @@ public final class AIAssistantController {
             if (remote == null) {
                 if (!answering) validateOutgoingModel(payload);
                 request = AIAssistantSubmission.localRequest(payload, operation, binding.turnId(), id);
-                JSONObject accepted = invokeNativeAgent(request);
+                // Keep the structured unknown-delivery flag. Throwing for any
+                // non-success would incorrectly retry ambiguous native replies.
+                JSONObject accepted = invokeNativeAgentResponse(request);
                 finishOutgoing(owner, id, accepted);
             } else {
                 request.put("action", answering ? "answer" : operation.equals("steer") ? "steer" : "prompt");
@@ -3334,16 +3349,25 @@ public final class AIAssistantController {
                         } catch (Exception retained) { error = safeMessage(retained); publishState(); }
                     });
                 });
-                outgoingReceipts.put(envelope, new OutgoingReceipt(destination,
-                    receipt -> finishOutgoing(owner, acceptedId, receipt)));
-                worker.postDelayed(() -> completeOutgoingReceipt(envelope, new JSONObject(), true),
+                OutgoingReceipt pending = new OutgoingReceipt(destination,
+                    receipt -> finishOutgoing(owner, acceptedId, receipt));
+                outgoingReceipts.put(envelope, pending);
+                worker.postDelayed(() -> {
+                    if (outgoingReceipts.get(envelope) != pending) return;
+                    // A timeout is not a rejection. Retain the original owner
+                    // and command binding for a late receipt, without resending.
+                    JSONObject unknown = new JSONObject();
+                    try { unknown.put("unknown", true); } catch (Exception ignored) { }
+                    finishOutgoing(owner, acceptedId, unknown);
+                    worker.postDelayed(() -> outgoingReceipts.remove(envelope, pending), 120000);
+                },
                     payload.getJSONArray("files").length() == 0 ? 30000 : 2L * 60 * 60 * 1000);
             }
         } catch (Exception failure) {
-            error = safeMessage(failure);
             if (!id.isEmpty()) try {
-                outgoingQueue.transition(id, dispatched && !(failure instanceof NativeAgentFailure)
-                    ? "unknown" : "failed", null);
+                if (dispatched)
+                    outgoingQueue.transition(id, "unknown", null);
+                else outgoingQueue.reject(id, System.currentTimeMillis());
             } catch (Exception retained) { error = safeMessage(retained); }
             if (id.equals(outgoingActiveInputs.get(owner))) {
                 outgoingActiveOwners.remove(owner); outgoingActiveInputs.remove(owner);

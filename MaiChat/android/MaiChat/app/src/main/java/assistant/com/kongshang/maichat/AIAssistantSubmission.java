@@ -79,9 +79,17 @@ final class AIAssistantSubmission {
             && turn.equals(runtime.optString("turnId"));
     }
 
+    static boolean rejected(JSONObject receipt) {
+        return receipt != null && Boolean.FALSE.equals(receipt.opt("ok"))
+            && !receipt.optBoolean("unknown") && !receipt.optBoolean("delivery_unknown")
+            && receipt.optString("user_message_id").isEmpty();
+    }
+
     // 回答用 question_id；send/steer 用 user 与原 turn。最后参数是该操作捕获的 question/turn 绑定。
     static JSONObject receipt(JSONObject accepted, String operation, String expectedTurn) throws Exception {
         JSONObject result = accepted == null ? new JSONObject() : new JSONObject(accepted.toString());
+        if (!(result.opt("ok") instanceof Boolean) || result.optBoolean("delivery_unknown") || result.optBoolean("unknown"))
+            result.put("ok", false).put("unknown", true);
         if (operation.equals("answer")) {
             if (result.optBoolean("ok") && (expectedTurn.isEmpty()
                     || !expectedTurn.equals(result.optString("question_id"))))

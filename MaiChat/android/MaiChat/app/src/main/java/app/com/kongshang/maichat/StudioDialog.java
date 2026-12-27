@@ -1,17 +1,17 @@
 package com.kongshang.maichat;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.Dialog;
+import android.app.AlertDialog;
 import android.content.Intent;
-import android.content.res.ColorStateList;
 import android.net.Uri;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
-import android.widget.EditText;
-import android.widget.ImageButton;
+import java.io.File;
+import android.view.inputmethod.InputMethodManager;
+import android.content.Context;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -22,17 +22,31 @@ import java.util.TreeSet;
 // Phone-only presentation for the session-owned inbox. Keep draft and focus stable
 // while SDK receipts arrive; a picker result is valid only for the originating room.
 final class StudioDialog extends Dialog {
-    static final int PICK_FILE = 1191, PICK_PHOTO = 1192, SAVE_FILE = 1193;
+    static final int PICK_FILE = 1191, PICK_PHOTO = 1192, SAVE_FILE = 1193, CAPTURE = 1194;
     private final Activity host;
     private final WorkstationChannel channel;
     private Runnable unsubscribe;
     private final LinearLayout rows, composer;
     private final TextView title, refresh, selected, send;
-    private final EditText editor;
+    private final GrowingMessageEditText editor;
+    private final LinearLayout attachment, controls;
+    private final ChatChrome chrome;
+    private final View panel;
+    private final VoiceHoldView hold;
+    private boolean voiceMode, direct;
+    private File camera;
+    private String audio = "";
+    private volatile long recordingId;
+    private boolean recording;
+    private VoiceTranscriptionOverlay overlay;
+    private VoiceTranscriptionResult transcript;
+    private final VoiceRecordingController recorder;
+    private final VoicePlaybackController playback;
     private final ScrollView scroll;
     private StudioInbox.Device device;
     private boolean fromContacts;
-    private StudioInbox.Room room, pickerRoom;
+    private volatile StudioInbox.Room room;
+    private StudioInbox.Room pickerRoom;
     private StudioFiles draft, exporting;
     private boolean picking;
     private final Runnable expire = this::refreshView;
@@ -43,52 +57,79 @@ final class StudioDialog extends Dialog {
         this.channel = channel;
         LinearLayout page = column();
         page.setBackgroundColor(MaiChatTheme.PANEL);
-        LinearLayout bar = new LinearLayout(host);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.addView(action("返回", this::onBackPressed), new LinearLayout.LayoutParams(dp(72), -1));
-        title = label("", true);
-        title.setSingleLine(true);
-        title.setGravity(Gravity.CENTER);
-        bar.addView(title, new LinearLayout.LayoutParams(0, -1, 1));
+        chrome = new ChatChrome(host);
+        recorder = host instanceof MainActivity ? ((MainActivity)host).chatRecorder() : null;
+        playback = host instanceof MainActivity ? ((MainActivity)host).chatPlayback() : null;
+        title = chrome.chatTitle("");
+        LinearLayout bar = chrome.chatHeader(title, this::onBackPressed);
         refresh = action("刷新", () -> {
             if (device == null || !device.active()) { leaveRoom(); device = null; channel.refresh(); }
             else channel.listSessions(device);
         });
-        bar.addView(refresh, new LinearLayout.LayoutParams(dp(72), -1));
+        refresh.setPadding(0, 0, 0, 0);
+        bar.addView(refresh, new LinearLayout.LayoutParams(dp(44), -1));
         page.addView(bar, -1, dp(54));
-        separator(page);
         scroll = new ScrollView(host);
         rows = column();
         scroll.addView(rows, -1, -2);
         page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         composer = column();
-        separator(composer);
+        composer.setBackground(chrome.barSurface(true));
+        composer.setPadding(dp(12), dp(10), dp(12), dp(14));
         selected = action("", () -> { clearFile(); refreshView(); });
-        composer.addView(selected, -1, -2);
-        LinearLayout controls = new LinearLayout(host);
-        controls.setPadding(dp(10), dp(8), dp(10), dp(8));
-        controls.setGravity(Gravity.CENTER_VERTICAL);
-        ImageButton plus = new ImageButton(host);
-        plus.setImageResource(R.drawable.ic_ui_plus);
-        plus.setImageTintList(ColorStateList.valueOf(MaiChatTheme.TEXT));
-        plus.setBackgroundColor(MaiChatTheme.PANEL);
-        plus.setContentDescription("添加附件");
-        plus.setOnClickListener(v -> new AlertDialog.Builder(host)
-            .setItems(new String[]{"选择图片", "选择文件"}, (dialog,index) ->
-                pick(index == 0 ? PICK_PHOTO : PICK_FILE, null)).show());
-        controls.addView(plus, dp(44), dp(44));
-        editor = MaiChatTypography.input(host);
-        editor.setHint("输入任务");
-        editor.setMaxLines(5);
-        editor.setMinHeight(dp(44));
-        editor.setTextColor(MaiChatTheme.TEXT);
-        editor.setHintTextColor(MaiChatTheme.SECONDARY);
-        editor.setPadding(dp(12), dp(8), dp(12), dp(8));
-        editor.setBackground(MaiChatTheme.rounded(MaiChatTheme.GROUPED_PAGE, 12, host));
-        controls.addView(editor, new LinearLayout.LayoutParams(0, -2, 1));
+        attachment = new LinearLayout(host);
+        attachment.addView(selected, new LinearLayout.LayoutParams(0, -2, 1));
         send = action("发送", this::submit);
-        controls.addView(send, dp(60), dp(44));
+        attachment.addView(send, dp(64), dp(44));
+        composer.addView(attachment, -1, -2);
+
+        editor = chrome.chatEditor("");
+        editor.setOnEditorActionListener((v, action, event) -> {
+            if (!GrowingMessageEditText.isSendAction(editor, action, event)) return false;
+            submit();
+            return true;
+        });
+        editor.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            public void afterTextChanged(android.text.Editable text) {
+                if (room != null) room.draft = text.toString();
+                if (recording) cancelMic();
+            }
+        });
+        controls = new LinearLayout(host);
+        controls.setGravity(Gravity.BOTTOM);
         composer.addView(controls, -1, -2);
+        panel = MaiIMAttachmentPanel.create(host, action -> {
+            panelVisible(false);
+            switch (action) {
+                case ALBUM: pick(PICK_PHOTO, null); break;
+                case CAMERA: camera(); break;
+                case FILE: pick(PICK_FILE, null); break;
+                case VOICE_INPUT: mode(true); break;
+                default: break;
+            }
+        });
+        panelVisible(false);
+        composer.addView(panel, -1, -2);
+        hold = new VoiceHoldView(host, new VoiceHoldView.Listener() {
+            public boolean start(VoiceHoldView view) { return begin(false, 0, 0); }
+            public void release(VoiceHoldView.Action action) {
+                if (action == VoiceHoldView.Action.CANCEL) cancelMic();
+                else releaseMic(action == VoiceHoldView.Action.DRAFT
+                    ? VoiceTranscriptionOverlay.Action.EDIT : VoiceTranscriptionOverlay.Action.SEND);
+            }
+        });
+        ComposerVoiceInput.attach(editor, new ComposerVoiceInput.Listener() {
+            public void touched() { panelVisible(false); }
+            public boolean start(float x, float y) { return begin(true, x, y); }
+            public void move(float x, float y) { if (overlay != null) overlay.move(x, y); }
+            public void finish(float x, float y, boolean cancel) {
+                if (overlay != null) releaseMic(cancel ? VoiceTranscriptionOverlay.Action.CANCEL : overlay.move(x, y));
+            }
+            public void detached() { if (overlay != null) cancelMic(); }
+        });
+        mode(false);
         page.addView(composer, -1, -2);
         setContentView(page);
         Window window = getWindow();
@@ -97,6 +138,61 @@ final class StudioDialog extends Dialog {
         window.setNavigationBarColor(MaiChatTheme.PANEL);
         if (!MaiChatTheme.isDark()) window.getDecorView().setSystemUiVisibility(
             View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+    }
+
+    private void mode(boolean voice) {
+        cancelMic();
+        panelVisible(false);
+        voiceMode = voice;
+        controls.removeAllViews();
+        View toggle = chrome.voiceModeButton(voice);
+        toggle.setOnClickListener(v -> {
+            mode(!voiceMode);
+            if (!voiceMode) focusEditor();
+        });
+        controls.addView(toggle, dp(44), dp(44));
+        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(0, voice ? dp(44) : -2, 1);
+        layout.setMargins(dp(4), 0, dp(4), 0);
+        controls.addView(voice ? hold : editor, layout);
+        View plus = chrome.attachmentToggle();
+        plus.setOnClickListener(v -> panelVisible(panel.getVisibility() != View.VISIBLE));
+        controls.addView(plus, dp(44), dp(44));
+        if (voice) hideKeyboard();
+    }
+
+    private void hideKeyboard() {
+        ((InputMethodManager)host.getSystemService(Context.INPUT_METHOD_SERVICE))
+            .hideSoftInputFromWindow(editor.getWindowToken(), 0);
+    }
+    private void focusEditor() {
+        editor.requestFocus();
+        editor.setSelection(editor.length());
+        editor.post(() -> {
+            if (live(room) && editor.hasFocus()) ((InputMethodManager)host.getSystemService(Context.INPUT_METHOD_SERVICE))
+                .showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT);
+        });
+    }
+    private void panelVisible(boolean visible) {
+        if (visible) { cancelMic(); hideKeyboard(); }
+        panel.setVisibility(visible ? View.VISIBLE : View.GONE);
+    }
+
+    void showRoom(StudioInbox.Device device, StudioInbox.Room selected) {
+        if (!channel.current(device) || device.rooms.get(selected.id) != selected) return;
+        direct = true;
+        this.device = device;
+        fromContacts = true;
+        enter(selected);
+        show();
+        bottom();
+    }
+
+    private void enter(StudioInbox.Room selected) {
+        room = selected;
+        draft = selected.attachment;
+        editor.setText(selected.draft);
+        editor.setSelection(editor.length());
+        channel.reading(selected);
     }
 
     void showDevice(StudioInbox.Device selectedDevice) {
@@ -128,16 +224,24 @@ final class StudioDialog extends Dialog {
     }
 
     private void clearFile() {
+        if (room != null) room.attachment = null;
         if (draft != null) draft.remove();
         draft = null;
     }
     private void leaveRoom() {
-        clearFile();
-        editor.setText("");
+        cancelMic();
+        if (playback != null && !audio.isEmpty()) playback.stopOwner(audio);
+        audio = "";
+        hideKeyboard();
         room = null;
+        draft = null;
+        editor.setText("");
+        mode(false);
         channel.reading(null);
     }
     @Override public void onBackPressed() {
+        if (panel.getVisibility() == View.VISIBLE) { panelVisible(false); return; }
+        if (direct) { dismiss(); return; }
         if (room != null) leaveRoom();
         else if (device != null && !fromContacts) device = null;
         else { dismiss(); return; }
@@ -150,17 +254,18 @@ final class StudioDialog extends Dialog {
         rows.removeCallbacks(expire);
         boolean follow = !scroll.canScrollVertically(1);
         rows.removeAllViews();
+        rows.setPadding(0, 0, 0, 0);
         boolean current = channel.current(device);
         refresh.setVisibility(room == null || !current ? View.VISIBLE : View.INVISIBLE);
         refresh.setEnabled(!channel.loading() && (!current || device.listing == null));
         composer.setVisibility(room != null && current ? View.VISIBLE : View.GONE);
-        selected.setVisibility(draft == null ? View.GONE : View.VISIBLE);
-        if (draft != null) selected.setText(draft.info.name + "  ×");
+        attachment.setVisibility(draft == null ? View.GONE : View.VISIBLE);
+        selected.setText(draft == null ? "" : draft.info.name + "  ×");
         send.setEnabled(!picking && current && room != null && device.sessions.containsKey(room.id));
         if (device == null) {
             title.setText("MaiStudio");
-            if (channel.loading()) note("正在加载设备…");
-            else if (channel.error() != null) note(channel.error());
+            if (channel.loading() && channel.devices().isEmpty()) note("正在加载设备…");
+            else if (channel.error() != null && channel.devices().isEmpty()) note(channel.error());
             else {
                 for (StudioInbox.Device peer : channel.devices()) {
                     if (!peer.active()) continue;
@@ -177,21 +282,19 @@ final class StudioDialog extends Dialog {
             return;
         }
         title.setText(device.name);
-        if (!current) { note("设备授权已过期，请重新扫码。"); return; }
+        if (!current) { leaveRoom(); note("设备授权已过期，请重新扫码。"); return; }
         rows.postDelayed(expire, Math.max(1L, device.expires - System.currentTimeMillis()));
         if (room == null) {
-            if (device.listing != null) note("正在加载会话…");
-            if (device.error != null) note(device.error);
             TreeSet<String> ids = new TreeSet<>(device.sessions.keySet());
             // A standalone share can arrive before the desktop returns its catalog.
             for (StudioInbox.Room existing : device.rooms.values())
                 if (!existing.turns.isEmpty() || !existing.pendingFiles.isEmpty()) ids.add(existing.id);
-            if (ids.isEmpty() && device.listing == null && device.error == null) note("请先在电脑上新建会话。");
+            if (ids.isEmpty()) note(device.listing != null ? "正在加载会话…"
+                : device.error != null ? device.error : "请先在电脑上新建会话。");
             for (String id : ids) {
                 StudioInbox.Room r = device.room(id);
                 entry(device.sessions.getOrDefault(id, id), "", r.unread, () -> {
-                    room = r;
-                    channel.reading(r);
+                    enter(r);
                     refreshView();
                     bottom();
                 });
@@ -199,28 +302,21 @@ final class StudioDialog extends Dialog {
             return;
         }
         title.setText(device.sessions.getOrDefault(room.id, room.id));
+        rows.setPadding(dp(12), 0, dp(12), 0);
         for (StudioInbox.Turn turn : room.turns) {
-            if (turn.input != null) {
-                TextView body = label(turn.input.text, true);
-                body.setGravity(Gravity.END);
-                body.setTextIsSelectable(true);
-                rows.addView(body, -1, -2);
-                if (turn.upload != null) original(turn.upload);
-            }
-            note(turn.status);
-            if (turn.response != null) {
-                TextView answer = label(turn.response, true);
-                answer.setTextIsSelectable(true);
-                rows.addView(answer, -1, -2);
-            }
+            if (turn.input != null)
+                message(turn.input.id, StudioRecent.caption(turn.input), turn.upload, true,
+                    turn.created, StudioRecent.seconds(turn.input), "发送失败".equals(turn.status));
+            if (turn.response != null)
+                message(turn.responseId, turn.response, null, false, turn.answered, 0, "失败".equals(turn.status));
             for (StudioInbox.Shared share : turn.files) {
-                rows.addView(label(share.frame.text, true), -1, -2);
-                if (share.local != null) original(share.local);
+                if (share.local != null)
+                    message(share.frame.id, StudioRecent.caption(share.frame), share.local, false,
+                        share.created, StudioRecent.seconds(share.frame), false);
                 else if (share.error != null)
                     rows.addView(action("重新下载 " + share.frame.file.name, () -> channel.download(device, share)), -1, -2);
                 else note("正在下载 " + share.frame.file.name);
             }
-            separator(rows);
         }
         for (String name : room.pendingFiles.values()) note("附件下载未完成，将自动重试：" + name);
         if (!device.sessions.containsKey(room.id)) note("当前目录未包含此会话，请返回刷新。");
@@ -228,9 +324,10 @@ final class StudioDialog extends Dialog {
     }
 
     private void submit() {
-        if (!send.isEnabled()) return;
+        if (!send.isEnabled() || !live(room) || recording || draft == null && editor.getText().toString().trim().isEmpty()) return;
         try {
             channel.send(device, room, editor.getText().toString(), draft);
+            room.attachment = null;
             draft = null;
             editor.setText("");
             refreshView();
@@ -238,6 +335,145 @@ final class StudioDialog extends Dialog {
         } catch (Exception error) { toast(error.getMessage()); }
     }
     private void bottom() { scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN)); }
+
+    boolean live(StudioInbox.Room expected) {
+        return expected != null && isShowing() && room == expected && channel.current(device)
+            && device.rooms.get(expected.id) == expected;
+    }
+    boolean audioCurrent(StudioInbox.Room expected) {
+        return room == expected && channel.current() && device != null && device.active();
+    }
+    void play(String key, StudioFiles file, StudioInbox.Room expected) {
+        audio = key;
+        playback.toggle(key, file.original.getAbsolutePath(), () -> audioCurrent(expected),
+            playing -> { if (live(expected)) refreshView(); },
+            () -> { if (live(expected)) refreshView(); },
+            error -> { if (live(expected)) toast(error); });
+    }
+
+    // Pin gesture, grant and draft to the original room before requesting
+    // credentials. Never turn an empty/failed transcription into a voice send.
+    private boolean begin(boolean realtime, float x, float y) {
+        StudioInbox.Room target = room;
+        if (!live(target) || !send.isEnabled() || recording || recorder == null || draft != null) return false;
+        if (!((MainActivity)host).microphoneReady()) return false;
+        if (playback != null) playback.stop();
+        hideKeyboard();
+        panelVisible(false);
+        long token = ++recordingId;
+        MaiChatAuthClient auth = MaiChatAuthClient.shared(host);
+        transcript = new VoiceTranscriptionResult();
+        if (realtime) overlay = new VoiceTranscriptionOverlay(host, false, x, y, this::releaseMic);
+        recording = recorder.tryStart(new VoiceRecordingController.Completion() {
+            private boolean current() { return token == recordingId && live(target); }
+            @Override public void amplitude(int peak) { if (current()) hold.amplitude(peak); }
+            @Override public void partial(String text) { if (current() && overlay != null) overlay.updateText(text); }
+            @Override public void recognized(String text, File raw, int seconds) {
+                raw.delete();
+                if (!current()) return;
+                VoiceTranscriptionOverlay.Action action = transcript.finalAction(text, true);
+                finishUI();
+                if (action == null) return;
+                if (voiceMode) mode(false);
+                String prefix = editor.getText().toString();
+                editor.setText(prefix.isEmpty() ? text : prefix + "\n" + text);
+                if (action == VoiceTranscriptionOverlay.Action.EDIT) focusEditor();
+                else submit();
+            }
+            @Override public void finished(File raw, int seconds) {
+                if (!current() || realtime || toDraft) {
+                    raw.delete();
+                    if (current()) failed();
+                    return;
+                }
+                channel.prepareVoice(device, raw, seconds, voice -> {
+                    if (!current()) { if (voice != null) voice.remove(); return; }
+                    finishUI();
+                    if (voice == null) { toast("录音处理失败"); return; }
+                    try {
+                        channel.send(device, target, StudioRecent.VOICE, voice);
+                        bottom();
+                    } catch (Exception failure) {
+                        voice.remove();
+                        toast("语音发送失败");
+                    }
+                });
+            }
+            @Override public void failed() {
+                if (!current()) return;
+                finishUI();
+                toast(realtime || toDraft ? "语音转文字失败，请重试" : "录音失败，请重试");
+            }
+        }, realtime ? auth::realtimeAsrTicket : null);
+        if (!recording) { finishUI(); toast("麦克风正在使用"); return false; }
+        toDraft = false;
+        if (overlay != null) overlay.attachTo(getWindow().getDecorView());
+        return true;
+    }
+
+    private boolean toDraft;
+    private void releaseMic(VoiceTranscriptionOverlay.Action action) {
+        if (!recording || transcript == null || !transcript.release(action)) return;
+        if (action == VoiceTranscriptionOverlay.Action.CANCEL || !live(room)) { cancelMic(); return; }
+        if (overlay != null) overlay.finishing(action);
+        toDraft = overlay == null && action == VoiceTranscriptionOverlay.Action.EDIT;
+        if (toDraft) {
+            long token = recordingId;
+            StudioInbox.Room target = room;
+            recorder.finishAsDraft(MaiChatAuthClient.shared(host)::realtimeAsrTicket,
+                () -> token == recordingId && audioCurrent(target));
+        } else recorder.finish(false);
+    }
+    private void finishUI() {
+        recording = false;
+        if (transcript != null) transcript.invalidate();
+        transcript = null;
+        if (overlay != null) overlay.dismiss();
+        overlay = null;
+        hold.reset();
+    }
+    void cancelMic() {
+        recordingId++;
+        if (recording && recorder != null) recorder.finish(true);
+        finishUI();
+    }
+
+    private StudioInbox.Room cameraRequest;
+    void cameraPermission(boolean granted) {
+        StudioInbox.Room target = cameraRequest;
+        cameraRequest = null;
+        if (granted && live(target)) camera();
+    }
+    private void camera() {
+        if (!live(room) || picking) return;
+        if (host.checkSelfPermission(android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            cameraRequest = room;
+            host.requestPermissions(new String[]{android.Manifest.permission.CAMERA}, CAPTURE);
+            return;
+        }
+        camera = new File(host.getCacheDir(), "studio-" + java.util.UUID.randomUUID() + ".jpg");
+        pickerRoom = room;
+        picking = true;
+        try { host.startActivityForResult(ComposerCaptureActivity.intent(host, camera), CAPTURE); }
+        catch (RuntimeException error) { captured(false, null); toast("无法启动拍摄"); }
+        refreshView();
+    }
+    void captured(boolean ok, Intent intent) {
+        if (camera == null) return;
+        File captured = ComposerCaptureActivity.result(camera, intent);
+        camera = null;
+        if (!ok || !live(pickerRoom)) {
+            captured.delete();
+            picked(PICK_FILE, null);
+            return;
+        }
+        try {
+            Uri uri = FileProvider.getUriForFile(host, host.getPackageName() + ".files", captured);
+            importAttachment(captured.getName().endsWith(".mp4") ? PICK_FILE : PICK_PHOTO, uri, captured);
+        } catch (RuntimeException invalid) {
+            captured.delete(); picked(PICK_FILE, null); toast("无法读取拍摄结果");
+        }
+    }
 
     private void pick(int code, StudioFiles file) {
         if (room == null || picking || !channel.current() || !channel.current(device)) return;
@@ -253,7 +489,9 @@ final class StudioDialog extends Dialog {
         refreshView();
     }
 
-    void picked(int code, Uri uri) {
+    void picked(int code, Uri uri) { importAttachment(code, uri, null); }
+
+    private void importAttachment(int code, Uri uri, File captured) {
         StudioInbox.Room origin = pickerRoom;
         StudioFiles file = exporting;
         exporting = null;
@@ -271,31 +509,41 @@ final class StudioDialog extends Dialog {
         }
         channel.transfer(device, host.getContentResolver(), uri, code == SAVE_FILE ? file : null,
             code == PICK_PHOTO, (success, value) -> {
+                if (captured != null) captured.delete();
                 picking = false;
                 if (!isShowing() || room != origin || !channel.current(device)) {
                     if (value != null) value.remove();
                     return;
                 }
                 if (!success) toast("附件处理失败，请检查格式和大小（最多 20 MiB）");
-                else if (value != null) { clearFile(); draft = value; }
+                else if (value != null) { clearFile(); room.attachment = draft = value; }
                 else toast("已保存");
                 refreshView();
             });
     }
 
-    private void original(StudioFiles file) {
-        LinearLayout row = new LinearLayout(host);
-        row.addView(action(file.info.name, () -> {
-            if (!channel.current() || !channel.current(device)) return;
+    private void message(String id, String text, StudioFiles file, boolean outgoing,
+                         long time, int seconds, boolean failed) {
+        if (file == null && (text == null || text.isEmpty())) return;
+        if (rows.getChildCount() > 0) separator(rows);
+        StudioMessages actions = new StudioMessages(this, room, id, file, playback);
+        View bubble = actions.render(device, id, text, outgoing, time, seconds, failed);
+        if (file != null) bubble.setOnLongClickListener(view -> { pick(SAVE_FILE, file); return true; });
+        rows.addView(bubble, -1, -2);
+    }
+    void openFile(StudioFiles file) {
+        if (!live(room)) return;
+        StudioInbox.Room target = room;
+        new AlertDialog.Builder(host).setItems(new String[]{"打开", "保存"}, (dialog, index) -> {
+            if (!live(target)) return;
+            if (index == 1) { pick(SAVE_FILE, file); return; }
             try {
                 Uri uri = FileProvider.getUriForFile(host, host.getPackageName() + ".files", file.original);
                 host.startActivity(new Intent(Intent.ACTION_VIEW)
                     .setDataAndType(uri, host.getContentResolver().getType(uri))
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
             } catch (RuntimeException unavailable) { toast("无法预览，请先保存到文件"); }
-        }), new LinearLayout.LayoutParams(0,-2,1));
-        row.addView(action("保存", () -> pick(SAVE_FILE, file)), dp(64), -2);
-        rows.addView(row, -1, -2);
+        }).show();
     }
 
     private void entry(String name, String detail, int unread, Runnable tap) {

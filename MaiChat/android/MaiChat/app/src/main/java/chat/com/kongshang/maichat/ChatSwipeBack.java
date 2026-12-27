@@ -15,7 +15,7 @@ import java.util.function.Function;
 /** Full-page horizontal navigation; vertical history scrolling keeps priority. */
 final class ChatSwipeBack {
     interface Host {
-        View page(); boolean canGoBack(); boolean keyboardVisible();
+        View page(); boolean canGoBack(); boolean keyboardVisible(); boolean recordingVoice();
         void began(); void hideKeyboard(); void completed(); void cancelled(boolean keyboardShown);
     }
     private final Host host;
@@ -46,6 +46,10 @@ final class ChatSwipeBack {
                 return fallback.apply(event);
             case MotionEvent.ACTION_MOVE:
                 if (velocity != null) velocity.addMovement(event);
+                // Activity dispatch precedes the view hierarchy. Once a voice hold
+                // claims this stream, keep all moves and UP with the composer,
+                // including after a recording error. DOWN resets the decision.
+                if (!dragging && host.recordingVoice()) rejected = true;
                 float dx = event.getX() - startX, dy = event.getY() - startY;
                 if (!dragging && !rejected) {
                     if (dx > threshold && dx > Math.abs(dy) * 1.4f) {

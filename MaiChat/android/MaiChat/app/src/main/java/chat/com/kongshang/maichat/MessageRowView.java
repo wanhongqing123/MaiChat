@@ -371,7 +371,10 @@ final class MessageRowView extends LinearLayout {
             if (block.kind == MessagePresentation.MediaKind.VOICE) {
                 if (voice == null) { voice = label("", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.LINK);
                     voice.setPadding(0, dp(8), dp(18), dp(4)); container.addView(voice, 0, new LayoutParams(-1, -2)); }
-                voice.setText((block.playing ? "■" : "▶") + "  " + block.durationMs / 1000 + " 秒");
+                long seconds = Math.max(1, (block.durationMs + 500) / 1000);
+                voice.setMinWidth(dp(voiceWidth(seconds)));
+                voice.setText((block.playing ? "Ⅱ" : "▶") + "  " + seconds + "″");
+                voice.setContentDescription((block.playing ? "暂停语音 " : "播放语音 ") + seconds + " 秒");
                 MessagePresentation.Binding clicked = binding;
                 voice.setOnClickListener(ignored -> { if (same(clicked, block)) actions.mediaAction(clicked, block, MessagePresentation.MediaAction.PLAY); });
                 voice.setOnLongClickListener(anchor -> { showMenu(anchor, block.key); return true; });
@@ -506,7 +509,11 @@ final class MessageRowView extends LinearLayout {
         return false;
     }
 
+    // Grow quickly for short utterances and keep the time reachable on narrow screens.
+    static int voiceWidth(long seconds) { return 62 + Math.round(15f * (float)Math.sqrt(Math.min(60L, Math.max(1L, seconds)))); }
     private static boolean compact(MessagePresentation value) {
+        if (value.blocks.size() == 1 && value.blocks.get(0) instanceof MessagePresentation.Media
+                && ((MessagePresentation.Media)value.blocks.get(0)).kind == MessagePresentation.MediaKind.VOICE) return true;
         MessagePresentation.Text text = lastText(value);
         return value.direction == MessagePresentation.Direction.OUTGOING && inlineDate(value) && text != null
             && !text.raw.contains("\n") && text.raw.length() < 100;

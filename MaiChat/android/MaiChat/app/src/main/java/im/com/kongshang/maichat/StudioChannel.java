@@ -117,6 +117,27 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
     @Override public String error() { return error; }
     @Override public void reading(StudioInbox.Room room) { inbox.reading(room); }
 
+    @Override public void prepareVoice(StudioInbox.Device device, File recording, int seconds,
+                                       java.util.function.Consumer<StudioFiles> completion) {
+        long epoch = rosterEpoch;
+        io.execute(() -> {
+            StudioFiles voice = null;
+            try {
+                if (current() && device.active() && epoch == rosterEpoch)
+                    voice = StudioFiles.voice(folder, recording, seconds);
+            } catch (Exception ignored) {
+                // A failed conversion must never send a nameless recording as text.
+            } finally { recording.delete(); }
+            StudioFiles ready = voice;
+            main.post(() -> {
+                if (!current(device) || epoch != rosterEpoch) {
+                    if (ready != null) ready.remove();
+                    completion.accept(null);
+                } else completion.accept(ready);
+            });
+        });
+    }
+
     @Override public void transfer(StudioInbox.Device device, android.content.ContentResolver resolver,
             android.net.Uri uri, StudioFiles export, boolean photo,
             java.util.function.BiConsumer<Boolean, StudioFiles> completion) {
