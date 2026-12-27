@@ -31,7 +31,7 @@ function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),stor
   const groupMembers=groups.members;
   installDelivery(db,{fanout:true});
   const {attachment,chatMedia}=require('./maiim-chat-media');
-  const media=chatMedia(db,now,storage,lifetime);
+  const media=chatMedia(db,now,storage,lifetime,groupMembers);
   const history=require('./maiim-chat-history').chatHistory(db,now,groupMembers);
   const queue = deliveryQueue(db,now,{fanout:true});
   db.exec(`CREATE TABLE IF NOT EXISTS maiim_chat_receipts(
@@ -88,9 +88,12 @@ function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),stor
     media.sweep();
     if (action==='groups') return groups.list(sender);
     if (action==='create-group') return groups.create(sender,body,headers);
-    if (action==='download') return valid(body.file_id) ? media.download(body.file_id,address.account) : bad();
+    if (['group-members','remove-member','leave-group'].includes(action))
+      return groups.manage(sender,action,body);
+    if (action==='download') return valid(body.file_id) ? media.download(body.file_id,address.account,sender) : bad();
     if (action==='unread') return history.unread(address.account,sender);
     if (action==='conversations') return history.conversations(body,address.account,sender);
+    if (action==='group-readers') return valid(body.id) ? history.groupReaders(body.id,address.account,sender) : bad();
     if (action==='receipts') {
       if (!Array.isArray(body.ids)||!body.ids.length||body.ids.length>100||!body.ids.every(valid)) return bad();
       return history.receipts(body.ids,address.account,sender);
@@ -112,13 +115,13 @@ function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),stor
         return history.room(action,body,address.account,group?'group:'+group:'direct:'+receiver);
 
       const file=['image','file','voice','video'].includes(kind);
-      if (!valid(operation) || (!file && !['text','custom'].includes(kind)) || (group && kind!=='text') ||
+      if (!valid(operation) || (!file && !['text','custom'].includes(kind)) || (group && kind==='custom') ||
           typeof content!=='string' || (!file && !content.trim()) || Buffer.byteLength(content)>10000 ||
           (!file && (body.attachment!==undefined || body.file_id!==undefined || action==='upload'))) return bad();
       const record={sender,operation,receiver,group_id:group,kind,content};
       if (quote!==undefined) {
-        if (kind!=='text'||group||!quote||typeof quote.messageID!=='string'||quote.messageID.length>256||
-            !valid(quote.senderID)||![sender,receiver].includes(quote.senderID)||
+        if (kind!=='text'||!quote||typeof quote.messageID!=='string'||quote.messageID.length>256||
+            !valid(quote.senderID)||(!group && ![sender,receiver].includes(quote.senderID))||
             !['text','image','file','voice','video'].includes(quote.kind)||
             typeof quote.digest!=='string'||!quote.digest.trim()||Buffer.byteLength(quote.digest)>2048) return bad();
         const {messageID,senderID,digest,kind:type}=quote;
@@ -135,11 +138,20 @@ function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),stor
         if (prior.digest!==digest) return conflict();
         return action==='upload'?reply(200,{accepted_id:prior.message,created:prior.created}):receipt(prior);
       }
+      // A retry of a committed operation still succeeds if the quoted
+      // original has since expired. New group quotes require a visible row.
+      if (group && quote && !history.matchesQuote(address.account,'group:'+group,quote)) return bad();
       if (file) {
         if (action==='send' && !valid(body.file_id)) return bad();
         const result=await media.prepare(action,record,digest,principal.accountId,body.file_id);
         if (result) return result;
         record.file_id=body.file_id;
+        // Verification can suspend across a membership change.
+        if (group) {
+          const members=await groupMembers(group);
+          if (!members?.includes(sender)) return denied();
+          targets=members.filter(id=>id!==sender);
+        }
       }
       return publish.immediate(record,targets,digest,principal);
     }

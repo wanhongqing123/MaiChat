@@ -28,6 +28,9 @@ struct MessageReadReceipt {
     std::uint64_t readCount = 0;
     std::int64_t readAtMillis = 0;
 };
+struct GroupMessageReaders {
+    std::vector<std::string> read, unread;
+};
 template<class Item> struct Page {
     std::vector<Item> items;
     std::string nextCursor;

@@ -18,6 +18,8 @@ function groupDirectory(db,now,trial,friendAccess) {
   const prior=db.prepare('SELECT * FROM maiim_groups WHERE owner=? AND operation=?');
   const insert=db.prepare('INSERT INTO maiim_groups VALUES(?,?,?,?,?,?)');
   const add=db.prepare('INSERT INTO maiim_group_members VALUES(?,?)');
+  const owner=db.prepare('SELECT owner FROM maiim_groups WHERE id=?');
+  const remove=db.prepare('DELETE FROM maiim_group_members WHERE group_id=? AND member=?');
   const reply=(statusCode,body)=>({statusCode,body});
   const describe=({id,name})=>({group_id:id,name,member_count:roster.all(id).length});
   const create=db.transaction((user,operation,name,members)=>{
@@ -30,8 +32,28 @@ function groupDirectory(db,now,trial,friendAccess) {
     for (const person of [user,...members]) add.run(id,person);
     return reply(200,describe({id,name}));
   });
+  const members=id=>id.startsWith('mig_')?roster.all(id).map(r=>r.member):trial(id);
+  const denied=()=>reply(403,{error:'Group unavailable'});
+  // Membership is checked inside the write transaction. The owner cannot
+  // leave an orphaned group, and trial directories are never mutable.
+  const drop=db.transaction((user,id,member)=>{
+    const creator=owner.get(id)?.owner;
+    if (!creator || member===creator || (member!==user && user!==creator)) return denied();
+    if (!remove.run(id,member).changes) return denied();
+    return reply(200,{ok:true});
+  });
   return {
-    members:id=>id.startsWith('mig_')?roster.all(id).map(r=>r.member):trial(id),
+    members,
+    async manage(user,action,{group_id:id,member}) {
+      if (typeof id!=='string'||!id||id.length>128) return denied();
+      if (action==='group-members') {
+        const rows=await members(id);
+        return rows?.includes(user) ? reply(200,{group_id:id,members:rows}) : denied();
+      }
+      if (action==='leave-group') return drop.immediate(user,id,user);
+      if (typeof member!=='string'||member===user||!member||member.length>128) return denied();
+      return drop.immediate(user,id,member);
+    },
     list:user=>reply(200,{groups:[...joined.all(user).map(describe),...(trial.joined?.(user)||[])]}),
     async create(user,body,headers) {
       const {operation,members,name}=body;

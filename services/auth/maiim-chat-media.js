@@ -19,7 +19,7 @@ function attachment(body) {
   return info;
 }
 
-function chatMedia(db,now,storage,lifetime) {
+function chatMedia(db,now,storage,lifetime,groupMembers) {
   db.exec(`CREATE TABLE IF NOT EXISTS maiim_chat_media(
     owner TEXT NOT NULL, sender TEXT NOT NULL, operation TEXT NOT NULL, digest TEXT NOT NULL,
     file TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL, message TEXT, PRIMARY KEY(sender,operation));
@@ -61,11 +61,13 @@ function chatMedia(db,now,storage,lifetime) {
         return null;
       } catch {return unavailable();}
     },
-    async download(file,account) {
+    async download(file,account,user) {
       const row=read.get(file,account,now(),now());
-      if (!row) return {statusCode:403,body:{error:'Attachment unavailable'}};
+      const item=row && JSON.parse(row.payload);
+      // A retained history copy alone does not authorize a fresh read URL.
+      if (!item || (item.group_id && !(await groupMembers(item.group_id))?.includes(user)))
+        return {statusCode:403,body:{error:'Attachment unavailable'}};
       if (!storage) return unavailable();
-      const item=JSON.parse(row.payload);
       try {
         return {statusCode:200,body:{attachment:item.attachment,read_url:await storage.read(row.owner,file)}};
       } catch {return unavailable();}

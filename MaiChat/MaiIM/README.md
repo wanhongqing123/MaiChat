@@ -4,7 +4,7 @@ Studio 的账号登录、设备授权和 UI 归宿主。此库处理消息创建
 
 ## 公共接口与线路
 
-- 通用发送入口为 [MessageManager](../IM/IMessageManager.h)，数据类型见 [Message.h](../IM/Message.h) 和 [Conversation.h](../IM/Conversation.h)。GroupManager 支持建群与列出加入的群。ConversationManager 查询会话页与总未读。历史、已读与回执查询由 MessageManager 提供。操作 ID 与远端 ID 分开，ACK 只抑制当前登录的重投。
+- 通用发送入口为 [MessageManager](../IM/IMessageManager.h)，数据类型见 [Message.h](../IM/Message.h) 和 [Conversation.h](../IM/Conversation.h)。GroupManager 支持建群、群列表和成员列表。自建群允许群主移除其他成员，非群主可退群。群消息的发送者可以调用 GetGroupMessageReaders 区分原收件人中仍在群内的已读和未读成员。ConversationManager 查询会话页与总未读。历史、已读与回执查询由 MessageManager 提供。操作 ID 与远端 ID 分开，ACK 只抑制当前登录的重投。
 - Qt 的 [RemoteIMClient](../desktop/src/im/RemoteIMClient.h) 及 iOS 的 [RemoteIMClient](../ios/MaiChat/MaiChat/IM/RemoteIMClient.swift) 承担各平台现有抽象。[SessionTransport](../IM/SessionTransport.h) 与 [IMSessionProvider](../ios/MaiChat/MaiChat/IM/IMSessionProvider.swift) 面向创作中心和连接器。公共层及实现边界见 [IM](../IM/README.md)。
 - 进程第一次调用 maiim_chat_startup_route 时锁定普通聊天实现，之后修改偏好需完全退出并重启。默认腾讯。工作站授权和同账号 Session 不使用该偏好。
 
@@ -19,9 +19,11 @@ messages.SendMessage(message, recipientID, {}, callbacks);
 ```
 
 - [Message.h](../IM/Message.h) 定义草稿、投递收据、错误和回调。[IMessageManager.h](../IM/IMessageManager.h) 校验单聊和群聊地址互斥，确保同一次发送最多报告一个终态。回调在适配器完成线程上执行。
-- [MaiIMChat.h](MaiIMChat.h) 的 ChatTransport 接受登录作用域内的 POST 函数，支持好友文字、引用、UTF-8 自定义消息和群文字。传入 ChatTransfer 及摘要和字节数后支持图片、文件、语音和视频。单个对象最大 20 MiB。宿主负责校验传输前后的字节摘要。网络结果不确定时保留原操作 ID。
+- [MaiIMChat.h](MaiIMChat.h) 的 ChatTransport 接受登录作用域内的 POST 函数，好友和群聊均支持文字和引用。UTF-8 自定义消息仅用于单聊。传入 ChatTransfer 及摘要和字节数后支持图片、文件、语音和视频。单个对象最大 20 MiB。宿主负责校验传输前后的字节摘要。网络结果不确定时保留原操作 ID。
 - [MaiIMStudioClient.h](MaiIMStudioClient.h) 的 Client 负责工作站授权、收件、附件和确认。旧的三参数 CreateTextMessage 仍兼容，新代码使用 CreateSessionTextMessage 明示用途。
 - [MaiIMC.h](MaiIMC.h) 提供 C ABI，maiim_chat_create 只生成普通发送请求体，由宿主发送给同一账号消息服务。静态库分发时按引用顺序合并成单个 MaiIM.h，仓库内源码按职责拆分。独立的原生会话组件 [SessionClient.h](SessionClient.h) 通过 SessionTransport 承接创作中心和连接器，未随工作站静态库打包。
+- FriendshipManager 使用宿主登录范围内的 AccountRequest 调用账号服务的 /v1/friends 系列接口。AddFriend 和 DeleteFriend 使用账号，GetFriendList 返回账号及 IM ID。GetFriendApplicationList 只返回待处理的来信。DecideApplication 使用这一轮的 requestID，旧申请不能批准新申请。C++ 宿主需要与新版头文件一起重新编译。
+- 群媒体和引用需要相应的消息服务和客户端。SDK 的收发及查询能力独立于各端当前的群聊控件。已有仅支持群文字的版本不能直接展示群媒体。
 - 目前没有等价实现腾讯的全部好友、群管理、漫游、未读、推送和媒体接口。自研聊天仍依赖原有联系人、群目录和登录流程。自定义消息承载的是应用数据，不能凭好友关系授权执行。
 
 ## 构建

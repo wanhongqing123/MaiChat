@@ -11,6 +11,12 @@ const {chatDirectory}=require('./maiim-chat');
 
 async function run() {
   const db=openSessionSyncStore(':memory:');
+  const accounts=require('./store').openStore(':memory:');
+  const friends=require('./friends').createFriendService({db:accounts,now:Date.now,
+    normalizePhone:()=>null,lookupTimes:new Map(),trialAccounts:null});
+  for (const id of ['alice','bob'])
+    accounts.prepare('INSERT INTO users(id,account_id,im_user_id,created_at,updated_at) VALUES(?,?,?,?,?)')
+      .run(id,'account_'+id,id,1,1);
   const blobs=new Map();
   // Optional generated AAC fixture. The SDK and service get metadata only.
   const sample=process.argv[3]?require('node:fs').readFileSync(process.argv[3]):Buffer.alloc(4096,11);
@@ -24,7 +30,8 @@ async function run() {
   };
   const service=createSessionSyncService({db,
     authorize:async h=>({accountId:h.user,imUserId:h.user,slot:'mac',loginSessionId:h.user}),
-    chat:{friendAccess:async (h,r)=>[h.user,r.peer_im_id].sort().join()==='alice,bob',
+    chat:{friendAccess:async (h,r)=>friends.handle('GET','/v1/friends',{}, {user_id:h.user})
+        .body.friends.some(row=>row.im_user_id===r.peer_im_id),
       groupMembers:chatDirectory({team:['alice','bob']}),storage}});
   const child=spawn(process.argv[2],[],{stdio:['pipe','pipe','inherit'],timeout:20000});
   const closed=once(child,'close');
@@ -32,7 +39,11 @@ async function run() {
     for await (const line of createInterface({input:child.stdout})) {
       const {user,action,body}=JSON.parse(line);
       let response;
-      if (user==='media' && action==='sample') {
+      if (action==='account') {
+        assert(['alice','bob'].includes(user));
+        response=friends.handle(body.method,body.path,body.data,{user_id:user});
+        assert(response);
+      } else if (user==='media' && action==='sample') {
         response={size:sample.length,sha256:sha256(sample)};
       } else if (user==='media') {
         if (action==='PUT') {
@@ -53,11 +64,12 @@ async function run() {
     const [code,signal]=await closed;
     assert.equal(signal,null);
     assert.equal(code,0);
-    assert.equal(blobs.size,2);
-    assert.equal(voice.size,1);
-    console.log('MaiIM SDK + SQLite: direct, quote, media, voice, replay, ACK, history, unread, read receipts, group PASS');
+    assert.equal(blobs.size,3);
+    assert.equal(voice.size,2);
+    console.log('MaiIM SDK + SQLite: friends, direct, quote, media, voice, replay, ACK, history, unread, read receipts, group PASS');
   } finally {
     child.stdin.end();
+    accounts.close();
     db.close();
   }
 }

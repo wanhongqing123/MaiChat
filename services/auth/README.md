@@ -1002,7 +1002,9 @@ Session 的每安装版本确认保留七天上限，Studio 仍受授权与一�
 
 Qt 和 iOS 本地运行时显式设置 `MAICHAT_IM_TRANSPORT=maiim` 选择普通消息试验线路，默认保持腾讯。线路选择只作用于本次启动。授权账号向消息进程 `/v1/session-sync/im/{send,poll,ack,defer}` 发 POST 请求。发送体使用 operation、receiver、group_id、kind、content，身份由服务核定。重复操作和内容一致时返回原收据，内容不一致返回 409。试验消息及去重记录最长保留七天，收件按登录分别确认。仅对持久化完成的项确认，不以扫描位置代替确认。原有 Session 和工作站路由独立于普通消息试验选项。
 
-查询操作有 history、conversations、unread、mark-read 和 receipts。before 只接受本账号对应会话页内的消息 ID，through 为已读位置。upload 和 download 复用已有对象签发，客户端直传。消息服务只接收元数据及对象 ID。签发能力、前缀权限和存储生命周期需独立验证，消息历史有效期不保证对象仍可下载。
+自建群和预设群的当前成员都可以调用 group-members 查看成员。只有自建群的群主可以用 remove-member 移除其他成员，非群主可以用 leave-group 退出自建群。群附件在申请上传、提交和重新获取下载地址时检查群身份。已签发的下载地址按原到期时间失效。群引用必须指向本群中发送者可见的同一条记录。群聊禁止自定义控制消息。各端支持群媒体前，仅作隔离验证。
+
+查询操作有 history、conversations、unread、mark-read 和 receipts。group-readers 仅限仍在群内的原发送者，按消息 ID 返回仍在群内的原收件人的已读与未读列表。before 只接受本账号对应会话页内的消息 ID，through 为已读位置。upload 和 download 复用已有对象签发，客户端直传。消息服务只接收元数据及对象 ID。签发能力、前缀权限和存储生命周期需独立验证，消息历史有效期不保证对象仍可下载。
 
 执行 `node --test services/auth/maiim-chat*.test.js` 可以在内存库复测。将 MaiChat/MaiIM/tests/ChatRoundTrip.cpp 链接本机的 MaiIM 静态库，然后执行 `node services/auth/maiim-chat-roundtrip.js <本地测试程序路径>` 可对照两个账号的 SDK 请求与 SQLite 状态。生产开放前仍需接入正式群权限和账号数据清理流程、验证容量限制及联调各端，不能以本地测试替代。
 

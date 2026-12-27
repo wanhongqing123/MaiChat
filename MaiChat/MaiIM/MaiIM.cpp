@@ -33,7 +33,9 @@ extern "C" MaiIMRoute maiim_resolve_route(const char* scope, const char* transpo
     // Cross-account forwarding uses custom C2C. Only the application
     // validates a share and dispatches into an owner-scoped Session.
     if (domain=="direct" && channel=="maiim" && (basic || type=="voice" || type=="video")) return MaiIMNative;
-    if (domain=="group" && channel=="maiim" && type=="text") return MaiIMNative;
+    // Group attachments share direct chat's media transport, never its control frames.
+    if (domain=="group" && channel=="maiim" &&
+        (type=="text" || type=="image" || type=="file" || type=="voice" || type=="video")) return MaiIMNative;
     if (domain=="session" && basic && channel=="maiim") return MaiIMNative;
     if (domain=="session-sync" && channel=="maiim" && type=="sync") return MaiIMNative;
     if (domain!="studio" || !basic) return MaiIMUnsupported;
@@ -467,7 +469,7 @@ J chatStep(const J& step) {
         J request={{"receiver",to},{"group_id",group},{"kind",kind},{"operation",m["operation"]},{"content",content}};
         if (m.contains("quote")) {
             const auto& q=m["quote"];
-            if (kind!="text" || !group.empty() || !q.is_object() || q.size()!=4 || !q.at("messageID").is_string() ||
+            if (kind!="text" || !q.is_object() || q.size()!=4 || !q.at("messageID").is_string() ||
                 !key(str(q,"senderID")) || str(q,"digest").empty() || !key(str(q,"kind"))) return failure("invalid_quote");
             request["quote"]=q;
         }
@@ -563,7 +565,7 @@ MaiIM::MessageManager::Transport MaiIM::ChatTransport(ChatPost post,ChatTransfer
         if (m.quote) message["quote"]={{"messageID",m.quote->messageID},{"senderID",m.quote->senderID},
             {"digest",m.quote->digest},{"kind",m.quote->kind}};
         if (!m.path.empty()) {
-            if (!transfer || !m.cloudCustomData.empty() || !item.groupID.empty())
+            if (!transfer || !m.cloudCustomData.empty())
                 return done.OnError(SendError::Unsupported,"unsupported");
             const auto name=m.fileName.empty()?m.path.substr(m.path.find_last_of("/\\")+1):m.fileName;
             J info={{"kind",kind},{"name",name},{"size",m.sizeBytes},{"sha256",m.sha256}};
@@ -601,7 +603,13 @@ void queryChat(const ChatPost& post, const std::string& action, const J& body,
         if (callback.OnError) callback.OnError(SendError::Unsupported,"unsupported");
         return;
     }
-    post(action,body.dump(),onceChat([=](int status,const std::string& data) {
+    std::string encoded;
+    try { encoded=body.dump(); }
+    catch (const J::exception&) {
+        if (callback.OnError) callback.OnError(SendError::InvalidArgument,"invalid_request");
+        return;
+    }
+    post(action,std::move(encoded),onceChat([=](int status,const std::string& data) {
         std::optional<T> value;
         if (status==200) {
             try {value=decode(J::parse(data));} catch (const std::exception&) {}
@@ -696,6 +704,18 @@ void MaiIM::MessageManager::GetMessageReadReceipts(const std::vector<std::string
         return receipts;
     });
 }
+void MaiIM::MessageManager::GetGroupMessageReaders(const std::string& id,ValueCallback<IM::GroupMessageReaders> cb) const {
+    queryChat(queries_,"group-readers",{{"id",id}},cb,[id](const J& reply){
+        if (str(reply,"id")!=id || !reply.at("read").is_array() || !reply.at("unread").is_array() ||
+            reply.at("read").size()+reply.at("unread").size()>255) throw std::invalid_argument("invalid_readers");
+        IM::GroupMessageReaders result{reply.at("read"),reply.at("unread")};
+        std::set<std::string> seen;
+        for (const auto* list:{&result.read,&result.unread})
+            for (const auto& peer:*list)
+                if (!key(peer) || !seen.insert(peer).second) throw std::invalid_argument("invalid_reader");
+        return result;
+    });
+}
 void MaiIM::ConversationManager::GetConversationList(const std::string& cursor,std::uint32_t count,
                                                        ValueCallback<Page<Conversation>> cb) const {
     J body={{"count",count}};
@@ -732,4 +752,96 @@ void MaiIM::GroupManager::GetJoinedGroupList(ValueCallback<std::vector<GroupInfo
 void MaiIM::GroupManager::CreateGroup(const std::string& name,const std::vector<std::string>& members,
                                      const std::string& operation,ValueCallback<GroupInfo> cb) const {
     queryChat(post_,"create-group",{{"name",name},{"members",members},{"operation",operation}},cb,chatGroup);
+}
+
+void MaiIM::GroupManager::GetGroupMemberList(const std::string& id,ValueCallback<std::vector<std::string>> cb) const {
+    queryChat(post_,"group-members",{{"group_id",id}},cb,[id](const J& reply) {
+        const auto& rows=reply.at("members");
+        if (str(reply,"group_id")!=id || !rows.is_array() || rows.empty() || rows.size()>256)
+            throw std::invalid_argument("invalid_roster");
+        auto result=rows.get<std::vector<std::string>>();
+        std::set<std::string> seen;
+        for (const auto& member:result)
+            if (!key(member) || !seen.insert(member).second) throw std::invalid_argument("invalid_member");
+        return result;
+    });
+}
+namespace {
+bool groupChanged(const J& reply) {
+    if (reply.at("ok")!=true) throw std::invalid_argument("group_update_failed");
+    return true;
+}
+}
+void MaiIM::GroupManager::KickGroupMember(const std::string& id,const std::string& member,ValueCallback<bool> cb) const {
+    queryChat(post_,"remove-member",{{"group_id",id},{"member",member}},cb,groupChanged);
+}
+void MaiIM::GroupManager::QuitGroup(const std::string& id,ValueCallback<bool> cb) const {
+    queryChat(post_,"leave-group",{{"group_id",id}},cb,groupChanged);
+}
+
+namespace {
+// Use the same one-shot reply handling as ordinary IM. The account service
+// returns 201 for a newly issued application and 200 for a replay.
+ChatPost friendsAPI(AccountRequest request,const std::string& method) {
+    if (!request) return {};
+    return [request,method](std::string suffix,std::string body,ChatReply done) {
+        request(method,"/v1/friends"+suffix,method=="GET" ? std::string() : body,
+            [done](int status,std::string data) { done(status==201?200:status,std::move(data)); });
+    };
+}
+bool requestIDValid(const std::string& id) {
+    static const std::regex uuid("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}");
+    return std::regex_match(id,uuid);
+}
+IM::FriendInfo friendRow(const J& row) {
+    IM::FriendInfo person{str(row,"account_id"),str(row,"im_user_id"),str(row,"nickname")};
+    if (!key(person.userID) || person.accountID.empty()) throw std::invalid_argument("invalid_friend");
+    if (person.displayName.empty()) person.displayName=person.accountID;
+    return person;
+}
+}
+void MaiIM::FriendshipManager::GetFriendList(ValueCallback<List> cb) const {
+    queryChat(friendsAPI(request_,"GET"),"",J::object(),cb,[](const J& reply){
+        if (!reply.at("friends").is_array()) throw std::invalid_argument("invalid_friends");
+        List people;
+        for (const auto& row:reply.at("friends")) people.push_back(friendRow(row));
+        return people;
+    });
+}
+void MaiIM::FriendshipManager::AddFriend(const std::string& account,ValueCallback<bool> cb) const {
+    queryChat(friendsAPI(request_,"POST"),"/requests",{{"account",account}},cb,[](const J& reply){
+        if (str(reply,"status")!="pending" || !requestIDValid(str(reply,"request_id")))
+            throw std::invalid_argument("invalid_application");
+        return true;
+    });
+}
+void MaiIM::FriendshipManager::DeleteFriend(const std::string& account,ValueCallback<bool> cb) const {
+    queryChat(friendsAPI(request_,"POST"),"/remove",{{"account",account}},cb,[](const J& reply){
+        if (reply.at("deleted")!=true) throw std::invalid_argument("not_removed");
+        return true;
+    });
+}
+void MaiIM::FriendshipManager::GetFriendApplicationList(ValueCallback<std::vector<IM::FriendApplication>> cb) const {
+    queryChat(friendsAPI(request_,"GET"),"/requests",J::object(),cb,[](const J& reply){
+        if (!reply.at("incoming").is_array()) throw std::invalid_argument("invalid_requests");
+        std::vector<IM::FriendApplication> requests;
+        for (const auto& row:reply.at("incoming")) {
+            const auto person=friendRow(row);
+            const auto id=str(row,"id");
+            if (!requestIDValid(id)) throw std::invalid_argument("invalid_id");
+            requests.push_back({person.userID,person.displayName,{},{},id});
+        }
+        return requests;
+    });
+}
+void MaiIM::FriendshipManager::DecideApplication(const std::string& id,bool accept,ValueCallback<bool> cb) const {
+    if (!requestIDValid(id)) {
+        if (cb.OnError) cb.OnError(SendError::InvalidArgument,"invalid_request_id");
+        return;
+    }
+    queryChat(friendsAPI(request_,"POST"),"/requests/"+id+(accept?"/accept":"/reject"),J::object(),cb,
+        [accept](const J& reply){
+            if (str(reply,"status")!=(accept?"accepted":"rejected")) throw std::invalid_argument("invalid_decision");
+            return true;
+        });
 }

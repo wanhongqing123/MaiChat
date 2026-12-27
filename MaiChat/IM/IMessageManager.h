@@ -22,6 +22,9 @@ public:
                                          ValueCallback<bool> cb) const { unsupported(cb); }
     virtual void GetMessageReadReceipts(const std::vector<std::string>&,
                                         ValueCallback<std::vector<MessageReadReceipt>> cb) const { unsupported(cb); }
+    virtual void GetGroupMessageReaders(const std::string&, ValueCallback<GroupMessageReaders> cb) const {
+        unsupported(cb);
+    }
 
     static MessageDraft CreateTextMessage(std::string text) {
         MessageDraft draft;

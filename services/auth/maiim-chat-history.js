@@ -11,7 +11,7 @@ function chatHistory(db, now, groups) {
     CREATE INDEX IF NOT EXISTS maiim_chat_seen ON maiim_chat_reads(message,expires);
     CREATE INDEX IF NOT EXISTS maiim_chat_old_reads ON maiim_chat_reads(expires)`);
   const scope = "account_id=@account AND viewer IN ('ordinary','sent') AND expires>@at";
-  const locate=db.prepare(`SELECT rowid AS pos FROM maiim_pending WHERE ${scope}
+  const locate=db.prepare(`SELECT rowid AS pos,payload FROM maiim_pending WHERE ${scope}
     AND room=@room AND message_id=@id`);
   const page=db.prepare(`SELECT payload FROM maiim_pending WHERE ${scope} AND room=@room
     AND (@pos IS NULL OR rowid<@pos) ORDER BY rowid DESC LIMIT @limit`);
@@ -31,12 +31,23 @@ function chatHistory(db, now, groups) {
   const count=db.prepare(`SELECT count(*) AS read_count,MAX(at) AS read_at FROM maiim_chat_reads
     WHERE message=? AND expires>?`);
   const sent=db.prepare(`SELECT room FROM maiim_pending WHERE ${scope} AND viewer='sent' AND message_id=@id`);
+  // Only recipients who actually received this message can be listed. A
+  // later addition to the group must not appear as an unread recipient.
+  const audience=db.prepare(`SELECT p.account_id AS recipient,r.at AS read_at FROM maiim_pending p
+    LEFT JOIN maiim_chat_reads r ON r.reader=p.account_id AND r.message=p.message_id AND r.expires>@at
+    WHERE p.viewer='ordinary' AND p.room=@room AND p.message_id=@id AND p.expires>@at ORDER BY p.account_id`);
   const expire=db.prepare('DELETE FROM maiim_chat_reads WHERE expires<=?');
   const ok=body=>({statusCode:200,body});
   const bad=()=>({statusCode:400,body:{error:'Invalid conversation cursor'}});
   const allowed=async (row,user)=>!row.room.startsWith('group:') || (await groups(row.room.slice(6)))?.includes(user);
   return {
     sweep:()=>expire.run(now()),
+    matchesQuote(account,room,quote) {
+      const row=locate.get({account,room,id:quote.messageID,at:now()});
+      if (!row) return false;
+      const item=JSON.parse(row.payload);
+      return item.sender===quote.senderID && item.kind===quote.kind;
+    },
     room(action,body,account,room) {
       const args={account,room,at:now()};
       if (action==='mark-read') {
@@ -91,6 +102,19 @@ function chatHistory(db, now, groups) {
       }
       const more=!!next && next!==JSON.parse(rows.at(-1).payload).id;
       return ok({conversations,more,...(more?{next_cursor:next}:{})});
+    },
+    async groupReaders(id,account,user) {
+      const args={account,at:now(),id};
+      const source=sent.get(args);
+      if (!source?.room.startsWith('group:')) return bad();
+      const members=new Set(await groups(source.room.slice(6)));
+      if (!members.has(user)) return bad();
+      const read=[],unread=[];
+      for (const row of audience.all({at:args.at,id,room:source.room})) {
+        const recipient=row.recipient.slice('chat:'.length);
+        if (members.has(recipient)) (row.read_at===null?unread:read).push(recipient);
+      }
+      return ok({id,read,unread});
     },
     async receipts(ids,account,user) {
       const at=now(),receipts=[];

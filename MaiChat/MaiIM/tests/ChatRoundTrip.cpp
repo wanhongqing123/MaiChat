@@ -20,8 +20,38 @@ static ChatPost as(const std::string& user) {
         done(reply.at("statusCode"),reply.at("body").dump());
     };
 }
+static AccountRequest account(const std::string& user) {
+    return [user](std::string method,std::string path,std::string body,ChatReply done) {
+        CHECK((method=="GET")==body.empty());
+        const auto result=call(user,"account",{{"path",path},{"method",method},
+            {"data",body.empty()?J::object():J::parse(body)}});
+        done(result.at("statusCode"),result.at("body").dump());
+        done(500,"{}");
+    };
+}
 int main() {
     const auto alice=as("alice"), bob=as("bob");
+    unsigned changes=0;
+    auto unexpected=[](auto,const auto& e){throw std::runtime_error(e);};
+    ValueCallback<bool> changed{[&](bool ok){CHECK(ok);++changes;},unexpected};
+    FriendshipManager from(account("alice")),to(account("bob"));
+    std::string old;
+    for (bool accept:{false,true}) {
+        from.AddFriend("account_bob",changed);
+        std::string id;
+        to.GetFriendApplicationList({[&](const auto& rows){
+            CHECK(rows.size()==1 && rows.front().userID=="alice");
+            id=rows.front().requestID;
+        },unexpected});
+        CHECK(!id.empty() && id!=old);
+        to.DecideApplication(id,accept,changed);
+        old=id;
+    }
+    from.GetFriendList({[&](const auto& rows){
+        CHECK(rows.size()==1 && rows[0].userID=="bob" && rows[0].accountID=="account_bob");
+        ++changes;
+    },unexpected});
+    CHECK(changes==5);
     unsigned puts=0,gets=0,accepted=0;
     const std::string hash(64,'a');
     ChatTransfer transfer=[&](const std::string& method,const std::string& url,const std::string& path,
@@ -146,4 +176,38 @@ int main() {
     CHECK(queries==9);
     source.SendMessage(source.CreateTextMessage("team"),"",id,cb);
     CHECK(accepted==6 && call("bob","poll",J::object())["body"]["messages"][0]["group_id"]==id);
+    groups.GetGroupMemberList(id,{[&](const auto& users){
+        CHECK(users==std::vector<std::string>({"alice","bob"}));
+        ++queries;
+    },error});
+    speaker.SendMessage(recording,"",id,cb);
+    CHECK(accepted==7 && voicePuts==2);
+    const auto audioID=remote;
+    const auto room=call("bob","poll",J::object()).at("body").at("messages");
+    CHECK(room.size()==2 && room[1]["group_id"]==id && room[1]["id"]==audioID);
+    DownloadFile(bob,audio,room[1].dump(),"private/voice.m4a",[&](bool ok){CHECK(ok);++downloads;});
+    CHECK(voiceGets==2 && downloads==3);
+    target.SendMessage(target.CreateQuoteMessage(target.CreateTextMessage("ok"),{audioID,"alice","audio","voice"}),"",id,cb);
+    CHECK(accepted==8);
+    source.GetHistoryMessageList({"",id,"",3},{[&](const auto& page){
+        CHECK(page.items.size()==3 && page.items[0].content.quote && page.items[0].content.quote->messageID==audioID);
+        CHECK(page.items[1].groupID==id && page.items[1].content.sha256==digest);
+        ++queries;
+    },error});
+    target.SendMessageReadReceipts("",id,audioID,{[&](bool ok){CHECK(ok);++queries;},error});
+    source.GetMessageReadReceipts({audioID},{[&](const auto& items){
+        CHECK(items.size()==1 && items.front().readCount==1);
+        ++queries;
+    },error});
+    source.GetGroupMessageReaders(audioID,{[&](const auto& readers){
+        CHECK(readers.read==std::vector<std::string>({"bob"}) && readers.unread.empty());
+        ++queries;
+    },error});
+    groups.KickGroupMember(id,"bob",{[&](bool ok){CHECK(ok);++queries;},error});
+    DownloadFile(bob,audio,room[1].dump(),"private/voice.m4a",[&](bool ok){CHECK(!ok);++downloads;});
+    CHECK(queries==15 && voiceGets==2 && downloads==4);
+    from.DeleteFriend("account_bob",changed);
+    CHECK(changes==6);
+    CHECK(call("alice","send",{{"receiver","bob"},{"operation","removed"},{"kind","text"},{"content","no"}})
+          .at("statusCode")==403);
 }

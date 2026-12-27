@@ -3,6 +3,7 @@
 #include "../IM/IMessageManager.h"
 #include "../IM/IConversationManager.h"
 #include "../IM/IGroupManager.h"
+#include "../IM/IFriendshipManager.h"
 
 namespace MaiIM {
 // Keep existing SDK consumers source-compatible. Public types have one
@@ -25,6 +26,25 @@ using IM::GroupInfo;
 using ChatReply = std::function<void(int, std::string)>;
 using ChatPost = std::function<void(std::string, std::string, ChatReply)>;
 
+// The host sends method, relative path and body to the account service.
+// This transport must have the same login lifetime as the chat transport.
+using AccountRequest = std::function<void(std::string, std::string, std::string, ChatReply)>;
+class FriendshipManager final : public IM::IFriendshipManager {
+public:
+    using List = std::vector<IM::FriendInfo>;
+    explicit FriendshipManager(AccountRequest request, ValueCallback<List> observer = {})
+        : request_(std::move(request)), observer_(std::move(observer)) {}
+    void RefreshFriendList() const override { GetFriendList(observer_); }
+    void GetFriendList(ValueCallback<List> cb) const override;
+    void AddFriend(const std::string& account, ValueCallback<bool> cb) const override;
+    void DeleteFriend(const std::string& account, ValueCallback<bool> cb) const override;
+    void GetFriendApplicationList(ValueCallback<std::vector<IM::FriendApplication>> cb) const override;
+    void DecideApplication(const std::string& requestID, bool accept, ValueCallback<bool> cb) const override;
+private:
+    AccountRequest request_;
+    ValueCallback<List> observer_;
+};
+
 class MessageManager final : public IM::MessageManager {
 public:
     explicit MessageManager(Transport transport, ChatPost queries = {})
@@ -35,6 +55,7 @@ public:
                                  const std::string& through, ValueCallback<bool> callback) const override;
     void GetMessageReadReceipts(const std::vector<std::string>& ids,
                                 ValueCallback<std::vector<MessageReadReceipt>> callback) const override;
+    void GetGroupMessageReaders(const std::string& id, ValueCallback<IM::GroupMessageReaders> cb) const override;
 
 private:
     ChatPost queries_;
@@ -47,6 +68,9 @@ public:
     void GetJoinedGroupList(ValueCallback<std::vector<GroupInfo>> callback) const override;
     void CreateGroup(const std::string& name, const std::vector<std::string>& members,
                      const std::string& operation, ValueCallback<GroupInfo> callback) const override;
+    void GetGroupMemberList(const std::string& group, ValueCallback<std::vector<std::string>> cb) const override;
+    void KickGroupMember(const std::string& group, const std::string& member, ValueCallback<bool> cb) const override;
+    void QuitGroup(const std::string& group, ValueCallback<bool> cb) const override;
 private:
     ChatPost post_;
 };

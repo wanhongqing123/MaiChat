@@ -97,6 +97,9 @@ test('group read cursors are member specific and cannot be moved via another roo
   assert.equal((await call('bob','mark-read',{group_id:'team',through:group})).statusCode,200);
   const reads=await call('alice','receipts',{ids:[group]});
   assert.equal(reads.body.receipts[0].read_count,1);
+  assert.deepEqual((await call('alice','group-readers',{id:group})).body,{id:group,read:['bob'],unread:['eve']});
+  assert.equal((await call('alice','group-readers',{id:direct})).statusCode,400);
+  assert.equal((await call('bob','group-readers',{id:group})).statusCode,400);
   assert.equal((await call('eve','conversations')).body.conversations[0].unread,1);
   assert.equal((await call('other','history',{group_id:'team'})).statusCode,403);
 });
@@ -118,4 +121,67 @@ test('native group creation requires friends, is idempotent and never borrows an
   assert.equal((await call('bob','send',body)).statusCode,200);
   assert.equal((await call('alice','poll')).body.messages[0].group_id,group.body.group_id);
   assert.equal((await call('eve','poll')).body.messages.length,0);
+});
+
+test('group media and quotes stay in the original room, removal revokes the next read',async t=>{
+  const {call,objects}=setup(t);
+  const create={operation:'create',name:'Docs',members:['bob']};
+  const group_id=(await call('alice','create-group',create)).body.group_id;
+  const draft={...image,receiver:'',group_id};
+  const upload=await call('alice','upload',draft);
+  assert.equal(upload.statusCode,200);
+  const {file_id}=upload.body;
+  objects.set(file_id,27);
+  assert.equal((await call('alice','send',{...draft,group_id:'team',file_id})).statusCode,409);
+  const sent=await call('alice','send',{...draft,file_id});
+  assert.equal(sent.statusCode,200);
+  const quote={messageID:sent.body.id,senderID:'alice',kind:'image',digest:'photo.png'};
+  const answer={group_id,operation:'reply',kind:'text',content:'reply',quote};
+  assert.equal((await call('bob','send',{...answer,group_id:'team'})).statusCode,400);
+  assert.equal((await call('bob','send',{...answer,quote:{...quote,senderID:'bob'}})).statusCode,400);
+  assert.equal((await call('bob','send',answer)).statusCode,200);
+  assert.equal((await call('bob','download',{file_id})).statusCode,200);
+  assert.equal((await call('eve','download',{file_id})).statusCode,403);
+  assert.equal((await call('eve','group-members',{group_id})).statusCode,403);
+  assert.deepEqual((await call('bob','group-members',{group_id})).body.members,['alice','bob']);
+  assert.equal((await call('bob','remove-member',{group_id,member:'alice'})).statusCode,403);
+  assert.equal((await call('alice','leave-group',{group_id})).statusCode,403);
+  assert.equal((await call('alice','remove-member',{group_id,member:'bob'})).statusCode,200);
+  assert.equal((await call('bob','download',{file_id})).statusCode,403);
+  assert.equal((await call('bob','history',{group_id})).statusCode,403);
+  assert.equal((await call('bob','send',answer)).statusCode,403);
+  assert.equal((await call('bob','poll')).body.messages.length,0);
+  assert.equal((await call('alice','create-group',create)).body.member_count,1);
+});
+
+test('member exit is scoped to native groups, trial groups remain read only',async t=>{
+  const {call}=setup(t);
+  const group_id=(await call('alice','create-group',{operation:'new',name:'Test',members:['bob']})).body.group_id;
+  assert.equal((await call('bob','leave-group',{group_id:'team'})).statusCode,403);
+  assert.equal((await call('bob','leave-group',{group_id})).statusCode,200);
+  assert.equal((await call('bob','group-members',{group_id})).statusCode,403);
+  assert.equal((await call('bob','groups')).body.groups.length,1);
+});
+
+test('all group media formats retain metadata and independent read cursors on replay',async t=>{
+  const {call,objects}=setup(t);
+  for (const [kind,name] of [['file','doc.txt'],['image','p.png'],['video','movie.mp4'],['voice','voice.m4a']]) {
+    const attachment={kind,name,size:27,sha256:'a'.repeat(64)};
+    if (kind==='voice'||kind==='video') attachment.duration=7;
+    const draft={operation:kind,group_id:'team',kind,content:'',attachment};
+    const {file_id}=(await call('alice','upload',draft)).body;
+    assert.ok(file_id);
+    objects.set(file_id,27);
+    const result=await call('alice','send',{...draft,file_id});
+    assert.equal(result.statusCode,200);
+    assert.deepEqual(await call('alice','send',{...draft,file_id}),result);
+    const [last]=(await call('bob','history',{group_id:'team',count:1})).body.messages;
+    assert.deepEqual(last.attachment,attachment);
+    assert.equal(last.id,result.body.id);
+    await call('bob','mark-read',{group_id:'team',through:last.id});
+    assert.deepEqual((await call('alice','group-readers',{id:last.id})).body,
+      {id:last.id,read:['bob'],unread:['eve']});
+  }
+  assert.equal((await call('bob','unread')).body.unread,0);
+  assert.equal((await call('eve','unread')).body.unread,4);
 });
