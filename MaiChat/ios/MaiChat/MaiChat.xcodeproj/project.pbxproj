@@ -1461,7 +1461,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 18CB0E75ECDD174514CFF647 /* Pods-MaiChat.release.xcconfig */;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_APPICON_NAME = MaiZuoIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				HEADER_SEARCH_PATHS = (
@@ -1800,7 +1800,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 358BE40BF9DC97A7658AF28B /* Pods-MaiChat.debug.xcconfig */;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_APPICON_NAME = MaiZuoIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				HEADER_SEARCH_PATHS = (

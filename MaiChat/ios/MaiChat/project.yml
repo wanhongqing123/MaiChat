@@ -37,7 +37,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kongshang.maichat
         INFOPLIST_FILE: MaiChat/Info.plist
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_APPICON_NAME: MaiZuoIcon
         SWIFT_OBJC_BRIDGING_HEADER: MaiChat/MaiChat-Bridging-Header.h
         HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../../MaiAgent/third_party/curl/include
         OTHER_LDFLAGS: >-

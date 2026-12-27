@@ -4,7 +4,7 @@ import AppKit
 import Foundation
 
 let repo = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-let source = repo.appendingPathComponent("MaiChat/ios/MaiChat/MaiChat/Assets.xcassets/AppIcon.appiconset/AppIcon.png")
+let source = repo.appendingPathComponent("MaiChat/ios/MaiChat/MaiChat/Assets.xcassets/MaiZuoIcon.appiconset/AppIcon.png")
 let resources = repo.appendingPathComponent("MaiChat/desktop/resources")
 let original = try Data(contentsOf: source)
 guard let image = NSImage(data: original), let rep = image.representations.first,
