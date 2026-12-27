@@ -351,7 +351,8 @@ private struct StudioConversationView: View {
     // previews. Each attachment and final response gets its own identity.
     private var messages: [RemoteIMMessage] {
         var rows: [RemoteIMMessage] = []
-        func append(_ id: UUID, _ text: String, _ date: Date, _ file: StudioFile?, out: Bool = false) {
+        func append(_ id: UUID, _ text: String, _ date: Date, _ file: StudioFile?, out: Bool = false,
+                    card: String? = nil) {
             var photo: RemoteIMImageAttachment?
             var document: RemoteIMFileAttachment?
             var voice: RemoteIMVoiceAttachment?
@@ -370,6 +371,7 @@ private struct StudioConversationView: View {
             rows.append(.init(id: id, fromUserID: out ? "owner" : peer, toUserID: out ? peer : "owner",
                               text: text, mediaCaption: file == nil || text.isEmpty || voice != nil ? nil : text,
                               voiceAttachment: voice, imageAttachment: photo, fileAttachment: document,
+                              toolCard: card.flatMap { RemoteIMToolCard(canonicalJSON: $0) },
                               direction: out ? .outgoing : .incoming, status: out ? .sent : .received, createdAt: date))
         }
         for turn in inbox.turns[address] ?? [] {
@@ -386,7 +388,9 @@ private struct StudioConversationView: View {
                 let suffix = item.file == nil ? "\n" + (item.error ?? "正在下载 " + item.info.name) : ""
                 append(item.localID, item.text + suffix, item.date, item.file)
             }
-            for (id,text,date) in turn.publicReplies { append(id,text,date,nil) }
+            // The normal chat surface handles the same card as a Multi-AI Code reply.
+            let cards = turn.toolCards
+            for (id,text,date) in turn.publicReplies { append(id,text,date,nil,card:cards[id]) }
             if let result = turn.visibleResponse { append(turn.replyID, result, turn.replyDate ?? turn.date, nil) }
         }
         return rows.sorted { $0.createdAt < $1.createdAt }

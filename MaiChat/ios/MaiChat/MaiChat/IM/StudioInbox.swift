@@ -35,7 +35,7 @@ struct StudioRoster: Decodable, Sendable {
 @MainActor
 final class StudioInbox: ObservableObject {
     typealias Address = StudioSessionFrame.Address
-    // The SDK owns fragment validation, ordering and deduplication. The
+    // The workstation adapter owns fragment validation, ordering and deduplication. The
     // inbox persists that state with its authenticated input, including
     // parts which have arrived before a connection or process restart.
     struct Commentary: Codable {
@@ -43,6 +43,8 @@ final class StudioInbox: ObservableObject {
         let seq: Int
         let pieces: [String?]?
         let text: String?
+        // Optional for old archives. Only validated display summaries.
+        let toolCard: String?
     }
     struct CommentaryChange: Decodable {
         let entries: [Commentary]
@@ -79,11 +81,18 @@ final class StudioInbox: ObservableObject {
             let dates = items.map { min($0.2, replyDate ?? $0.2) }.sorted()
             return zip(items,dates).map { ($0.0.0,$0.0.1,$0.1) }
         }
-        mutating func mergeCommentary(_ event: String) -> Bool? {
+        var toolCards: [UUID:String] {
+            var cards: [UUID:String] = [:]
+            for item in commentary ?? [] {
+                if let card = item.toolCard, let stamp = stamps?[item.itemId] { cards[stamp.id] = card }
+            }
+            return cards
+        }
+        mutating func mergeCommentary(_ event: String, from address: Address) -> Bool? {
             guard let saved = try? JSONEncoder().encode(commentary ?? []),
-                  let raw = String(decoding:saved,as:UTF8.self).withCString({ maiim_studio_commentary($0,event) })
+                  let raw = String(decoding:saved,as:UTF8.self).withCString({ mai_studio_merge(address.device + "/" + address.session,address.session,id,$0,event) })
             else { return nil }
-            defer { maiim_free(raw) }
+            defer { mai_studio_merge_free(raw) }
             guard let update = try? JSONDecoder().decode(CommentaryChange.self,from:Data(String(cString:raw).utf8))
             else { return nil }
             commentary = update.entries
@@ -392,7 +401,7 @@ final class StudioInbox: ObservableObject {
 
     func storedProgress(_ frame: StudioSessionFrame) -> Bool {
         guard frame.kind == "progress", let data = try? JSONSerialization.jsonObject(with: Data(frame.text.utf8)) as? [String:Any],
-              data["state"] as? String == "commentary" else { return true }
+              data["state"] as? String == "commentary" || data["messageVersion"] != nil else { return true }
         // A failed write is retried for this exact device before acknowledging.
         return seen[frame.from]?.contains(frame.id) == true && save(frame.from.device)
     }
@@ -468,8 +477,8 @@ final class StudioInbox: ObservableObject {
         default:
             guard let key = frame.replyTo, let index = indexOf(key, a) else { return }
             if frame.kind == "progress", let data = try? JSONSerialization.jsonObject(with: Data(frame.text.utf8)) as? [String:Any],
-               data["state"] as? String == "commentary" {
-                guard var turn = turns[a]?[index], let complete = turn.mergeCommentary(frame.text) else { return }
+               data["state"] as? String == "commentary" || data["messageVersion"] != nil {
+                guard var turn = turns[a]?[index], let complete = turn.mergeCommentary(frame.text, from: a) else { return }
                 turns[a]?[index] = turn
                 if complete && visible != a { unread[a, default: 0] += 1 }
                 seen[a,default:[]].insert(frame.id)

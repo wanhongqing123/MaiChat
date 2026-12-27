@@ -867,7 +867,14 @@ final class MySettingsUITests: XCTestCase {
         }
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "不可展示工具原文")).firstMatch.exists)
         capture(app,"studio-commentary")
-        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "已完成")).firstMatch.exists)
+        // A tool may show completion. Delivery acknowledgements must stay hidden.
+        XCTAssertFalse(app.staticTexts["已完成"].exists)
+        let shell = app.descendants(matching: .any).matching(NSPredicate(format:"label CONTAINS %@", "Shell")).firstMatch
+        XCTAssertTrue(shell.waitForExistence(timeout: 4))
+        let first = app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "我先只读检查")).firstMatch
+        let next = app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "正在检查缓存")).firstMatch
+        XCTAssertLessThan(first.frame.midY, shell.frame.midY)
+        XCTAssertLessThan(shell.frame.midY, next.frame.midY)
         app.buttons["返回会话列表"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["studio-session-owned"].firstMatch.waitForExistence(timeout: 4))
         XCTAssertFalse(app.descendants(matching: .any)["studio-loading"].firstMatch.exists)

@@ -611,12 +611,16 @@ enum StudioContactUITest {
                 if request.text == "hello" {
                     try reply("progress", "owned", #"{"state":"commentary","itemId":"step1","seq":1,"text":"我先只读检查磁盘剩余空间。"}"#)
                     try reply("progress", "owned", #"{"state":"item","kind":"command","text":"不可展示工具原文"}"#)
-                    try reply("progress", "owned", #"{"state":"commentary","itemId":"step2","seq":2,"text":"缓存。","part":2,"parts":2}"#)
+                    // A validated public step separates text, even if replayed with another delivery ID.
+                    for _ in 0..<2 {
+                        try reply("progress", "owned", #"{"messageVersion":1,"sessionId":"owned","turnId":"\#(request.id)","id":"tool1","seq":2,"role":"assistant","created":0,"completed":0,"active":false,"parts":[{"kind":"tool","id":"tool1","created":0,"tool":"commandExecution","state":"completed"}]}"#)
+                    }
+                    try reply("progress", "owned", #"{"state":"commentary","itemId":"step2","seq":3,"text":"缓存。","part":2,"parts":2}"#)
                 }
                 try reply("result", "owned", "收到 " + request.text)
                 if request.text == "hello" {
                     for _ in 0..<2 {
-                        try reply("progress", "owned", #"{"state":"commentary","itemId":"step2","seq":2,"text":"正在检查","part":1,"parts":2}"#)
+                        try reply("progress", "owned", #"{"state":"commentary","itemId":"step2","seq":3,"text":"正在检查","part":1,"parts":2}"#)
                     }
                 }
             }

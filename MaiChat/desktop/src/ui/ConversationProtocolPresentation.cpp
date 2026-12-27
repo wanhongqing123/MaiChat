@@ -13,7 +13,8 @@ QString text(const std::string& value) {
 MaiConversationMessage projectImConversationMessage(const RemoteIMMessage& source) {
     MaiConversationMessage result;
     result.id = utf8(source.id);
-    result.role = MaiConversationRole::User;
+    result.role = source.origin == RemoteIMMessageOrigin::Machine || source.hasToolCard
+                      ? MaiConversationRole::Assistant : MaiConversationRole::User;
     result.direction = source.direction == RemoteIMMessageDirection::Outgoing ? MaiConversationDirection::Outgoing
                                                                               : MaiConversationDirection::Incoming;
     switch (source.status) {
@@ -25,11 +26,45 @@ MaiConversationMessage projectImConversationMessage(const RemoteIMMessage& sourc
     result.senderId = utf8(source.fromUserId);
     result.recipientId = utf8(source.toUserId);
     result.createdMillis = source.createdAtMillis;
-    if (!source.text.isEmpty()) {
-        MaiConversationPart body;
-        // IM has an atomic SDK message identity, not invented Agent part IDs.
-        body.text = utf8(source.text);
-        result.parts.push_back(std::move(body));
+    // One atomic IM row may contain a caption and one attachment. The
+    // attachment reference is resolved by the host, never a filesystem path.
+    const auto append = [&](MaiConversationPartKind kind) -> MaiConversationPart& {
+        auto& part = result.parts.emplace_back();
+        part.id = result.id;
+        part.createdMillis = result.createdMillis;
+        part.kind = kind;
+        return part;
+    };
+    if (source.hasToolCard && source.toolCardPresentation) {
+        const auto& card = *source.toolCardPresentation;
+        auto& tool = append(MaiConversationPartKind::Tool);
+        result.turnId = utf8(card.card["turnId"].toString());
+        tool.toolName = utf8(card.card["toolType"].toString());
+        const auto item = card.card["item"].toObject();
+        if (item["durationMs"].isDouble()) tool.durationMillis = item["durationMs"].toDouble();
+        if (item["exitCode"].isDouble()) tool.exitCode = item["exitCode"].toInt();
+        using State = MaiConversationToolState;
+        if (card.state == "completed") tool.toolState = State::Completed;
+        else if (card.state == "error") tool.toolState = State::Failed;
+        else if (card.state == "pending") tool.toolState = State::Pending;
+        else if (card.state == "running") tool.toolState = State::Running;
+        else if (card.state == "canceled" || card.state == "cancelled") tool.toolState = State::Canceled;
+    } else {
+        const auto caption = [&] {
+            if (!source.text.isEmpty()) append(MaiConversationPartKind::Text).text = utf8(source.text);
+        };
+        if (source.captionAbove) caption();
+        if (source.hasImage || source.hasVoice || source.hasVideo || source.hasFile) {
+            using Kind = MaiConversationPartKind;
+            auto& media = append(source.hasImage ? Kind::Image : source.hasVoice ? Kind::Audio :
+                                 source.hasVideo ? Kind::Video : Kind::File);
+            media.attachmentId = result.id;
+            if (!source.text.isEmpty()) media.id += ":media";
+            if (source.hasVoice) media.durationMillis = 1000.0 * source.voice.durationSeconds;
+            else if (source.hasVideo && source.video.durationSeconds > 0)
+                media.durationMillis = 1000.0 * source.video.durationSeconds;
+        }
+        if (!source.captionAbove) caption();
     }
     if (source.hasQuote && !source.quote.digest.isEmpty())
         result.quote =
@@ -59,8 +94,9 @@ ConversationMessageView::Presentation conversationProtocolPresentation(const Mai
     }
     // One actual fragment per shared row. Never concatenate across an
     // intervening tool/media item or manufacture another backend part ID.
-    result.message.text =
-        fragment && fragment->kind == MaiConversationPartKind::Text ? text(fragment->text) : QString();
+    if (!result.message.hasToolCard)
+        result.message.text =
+            fragment && fragment->kind == MaiConversationPartKind::Text ? text(fragment->text) : QString();
     if (source.quote)
         result.quote = ConversationMessageView::Quote{text(source.quote->messageId), text(source.quote->senderId),
                                                       text(source.quote->preview)};

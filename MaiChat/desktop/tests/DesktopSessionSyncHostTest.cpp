@@ -3775,8 +3775,12 @@ void DesktopSessionSyncHostTest::coordinatorSendsOnlyLiveChangesAfterRegistratio
     QTRY_VERIFY_WITH_TIMEOUT(!controller.agent().isBusy(sessionId.toStdString()), 3000);
     const auto history = controller.agent().listMessagesPage(sessionId.toStdString(), "", 100);
     QVERIFY(history.size() > 20);
-    // Drain any UI events queued before the coordinator was attached.
+    // Each queued controller event posts a second, ordered worker read.
+    // Drain both queues before measuring post-registration publications.
     QCoreApplication::processEvents();
+    auto drained = std::make_shared<std::atomic_bool>(false);
+    controller.readOnWorker(&controller, [](MaiAgent&) {}, [drained] { drained->store(true); });
+    QTRY_VERIFY_WITH_TIMEOUT(drained->load(), 5000);
     QSet<QString> published;
     DesktopSessionSyncCoordinator coordinator(
         [&](const QString& path, const QByteArray&, const QJsonObject& body,

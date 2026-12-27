@@ -1,5 +1,7 @@
 #pragma once
 
+#include "MaiConversationMessage.h"
+
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -37,48 +39,6 @@ struct MaiConversationCapabilities {
     bool toolDetails = false;
     bool modelSelection = false;
     bool permissionSettings = false;
-};
-
-enum class MaiConversationRole { User, Assistant, System };
-enum class MaiConversationDirection { Incoming, Outgoing };
-enum class MaiConversationDelivery { Sending, Sent, Received, Failed };
-enum class MaiConversationPartKind { Text, Reasoning, Tool, Image, Audio, Video, File };
-enum class MaiConversationToolState { Pending, Running, Completed, Failed, Canceled, Unknown };
-
-struct MaiConversationPart {
-    std::string id;
-    MaiConversationPartKind kind = MaiConversationPartKind::Text;
-    std::string text;
-    std::string toolName;
-    MaiConversationToolState toolState = MaiConversationToolState::Unknown;
-    // 媒体引用由来源适配器按当前权限解析；统一协议不向 UI 下发可直接访问的私有路径。
-    std::string attachmentId;
-    // Original execution facts only. Missing values must never imply success.
-    std::optional<double> durationMillis;
-    std::optional<int> exitCode;
-    // Identifies a read-only snapshot without embedding its output.
-    std::string detailRevision;
-};
-
-struct MaiConversationQuote {
-    std::string messageId;
-    std::string preview;
-    std::string senderId;
-};
-
-struct MaiConversationMessage {
-    std::string id;
-    std::string turnId;
-    MaiConversationRole role = MaiConversationRole::Assistant;
-    MaiConversationDirection direction = MaiConversationDirection::Incoming;
-    MaiConversationDelivery delivery = MaiConversationDelivery::Received;
-    std::string senderId;
-    std::string recipientId;
-    std::int64_t createdMillis = 0;
-    std::int64_t completedMillis = 0;
-    std::vector<MaiConversationPart> parts;
-    std::optional<MaiConversationQuote> quote;
-    bool imported = false;
 };
 
 struct MaiConversationSend {

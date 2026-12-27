@@ -1,5 +1,7 @@
 # Shared conversation protocol
 
+[Public display snapshots v1, adapter rules and fixtures](WIRE.md). The display codec has no transport dependency.
+
 Portable C++17 command/event types for IM, MaiAgent and Codex adapters. No Qt,
 IM SDK, Rust types, JSON DOM or source storage records appear in the common
 header. This module is being connected incrementally; it does not replace the
@@ -89,31 +91,12 @@ The authenticated adapter holds an `OwnerRelay` port for session settings
 and decisions. Raw Shell fields remain on the local port. Ordinary IM chats
 do not forward messages to an agent or receive automatic session replies.
 
-### Desktop friend access
+### Session access
 
-After a friend request is accepted, both parties can access each other's
-published session directories, including future sessions. Existing accepted
-friendships also qualify. The desktop prefetches newly added friends' catalogs
-without loading message bodies. Click the name in a direct chat to open the
-directory. It updates automatically, retaining the selected room and its draft.
-Removing a friend invalidates the room IDs and pending tickets. It leaves chat
-history, native threads and already accepted tasks intact.
-
-Session Sync carries the catalog, text history, pending approvals and
-non-secret single-field questions. IM carries an online custom element with
-either literal text or a typed session action. The receiving application
-claims a single-use ticket with the authenticated IM sender before using
-the owner's normal session handler. The claim determines the target even
-for lifecycle commands. Ordinary chat text has no execution semantics.
-
-A friend can continue or stop work, answer a question, decide an approval
-and change settings supported by the host. The owner's credentials stay
-on that device. Session policy applies to both parties. A change affects
-the original thread. Removing a friendship does not undo accepted work.
-
-The first client is desktop-only. It needs the corresponding account and
-Session Sync services. See the [service contract](../../services/auth/README.md#好友会话).
-No fallback to normal IM is allowed on an unsupported client.
+A normal friendship does not grant access to another account’s sessions.
+The old friend-session endpoints are disabled. Same-account sessions use the
+authenticated device directory. Separate opt-in relay grants are outside the
+display protocol. See the [account service contract](../../services/auth/README.md#好友会话).
 
 ### Local end-to-end regression
 
@@ -122,7 +105,7 @@ desktop build available, run the following from the repository root.
 
 ```sh
 cmake --build "$BUILD" --target desktop_codex_host_tools_test
-node MaiChat/desktop/tests/run_connector_session_sync.cjs "$BUILD/bin"
+node MaiChat/desktop/tests/run_connector_session_sync.cjs "$BUILD/bin" --same-account
 ```
 
 The runner starts the repository's Session Sync service with an in-memory

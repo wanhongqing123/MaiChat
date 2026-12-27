@@ -258,6 +258,8 @@ add_library(maichat_mobile STATIC
   MaiAppStorageBridge.cpp
   MaiLocalInference.cpp
   ../MaiIM/MaiIM.cpp
+  ../Conversation/MaiConversationWire.cpp
+  ../SessionIM/MaiStudioConversation.cpp
   ../Media/MaiGraphicsPresenter.cpp
   ../Media/MaiVideoPlayback.cpp
   ../Media/MaiVideoColorParameters.cpp

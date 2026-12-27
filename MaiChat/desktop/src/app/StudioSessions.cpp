@@ -1,5 +1,5 @@
 #include "im/AttachmentMetadata.h"
-#include "../../../MaiIM/MaiIMC.h"
+#include "../../../SessionIM/MaiStudioConversation.h"
 #include "app/StudioSessions.h"
 #include <QCryptographicHash>
 #include <QDir>
@@ -480,6 +480,12 @@ QList<RemoteIMMessage> StudioSessions::messages() const {
                 partial.origin=RemoteIMMessageOrigin::Machine;
                 partial.createdAtMillis=item["time"].toInteger(m.createdAtMillis);
                 partial.text=item["text"].toString();
+                // Only validated public summaries use the ordinary IM tool renderer.
+                partial.toolCardJson=item["toolCard"].toString();
+                if (!partial.toolCardJson.isEmpty()) {
+                    partial.toolCardPresentation=prepareRemoteIMToolCardPresentation(partial.toolCardJson);
+                    partial.hasToolCard=bool(partial.toolCardPresentation);
+                }
                 result.append(partial);
             }
             if (r["waitingForLongResult"].toBool()) {
@@ -633,12 +639,14 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
         return Outcome::Downloading;
     }
     auto request = rows[index].toObject();
-    if (kind=="progress" && QJsonDocument::fromJson(text.toUtf8()).object()["state"]=="commentary") {
+    const auto progress = kind=="progress" ? QJsonDocument::fromJson(text.toUtf8()).object() : QJsonObject{};
+    if (progress["state"]=="commentary" || progress.contains("messageVersion")) {
         const auto before=QJsonDocument(request["commentary"].toArray()).toJson(QJsonDocument::Compact);
-        auto* raw=maiim_studio_commentary(before.constData(),text.toUtf8().constData());
+        auto* raw=mai_studio_merge(k.toUtf8(),session.toUtf8(),reply.toUtf8(),
+                                     before.constData(),text.toUtf8());
         if (!raw) return Outcome::Retry;
         const auto step=QJsonDocument::fromJson(raw).object();
-        maiim_free(raw);
+        mai_studio_merge_free(raw);
         auto entries=step["entries"].toArray();
         const auto complete=step["completed"].toString();
         QString preview;

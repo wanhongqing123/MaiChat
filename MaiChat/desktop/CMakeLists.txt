@@ -589,6 +589,7 @@ add_library(remote_im_desktop_ui
   src/ui/LoginDialog.cpp
   src/ui/MainWindow.h
   src/app/StudioSessions.cpp
+  ../SessionIM/MaiStudioConversation.cpp
   src/app/StudioMaiIM.cpp
   src/app/StudioSessions.h
   src/ui/MainWindow.cpp
@@ -1005,7 +1006,7 @@ add_library(maichat_agent
   src/agent/AgentSessionList.cpp
 )
 include(../MaiIM/SessionClient.cmake)
-target_link_libraries(maichat_agent PRIVATE MaiIM::Sessions)
+target_link_libraries(maichat_agent PRIVATE MaiIM::Sessions maichat_conversation_maiagent)
 target_compile_features(maichat_agent PRIVATE c_std_11)
 target_link_libraries(maichat_agent PUBLIC maichat_shared_tool_service)
 # Keep DTO validation independent of Qt/the model host and usable by each native

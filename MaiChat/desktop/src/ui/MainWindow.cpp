@@ -8268,8 +8268,12 @@ void MainWindow::jumpToQuotedMessage(const QString &sdkMsgId) {
 QWidget* MainWindow::createMessageBubble(const RemoteIMMessage& message) {
     if (studioMode_) studioRenderedText_[message.id] = message.text;
     const auto projected = projectImConversationMessage(message);
+    // Prepared attachments already occupy this atomic IM row. Its caption
+    // can follow the media in the protocol and still needs to be displayed.
+    const auto caption = std::find_if(projected.parts.begin(), projected.parts.end(),
+        [](const auto& part) { return part.kind == MaiConversationPartKind::Text; });
     auto presentation = conversationProtocolPresentation(projected,
-        projected.parts.empty() ? nullptr : &projected.parts.front(), message, messageTimeText(message));
+        caption == projected.parts.end() ? nullptr : &*caption, message, messageTimeText(message));
     presentation.toolCard = message.toolCardPresentation;
     presentation.toolExpanded = expandedToolCards_.value(message.id, false);
     if (message.hasQuote && !message.quote.digest.isEmpty())

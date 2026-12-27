@@ -1,4 +1,4 @@
-#include "agent/DesktopConversationToolState.h"
+#include "agent/DesktopSessionMessage.h"
 #include "agent/DesktopCodexSyncHost.h"
 #include "agent/DesktopCodexBackend.h"
 #include "agent/DesktopSessionSyncCoordinator.h"
@@ -75,42 +75,55 @@ QJsonObject detailResult(const QJsonObject& envelope, QJsonObject result) {
 
 QJsonObject messageJson(const QString& thread, const MaiConversationMessage& message) {
     const QString id = displayId(message);
-    QJsonArray parts;
-    for (const auto& part : message.parts) {
-        QJsonObject entry{{"id", id}, {"created", qint64(message.createdMillis)}};
-        if (part.kind == MaiConversationPartKind::Text) {
-            entry.insert("kind", "text");
-            entry.insert("text", text(part.text));
-        } else if (part.kind == MaiConversationPartKind::Tool) {
-            entry.insert("kind", "tool");
-            entry.insert("tool", text(part.toolName));
-            const bool shell = thread.startsWith("hcx_") && (part.toolName == "commandExecution" || part.toolName == "fileChange") &&
-                               !part.detailRevision.empty();
-            entry.insert("detailsAvailable", shell);
-            if (shell) {
-                entry.insert("text", text(part.text));
-                entry.insert("detailRevision", text(part.detailRevision));
-            }
-            entry.insert("state", desktopConversationToolState(part.toolState));
-        } else continue;  // Never publish reasoning, paths or tool output.
-        parts.append(entry);
+    // Never export local turn/item composite paths. Maintain the old
+    // sortable remote identity and the exact part key used for lazy reads.
+    MaiConversationMessage visible;
+    visible.id = id.toStdString();
+    visible.role = message.role;
+    visible.turnId = message.turnId;
+    visible.createdMillis = message.createdMillis;
+    visible.completedMillis = message.completedMillis;
+    visible.imported = message.imported;
+    int images = 0;
+    for (auto part : message.parts) {
+        if (part.modelDraft) continue;
+        if (part.kind == MaiConversationPartKind::Image && part.attachmentId.rfind("local-image-", 0) == 0)
+            ++images;
+        if (part.kind != MaiConversationPartKind::Text && part.kind != MaiConversationPartKind::Tool) continue;
+        part.createdMillis = message.createdMillis;
+        part.id = visible.id;
+        if (!visible.parts.empty()) part.id += "_" + std::to_string(visible.parts.size());
+        visible.parts.push_back(std::move(part));
     }
-    // The owner's local image key is never an authenticated remote attachment.
-    // Keep a readable fallback on viewers without sending local IDs or paths.
-    const auto images = std::count_if(message.parts.begin(), message.parts.end(), [](const auto& part) {
-        return part.kind == MaiConversationPartKind::Image && part.attachmentId.rfind("local-image-", 0) == 0;
-    });
     if (images && message.role == MaiConversationRole::User) {
-        auto caption = parts.isEmpty() ? QJsonObject{{"id", id}, {"kind", "text"}} : parts.first().toObject();
-        const auto body = caption["text"].toString();
-        caption["text"] = QStringLiteral("[图片 × %1]").arg(images) + (body.isEmpty() ? QString() : "\n" + body);
-        parts = QJsonArray{caption};
+        if (visible.parts.empty()) {
+            MaiConversationPart caption;
+            caption.id = visible.id;
+            visible.parts.push_back(std::move(caption));
+        }
+        auto& body = visible.parts.front().text;
+        body = QStringLiteral("[图片 × %1]").arg(images).toStdString() + (body.empty() ? "" : "\n" + body);
     }
-    if (parts.isEmpty()) return {};
-    // Session viewers must compare the real turn, not the sortable row ID.
-    return {{"id", id}, {"sessionId", thread}, {"turnId", text(message.turnId)}, {"role", message.role == MaiConversationRole::User ? "user" : "assistant"},
-            {"created", qint64(message.createdMillis)}, {"completed", qint64(message.completedMillis)},
-            {"active", message.role != MaiConversationRole::User && message.completedMillis == 0}, {"parts", parts}};
+    const bool active = message.role != MaiConversationRole::User && message.completedMillis == 0;
+    auto row = desktopSessionMessage(thread, visible, active);
+    if (row.isEmpty()) return {};
+    auto parts = row.value("parts").toArray();
+    for (int i = 0; i < parts.size(); ++i) {
+        const auto& part = visible.parts[i];
+        if (part.kind != MaiConversationPartKind::Tool) continue;
+        auto entry = parts[i].toObject();
+        // Existing owner-only detail grants are not public display fields.
+        const bool shell = thread.startsWith("hcx_") && !part.detailRevision.empty() &&
+                           (part.toolName == "commandExecution" || part.toolName == "fileChange");
+        entry.insert("detailsAvailable", shell);
+        if (shell) {
+            entry.insert("text", text(part.text));
+            entry.insert("detailRevision", text(part.detailRevision));
+        }
+        parts[i] = entry;
+    }
+    row["parts"] = parts;
+    return row;
 }
 
 // Publish ordinary text rows so older viewers can still read the pieces.

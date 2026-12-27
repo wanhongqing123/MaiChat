@@ -3,6 +3,7 @@
 #include "MaiAgentConversationProjection.h"
 #include "MaiCodexConversationProjection.h"
 #include "MaiMessage.h"
+#include "MaiConversationWire.h"
 #include "markdown/MarkdownLabel.h"
 #include "ui/ConversationSourceView.h"
 #include "ui/ComposerTextEdit.h"
@@ -18,11 +19,39 @@ class ConversationProtocolIntegrationTest final : public QObject {
     Q_OBJECT
 private slots:
     void toolStatesSurviveRemoteProjection();
+    void imCaptionAndMachineCardUsePublicParts();
     void failureWithoutUserItemReleasesOnlyBoundInput();
     void usageAndFailureMetadataBelongToTheOriginalThread();
     void allThreeSourcesUseOneProtocolAndOneConcreteRow();
     void localPictureReplayUsesTypedKeysOnly();
 };
+void ConversationProtocolIntegrationTest::imCaptionAndMachineCardUsePublicParts() {
+    RemoteIMMessage im;
+    im.id = "photo";
+    im.text = "caption";
+    im.hasImage = true;
+    im.image.localPath = "/private/image";
+    for (bool above : {true,false}) {
+        im.captionAbove = above;
+        const auto message = projectImConversationMessage(im);
+        const auto bytes = MaiConversation::EncodeConversation("room", {message});
+        QVERIFY(bytes.find("/private") == std::string::npos);
+        auto replay = MaiConversation::DecodeConversation("room", bytes);
+        QVERIFY(replay && replay->message.parts.size()==2);
+        QCOMPARE(replay->message.parts[above?0:1].text,std::string("caption"));
+        QCOMPARE(replay->message.parts[above?1:0].kind,MaiConversationPartKind::Image);
+    }
+    im.hasImage = false;
+    im.hasToolCard = true;
+    im.toolCardPresentation = prepareRemoteIMToolCardPresentation(
+        R"({"turnId":"t","toolType":"commandExecution","phase":"failed","item":{"command":"private","exitCode":1}})");
+    const auto message = projectImConversationMessage(im);
+    QCOMPARE(message.role,MaiConversationRole::Assistant);
+    QCOMPARE(message.parts.front().toolState,MaiConversationToolState::Failed);
+    const auto wire = MaiConversation::EncodeConversation("room",{message});
+    QVERIFY(!wire.empty() && wire.find("private")==std::string::npos);
+}
+
 void ConversationProtocolIntegrationTest::toolStatesSurviveRemoteProjection() {
     using State = MaiConversationToolState;
     QCOMPARE(desktopConversationToolState(State::Pending), QString("pending"));

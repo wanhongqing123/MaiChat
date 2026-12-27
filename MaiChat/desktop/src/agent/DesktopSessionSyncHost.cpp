@@ -1,5 +1,7 @@
 // 文件作用：桌面端跨设备 Session 的本机读取与操作入口；网络投递由外层负责。
 #include "agent/DesktopSessionSyncHost.h"
+#include "agent/DesktopSessionMessage.h"
+#include "MaiAgentConversationProjection.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -75,17 +77,15 @@ QString curlFailureSummary(const std::string& error) {
     return QStringLiteral("curl 失败（错误码 %1）：%2").arg(code).arg(reason);
 }
 
-QJsonObject serializePart(const MaiMessagePart& part) {
-    QJsonObject value{{QStringLiteral("id"), text(part.id)}, {QStringLiteral("created"), double(part.created)}};
-    if (const auto* body = std::get_if<MaiTextPart>(&part.body)) {
-        value.insert(QStringLiteral("kind"), QStringLiteral("text"));
-        value.insert(QStringLiteral("text"), text(body->text));
-    } else if (std::holds_alternative<MaiReasoningPart>(part.body)) {
+// The owner transport may add authorized lazy-read metadata to public
+// parts. Reasoning is a content-free legacy marker, never a continuation.
+QJsonObject ownerPart(const MaiMessagePart& part, QJsonObject value) {
+    if (value.isEmpty()) {
+        value = {{"id",text(part.id)},{"created",double(part.created)}};
+    }
+    if (std::holds_alternative<MaiReasoningPart>(part.body)) {
         value.insert(QStringLiteral("kind"), QStringLiteral("reasoning"));
     } else if (const auto* body = std::get_if<MaiToolPart>(&part.body)) {
-        value.insert(QStringLiteral("kind"), QStringLiteral("tool"));
-        value.insert(QStringLiteral("tool"), text(body->tool));
-        value.insert(QStringLiteral("state"), QString::fromLatin1(maiToolStateToString(body->state)));
         if (body->tool != "question") {
             // Only a revision is broadcast. Large or sensitive stored fields
             // are read explicitly for this owner/message/part when expanded.
@@ -108,15 +108,11 @@ QJsonObject serializePart(const MaiMessagePart& part) {
             if (!summary.isEmpty()) value.insert(QStringLiteral("error"), summary);
         }
     } else if (const auto* body = std::get_if<MaiImagePart>(&part.body)) {
-        value.insert(QStringLiteral("kind"), QStringLiteral("image"));
         value.insert(QStringLiteral("mimeType"), text(body->mimeType));
         value.insert(QStringLiteral("filename"), QFileInfo(text(body->path)).fileName());
-        value.insert(QStringLiteral("remotePartId"), text(part.id));
     } else if (const auto* body = std::get_if<MaiVideoPart>(&part.body)) {
-        value.insert(QStringLiteral("kind"), QStringLiteral("video"));
         value.insert(QStringLiteral("mimeType"), text(body->mimeType));
         value.insert(QStringLiteral("filename"), QFileInfo(text(body->path)).fileName());
-        value.insert(QStringLiteral("remotePartId"), text(part.id));
     } else if (const auto* body = std::get_if<MaiQuotePart>(&part.body)) {
         value.insert(QStringLiteral("kind"), QStringLiteral("quote"));
         value.insert(QStringLiteral("messageId"), text(body->messageId));
@@ -160,12 +156,32 @@ QJsonObject serializeMessage(const MaiMessage& message, bool busy, const std::st
     QJsonArray parts;
     const auto history = maiProjectIMHistoryForDisplay(message);
     if (history.state == MaiIMHistoryDisplayState::NotImported) {
+        auto snapshot = maiProjectAgentConversationMessage(message);
+        // Quote location belongs to the original ordered owner parts. Old
+        // mobile viewers read it there instead of the public quote field.
+        snapshot.quote.reset();
+        const bool active = busy && message.isInProgress();
+        auto row = desktopSessionMessage(text(sessionId), std::move(snapshot), active);
+        QHash<QString, QJsonObject> byId;
+        // Reading a missing key with non-const operator[] inserts it and
+        // would turn a draft-only snapshot into an anonymous parts-only row.
+        for (const auto& value : row.value("parts").toArray()) {
+            const auto part = value.toObject();
+            byId.insert(part["id"].toString(), part);
+        }
         for (const auto& part : message.parts) {
             if (part.modelDraft) continue;
             const auto* reasoning = std::get_if<MaiReasoningPart>(&part.body);
             // 空文本续接载体只留在模型 owner 的存储中，不生成远端空思考卡。
             if (reasoning && reasoning->continuation && reasoning->text.empty()) continue;
-            parts.append(serializePart(part));
+            const auto base = byId.value(text(part.id));
+            if (base.isEmpty() && !reasoning && !std::holds_alternative<MaiQuotePart>(part.body))
+                return failure("invalid_session_message");
+            parts.append(ownerPart(part, base));
+        }
+        if (!row.isEmpty()) {
+            row["parts"] = parts;
+            return row;
         }
     } else {
         // These snapshots feed UI only, never MaiContextBuilder. Collapse even

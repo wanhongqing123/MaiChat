@@ -26,6 +26,8 @@ MaiConversationMessage maiProjectAgentConversationMessage(const MaiMessage& mess
         }
         MaiConversationPart part;
         part.id = source.id;
+        part.createdMillis = source.created;
+        part.modelDraft = source.modelDraft;
         std::visit(
             [&](const auto& body) {
                 using Body = std::decay_t<decltype(body)>;

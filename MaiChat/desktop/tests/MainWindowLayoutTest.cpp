@@ -1,4 +1,5 @@
 #include <QPainter>
+#include "../../Conversation/MaiConversationWire.h"
 #include "ui/DesktopStorageDialog.h"
 #include <QProcess>
 #include "agent/DesktopCodexBackend.h"
@@ -582,6 +583,21 @@ void MainWindowLayoutTest::studioMaiIMUsesInstalledRouteAndAck() {
             };
             if(sent["kind"]=="list"){push("session","room","Design");push("end","catalog","done");}
             else {push("receipt","room","ok");push("result","room","finished");}
+            if (sent["text"] == "step-replay") {
+                // The real SDK sees opaque progress frames. The application
+                // binds the request and folds a duplicated step after result.
+                MaiConversationMessage message;
+                message.id = "step";
+                message.turnId = sent["id"].toString().toStdString();
+                MaiConversationPart part;
+                part.id = message.id;
+                part.text = "public step";
+                message.parts.push_back(part);
+                const auto bytes = MaiConversation::EncodeConversation("room", {message, false, 1});
+                QVERIFY(!bytes.empty());
+                push("progress", "room", bytes.c_str());
+                push("progress", "room", bytes.c_str());
+            }
             // The host has received this request. Lose the response and
             // hold both events until the sender observes the timeout.
             if (sent["text"] == "lost-response") {
@@ -633,6 +649,11 @@ void MainWindowLayoutTest::studioMaiIMUsesInstalledRouteAndAck() {
     QCOMPARE(studio.messages().size(), 6);
     QCOMPARE(studio.messages().at(4).text, QStringLiteral("lost-response"));
     QCOMPARE(sends, sentBefore + 1);
+    QVERIFY(studio.send("step-replay", {}, false).isEmpty());
+    QTRY_COMPARE_WITH_TIMEOUT(acked, 12, 8000);
+    QCOMPARE(studio.messages().size(), 9);
+    QCOMPARE(studio.messages().at(7).text, QStringLiteral("public step"));
+    QCOMPARE(studio.messages().last().text, QStringLiteral("finished"));
     QVERIFY(legacy.last.isEmpty());
 }
 
@@ -862,17 +883,24 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
             const auto progress=[&](QString text) {
                 fixture->receive("progress","fixture",text,request,"ms_win","win1");
             };
-            progress(R"({"state":"commentary","itemId":"two","seq":2,"text":"存。","part":2,"parts":2})");
+            progress(R"({"state":"commentary","itemId":"two","seq":3,"text":"存。","part":2,"parts":2})");
             progress(R"({"state":"item","kind":"command","text":"hidden"})");
             QCOMPARE(studio->messages().size(),2);
             fixture->receive("result","fixture","处理结果",request,"ms_win","win1");
-            progress(R"({"state":"commentary","itemId":"two","seq":2,"text":"检查缓","part":1,"parts":2})");
+            progress(R"({"state":"commentary","itemId":"two","seq":3,"text":"检查缓","part":1,"parts":2})");
             progress(R"({"state":"commentary","itemId":"one","seq":1,"text":"只读检查。"})");
             progress(R"({"state":"commentary","itemId":"one","seq":1,"text":"只读检查。"})");
+            // A completed step delivered after the result has one stable
+            // position between its neighboring public text messages.
+            const auto tool = QString::fromLatin1(R"({"messageVersion":1,"sessionId":"fixture","id":"shell","turnId":"%1","role":"assistant","seq":2,"active":false,"created":0,"completed":0,"parts":[{"kind":"tool","tool":"commandExecution","state":"completed","id":"shell","created":0}]})").arg(request);
+            progress(tool);
+            progress(tool);
             const auto projected=studio->messages();
-            QCOMPARE(projected.size(),5);
+            QCOMPARE(projected.size(),6);
             QCOMPARE(projected[1].text,QStringLiteral("只读检查。"));
-            QCOMPARE(projected[2].text,QStringLiteral("检查缓存。"));
+            QVERIFY(projected[2].hasToolCard);
+            QCOMPARE(projected[2].toolCardPresentation->toolName,QStringLiteral("Shell"));
+            QCOMPARE(projected[3].text,QStringLiteral("检查缓存。"));
             QCOMPARE(projected.last().text,QStringLiteral("处理结果"));
             QTest::qWait(150);
             if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/commentary.png"));

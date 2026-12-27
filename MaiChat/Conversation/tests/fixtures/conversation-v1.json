@@ -1,0 +1,17 @@
+{
+  "messageVersion": 1, "sessionId": "owned-room", "turnId": "turn-1", "id": "reply",
+  "role": "assistant", "seq": 1, "created": 100, "completed": 200, "active": false,
+  "parts": [
+    {"id": "intro", "kind": "text", "created": 100, "text": "First 🔍\n"},
+    {"id": "cmd1", "kind": "tool", "created": 110, "tool": "commandExecution", "state": "completed", "durationMs": 0, "exitCode": 0},
+    {"id": "cmd2", "kind": "tool", "created": 120, "tool": "commandExecution", "state": "unknown"},
+    {"id": "update", "kind": "text", "created": 130, "text": "Next"},
+    {"id": "cmd3", "kind": "tool", "created": 140, "tool": "commandExecution", "state": "error", "exitCode": 1},
+    {"id": "photo", "kind": "image", "created": 150, "remotePartId": "asset1"},
+    {"id": "voice", "kind": "audio", "created": 160, "remotePartId": "asset2", "durationMs": 7100},
+    {"id": "clip", "kind": "video", "created": 170, "remotePartId": "asset3"},
+    {"id": "doc", "kind": "file", "created": 180, "remotePartId": "asset4"},
+    {"id": "answer", "kind": "text", "created": 190, "text": "Done"}
+  ],
+  "quote": {"messageId":"original","preview":"Question"}
+}
