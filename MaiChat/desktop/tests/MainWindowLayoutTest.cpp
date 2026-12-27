@@ -3677,9 +3677,13 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
                 auto* popup = QApplication::activePopupWidget();
                 if (!popup) return;
                 const auto actions = popup->findChildren<QToolButton*>();
-                captured = popup->objectName() == "connectorCommandPopup" && actions.size() == 12;
-                for (const auto* button : actions)
-                    captured &= !button->text().contains("/permissions");
+                // Permissions live under More and file changes are presented
+                // by the tool card. Assert the actual remaining menu entries.
+                QStringList offered;
+                for (const auto* button : actions) offered << button->text().section(' ', 0, 0);
+                const QStringList expected{"/status", "/plan", "/build", "/models", "/model", "/goal",
+                                           "/btw", "/interrupt", "/compact", "/clear", "/help"};
+                captured = popup->objectName() == "connectorCommandPopup" && offered == expected;
                 if (!shot.isEmpty()) captured &= popup->grab().save(shot + ".commands.png");
                 popup->close();
             });

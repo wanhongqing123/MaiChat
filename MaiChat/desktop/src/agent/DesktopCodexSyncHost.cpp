@@ -475,8 +475,8 @@ void DesktopCodexSyncHost::relayEvent(const QString& room, MaiConversationEvent 
 
 void DesktopCodexSyncHost::disconnected() {
     publishing_ = refresh_ = false;
-    // A fresh login needs a complete first page, even for rows that were
-    // already delivered live to the preceding connection.
+    // Reconnect publishes the current room state. Previously delivered rows
+    // stay in the viewer's timeline and must not be uploaded as new events.
     for (auto& room : rooms_) {
         room.dirty.clear();
         room.textChunks.clear();

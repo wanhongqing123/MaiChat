@@ -29,6 +29,17 @@ int fixture() {
     const QJsonObject legacy{{"id","unknown"},{"preview","MaiChat connection test"}};
     const QJsonObject similar{{"id","similar"},{"originator","maichat_connector_other"}};
     const QJsonObject turn{{"id", "real-turn"}, {"status", "inProgress"}, {"startedAt", 1700000000}};
+    const auto shellSample = [](bool completed) {
+        QJsonObject item{{"id","git-call"},{"type","commandExecution"},{"status","inProgress"},
+                         {"command","git rev-parse --show-toplevel\ngit branch --show-current"},{"cwd","/work/project"}};
+        if (completed) {
+            item["status"] = "completed";
+            item["aggregatedOutput"] = "/work/project\nmain\n";
+            item["exitCode"] = 0;
+            item["durationMs"] = 100;
+        }
+        return item;
+    };
     const bool localReport = qEnvironmentVariableIsSet("MAICHAT_TEST_STATUS_ACCOUNT");
     const QString authMode = qEnvironmentVariable("MAICHAT_CONNECTOR_LOGIN_TEST");
     bool signedIn = authMode.isEmpty() || authMode == "wrong-home";
@@ -151,12 +162,8 @@ int fixture() {
             QJsonObject item{{"id", "prev"}, {"type", "agentMessage"}, {"text", "saved answer"}};
             QJsonObject old{
                 {"id", "older"}, {"status", "completed"}, {"items", QJsonArray{item}}, {"startedAt", 1699999000}};
-            if (qEnvironmentVariableIsSet("MAICHAT_HOST_SHELL_SAMPLE")) {
-                QJsonObject shell{{"id","git-call"},{"type","commandExecution"},{"status","completed"},
-                    {"command","git rev-parse --show-toplevel\ngit branch --show-current"},
-                    {"cwd","/work/project"},{"aggregatedOutput","/work/project\nmain\n"},{"exitCode",0},{"durationMs",100}};
-                old.insert("items",QJsonArray{item,shell});
-            }
+            if (qEnvironmentVariableIsSet("MAICHAT_HOST_SHELL_SAMPLE"))
+                old.insert("items", QJsonArray{item, shellSample(true)});
             if (p["cursor"] == "opaque")
                 reply({{"data", QJsonArray{}}});
             else
@@ -184,6 +191,12 @@ int fixture() {
                              {"id", "user"},
                              {"content", p["input"]}};
             notify("item/completed", {{"item", user}});
+            // A newly subscribed viewer can only see work from a live turn.
+            // Leave the older, local-only answer in thread/turns/list.
+            if (qEnvironmentVariableIsSet("MAICHAT_HOST_LIVE_SHELL_SAMPLE")) {
+                notify("item/started", {{"item",shellSample(false)}});
+                notify("item/completed", {{"item",shellSample(true)}});
+            }
             const QJsonObject ai{{"type", "agentMessage"}, {"id", "assistant"}, {"text", ""}};
             notify("item/started", {{"item", ai}});
             notify("item/agentMessage/delta", {{"itemId", "assistant"}, {"delta", other ? "stream B" : "stream"}});

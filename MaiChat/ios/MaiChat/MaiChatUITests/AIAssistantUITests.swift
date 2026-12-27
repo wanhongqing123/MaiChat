@@ -4757,6 +4757,11 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertTrue(stop.waitForExistence(timeout: 5))
         stop.tap()
         XCTAssertTrue(approve.waitForNonExistence(timeout: 10))
+        // The approval disappearing alone also passed when the Mac reported
+        // the interrupted tool as a failure. Verify both turns independently.
+        let stopped = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "内置工具调用 1 次 · 已取消")).firstMatch
+        XCTAssertTrue(stopped.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "内置工具调用 1 次 · 已完成")).firstMatch.exists)
         XCTAssertTrue(answer.exists)
         app.buttons["对话列表"].tap()
         let menuButton = app.buttons.matching(NSPredicate(format:

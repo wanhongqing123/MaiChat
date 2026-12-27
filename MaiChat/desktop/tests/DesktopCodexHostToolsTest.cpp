@@ -2,6 +2,7 @@
 #include "connector/HostCodexSource.h"
 #include "connector/HostCodexTools.h"
 #include "MaiSessionSchedule.h"
+#include "MaiSessionTimeline.h"
 #include <QSettings>
 #include <QTimer>
 #include "agent/DesktopSessionSyncChannel.h"
@@ -1160,6 +1161,10 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         // The mobile protocol goes through the ordinary coordinator; only
         // account transport, local model and the recipient are owned fixtures.
         QHash<QString, QJsonObject> results, rooms, messages;
+        // The viewer persists delivered messages independently of the owner.
+        // Count network rows separately so a replay cannot pass as local history.
+        const auto viewerPath = fixture.database.filePath("viewer.sqlite").toStdString();
+        int sentRows = 0;
         QSet<QString> listed;
         QString friendTarget;
         QJsonObject friendResponse;
@@ -1197,6 +1202,11 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
                     const auto thread = body.value("session_id").toString();
                     QVERIFY(listed.contains(thread));
                     rooms.insert(thread, body);
+                    if (mode == "sync" && !body.value("messages").toArray().isEmpty()) {
+                        auto page = nlohmann::json::parse(QJsonDocument(body).toJson(QJsonDocument::Compact).toStdString());
+                        QVERIFY(MaiSessionTimeline(viewerPath).apply(thread.toStdString(), page));
+                        sentRows += body.value("messages").toArray().size();
+                    }
                     for (const auto& row : body.value("messages").toArray())
                         messages.insert(row.toObject().value("id").toString(), row.toObject());
                 }
@@ -1236,11 +1246,11 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
 #endif
                 ;
             QVERIFY(QFileInfo::exists(exe));
-            qputenv("MAICHAT_HOST_SHELL_SAMPLE", "1");
+            qputenv("MAICHAT_HOST_LIVE_SHELL_SAMPLE", "1");
             HostCodexConnection host("owned-account");
             QSignalSpy catalog(&host, &HostCodexConnection::catalogPage);
             host.connectHost(exe,false);
-            qunsetenv("MAICHAT_HOST_SHELL_SAMPLE");
+            qunsetenv("MAICHAT_HOST_LIVE_SHELL_SAMPLE");
             QTRY_VERIFY(!catalog.empty());
             host.selectThread("host-thread");
             QTRY_VERIFY(host.session("host-thread"));
@@ -1266,7 +1276,8 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             QVERIFY(!host.releaseIdleThread("host-thread"));
             QTRY_VERIFY(listed.contains(shared) && listed.contains(id));
             QCOMPARE(listed.size(), 2);
-            QTRY_VERIFY_WITH_TIMEOUT(!rooms.value(shared)["messages"].toArray().isEmpty(), 5000);
+            QTRY_VERIFY(rooms.contains(shared));
+            QVERIFY(messages.isEmpty());
             QCOMPARE(localPages, 0);
             const QJsonObject prompt{{"action", "prompt"}, {"requestId", "trusted-input"}, {"text", "remote text"}};
             auto offline = issue(shared, prompt);
@@ -1276,13 +1287,26 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
                                             {"login_session_id", "phone"},
                                             {"device_id", "owned-mobile"},
                                             {"online", true}}});
+            QCOMPARE(visibleInputs, 0);
+            const auto first = issue(shared, prompt);
+            QTRY_VERIFY_WITH_TIMEOUT(results.contains(first), 5000);
+            QVERIFY(results[first]["ok"].toBool());
+            QTRY_COMPARE(approvals, 1);
+            QCOMPARE(visibleInputs, 1);
+            QCOMPARE(receipts, 0);
+            QTRY_VERIFY(messages.contains(results[first]["user_message_id"].toString()));
             // The phone gets a compact label, then reads each field using
             // only the opaque IDs from its published row.
-            QJsonObject shell;
-            for (const auto& row : std::as_const(messages)) {
-                if (row["sessionId"] == shared &&
-                    row["parts"].toArray().at(0).toObject()["tool"] == "commandExecution") shell = row;
-            }
+            const auto completedShell = [&]() -> QJsonObject {
+                for (const auto& row : std::as_const(messages)) {
+                    const auto part = row["parts"].toArray().at(0).toObject();
+                    if (row["sessionId"] == shared && part["tool"] == "commandExecution" &&
+                        part["state"] == "completed") return row;
+                }
+                return {};
+            };
+            QTRY_VERIFY(!completedShell().isEmpty());
+            const auto shell = completedShell();
             const auto part = shell["parts"].toArray().at(0).toObject();
             QVERIFY(part["detailsAvailable"].toBool());
             QVERIFY(part["text"].toString().contains("git branch --show-current"));
@@ -1330,14 +1354,6 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             const auto wrong = issue(shared, query);
             QTRY_VERIFY(results.contains(wrong));
             QVERIFY(!results[wrong]["ok"].toBool());
-            QCOMPARE(visibleInputs, 0);
-            const auto first = issue(shared, prompt);
-            QTRY_VERIFY_WITH_TIMEOUT(results.contains(first), 5000);
-            QVERIFY(results[first]["ok"].toBool());
-            QTRY_COMPARE(approvals, 1);
-            QCOMPARE(visibleInputs, 1);
-            QCOMPARE(receipts, 0);
-            QTRY_VERIFY(messages.contains(results[first]["user_message_id"].toString()));
             sync.connectionLost();
             sync.connectionReady();
             sync.acceptDevices({QJsonObject{{"device_slot", "ios_phone"},
@@ -1532,6 +1548,16 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         if (stop) {
             QVERIFY(fixture.fake->lastText().isEmpty());
             QCOMPARE(requests.load(), 1);
+            // The phone renders the tool item independently of the turn outcome.
+            // A stopped approval must replace its running card in this same room.
+            const auto stoppedTool = [&]() -> QString {
+                for (const auto& row : std::as_const(messages))
+                    for (const auto& value : row["parts"].toArray())
+                        if (value.toObject()["tool"] == "maichat_send_text")
+                            return value.toObject()["state"].toString();
+                return {};
+            };
+            QTRY_COMPARE(stoppedTool(), QStringLiteral("canceled"));
         } else {
             QTRY_VERIFY(sawResult.load());
             QTRY_VERIFY(!fixture.fake->lastText().isEmpty());
@@ -1541,8 +1567,8 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
                 return false;
             };
             QTRY_VERIFY(received());
-            // An authenticated viewer can only read a field of the published
-            // item. Neither a warm nor cold read may run the tool a second time.
+            // An authenticated viewer can only read a field of a published
+            // item. Reading it again after reconnection must not rerun the tool.
             const auto checkTool = [&] {
                 QJsonObject part;
                 for (const auto& row : std::as_const(messages)) {
@@ -1581,12 +1607,26 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
                 else QVERIFY(body.contains(QString(name) == "plan" ? "Plan" : "Build"));
                 QCOMPARE(requests.load(), 2);
             }
-            const auto liveKeys = messages.keys();
+            const auto liveRows = messages;
+            const int liveCount = sentRows;
+            const auto reopenViewer = [&] {
+                const auto page = MaiSessionTimeline(viewerPath).page(id.toStdString(), {}, 64);
+                QVERIFY(page.is_object());
+                for (const auto& item : page.at("messages")) {
+                    const auto row = QJsonDocument::fromJson(QByteArray::fromStdString(item.dump())).object();
+                    messages.insert(row["id"].toString(), row);
+                }
+                QCOMPARE(messages, liveRows);
+                QVERIFY(received() && messages.contains(canonical));
+                QCOMPARE(sentRows, liveCount);
+            };
             sync.connectionLost();
             messages.clear();
+            rooms.clear();
             sync.connectionReady();
-            QTRY_VERIFY_WITH_TIMEOUT(received() && messages.contains(canonical), 10000);
-            for (const auto& key : messages.keys()) QVERIFY(liveKeys.contains(key));
+            QTRY_VERIFY_WITH_TIMEOUT(rooms.contains(id), 10000);
+            reopenViewer();
+            checkTool();
             // Restart the account owner with no open views. Reading history
             // must not resume an executor. An explicit command may resume it.
             sync.connectionLost();
@@ -1594,14 +1634,15 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             backend.reset();
             QTRY_COMPARE_WITH_TIMEOUT(DesktopCodexRuntime::pendingShutdownCount(), std::size_t(0), 15000);
             messages.clear();
+            rooms.clear();
             listed.clear();
             backend = std::make_unique<DesktopCodexBackend>(config);
             QSignalSpy foreground(backend.get(), &DesktopCodexBackend::sessionReady);
             sync.setCodexBackend(backend.get());
             sync.connectionReady();
             backend->start();
-            QTRY_VERIFY_WITH_TIMEOUT(listed.contains(id) && received() && messages.contains(canonical), 15000);
-            checkTool();
+            QTRY_VERIFY_WITH_TIMEOUT(listed.contains(id) && rooms.contains(id), 15000);
+            reopenViewer();
             QVERIFY(foreground.isEmpty());
             const auto get = issue(id, {{"action", "get_session"}});
             QTRY_COMPARE_WITH_TIMEOUT(results.value(get).value("model").toString(), QString("owned-host-model"), 10000);
@@ -1676,7 +1717,17 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
     std::optional<MaiConversationPermissionPolicy> selectedPolicy;
     MaiConversationApproval approval;
     bool approvalClosed = false, turnCanceled = false, turnFinished = false;
+    auto toolState = MaiConversationToolState::Unknown;
+    std::optional<MaiConversationToolState> storedToolState;
     const auto observe = [&](const MaiConversationEvent& e) {
+        const auto inspect = [](const MaiConversationMessage& message, auto& state) {
+            for (const auto& part : message.parts)
+                if (part.kind == MaiConversationPartKind::Tool && part.toolName == "maichat_send_text")
+                    state = part.toolState;
+        };
+        if (const auto* message = std::get_if<MaiConversationMessage>(&e.body)) inspect(*message, toolState);
+        if (const auto* page = std::get_if<MaiConversationHistoryResult>(&e.body))
+            for (const auto& message : page->messages) inspect(message, storedToolState);
         if (const auto* state = std::get_if<MaiConversationPermissionState>(&e.body))
             selectedPolicy = state->policy;
         if (const auto* value = std::get_if<MaiConversationApproval>(&e.body)) approval = *value;
@@ -1688,6 +1739,22 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
     };
     source->open(scope, observe);
     QTRY_VERIFY(source->capabilities().send);
+    // Read the original store again after the live turn has ended. Neither
+    // reattachment nor reading history may recreate an approval or a send.
+    const auto checkToolOutcome = [&](MaiConversationToolState expectedState) {
+        QTRY_COMPARE(toolState, expectedState);
+        QTRY_VERIFY_WITH_TIMEOUT(turnFinished, 10000);
+        source->close();
+        approval = {};
+        ++scope.generation;
+        source->open(scope, observe);
+        QTRY_VERIFY(source->capabilities().history);
+        source->dispatch({scope, "read-terminal-tool", MaiConversationHistoryRead{}});
+        QTRY_VERIFY_WITH_TIMEOUT(storedToolState.has_value(), 10000);
+        QCOMPARE(*storedToolState, expectedState);
+        QVERIFY(approval.permissionId.empty());
+        QVERIFY(fixture.fake->lastText().isEmpty());
+    };
     // Even unrestricted native execution cannot authorize account-side writes.
     const bool session = management || mode == "session" || tool == "session_rename";
     const auto testPolicy = qEnvironmentVariable("MAICHAT_TEST_SESSION_POLICY");
@@ -1769,6 +1836,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             QTest::qWait(150);
             QVERIFY(fixture.fake->lastText().isEmpty());
             QCOMPARE(fixture.cloudCalls.load(), 0u);
+            if (mode == "stop") checkToolOutcome(MaiConversationToolState::Canceled);
             return;
         }
         if (panel) {
@@ -1802,6 +1870,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
     }
     QTRY_VERIFY_WITH_TIMEOUT(sawResult.load(), 15000);
     QVERIFY(correct.load());
+    if (mode == "deny") checkToolOutcome(MaiConversationToolState::Declined);
     if (connector) {
         QTRY_VERIFY_WITH_TIMEOUT(turnFinished, 10000);
         QCOMPARE(starts, mode.startsWith("connector-create") ? 1 : 0);
