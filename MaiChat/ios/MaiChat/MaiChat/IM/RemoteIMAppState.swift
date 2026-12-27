@@ -476,7 +476,8 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         AppDiagnosticLog.shared.setPerformanceAccount(remoteDiagnosticsAccountTag)
         self.client.onPresenceStatusChanged = { [weak self] updates in
             Task { @MainActor in
-                self?.applyPresenceStatusUpdates(updates)
+                guard let self, !self.messageManager.deliversPresenceWithInbox else { return }
+                self.applyPresenceStatusUpdates(updates)
             }
         }
         self.client.onSelfProfileChanged = { [weak self] profile in
@@ -1836,13 +1837,13 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         // 本地资料验收没有登录 IM SDK；只检查实际页面，不发起屏蔽名单请求。
         if ProcessInfo.processInfo.arguments.contains("--contacts-profile-ui-test") { return }
 #endif
-        do { blockedIMUserIDs = Set(try await client.blockedUserIDs()) }
+        do { blockedIMUserIDs = Set(try await messageManager.blockedUserIDs()) }
         catch { errorMessage = error.localizedDescription }
     }
 
     func blockUser(_ userID: String) async -> Bool {
         do {
-            try await client.blockUser(userID: userID)
+            try await messageManager.setBlocked(true, userID: userID)
             blockedIMUserIDs.insert(userID)
             errorMessage = nil
             return true
@@ -1854,7 +1855,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
 
     func unblockUser(_ userID: String) async -> Bool {
         do {
-            try await client.unblockUser(userID: userID)
+            try await messageManager.setBlocked(false, userID: userID)
             blockedIMUserIDs.remove(userID)
             errorMessage = nil
             return true
@@ -1888,7 +1889,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             focusedToolRuns[cleanUserID] = nil
         }
         do {
-            try await client.clearHistory(userID: cleanUserID)
+            try await messageManager.clearHistory(userID: cleanUserID)
             chatState.removeMessages(with: cleanUserID)
             visibleTimelineLimitByUserID[cleanUserID] = nil
             focusedMessageIDByUserID[cleanUserID] = nil
@@ -4299,7 +4300,9 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
 
         do {
             let startedAt = ProcessInfo.processInfo.systemUptime
-            let updates = try await client.refreshPresenceStatuses(userIDs: contactUserIDs)
+            let generation = accountAuthenticationGeneration
+            let updates = try await messageManager.presence(userIDs: contactUserIDs)
+            guard generation == accountAuthenticationGeneration, connectionState == .connected else { return }
             applyPresenceStatusUpdates(updates)
             logIM(
                 level: .info,
@@ -4330,6 +4333,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             )
         }
 
+        guard !messageManager.deliversPresenceWithInbox else { return }
         do {
             try await client.subscribePresenceStatuses(userIDs: contactUserIDs)
             logIM(
@@ -4383,12 +4387,12 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         let pendingUserIDList = pendingUserIDs.sorted()
         let startedAt = ProcessInfo.processInfo.systemUptime
         do {
-            let profiles = try await client.refreshUserProfiles(userIDs: pendingUserIDList)
+            let profiles = try await messageManager.profiles(userIDs: pendingUserIDList)
             guard generation == profileFetchGeneration, connectionState == .connected else { return }
             var nextProfiles = userProfileByUserID
             var nextChatState = chatState
             for profile in profiles {
-                let cachedSelfAvatar = profile.userID == masterUserID
+                let cachedSelfAvatar = profile.userID == masterUserID || messageManager.deliversPresenceWithInbox
                     ? nextProfiles[profile.userID]?.avatarURL : nil
                 let displayName = friendDisplayByIMID[profile.userID] ?? profile.displayName
                 nextProfiles[profile.userID] = RemoteIMUserProfile(
@@ -4400,7 +4404,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                         userID: profile.userID,
                         relation: contact.relation,
                         displayName: displayName,
-                        avatarURL: profile.avatarURL
+                        avatarURL: profile.avatarURL ?? cachedSelfAvatar
                     )
                 }
             }
@@ -4714,6 +4718,11 @@ extension RemoteIMAppState {
                 return self.chatState.ownerUserID
             },
             accountTag: { [weak self] in self?.remoteDiagnosticsAccountTag ?? "" },
+            contacts: { [weak self] in self?.chatState.contacts.map(\.userID) ?? [] },
+            presence: { [weak self] updates in
+                guard let self, self.accountAuthenticationGeneration == generation else { return }
+                self.applyPresenceStatusUpdates(updates)
+            },
             contains: { [weak self] id in
                 guard let self, self.accountAuthenticationGeneration == generation else { throw CancellationError() }
                 return try await self.historyPersistence.containsMessage(remoteID: id,

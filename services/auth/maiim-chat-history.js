@@ -31,6 +31,7 @@ function chatHistory(db, now, groups) {
   const count=db.prepare(`SELECT count(*) AS read_count,MAX(at) AS read_at FROM maiim_chat_reads
     WHERE message=? AND expires>?`);
   const sent=db.prepare(`SELECT room FROM maiim_pending WHERE ${scope} AND viewer='sent' AND message_id=@id`);
+  const find=db.prepare(`SELECT room,payload FROM maiim_pending WHERE ${scope} AND message_id=@id`);
   // Only recipients who actually received this message can be listed. A
   // later addition to the group must not appear as an unread recipient.
   const audience=db.prepare(`SELECT p.account_id AS recipient,r.at AS read_at FROM maiim_pending p
@@ -42,6 +43,20 @@ function chatHistory(db, now, groups) {
   const allowed=async (row,user)=>!row.room.startsWith('group:') || (await groups(row.room.slice(6)))?.includes(user);
   return {
     sweep:()=>expire.run(now()),
+    // Lookup is a history operation. Never return an inbox receipt, register
+    // a delivery, or grant a fresh media URL just because an ID is known.
+    async findMessages(ids,account,user) {
+      const messages=[];
+      let bytes=0;
+      for (const id of ids) {
+        const row=find.get({account,id,at:now()});
+        if (!row || !await allowed(row,user)) continue;
+        bytes+=Buffer.byteLength(row.payload);
+        if (bytes>60000) return {statusCode:413,body:{error:'Request fewer messages'}};
+        messages.push(JSON.parse(row.payload));
+      }
+      return ok({messages});
+    },
     matchesQuote(account,room,quote) {
       const row=locate.get({account,room,id:quote.messageID,at:now()});
       if (!row) return false;

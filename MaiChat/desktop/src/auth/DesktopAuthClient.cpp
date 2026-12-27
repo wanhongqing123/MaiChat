@@ -925,6 +925,22 @@ std::function<QString()> DesktopAuthClient::sessionSyncAccessTokenProvider() con
 }
 
 // Only the active account may submit or confirm its ordinary IM inbox.
+// Only account friendship operations may enter this adapter. The sender
+// supplies a relative endpoint, never an origin or an authorization header.
+void DesktopAuthClient::chatFriendRequest(QByteArray method, QString path, QJsonObject body,
+                                          std::function<void(int,QJsonObject)> done) {
+    static const QRegularExpression decision(QStringLiteral(R"(^/v1/friends/requests/[0-9a-f-]{36}/(accept|reject)\z)"));
+    const bool list = method == "GET" && (path == "/v1/friends" || path == "/v1/friends/requests");
+    const bool change = method == "POST" && (path == "/v1/friends/requests" || path == "/v1/friends/remove" ||
+                                             decision.match(path).hasMatch());
+    if (!list && !change) return done(400, {});
+    const auto generation = accountGeneration_;
+    authorizedRequest(path.mid(4), method, body, [this, generation, done](const HttpResult& result) {
+        if (generation != accountGeneration_) return done(401, {});
+        done(result.status, result.body);
+    });
+}
+
 void DesktopAuthClient::chatRequest(QString action, QJsonObject body, std::function<void(int,QJsonObject)> done) {
     const auto generation = accountGeneration_;
     authorizedRequest("session-sync/im/" + action, "POST", body,

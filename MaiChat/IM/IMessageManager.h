@@ -18,6 +18,8 @@ public:
     virtual void GetHistoryMessageList(const HistoryOption&, ValueCallback<Page<ReceivedMessage>> cb) const {
         unsupported(cb);
     }
+    virtual void FindMessages(const std::vector<std::string>&,
+                              ValueCallback<std::vector<ReceivedMessage>> cb) const { unsupported(cb); }
     virtual void SendMessageReadReceipts(const std::string&, const std::string&, const std::string&,
                                          ValueCallback<bool> cb) const { unsupported(cb); }
     virtual void GetMessageReadReceipts(const std::vector<std::string>&,
@@ -25,6 +27,9 @@ public:
     virtual void GetGroupMessageReaders(const std::string&, ValueCallback<GroupMessageReaders> cb) const {
         unsupported(cb);
     }
+    // Reuse the operation ID across retries to preserve newer messages.
+    virtual void ClearHistory(const std::string&, const std::string&, const std::string&,
+                              ValueCallback<bool> cb) const { unsupported(cb); }
 
     static MessageDraft CreateTextMessage(std::string text) {
         MessageDraft draft;

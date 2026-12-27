@@ -230,6 +230,13 @@ int main(int argc, char* argv[]) {
         return std::make_unique<MaiIM::SessionClient>(std::move(handler));
     };
     if (chatRoute == MaiIMNative) {
+        imBindings.account = [&auth](std::string method, std::string path, std::string body, DesktopChatReply done) {
+            auth.chatFriendRequest(QByteArray::fromStdString(method), QString::fromStdString(path),
+                QJsonDocument::fromJson(QByteArray::fromStdString(body)).object(),
+                [done](int status, const QJsonObject& result) {
+                    done(status, QJsonDocument(result).toJson(QJsonDocument::Compact).toStdString());
+                });
+        };
         imBindings.post = [&auth](std::string action, std::string body, MaiIM::ChatReply done) {
             auth.chatRequest(QString::fromStdString(action),
                 QJsonDocument::fromJson(QByteArray::fromStdString(body)).object(),

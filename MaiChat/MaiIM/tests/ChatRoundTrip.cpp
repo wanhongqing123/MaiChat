@@ -34,7 +34,13 @@ int main() {
     unsigned changes=0;
     auto unexpected=[](auto,const auto& e){throw std::runtime_error(e);};
     ValueCallback<bool> changed{[&](bool ok){CHECK(ok);++changes;},unexpected};
-    FriendshipManager from(account("alice")),to(account("bob"));
+    IM::MessageEvents aliceEvents,bobEvents;
+    ChatClient aliceClient(aliceEvents,alice,account("alice"),ChatTransport(alice));
+    ChatClient bobClient(bobEvents,bob,account("bob"),ChatTransport(bob));
+    IM::IIMClient& sender=aliceClient;
+    IM::IIMClient& recipient=bobClient;
+    auto& from=sender.Friends();
+    auto& to=recipient.Friends();
     std::string old;
     for (bool accept:{false,true}) {
         from.AddFriend("account_bob",changed);
@@ -103,7 +109,7 @@ int main() {
     CHECK(call("bob","poll",J::object())["body"]["messages"].empty());
     unsigned queries=0;
     auto error=[](auto,const auto& e){throw std::runtime_error(e);};
-    ConversationManager chats(bob);
+    auto& chats=recipient.Conversations();
     chats.GetTotalUnreadMessageCount({[&](auto n){CHECK(n==3);++queries;},error});
     chats.GetConversationList("",10,{[&](const auto& page){
         CHECK(page.isFinished && page.items.size()==1 && page.items[0].unreadCount==3);
@@ -151,9 +157,28 @@ int main() {
     CHECK(accepted==5 && voicePuts==1);
     const auto sounds=call("bob","poll",J::object()).at("body").at("messages");
     CHECK(sounds.size()==1 && sounds[0]["kind"]=="voice" && sounds[0]["attachment"]["duration"]==1);
-    DownloadFile(bob,audio,sounds[0].dump(),"private/voice.m4a",[&](bool ok){CHECK(ok);++downloads;});
+    unsigned pages=0;
+    ChatClient::Delivery voice;
+    const auto receive=[&](const auto& page) {
+        CHECK(page.isFinished && page.items.size()==1);
+        voice=page.items.front();
+        CHECK(voice.message.messageID==remote && voice.message.receiver=="bob");
+        CHECK(voice.message.content.kind==MessageKind::Sound && voice.message.content.duration==1);
+        ++pages;
+    };
+    // A failed local save must not discard the inbox item or mark it read.
+    bobClient.Poll("bob","",{receive,error});
+    bobClient.SettleDelivery(voice.ticket,false,changed);
+    bobClient.Poll("bob","",{[&](const auto& page){CHECK(page.items.empty());++pages;},error});
+    call("clock","advance",J::object());
+    bobClient.Poll("bob","",{receive,error});
+    CHECK(pages==3 && voice.ticket==sounds[0]["delivery_id"]);
+    DownloadFile(bob,audio,voice.media,"private/voice.m4a",[&](bool ok){CHECK(ok);++downloads;});
     CHECK(voiceGets==1 && downloads==2);
-    CHECK(call("bob","ack",{{"ids",J::array({sounds[0]["delivery_id"]})}})["statusCode"]==200);
+    bobClient.SettleDelivery(voice.ticket,true,changed);
+    bobClient.Poll("bob","",{[&](const auto& page){CHECK(page.items.empty());++pages;},error});
+    chats.GetTotalUnreadMessageCount({[&](auto n){CHECK(n==1);++pages;},error});
+    CHECK(pages==5);
     target.GetHistoryMessageList({"alice","","",1},{[&](const auto& page){
         CHECK(page.items.size()==1 && page.items[0].messageID==remote);
         const auto& item=page.items[0].content;
@@ -162,19 +187,28 @@ int main() {
         ++queries;
     },error});
     CHECK(queries==8);
-    GroupManager groups(alice);
+    auto& groups=sender.Groups();
     std::string id;
     groups.CreateGroup("My team", {"bob"}, "create-op", {[&](const auto& group){
         CHECK(group.memberCount==2 && group.name=="My team");
         id=group.groupID;
     },error});
     CHECK(id.find("mig_")==0);
-    GroupManager(bob).GetJoinedGroupList({[&](const auto& joined){
+    recipient.Groups().GetJoinedGroupList({[&](const auto& joined){
         CHECK(joined.size()==2 && joined.front().groupID==id);
         ++queries;
     },error});
     CHECK(queries==9);
-    source.SendMessage(source.CreateTextMessage("team"),"",id,cb);
+    recipient.Groups().GetGroupsInfo({"missing",id},{[&](const auto& rows){
+        CHECK(rows.size()==1 && rows.front().groupID==id);
+        ++pages;
+    },error});
+    recipient.Messages().FindMessages({imageID,"missing",first},{[&](const auto& rows){
+        CHECK(rows.size()==2 && rows[0].messageID==imageID && rows[1].messageID==first);
+        ++pages;
+    },error});
+    CHECK(pages==7);
+    sender.Messages().SendMessage(source.CreateTextMessage("team"),"",id,cb);
     CHECK(accepted==6 && call("bob","poll",J::object())["body"]["messages"][0]["group_id"]==id);
     groups.GetGroupMemberList(id,{[&](const auto& users){
         CHECK(users==std::vector<std::string>({"alice","bob"}));
@@ -206,8 +240,25 @@ int main() {
     groups.KickGroupMember(id,"bob",{[&](bool ok){CHECK(ok);++queries;},error});
     DownloadFile(bob,audio,room[1].dump(),"private/voice.m4a",[&](bool ok){CHECK(!ok);++downloads;});
     CHECK(queries==15 && voiceGets==2 && downloads==4);
+    from.GetUserStatus({"bob","unknown"},{[&](const auto& rows){
+        CHECK(rows.size()==1 && rows[0].userID=="bob" && rows[0].online);
+        ++changes;
+    },error});
+    to.SetBlocked("alice",true,changed);
+    to.GetBlackList({[&](const auto& users){
+        CHECK(users==std::vector<std::string>({"alice"}));
+        ++changes;
+    },error});
+    CHECK(call("alice","send",{{"receiver","bob"},{"operation","blocked"},{"kind","text"},{"content","no"}})
+          .at("statusCode")==403);
+    to.SetBlocked("alice",false,changed);
+    target.ClearHistory("alice","","clear-op",changed);
+    target.GetHistoryMessageList({"alice","","",10},{[&](const auto& page){
+        CHECK(page.items.empty());
+        ++changes;
+    },error});
     from.DeleteFriend("account_bob",changed);
-    CHECK(changes==6);
+    CHECK(changes==14);
     CHECK(call("alice","send",{{"receiver","bob"},{"operation","removed"},{"kind","text"},{"content","no"}})
           .at("statusCode")==403);
 }

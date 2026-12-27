@@ -26,6 +26,25 @@ messages.SendMessage(message, recipientID, {}, callbacks);
 - 群媒体和引用需要相应的消息服务和客户端。SDK 的收发及查询能力独立于各端当前的群聊控件。已有仅支持群文字的版本不能直接展示群媒体。
 - 目前没有等价实现腾讯的全部好友、群管理、漫游、未读、推送和媒体接口。自研聊天仍依赖原有联系人、群目录和登录流程。自定义消息承载的是应用数据，不能凭好友关系授权执行。
 
+## 在不链接腾讯 SDK 的环境验证
+
+MaiIM::ChatClient 实现 IM::IIMClient。宿主为每次登录提供独立的账号请求、消息请求、发送器与事件注册表。Session 扩展可通过工厂注入。桌面自研线路也通过这个入口访问好友、群、消息和会话。
+
+- Poll 接收一页待投递消息。保存完成后调用 SettleDelivery，失败时传 false 请求延迟重投。成功入库与用户阅读分开处理。只在首次落库后发布事件。
+- FindMessages 按调用顺序返回本账号能访问的消息，最多 100 个 ID。GetGroupsInfo 仅返回已加入的群。ClearHistory 的操作 ID 在重试时必须保持不变。
+- GetBlackList 和 SetBlocked 通过消息服务管理当前账号的屏蔽名单。GetUserStatus 只返回可见好友的自研线路状态。未返回的 ID 应显示未知。
+- C++ 接口和虚函数有变更，使用方须与新版头文件同编。服务接口升级前请保留现有默认线路。
+
+在已准备好 services/auth 测试依赖的仓库根目录执行下列命令。测试使用临时 SQLite 数据库与合成账号，媒体对象由本地测试程序提供。
+
+```sh
+cmake -S MaiChat/MaiIM -B build/maiim -DMAIIM_TEST_ACCOUNT_SERVICE=ON
+cmake --build build/maiim --config Release
+ctest --test-dir build/maiim -C Release --output-on-failure
+```
+
+该测试覆盖 SDK 和消息服务。平台登录、手机推送和各端界面需另行验收。
+
 ## 构建
 
 SDK 与 MaiChat 桌面版共用 [VERSION](../VERSION)，只在该文件维护三段数字版本。源码包须保留同级的 `MaiChat/IM` 公共头文件目录，以及 `MaiChat/VERSION` 及 `MaiChat/MaiChatVersion.cmake`。SDK ABI、传输协议及移动端应用版本独立管理。Android 构建会检查 SDK 与宿主的 VERSION 完全一致。

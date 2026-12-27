@@ -1004,6 +1004,10 @@ Qt 和 iOS 本地运行时显式设置 `MAICHAT_IM_TRANSPORT=maiim` 选择普通
 
 自建群和预设群的当前成员都可以调用 group-members 查看成员。只有自建群的群主可以用 remove-member 移除其他成员，非群主可以用 leave-group 退出自建群。群附件在申请上传、提交和重新获取下载地址时检查群身份。已签发的下载地址按原到期时间失效。群引用必须指向本群中发送者可见的同一条记录。群聊禁止自定义控制消息。各端支持群媒体前，仅作隔离验证。
 
+block、unblock 和 blocked 管理自研线路的屏蔽名单。屏蔽后拒绝对方的新单聊和附件提交，群成员关系不变。user-status 每次最多查询 100 个 IM ID，只返回未相互屏蔽的好友。在线表示当前消息进程在 45 秒内收到该用户的轮询。重启后由下一次轮询恢复，不代表工作站在线。
+
+find-messages 只读本账号可见消息，最多 100 个 ID，响应过大需分批。clear-history 仅清理当前账号在指定房间的普通会话副本，保留对方副本及原发送操作的去重记录。同一次清理重试使用同一个 operation，避免再次删除新消息。新接口都沿用普通 IM 的灰度限制。
+
 查询操作有 history、conversations、unread、mark-read 和 receipts。group-readers 仅限仍在群内的原发送者，按消息 ID 返回仍在群内的原收件人的已读与未读列表。before 只接受本账号对应会话页内的消息 ID，through 为已读位置。upload 和 download 复用已有对象签发，客户端直传。消息服务只接收元数据及对象 ID。签发能力、前缀权限和存储生命周期需独立验证，消息历史有效期不保证对象仍可下载。
 
 执行 `node --test services/auth/maiim-chat*.test.js` 可以在内存库复测。将 MaiChat/MaiIM/tests/ChatRoundTrip.cpp 链接本机的 MaiIM 静态库，然后执行 `node services/auth/maiim-chat-roundtrip.js <本地测试程序路径>` 可对照两个账号的 SDK 请求与 SQLite 状态。生产开放前仍需接入正式群权限和账号数据清理流程、验证容量限制及联调各端，不能以本地测试替代。

@@ -94,6 +94,8 @@ public:
     using FriendRequestsCompletion =
         std::function<void(const QList<DesktopFriendRequest>&, const QString&)>;
     void chatRequest(QString action, QJsonObject body, std::function<void(int,QJsonObject)> done);
+    void chatFriendRequest(QByteArray method, QString path, QJsonObject body,
+                           std::function<void(int,QJsonObject)> done);
     void studioRequest(QString path, QJsonObject body, std::function<void(int,QJsonObject)> done);
     void fetchStudioDevices(std::function<void(QJsonObject, QString)> completion);
     void fetchFriends(FriendsCompletion completion);

@@ -1598,6 +1598,38 @@ extension MaiChatAuthClient {
             "operation": UUID().uuidString, "name": name, "members": members])
         return try JSONDecoder().decode(GroupRecord.self, from: response).model()
     }
+    // Never erase the local copy on an ambiguous network response.
+    private struct ChatMutation: Decodable { let ok: Bool }
+    private struct ChatBlocks: Decodable { let users: [String] }
+    private struct ChatStatus: Decodable { let status: [String: RemoteIMPresenceStatus] }
+    func chatPresence(_ ids: [String]) async throws -> [String: RemoteIMPresenceStatus] {
+        let generation = sessionVersion
+        var result = [String: RemoteIMPresenceStatus]()
+        for start in stride(from: 0, to: ids.count, by: 100) {
+            let batch = Array(ids[start..<min(start + 100, ids.count)])
+            let data = try await chatPost("user-status", body: ["users":batch])
+            guard generation == sessionVersion else { throw CancellationError() }
+            let states = try JSONDecoder().decode(ChatStatus.self, from: data).status
+            for id in batch { result[id] = states[id] ?? .unknown }
+        }
+        return result
+    }
+    func chatBlockedUsers() async throws -> [String] {
+        let response = try await chatPost("blocked", body: [:])
+        return try JSONDecoder().decode(ChatBlocks.self, from: response).users
+    }
+    func setChatBlocked(_ blocked: Bool, userID: String) async throws {
+        let response = try await chatPost(blocked ? "block" : "unblock", body: ["peer": userID])
+        guard try JSONDecoder().decode(ChatMutation.self, from: response).ok else {
+            throw MaiChatAuthError.invalidServerResponse
+        }
+    }
+    func clearChatHistory(userID: String) async throws {
+        let response = try await chatPost("clear-history", body: ["receiver": userID, "operation": UUID().uuidString])
+        guard try JSONDecoder().decode(ChatMutation.self, from: response).ok else {
+            throw MaiChatAuthError.invalidServerResponse
+        }
+    }
     func markChatRead(receiver: String, group: String, through: String) async throws {
         _ = try await chatPost("mark-read", body: ["receiver":receiver, "group_id":group, "through":through])
     }

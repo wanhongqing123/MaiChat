@@ -3042,7 +3042,7 @@ void RemoteIMApplicationTest::nativeTrialUsesSameChatEntryAndConfirmsAfterPersis
     const auto path = dir.filePath("trial.sqlite");
     auto client = std::make_unique<FakeRemoteIMClient>();
     auto* other = client.get();
-    int sends = 0, acks = 0;
+    int sends = 0, acks = 0, settings = 0;
     auto post = [&](std::string op, std::string payload, DesktopChatReply done) {
         const auto body = QJsonDocument::fromJson(QByteArray::fromStdString(payload)).object();
         if (op == "send") {
@@ -3051,17 +3051,38 @@ void RemoteIMApplicationTest::nativeTrialUsesSameChatEntryAndConfirmsAfterPersis
             QVERIFY(!body["operation"].toString().isEmpty());
             if (sends == 1) done(200, R"({"ok":true,"id":"mi_out","created":123000})");
             else done(503, "{}");
+        } else if (op == "blocked") {
+            done(200, R"({"users":["blocked"]})");
         } else if (op == "poll") {
-            done(200, R"({"messages":[{"delivery_id":"mail","id":"mi_in","sender":"peer","receiver":"owner","kind":"text","content":"back","created":123001}]})");
+            done(200, R"({"more":false,"messages":[{"operation":"in","group_id":"","delivery_id":"mail","id":"mi_in","sender":"peer","receiver":"owner","kind":"text","content":"back","created":123001}]})");
         } else if (op == "ack") {
             QCOMPARE(body["ids"].toArray().first().toString(), "mail");
             ++acks;
             done(200, "{}");
         }
     };
+    DesktopIMBindings bindings;
+    bindings.post = std::move(post);
+    bindings.account = [](std::string method, std::string route, std::string, DesktopChatReply done) {
+        QCOMPARE(method, std::string("GET"));
+        QCOMPARE(route, std::string("/v1/friends"));
+        done(200, R"({"friends":[{"account_id":"a","im_user_id":"peer","nickname":"Peer"}]})");
+    };
     RemoteIMApplication app("owner", std::move(client), std::make_unique<LocalMessageDatabase>(path),
-                            nullptr, DesktopIMBindings{std::move(post), {}});
+                            nullptr, std::move(bindings));
     app.connectToService(123456, "unused");
+    // Neither list may silently fall back to the platform client.
+    app.imClient().Friends().GetFriendList({[&](const auto& rows) {
+        QCOMPARE(rows.size(), size_t(1));
+        QCOMPARE(rows.front().userID, std::string("peer"));
+        ++settings;
+    }, {}});
+    app.imClient().Friends().GetBlackList({[&](const auto& rows) {
+        QCOMPARE(rows.size(), size_t(1));
+        QCOMPARE(rows.front(), std::string("blocked"));
+        ++settings;
+    }, {}});
+    QCOMPARE(settings, 2);
     app.addContact("peer", "Peer");
     int notifications = 0;
     const auto token = app.imClient().Events().AddAdvancedMsgListener([&](const IM::ReceivedMessage& item) {

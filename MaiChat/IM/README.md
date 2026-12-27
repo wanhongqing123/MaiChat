@@ -4,11 +4,11 @@
 
 | 文件 | 提供给业务的内容 |
 | --- | --- |
-| [IMessageManager.h](IMessageManager.h) | 创建消息、发送、历史、回执。提交前只设置一个收件人或群 |
+| [IMessageManager.h](IMessageManager.h) | 创建消息、发送、按 ID 查找、历史清理、回执。提交前只设置一个收件人或群 |
 | [Message.h](Message.h) | 草稿、引用、附件、进度、发送收据及错误 |
 | [IConversationManager.h](IConversationManager.h) 和 [Conversation.h](Conversation.h) | 会话页、未读、消息记录和查询结果 |
 | [IGroupManager.h](IGroupManager.h) | 已加入群、建群、成员列表、移除成员、退群及群已读 |
-| [IFriendshipManager.h](IFriendshipManager.h) | 好友列表、好友申请、处理申请、删除好友和刷新 |
+| [IFriendshipManager.h](IFriendshipManager.h) | 好友列表、好友申请及审批、屏蔽、状态查询、删除好友和刷新 |
 | [IIMEvents.h](IIMEvents.h) | 注册与移除监听。业务持久化首次插入后才发布新消息 |
 | [SessionTransport.h](SessionTransport.h) | 创作中心和连接器的同账号会话扩展。独立于普通 IM 的启动选择 |
 

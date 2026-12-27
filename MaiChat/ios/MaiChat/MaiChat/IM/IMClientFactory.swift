@@ -20,6 +20,19 @@ enum IMClientFactory {
 private struct PlatformMessages: IIMClient {
     let client: RemoteIMClient
     let usesHostGroupCache = true
+    let deliversPresenceWithInbox = false
+    func presence(userIDs: [String]) async throws -> [String: RemoteIMPresenceStatus] {
+        try await client.refreshPresenceStatuses(userIDs: userIDs)
+    }
+    func profiles(userIDs: [String]) async throws -> [RemoteIMUserProfile] {
+        try await client.refreshUserProfiles(userIDs: userIDs)
+    }
+    func blockedUserIDs() async throws -> [String] { try await client.blockedUserIDs() }
+    func setBlocked(_ blocked: Bool, userID: String) async throws {
+        if blocked { try await client.blockUser(userID: userID) }
+        else { try await client.unblockUser(userID: userID) }
+    }
+    func clearHistory(userID: String) async throws { try await client.clearHistory(userID: userID) }
     func createGroup(name: String, memberUserIDs: [String]) async throws -> RemoteIMGroup {
         try await client.createGroup(name: name, memberUserIDs: memberUserIDs)
     }
@@ -42,6 +55,22 @@ private struct PlatformMessages: IIMClient {
 private struct AccountMessages: IIMClient {
     let account: MaiChatAuthClient
     let usesHostGroupCache = false
+    let deliversPresenceWithInbox = true
+    func presence(userIDs: [String]) async throws -> [String: RemoteIMPresenceStatus] {
+        try await account.chatPresence(userIDs)
+    }
+    func profiles(userIDs: [String]) async throws -> [RemoteIMUserProfile] {
+        let requested = Set(userIDs)
+        let friends = try await account.friends()
+        return friends.filter { requested.contains($0.imUserId) }.map {
+            RemoteIMUserProfile(userID: $0.imUserId, displayName: $0.nickname ?? $0.accountId, avatarURL: nil)
+        }
+    }
+    func blockedUserIDs() async throws -> [String] { try await account.chatBlockedUsers() }
+    func setBlocked(_ blocked: Bool, userID: String) async throws {
+        try await account.setChatBlocked(blocked, userID: userID)
+    }
+    func clearHistory(userID: String) async throws { try await account.clearChatHistory(userID: userID) }
     func createGroup(name: String, memberUserIDs: [String]) async throws -> RemoteIMGroup {
         try await account.createChatGroup(name: name, members: memberUserIDs)
     }
@@ -59,6 +88,19 @@ private struct AccountMessages: IIMClient {
 
     func subscribe(_ sink: IMInboxSink) -> Task<Void, Never>? {
         Task { @MainActor in
+            // A slow status refresh never holds the delivery cursor. Tie the
+            // worker to the same account generation as the inbox.
+            let updates = Task { @MainActor in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(20)) } catch { return }
+                    guard let owner = sink.owner() else { continue }
+                    let ids = sink.contacts()
+                    guard !ids.isEmpty, let rows = try? await presence(userIDs: ids),
+                          !Task.isCancelled, sink.owner() == owner else { continue }
+                    sink.presence(rows)
+                }
+            }
+            defer { updates.cancel() }
             var cursor: String?
             while !Task.isCancelled {
                 do {

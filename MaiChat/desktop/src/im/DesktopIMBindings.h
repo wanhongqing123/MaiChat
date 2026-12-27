@@ -11,6 +11,8 @@ using DesktopSessionFactory = std::function<std::unique_ptr<IM::SessionTransport
 struct DesktopIMBindings {
     DesktopChatPost post;
     DesktopSessionFactory sessions;
+    // Login-scoped access to the existing account friendship API.
+    std::function<void(std::string,std::string,std::string,DesktopChatReply)> account;
 };
 
 // Provider-neutral ingress boundary. The host owns the database transaction,

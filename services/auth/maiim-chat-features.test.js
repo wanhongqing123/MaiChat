@@ -18,7 +18,8 @@ function setup(t) {
   const groups = chatDirectory({team:['alice','bob','eve']});
   const service=createSessionSyncService({db,now:()=>clock,authorize:async h=>({
     accountId:h.user,imUserId:h.user,loginSessionId:h.login,slot:'mac'
-  }),chat:{storage,groupMembers:groups,friendAccess:async(h,r)=>[h.user,r.peer_im_id].sort().join()==='alice,bob'}});
+  }),chat:{storage,groupMembers:groups,friendAccess:async(h,r)=>r.action==='chat-users'
+    ? (h.user==='bob'?['alice']:[]) : [h.user,r.peer_im_id].sort().join()==='alice,bob'}});
   const call=(user,op,body={},login=user)=>service.handle({method:'POST',path:'/v1/session-sync/im/'+op,
     headers:{user,login},body});
   return {call,objects,uploads,advance:ms=>clock+=ms};
@@ -184,4 +185,70 @@ test('all group media formats retain metadata and independent read cursors on re
   }
   assert.equal((await call('bob','unread')).body.unread,0);
   assert.equal((await call('eve','unread')).body.unread,4);
+});
+
+test('block is login-independent and rejects new direct traffic without mutating friendship or group',async t=>{
+  const {call,uploads}=setup(t);
+  assert.equal((await call('bob','block',{peer:'bob'})).statusCode,400);
+  for(let i=0;i<2;i++) assert.equal((await call('bob','block',{peer:'alice'})).statusCode,200);
+  assert.deepEqual((await call('bob','blocked',{},'phone')).body.users,['alice']);
+  assert.deepEqual((await call('alice','blocked')).body.users,[]);
+  assert.equal((await call('alice','send',send)).statusCode,403);
+  assert.equal((await call('alice','send',{...send,kind:'custom'})).statusCode,403);
+  assert.equal((await call('alice','upload',image)).statusCode,403);
+  assert.equal(uploads.length,0);
+  assert.equal((await call('alice','send',{...send,operation:'g',receiver:'',group_id:'team'})).statusCode,200);
+  assert.equal((await call('bob','unblock',{peer:'alice'})).statusCode,200);
+  assert.equal((await call('alice','send',send)).statusCode,200);
+});
+
+test('clear history is local to the signed-in account and room, preserving retry receipts',async t=>{
+  const {call}=setup(t);
+  const sent=await call('alice','send',send);
+  const response={...send,receiver:'alice',operation:'answer'};
+  await call('bob','send',response);
+  await call('alice','send',{...send,operation:'g',receiver:'',group_id:'team'});
+  const clear={receiver:'alice',operation:'clear-1'};
+  assert.equal((await call('bob','clear-history',clear)).statusCode,200);
+  assert.deepEqual((await call('bob','history',{receiver:'alice'},'phone')).body.messages,[]);
+  assert.equal((await call('alice','history',{receiver:'bob'})).body.messages.length,2);
+  assert.equal((await call('bob','unread')).body.unread,1);
+  assert.deepEqual(await call('alice','send',send),sent);
+  assert.equal((await call('bob','poll')).body.messages.length,1);
+  await call('alice','send',{...send,operation:'fresh'});
+  assert.equal((await call('bob','clear-history',clear)).statusCode,200);
+  assert.equal((await call('bob','history',{receiver:'alice'})).body.messages.length,1);
+  assert.equal((await call('bob','clear-history',{group_id:'team',operation:'clear-1'})).statusCode,409);
+});
+
+test('native presence is friend-scoped, expires and never reports blocked peers',async t=>{
+  const {call,advance}=setup(t);
+  const status=async()=>call('bob','user-status',{users:['alice','eve']});
+  assert.deepEqual((await status()).body.status,{alice:'offline'});
+  await call('alice','poll');
+  assert.deepEqual((await status()).body.status,{alice:'online'});
+  await call('alice','block',{peer:'bob'});
+  assert.deepEqual((await status()).body.status,{});
+  await call('alice','unblock',{peer:'bob'});
+  advance(46000);
+  assert.deepEqual((await status()).body.status,{alice:'offline'});
+  assert.equal((await call('bob','user-status',{users:Array(101).fill('alice')})).statusCode,400);
+});
+
+test('message lookup follows the current mailbox and has no delivery or read side effects',async t=>{
+  const {call}=setup(t);
+  const first=(await call('alice','send',send)).body.id;
+  const second=(await call('alice','send',{...send,operation:'two'})).body.id;
+  const ids=[second,'absent',first];
+  const find=user=>call(user,'find-messages',{ids});
+  assert.deepEqual((await find('eve')).body.messages,[]);
+  const rows=(await find('bob')).body.messages;
+  assert.deepEqual(rows.map(row=>row.id),[second,first]);
+  assert.ok(rows.every(row=>!row.delivery_id));
+  assert.equal((await call('bob','unread')).body.unread,2);
+  assert.equal((await call('bob','poll')).body.messages.length,2);
+  await call('bob','clear-history',{receiver:'alice',operation:'clear'});
+  assert.deepEqual((await find('bob')).body.messages,[]);
+  assert.equal((await find('alice')).body.messages.length,2);
+  assert.equal((await call('bob','find-messages',{ids:Array(101).fill(first)})).statusCode,400);
 });

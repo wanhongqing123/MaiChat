@@ -21,9 +21,8 @@ public:
         : client_(client), sink_(std::move(sink)), events_(events), chatPost_(std::move(bindings.post)),
           sessions_(std::move(bindings.sessions)) {
         if (chatPost_) {
-            messages_ = std::make_unique<MaiIM::MessageManager>(makeChatTransport(), chatPost_);
-            groups_ = std::make_unique<MaiIM::GroupManager>(chatPost_);
-            conversations_ = std::make_unique<MaiIM::ConversationManager>(chatPost_);
+            native_ = std::make_unique<MaiIM::ChatClient>(events_, chatPost_, std::move(bindings.account),
+                                                          makeChatTransport(), sessions_);
             QTimer::singleShot(0, this, [this] { pollChat(); });
         } else {
             messages_ = std::make_unique<PlatformMessages>(client_);
@@ -36,12 +35,14 @@ public:
         }
     }
 
-    IM::IMessageManager& Messages() override { return *messages_; }
-    IM::IGroupManager& Groups() override { return groups_ ? *groups_ : static_cast<IM::IGroupManager&>(*this); }
+    IM::IMessageManager& Messages() override { return native_ ? native_->Messages() : *messages_; }
+    IM::IGroupManager& Groups() override { return native_ ? native_->Groups() : static_cast<IM::IGroupManager&>(*this); }
     IM::IConversationManager& Conversations() override {
-        return conversations_ ? *conversations_ : static_cast<IM::IConversationManager&>(*this);
+        return native_ ? native_->Conversations() : static_cast<IM::IConversationManager&>(*this);
     }
-    IM::IFriendshipManager& Friends() override { return *this; }
+    IM::IFriendshipManager& Friends() override {
+        return native_ ? native_->Friends() : static_cast<IM::IFriendshipManager&>(*this);
+    }
     IM::IIMEvents& Events() override { return events_; }
     std::unique_ptr<IM::SessionTransport> CreateSessionTransport(IM::SessionTransport::Handler handler) override {
         return sessions_ ? sessions_(std::move(handler)) : nullptr;
@@ -142,8 +143,7 @@ private:
     const DesktopChatPost chatPost_;
     const DesktopSessionFactory sessions_;
     std::unique_ptr<IM::IMessageManager> messages_;
-    std::unique_ptr<IM::IGroupManager> groups_;
-    std::unique_ptr<IM::IConversationManager> conversations_;
+    std::unique_ptr<MaiIM::ChatClient> native_;
     QSet<QString> chatDownloads_;
 };
 
@@ -174,59 +174,52 @@ inline void DesktopIMClient::pollChat(QString cursor) {
     }
     const auto generation = sink_.generation();
     const auto owner = sink_.owner();
-    QJsonObject query;
-    if (!cursor.isEmpty()) query["after"] = cursor;
     const QPointer<DesktopIMClient> self(this);
-    chatPost_("poll", QJsonDocument(query).toJson(QJsonDocument::Compact).toStdString(),
-              [self, generation, owner](int status, std::string body) {
+    const auto schedule = [self, generation](int delay, const QString& next) {
         if (!self) return;
-        const bool active = self->sink_.ready() && self->sink_.generation() == generation &&
-                            self->sink_.owner() == owner;
-        const auto page = active && status == 200
-            ? QJsonDocument::fromJson(QByteArray::fromStdString(body)).object() : QJsonObject{};
-        const auto next = page["more"].toBool() ? page["next_cursor"].toString() : QString{};
-        QTimer::singleShot(!active || status != 200 ? 5000 : next.isEmpty() ? 2000 : 200, self,
-                           [self, generation, next] {
+        QTimer::singleShot(delay, self, [self, generation, next] {
             if (self) self->pollChat(self->sink_.generation() == generation ? next : QString{});
         });
-        const auto items = page["messages"].toArray();
-        if (items.size() > 32) return;
-        for (const auto& value : items) {
-            if (!self || self->sink_.generation() != generation || !self->sink_.ready()) return;
-            const auto record = value.toObject();
-            const auto delivery = record["delivery_id"].toString();
-            const auto id = record["id"].toString(), sender = record["sender"].toString();
-            const auto group = record["group_id"].toString(), receiver = record["receiver"].toString();
-            const auto content = record["content"].toString();
-            const auto created = record["created"].toInteger();
-            if (delivery.isEmpty() || !id.startsWith("mi_") || sender.isEmpty() || sender == owner ||
-                created <= 0 || (content.trimmed().isEmpty() && !record.contains("attachment")) || group.isEmpty() == receiver.isEmpty() ||
-                (group.isEmpty() && receiver != owner)) continue;
+    };
+    // The SDK validates the address, file metadata and pagination. The host
+    // alone knows when the row has been saved for this particular login.
+    native_->Poll(owner.toStdString(), cursor.toStdString(), {
+      [self, generation, owner, schedule](const IM::Page<MaiIM::ChatClient::Delivery>& page) {
+        if (!self) return;
+        schedule(page.isFinished ? 2000 : 200, QString::fromStdString(page.nextCursor));
+        for (const auto& item : page.items) {
+            if (!self || self->sink_.generation() != generation || !self->sink_.ready() ||
+                self->sink_.owner() != owner) return;
+            const auto& message = item.message;
+            const auto& draft = message.content;
+            const auto delivery = QString::fromStdString(item.ticket);
+            const auto id = QString::fromStdString(message.messageID);
+            const auto sender = QString::fromStdString(message.sender);
+            const auto group = QString::fromStdString(message.groupID);
+            const auto content = QString::fromStdString(draft.kind == IM::MessageKind::Custom ? draft.data : draft.text);
+            const auto created = message.timestampMillis;
             const auto settle = [self, generation, owner, delivery](bool ok) {
                 if (!self || self->sink_.generation() != generation || !self->sink_.ready() ||
                     self->sink_.owner() != owner) return;
-                const QJsonObject request{{"ids", QJsonArray{delivery}}};
-                self->chatPost_(ok ? "ack" : "defer", QJsonDocument(request).toJson(QJsonDocument::Compact).toStdString(),
-                                [](int, std::string) {});
+                self->native_->SettleDelivery(delivery.toStdString(), ok);
             };
             // A custom control message never becomes human text, including
             // when this client cannot resolve a matching application handler.
-            if (record["kind"] == "custom" && group.isEmpty() &&
+            if (draft.kind == IM::MessageKind::Custom && group.isEmpty() &&
                 QJsonDocument::fromJson(content.toUtf8()).object()["ns"] == "maichat.session.relay") {
                 self->sink_.custom(sender, content.toUtf8(), settle);
                 continue;
             }
-            if (group.isEmpty() && record["attachment"].isObject() && !RemoteDesktopSignals::isSignalText(content)) {
+            if (group.isEmpty() && !item.media.empty() && !RemoteDesktopSignals::isSignalText(content)) {
                 if (self->chatDownloads_.contains(delivery)) continue;
-                const auto info = record["attachment"].toObject();
-                const auto name = info["name"].toString();
+                const auto name = QString::fromStdString(draft.fileName);
                 if (name.isEmpty() || name != QFileInfo(name).fileName() || name == "." || name == "..") continue;
                 const auto root = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
                 if (root.isEmpty()) continue;
                 const auto path = root + "/ChatFiles/" + RemoteChatMedia::digest(owner.toUtf8() + '/' + id.toUtf8()) + '/' + name;
                 self->chatDownloads_.insert(delivery);
                 MaiIM::DownloadFile(self->chatPost_, RemoteChatMedia::objects(self),
-                    QJsonDocument(record).toJson(QJsonDocument::Compact).toStdString(), path.toStdString(),
+                    item.media, path.toStdString(),
                     [=](bool ok) {
                         if (!self) return;
                         self->chatDownloads_.remove(delivery);
@@ -238,17 +231,17 @@ inline void DesktopIMClient::pollChat(QString cursor) {
                         row.createdAtMillis = created;
                         row.origin = RemoteIMMessageOrigin::Human;
                         row.text = content;
-                        row.captionAbove = record["caption_above"].toBool();
-                        const auto size = info["size"].toInteger();
-                        if (info["kind"] == "image") {
+                        row.captionAbove = draft.captionAbove;
+                        const auto size = qint64(draft.sizeBytes);
+                        if (draft.kind == IM::MessageKind::Image) {
                             row.hasImage = true;
                             row.image = {path, 0, 0, size};
-                        } else if (info["kind"] == "voice") {
+                        } else if (draft.kind == IM::MessageKind::Sound) {
                             row.hasVoice = true;
-                            row.voice = {path, info["duration"].toInt()};
-                        } else if (info["kind"] == "video") {
+                            row.voice = {path, int(draft.duration)};
+                        } else if (draft.kind == IM::MessageKind::Video) {
                             row.hasVideo = true;
-                            row.video = {path, name, {}, info["duration"].toInt(), size};
+                            row.video = {path, name, {}, int(draft.duration), size};
                         } else {
                             row.hasFile = true;
                             row.file = {path, name, QMimeDatabase().mimeTypeForFile(path).name(), size};
@@ -257,7 +250,7 @@ inline void DesktopIMClient::pollChat(QString cursor) {
                     });
                 continue;
             }
-            if (record["kind"] != "text" || RemoteDesktopSignals::isSignalText(content)) {
+            if (draft.kind != IM::MessageKind::Text || RemoteDesktopSignals::isSignalText(content)) {
                 settle(false);
                 continue;
             }
@@ -278,13 +271,15 @@ inline void DesktopIMClient::pollChat(QString cursor) {
             row.text = content;
             row.createdAtMillis = created;
             row.origin = RemoteIMMessageOrigin::Human;
-            const auto quote = record["quote"].toObject();
-            if (!quote["digest"].toString().isEmpty()) {
+            if (draft.quote) {
+                const auto& quote = *draft.quote;
                 row.hasQuote = true;
-                row.quote = {quote["messageID"].toString(), quote["senderID"].toString(),
-                             quote["digest"].toString(), quote["kind"].toString()};
+                row.quote = {QString::fromStdString(quote.messageID), QString::fromStdString(quote.senderID),
+                             QString::fromStdString(quote.digest), QString::fromStdString(quote.kind)};
             }
             self->sink_.incoming(row, settle);
         }
+      },
+      [schedule](IM::SendError, const std::string&) { schedule(5000, {}); }
     });
 }

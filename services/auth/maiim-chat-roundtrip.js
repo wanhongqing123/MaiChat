@@ -28,10 +28,13 @@ async function run() {
       'Content-Type':'application/octet-stream','x-oss-forbid-overwrite':'true'}}),
     read:link,verify:(owner,id,size)=>blobs.get(link(owner,id))===size
   };
-  const service=createSessionSyncService({db,
+  let clock=Date.now();
+  const service=createSessionSyncService({db,now:()=>clock,
     authorize:async h=>({accountId:h.user,imUserId:h.user,slot:'mac',loginSessionId:h.user}),
-    chat:{friendAccess:async (h,r)=>friends.handle('GET','/v1/friends',{}, {user_id:h.user})
-        .body.friends.some(row=>row.im_user_id===r.peer_im_id),
+    chat:{friendAccess:async (h,r)=>{
+      const ids=friends.handle('GET','/v1/friends',{}, {user_id:h.user}).body.friends.map(row=>row.im_user_id);
+      return r.action==='chat-users'?ids:ids.includes(r.peer_im_id);
+    },
       groupMembers:chatDirectory({team:['alice','bob']}),storage}});
   const child=spawn(process.argv[2],[],{stdio:['pipe','pipe','inherit'],timeout:20000});
   const closed=once(child,'close');
@@ -39,7 +42,10 @@ async function run() {
     for await (const line of createInterface({input:child.stdout})) {
       const {user,action,body}=JSON.parse(line);
       let response;
-      if (action==='account') {
+      if (user==='clock' && action==='advance') {
+        clock+=3100;
+        response={ok:true};
+      } else if (action==='account') {
         assert(['alice','bob'].includes(user));
         response=friends.handle(body.method,body.path,body.data,{user_id:user});
         assert(response);

@@ -1,9 +1,6 @@
 #pragma once
 
-#include "../IM/IMessageManager.h"
-#include "../IM/IConversationManager.h"
-#include "../IM/IGroupManager.h"
-#include "../IM/IFriendshipManager.h"
+#include "../IM/IIMClient.h"
 
 namespace MaiIM {
 // Keep existing SDK consumers source-compatible. Public types have one
@@ -32,8 +29,11 @@ using AccountRequest = std::function<void(std::string, std::string, std::string,
 class FriendshipManager final : public IM::IFriendshipManager {
 public:
     using List = std::vector<IM::FriendInfo>;
-    explicit FriendshipManager(AccountRequest request, ValueCallback<List> observer = {})
-        : request_(std::move(request)), observer_(std::move(observer)) {}
+    explicit FriendshipManager(AccountRequest request, ValueCallback<List> observer = {}, ChatPost chat = {})
+        : request_(std::move(request)), observer_(std::move(observer)), chat_(std::move(chat)) {}
+    void GetBlackList(ValueCallback<std::vector<std::string>> cb) const override;
+    void SetBlocked(const std::string& peer,bool blocked,ValueCallback<bool> cb) const override;
+    void GetUserStatus(const std::vector<std::string>& ids,ValueCallback<std::vector<IM::UserStatus>> cb) const override;
     void RefreshFriendList() const override { GetFriendList(observer_); }
     void GetFriendList(ValueCallback<List> cb) const override;
     void AddFriend(const std::string& account, ValueCallback<bool> cb) const override;
@@ -43,6 +43,7 @@ public:
 private:
     AccountRequest request_;
     ValueCallback<List> observer_;
+    ChatPost chat_;
 };
 
 class MessageManager final : public IM::MessageManager {
@@ -51,11 +52,14 @@ public:
         : IM::MessageManager(std::move(transport)), queries_(std::move(queries)) {}
     bool SupportsReadReceiptsFor(const std::string& id) const override { return id.rfind("mi_",0)==0; }
     void GetHistoryMessageList(const HistoryOption& option, ValueCallback<Page<ReceivedMessage>> callback) const override;
+    void FindMessages(const std::vector<std::string>& ids,ValueCallback<std::vector<ReceivedMessage>> cb) const override;
     void SendMessageReadReceipts(const std::string& receiver, const std::string& groupID,
                                  const std::string& through, ValueCallback<bool> callback) const override;
     void GetMessageReadReceipts(const std::vector<std::string>& ids,
                                 ValueCallback<std::vector<MessageReadReceipt>> callback) const override;
     void GetGroupMessageReaders(const std::string& id, ValueCallback<IM::GroupMessageReaders> cb) const override;
+    void ClearHistory(const std::string& peer, const std::string& group, const std::string& operation,
+                      ValueCallback<bool> cb) const override;
 
 private:
     ChatPost queries_;
@@ -94,4 +98,41 @@ MessageManager::Transport ChatTransport(ChatPost post);
 MessageManager::Transport ChatTransport(ChatPost post, ChatTransfer transfer);
 void DownloadFile(ChatPost post, ChatTransfer transfer, const std::string& messageJSON,
                   const std::string& destination, std::function<void(bool)> done);
+
+// One provider per login, usable without a vendor SDK. The host owns its
+// event registry and publishes after a durable insert, never on a raw poll.
+class ChatClient final : public IM::IIMClient {
+public:
+    struct Delivery {
+        std::string ticket;
+        ReceivedMessage message;
+        // Validated file envelope for DownloadFile. No URL or host path.
+        std::string media;
+    };
+    using SessionFactory = std::function<std::unique_ptr<IM::SessionTransport>(IM::SessionTransport::Handler)>;
+    ChatClient(IM::MessageEvents& events, ChatPost post, AccountRequest account,
+               MessageManager::Transport send, SessionFactory sessions = {},
+               ValueCallback<FriendshipManager::List> observer = {})
+        : events_(events), post_(post), messages_(std::move(send),post), groups_(post), conversations_(post),
+          friends_(std::move(account),std::move(observer),std::move(post)), sessions_(std::move(sessions)) {}
+    // Polling alone never confirms storage, fires a listener or marks read.
+    void Poll(const std::string& owner, const std::string& after, ValueCallback<Page<Delivery>> cb) const;
+    void SettleDelivery(const std::string& ticket, bool stored, ValueCallback<bool> cb = {}) const;
+    IM::IMessageManager& Messages() override { return messages_; }
+    IM::IGroupManager& Groups() override { return groups_; }
+    IM::IConversationManager& Conversations() override { return conversations_; }
+    IM::IFriendshipManager& Friends() override { return friends_; }
+    IM::IIMEvents& Events() override { return events_; }
+    std::unique_ptr<IM::SessionTransport> CreateSessionTransport(IM::SessionTransport::Handler handler) override {
+        return sessions_ ? sessions_(std::move(handler)) : nullptr;
+    }
+private:
+    IM::MessageEvents& events_;
+    ChatPost post_;
+    MessageManager messages_;
+    GroupManager groups_;
+    ConversationManager conversations_;
+    FriendshipManager friends_;
+    SessionFactory sessions_;
+};
 }

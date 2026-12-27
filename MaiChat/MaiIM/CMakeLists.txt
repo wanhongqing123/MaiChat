@@ -3,7 +3,8 @@ include("${CMAKE_CURRENT_LIST_DIR}/../MaiChatVersion.cmake")
 project(MaiIM VERSION ${MAICHAT_RELEASE_VERSION} LANGUAGES CXX)
 
 set(MAIIM_API MaiIM.h MaiIMC.h ../IM/Message.h ../IM/Conversation.h ../IM/IMessageManager.h
-    ../IM/IConversationManager.h ../IM/IGroupManager.h ../IM/IFriendshipManager.h MaiIMChat.h MaiIMStudioClient.h)
+    ../IM/IConversationManager.h ../IM/IGroupManager.h ../IM/IFriendshipManager.h
+    ../IM/IIMClient.h ../IM/IIMEvents.h ../IM/SessionTransport.h MaiIMChat.h MaiIMStudioClient.h)
 add_library(MaiIM STATIC MaiIM.cpp ${MAIIM_API})
 add_library(MaiIM::MaiIM ALIAS MaiIM)
 target_compile_features(MaiIM PUBLIC cxx_std_17)
@@ -40,6 +41,20 @@ if(PROJECT_IS_TOP_LEVEL)
     target_compile_options(MaiIMMessageManagerTest PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/UNDEBUG,-UNDEBUG>)
     add_test(NAME message_manager COMMAND MaiIMMessageManagerTest)
     add_test(NAME restart_native COMMAND MaiIMMessageManagerTest maiim)
+    # Exercise the installed-header surface against the repo's real service
+    # routers without linking Tencent, Qt or requiring a production login.
+    option(MAIIM_TEST_ACCOUNT_SERVICE "Run the local SDK and account service round trip" OFF)
+    if(MAIIM_TEST_ACCOUNT_SERVICE)
+        find_program(MAIIM_NODE node REQUIRED)
+        add_executable(MaiIMChatRoundTrip tests/ChatRoundTrip.cpp)
+        add_dependencies(MaiIMChatRoundTrip MaiIMHeader)
+        target_include_directories(MaiIMChatRoundTrip BEFORE PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/include")
+        target_link_libraries(MaiIMChatRoundTrip PRIVATE MaiIM::MaiIM)
+        add_test(NAME account_chat_round_trip COMMAND "${MAIIM_NODE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../services/auth/maiim-chat-roundtrip.js"
+            "$<TARGET_FILE:MaiIMChatRoundTrip>")
+        set_tests_properties(account_chat_round_trip PROPERTIES TIMEOUT 40)
+    endif()
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/include/MaiIM.h" DESTINATION include)
     install(FILES ../../LICENSE DESTINATION . RENAME LICENSE.MaiChat)
     install(FILES LICENSE.nlohmann-json DESTINATION .)
