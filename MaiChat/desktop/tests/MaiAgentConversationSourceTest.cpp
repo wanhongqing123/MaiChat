@@ -8,9 +8,12 @@
 #include "markdown/MarkdownLabel.h"
 #include "markdown/MarkdownView.h"
 #include "MaiConversationSession.h"
+#include "MaiMemoryStore.h"
+#include "MaiSessionStore.h"
 #include "fixtures/IntermediateProgress.h"
 #include <QPushButton>
 #include <QScopeGuard>
+#include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
@@ -125,9 +128,19 @@ private slots:
         std::string question;
         for (const auto& e : events)
             if (const auto* q = std::get_if<MaiConversationQuestion>(&e)) question = q->questionId;
+        // An answer and idle notification can cross on the GUI queue.
+        // Both the controller and the source must retain the original turn.
+        const auto turn = controller.agent().activeTurnId(thread.toStdString());
+        QVERIFY(!turn.empty());
+        QSignalSpy finished(&controller, &AgentController::turnFinished);
         source.dispatch({scope, "answer", MaiConversationQuestionAnswer{question, {{"A"}}}});
         QTRY_COMPARE(countOf<MaiConversationQuestionRemoved>(events), 1);
         QTRY_COMPARE(countOf<MaiConversationTurnOutcome>(events), 1);
+        QCOMPARE(finished.count(), 1);
+        QCOMPARE(finished.first().at(1).toString().toStdString(), turn);
+        for (const auto& event : events)
+            if (const auto* outcome = std::get_if<MaiConversationTurnOutcome>(&event))
+                QCOMPARE(outcome->turnId, turn);
         QCOMPARE(countOf<MaiConversationFailure>(events), 0);
         QVERIFY(!probe->invoked);
     }
@@ -192,6 +205,48 @@ private slots:
         QTRY_COMPARE(view.findChildren<QFrame*>("conversationToolRun").size(), 1);
         QTRY_VERIFY(content(view).contains("Final C: both local checks completed."));
     }
+    void sourcePagesLargeToolInputAtUtf8Boundaries() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        auto store = makeMaiMemoryStore();
+        MaiSession session;
+        session.id = "owned";
+        session.directory = directory.path().toStdString();
+        store->putSession(session);
+        MaiMessage message;
+        message.id = message.turnId = "turn";
+        message.role = MaiRole::Assistant;
+        MaiToolPart tool;
+        tool.tool = "exec_command";
+        tool.callId = "call";
+        tool.state = MaiToolState::Completed;
+        tool.input = std::string(4095, 'x') + "中" + std::string(200, 'y');
+        message.parts.push_back({"part", tool, 1});
+        store->putMessage(session.id, message);
+        AgentController controller(AgentController::ModelConfig{}, QString(), std::move(store), {});
+        std::vector<MaiConversationToolPage> pages;
+        DesktopMaiAgentConversationSource source(controller, "test", session.id);
+        MaiConversationScope scope{{"maiagent", "test", session.id}, 1};
+        source.open(scope, [&](auto event) {
+            if (auto* page = std::get_if<MaiConversationToolPage>(&event.body)) pages.push_back(*page);
+        });
+        QTRY_VERIFY(source.capabilities().toolDetails);
+        MaiConversationToolRead read;
+        read.messageId = read.turnId = message.id;
+        read.partId = "part";
+        read.field = MaiConversationToolField::Input;
+        source.dispatch({scope, "first", read});
+        QTRY_COMPARE(pages.size(), size_t(1));
+        QCOMPARE(pages.front().text.size(), size_t(4095));
+        QVERIFY(pages.front().hasMore && !pages.front().nextCursor.empty());
+        read.cursor = pages.front().nextCursor;
+        source.dispatch({scope, "next", read});
+        QTRY_COMPARE(pages.size(), size_t(2));
+        QCOMPARE(pages[0].revision, pages[1].revision);
+        QCOMPARE(pages[0].text + pages[1].text, tool.input);
+        QVERIFY(!pages[1].hasMore && pages[1].nextCursor.empty());
+    }
+
     void bothSubscribersUseOriginalIdsAndSingleInvocation() {
         QTemporaryDir directory;
         auto stages = std::make_shared<IntermediateProgressState>();
@@ -220,6 +275,7 @@ private slots:
                 QCOMPARE(stored.role, MaiRole::User);
                 QCOMPARE(stored.text(), body.text);
                 QVERIFY(stored.id != turn);
+                QCOMPARE(stored.turnId, turn);
             }
         sync->dispatch({rs, "owned", body});
         QTRY_COMPARE(countOf<MaiConversationInputReceipt>(remote), 1);

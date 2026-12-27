@@ -75,7 +75,7 @@ footer{background:#142f45;color:#ecf4fc;border-radius:18px;padding:21px 28px;mar
 </svg>
 </figure><section>
 <h2>共用哪些部分，哪些还分开？</h2>
-<p>桌面三种来源都能通过 <code>MaiConversationSource</code> 接入 <code>ConversationSourceView</code>。自研端把 AgentController 留在源内部，原有面板只作测试对照。正式桌面创作中心仍选 CodexAgent，未添加引擎切换菜单。</p>
+<p>桌面三种来源都能通过 <code>MaiConversationSource</code> 接入 <code>ConversationSourceView</code>。自研端通过 DesktopMaiAgentConversationSource 连接 AgentController，测试也直接使用共用视图。正式桌面创作中心仍选 CodexAgent，未添加引擎切换菜单。</p>
 <h3>操作与事件</h3>
 <p>宿主用 <code>capabilities()</code> 查询可用操作，通过 <code>open()</code> 订阅事件，使用 <code>dispatch()</code> 提交命令。<code>close()</code> 结束订阅。停止执行需要单独的中断命令。</p>
 <h3>消息与轮次</h3>
@@ -219,7 +219,7 @@ footer{background:#142f45;color:#ecf4fc;border-radius:18px;padding:21px 28px;mar
 </section></article>
 <footer id="tested"><small>MaiChat d5d6032c7　/　MaiStudio 850e1df3a　/　Multi-AI Code 256425dbc</small>
 <h2>本次功能复验</h2>
-<p>自研核心用内存会话接入共享视图，订阅、收发、工具分组、审批、提问、回放及内嵌 Codex 单次投影共 7 项通过。旧面板中的视频和子任务卡片等专有交互尚未逐项迁移验证。</p>
+<p>自研核心用内存会话接入共享视图，已验证订阅、收发、工具分组、分页读取、审批、提问与回放。旧面板及其构建目标已移除。原有视频和子任务专用卡片不在本次验收范围内。</p>
 <p>使用 MaiStudio 发件箱生成的合成数据，在 Swift 和 Android 收件箱逆序重放。两端都还原五步与完整长答复，Swift 每帧后重开存档。Multi-AI Code 四种工具终态重复投递后各生成一张卡片。</p>
 <p>会话协议、SessionIM、MaiIM 的 CTest 分别通过 8、5、5 项。MaiStudio 114 项、Multi-AI Code 定向 662 项通过、4 项跳过，同账号服务 56 项通过。Mac 的连接器通用测试 28 项通过、3 项跳过，另用隔离的实际 Codex CLI 做了步骤回环和 3 组同账号 WSS 回环。</p>
 <p>范围限于指定版本、既有本地测试和合成数据。Mac 和 iOS 模拟器已验收指定流程，Android 使用 JVM。未在 Windows、真实手机和生产环境联调。</p></footer>

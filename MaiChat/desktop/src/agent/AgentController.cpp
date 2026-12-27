@@ -1606,7 +1606,7 @@ void AgentController::deliverEvent(const MaiEvent& event, const std::shared_ptr<
             // 一轮结束，这一轮的片段表可以丢了。不丢的话长会话会一直涨。
             runtime_->partKindsBySession.remove(sessionId);
             runtime_->enqueueSchedule([this, id = event.sessionId] { runtime_->scheduleRunner->finish(id); });
-            emit turnFinished(sessionId);
+            emit turnFinished(sessionId, fromUtf8(event.turnId));
             runtime_->livePartTextBySession.remove(sessionId);
             return;
 

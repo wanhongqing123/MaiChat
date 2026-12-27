@@ -10,6 +10,7 @@
 #include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
 #include <QPushButton>
 #include <QSemaphore>
 #include <QScopeGuard>
@@ -31,12 +32,14 @@
 #include <mutex>
 
 #include "agent/AgentController.h"
-#include "agent/AgentChatPanel.h"
+#include "agent/DesktopMaiAgentConversationSource.h"
+#include "ui/ConversationSourceView.h"
 #include "agent/AgentSessionList.h"
 #include "agent/DesktopSessionImBridge.h"
 #include "app/RemoteIMApplication.h"
 #include "im/RemoteIMClient.h"
 #include "MaiTool.h"
+#include "MaiSqliteStore.h"
 #include "../../../MaiAgent/third_party/sqlite/sqlite3.h"
 
 namespace {
@@ -354,6 +357,15 @@ public:
             return {};
         }
         if (sink.onReasoning) sink.onReasoning("private reasoning must stay local");
+        // Approval can append a tool result after a concurrent user follow-up.
+        // Echo the most recent user input, regardless of the tool receipt order.
+        if (state_->permission && sink.onText) {
+            for (auto it = request.messages.rbegin(); it != request.messages.rend(); ++it) {
+                if (it->role != MaiModelRole::User) continue;
+                sink.onText("reply: " + it->content);
+                return {};
+            }
+        }
         if (sink.onText)
             sink.onText(!state_->mediaPath.isEmpty() || !state_->observationPath.isEmpty()
                             ? "owned completed response"
@@ -409,13 +421,19 @@ struct Fixture {
             registry.add(std::make_unique<OwnedWaitTool>(state));
             registry.add(std::make_unique<OwnedApprovalTool>(state));
         }};
+    bool ready = false;
     DesktopSessionImBridge bridge{app, controller};
     QString session;
     explicit Fixture(bool useSqliteCore = false) : sqliteCore(useSqliteCore) {
         app.addContact(QStringLiteral("friend"), QStringLiteral("Owned Friend"));
         app.addContact(QStringLiteral("other"), QStringLiteral("Other Friend"));
+        // Connection state can change before tool history finishes restoring.
+        // Wait for the same notification that activates the bridge scope.
+        QObject::connect(&app, &RemoteIMApplication::connectionChanged, &bridge,
+                         [this](bool active) { ready = active; });
         app.connectToService(123, QStringLiteral("owned-unused-signature"));
         session = controller.createSession(workspace.path(), QStringLiteral("Owned Creation Session"));
+        QVERIFY(QTest::qWaitFor([this] { return ready; }));
     }
     void incomingFile(const QString& id, const QString& path) {
         RemoteIMMessage message;
@@ -571,6 +589,13 @@ void DesktopSessionImBridgeTest::cleanupTestCase() {
     QCoreApplication::setApplicationName(previousApplication_);
 }
 
+// The shared composer exposes the stop action through its accessible name.
+static QPushButton* stopButton(ConversationSourceView& view) {
+    for (auto* button : view.findChildren<QPushButton*>())
+        if (button->accessibleName() == QStringLiteral("停止当前任务")) return button;
+    return nullptr;
+}
+
 void DesktopSessionImBridgeTest::acceptedInputShowsThinkingBeforeFirstModelOutput_data() {
     QTest::addColumn<bool>("boundInput");
     QTest::newRow("local-composer") << false;
@@ -582,14 +607,14 @@ void DesktopSessionImBridgeTest::acceptedInputShowsThinkingBeforeFirstModelOutpu
     Fixture f;
     QTRY_VERIFY(f.app.isConnected());
     QVERIFY(f.bind(QStringLiteral("friend"), f.session));
-    AgentChatPanel panel(f.controller);
+    ConversationSourceView panel;
     panel.resize(850, 620);
-    panel.openSession(f.session);
+    bindMaiAgentConversation(panel, f.controller, "fixture", f.session.toStdString());
     panel.show();
     QVERIFY(QTest::qWaitForWindowExposed(&panel));
     auto* editor = panel.findChild<QTextEdit*>();
-    auto* send = panel.findChild<QPushButton*>(QStringLiteral("agentSendButton"));
-    auto* stop = panel.findChild<QPushButton*>(QStringLiteral("agentStopButton"));
+    auto* send = panel.findChild<QPushButton*>(QStringLiteral("conversationSourceSend"));
+    auto* stop = stopButton(panel);
     QVERIFY(editor && send && stop);
     f.model->blockFirst = true;
     std::atomic<int> starts{0};
@@ -605,6 +630,7 @@ void DesktopSessionImBridgeTest::acceptedInputShowsThinkingBeforeFirstModelOutpu
     });
     const auto unsubscribe = qScopeGuard([&] { f.controller.agent().eventBus().unsubscribe(started); });
     editor->setPlainText(boundInput ? QStringLiteral("Unsent local draft") : QStringLiteral("owned same prompt"));
+    QTRY_VERIFY(send->isEnabled());
     QElapsedTimer elapsed;
     elapsed.start();
     if (boundInput)
@@ -639,13 +665,13 @@ void DesktopSessionImBridgeTest::boundInputThinkingFollowsSessionSwitchAndStop()
     Fixture f;
     QTRY_VERIFY(f.app.isConnected());
     QVERIFY(f.bind(QStringLiteral("friend"), f.session));
-    AgentChatPanel panel(f.controller);
+    ConversationSourceView panel;
     panel.resize(850, 620);
     const QString other = f.controller.createSession(f.workspace.path());
-    panel.openSession(other);
+    bindMaiAgentConversation(panel, f.controller, "fixture", other.toStdString());
     panel.show();
     QVERIFY(QTest::qWaitForWindowExposed(&panel));
-    auto* stop = panel.findChild<QPushButton*>(QStringLiteral("agentStopButton"));
+    auto* stop = stopButton(panel);
     QVERIFY(stop);
     const auto hasThinking = [&] {
         for (QWidget* card : panel.findChildren<QWidget*>(QStringLiteral("agentThinkingCard")))
@@ -657,8 +683,8 @@ void DesktopSessionImBridgeTest::boundInputThinkingFollowsSessionSwitchAndStop()
     QTRY_VERIFY_WITH_TIMEOUT(f.model->entered.available() > 0, 1500);
     QCoreApplication::processEvents();
     QVERIFY(!hasThinking() && !stop->isVisibleTo(&panel));
-    panel.openSession(f.session);
-    QVERIFY(hasThinking() && stop->isVisibleTo(&panel));
+    bindMaiAgentConversation(panel, f.controller, "fixture", f.session.toStdString());
+    QTRY_VERIFY(hasThinking() && stop->isVisibleTo(&panel));
     stop->click();
     f.model->release.release();
     QTRY_VERIFY_WITH_TIMEOUT(!f.controller.agent().isBusy(f.session.toStdString()), 2000);
@@ -670,9 +696,9 @@ void DesktopSessionImBridgeTest::finishedTurnCannotReopenThinkingFromQueuedStart
     Fixture f;
     QTRY_VERIFY(f.app.isConnected());
     QVERIFY(f.bind(QStringLiteral("friend"), f.session));
-    AgentChatPanel panel(f.controller);
+    ConversationSourceView panel;
     panel.resize(850, 620);
-    panel.openSession(f.session);
+    bindMaiAgentConversation(panel, f.controller, "fixture", f.session.toStdString());
     panel.show();
     QVERIFY(QTest::qWaitForWindowExposed(&panel));
     QSignalSpy starts(&f.controller, &AgentController::turnStarted);
@@ -682,7 +708,8 @@ void DesktopSessionImBridgeTest::finishedTurnCannotReopenThinkingFromQueuedStart
     QVERIFY(!f.controller.agent().isBusy(f.session.toStdString()));
     for (QWidget* card : panel.findChildren<QWidget*>(QStringLiteral("agentThinkingCard")))
         QVERIFY(!card->isVisibleTo(&panel));
-    QVERIFY(!panel.findChild<QPushButton*>(QStringLiteral("agentStopButton"))->isVisibleTo(&panel));
+    QVERIFY(stopButton(panel));
+    QVERIFY(!stopButton(panel)->isVisibleTo(&panel));
     QCOMPARE(f.model->calls.load(), 1);
 }
 
@@ -728,7 +755,7 @@ void DesktopSessionImBridgeTest::machineSendRevocationLeavesNoPendingRow() {
     QVERIFY(f.im->sent.isEmpty());
     const auto messages = f.app.chatState().messagesWith(QStringLiteral("friend"));
     QCOMPARE(messages.size(), 1);
-    QCOMPARE(messages.last().status, RemoteIMMessageStatus::Failed);
+    QTRY_COMPARE(f.app.chatState().messagesWith(QStringLiteral("friend")).last().status, RemoteIMMessageStatus::Failed);
 }
 
 void DesktopSessionImBridgeTest::logoutBeginningRejectsInputBeforeSdkDisconnectCompletes() {
@@ -756,7 +783,7 @@ void DesktopSessionImBridgeTest::bindingIsExplicitAndExclusive() {
     QString error;
     QVERIFY(!f.bind(QStringLiteral("friend"), QStringLiteral("missing-session"), &error));
     QVERIFY(!error.isEmpty());
-    QVERIFY(f.bind(QStringLiteral("friend"), f.session, &error));
+    QVERIFY2(f.bind(QStringLiteral("friend"), f.session, &error), qPrintable(error));
     QCOMPARE(f.bridge.boundSession(QStringLiteral("friend")), f.session);
     QVERIFY(!f.bind(QStringLiteral("other"), f.session, &error));
     QVERIFY(!error.isEmpty());
@@ -814,7 +841,8 @@ void DesktopSessionImBridgeTest::locallyStartedBoundTurnPublishesCommittedProgre
     QCOMPARE(f.im->sent.first().origin, RemoteIMMessageOrigin::Machine);
     QVERIFY(!f.im->sent.first().hasQuote);
     QCOMPARE(f.bridge.boundSession(QStringLiteral("friend")), f.session);
-    QVERIFY(std::any_of(f.im->activities.cbegin(), f.im->activities.cend(), [](const auto& item) {
+    // Presence and the committed body are delivered on separate queued paths.
+    QTRY_VERIFY(std::any_of(f.im->activities.cbegin(), f.im->activities.cend(), [](const auto& item) {
         return item.first == QStringLiteral("friend") && item.second.active;
     }));
     f.model->toolRelease.release();
@@ -932,7 +960,12 @@ void DesktopSessionImBridgeTest::committedStageSurvivesLaterNetworkFailureButNot
     QTRY_VERIFY(f.app.connectionReady());
     QVERIFY(f.bind(QStringLiteral("friend"), f.session));
     QSignalSpy errors(&f.bridge, &DesktopSessionImBridge::relayError);
+    // Pump asynchronous IM persistence only up to model entry. Keep
+    // the GUI queue stopped from the first public text through the tool.
+    f.model->blockFirst = true;
     f.im->incoming(QStringLiteral("owned-stage-then-error"), QStringLiteral("work then fail"));
+    QTRY_VERIFY(f.model->entered.available() > 0);
+    f.model->release.release();
     // No Qt delivery pump until both responses have finished. Only the first
     // complete committed response remains authorized after the later error.
     QVERIFY(f.model->toolEntered.tryAcquire(1, 3000));
@@ -978,6 +1011,13 @@ void DesktopSessionImBridgeTest::permissionCardsUseExactOwnedControlAndRejectOrd
     decision(QStringLiteral("owned-wrong-peer"), RemoteIMApprovalAction::ApproveOnce, QStringLiteral("other"));
     decision(QStringLiteral("owned-bad-prefix"), RemoteIMApprovalAction::ApprovePrefix);
     f.im->incoming(QStringLiteral("owned-A-is-not-approval"), QStringLiteral("A"));
+    // Wait until the ordinary message has actually entered the turn before
+    // sending the control. A still-queued input would not test this ordering.
+    QTRY_VERIFY([&] {
+        for (const auto& message : f.controller.agent().listMessages(f.session.toStdString()))
+            if (message.role == MaiRole::User && message.text() == "A") return true;
+        return false;
+    }());
     QCOMPARE(f.model->approvedExecutions.load(), 0);
     QCOMPARE(f.controller.agent().listPendingPermissions().size(), std::size_t(1));
     decision(QStringLiteral("owned-valid-decision"), RemoteIMApprovalAction::ApproveOnce);
@@ -1041,7 +1081,12 @@ void DesktopSessionImBridgeTest::successfulStopRevokesUndispatchedCommittedText(
     f.model->progressBeforeTool = true;
     QTRY_VERIFY(f.app.connectionReady());
     QVERIFY(f.bind(QStringLiteral("friend"), f.session));
+    // Pump asynchronous IM persistence only up to model entry. Keep
+    // the GUI queue stopped from the first public text through the tool.
+    f.model->blockFirst = true;
     f.im->incoming(QStringLiteral("owned-stop-before-dispatch"), QStringLiteral("work until stopped"));
+    QTRY_VERIFY(f.model->entered.available() > 0);
+    f.model->release.release();
     QVERIFY(f.model->toolEntered.tryAcquire(1, 3000));
     const auto turn = QString::fromStdString(f.controller.agent().activeTurnId(f.session.toStdString()));
     QVERIFY(!turn.isEmpty());
@@ -1094,7 +1139,7 @@ void DesktopSessionImBridgeTest::concurrentWorkspaceChangeDuringOwnedFollowupPre
     OwnedPoolBlocker held(pool);
     QVERIFY(held.entered());
     f.incomingFile(QStringLiteral("owned-followup-must-not-cross-directory"), path);
-    QVERIFY(f.bridge.findChild<QObject*>(QStringLiteral("sessionImAttachmentPreparation")));
+    QTRY_VERIFY(f.bridge.findChild<QObject*>(QStringLiteral("sessionImAttachmentPreparation")));
     bool changed = false;
     std::thread updater([&] {
         changed = bool(f.controller.agent().submit(
@@ -1383,9 +1428,9 @@ void DesktopSessionImBridgeTest::visibleSessionImageIsDeliveredBeforeNextModelRe
     f.model->observationPath = path;
     f.model->blockAfterObservation = true;
     if (bound) QVERIFY(f.bind(QStringLiteral("friend"), f.session));
-    AgentChatPanel panel(f.controller);
+    ConversationSourceView panel;
     panel.resize(850, 620);
-    panel.openSession(f.session);
+    bindMaiAgentConversation(panel, f.controller, "fixture", f.session.toStdString());
     panel.show();
     QVERIFY(QTest::qWaitForWindowExposed(&panel));
     if (localInput)
@@ -1415,7 +1460,7 @@ void DesktopSessionImBridgeTest::visibleSessionImageIsDeliveredBeforeNextModelRe
     QVERIFY(shown.pixelColor(shown.width() / 2, shown.height() / 2).red() > 200);
     // Core persistence plus successful IM delivery does not prove the Session
     // rendered its own observation. Inspect actual owned panel pixels too.
-    const auto redPixels = [](AgentChatPanel& target) {
+    const auto redPixels = [](ConversationSourceView& target) {
         const QImage pixels = target.grab().toImage();
         int red = 0;
         for (int y = 0; y < pixels.height(); ++y)
@@ -1426,13 +1471,13 @@ void DesktopSessionImBridgeTest::visibleSessionImageIsDeliveredBeforeNextModelRe
         return red;
     };
     QTRY_VERIFY_WITH_TIMEOUT(redPixels(panel) > 3000, 2000);
-    QCOMPARE(panel.findChildren<QPushButton*>(QStringLiteral("agentMediaImageOpen")).size(), 1);
+    QCOMPARE(panel.findChildren<QLabel*>(QStringLiteral("messageImageLabel")).size(), 1);
     const QString other = f.controller.createSession(f.workspace.path());
-    panel.openSession(other);
+    bindMaiAgentConversation(panel, f.controller, "fixture", other.toStdString());
     QTRY_VERIFY(redPixels(panel) < 3000);
-    panel.openSession(f.session);
+    bindMaiAgentConversation(panel, f.controller, "fixture", f.session.toStdString());
     QTRY_VERIFY_WITH_TIMEOUT(redPixels(panel) > 3000, 2000);
-    QCOMPARE(panel.findChildren<QPushButton*>(QStringLiteral("agentMediaImageOpen")).size(), 1);
+    QCOMPARE(panel.findChildren<QLabel*>(QStringLiteral("messageImageLabel")).size(), 1);
     f.model->toolRelease.release();
     if (bound) {
         QTRY_COMPARE_WITH_TIMEOUT(f.im->sent.size(), 2, 3000);
@@ -1451,13 +1496,13 @@ void DesktopSessionImBridgeTest::visibleSessionImageIsDeliveredBeforeNextModelRe
             for (const auto& part : message.parts) hasObservation |= std::holds_alternative<MaiImagePart>(part.body);
     QVERIFY(hasObservation);
     panel.hide();
-    AgentChatPanel restored(f.controller);
+    ConversationSourceView restored;
     restored.resize(850, 620);
-    restored.openSession(f.session);
+    bindMaiAgentConversation(restored, f.controller, "fixture", f.session.toStdString());
     restored.show();
     QVERIFY(QTest::qWaitForWindowExposed(&restored));
     QTRY_VERIFY_WITH_TIMEOUT(redPixels(restored) > 3000, 2000);
-    QCOMPARE(restored.findChildren<QPushButton*>(QStringLiteral("agentMediaImageOpen")).size(), 1);
+    QCOMPARE(restored.findChildren<QLabel*>(QStringLiteral("messageImageLabel")).size(), 1);
 }
 
 void DesktopSessionImBridgeTest::suspendRejectsNewIngressBeforeDisconnectStarts() {
@@ -1714,9 +1759,9 @@ void DesktopSessionImBridgeTest::unsupportedPayloadAndPendingLimitFailExplicitly
     file.origin = RemoteIMMessageOrigin::Human;
     file.hasFile = true;
     emit f.im->liveMessagesReceived({file});
-    QCOMPARE(errors.count(), 1);
+    QTRY_COMPARE(errors.count(), 1);
     f.im->incoming(QStringLiteral("owned-oversized"), QString(65537, QLatin1Char('x')));
-    QCOMPARE(errors.count(), 2);
+    QTRY_COMPARE(errors.count(), 2);
     // Ready busy followups now enter the current owned turn. Keep an actual
     // unready attachment at the FIFO head to exercise the separate queue bound.
     QSignalSpy persisted(&f.app, &RemoteIMApplication::sessionImMessagePersisted);
@@ -1726,8 +1771,14 @@ void DesktopSessionImBridgeTest::unsupportedPayloadAndPendingLimitFailExplicitly
     waiting.toUserId = QStringLiteral("owner");
     waiting.origin = RemoteIMMessageOrigin::Human;
     waiting.hasImage = true;
-    f.im->queueRaw(waiting, false);
-    QTRY_COMPARE(persisted.count(), 1);
+    const auto head = f.im->queueRaw(waiting, false);
+    // Prior rejected messages can still finish their independent writes.
+    QTRY_VERIFY([&] {
+        for (const auto& row : persisted)
+            if (row.at(0).toULongLong() == head && row.at(1).toBool() && row.at(3).toString() == waiting.id)
+                return true;
+        return false;
+    }());
     for (int index = 0; index < 32; ++index) {
         auto queued = waiting;
         queued.id = QStringLiteral("owned-pending-%1").arg(index);
@@ -1772,8 +1823,8 @@ void DesktopSessionImBridgeTest::attachmentPreparationIgnoresGlobalWorkAndExpire
     heartbeat.start(5);
     f.incomingFile(QStringLiteral("owned-preparation-expiry"), path);
     f.im->incoming(QStringLiteral("owned-text-after-expiry"), QStringLiteral("text after expired attachment"));
+    QTRY_VERIFY(f.bridge.findChild<QObject*>(QStringLiteral("sessionImAttachmentPreparation")));
     auto* watcher = f.bridge.findChild<QObject*>(QStringLiteral("sessionImAttachmentPreparation"));
-    QVERIFY(watcher);
     auto* deadline = watcher->findChild<QTimer*>(QStringLiteral("sessionImAttachmentDeadline"));
     QVERIFY(deadline && deadline->isActive() && deadline->interval() <= 5000);
     deadline->start(30);  // Exercise the real owned watchdog, without a product flag.
@@ -2009,13 +2060,13 @@ void DesktopSessionImBridgeTest::localTakeoverRevokesEverySdkScopedBindingForThe
     QVERIFY(f.bind(QStringLiteral("friend"), f.session));
     f.app.disconnectFromService();
     f.app.connectToService(456, QStringLiteral("owned-second-sdk-signature"));
-    QTRY_VERIFY(f.app.connectionReady());
+    QTRY_VERIFY(f.ready && f.app.connectionReady());
     QVERIFY(f.bind(QStringLiteral("other"), f.session));
     f.bridge.localTakeover(f.session);
     QVERIFY(f.bridge.boundSession(QStringLiteral("other")).isEmpty());
     f.app.disconnectFromService();
     f.app.connectToService(123, QStringLiteral("owned-original-sdk-signature"));
-    QTRY_VERIFY(f.app.connectionReady());
+    QTRY_VERIFY(f.ready && f.app.connectionReady());
     QVERIFY(f.bridge.boundSession(QStringLiteral("friend")).isEmpty());
     QCOMPARE(f.model->calls.load(), 0);
     QVERIFY(f.im->sent.isEmpty());
@@ -2235,7 +2286,7 @@ void DesktopSessionImBridgeTest::overflowDuringHistoryAbortsBindingAndRetainsImR
     QVERIFY(f.bridge.boundSession(QStringLiteral("friend")).isEmpty());
     QCOMPARE(f.model->calls.load(), 0);
     QCOMPARE(errors.size(), 1);
-    QCOMPARE(f.history->loadRecentMessages(QStringLiteral("friend"), 100).size(), 33);
+    QTRY_COMPARE(f.history->loadRecentMessages(QStringLiteral("friend"), 100).size(), 33);
     QVERIFY(f.controller.agent().listMessages(f.session.toStdString()).empty());
 }
 
@@ -2266,7 +2317,12 @@ void DesktopSessionImBridgeTest::partialHistoryFailureNeverPublishesStagedRows()
         QVERIFY(f.history->insertMessageIfAbsent(row, QStringLiteral("friend")));
     }
     QSignalSpy errors(&f.bridge, &DesktopSessionImBridge::relayError);
-    const auto core = f.historyDirectory.filePath(QStringLiteral("owned-session-core.db"));
+    // The configured path selects a versioned current index. Inspect that
+    // database, including the write-lock test, without touching an old store.
+    const auto path = maiCurrentSessionDatabasePath(
+        f.historyDirectory.filePath(QStringLiteral("owned-session-core.db")).toStdString());
+    QVERIFY(path);
+    const auto core = QString::fromStdString(path.value());
     const auto storageLock = std::make_shared<OwnedCoreWriteLock>();
     if (lockDuringAbort)
         connect(&f.bridge, &DesktopSessionImBridge::relayError, &f.controller, [storageLock, core] {
@@ -2322,11 +2378,14 @@ void DesktopSessionImBridgeTest::metadataFailureBeforeFenceCaptureAbortsBootstra
 
 void DesktopSessionImBridgeTest::reopenedStartupProjectionReclaimsAbandonedContextPayload() {
     QTemporaryDir directory;
-    const auto core = directory.filePath(QStringLiteral("owned-reopened-core.db"));
+    const auto configured = directory.filePath(QStringLiteral("owned-reopened-core.db"));
+    const auto path = maiCurrentSessionDatabasePath(configured.toStdString());
+    QVERIFY(path);
+    const auto core = QString::fromStdString(path.value());
     QString session;
     {
         auto state = std::make_shared<ModelState>();
-        AgentController controller(std::make_unique<OwnedModel>(state), core);
+        AgentController controller(std::make_unique<OwnedModel>(state), configured);
         session = controller.createSession(directory.path(), QStringLiteral("Owned existing root"));
         const auto worker = controller.agent().contextImportWorker();
         auto seeded = QtConcurrent::run([worker, session] {
@@ -2347,7 +2406,7 @@ void DesktopSessionImBridgeTest::reopenedStartupProjectionReclaimsAbandonedConte
                             std::make_unique<LocalMessageDatabase>(directory.filePath(QStringLiteral("owned-im.db"))));
     app.connectToService(123, QStringLiteral("owned-unused-signature"));
     auto state = std::make_shared<ModelState>();
-    AgentController controller(std::make_unique<OwnedModel>(state), core);
+    AgentController controller(std::make_unique<OwnedModel>(state), configured);
     DesktopSessionImBridge bridge(app, controller);
     AgentSessionList projection(controller);
     connect(&projection, &AgentSessionList::localRootIdsProjected, &bridge,

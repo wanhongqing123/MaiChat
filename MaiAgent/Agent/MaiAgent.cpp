@@ -2345,6 +2345,9 @@ MaiResult<std::string> MaiAgent::submitOperation(const MaiOperation& operation,
                     videoPart.created = user.created;
                     user.parts.push_back(std::move(videoPart));
                 }
+                // 在首条输入落库前分配本轮 ID。旁观会话没有本地发送回执，
+                // 也必须能在首段输出前把用户行与运行状态准确关联。
+                user.turnId = MaiIdGenerator::newMessageId();
                 {
                     // CAS 与首条用户消息保存是同一受理边界，广播必须留在锁外。
                     std::lock_guard<std::mutex> lock(mRuntime->mutex);
@@ -2359,9 +2362,9 @@ MaiResult<std::string> MaiAgent::submitOperation(const MaiOperation& operation,
                 mRuntime->emitter.emitMessage(MaiEventType::MessageUpdated, operation.sessionId,
                                               user.id);
 
-                // assistant 消息此刻就建好，后续 delta 都挂在它下面。
+                // 初始 assistant 的 ID 就是轮次 ID，只有这一行持有轮次结果。
                 MaiMessage assistant;
-                assistant.id = MaiIdGenerator::newMessageId();
+                assistant.id = user.turnId;
                 assistant.role = MaiRole::Assistant;
                 assistant.created = MaiTime::getCurrentTime();
                 assistant.turnId = assistant.id;

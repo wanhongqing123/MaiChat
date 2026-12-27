@@ -51,11 +51,24 @@
 
 #include "MaiChatTools/DesktopComputerBackend.h"
 #include "MaiChatTools/DesktopComputerTools.h"
-#include "agent/AgentChatPanel.h"
+#include "agent/DesktopMaiAgentConversationSource.h"
+#include "ui/ConversationSourceView.h"
 #include "agent/AgentController.h"
 #include "markdown/MarkdownView.h"
+#include "markdown/MarkdownLabel.h"
 
 namespace {
+// The timeline hosts ordinary message widgets. Inspect the received body,
+// excluding the submitted prompt and any inactive cached page.
+bool hasRenderedAnswer(MarkdownView& history, const QString& expected) {
+    for (auto* row : history.orderedWidgets()) {
+        if (!row || row->objectName() != "messageRowIncoming") continue;
+        const auto* body = row->findChild<MarkdownLabel*>("messageMarkdownView");
+        if (body && body->isVisibleTo(&history) && body->markdown().contains(expected)) return true;
+    }
+    return false;
+}
+
 
 using Json = nlohmann::json;
 
@@ -1073,7 +1086,7 @@ void DesktopComputerAgentIntegrationTest::chinesePromptTraversesRealAgentAndRead
     QVERIFY(controller.setApprovalPolicy(MaiApprovalPolicy::Never));
     // Destroy the borrowed-controller panel before the controller, while the
     // fixture editor outlives the worker and its backend callbacks.
-    auto panel = std::make_unique<AgentChatPanel>(controller, &scene);
+    auto panel = std::make_unique<ConversationSourceView>(&scene);
     layout->addWidget(panel.get(), 3);
     layout->addWidget(editorWindow, 2);
     const QString session = controller.createSession(workspace.path(), QStringLiteral("电脑操作中文验收"));
@@ -1089,14 +1102,15 @@ void DesktopComputerAgentIntegrationTest::chinesePromptTraversesRealAgentAndRead
         return false;
     };
     StopAgentOnExit stop{controller, session};
-    panel->openSession(session);
+    bindMaiAgentConversation(*panel, controller, "fixture", session.toStdString());
     scene.show();
     QVERIFY(QTest::qWaitForWindowExposed(&scene));
-    auto* promptEditor = panel->findChild<QTextEdit*>(QStringLiteral("agentPromptEditor"));
-    auto* send = panel->findChild<QPushButton*>(QStringLiteral("agentSendButton"));
+    auto* promptEditor = panel->findChild<QTextEdit*>(QStringLiteral("conversationSourceComposer"));
+    auto* send = panel->findChild<QPushButton*>(QStringLiteral("conversationSourceSend"));
     QVERIFY(promptEditor && send);
     promptEditor->setPlainText(prompt);
     QVERIFY(saveEvidence(scene, QStringLiteral("computer-agent-chinese-user-input")));
+    QTRY_VERIFY(send->isEnabled());
     QTest::mouseClick(send, Qt::LeftButton);
     QTRY_VERIFY_WITH_TIMEOUT(state->started.load(), 5000);
     QTRY_VERIFY_WITH_TIMEOUT(state->done.load() || state->failed.load(), 20000);
@@ -1150,8 +1164,7 @@ void DesktopComputerAgentIntegrationTest::chinesePromptTraversesRealAgentAndRead
     QCOMPARE(completedComputerTools, 17);
     auto* history = panel->findChild<MarkdownView*>();
     QVERIFY(history);
-    QTRY_VERIFY_WITH_TIMEOUT((history->selectAll(), history->selectedText().contains(expected)), 5000);
-    history->clearSelection();
+    QTRY_VERIFY_WITH_TIMEOUT(hasRenderedAnswer(*history, expected), 5000);
     QVERIFY(saveEvidence(scene, QStringLiteral("computer-agent-verified-editor-and-conversation")));
 }
 
@@ -1174,18 +1187,19 @@ void DesktopComputerAgentIntegrationTest::displayPromptTraversesRealAgentAndRece
     scene.setWindowTitle(QStringLiteral("MaiChat owned display Agent integration fixture"));
     scene.resize(1000, 700);
     auto* layout = new QVBoxLayout(&scene);
-    auto panel = std::make_unique<AgentChatPanel>(controller, &scene);
+    auto panel = std::make_unique<ConversationSourceView>(&scene);
     layout->addWidget(panel.get());
     const QString session = controller.createSession(workspace.path(), QStringLiteral("整屏图像回灌契约"));
     QVERIFY(!session.isEmpty());
     StopAgentOnExit stop{controller, session};
-    panel->openSession(session);
+    bindMaiAgentConversation(*panel, controller, "fixture", session.toStdString());
     scene.show();
     QVERIFY(QTest::qWaitForWindowExposed(&scene));
-    auto* editor = panel->findChild<QTextEdit*>(QStringLiteral("agentPromptEditor"));
-    auto* send = panel->findChild<QPushButton*>(QStringLiteral("agentSendButton"));
+    auto* editor = panel->findChild<QTextEdit*>(QStringLiteral("conversationSourceComposer"));
+    auto* send = panel->findChild<QPushButton*>(QStringLiteral("conversationSourceSend"));
     QVERIFY(editor && send);
     editor->setPlainText(prompt);
+    QTRY_VERIFY(send->isEnabled());
     QTest::mouseClick(send, Qt::LeftButton);
     QTRY_VERIFY_WITH_TIMEOUT(state->started.load(), 5000);
     QTRY_VERIFY_WITH_TIMEOUT(state->done.load() || state->failed.load(), 20000);
@@ -1377,7 +1391,7 @@ void DesktopComputerAgentIntegrationTest::nativePromptTraversesRealAgentAndReads
             registerDesktopComputerTools(tools, std::make_shared<DesktopComputerController>(backend));
         });
     QVERIFY(controller.setApprovalPolicy(MaiApprovalPolicy::Never));
-    AgentChatPanel panel(controller);
+    ConversationSourceView panel;
     panel.setWindowTitle(QStringLiteral("创作中心 · 原生电脑操作测试"));
     panel.resize(1000, 800);
     const QString session = controller.createSession(workspace.path(), QStringLiteral("创作中心真实原生输入"));
@@ -1387,7 +1401,7 @@ void DesktopComputerAgentIntegrationTest::nativePromptTraversesRealAgentAndReads
     bool evidenceOk = true;
     int capturedUiInput = 0;
     StopAgentOnExit stop{controller, session};
-    panel.openSession(session);
+    bindMaiAgentConversation(panel, controller, "fixture", session.toStdString());
     panel.show();
     QVERIFY(QTest::qWaitForWindowExposed(&panel));
 #if defined(Q_OS_WIN)
@@ -1431,8 +1445,8 @@ void DesktopComputerAgentIntegrationTest::nativePromptTraversesRealAgentAndReads
     if (!stillFocused.value()) return skipNative("Owned editor lost actual foreground during read-only preflight; no native input was sent.");
     QVERIFY(!backend->beganInput.load());
 
-    auto* promptEditor = panel.findChild<QTextEdit*>(QStringLiteral("agentPromptEditor"));
-    auto* send = panel.findChild<QPushButton*>(QStringLiteral("agentSendButton"));
+    auto* promptEditor = panel.findChild<QTextEdit*>(QStringLiteral("conversationSourceComposer"));
+    auto* send = panel.findChild<QPushButton*>(QStringLiteral("conversationSourceSend"));
     QVERIFY(promptEditor && send);
     QObject::connect(&controller, &AgentController::toolPartChanged, &panel,
         [&](const QString& owner, const QString&, const QString&) {
@@ -1446,6 +1460,7 @@ void DesktopComputerAgentIntegrationTest::nativePromptTraversesRealAgentAndReads
     if (!panelImages.isEmpty()) QVERIFY(panel.grab().save(QDir(panelImages).filePath(QStringLiteral("chinese-user-input.png"))));
     // This local widget click submits the actual composer without activating
     // the parent window or changing the already verified OS foreground.
+    QTRY_VERIFY(send->isEnabled());
     send->click();
     QTRY_VERIFY_WITH_TIMEOUT(script->started.load(), 5000);
     QElapsedTimer completion;
@@ -1513,8 +1528,7 @@ void DesktopComputerAgentIntegrationTest::nativePromptTraversesRealAgentAndReads
     QVERIFY(controller.agent().listPendingPermissions().empty());
     auto* history = panel.findChild<MarkdownView*>();
     QVERIFY(history);
-    QTRY_VERIFY_WITH_TIMEOUT((history->selectAll(), history->selectedText().contains(expected)), 5000);
-    history->clearSelection();
+    QTRY_VERIFY_WITH_TIMEOUT(hasRenderedAnswer(*history, expected), 5000);
     MaiScreenshot completedCapture;
     QVERIFY(!backend->capture(target, completedCapture));
     if (!panelImages.isEmpty()) QVERIFY(panel.grab().save(QDir(panelImages).filePath(QStringLiteral("native-verified-final.png"))));

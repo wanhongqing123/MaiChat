@@ -1,35 +1,27 @@
 // 文件作用：验证桌面端创作中心页面在真实窗口中的布局和视觉状态。
 // 运行边界：由测试进程驱动实际组件或替身，不作为正式 App 的用户入口。
 #include <QApplication>
+#include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QFont>
 #include <QFontDatabase>
 #include <QFile>
 #include <QImage>
-#include <QFrame>
-#include <QHBoxLayout>
-#include <QLabel>
 #include <QPushButton>
-#include <QVBoxLayout>
 #include <QTest>
-#include <QTimer>
 
 #include "app/RemoteIMApplication.h"
-#include "agent/AgentChatPanel.h"
+#include "ui/ConversationSourceView.h"
 #include "im/FakeRemoteIMClient.h"
-#include "markdown/MarkdownView.h"
+#include "agent/AgentController.h"
+#include "agent/DesktopMaiAgentConversationSource.h"
+#include "MaiMemoryStore.h"
+#include "MaiSessionStore.h"
+#include "markdown/MarkdownLabel.h"
 #include "ui/MainWindow.h"
 
-// 视觉自检程序：把**真的 MainWindow** 切到 AI 助手页，塞几条内容，存成 PNG。
-//
-// 为什么不直接跑起 maichat.exe 点一下截图：那条路要登录、要抢前台焦点，
-// 合成点击经常落不到窗口上（前台锁），一次验证要试好几轮。这里用和
-// MainWindowLayoutTest 同一套办法——FakeRemoteIMClient + 直接构造 MainWindow，
-// 不用登录，每次结果一样。
-//
-// 内容是直接往页面里那个 MarkdownView 塞的，走的是它对外的接口，
-// 和真实流式输出最后落到的是同一条路。
-//
-//   agent_page_visual_probe <输出路径.png>
+// 真实创作中心与内存会话共用消息投影，不访问账号或调用模型。
+// 用法 agent_page_visual_probe <输出路径.png> [Markdown 样例路径]
 
 namespace {
 
@@ -67,6 +59,7 @@ int main(int argc, char** argv) {
     QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
     QApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
     QApplication app(argc, argv);
+    QStandardPaths::setTestModeEnabled(true);
     // Product main registers this same shared face; probes must do so as well.
     if (QFontDatabase::addApplicationFont(QStringLiteral(MAICHAT_CODE_FONT_FILE)) < 0) return 2;
     QString fixture;
@@ -88,6 +81,29 @@ int main(int argc, char** argv) {
 
     auto client = std::make_unique<FakeRemoteIMClient>();
     RemoteIMApplication imApplication(QStringLiteral("desktop-user"), std::move(client));
+    QTemporaryDir workspace;
+    if (!workspace.isValid()) return 2;
+    auto store = makeMaiMemoryStore();
+    MaiSession session;
+    session.id = "owned-creator-preview";
+    session.directory = workspace.path().toStdString();
+    session.created = session.updated = 1000;
+    store->putSession(session);
+    MaiMessage user;
+    user.role = MaiRole::User;
+    user.id = "msg-1";
+    user.turnId = "msg-2";
+    user.created = user.completed = 1000;
+    user.parts.push_back({"prompt", MaiTextPart{"请展示 Markdown 排版效果。"}, 1000});
+    store->putMessage(session.id, user);
+    MaiMessage answer;
+    answer.role = MaiRole::Assistant;
+    answer.id = answer.turnId = user.turnId;
+    answer.created = answer.completed = 2000;
+    const QString content = fixture.isEmpty() ? QString::fromUtf8(kAnswer) : fixture;
+    answer.parts.push_back({"text", MaiTextPart{content.toStdString()}, 2000});
+    store->putMessage(session.id, answer);
+    AgentController controller(AgentController::ModelConfig{}, QString(), std::move(store), {});
     MainWindow window(imApplication);
     window.resize(1295, 857);
     window.show();
@@ -99,69 +115,15 @@ int main(int argc, char** argv) {
         return 1;
     }
     nav->click();
-    QTest::qWait(300);
-
-    auto* panel = window.findChild<AgentChatPanel*>();
-    auto* view = panel ? panel->findChild<MarkdownView*>() : nullptr;
-    if (view == nullptr) {
-        qWarning("MarkdownView not found on the agent page");
-        return 1;
-    }
-    if (!fixture.isEmpty()) {
-        view->addItem(QStringLiteral("a1"), MarkdownView::Style::Document, fixture);
-    } else {
-    view->addItem(QStringLiteral("u1"), MarkdownView::Style::Bubble,
-                  QStringLiteral("markdown 现在是自己画的了？给我看看效果"));
-    view->addItem(QStringLiteral("a1"), MarkdownView::Style::Document,
-                  QString::fromUtf8(kAnswer));
-    view->addItem(QStringLiteral("u2"), MarkdownView::Style::Bubble,
-                  QStringLiteral("帮我同时查一下那三个模块的调用方"));
-
-    // 子任务卡：面板里长这样。真实场景下是 spawn_agent 之后由事件驱动出来的，
-    // 探针里直接摆一个等价的，省掉起一整套子 Agent。
-    auto* card = new QFrame;
-    card->setObjectName(QStringLiteral("agentSubTaskCard"));
-    card->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-    {
-        auto* column = new QVBoxLayout(card);
-        column->setContentsMargins(11, 7, 11, 7);
-        column->setSpacing(4);
-        auto* head = new QHBoxLayout;
-        auto* name = new QLabel(QStringLiteral("子任务 · 查调用方"));
-        QFont bold = name->font();
-        bold.setPixelSize(12);
-        bold.setBold(true);
-        name->setFont(bold);
-        auto* state = new QLabel(QStringLiteral("在跑"));
-        QFont small = state->font();
-        small.setPixelSize(11);
-        state->setFont(small);
-        state->setStyleSheet(QStringLiteral("color:#98a2b3;"));
-        head->addWidget(name);
-        head->addStretch(1);
-        head->addWidget(state);
-        column->addLayout(head);
-        auto* latest = new QLabel(QStringLiteral("已经翻了 18 个文件，正在看 MarkdownLayout…"));
-        QFont body = latest->font();
-        body.setPixelSize(12);
-        latest->setFont(body);
-        latest->setStyleSheet(QStringLiteral("color:#475569;"));
-        column->addWidget(latest);
-        card->setStyleSheet(
-            QStringLiteral("QFrame#agentSubTaskCard{background:#fbfcfe;border:1px solid #e2e8f0;"
-                           "border-radius:8px;}"));
-    }
-    view->addWidget(QStringLiteral("sub-demo"), card);
-
-    view->addItem(QStringLiteral("n2"), MarkdownView::Style::Notice,
-                  QStringLiteral("要我顺手把这三处的注释也补了吗？\n\n补 · 先不补"));
-    }
-    QTest::qWait(300);
-
-    // This probe injects presentation items directly instead of emitting an
-    // Agent event, so update the empty-state overlay explicitly as well.
-    if (auto* welcome = window.findChild<QWidget*>(QStringLiteral("agentWelcomeView")))
-        welcome->hide();
+    auto* panel = window.findChild<ConversationSourceView*>(QStringLiteral("codexConversationPanel"));
+    if (!panel) return 1;
+    bindMaiAgentConversation(*panel, controller, "fixture", session.id);
+    if (!QTest::qWaitFor([&] {
+            for (auto* body : panel->findChildren<MarkdownLabel*>("messageMarkdownView"))
+                if (body->isVisible() && body->markdown() == content) return true;
+            return false;
+        })) return 1;
+    QCoreApplication::processEvents();
 
     const QImage image = window.grab().toImage();
     if (!image.save(output)) {

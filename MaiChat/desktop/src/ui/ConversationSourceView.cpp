@@ -27,6 +27,7 @@
 #include "ui/CreatorSurface.h"
 #include "model/RemoteIMToolCardPresentation.h"
 #include "agent/AgentToolGroupWidget.h"
+#include "agent/AgentToolDetailRow.h"
 #include "ui/MessageContextMenu.h"
 #include <QStackedLayout>
 #include "ui/ConversationActivityLine.h"
@@ -2016,8 +2017,19 @@ void ConversationSourceView::refreshToolGroups() {
 
 void ConversationSourceView::refreshTool(const QString& key) {
     const auto tool = state_->tools.constFind(key);
-    if (tool != state_->tools.cend())
-        if (auto row = state_->rows.value(key)) row->updateToolPresentation(tool->presentation);
+    auto row = state_->rows.value(key);
+    if (!row || tool == state_->tools.cend()) return;
+    // A native shell tool returns structured arguments. Format a copy only
+    // after the last page, keeping the source text and cursor intact. The
+    // connector already supplies commandExecution as a literal command.
+    auto presentation = tool->presentation;
+    if (presentation.toolName == "exec_command" || presentation.toolName == "shell") {
+        auto input = presentation.fields.find(ConversationToolField::Input);
+        if (input != presentation.fields.end() && !input->canLoad && input->enabled && !input->invalidUtf8)
+            input->text = AgentToolDetailRow::parametersText(presentation.toolName, input->text,
+                                                             &presentation.shellCommandLength);
+    }
+    row->updateToolPresentation(presentation);
 }
 void ConversationSourceView::loadToolField(const ConversationToolFieldRequest& request) {
     if (!state_->capabilities.toolDetails || state_->toolRequests.size() >= 8) return;

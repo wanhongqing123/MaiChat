@@ -287,8 +287,8 @@ signals:
     // 裁决落地了。**包括不是本界面发起的那次**——多端同时开着时这是唯一的同步手段。
     void permissionReplied(const QString& permissionId, const QString& decision);
 
-    // 这一轮结束了。界面据此收起"正在输入"，并把输入框解锁。
-    void turnFinished(const QString& sessionId);
+    // 保留核心的终态轮次 ID。提问或审批先刷新时，当前运行轮次可能已清空。
+    void turnFinished(const QString& sessionId, const QString& turnId);
     // Only a successful exact-turn Stop emits this signal. Receivers may connect
     // directly across threads solely to revoke thread-safe ownership markers.
     void turnInterrupted(const QString& sessionId, const QString& turnId);

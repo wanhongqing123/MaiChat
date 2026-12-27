@@ -4307,8 +4307,9 @@ void MainWindowLayoutTest::codexCreationMenuUsesTheSharedCatalogAndCanCancel() {
     QCOMPARE(editor->toPlainText(), QStringLiteral("owned blank draft"));
     QVERIFY(source->identity().conversationId.empty());
     QVERIFY(!window.findChild<AgentController*>());
-    // No dependency on the retired panel, even for checking it is absent.
-    for (auto* child : window.findChildren<QWidget*>()) QVERIFY(!child->inherits("AgentChatPanel"));
+    // Cancel must preserve the one existing Creator view and its draft.
+    QCOMPARE(window.findChildren<ConversationSourceView*>(QStringLiteral("codexConversationPanel")),
+             QList<ConversationSourceView*>{source});
     auto* list = window.findChild<AgentSessionList*>();
     QVERIFY(list);
     list->setCodexSessions({{"thread-one", "first", "model"}, {"thread-two", "second", "model"}});

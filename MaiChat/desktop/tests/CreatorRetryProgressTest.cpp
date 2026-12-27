@@ -25,7 +25,8 @@
 #include <vector>
 
 #include "MaiTool.h"
-#include "agent/AgentChatPanel.h"
+#include "agent/DesktopMaiAgentConversationSource.h"
+#include "ui/ConversationSourceView.h"
 #include "agent/AgentController.h"
 #include "markdown/MarkdownView.h"
 #include "ui/UiPalette.h"
@@ -130,7 +131,7 @@ public:
     QTemporaryDir workspace;
     std::shared_ptr<RetryState> state = std::make_shared<RetryState>();
     std::unique_ptr<AgentController> controller;
-    std::unique_ptr<AgentChatPanel> panel;
+    std::unique_ptr<ConversationSourceView> panel;
     QString first;
     QString second;
     QString turn;
@@ -158,7 +159,7 @@ public:
             ++observed->retries;
         });
         if (createPanel) {
-            panel = std::make_unique<AgentChatPanel>(*controller);
+            panel = std::make_unique<ConversationSourceView>();
             panel->resize(1050, 760);
             panel->show();
         }
@@ -176,13 +177,21 @@ public:
     }
 
     bool open(const QString& owner) {
-        QSignalSpy ready(panel.get(), SIGNAL(historyPageReady(QString)));
-        panel->openSession(owner);
-        return waitFor([&] {
-            for (const auto& event : ready)
-                if (!event.isEmpty() && event.front().toString() == owner) return true;
-            return false;
-        });
+        bindMaiAgentConversation(*panel, *controller, "fixture", owner.toStdString());
+        return waitFor([&] { return panel->identity().conversationId == owner.toStdString(); });
+    }
+
+    // Retry metadata belongs to the live controller. The common view owns
+    // activity and cancellation and must track only its selected session.
+    bool retrying() const {
+        auto status = controller->modelRetryProgress(QString::fromStdString(panel->identity().conversationId));
+        return status && status->turnId == turn && status->status.attempt == 1;
+    }
+
+    QPushButton* stopButton() const {
+        for (auto* button : panel->findChildren<QPushButton*>())
+            if (button->accessibleName() == QStringLiteral("停止当前任务")) return button;
+        return nullptr;
     }
 
     bool start() {
@@ -203,18 +212,6 @@ public:
         return count;
     }
 };
-
-QString visibleRetryText(const AgentChatPanel& panel) {
-    for (const auto* row : panel.findChildren<QWidget*>(QStringLiteral("agentThinkingCard"))) {
-        if (!row->isVisible()) continue;
-        for (const auto* label : row->findChildren<QLabel*>())
-            if (label->isVisible() &&
-                (label->text().startsWith(QStringLiteral("正在重新连接")) ||
-                 label->text().startsWith(QStringLiteral("正在等待网络连接"))))
-                return label->text();
-    }
-    return {};
-}
 
 bool drainController(AgentController& controller) {
     QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
@@ -347,15 +344,13 @@ void CreatorRetryProgressTest::activityShowsRecoveryWithoutResendingTheUserOrToo
     QCOMPARE(actualRetry.modelRetry->limit, connectionWait ? 0 : 5);
     QCOMPARE(actualRetry.modelRetry->delayMs, fixture.state->delayMs);
     QCOMPARE(actualRetry.modelRetry->waitingForConnection, connectionWait);
-    auto* editor = fixture.panel->findChild<QTextEdit*>(QStringLiteral("agentPromptEditor"));
-    auto* stop = fixture.panel->findChild<QPushButton*>(QStringLiteral("agentStopButton"));
+    auto* editor = fixture.panel->findChild<QTextEdit*>(QStringLiteral("conversationSourceComposer"));
+    auto* stop = fixture.stopButton();
     QVERIFY(editor && stop);
-    const QString expected = connectionWait ? QStringLiteral("正在等待网络连接，恢复后自动继续")
-                                            : QStringLiteral("正在重新连接 1/5，稍后自动继续");
-    QTRY_COMPARE_WITH_TIMEOUT(visibleRetryText(*fixture.panel), expected, 1500);
+    QTRY_VERIFY_WITH_TIMEOUT(fixture.retrying() && fixture.stopButton() && fixture.stopButton()->isVisible(), 1500);
     QVERIFY(fixture.controller->agent().isBusy(fixture.first.toStdString()));
-    QVERIFY(stop->isVisible() && stop->isEnabled());
-    QVERIFY(editor->isEnabled() && !editor->isReadOnly());
+    QTRY_VERIFY(stop->isVisible() && stop->isEnabled());
+    QTRY_VERIFY(editor->isEnabled() && !editor->isReadOnly());
     int ticks = 0;
     QTimer heartbeat;
     heartbeat.setInterval(5);
@@ -386,7 +381,7 @@ void CreatorRetryProgressTest::activityShowsRecoveryWithoutResendingTheUserOrToo
     }
     QTRY_VERIFY(!fixture.controller->agent().isBusy(fixture.first.toStdString()));
     QVERIFY(drainController(*fixture.controller));
-    QTRY_VERIFY(visibleRetryText(*fixture.panel).isEmpty());
+    QTRY_VERIFY(!fixture.retrying());
     QTRY_VERIFY(!stop->isVisible());
     QCOMPARE(editor->toPlainText(), QStringLiteral("owned draft while reconnection waits"));
     QCOMPARE(fixture.state->tools.load(), 1);
@@ -408,20 +403,19 @@ void CreatorRetryProgressTest::recoveryStatusStaysWithItsOwnerAndRejectsAnOldTur
     QVERIFY(fixture.start());
     QVERIFY2(fixture.state->retryEvent().modelRetry.has_value(),
              "Owner checks require a real typed Core retry event");
-    const QString expected = QStringLiteral("正在重新连接 1/5，稍后自动继续");
-    QTRY_COMPARE_WITH_TIMEOUT(visibleRetryText(*fixture.panel), expected, 1500);
+    QTRY_VERIFY_WITH_TIMEOUT(fixture.retrying() && fixture.stopButton() && fixture.stopButton()->isVisible(), 1500);
     const MaiEvent oldRetry = fixture.state->retryEvent();
     QVERIFY(fixture.open(fixture.second));
-    QVERIFY(visibleRetryText(*fixture.panel).isEmpty());
+    QTRY_VERIFY(!fixture.retrying() && !fixture.stopButton()->isVisible());
     fixture.controller->agent().eventBus().publish(oldRetry);
     QVERIFY(drainController(*fixture.controller));
-    QVERIFY(visibleRetryText(*fixture.panel).isEmpty());
+    QTRY_VERIFY(!fixture.retrying() && !fixture.stopButton()->isVisible());
     QVERIFY(fixture.open(fixture.first));
-    QTRY_COMPARE(visibleRetryText(*fixture.panel), expected);
+    QTRY_VERIFY(fixture.retrying() && fixture.stopButton()->isVisible());
     QVERIFY(fixture.controller->interrupt(fixture.first));
     QTRY_VERIFY(!fixture.controller->agent().isBusy(fixture.first.toStdString()));
     QVERIFY(drainController(*fixture.controller));
-    QTRY_VERIFY(visibleRetryText(*fixture.panel).isEmpty());
+    QTRY_VERIFY(!fixture.retrying());
     QVERIFY(fixture.controller->sendPrompt(fixture.first,
                                            QStringLiteral("Owned explicit replacement turn")));
     const QString current = QString::fromStdString(
@@ -430,7 +424,7 @@ void CreatorRetryProgressTest::recoveryStatusStaysWithItsOwnerAndRejectsAnOldTur
     QTRY_COMPARE(fixture.state->calls.load(), 3);
     fixture.controller->agent().eventBus().publish(oldRetry);
     QVERIFY(drainController(*fixture.controller));
-    QVERIFY2(visibleRetryText(*fixture.panel).isEmpty(),
+    QVERIFY2(!fixture.controller->modelRetryProgress(fixture.first),
              "Old retry progress must not label a replacement turn");
     fixture.state->releaseResult = true;
     fixture.state->changed.notify_all();

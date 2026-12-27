@@ -29,7 +29,8 @@
 #endif
 #include "MaiScreenshot.h"
 #include "MaiScreenshotTool.h"
-#include "agent/AgentChatPanel.h"
+#include "agent/DesktopMaiAgentConversationSource.h"
+#include "ui/ConversationSourceView.h"
 #include "agent/AgentController.h"
 #include "agent/DesktopScreenCaptureBar.h"
 #include "agent/DesktopScreenCaptureControl.h"
@@ -256,22 +257,22 @@ void DesktopScreenshotIntegrationTest::nativeCaptureReturnsToCreationCenter() {
     hostLayout->setSpacing(0);
     DesktopScreenCaptureControl captureControl;
     DesktopScreenCaptureBar captureBar(captureControl, &creationHost);
-    AgentChatPanel panel(controller, &creationHost);
+    ConversationSourceView panel(&creationHost);
     hostLayout->addWidget(&captureBar);
     hostLayout->addWidget(&panel, 1);
     panel.setAttribute(Qt::WA_ShowWithoutActivating);
     creationHost.resize(900, 760);
-    panel.setModelLabel(QStringLiteral("deepseek-flash"));
     const QString session = controller.createSession(workspace.path(), QStringLiteral("Owned screenshot integration"));
     QVERIFY(!session.isEmpty());
     StopAgentOnExit stop{controller, session};
-    panel.openSession(session);
+    bindMaiAgentConversation(panel, controller, "fixture", session.toStdString());
     creationHost.show();
     QVERIFY(QTest::qWaitForWindowExposed(&creationHost));
-    auto* editor = panel.findChild<QTextEdit*>(QStringLiteral("agentPromptEditor"));
-    auto* send = panel.findChild<QPushButton*>(QStringLiteral("agentSendButton"));
+    auto* editor = panel.findChild<QTextEdit*>(QStringLiteral("conversationSourceComposer"));
+    auto* send = panel.findChild<QPushButton*>(QStringLiteral("conversationSourceSend"));
     QVERIFY(editor && send);
     editor->setPlainText(prompt);
+    QTRY_VERIFY(send->isEnabled());
     send->click(); // Local widget submission never injects OS input or activates another window.
     QTRY_VERIFY_WITH_TIMEOUT(state->done.load() || state->failed.load(), 20000);
     QTRY_VERIFY_WITH_TIMEOUT(!controller.agent().isBusy(session.toStdString()), 5000);
@@ -332,13 +333,11 @@ void DesktopScreenshotIntegrationTest::nativeCaptureReturnsToCreationCenter() {
     QVERIFY(controller.agent().listPendingPermissions().empty());
     auto* history = panel.findChild<MarkdownView*>();
     QVERIFY(history);
-    QTRY_VERIFY_WITH_TIMEOUT(history->contains(deliveredPart + QStringLiteral("-agent-media")), 5000);
-    QTRY_COMPARE_WITH_TIMEOUT(panel.findChildren<QPushButton*>(QStringLiteral("agentMediaImageOpen")).size(), 1, 5000);
-    auto* open = panel.findChild<QPushButton*>(QStringLiteral("agentMediaImageOpen"));
-    QTRY_VERIFY_WITH_TIMEOUT(open->isVisible(), 5000);
-    auto* cover = open->parentWidget()->findChild<QLabel*>();
-    QVERIFY(cover);
-    QTRY_VERIFY_WITH_TIMEOUT(!cover->pixmap().isNull(), 5000);
+    // The committed image is rendered as a shared message attachment.
+    QVERIFY(!deliveredPart.isEmpty());
+    QTRY_COMPARE_WITH_TIMEOUT(history->findChildren<QLabel*>("messageImageLabel").size(), 1, 5000);
+    auto* cover = history->findChild<QLabel*>("messageImageLabel");
+    QTRY_VERIFY_WITH_TIMEOUT(cover->isVisible() && !cover->pixmap().isNull(), 5000);
     if (!evidence.isEmpty()) {
         QVERIFY(owned.grab().save(QDir(evidence).filePath(QStringLiteral("owned-fixture-widget.png"))));
         QVERIFY(creationHost.grab().save(QDir(evidence).filePath(QStringLiteral("creation-center-delivered-image.png"))));
@@ -357,7 +356,7 @@ void DesktopScreenshotIntegrationTest::nativeCaptureReturnsToCreationCenter() {
                             !maiScreenshotCaptureState().capturing, 5000);
     QTRY_VERIFY_WITH_TIMEOUT(!captureStatus->isVisible(), 2000);
     QCOMPARE(editor->toPlainText(), QStringLiteral("Owned draft after screenshot delivery."));
-    QVERIFY(history->contains(deliveredPart + QStringLiteral("-agent-media")));
+    QCOMPARE(history->findChild<QLabel*>("messageImageLabel"), cover);
     const auto stoppedFrames = maiScreenshotCaptureState().framesReceived;
     QTest::qWait(120);
     QCOMPARE(maiScreenshotCaptureState().framesReceived, stoppedFrames);

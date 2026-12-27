@@ -21,7 +21,7 @@ IM / Multi-AI Code / MaiStudio / Codex 连接器 / CodexAgent / MaiAgent
 同一来源先产生带稳定身份的业务事件。本地订阅者负责界面，远端订阅者只取允许发布的部分，二者独立维持订阅代次、请求回执和生命周期。不要从已经渲染的文字反推工具，也不要为远端再执行一次请求。
 
 - 外部连接器以 MaiConversationSession 向观察端发放端口。内嵌 CodexAgent 在 DesktopCodexFrame 内为一次原生事件共享解析和投影，界面、归档和同步消费同一投影，保留各自的上下文。
-- 自研 MaiAgent 通过 DesktopMaiAgentConversationSource 使用原核心的串行工作线程。普通提交一次返回用户消息 ID 和轮次 ID。暂停观察不停止运行，工具详情按版本读取。桌面入口保持 CodexAgent，原 AgentChatPanel 只用于隔离的历史对照测试。移动端使用原生界面和同一个 C++ 工具状态投影。
+- 自研 MaiAgent 通过 DesktopMaiAgentConversationSource 使用原核心的串行工作线程。普通提交一次返回用户消息 ID 和轮次 ID。首条用户消息的 turnId 与本轮首个助手消息 ID 相同，消息 ID 保持独立。未参与提交的观察端也能在首次输出前显示运行状态。暂停观察不停止运行，工具详情沿当前版本的游标分页读取。桌面创作中心默认使用 CodexAgent，自研端测试直接装配同一个 ConversationSourceView。移动端使用原生界面和同一个 C++ 工具状态投影。
 - MaiStudio 将公开步骤交给 Mailbox.publish，发件箱不再接收原始工具回调。定制 Codex 的 Multi-AI Code 保留内部事件，在业务输出处投影再交给 IM。
 
 ## 远端事件协议 mai.conversation v1

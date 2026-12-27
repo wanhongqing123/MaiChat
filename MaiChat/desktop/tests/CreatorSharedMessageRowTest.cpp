@@ -28,7 +28,8 @@
 #include "MaiMessage.h"
 #include "MaiSession.h"
 #include "MaiSessionStore.h"
-#include "agent/AgentChatPanel.h"
+#include "agent/DesktopMaiAgentConversationSource.h"
+#include "ui/ConversationSourceView.h"
 #include "agent/AgentController.h"
 #include "agent/RemoteAgentPanel.h"
 #include "agent/RemoteIMToolCardWidget.h"
@@ -119,6 +120,7 @@ std::unique_ptr<MaiSessionStore> ownedStore(const QString &workspace, bool toolR
   for (const bool assistant : {false, true}) {
     MaiMessage message;
     message.id = (assistant ? kAssistant : kUser).toStdString();
+    message.turnId = "owned-turn";
     message.role = assistant ? MaiRole::Assistant : MaiRole::User;
     message.created = assistant ? 2000 : 1000;
     message.completed = assistant ? 8000 : 1000;
@@ -154,14 +156,14 @@ struct LocalFixture {
                              QString(),
                              ownedStore(workspace.path(), toolRun),
                              {}};
-  AgentChatPanel panel{controller};
+  ConversationSourceView panel;
 
   bool open() {
     if (!workspace.isValid())
       return false;
     panel.resize(900, 700);
     panel.show();
-    panel.openSession(kSession);
+    bindMaiAgentConversation(panel, controller, "fixture", kSession.toStdString());
     QElapsedTimer timer;
     timer.start();
     while (timer.elapsed() < 5000) {
@@ -335,7 +337,7 @@ void checkConcreteRows(QWidget &root) {
   const QString capture = qEnvironmentVariable("MAICHAT_DIVIDER_CAPTURE_DIR");
   if (!capture.isEmpty()) {
     QVERIFY(QDir().mkpath(capture));
-    const QString kind = dynamic_cast<AgentChatPanel*>(&root) ? "local" : "remote";
+    const QString kind = dynamic_cast<ConversationSourceView*>(&root) ? "local" : "remote";
     QVERIFY(root.grab().save(capture + "/" + kind + "-creator.png"));
   }
 }
@@ -349,7 +351,7 @@ private slots:
   void remoteCreatorMountsConcreteSharedRows();
   void localCompletedRowsHaveNoLegacyFooters();
   void remoteCompletedRowsHaveNoLegacyFooters();
-  void localColdOwnerDoesNotStampItsIntermediateText();
+  void localTextStepsHaveIndependentTimestamps();
   void unchangedCompletionDoesNotClearAndRestoreTheSameTimestamp();
   void toolCardMatchesImPresentation_data();
   void toolCardMatchesImPresentation();
@@ -415,37 +417,70 @@ void CreatorSharedMessageRowTest::remoteCompletedRowsHaveNoLegacyFooters() {
   QCOMPARE(fixture.reads, 1);
 }
 
+// The shared source keeps one row per part. The remote history widget
+// presents the same six members in one card. Exercise their actual APIs.
+static QPushButton* runDisclosure(QWidget& panel) {
+  if (dynamic_cast<ConversationSourceView*>(&panel)) {
+    auto* group = panel.findChild<QFrame*>("conversationToolRun");
+    return group ? group->findChild<QPushButton*>("agentToolGroupDisclosure") : nullptr;
+  }
+  return panel.findChild<QPushButton*>("agentToolGroupDisclosure");
+}
+
+static int detailCount(QWidget& panel) {
+  int count = 0;
+  for (auto* widget : panel.findChildren<QWidget*>())
+    if (dynamic_cast<AgentToolDetailRow*>(widget)) ++count;
+  return count;
+}
+
+static AgentToolDetailRow* commandMember(QWidget& panel) {
+  for (auto* widget : panel.findChildren<QWidget*>())
+    if (auto* detail = dynamic_cast<AgentToolDetailRow*>(widget);
+        detail && detail->property("sourceToolPartId") == "prt_owned_run_3") return detail;
+  return nullptr;
+}
+
+// A standalone shared row uses the outer card's button. Only the remote
+// multi-part card places an additional button inside each detail.
+static QPushButton* memberButton(QWidget& panel, AgentToolDetailRow* detail) {
+  if (dynamic_cast<ConversationSourceView*>(&panel)) {
+    for (auto* parent = detail->parentWidget(); parent; parent = parent->parentWidget())
+      if (auto* card = dynamic_cast<RemoteIMToolCardWidget*>(parent)) return card->disclosureButton();
+    return nullptr;
+  }
+  return detail->findChild<QPushButton*>("remoteAgentToolDisclosure");
+}
+
 static void checkOwnedSixToolRun(QWidget& panel) {
-  QTRY_COMPARE(panel.findChildren<QPushButton*>("agentToolGroupDisclosure").size(), 1);
-  auto* button = panel.findChild<QPushButton*>("agentToolGroupDisclosure");
+  QTRY_VERIFY(runDisclosure(panel));
+  auto* button = runDisclosure(panel);
   QTRY_VERIFY(button->text().contains(QStringLiteral("Shell 执行 6 次")));
-  QTest::qWait(20); // Observe completed owned layout before image capture.
-  qInfo() << "owned_six_run_geometry" << button->parentWidget()->size()
-          << "full_status_visible" << button->text().contains(QStringLiteral("已完成"));
-  auto* card = dynamic_cast<RemoteIMToolCardWidget*>(button->parentWidget());
-  QVERIFY(card);
-  QCOMPARE(card->detailCount(), 1);
+  // The shared view may pre-create rows. Only expanded members may show.
+  QCOMPARE(button->property("toolGroupExpanded").toBool(), false);
+  if (!dynamic_cast<ConversationSourceView*>(&panel)) QCOMPARE(detailCount(panel), 1);
   QVERIFY(containsSource(panel, kAssistantSource));
   QVERIFY(containsSource(panel, "OWNED_RUN_TAIL"));
-  auto* group = dynamic_cast<ConversationMessageView*>(card->parentWidget()->parentWidget());
-  QVERIFY(group);
-  QCOMPARE(group->logicalMessageId(), kAssistant);
-  QCOMPARE(group->toolPartIds().size(), 6);
   const QString capture = qEnvironmentVariable("MAICHAT_DIVIDER_CAPTURE_DIR");
   if (!capture.isEmpty()) {
     QVERIFY(QDir().mkpath(capture));
-    const QString kind = dynamic_cast<AgentChatPanel*>(&panel) ? "local" : "remote";
+    const QString kind = dynamic_cast<ConversationSourceView*>(&panel) ? "local" : "remote";
     QVERIFY(panel.grab().save(capture + "/" + kind + "-six-tool-run.png"));
   }
   button->click();
-  QCOMPARE(card->detailCount(), 6);
-  AgentToolDetailRow* selected = nullptr;
-  for (auto* widget : card->findChildren<QWidget*>())
-    if (auto* detail = dynamic_cast<AgentToolDetailRow*>(widget);
-        detail && detail->property("sourceToolPartId") == "prt_owned_run_3") selected = detail;
+  QCOMPARE(detailCount(panel), 6);
+  QStringList ids;
+  for (auto* widget : panel.findChild<MarkdownView*>()->orderedWidgets()) {
+    auto* row = dynamic_cast<ConversationMessageView*>(widget);
+    if (row && row->logicalMessageId() == kAssistant) ids += row->toolPartIds();
+  }
+  QCOMPARE(ids.size(), 6);
+  for (int i = 0; i < 6; ++i) QCOMPARE(ids[i], QString("prt_owned_run_%1").arg(i));
+  auto* selected = commandMember(panel);
   QVERIFY(selected);
-  auto* member = selected->findChild<QPushButton*>("remoteAgentToolDisclosure");
+  auto* member = memberButton(panel, selected);
   QVERIFY(member);
+  QTRY_VERIFY(member->isVisibleTo(&panel));
   member->click();
 }
 
@@ -475,14 +510,12 @@ public:
   QWidget* root = nullptr;
   QString source;
   int changes = 0;
-  int nonempty = 0;
   bool eventFilter(QObject* object, QEvent* event) override {
     if (event->type() == QEvent::DynamicPropertyChange &&
         static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName() == "messageTimestamp") {
       auto* body = dynamic_cast<MarkdownLabel*>(object);
       if (body && root->isAncestorOf(body) && body->markdown() == source) {
         ++changes;
-        nonempty += !body->property("messageTimestamp").toString().isEmpty();
       }
     }
     return false;
@@ -490,24 +523,21 @@ public:
 };
 }
 
-void CreatorSharedMessageRowTest::localColdOwnerDoesNotStampItsIntermediateText() {
+void CreatorSharedMessageRowTest::localTextStepsHaveIndependentTimestamps() {
   LocalFixture fixture(true);
-  OwnedTimestampObserver observer;
-  observer.root = &fixture.panel;
-  observer.source = kAssistantSource;
-  qApp->installEventFilter(&observer);
-  const auto detach = qScopeGuard([&] { qApp->removeEventFilter(&observer); });
   QVERIFY(fixture.open());
-  auto* view = fixture.panel.findChild<MarkdownView*>();
-  QTRY_VERIFY(view->contains("prt_owned_z_tail"));
-  QCOMPARE(observer.nonempty, 0); // The full owner already declares a later visible tail.
+  // Both text steps own a time. Tool cards show their own state instead.
+  const auto stamped = [&](const QString& text) {
+    for (auto* body : fixture.panel.findChildren<MarkdownLabel*>("messageMarkdownView"))
+      if (body->markdown() == text) return !body->property("messageTimestamp").toString().isEmpty();
+    return false;
+  };
+  QTRY_VERIFY(stamped(kAssistantSource) && stamped("OWNED_RUN_TAIL"));
 }
 
 void CreatorSharedMessageRowTest::unchangedCompletionDoesNotClearAndRestoreTheSameTimestamp() {
   LocalFixture fixture;
-  QSignalSpy ready(&fixture.panel, &AgentChatPanel::historyPageReady);
   QVERIFY(fixture.open());
-  QTRY_COMPARE(ready.size(), 1);
   auto* row = concreteRow(fixture.panel, kAssistant);
   QVERIFY(row);
   auto* body = row->findChild<MarkdownLabel*>("messageMarkdownView");
@@ -519,11 +549,12 @@ void CreatorSharedMessageRowTest::unchangedCompletionDoesNotClearAndRestoreTheSa
   observer.source = kAssistantSource;
   qApp->installEventFilter(&observer);
   const auto detach = qScopeGuard([&] { qApp->removeEventFilter(&observer); });
-  QSignalSpy refreshed(&fixture.panel, &AgentChatPanel::sessionListChanged);
+  bool drained = false;
   // Redeliver completion metadata for an already-completed owned store. The
   // real handler still performs its canonical worker read; no turn is executed.
-  emit fixture.controller.turnFinished(kSession);
-  QTRY_COMPARE(refreshed.size(), 1);
+  emit fixture.controller.turnFinished(kSession, QStringLiteral("owned-turn"));
+  fixture.controller.readOnWorker(&fixture.panel, [](MaiAgent&) {}, [&] { drained = true; });
+  QTRY_VERIFY(drained);
   QCOMPARE(concreteRow(fixture.panel, kAssistant), row);
   QCOMPARE(body->property("messageTimestamp").toString(), timestamp);
   QCOMPARE(observer.changes, 0);
@@ -553,11 +584,7 @@ void CreatorSharedMessageRowTest::toolCardMatchesImPresentation() {
       return;
     }
     checkOwnedSixToolRun(panel);
-    AgentToolDetailRow *selected = nullptr;
-    for (auto *widget : panel.findChildren<QWidget *>())
-      if (auto *detail = dynamic_cast<AgentToolDetailRow *>(widget);
-          detail && detail->property("sourceToolPartId") == "prt_owned_run_3")
-        selected = detail;
+    auto* selected = commandMember(panel);
     QVERIFY(selected);
     auto *fields = selected->findChild<QWidget *>("remoteAgentToolFields");
     QVERIFY(fields);
@@ -597,7 +624,7 @@ void CreatorSharedMessageRowTest::toolCardMatchesImPresentation() {
       QCOMPARE(field->text(), QStringLiteral("printf OWNED_COMMAND"));
       QVERIFY(field->toolTip().contains(QStringLiteral("yield_time_ms")));
     } else {
-      auto *label = selected->findChild<QPushButton *>("remoteAgentToolDisclosure");
+      auto *label = memberButton(panel, selected);
       QVERIFY(label);
       QTRY_COMPARE(label->text(), QStringLiteral("⌘  已运行 printf OWNED_COMMAND"));
     }
@@ -639,29 +666,22 @@ void CreatorSharedMessageRowTest::
 void CreatorSharedMessageRowTest::
     collapsedRunsCreateFieldsOnlyForTheChosenMember() {
   QFETCH(bool, remote);
-  const auto verify = [](QWidget &panel) {
-    QTRY_COMPARE(
-        panel.findChildren<QPushButton *>("agentToolGroupDisclosure").size(),
-        1);
-    auto *outer = panel.findChild<QPushButton *>("agentToolGroupDisclosure");
-    auto *card = dynamic_cast<RemoteIMToolCardWidget *>(outer->parentWidget());
-    QVERIFY(card);
-    QCOMPARE(card->detailCount(), 1);
-    QCOMPARE(card->findChildren<QWidget *>("remoteAgentToolFields").size(), 0);
+  const auto verify = [remote](QWidget &panel) {
+    QTRY_VERIFY(runDisclosure(panel));
+    auto* outer = runDisclosure(panel);
+    if (!remote) QCOMPARE(outer->property("toolGroupCount").toInt(), 6);
+    else QCOMPARE(detailCount(panel), 1);
+    QCOMPARE(panel.findChildren<QWidget *>("remoteAgentToolFields").size(), 0);
     outer->click();
-    QCOMPARE(card->detailCount(), 6);
-    QCOMPARE(card->findChildren<QWidget *>("remoteAgentToolFields").size(), 0);
-    AgentToolDetailRow *selected = nullptr;
-    for (auto *widget : card->findChildren<QWidget *>())
-      if (auto *detail = dynamic_cast<AgentToolDetailRow *>(widget);
-          detail && detail->property("sourceToolPartId") == "prt_owned_run_3")
-        selected = detail;
+    QCOMPARE(detailCount(panel), 6);
+    QCOMPARE(panel.findChildren<QWidget *>("remoteAgentToolFields").size(), 0);
+    auto* selected = commandMember(panel);
     QVERIFY(selected);
     auto *member =
-        selected->findChild<QPushButton *>("remoteAgentToolDisclosure");
+        memberButton(panel, selected);
     QVERIFY(member);
     member->click();
-    QTRY_COMPARE(card->findChildren<QWidget *>("remoteAgentToolFields").size(),
+    QTRY_COMPARE(panel.findChildren<QWidget *>("remoteAgentToolFields").size(),
                  1);
     auto *fields = selected->findChild<QWidget *>("remoteAgentToolFields");
     QVERIFY(fields);
@@ -682,7 +702,7 @@ void CreatorSharedMessageRowTest::
     QTRY_VERIFY(fields->isVisibleTo(&panel));
     QCOMPARE(selected->findChild<QWidget *>("remoteAgentToolFields"), fields);
     QCOMPARE(input->selectedText(), selection);
-    QCOMPARE(card->findChildren<QWidget *>("remoteAgentToolFields").size(), 1);
+    QCOMPARE(panel.findChildren<QWidget *>("remoteAgentToolFields").size(), 1);
   };
   if (remote) {
     RemoteFixture fixture(true);

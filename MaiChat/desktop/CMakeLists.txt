@@ -1058,7 +1058,7 @@ target_compile_definitions(maichat_agent PRIVATE ASIO_STANDALONE _WEBSOCKETPP_CP
 target_link_libraries(maichat_agent PUBLIC
   maichat_conversation_protocol maichat_codex_credentials maichat_conversation_codex
   Qt6::Core Qt6::Widgets Qt6::Concurrent
-  maiagent maichat_markdown maichat_conversation_presentation maichat_pdf_preview maichat_agent_document_thumbnail mai_video_circle_client)
+  maiagent maichat_markdown maichat_conversation_presentation maichat_pdf_preview mai_video_circle_client)
 target_link_libraries(maichat_agent PRIVATE ${OPENSSL_SSL_LIBRARY} ${OPENSSL_CRYPTO_LIBRARY})
 # 历史显示投影是普通共享能力；面板/远端快照直接链接它，不依赖最终 App 的偶然链接顺序。
 target_link_libraries(maichat_agent PRIVATE maichat_image_presentation Qt6::Svg mai_im_history)
@@ -1328,8 +1328,10 @@ target_link_libraries(maiagent_conversation_source_test PRIVATE maichat_agent re
 add_test(NAME maiagent_conversation_source_test COMMAND maiagent_conversation_source_test)
 set_tests_properties(maiagent_conversation_source_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+# MaiAgent session tests exercise the production conversation view directly.
 add_executable(agent_panel_session_test tests/AgentPanelSessionTest.cpp)
-target_include_directories(agent_panel_session_test PRIVATE ../MaiChatTools)
+target_link_libraries(agent_panel_session_test PRIVATE remote_im_desktop_ui remote_im_desktop_app
+  remote_im_core maichat_agent maichat_markdown Qt6::Widgets Qt6::Test)
 
 # Starter copy and tool-family availability are pure catalog behavior. Keep
 # this regression independent of the full App and any native desktop input.
@@ -1360,16 +1362,9 @@ target_include_directories(desktop_screen_capture_bar_test PRIVATE src)
 target_link_libraries(desktop_screen_capture_bar_test PRIVATE
   maiagent maichat_ui_foundation Qt6::Widgets Qt6::Concurrent Qt6::Test)
 add_test(NAME desktop_screen_capture_bar_test COMMAND desktop_screen_capture_bar_test)
-target_compile_definitions(agent_panel_session_test PRIVATE
-  MAICHAT_AGENT_VIDEO_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../../MaiAgent/Graphics/tests/fixtures/tiny-red.mp4"
-  MAICHAT_AGENT_AUDIO_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../../MaiAgent/third_party/lame/testcase.wav")
-# Panel integration exercises the App host; shared zoom/message widgets now
-# belong to the lower foundation/presentation libraries, not this host target.
-target_link_libraries(agent_panel_session_test PRIVATE remote_im_desktop_ui remote_im_desktop_app
-  remote_im_core maichat_agent maichat_markdown Qt6::Widgets Qt6::Test)
 
 # Exercise automatic history against the same authoritative backend, including
-# blocked reads, real upward input, cancellation and same-owner stale replies.
+# blocked reads, real upward input and callbacks after switching owners.
 foreach(history_test IN ITEMS CreatorAutomaticHistory RemoteCreatorAutomaticHistory)
   if(history_test STREQUAL "CreatorAutomaticHistory")
     set(history_target creator_automatic_history_test)
@@ -1395,11 +1390,8 @@ add_test(NAME agent_document_thumbnail_test COMMAND agent_document_thumbnail_tes
 set_tests_properties(agent_document_thumbnail_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 add_executable(agent_file_delivery_ui_test tests/AgentFileDeliveryUiTest.cpp)
-if(APPLE)
-  target_sources(agent_file_delivery_ui_test PRIVATE tests/AgentFileDeliveryUiTestMac.mm)
-  target_link_libraries(agent_file_delivery_ui_test PRIVATE "-framework PDFKit")
-endif()
-target_link_libraries(agent_file_delivery_ui_test PRIVATE remote_im_desktop_ui Qt6::Test)
+target_link_libraries(agent_file_delivery_ui_test PRIVATE remote_im_desktop_ui maichat_agent
+  maichat_agent_document_thumbnail Qt6::Test)
 add_test(NAME agent_file_delivery_ui_test COMMAND agent_file_delivery_ui_test)
 
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
@@ -2424,8 +2416,6 @@ add_test(NAME creator_retry_progress_test COMMAND creator_retry_progress_test
   -o "${CMAKE_CURRENT_BINARY_DIR}/creator_retry_progress_test.txt,txt")
 add_test(NAME desktop_music_player_dialog_test COMMAND desktop_music_player_dialog_test)
 if(TARGET maichat_ffplay_hosted)
-  target_include_directories(agent_panel_session_test PRIVATE ../Media/FfplayCompat)
-  target_link_libraries(agent_panel_session_test PRIVATE maichat_ffplay_hosted)
   target_compile_definitions(desktop_music_player_dialog_test PRIVATE MAICHAT_HAS_FFPLAY=1)
   add_executable(MaiFfplayAudioSessionTest tests/MaiFfplayAudioSessionTest.cpp)
   target_include_directories(MaiFfplayAudioSessionTest PRIVATE ../Media/FfplayCompat)
@@ -2558,21 +2548,3 @@ endforeach()
 
 # Validate the completed graph after all product and standalone test targets exist.
 include(cmake/VerifyConversationPresentation.cmake)
-
-
-# Preserve the historical comparisons without building or linking the
-# previous full Creator UI into the product or the common source tests.
-add_library(creator_comparison_fixture STATIC EXCLUDE_FROM_ALL
-  tests/fixtures/agent/AgentChatPanel.h tests/fixtures/agent/AgentChatPanel.cpp)
-target_include_directories(creator_comparison_fixture PUBLIC tests/fixtures PRIVATE
-  ../MaiChatTools ../Media ../../MaiAgent/third_party/nlohmann)
-target_link_libraries(creator_comparison_fixture PRIVATE maichat_agent
-  maichat_conversation_maiagent maichat_image_presentation Qt6::Svg mai_im_history)
-foreach(comparison IN ITEMS agent_panel_session_test creator_automatic_history_test
-    agent_file_delivery_ui_test desktop_computer_agent_integration_test
-    desktop_screenshot_integration_test creator_shared_message_row_test
-    agent_page_visual_probe desktop_session_im_bridge_test creator_retry_progress_test)
-  if(TARGET ${comparison})
-    target_link_libraries(${comparison} PRIVATE creator_comparison_fixture)
-  endif()
-endforeach()

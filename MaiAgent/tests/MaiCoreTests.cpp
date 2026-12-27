@@ -760,6 +760,14 @@ static void test_interrupt_turn_rejects_wrong_target_and_cancels_the_matching_st
     CHECK(wait_for_interrupt_test([&] { return gate->entered.load(); }));
     const std::string turn = agent.activeTurnId(session);
     CHECK(!turn.empty());
+    // 外部观察者没有提交回执，首段模型输出前也能按轮次识别输入。
+    const auto pending = agent.listMessages(session);
+    CHECK(pending.size() == 2);
+    CHECK(pending.front().role == MaiRole::User);
+    CHECK(pending.front().id != turn);
+    CHECK(pending.front().turnId == turn);
+    CHECK(!pending.front().turnOutcome);
+    CHECK(pending.back().id == turn);
     const auto wrong = agent.interruptTurn(session, "msg_wrong_turn");
     CHECK(!wrong);
     CHECK(wrong.error().code() == MaiErrorCode::NotFound);

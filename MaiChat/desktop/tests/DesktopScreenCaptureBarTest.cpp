@@ -73,7 +73,7 @@ private slots:
     void residentWorkerShowsWaitingState();
     void stopButtonProjectsAsyncStopping();
     void failureKeepsRetryUntilActualStopAndRestart();
-    void narrowLayoutKeepsStopReachableAndPaintsAmber();
+    void narrowLayoutKeepsStopReachableAndShowsRedAlert();
     void replacingBarDoesNotReplaceSharedControl();
 };
 
@@ -171,7 +171,7 @@ void DesktopScreenCaptureBarTest::failureKeepsRetryUntilActualStopAndRestart() {
     QCOMPARE(label->text(), QStringLiteral("本机屏幕采集中 · 所有会话共用"));
 }
 
-void DesktopScreenCaptureBarTest::narrowLayoutKeepsStopReachableAndPaintsAmber() {
+void DesktopScreenCaptureBarTest::narrowLayoutKeepsStopReachableAndShowsRedAlert() {
     auto capture = std::make_shared<Capture>();
     capture->worker = true;
     capture->capturing = true;
@@ -189,7 +189,9 @@ void DesktopScreenCaptureBarTest::narrowLayoutKeepsStopReachableAndPaintsAmber()
     QVERIFY(stop->width() >= stop->fontMetrics().horizontalAdvance(stop->text()));
     const QImage painted = bar->grab().toImage();
     QVERIFY(!painted.isNull());
-    QCOMPARE(painted.pixelColor(3, 3), QColor(QStringLiteral("#fff7ed")));
+    // The shared capture bar uses a neutral surface and red alert text.
+    QCOMPARE(painted.pixelColor(3, 3), QColor(QStringLiteral("#fafafa")));
+    QCOMPARE(label->palette().color(QPalette::WindowText), QColor(QStringLiteral("#c62828")));
     QTest::mouseClick(stop, Qt::LeftButton);
     QTRY_COMPARE_WITH_TIMEOUT(capture->stops.load(), 1, 1500);
     QTRY_VERIFY_WITH_TIMEOUT(bar->isHidden(), 1500);

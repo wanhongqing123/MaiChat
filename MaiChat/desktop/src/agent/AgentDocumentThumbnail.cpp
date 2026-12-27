@@ -312,20 +312,30 @@ void AgentDocumentThumbnailBinding::clear() {
 }
 void AgentDocumentThumbnailBinding::request(const AgentDocumentThumbnailRequest& requested) {
     Q_ASSERT(onGuiThread());
-    // requested 可能引用 lastRequest，先复制再 clear，保证重新绑定时没有悬空/旧代际。
+    // Repeated layouts of the same document invalidate the decode, not the
+    // filesystem subscription. Re-registering each time blocks the GUI on
+    // macOS and can miss an atomic replacement between remove and add.
     const auto request = requested;
-    clear();
     if (runtime_->accessGuard && !runtime_->accessGuard()) {
+        clear();
         AgentDocumentThumbnailResult result;
         result.error = QStringLiteral("文件已移动或不可用。");
         if (runtime_->completion) runtime_->completion(result);
         return;
     }
+    if (runtime_->hasRequest && runtime_->lastRequest.path == request.path)
+        ++*runtime_->generation;
+    else
+        clear();
     runtime_->lastRequest = request;
     runtime_->hasRequest = true;
     const QFileInfo file(request.path);
-    if (file.exists()) runtime_->watcher->addPath(file.absoluteFilePath());
-    if (file.dir().exists()) runtime_->watcher->addPath(file.absolutePath());
+    QStringList missing;
+    if (!runtime_->watcher->files().contains(file.absoluteFilePath()) && file.exists())
+        missing.append(file.absoluteFilePath());
+    if (!runtime_->watcher->directories().contains(file.absolutePath()) && file.dir().exists())
+        missing.append(file.absolutePath());
+    if (!missing.isEmpty()) runtime_->watcher->addPaths(missing);
     runtime_->pending = request;
     startPending();
 }

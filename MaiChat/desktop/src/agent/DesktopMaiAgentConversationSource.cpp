@@ -70,7 +70,9 @@ std::optional<MaiConversationToolPage> detail(MaiAgent& agent, const std::string
     MaiToolDetailQuery query;
     query.messageId = read.messageId;
     query.partId = read.partId;
-    query.maxBytes = std::clamp<unsigned>(read.maxBytes, 1, 32768);
+    // The conversation request is an upper bound. Core rejects oversized
+    // pages, so keep its native limit and continue via the revision cursor.
+    query.maxBytes = std::min<std::size_t>(query.maxBytes, std::max(1u, read.maxBytes));
     using Field = MaiConversationToolField;
     query.field = read.field == Field::Error ? "error" : read.field == Field::Output ? "output" : "input";
     if (!read.cursor.empty()) {
@@ -177,9 +179,12 @@ void DesktopMaiAgentConversationSource::open(const MaiConversationScope& scope, 
         turn_ = turn.toStdString();
         publish(MaiConversationActivity{turn_, true});
     });
-    connect(owner, &AgentController::turnFinished, context, [this, selected](const QString& id) {
-        if (id == selected) refresh({}, true, text(turn_));
-    });
+    // Control refreshes can already observe an idle session. Resolve the
+    // persisted outcome by the completed event's ID, not by current activity.
+    connect(owner, &AgentController::turnFinished, context,
+            [this, selected](const QString& id, const QString& finished) {
+                if (id == selected) refresh({}, true, finished);
+            });
     // A child can ask the root viewer a question. Read the authoritative
     // pending lists on the worker; never resurrect controls from transcript.
     const auto controls = [this] { refresh({}, true); };
