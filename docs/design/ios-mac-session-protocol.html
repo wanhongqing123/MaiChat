@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>麦作 · iPhone 与 Mac 的会话协议</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#142e42;background:#e9eff5;font:16px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+main{max-width:540px;margin:auto}section{background:#fafcfe;padding:23px 20px 22px;margin:12px 0;overflow-wrap:anywhere;--accent:#1261bb;--tint:#e2f0ff}
+#remote{--accent:#087265;--tint:#dff5ef}header,footer,.label,.lane{display:flex;align-items:center;justify-content:space-between;gap:6px}
+header,footer{font-size:13px;color:#546d80;font-weight:600}header strong{display:flex;align-items:center;gap:8px;color:var(--accent);font-size:15px}
+header strong:before{content:"";width:16px;height:16px;background:var(--accent);display:inline-block;clip-path:polygon(0 32%,72% 0,100% 28%,68% 100%,0 100%,34% 66%,48% 66%,58% 52%,45% 40%,32% 50%,31% 63%,0 95%)}
+h1{font-size:clamp(25px,7vw,34px);line-height:1.2;letter-spacing:-.5px;margin:14px 0 9px}h2{font-size:18px;line-height:1.4;margin:19px 0 10px}p{margin:5px 0 13px}.quiet,small{color:#536b7f;font-size:14px}
+b{font-weight:650}code,pre,.mono{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:.91em}code{color:var(--accent);font-weight:600}
+.source{background:#102f48;color:white;text-align:center;border-radius:12px;padding:12px 8px;font-size:18px;font-weight:600}.source small{display:block;color:#c7ddeb;font-weight:400}
+.fork{display:block;width:100%;height:29px}.lanes{display:grid;grid-template-columns:1fr 1fr;gap:10px}.card,.note{padding:12px;border-radius:12px;background:var(--tint);color:var(--accent)}
+.card b{font-size:17px}.card div{font-size:14px;margin:4px 0;color:#27495e}.card.other{background:#def4ef;color:#087265}
+.note{margin-top:14px;color:#163d54;font-size:15px}.note b{color:var(--accent)}.rows{border:1px solid #d3e0ea;border-radius:12px;background:white;padding:4px 13px}
+.line{display:grid;align-items:center;grid-template-columns:82px 1fr;gap:9px;border-top:1px solid #e5edf3;font-size:15px;padding:8px 0}.line:first-child{border:0}.line>code{font-size:13px}.line.tool{color:#116956}.line.tool>code{color:#116956}
+footer{border-top:1px solid #d3e0ea;padding-top:12px;margin-top:16px;font-size:12px}a{color:var(--accent);text-underline-offset:3px}
+.flow{background:#fff;border:1px solid #d3e0ea;border-radius:12px;padding:1px 14px}.step{display:grid;grid-template-columns:28px 1fr;gap:10px;align-items:start;margin:0;padding:11px 0}.step+.step{border-top:1px solid #e4ecf3}.step>strong{font:600 14px/27px ui-monospace,Menlo,monospace;text-align:center;background:var(--tint);color:var(--accent);border-radius:9px}.step b{display:block;font-size:16px}.step p{font-size:14px;color:#425f75;margin:2px 0}.step code{font-size:13px}
+.label{margin-bottom:10px;padding:8px 10px;background:var(--tint);border-radius:10px;color:var(--accent);font-size:14px;font-weight:600}
+dl{display:grid;grid-template-columns:minmax(83px,26%) 1fr;gap:8px 12px;font-size:14px;margin:10px 0}dt{color:var(--accent);font-family:ui-monospace,Menlo,monospace}dd{margin:0}
+details{margin:10px 0;padding:12px 14px;border-radius:10px;background:white;border:1px solid #d2e1eb}summary{font-weight:650;cursor:pointer}details p{font-size:15px;margin:10px 0}pre{margin:12px 0 2px;padding:12px;border-radius:8px;color:#e2eefd;background:#102c43;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.55}
+ul{padding-left:1.25em;font-size:15px}li+li{margin-top:7px}table{border-collapse:collapse;width:100%;font-size:14px}td,th{text-align:left;vertical-align:top;padding:8px 5px;border-bottom:1px solid #dae5ed}th{color:var(--accent);background:var(--tint)}td:first-child{width:30%}
+@media(max-width:375px){section{padding:18px 14px}.line{grid-template-columns:73px 1fr}.card{padding:9px}.card b{font-size:15px}}
+@media print{body{background:white}section{break-after:page}details{break-inside:avoid}}
+</style>
+<main>
+<section id="display">
+<header><strong>麦作　/　界面显示协议</strong><span>01　/　03</span></header>
+<h1>一份会话事件，两路使用</h1>
+<p>Mac 上的 Agent 产生一条事件，本机界面和远端同步分别处理。发送给手机无需等界面画完。</p>
+<div class="source">Mac 创作中心 · CodexAgent<small>同一会话、同一轮次、同一条消息</small></div>
+<svg class="fork" preserveAspectRatio="none" viewBox="0 0 400 29" aria-hidden="true">
+<path d="M200 0V12H97V25M200 12H303V25" fill="none" stroke="#608398" stroke-width="1.8"/>
+<path d="M92 21l5 7 5-7 M298 21l5 7 5-7" fill="#608398"/></svg>
+<div class="lanes">
+<div class="card"><b>① Mac 本机显示</b><div>按事件更新会话列表、正文和工具卡片。</div><small>本机无需经过 MaiIM</small></div>
+<div class="card other"><b>② 远端同步</b><div>提取可分享的部分，通过 MaiIM 发给 iPhone。</div><small>手机自己渲染界面</small></div>
+</div>
+<h2>同一轮回复怎样排成五行</h2>
+<p class="quiet">示例中，六条原始记录都属于轮次 T1。连续两次 Shell 折叠成一行，展开仍能分别查看。</p>
+<div class="rows">
+<div class="line"><code>01 · text</code><b>我先看磁盘空间。</b></div>
+<div class="line tool"><code>02 + 03</code><b>▸　Shell × 2　已完成</b></div>
+<div class="line"><code>04 · text</code><b>还剩 43 GB，我再检查构建目录。</b></div>
+<div class="line tool"><code>05 · tool</code><b>▸　Shell × 1　已完成</b></div>
+<div class="line"><code>06 · text</code><b>构建目录占用 8 GB。</b></div>
+</div>
+<h2>界面用这几个字段判断</h2>
+<dl><dt>sessionId</dt><dd>哪段会话。两个同名会话也要分开。</dd>
+<dt>turnId</dt><dd>哪一轮任务。一轮可以多次说话、调用工具。</dd>
+<dt>id</dt><dd>哪条消息。进度更新回到原位置。</dd>
+<dt>parts[]</dt><dd>按顺序放正文、工具或附件。每个片段有自己的 id。</dd></dl>
+<div class="note"><b>分组规则</b>　同会话、同轮次的相邻独立工具才可合组。正文一出现，就结束前一组。工具完成后，本轮仍能继续。</div>
+<footer><span>逻辑分发图 · 两路各自处理同一份事件</span><a href="#remote">看远端收发 ↓</a></footer>
+</section>
+<section id="remote">
+<header><strong>麦作　/　远端 Session 协议</strong><span>02　/　03</span></header>
+<h1>手机发一句话，Mac 怎么回</h1>
+<p>以同账号创作中心为例。任务在 Mac 执行，iPhone 负责输入、显示和操作。两端通过 MaiIM 会话服务收发。</p>
+<div class="label"><span>iPhone · 364</span><span>⇄　MaiIM　⇄</span><span>Mac · 7.1.13</span></div>
+<div class="flow">
+<div class="step"><strong>1</strong><div><b>Mac 登记，手机拿到会话目录</b><code>presence → catalog</code><p>按设备、登录、会话 ID 和会话代次定位。名称仅供显示。</p></div></div>
+<div class="step"><strong>2</strong><div><b>手机提交「检查磁盘空间」</b><code>session.submit → session.input</code><p>服务把请求交给指定 Mac。重试沿用同一个 request_id。</p></div></div>
+<div class="step"><strong>3</strong><div><b>Mac 接收输入，手机收到回执</b><code>session.commit → session.receipt</code><p>回执说明这次输入的处理情况。执行结果在后面返回。</p></div></div>
+<div class="step"><strong>4</strong><div><b>Mac 持续发布正文和工具步骤</b><code>publish → room.live → room.update</code><p>Mac 发送消息行和 parts。手机同步组件合并、落库，界面按本机数据更新。未打开的会话可以累积未读。</p></div></div>
+<div class="step"><strong>5</strong><div><b>手机补收、确认和继续操作</b><code>room.follow　/　session.control</code><p>离线时暂存已提交的消息。重连后按收据补收，落库后确认。停止、审批、回答问题各有独立请求。</p></div></div>
+</div>
+<div class="note"><b>锁屏提醒另走 Apple APNs</b><br>通知携带会话定位标识。点击时，364 在当前账号目录中匹配目标，再打开对应的远端会话。聊天内容通过会话服务同步。</div>
+<footer><span>同账号链路 · 普通腾讯 IM 聊天另行处理</span><a href="#wire">看字段对照 ↓</a></footer>
+</section>
+<section id="wire">
+<header><strong>麦作　/　新旧字段对照</strong><span>03　/　03</span></header>
+<h1>为什么旧 Mac 还能用</h1>
+<p>你正在用的 Mac 7.1.13 已经能发送 <code>parts</code>。麦作 iOS 7.1.4（364）能从中读出正文和工具。两边也都支持同账号的输入、回执和同步操作。</p>
+<table><thead><tr><th>环节</th><th>Mac 7.1.13</th><th>重构后的 Mac 源码</th></tr></thead>
+<tbody><tr><td>构造消息</td><td>直接拼消息字段</td><td>从共用快照提取字段</td></tr>
+<tr><td>内容</td><td>有 parts</td><td>仍有 parts</td></tr>
+<tr><td>业务身份</td><td>消息行里有会话、轮次和消息 ID</td><td>另带 conversation 事件头，标明类型和归属</td></tr>
+<tr><td>执行结果</td><td>有基础活动和工具状态</td><td>可另发明确的轮次结果 outcome</td></tr>
+<tr><td>收发</td><td colspan="2">同账号会话仍由 MaiIM 传输。手机不依赖 Mac 的界面，也不按应用版本号判断每段正文。</td></tr></tbody></table>
+<h2>展开看同一条工具记录</h2>
+<p class="quiet">以下为按源码整理的 JSON 示例。S1、T1、M2 和时间均为示意值，未使用私人聊天记录。</p>
+<details open><summary>① 界面显示快照 · v1</summary>
+<p>应用共享的数据格式。第 2 条记录是一条已完成的 Shell，显示为一次命令调用。</p>
+<pre data-sample="snapshot">{
+  "messageVersion": 1,
+  "sessionId": "S1",
+  "turnId": "T1",
+  "id": "M2",
+  "role": "assistant",
+  "created": 1000,
+  "completed": 1200,
+  "active": false,
+  "parts": [{
+    "id": "M2",
+    "created": 1000,
+    "kind": "tool",
+    "tool": "commandExecution",
+    "state": "completed"
+  }]
+}</pre>
+<p><code>parts</code> 还可包含 text、image、audio、video、file。工具状态包括等待、运行中、完成、失败、取消、拒绝和未知。<code>declined</code> 表示审批被拒，<code>canceled</code> 表示已取消。</p>
+</details>
+<details><summary>② 旧 Mac 发给手机的消息行</summary><p>7.1.13 已经逐项发送工具。手机按 <code>parts[].kind</code> 选择文字或工具卡片。下面省略外层会话信封。</p>
+<pre data-sample="old">{
+  "sessionId": "S1",
+  "turnId": "T1",
+  "id": "M2",
+  "role": "assistant",
+  "created": 1000,
+  "completed": 1200,
+  "active": false,
+  "parts": [{
+    "id": "M2",
+    "created": 1000,
+    "kind": "tool",
+    "tool": "commandExecution",
+    "state": "completed",
+    "detailsAvailable": false
+  }]
+}</pre></details>
+<details><summary>③ 重构后的远端会话发布包</summary>
+<p>同一份工具内容只放在 <code>parts</code> 里。外层事件描述本轮仍在运行；内层事件表示 M2 工具已完成。两个状态可以同时成立。</p>
+<pre data-sample="publish">{
+  "session_id": "S1",
+  "turnId": "T1",
+  "busy": true,
+  "conversation": {
+    "ns": "mai.conversation",
+    "v": 1,
+    "kind": "activity",
+    "sessionId": "S1",
+    "turnId": "T1",
+    "id": "T1",
+    "state": "running"
+  },
+  "messages": [{
+    "sessionId": "S1",
+    "turnId": "T1",
+    "id": "M2",
+    "role": "assistant",
+    "created": 1000,
+    "completed": 1200,
+    "active": false,
+    "parts": [{
+      "id": "M2",
+      "created": 1000,
+      "kind": "tool",
+      "tool": "commandExecution",
+      "state": "completed",
+      "detailsAvailable": false
+    }],
+    "conversation": {
+      "ns": "mai.conversation",
+      "v": 1,
+      "kind": "tool",
+      "sessionId": "S1",
+      "turnId": "T1",
+      "id": "M2",
+      "state": "completed"
+    }
+  }]
+}</pre>
+<p>远端消息行允许附加分片、详情索引等字段，因此去掉了严格快照的 <code>messageVersion</code>，用 <code>conversation.v</code> 标记应用事件版本。活动转为空闲不能单独证明任务完成。</p>
+</details>
+<details><summary>④ 手机发给 Mac 的输入请求</summary>
+<pre data-sample="submit">{
+  "op": "session.submit",
+  "id": "transport_15",
+  "body": {
+    "to_slot": "mac",
+    "to_login_session_id": "login_A",
+    "session_id": "S1",
+    "session_epoch": "epoch_A",
+    "request_id": "request_7",
+    "text": "检查磁盘空间"
+  }
+}</pre>
+<p><code>id</code> 在此处关联一次网络请求。<code>request_id</code> 标记一次输入，重试仍用原值。<code>turnId</code> 在 Mac 实际安排任务后确定。已投递、已受理、工具结束、整轮完成和用户已读分别记录。</p>
+</details>
+<h2>并行的边界</h2>
+<p>共用事件分给本机视图和同步模块，各自维护订阅。Mac 的同步模块可以合并短时间内的更新再发送。两路无需等对方完成，实际回调仍受线程和事件队列调度，不能假设两个界面同时刷新。</p>
+<p>同账号、MaiStudio、Multi-AI Code 共用业务事件的字段含义。工作站使用 <code>maistudio.session</code> 帧，Multi-AI Code 使用腾讯 IM 消息与元数据。三者保留各自寻址、授权和投递方式。</p>
+<div class="note"><b>已验证的范围</b>　回读 Mac 7.1.13 和 iPhone 364，使用两种格式在模拟器复测指定会话打开与断线重连。仓库新增的事件一致性校验尚未部署。未带事件头的基础消息行仍可解析。</div>
+<details><summary>源码依据</summary><ul>
+<li><a href="https://github.com/wanhongqing123/MaiChat/blob/b9b1405764510da7d2bbf96b73e7884d4ee2c6dc/MaiChat/desktop/src/agent/DesktopCodexSyncHost.cpp#L76-L114">旧 Mac 生成消息行</a></li>
+<li><a href="https://github.com/wanhongqing123/MaiChat/blob/4c0258027b0a2dbcf3416aa938eee4c64cef9acd/MaiChat/Conversation/MaiConversationWire.d.ts">界面快照类型</a> · <a href="https://github.com/wanhongqing123/MaiChat/blob/4c0258027b0a2dbcf3416aa938eee4c64cef9acd/MaiChat/Conversation/WIRE.md">协议规范</a></li>
+<li><a href="https://github.com/wanhongqing123/MaiChat/blob/4c0258027b0a2dbcf3416aa938eee4c64cef9acd/MaiChat/desktop/src/agent/DesktopSessionMessage.h">桌面快照转换</a> · <a href="https://github.com/wanhongqing123/MaiChat/blob/4c0258027b0a2dbcf3416aa938eee4c64cef9acd/MaiChat/SessionIM/MaiSessionEvents.h">远端事件封装</a></li>
+<li><a href="https://github.com/wanhongqing123/MaiChat/blob/4c0258027b0a2dbcf3416aa938eee4c64cef9acd/MaiChat/ios/MaiChat/MaiChat/Assistant/AIAssistantModel.swift#L1801-L1823">iOS 字段读取</a> · <a href="https://github.com/wanhongqing123/MaiChat/blob/4c0258027b0a2dbcf3416aa938eee4c64cef9acd/MaiChat/ios/MaiChat/MaiChat/Assistant/AIAssistantModel.swift#L3180-L3218">相邻工具分组</a></li>
+</ul></details>
+<footer><span>2026.12.28 · 以本次设备及仓库为准</span><a href="#display">回到显示协议 ↑</a></footer>
+</section>
+</main>
+</html>
