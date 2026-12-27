@@ -381,7 +381,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     private boolean pendingNotificationGroup;
     private volatile boolean activityInForeground;
     private int sessionUnread;
-    private static final String SESSION_ALERT = "maichat-session-summary";
+    private SessionAlerts.Tap pendingSessionTap;
     private MaiAndroidNetworkRouter networkRouter;
     private final Set<String> collapsedContactGroups = new HashSet<>();
 
@@ -493,6 +493,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         if (aiAssistant != null && aiAssistant.isAttachedToWindow()) aiAssistant.setForeground(true);
         if (diagnostics != null) diagnostics.foreground(true);
         if (pendingStateRefresh) { pendingStateRefresh = false; onStateChanged(); }
+        openSessionTapIfReady();
         if (notificationPreferenceValue != null) notificationPreferenceValue.setText(notificationState());
     }
 
@@ -527,6 +528,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         if (networkRouter != null) networkRouter.setForeground(false);
         MobileScreenCaptureService.setAppForeground(false);
         activityInForeground = false;
+        if (pendingSessionTap != null && pendingSessionTap.submitted) cancelSessionTap();
         if (maiChatHostTools != null) maiChatHostTools.cancelLocationReads();
         socialUiHandler.removeCallbacks(socialBindingTick);
         if (session != null) session.setAppForeground(false);
@@ -581,6 +583,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     @Override
     protected void onDestroy() {
         destroyed = true;
+        cancelSessionTap();
         if (studioDialog != null) studioDialog.dismiss();
         if (networkRouter != null) networkRouter.close();
         clearAvatarSelection();
@@ -719,6 +722,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                 openPendingNotificationConversationIfPossible();
             }
             renderPreservingInput();
+            openSessionTapIfReady();
         });
     }
 
@@ -1029,32 +1033,65 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     }
 
     // One replaceable summary per app. Never expose reply text or a device ID.
-    private void updateSessionBadge(int total, boolean notify) {
-        if (destroyed) return;
+    private void updateSessionBadge(SessionAlerts.Badge badge) {
+        if (destroyed || session.isRestoringAccount()) return;
         int previous = sessionUnread;
-        sessionUnread = total;
-        if (previous != total && activityInForeground) refreshRootTabBar();
-        NotificationManagerCompat manager = NotificationManagerCompat.from(this);
-        if (total == 0 || total < previous) manager.cancel(SESSION_ALERT, 1);
-        if (!notify || total <= previous || activityInForeground || session.requiresLogin()
-            || MaiChatPreferences.doNotDisturb(this)) return;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return;
-        Intent open = new Intent(this,MainActivity.class).setAction(SESSION_ALERT)
-            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        PendingIntent action = PendingIntent.getActivity(this,0,open,
-            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        manager.notify(SESSION_ALERT,1,new NotificationCompat.Builder(this,MESSAGE_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_notification).setContentTitle("创作中心")
-            .setContentText("远端会话有 " + total + " 条未读消息").setContentIntent(action)
-            .setAutoCancel(true).setOnlyAlertOnce(true).setNumber(total).build());
+        sessionUnread = badge.total;
+        if (previous != sessionUnread && activityInForeground) refreshRootTabBar();
+        SessionAlerts.update(this, MESSAGE_CHANNEL_ID, badge, !activityInForeground && !session.requiresLogin());
+    }
+
+    private void cancelSessionTap() {
+        if (pendingSessionTap != null) pendingSessionTap.canceled = true;
+        pendingSessionTap = null;
+    }
+
+    @Override public void onUserInteraction() {
+        super.onUserInteraction();
+        // A new user choice takes priority over an outstanding cold-start click.
+        cancelSessionTap();
+    }
+
+    private void openSessionTapIfReady() {
+        SessionAlerts.Tap tap = pendingSessionTap;
+        if (tap == null || destroyed || session.isRestoringAccount()) return;
+        if (!tap.live() || tap.generation != session.accountGeneration() || session.requiresLogin()) {
+            cancelSessionTap();
+            return;
+        }
+        if (tap.submitted || !activityInForeground || showInitialLogin
+                || !displayedOwner.equals(session.settings().loginUserId())) return;
+        tap.submitted = true;
+        AIAssistantController controller = AIAssistantController.shared(this);
+        controller.openNotification(tap, () -> {
+            if (pendingSessionTap != tap || !activityInForeground || destroyed || !tap.live()
+                    || tap.generation != session.accountGeneration() || session.requiresLogin()
+                    || AIAssistantController.initializedAccountToolOwner() != controller) return;
+            pendingSessionTap = null;
+            rememberDraft();
+            if (activeChatUserId != null) session.setConversationVisible(activeChatUserId, false);
+            if (activeGroupId != null) {
+                if (groupDraftInput != null)
+                    groupDrafts.put(displayedOwner + "\0" + activeGroupId, groupDraftInput.getText().toString());
+                session.setGroupConversationVisible(activeGroupId, false);
+            }
+            activeChatUserId = null;
+            activeGroupId = null;
+            activeFriendProfileUserId = null;
+            chatBackdrop = null;
+            activeTab = RemoteIMTab.ASSISTANT;
+            render();
+            controller.watchRemote(true);
+        });
     }
 
     private void handleNotificationIntent(Intent intent) {
         if (intent == null) return;
-        if (SESSION_ALERT.equals(intent.getAction())) {
-            intent.setAction(null);
-            if (!session.requiresLogin()) { activeTab = RemoteIMTab.ASSISTANT; render(); }
+        cancelSessionTap();
+        if (SessionAlerts.ACTION.equals(intent.getAction())) {
+            pendingNotificationPeerUserId = "";
+            pendingSessionTap = SessionAlerts.consume(intent, session.accountGeneration());
+            openSessionTapIfReady();
             return;
         }
         String group = intent.getStringExtra(EXTRA_NOTIFICATION_GROUP);
@@ -1213,7 +1250,14 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                 aiAssistant = null;
             }
             AIAssistantController.configureAccount(owner);
-            updateSessionBadge(0, false);
+            // Account restoration starts with an empty placeholder. Clear stale
+            // alerts only when leaving an actual login, never during bootstrap.
+            if (!displayedOwner.isEmpty()) {
+                cancelSessionTap();
+                sessionUnread = 0;
+                SessionAlerts.update(this, MESSAGE_CHANNEL_ID,
+                        new SessionAlerts.Badge(new JSONArray(), true, ""), false);
+            }
             AIAssistantController.shared(this).setSessionBadgeHandler(this::updateSessionBadge);
             if (maiChatHostTools != null)
                 AIAssistantController.shared(this).setHostToolHandler(maiChatHostTools::execute);

@@ -594,6 +594,190 @@ public final class AIAssistantRemoteSessionSyncTest {
         assertEquals("Updated directory title", controller.state.remoteSession.optString("title"));
     }
 
+    @Test public void staleNotificationOwnerCannotReplaceCatalogUnread() throws Exception {
+        controller = new AIAssistantController(ApplicationProvider.getApplicationContext(), "http://owned.invalid", new Reads());
+        JSONObject target = owner("owned-login").put("session_epoch", "epoch")
+                .put("notification_route", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").put("unread_count", 2);
+        controller.acceptRemoteCatalog(new JSONArray().put(target), new JSONArray(), "android_phone");
+        controller.acceptRemoteUnread(new JSONObject(target.toString()).put("notification_route", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"), 9, true);
+        drainWorker();
+        assertEquals(2, target.getInt("unread_count"));
+    }
+
+    @Test public void notificationIntentOpensTheMatchedSessionAfterAccountRestore() throws Exception {
+        android.app.Application app = ApplicationProvider.getApplicationContext();
+        Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS);
+        MaiChatPreferences.doNotDisturb(app, false);
+        android.app.NotificationManager manager = app.getSystemService(android.app.NotificationManager.class);
+        manager.createNotificationChannel(new android.app.NotificationChannel("owned", "owned", 3));
+        JSONArray catalog = new JSONArray().put(SessionAlertsTest.room(SessionAlertsTest.A, "one", 1))
+                .put(SessionAlertsTest.room(SessionAlertsTest.B, "two", 2));
+        SessionAlerts.update(app, "owned", new SessionAlerts.Badge(catalog, true, SessionAlertsTest.B), true);
+        android.content.Intent click = new android.content.Intent(Shadows.shadowOf(
+                manager.getActiveNotifications()[0].getNotification().contentIntent).getSavedIntent());
+
+        // Use the production click, restoration and render path without starting account services.
+        MainActivity host = org.robolectric.Robolectric.buildActivity(MainActivity.class).get();
+        LocalSettingsStore settings = new LocalSettingsStore(new java.io.File(app.getCacheDir(), "tap-settings"));
+        settings.save(new RemoteIMSettings("owned"));
+        RemoteIMSessionController session = new RemoteIMSessionController(settings,
+                new LocalChatHistoryStore(new java.io.File(app.getCacheDir(), "tap-history")));
+        Reads reads = new Reads();
+        controller = new AIAssistantController(app, "http://owned.invalid", reads);
+        AIAssistantController previous = AIAssistantController.initializedAccountToolOwner();
+        org.robolectric.util.ReflectionHelpers.setStaticField(AIAssistantController.class, "shared", controller);
+        try {
+            org.robolectric.util.ReflectionHelpers.setField(host, "session", session);
+            org.robolectric.util.ReflectionHelpers.setField(host, "activityInForeground", true);
+            org.robolectric.util.ReflectionHelpers.setField(host, "displayedOwner", "owned");
+            org.robolectric.util.ReflectionHelpers.setField(session, "restoringAccount", true);
+            host.onNewIntent(click);
+            drainWorker();
+            assertEquals(0, reads.requests.get());
+            org.robolectric.util.ReflectionHelpers.setField(session, "restoringAccount", false);
+            host.onStateChanged();
+            drainWorker();
+            assertEquals(0, reads.requests.get());
+            controller.acceptRemoteCatalog(catalog, new JSONArray(), "phone");
+            drainWorker();
+            assertEquals("two", reads.historyOwner.getString("id"));
+            reads.complete.accept(page(false, true), "");
+            drainWorker(); drainWorker();
+            assertEquals(RemoteIMTab.ASSISTANT, org.robolectric.util.ReflectionHelpers.getField(host, "activeTab"));
+            AIAssistantPanel panel = org.robolectric.util.ReflectionHelpers.getField(host, "aiAssistant");
+            assertNotNull(panel);
+            panel.setForeground(true);
+            drainWorker();
+            AIAssistantController.State shown = org.robolectric.util.ReflectionHelpers.getField(panel, "state");
+            assertEquals("two", shown.remoteSession.getString("id"));
+            panel.setForeground(false);
+        } finally {
+            org.robolectric.util.ReflectionHelpers.setStaticField(AIAssistantController.class, "shared", previous);
+        }
+    }
+
+    @Test public void notificationAbortsIfLoginChangesWhileAccountIsRestoring() throws Exception {
+        android.app.Application app = ApplicationProvider.getApplicationContext();
+        MainActivity host = org.robolectric.Robolectric.buildActivity(MainActivity.class).get();
+        LocalSettingsStore settings = new LocalSettingsStore(new java.io.File(app.getCacheDir(), "tap-login"));
+        settings.save(new RemoteIMSettings("other"));
+        RemoteIMSessionController session = new RemoteIMSessionController(settings,
+                new LocalChatHistoryStore(new java.io.File(app.getCacheDir(), "tap-login-history")));
+        org.robolectric.util.ReflectionHelpers.setField(host, "session", session);
+        org.robolectric.util.ReflectionHelpers.setField(session, "restoringAccount", true);
+        host.onNewIntent(new android.content.Intent(SessionAlerts.ACTION,
+                android.net.Uri.fromParts("maichat-session", SessionAlertsTest.A, null)));
+        SessionAlerts.Tap pending = org.robolectric.util.ReflectionHelpers.getField(host, "pendingSessionTap");
+        assertNotNull(pending);
+        org.robolectric.util.ReflectionHelpers.setField(session, "accountGeneration", pending.generation + 1);
+        org.robolectric.util.ReflectionHelpers.setField(session, "restoringAccount", false);
+        org.robolectric.util.ReflectionHelpers.callInstanceMethod(host, "openSessionTapIfReady");
+        assertTrue(pending.canceled);
+        assertNull(org.robolectric.util.ReflectionHelpers.getField(host, "pendingSessionTap"));
+        assertEquals(RemoteIMTab.MESSAGES, org.robolectric.util.ReflectionHelpers.getField(host, "activeTab"));
+    }
+
+    @Test public void expiredDuplicateAndDeletedRoutesDoNotReadHistory() throws Exception {
+        Reads reads = new Reads();
+        controller = new AIAssistantController(ApplicationProvider.getApplicationContext(), "http://owned.invalid", reads);
+        SessionAlerts.Tap expired = new SessionAlerts.Tap(SessionAlertsTest.A, 1);
+        controller.openNotification(expired, () -> fail("expired"));
+        drainWorker();
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(21));
+        JSONArray rows = new JSONArray().put(SessionAlertsTest.room(SessionAlertsTest.A, "one", 1));
+        controller.acceptRemoteCatalog(rows, new JSONArray(), "phone");
+        drainWorker();
+        assertFalse(expired.live());
+        controller.openNotification(new SessionAlerts.Tap(SessionAlertsTest.B, 1), () -> fail("deleted"));
+        drainWorker();
+        rows.put(SessionAlertsTest.room(SessionAlertsTest.A, "two", 2));
+        controller.acceptRemoteCatalog(rows, new JSONArray(), "phone");
+        controller.openNotification(new SessionAlerts.Tap(SessionAlertsTest.A, 1), () -> fail("ambiguous"));
+        drainWorker();
+        assertEquals(0, reads.requests.get());
+    }
+
+    @Test public void notificationWaitsForDirectoryThenOpensOnlyTheMatchedOwner() throws Exception {
+        Reads reads = new Reads();
+        controller = new AIAssistantController(ApplicationProvider.getApplicationContext(), "http://owned.invalid", reads);
+        AtomicInteger opened = new AtomicInteger();
+        controller.openNotification(new SessionAlerts.Tap(SessionAlertsTest.B, 1), opened::incrementAndGet);
+        drainWorker();
+        assertEquals(0, reads.requests.get());
+        JSONArray rows = new JSONArray().put(SessionAlertsTest.room(SessionAlertsTest.A, "one", 1))
+                .put(SessionAlertsTest.room(SessionAlertsTest.B, "two", 2));
+        controller.acceptRemoteCatalog(rows, new JSONArray(), "phone");
+        drainWorker();
+        assertEquals("two", reads.historyOwner.getString("id"));
+        assertEquals(0, opened.get());
+        reads.complete.accept(page(false, true), "");
+        drainWorker(); drainWorker();
+        assertEquals(1, opened.get());
+        assertEquals("two", controller.state.remoteSession.getString("id"));
+        assertEquals(SessionAlertsTest.B, SessionAlerts.route(controller.state.remoteSession));
+    }
+
+    @Test public void manualSelectionWinsOverDelayedNotificationHistory() throws Exception {
+        Reads reads = new Reads();
+        controller = new AIAssistantController(ApplicationProvider.getApplicationContext(), "http://owned.invalid", reads);
+        JSONObject first = SessionAlertsTest.room(SessionAlertsTest.A, "one", 3);
+        JSONObject second = SessionAlertsTest.room(SessionAlertsTest.B, "two", 1);
+        controller.acceptRemoteCatalog(new JSONArray().put(first).put(second), new JSONArray(), "phone");
+        controller.openNotification(new SessionAlerts.Tap(SessionAlertsTest.A, 1), () -> fail("stale tap"));
+        drainWorker();
+        BiConsumer<JSONObject,String> delayed = reads.complete;
+        controller.selectRemote(second, ok -> {});
+        drainWorker();
+        reads.complete.accept(page(false, true), "");
+        drainWorker(); drainWorker();
+        delayed.accept(page(false, true), "");
+        drainWorker(); drainWorker();
+        assertEquals("two", controller.state.remoteSession.getString("id"));
+    }
+
+    @Test public void replacedOwnerOrCanceledTapCannotSelectALateReply() throws Exception {
+        Reads reads = new Reads();
+        controller = new AIAssistantController(ApplicationProvider.getApplicationContext(), "http://owned.invalid", reads);
+        JSONObject room = SessionAlertsTest.room(SessionAlertsTest.A, "one", 4);
+        controller.acceptRemoteCatalog(new JSONArray().put(room), new JSONArray(), "phone");
+        SessionAlerts.Tap tap = new SessionAlerts.Tap(SessionAlertsTest.A, 1);
+        controller.openNotification(tap, () -> fail("canceled"));
+        drainWorker();
+        tap.canceled = true;
+        reads.complete.accept(page(false, true), "");
+        drainWorker(); drainWorker();
+        assertNull(controller.state.remoteSession);
+        controller.openNotification(new SessionAlerts.Tap(SessionAlertsTest.A, 1), () -> fail("old login"));
+        drainWorker();
+        assertEquals(2, reads.requests.get());
+        JSONObject replaced = SessionAlertsTest.room(SessionAlertsTest.B, "one", 2).put("login_session_id", "other");
+        controller.acceptRemoteCatalog(new JSONArray().put(replaced), new JSONArray(), "phone");
+        reads.complete.accept(page(false, true), "");
+        drainWorker(); drainWorker();
+        assertNull(controller.state.remoteSession);
+    }
+
+    @Test public void unreadOwnerUpdatesOneRoomAndCatalogRefreshDoesNotNotifyAgain() throws Exception {
+        controller = new AIAssistantController(ApplicationProvider.getApplicationContext(), "http://owned.invalid", new Reads());
+        List<SessionAlerts.Badge> badges = new CopyOnWriteArrayList<>();
+        controller.setSessionBadgeHandler(badges::add);
+        JSONObject first = SessionAlertsTest.room(SessionAlertsTest.A, "one", 3);
+        JSONObject second = SessionAlertsTest.room(SessionAlertsTest.B, "two", 1);
+        controller.acceptRemoteCatalog(new JSONArray().put(first).put(second), new JSONArray(), "phone");
+        controller.acceptRemoteUnread(first, 5, true);
+        controller.acceptRemoteUnread(first, 5, true);
+        controller.acceptRemoteUnread(second, 0, false);
+        drainWorker();
+        assertEquals(5, badges.size());
+        assertFalse(badges.get(0).catalogReady);
+        assertEquals(4, badges.get(1).total);
+        assertEquals(6, badges.get(2).total);
+        assertEquals(SessionAlertsTest.A, badges.get(2).notifyRoute);
+        assertEquals("", badges.get(3).notifyRoute);
+        assertEquals(5, badges.get(4).total);
+        assertEquals(0, badges.get(4).rooms.get(SessionAlertsTest.B).intValue());
+    }
+
     private static JSONObject owner(String login) throws Exception {
         return new JSONObject().put("id", "owned-session").put("device_slot", "windows")
             .put("login_session_id", login).put("online", true).put("busy", true).put("turnId", "msg_002");
@@ -739,11 +923,13 @@ public final class AIAssistantRemoteSessionSyncTest {
         final CountDownLatch started = new CountDownLatch(1);
         final AtomicInteger requests = new AtomicInteger();
         volatile BiConsumer<JSONObject, String> complete;
+        volatile JSONObject historyOwner;
         volatile JSONObject taskRequest;
         volatile BiConsumer<JSONObject, JSONObject> taskReceived;
         final List<BiConsumer<String, String>> taskSent = new CopyOnWriteArrayList<>();
         @Override public void history(JSONObject owner, String before, int limit,
                 BiConsumer<JSONObject, String> completion) {
+            historyOwner = owner;
             complete = completion; requests.incrementAndGet(); started.countDown();
         }
         @Override public String command(JSONObject owner, JSONObject request,

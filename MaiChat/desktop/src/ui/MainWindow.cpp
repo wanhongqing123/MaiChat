@@ -5316,6 +5316,7 @@ void MainWindow::prepareDesktopSessionSync() {
 }
 
 void MainWindow::setSessionSyncCoordinator(DesktopSessionSyncCoordinator* coordinator) {
+  if (sessionSync_ != coordinator) lastNotifiedSession_ = {};
   sessionSync_ = coordinator;
   if (connectorPage_) connectorPage_->setSessionSync(coordinator);
   if (!sessionSync_) return;
@@ -5373,7 +5374,7 @@ void MainWindow::setSessionSyncCoordinator(DesktopSessionSyncCoordinator* coordi
       if (!guard->trayIcon_ || guard->appIsForegroundVisible() || MessageNotification::doNotDisturbEnabled()) return;
       guard->lastNotifiedPeerId_.clear();
       guard->lastNotifiedSession_ = session;
-      guard->trayIcon_->showMessage(tr("MaiChat 远端会话"), tr("收到新回复，当前会话有 %1 条未读消息")
+      guard->trayIcon_->showMessage(DesktopBrand::displayName() + tr(" 远端会话"), tr("收到新回复，当前会话有 %1 条未读消息")
           .arg(session["unread_count"].toInt()), QSystemTrayIcon::Information, 5000);
       return;
     }
@@ -6123,23 +6124,18 @@ void MainWindow::setUpMessageNotifications() {
             if (lastNotifiedSession_.isEmpty()) return openConversationFromNotification(lastNotifiedPeerId_);
             const auto target = std::exchange(lastNotifiedSession_, {});
             if (!sessionSync_ || accountDisconnectPending_) return;
-            for (const auto& value : sessionSync_->remoteSessions()) {
-              const auto room = value.toObject();
-              if (room["id"] != target["id"] || room["device_slot"] != target["device_slot"] ||
-                  room["login_session_id"] != target["login_session_id"] ||
-                  room["session_epoch"] != target["session_epoch"] || room["invoke_epoch"] != target["invoke_epoch"]) continue;
-              if (isMinimized()) setWindowState(windowState() & ~Qt::WindowMinimized);
-              show();
-              raise();
-              activateWindow();
-              if (room["id"].toString().startsWith("hcx_")) {
-                connectorNavButton_->click();
-                if (connectorPage_) connectorPage_->openRemoteSession(room);
-              } else {
-                showAgentPage();
-                openRemoteConversation(room);
-              }
-              return;
+            const auto room = sessionSync_->notificationRoom(target);
+            if (room.isEmpty()) return;
+            if (isMinimized()) setWindowState(windowState() & ~Qt::WindowMinimized);
+            show();
+            raise();
+            activateWindow();
+            if (room["id"].toString().startsWith("hcx_")) {
+              connectorNavButton_->click();
+              if (connectorPage_) connectorPage_->openRemoteSession(room);
+            } else {
+              showAgentPage();
+              openRemoteConversation(room);
             }
           });
   connect(&app_, &RemoteIMApplication::incomingMessageArrived, this,
@@ -6166,6 +6162,7 @@ void MainWindow::handleIncomingMessageForNotification(
   if (MessageNotification::doNotDisturbEnabled()) {
     notificationTracker_.clearAll();
     lastNotifiedPeerId_.clear();
+    lastNotifiedSession_ = {};
     return;
   }
   if (!trayIcon_ || peerId.isEmpty())

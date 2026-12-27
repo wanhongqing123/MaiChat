@@ -87,6 +87,8 @@ public:
     QJsonArray remoteSessions() const {
         return remoteSessions_;
     }
+    // 系统通知只携带已登记的展示目标，点击时必须用当前目录重新解析。
+    QJsonObject notificationRoom(const QJsonObject& target) const;
     DesktopSessionRoom localRoom(const QString& sessionId) const;
 
 private:

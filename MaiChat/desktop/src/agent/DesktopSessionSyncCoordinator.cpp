@@ -30,6 +30,17 @@
 
 namespace {
 
+bool sameNotificationOwner(const QJsonObject& room, const QJsonObject& owner) {
+    // 使用只读访问。可选的会话或调用代次缺省时，非 const 下标会插入
+    // null，导致同一个来源的两次缺省被误判为不同代次。
+    for (const auto* field : {"id", "device_slot", "device_id", "login_session_id", "session_epoch",
+                              "invoke_epoch", "notification_route"}) {
+        if (room.value(field) != owner.value(field)) return false;
+    }
+    return !room.value("id").toString().isEmpty() && !room.value("device_slot").toString().isEmpty() &&
+           !room.value("login_session_id").toString().isEmpty();
+}
+
 QString newId() {
     return QUuid::createUuid().toString(QUuid::WithoutBraces).remove(QLatin1Char('-'));
 }
@@ -241,6 +252,21 @@ void DesktopSessionSyncCoordinator::acceptDevices(const QJsonArray& devices) {
 
 void DesktopSessionSyncCoordinator::acceptInbox(const QJsonArray& messages) {
     for (const QJsonValue& message : messages) handleEnvelope(message.toObject());
+}
+
+QJsonObject DesktopSessionSyncCoordinator::notificationRoom(const QJsonObject& target) const {
+    const QString route = target.value("notification_route").toString();
+    static const QRegularExpression valid(QStringLiteral("^[a-f0-9]{64}\\z"));
+    if (!valid.match(route).hasMatch()) return {};
+    QJsonObject current;
+    for (const auto& entry : remoteSessions_) {
+        const auto room = entry.toObject();
+        if (room.value("notification_route").toString() != route) continue;
+        if (!current.isEmpty() || !sameNotificationOwner(room, target) ||
+            room.value("unread_count").toInt() <= 0) return {};
+        current = room;
+    }
+    return current;
 }
 
 QJsonObject DesktopSessionSyncCoordinator::matchingRemote(const QString& slot, const QString& login,
@@ -820,15 +846,17 @@ void DesktopSessionSyncCoordinator::handleEnvelope(const QJsonObject& received) 
         const auto owner = received["owner"].toObject();
         for (int i = 0; i < remoteSessions_.size(); ++i) {
             auto room = remoteSessions_[i].toObject();
-            if (room["id"] != owner["id"] || room["device_slot"] != owner["device_slot"] ||
-                room["login_session_id"] != owner["login_session_id"] ||
-                room["session_epoch"] != owner["session_epoch"] || room["invoke_epoch"] != owner["invoke_epoch"]) continue;
-            const int count = received["count"].toInt();
+            if (!sameNotificationOwner(room, owner)) continue;
+            const int count = received["count"].toInt(-1);
+            const int previous = room.value("unread_count").toInt();
+            if (count < 0 || count == previous) return;
             if (count > 0) room["unread_count"] = count;
             else room.remove("unread_count");
             remoteSessions_[i] = room;
+            const QPointer<DesktopSessionSyncCoordinator> guard(this);
             if (catalogHandler_) catalogHandler_(remoteSessions_);
-            if (payloadHandler_ && count > 0 && received["notify"].toBool())
+            if (guard && payloadHandler_ && count > previous && received["notify"].toBool() &&
+                !notificationRoom(room).isEmpty())
                 payloadHandler_(room,"unread",{});
             break;
         }

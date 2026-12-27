@@ -333,6 +333,7 @@ class DesktopSessionSyncHostTest : public QObject {
 private slots:
     void initTestCase();
     void cleanupTestCase();
+    void unreadFollowsOneCurrentInstallationAndRoom();
     void imagePublicationJournalKeepsTerminalReceipt();
     void remoteTemporaryImagesKeepOrderedStateRows();
     void coordinatorWaitsForPendingImagePublishBeforeUpload();
@@ -431,6 +432,56 @@ private slots:
     void remoteQuestionAppendRetainsExistingTextSelectionAndToolGroup();
     void remoteChildQuestionProjectionRetainsLaterTextIdentityAndToolGroups();
 };
+
+void DesktopSessionSyncHostTest::unreadFollowsOneCurrentInstallationAndRoom() {
+    DesktopSessionSyncCoordinator sync({}, [] { return nullptr; }, nullptr, "local", "Local");
+    const QString key(64, 'a'), other(64, 'b');
+    QJsonObject target{{"device_slot", "ios_phone"}, {"device_id", "phone"},
+                             {"login_session_id", "login"}, {"session_epoch", "epoch"},
+                             {"id", "sessionA"}, {"title", "Same title"}, {"notification_route", key}};
+    auto sibling = target;
+    sibling["id"] = "hcx_sessionB";
+    sibling["notification_route"] = other;
+    sync.acceptCatalog({target, sibling});
+    QStringList notified;
+    sync.setPayloadHandler([&](const QJsonObject& room, const QString& kind, const QJsonObject&) {
+        QCOMPARE(kind, QString("unread"));
+        notified.append(room["id"].toString());
+    });
+    const auto unread = [&](const QJsonObject& owner, int count) {
+        sync.acceptInbox({QJsonObject{{"type", "room.unread"}, {"owner", owner},
+                                      {"count", count}, {"notify", true}}});
+    };
+    unread(target, 2);
+    QCOMPARE(sync.remoteSessions().first().toObject()["unread_count"].toInt(), 2);
+    QCOMPARE(sync.notificationRoom(target).value("id").toString(), QString("sessionA"));
+    const auto earlier = target;
+    target["invoke_epoch"] = "actions";
+    target["unread_count"] = 2;
+    sync.acceptCatalog({target, sibling});
+    QVERIFY(sync.notificationRoom(earlier).isEmpty());
+    auto stale = target;
+    stale["notification_route"] = other;
+    unread(stale, 9);
+    QCOMPARE(sync.remoteSessions().first().toObject()["unread_count"].toInt(), 2);
+    stale = target;
+    stale["device_id"] = "replaced";
+    unread(stale, 5);
+    QVERIFY(sync.notificationRoom(stale).isEmpty());
+    unread(target, 2);
+    unread(target, 1);
+    unread(sibling, 1);
+    QCOMPARE(notified, QStringList({"sessionA", "hcx_sessionB"}));
+    QCOMPARE(sync.remoteSessions().first().toObject()["unread_count"].toInt(), 1);
+    unread(target, 0);
+    QVERIFY(!sync.remoteSessions().first().toObject().contains("unread_count"));
+    QVERIFY(sync.notificationRoom(target).isEmpty());
+    QCOMPARE(sync.notificationRoom(sibling).value("id").toString(), QString("hcx_sessionB"));
+    auto duplicate = sync.remoteSessions().last().toObject();
+    duplicate["id"] = "sessionC";
+    sync.acceptCatalog({target, sync.remoteSessions().last(), duplicate});
+    QVERIFY(sync.notificationRoom(sibling).isEmpty());
+}
 
 void DesktopSessionSyncHostTest::initTestCase() {
     QStandardPaths::setTestModeEnabled(true);

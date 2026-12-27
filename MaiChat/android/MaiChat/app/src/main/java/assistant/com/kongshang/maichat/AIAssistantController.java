@@ -438,6 +438,9 @@ public final class AIAssistantController {
     private JSONObject selectedRemote;
     private JSONObject pendingRemoteSelection;
     private int remoteSelectionGeneration;
+    // Cancellation also advances the generation. Only a real live cutover
+    // allows the initial page of the preceding generation to merge.
+    private int lastRemoteCutover = -1;
     // Worker-confined receive version for a single bounded read-only reconciliation.
     private long remotePayloadRevision;
     private long remoteConfirmationToken;
@@ -953,7 +956,10 @@ public final class AIAssistantController {
         } finally {
             changingModelSource = false;
             modelSettingsChange.set(false);
-            if (!closed) publishState();
+            if (!closed) {
+                publishState();
+                resolveNotification();
+            }
         }
     }
     private long createNativeHandle() throws Exception {
@@ -1550,30 +1556,92 @@ public final class AIAssistantController {
 
     // One counter source per installation. Only the current owner epoch
     // can change the drawer badge or queue a background notification.
-    private volatile java.util.function.BiConsumer<Integer,Boolean> sessionBadge;
-    void setSessionBadgeHandler(java.util.function.BiConsumer<Integer,Boolean> handler) {
+    private volatile Consumer<SessionAlerts.Badge> sessionBadge;
+    private boolean remoteCatalogReady;
+    void setSessionBadgeHandler(Consumer<SessionAlerts.Badge> handler) {
         sessionBadge = handler;
-        if (handler != null) worker.post(() -> reportSessionBadge(false));
+        if (handler != null) worker.post(() -> reportSessionBadge(""));
     }
-    private void reportSessionBadge(boolean notify) {
-        int total = 0;
-        for (int i=0; i<remoteSessions.length(); ++i) {
-            JSONObject room = remoteSessions.optJSONObject(i);
-            if (room != null) total += Math.max(0,room.optInt("unread_count"));
-        }
-        final int count = total;
-        final java.util.function.BiConsumer<Integer,Boolean> target = sessionBadge;
-        if (target != null) main.post(() -> {
-            if (!closed && target == sessionBadge) target.accept(count, notify);
+    private void reportSessionBadge(String notifyRoute) {
+        Consumer<SessionAlerts.Badge> target = sessionBadge;
+        if (target == null) return;
+        SessionAlerts.Badge badge = new SessionAlerts.Badge(remoteSessions, remoteCatalogReady, notifyRoute);
+        main.post(() -> {
+            if (target == sessionBadge && ownsModelConfiguration()) target.accept(badge);
         });
     }
+
+    // The same worker owns the catalog, the notification selection and the
+    // normal history request. A stale click can never supply an owner itself.
+    private SessionAlerts.Tap notificationTap;
+    private Runnable notificationOpened;
+    private JSONObject notificationTarget;
+
+    void openNotification(SessionAlerts.Tap tap, Runnable opened) {
+        worker.post(() -> {
+            cancelNotification();
+            if (!tap.live() || !ownsModelConfiguration() || pendingRemoteSelection != null) return;
+            notificationTap = tap;
+            notificationOpened = opened;
+            worker.postDelayed(() -> {
+                if (notificationTap == tap) cancelNotification();
+            }, Math.max(0, tap.deadline - android.os.SystemClock.elapsedRealtime()));
+            resolveNotification();
+        });
+    }
+
+    private void cancelNotification() {
+        if (notificationTap == null) return;
+        notificationTap.canceled = true;
+        if (notificationTarget != null && pendingRemoteSelection == notificationTarget) {
+            pendingRemoteSelection = null;
+            ++remoteSelectionGeneration;
+        }
+        notificationTarget = null;
+        notificationTap = null;
+        notificationOpened = null;
+    }
+
+    private void resolveNotification() {
+        if (notificationTap == null) return;
+        if (!notificationTap.live() || !ownsModelConfiguration()) { cancelNotification(); return; }
+        if (!remoteCatalogReady || (!ready && sessionReads == null)) return;
+        JSONObject match = SessionAlerts.resolve(remoteSessions, notificationTap.key);
+        if (match == null || (notificationTarget != null && !sameRemote(notificationTarget, match))) {
+            cancelNotification();
+            return;
+        }
+        if (notificationTarget != null) return;
+        notificationTarget = match;
+        SessionAlerts.Tap tap = notificationTap;
+        selectRemoteNow(match, accepted -> {
+            if (!accepted) worker.post(() -> { if (notificationTap == tap) cancelNotification(); });
+        });
+    }
+
+    private void notificationSelected() {
+        SessionAlerts.Tap tap = notificationTap;
+        if (tap == null || notificationTarget != selectedRemote) return;
+        Runnable opened = notificationOpened;
+        notificationTarget = null;
+        notificationTap = null;
+        notificationOpened = null;
+        main.post(() -> {
+            if (tap.live() && ownsModelConfiguration() && tap.key.equals(SessionAlerts.route(state.remoteSession)))
+                opened.run();
+        });
+    }
+
     void acceptRemoteUnread(JSONObject owner, int count, boolean notify) {
         worker.post(() -> {
             for (int i=0; i<remoteSessions.length(); ++i) {
                 JSONObject room = remoteSessions.optJSONObject(i);
-                if (!sameRemote(room,owner)) continue;
-                try { room.put("unread_count",count); } catch (org.json.JSONException invalid) { return; }
-                reportSessionBadge(notify);
+                if (!sameRemote(room,owner) || count < 0) continue;
+                String key = SessionAlerts.route(room);
+                if (!key.equals(SessionAlerts.route(owner))) continue;
+                boolean increased = count > room.optInt("unread_count");
+                try { room.put("unread_count", count); } catch (org.json.JSONException invalid) { return; }
+                reportSessionBadge(notify && increased ? key : "");
                 publishState();
                 break;
             }
@@ -1646,7 +1714,8 @@ public final class AIAssistantController {
                 }
             }
             remoteSessions = next;
-            reportSessionBadge(false);
+            remoteCatalogReady = entries != null;
+            reportSessionBadge("");
             JSONArray nextDevices = new JSONArray();
             if (devices != null) for (int i = 0; i < devices.length(); i++) {
                 JSONObject device = devices.optJSONObject(i);
@@ -1691,6 +1760,7 @@ public final class AIAssistantController {
             }
             if (!beforeRuntime.equals(remoteRuntimeStamp(selectedRemote))) ++remotePayloadRevision;
             publishState();
+            resolveNotification();
             if (confirmIdle && selectedRemote != null) confirmRemoteHistory(selectedRemote);
         });
     }
@@ -1700,6 +1770,8 @@ public final class AIAssistantController {
 
     void markRemoteCatalogOffline() {
         worker.post(() -> {
+            remoteCatalogReady = false;
+            if (notificationTarget != null) cancelNotification();
             boolean changed = false;
             for (int i = 0; i < remoteDevices.length(); i++) {
                 JSONObject device = remoteDevices.optJSONObject(i);
@@ -2448,6 +2520,8 @@ public final class AIAssistantController {
                     if (entry != null && !sameRemote(entry, target)) kept.put(entry);
                 }
                 remoteSessions = kept;
+                reportSessionBadge("");
+                resolveNotification();
                 remoteCreatePendingUntil.remove(id);
                 if (sameRemote(selectedRemote, target)) {
                     if (sessionSync != null) sessionSync.watch(selectedRemote, false);
@@ -2580,8 +2654,10 @@ public final class AIAssistantController {
     private void acceptRemotePayload(JSONObject envelope, JSONObject payload,
                                     long expectedRevision, int expectedSelection) {
         worker.post(() -> {
+            // A late broadcast may complete selection before the history reply.
+            if (notificationTarget != null && !notificationTap.live()) cancelNotification();
             boolean initialCutover = payload.optBoolean("initialHistoryPage") && pendingRemoteSelection == null
-                && expectedSelection + 1 == remoteSelectionGeneration;
+                && expectedSelection == lastRemoteCutover && expectedSelection + 1 == remoteSelectionGeneration;
             if (!ownsModelConfiguration() || expectedRevision >= 0 && expectedRevision != remotePayloadRevision
                 || expectedSelection >= 0 && expectedSelection != remoteSelectionGeneration && !initialCutover) return;
             if (payload.optString("type").equals("command_result")) {
@@ -2690,6 +2766,7 @@ public final class AIAssistantController {
                     remoteCommandStatus = "";
                 }
                 selectedRemote = pendingRemoteSelection;
+                lastRemoteCutover = remoteSelectionGeneration;
                 pendingRemoteSelection = null;
                 remoteSelectionGeneration++;
                 remoteData = payload;
@@ -2715,6 +2792,7 @@ public final class AIAssistantController {
             } catch (Exception failure) { error = safeMessage(failure); publishState(); return; }
             error = "";
             publishState();
+            notificationSelected();
             try {
                 String known = remoteModels.project(owner).optString("model");
                 String observed = payload.optString("model");
@@ -2856,6 +2934,7 @@ public final class AIAssistantController {
     }
     void select(String id, Consumer<Boolean> completion) {
         worker.post(() -> {
+            cancelNotification();
             toolDetails.clearPending();
             boolean success = false;
             try {
@@ -2886,67 +2965,72 @@ public final class AIAssistantController {
     }
     void selectRemote(JSONObject remote, Consumer<Boolean> completion) {
         worker.post(() -> {
-            toolDetails.clearPending();
-            if (sessionSync == null && sessionReads == null) {
-                error = "设备同步暂时不可用";
-                publishState();
-                main.post(() -> completion.accept(false));
-                return;
-            }
-            pendingRemoteSelection = remote;
-            int generation = ++remoteSelectionGeneration;
-            remotePages.reset();
-            publishState();
-            worker.postDelayed(() -> {
-                if (generation != remoteSelectionGeneration || pendingRemoteSelection == null) return;
-                pendingRemoteSelection = null;
-                error = "读取所属设备会话超时，请重新选择";
-                publishState();
-            }, 20000);
-            try {
-                java.util.function.BiConsumer<JSONObject, String> readCompleted = (page, failure) -> {
-                    worker.post(() -> {
-                        boolean selectedByBroadcast = generation + 1 == remoteSelectionGeneration
-                            && pendingRemoteSelection == null && sameRemote(selectedRemote, remote);
-                        if ((generation != remoteSelectionGeneration && !selectedByBroadcast) || closed) {
-                            main.post(() -> completion.accept(false)); return;
-                        }
-                        if (!failure.isEmpty() && sameRemote(pendingRemoteSelection, remote)) {
-                            pendingRemoteSelection = null;
-                            error = failure;
-                            publishState();
-                        }
-                        if (failure.isEmpty() && page != null) {
-                            final JSONObject history;
-                            try {
-                                history = AIAssistantToolDetails.copy(page);
-                                history.put("initialHistoryPage", true);
-                            } catch (Exception invalid) {
-                                error = safeMessage(invalid);
-                                publishState();
-                                main.post(() -> completion.accept(false));
-                                return;
-                            }
-                            JSONObject envelope = new JSONObject();
-                            try { envelope.put("session_id", remote.optString("id"))
-                                .put("from_slot", remote.optString("device_slot"))
-                                .put("from_login_session_id", remote.optString("login_session_id")); }
-                            catch (Exception ignored) { /* Fixed fields. */ }
-                            acceptRemotePayload(envelope, history, -1, generation);
-                        }
-                        main.post(() -> completion.accept(failure.isEmpty()));
-                    });
-                };
-                if (sessionReads != null) sessionReads.history(AIAssistantToolDetails.copy(remote), "",
-                    AIAssistantMessagePages.LATEST_LIMIT, readCompleted);
-                else sessionSync.readRemoteHistory(remote, "", AIAssistantMessagePages.LATEST_LIMIT, readCompleted);
-            } catch (Exception failure) {
-                pendingRemoteSelection = null;
-                error = safeMessage(failure);
-                publishState();
-                main.post(() -> completion.accept(false));
-            }
+            cancelNotification();
+            selectRemoteNow(remote, completion);
         });
+    }
+
+    private void selectRemoteNow(JSONObject remote, Consumer<Boolean> completion) {
+        toolDetails.clearPending();
+        if (sessionSync == null && sessionReads == null) {
+            error = "设备同步暂时不可用";
+            publishState();
+            main.post(() -> completion.accept(false));
+            return;
+        }
+        pendingRemoteSelection = remote;
+        int generation = ++remoteSelectionGeneration;
+        remotePages.reset();
+        publishState();
+        worker.postDelayed(() -> {
+            if (generation != remoteSelectionGeneration || pendingRemoteSelection == null) return;
+            pendingRemoteSelection = null;
+            error = "读取所属设备会话超时，请重新选择";
+            publishState();
+        }, 20000);
+        try {
+            java.util.function.BiConsumer<JSONObject, String> readCompleted = (page, failure) -> {
+                worker.post(() -> {
+                    boolean selectedByBroadcast = generation + 1 == remoteSelectionGeneration
+                        && pendingRemoteSelection == null && sameRemote(selectedRemote, remote);
+                    if ((generation != remoteSelectionGeneration && !selectedByBroadcast) || closed) {
+                        main.post(() -> completion.accept(false)); return;
+                    }
+                    if (!failure.isEmpty() && sameRemote(pendingRemoteSelection, remote)) {
+                        pendingRemoteSelection = null;
+                        error = failure;
+                        publishState();
+                    }
+                    if (failure.isEmpty() && page != null) {
+                        final JSONObject history;
+                        try {
+                            history = AIAssistantToolDetails.copy(page);
+                            history.put("initialHistoryPage", true);
+                        } catch (Exception invalid) {
+                            error = safeMessage(invalid);
+                            publishState();
+                            main.post(() -> completion.accept(false));
+                            return;
+                        }
+                        JSONObject envelope = new JSONObject();
+                        try { envelope.put("session_id", remote.optString("id"))
+                            .put("from_slot", remote.optString("device_slot"))
+                            .put("from_login_session_id", remote.optString("login_session_id")); }
+                        catch (Exception ignored) { /* Fixed fields. */ }
+                        acceptRemotePayload(envelope, history, -1, generation);
+                    }
+                    main.post(() -> completion.accept(failure.isEmpty()));
+                });
+            };
+            if (sessionReads != null) sessionReads.history(AIAssistantToolDetails.copy(remote), "",
+                AIAssistantMessagePages.LATEST_LIMIT, readCompleted);
+            else sessionSync.readRemoteHistory(remote, "", AIAssistantMessagePages.LATEST_LIMIT, readCompleted);
+        } catch (Exception failure) {
+            pendingRemoteSelection = null;
+            error = safeMessage(failure);
+            publishState();
+            main.post(() -> completion.accept(false));
+        }
     }
 
     private void confirmRemoteHistory(JSONObject owner) {
@@ -3498,6 +3582,7 @@ public final class AIAssistantController {
                 return;
             }
             if (operation.equals("create")) {
+                    cancelNotification();
                 if (sessionSync != null) sessionSync.watch(selectedRemote, false);
                 selectedRemote = null;
             }
