@@ -23,7 +23,7 @@ class StudioSessions final : public QObject {
     explicit StudioSessions(RemoteIMClient& client, QObject* parent = nullptr);
     void configure(QString owner, QString human, Loader loader);
     void refresh();
-    void list(const QString& device, bool manual = false);
+    void list(const QString& device);
     bool select(const QString& key, const QString& recentDevice = {});
     void leave();
     QString send(QString text, const QString& path, bool image);
@@ -94,6 +94,8 @@ class StudioSessions final : public QObject {
     QString owner_, human_, root_, device_, selected_, notice_;
     QMap<QString, Device> devices_;
     QMap<QString, Catalog> pending_;
+    // Legacy list/end replies are reusable until a change or grant rotation.
+    QSet<QString> legacyCatalogs_;
     QMap<QString, QJsonObject> rooms_;
     QSet<QString> downloading_;
     quint64 generation_ = 0;

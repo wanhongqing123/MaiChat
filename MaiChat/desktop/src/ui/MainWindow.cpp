@@ -942,7 +942,6 @@ enum class LineIconKind {
   Send,
   Assistant, // 创作中心：带播放符号的场记板，强调图片和视频创作。
   Preferences, // 应用设置齿轮；与既有“我的”图标及枚举值分开。
-  Refresh,
 };
 
 int lineIconKindValue(LineIconKind kind) { return static_cast<int>(kind); }
@@ -970,7 +969,6 @@ LineIconKind lineIconKindFromValue(int value) {
   case LineIconKind::Send:
   case LineIconKind::Assistant:
   case LineIconKind::Preferences:
-  case LineIconKind::Refresh:
     return static_cast<LineIconKind>(value);
   }
   return LineIconKind::Messages;
@@ -1068,11 +1066,6 @@ QIcon makeLineIcon(LineIconKind kind, const QColor &color) {
     painter.drawLine(QPointF(17, 38), QPointF(31, 38));
     painter.drawLine(QPointF(18, 17), QPointF(30, 28));
     painter.drawLine(QPointF(30, 17), QPointF(18, 28));
-    break;
-  case LineIconKind::Refresh:
-    painter.drawArc(QRectF(8, 8, 32, 32), 40 * 16, 280 * 16);
-    painter.drawLine(37, 7, 37, 15);
-    painter.drawLine(37, 15, 28, 15);
     break;
   case LineIconKind::Add:
     painter.drawLine(QPointF(24, 13), QPointF(24, 35));
@@ -1270,13 +1263,14 @@ QPushButton *makeHeaderIconButton(LineIconKind kind, const QString &tooltip,
 }
 
 // Match the icon and title insets of the session rows, including app zoom.
-void sizeStudioHeader(QWidget* header, QLabel* monitor, QPushButton* refresh) {
-  header->layout()->setContentsMargins(UiZoom::s(20), UiZoom::s(12), UiZoom::s(14), UiZoom::s(12));
+void sizeStudioHeader(QWidget* header, QLabel* monitor, bool hasStatus) {
+  header->setMinimumHeight(UiZoom::s(44) - 1);
+  const int inset = hasStatus ? UiZoom::s(10) : 0;
+  header->layout()->setContentsMargins(UiZoom::s(20), inset, UiZoom::s(20), inset);
   header->layout()->setSpacing(UiZoom::s(12));
   monitor->setFixedSize(UiZoom::s(36), UiZoom::s(36));
   const auto icon = makeLineIcon(LineIconKind::Screen, UiPalette::resolveColor(QColor("#1677d2")));
   monitor->setPixmap(icon.pixmap(QSize(UiZoom::s(29), UiZoom::s(29)), monitor->devicePixelRatioF()));
-  refresh->setIconSize(QSize(UiZoom::s(18), UiZoom::s(18)));
 }
 
 // 附件右键菜单统一图标色（与聊天头部图标一致）。
@@ -2326,13 +2320,10 @@ void MainWindow::buildUi() {
   studioNotice_->setTextFormat(Qt::PlainText);
   studioNotice_->setWordWrap(true);
   studioNotice_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+  studioNotice_->hide();
   labels->addWidget(studioNotice_);
   identity->addLayout(labels, 1);
-  studioRefresh_ = makeHeaderIconButton(LineIconKind::Refresh, tr("刷新会话"), studioHeader_);
-  studioRefresh_->setObjectName("studioRefresh");
-  studioRefresh_->setAccessibleName(studioRefresh_->toolTip());
-  identity->addWidget(studioRefresh_);
-  sizeStudioHeader(studioHeader_, studioMonitor_, studioRefresh_);
+  sizeStudioHeader(studioHeader_, studioMonitor_, !studioNotice_->isHidden());
   studioHeader_->hide();
   conversationLayout->addWidget(studioHeader_);
   auto *conversationHeaderDivider = new QFrame(conversationPane);
@@ -2355,9 +2346,6 @@ void MainWindow::buildUi() {
   studioLayout->addWidget(studioList_, 1);
   conversationLayout->addWidget(studioPanel_, 1);
   studioPanel_->hide();
-  connect(studioRefresh_, &QPushButton::clicked, this, [this] {
-    studio_->list(studio_->currentDevice(), true);
-  });
   auto openStudioItem = [this](QListWidgetItem* item) {
     const auto key = item->data(Qt::UserRole).toString();
     saveStudioDraft();
@@ -2783,9 +2771,13 @@ void MainWindow::buildUi() {
   connect(studio_, &StudioSessions::changed, this, &MainWindow::updateStudio);
   connect(studio_, &StudioSessions::problem, this, [this](const QString& error) { showToast(error,14,3200); });
   connect(&app_, &RemoteIMApplication::connectionChanged, this, [this](bool connected) {
+    // The window can install its loader after authentication but before the
+    // queued ready signal. Do not reset a directory already bound to this login.
+    if (connected && studioConnection_ == app_.connectionGeneration()) return;
     closeStudio();
     if (connected) setStudioDevicesProvider(studioLoader_);
     else {
+      studioConnection_.reset();
       studio_->configure({}, {}, {});
       updateStudio();
     }
@@ -3489,17 +3481,6 @@ void MainWindow::applyStyle() {
         #studioDirectoryIcon { background: #e4f0ff; border-radius: 10px; }
         #studioDirectoryTitle { color: #171717; font-size: @body; font-weight: 600; }
         #studioDirectoryStatus { color: #737373; font-size: @metadata; }
-        QPushButton#studioRefresh {
-            min-width: 30px; max-width: 30px;
-            min-height: 30px; max-height: 30px;
-            border: 1px solid #e5e5e5;
-            border-radius: 15px;
-            background: #ffffff;
-            padding: 0;
-        }
-        QPushButton#studioRefresh:hover { background: #ededed; }
-        QPushButton#studioRefresh:pressed { background: #dedede; }
-        QPushButton#studioRefresh:focus { border-color: #60a5fa; }
         #friendRequestsButton {
             min-height: 30px;
             border: 1px solid #dedede;
@@ -6134,10 +6115,10 @@ void MainWindow::showMessagesPage() {
 }
 
 void MainWindow::showContactsPage() {
+  // Login initializes the workstation directory; navigation only reads it.
   app_.refreshFriendList();
   refreshContactDirectory();
   contentStack_->setCurrentWidget(contactsPage_);
-  if (studioLoader_ && app_.connectionReady()) studio_->refresh();
   syncNavigationSelection();
 }
 
@@ -8647,7 +8628,7 @@ void MainWindow::applyScaledFixedGeometry() {
     conversationToolbar_->layout()->setContentsMargins(0, 0, UiZoom::s(16), 0);
   }
   if (studioHeader_)
-    sizeStudioHeader(studioHeader_, studioMonitor_, studioRefresh_);
+    sizeStudioHeader(studioHeader_, studioMonitor_, !studioNotice_->isHidden());
   // Both pages can stay alive across zoom changes. Scale even hidden headers
   // so switching devices cannot shift the divider by a pixel.
   const int headerHeight = CreatorSurface::headerHeight();
@@ -9719,7 +9700,12 @@ void MainWindow::setStudioDevicesProvider(StudioSessions::Loader loader) {
   studioLoader_ = std::move(loader);
   const auto human = app_.chatState().ownerUserId();
   studio_->configure(maiChatAccountIdProvider_ ? maiChatAccountIdProvider_() : human, human, studioLoader_);
-  if (studioLoader_ && app_.connectionReady()) studio_->refresh();
+  if (studioLoader_ && app_.connectionReady()) {
+    studioConnection_ = app_.connectionGeneration();
+    studio_->refresh();
+  } else {
+    studioConnection_.reset();
+  }
 }
 void MainWindow::saveStudioDraft() {
   if (!studioMode_ || restoringComposer_ || studio_->selected().isEmpty() || composerPeerId_ != displayedPeer()) return;
@@ -9810,9 +9796,14 @@ void MainWindow::updateStudio() {
   const auto entries = studio_->entries();
   const auto notice = studio_->notice();
   const bool offline = studio_->showingOfflineDirectory();
-  const auto count = tr("%1 个会话").arg(entries.size());
-  const auto summary = offline ? tr("离线 · %1").arg(count) : count;
-  studioNotice_->setText(notice.isEmpty() ? summary : notice);
+  // Keep the normal header on one line. A real notice or offline state
+  // temporarily gets a second line, without reserving space for a counter.
+  const auto status = notice.isEmpty() && offline ? tr("离线") : notice;
+  studioNotice_->setText(status);
+  if (studioNotice_->isHidden() != status.isEmpty()) {
+    studioNotice_->setVisible(!status.isEmpty());
+    sizeStudioHeader(studioHeader_, studioMonitor_, !status.isEmpty());
+  }
   studioNotice_->setToolTip(offline ? tr("工作站离线，显示上次同步的会话") : QString());
   const auto scroll = studioList_->verticalScrollBar()->value();
   studioList_->clear();
