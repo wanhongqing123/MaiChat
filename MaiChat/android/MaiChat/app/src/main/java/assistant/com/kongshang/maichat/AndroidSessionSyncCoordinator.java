@@ -107,6 +107,12 @@ final class AndroidSessionSyncCoordinator implements SessionTransport {
     // A call belongs to one presence and login. Never replay an invitation
     // after roster recovery, even if the next login uses the same account.
     private volatile DesktopReceiver desktop;
+    private volatile BiConsumer<String,JSONObject> studioDirectory;
+
+    @Override public Runnable subscribeStudioDirectory(BiConsumer<String,JSONObject> listener) {
+        studioDirectory = listener;
+        return () -> { if (studioDirectory == listener) studioDirectory = null; };
+    }
     @Override public String desktopDevice() { return deviceId; }
     @Override public String desktopLogin() {
         return connected && !closed && presenceReady.isDone() && !presenceReady.isCompletedExceptionally()
@@ -169,6 +175,7 @@ final class AndroidSessionSyncCoordinator implements SessionTransport {
     }
 
     @Override public void close() {
+        studioDirectory = null;
         closed = true;
         endDesktop();
         presenceReady.completeExceptionally(new IOException("设备同步连接已关闭"));
@@ -245,6 +252,10 @@ final class AndroidSessionSyncCoordinator implements SessionTransport {
             } else if (kind.equals("response")) {
                 CompletableFuture<JSONObject> response = responses.remove(frame.optString("id"));
                 if (response != null) response.complete(frame);
+            } else if (kind.equals("studio.catalog")) {
+                BiConsumer<String,JSONObject> listener = studioDirectory;
+                if (!closed && listener != null && frame.opt("ownerId") instanceof String)
+                    listener.accept(frame.optString("ownerId"),frame.optJSONObject("entry"));
             } else if (kind.equals("catalog")) {
                 if (controller != null) controller.acceptRemoteCatalog(frame.optJSONArray("sessions"),
                     frame.optJSONArray("devices"), slot);

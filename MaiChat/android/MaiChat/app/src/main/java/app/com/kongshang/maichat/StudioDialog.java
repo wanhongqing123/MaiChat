@@ -317,7 +317,7 @@ final class StudioDialog extends Dialog {
             }
             return;
         }
-        title.setText(device.name);
+        title.setText(room == null || !current ? device.name : device.conversationTitle(room.id));
         if (!current) { leaveRoom(); note("设备授权已过期，请重新扫码。"); return; }
         rows.postDelayed(expire, Math.max(1L, device.expires - System.currentTimeMillis()));
         if (room == null) {
@@ -329,7 +329,7 @@ final class StudioDialog extends Dialog {
                 : device.error != null ? device.error : "请先在电脑上新建会话。");
             for (String id : ids) {
                 StudioInbox.Room r = device.room(id);
-                entry(device.sessions.getOrDefault(id, id), "", r.unread, () -> {
+                entry(device.displayTitle(id), "", r.unread, () -> {
                     enter(r);
                     refreshView();
                     bottom();
@@ -337,7 +337,6 @@ final class StudioDialog extends Dialog {
             }
             return;
         }
-        title.setText(device.sessions.getOrDefault(room.id, room.id));
         rows.setPadding(dp(12), 0, dp(12), 0);
         for (StudioInbox.Turn turn : room.turns) {
             if (turn.input != null)
@@ -361,7 +360,9 @@ final class StudioDialog extends Dialog {
             }
         }
         for (String name : room.pendingFiles.values()) note("附件下载未完成，将自动重试：" + name);
-        if (!device.sessions.containsKey(room.id)) note("当前目录未包含此会话，请返回刷新。");
+        // A title snapshot can precede the live list that authorizes sending.
+        if (!device.sessions.containsKey(room.id)) note(device.listing != null ? "正在加载会话…"
+            : device.error != null ? device.error : "当前目录未包含此会话，请返回刷新。");
         if (follow) bottom();
     }
 

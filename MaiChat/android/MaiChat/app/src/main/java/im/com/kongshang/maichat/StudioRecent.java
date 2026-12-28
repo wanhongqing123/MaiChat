@@ -41,7 +41,7 @@ final class StudioRecent {
     StudioRecent(StudioInbox.Device device, StudioInbox.Room room) {
         this.device = device;
         this.room = room;
-        title = device.name + " · " + device.sessions.getOrDefault(room.id, room.id);
+        title = device.conversationTitle(room.id);
         for (StudioInbox.Turn turn : room.turns) {
             if (turn.input != null) consider(turn.created, summary(turn.input));
             // A late progress packet cannot displace the final answer.

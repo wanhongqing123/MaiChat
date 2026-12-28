@@ -89,6 +89,58 @@ public final class StudioStepRowsInstrumentedTest {
         return point[1];
     }
 
+    @Test public void openRoomReplacesPlaceholderWithoutReopeningOrChangingDraft() throws Exception {
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        Channel channel = new Channel();
+        channel.device = new StudioInbox.Device("desktop","owned","maiim","grant-a",false);
+        channel.device.name = "办公室电脑";
+        channel.device.listing = "pending";
+        channel.device.expires = System.currentTimeMillis() + 60000;
+        String id = "94368205-0b12-49f9-90e8-149f1c971904";
+        StudioInbox.Room room = channel.device.room(id);
+        room.draft = "保留草稿";
+        room.turns.add(new StudioInbox.Turn(StudioFrame.input("desktop",id,"先收到的消息",null)));
+        JSONObject entry = new JSONObject().put("deviceId","desktop").put("imUserId","owned").put("revision",2)
+            .put("titles",new JSONObject().put(id,"项目周报"));
+        Intent intent = new Intent(instrumentation.getTargetContext(),MarkdownPresentationTestActivity.class)
+            .putExtra("markdown_fixture","Owned session title").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try (ActivityScenario<MarkdownPresentationTestActivity> host = ActivityScenario.launch(intent)) {
+            StudioDialog[] dialog = new StudioDialog[1];
+            host.onActivity(activity -> {
+                dialog[0] = new StudioDialog(activity,channel);
+                dialog[0].showRoom(channel.device,room);
+            });
+            instrumentation.waitForIdleSync();
+            try {
+                host.onActivity(activity -> {
+                    View root = dialog[0].getWindow().getDecorView();
+                    assertNotNull(find(root,"工作站会话 · 办公室电脑"));
+                    assertNull(find(root,id));
+                    assertNotNull(find(root,"先收到的消息"));
+                    assertNotNull(find(root,"正在加载会话…"));
+                    assertNull(find(root,"请返回刷新"));
+                    assertTrue(channel.device.acceptTitles(entry));
+                    channel.refresh();
+                });
+                instrumentation.waitForIdleSync();
+                host.onActivity(activity -> {
+                    View root = dialog[0].getWindow().getDecorView();
+                    assertNull(find(root,id));
+                    assertNotNull(find(root,"项目周报 · 办公室电脑"));
+                    assertNotNull(find(root,"先收到的消息"));
+                    assertNotNull(find(root,"保留草稿"));
+                    assertSame(room,StudioRecent.list(channel,"项目周报").get(0).room);
+                    assertFalse(channel.device.sessions.containsKey(id));
+                    channel.device.listing = null;
+                    channel.device.sessions.put(id,"项目周报");
+                    channel.refresh();
+                    assertNull(find(root,"正在加载会话…"));
+                    assertEquals(1,room.turns.size());
+                });
+            } finally { host.onActivity(activity -> dialog[0].dismiss()); }
+        }
+    }
+
     @Test public void detailRequiresOneExplicitCurrentCommandAndNeverReplays() throws Exception {
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
         Channel channel = new Channel();

@@ -32,6 +32,8 @@ public interface SessionTransport extends AutoCloseable {
                                 boolean busy, String turnId);
     String desktopDevice();
     String desktopLogin();
+    // Workspace titles are metadata, independent of creator room updates.
+    default Runnable subscribeStudioDirectory(BiConsumer<String,JSONObject> listener) { return () -> {}; }
     void attachDesktop(DesktopReceiver listener);
     void detachDesktop(DesktopReceiver listener);
     void sendDesktop(DesktopReceiver source, String login, String peer, JSONObject signal);

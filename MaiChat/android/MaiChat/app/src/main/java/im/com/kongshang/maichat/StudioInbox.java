@@ -77,6 +77,51 @@ final class StudioInbox {
         String name, platform, error;
         volatile long expires;
         Map<String,String> sessions = new LinkedHashMap<>();
+        // Display metadata cannot authorize a send or create a conversation.
+        private Map<String,String> directoryTitles = new LinkedHashMap<>();
+        private long directoryRevision;
+        private static final java.util.regex.Pattern UUID = java.util.regex.Pattern.compile(
+            "(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+
+        private static String usableTitle(String id, String raw) {
+            String title = raw == null ? "" : raw.trim();
+            return id.equalsIgnoreCase(title) && UUID.matcher(id).matches() ? "" : title;
+        }
+
+        boolean missingTitle(String id) {
+            return usableTitle(id, sessions.get(id)).isEmpty() && !directoryTitles.containsKey(id);
+        }
+
+        String displayTitle(String id) {
+            String title = directoryTitles.getOrDefault(id, usableTitle(id, sessions.get(id)));
+            return title.isEmpty() ? "工作站会话" : title;
+        }
+
+        String conversationTitle(String id) {
+            String label = name == null ? "" : name.trim();
+            return displayTitle(id) + (label.isEmpty() ? "" : " · " + label);
+        }
+
+        boolean acceptTitles(JSONObject entry) {
+            Object raw = entry.opt("revision");
+            JSONObject titles = entry.optJSONObject("titles");
+            if (!journaled() || !active() || !id.equals(entry.opt("deviceId")) || !peer.equals(entry.opt("imUserId"))
+                    || !(raw instanceof Long || raw instanceof Integer) || titles == null
+                    || ((Number)raw).longValue() <= directoryRevision) return false;
+            Map<String,String> next = new LinkedHashMap<>();
+            java.util.Iterator<String> keys = titles.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                if (!StudioFrame.validId(key) || !(titles.opt(key) instanceof String)) return false;
+                String value = usableTitle(key,titles.optString(key));
+                if (!value.isEmpty()) next.put(key,value);
+            }
+            directoryRevision = ((Number)raw).longValue();
+            boolean changed = !directoryTitles.equals(next);
+            directoryTitles = next;
+            return changed;
+        }
+
         final Map<String,Room> rooms = new LinkedHashMap<>();
         final Map<String,String> pending = new LinkedHashMap<>();
         String listing;
@@ -241,6 +286,9 @@ final class StudioInbox {
                 if (d.listing == null || !d.listing.equals(f.replyTo)) return false;
                 if ("end".equals(f.kind)) {
                     d.sessions = new LinkedHashMap<>(d.pending);
+                    // A live list supersedes cached titles only after its matching end.
+                    for (String id : d.sessions.keySet())
+                        if (!Device.usableTitle(id,d.sessions.get(id)).isEmpty()) d.directoryTitles.remove(id);
                     d.listing = null;
                     d.pending.clear();
                 } else {

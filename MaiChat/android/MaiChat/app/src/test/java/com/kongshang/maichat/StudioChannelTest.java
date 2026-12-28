@@ -39,7 +39,8 @@ public class StudioChannelTest {
     StudioChannel channel;
     StudioDialog dialog;
     JSONObject roster;
-    private int detailReads;
+    private int detailReads, directoryReads;
+    private JSONObject directory;
     StudioInbox.Device device;
 
     @Before public void open() throws Exception {
@@ -56,6 +57,11 @@ public class StudioChannelTest {
             assertEquals("GET",method);
             return roster;
         }, (operation,body) -> {
+            if ("directory".equals(operation)) {
+                directoryReads++;
+                assertEquals(0,body.length());
+                return new StudioPhone.Reply(200,directory);
+            }
             if ("detail".equals(operation)) {
                 detailReads++;
                 return new StudioPhone.Reply(200,body.put("ok",true).put("command","echo local")
@@ -158,6 +164,108 @@ public class StudioChannelTest {
         channel.refresh();
         idle();
         assertEquals(0, rows.getChildCount());
+    }
+
+    private static final String ROOM = "143ef0e5-2af9-4bb3-9ae3-ac2a3c41cabf";
+
+    private JSONObject titles(long revision, String name) throws Exception {
+        return new JSONObject().put("deviceId","a").put("imUserId","im-a").put("revision",revision)
+            .put("titles",new JSONObject().put(ROOM,name));
+    }
+
+    private StudioInbox.Device workstation() {
+        StudioInbox.Device owner = new StudioInbox.Device("a","im-a","maiim","grant",false);
+        owner.expires = System.currentTimeMillis()+60000;
+        owner.name = "测试电脑";
+        channel.inbox.devices.put(owner.id,owner);
+        return owner;
+    }
+
+    @Test public void projectedInputsShareOneTitleReadAndKeepTheSameRoom() throws Exception {
+        channel.refresh(); idle();
+        StudioInbox.Device owner = workstation();
+        directory = new JSONObject().put("ownerId","account").put("studios",new JSONArray().put(titles(2,"项目周报")));
+        StudioFrame first = StudioFrame.input("a",ROOM,"first input",null);
+        channel.committed(owner,new StudioStore.Entry(first,true,null,"ok"));
+        channel.committed(owner,new StudioStore.Entry(StudioFrame.input("a","another","second input",null),true,null,"ok"));
+        StudioInbox.Room room = owner.rooms.get(ROOM);
+        assertEquals("工作站会话 · 测试电脑",new StudioRecent(owner,room).title);
+        assertEquals(0,directoryReads);
+        room.draft = "保留草稿";
+        room.unread = 3;
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(200,java.util.concurrent.TimeUnit.MILLISECONDS);
+        assertEquals(1,directoryReads);
+        assertTrue(sent.isEmpty());
+        assertFalse(owner.sessions.containsKey(ROOM));
+        assertSame(room,StudioRecent.list(channel,"项目周报").get(0).room);
+        assertEquals("项目周报 · 测试电脑",new StudioRecent(owner,room).title);
+        assertEquals(3,room.unread);
+        assertEquals("保留草稿",room.draft);
+        assertEquals(1,room.turns.size());
+        assertSame(first,room.turns.get(0).input);
+        channel.acceptDirectory("another",titles(4,"other account"));
+        channel.acceptDirectory("account",titles(4,"other install").put("imUserId","other"));
+        channel.acceptDirectory("account",titles(1,"old"));
+        idle();
+        assertEquals("项目周报",owner.displayTitle(ROOM));
+        channel.acceptDirectory("account",titles(3,"新标题"));
+        idle();
+        assertEquals("新标题 · 测试电脑",new StudioRecent(owner,room).title);
+        assertEquals(1,directoryReads);
+        assertTrue(sent.isEmpty());
+    }
+
+    @Test public void restoredUuidIsHiddenAndRetiredOwnerCannotSupplyLateTitles() throws Exception {
+        channel.refresh(); idle();
+        StudioInbox.Device owner = workstation();
+        owner.sessions.put(ROOM,ROOM.toUpperCase(java.util.Locale.ROOT));
+        channel.restore(owner,java.util.Collections.singletonList(new StudioStore.Entry(
+            StudioFrame.input("a",ROOM,"offline",null),true,null,"ok")));
+        assertEquals("工作站会话",owner.displayTitle(ROOM));
+        owner.sessions.put(ROOM,"   ");
+        assertEquals("工作站会话",owner.displayTitle(ROOM));
+        directory = new JSONObject().put("ownerId","other").put("studios",new JSONArray().put(titles(2,"wrong")));
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(200,java.util.concurrent.TimeUnit.MILLISECONDS);
+        assertEquals(1,directoryReads);
+        assertEquals("工作站会话",owner.displayTitle(ROOM));
+        channel.acceptDirectory("account",titles(3,"late"));
+        live.set(false);
+        idle();
+        assertEquals("工作站会话",owner.displayTitle(ROOM));
+        assertTrue(StudioRecent.list(channel,"").isEmpty());
+    }
+
+    @Test public void earlyInputNeverShowsUuidAndOpenTitleFollowsCatalogEnd() throws Exception {
+        channel.refresh(); idle();
+        StudioInbox.Device current = channel.inbox.devices.get("a");
+        StudioInbox.Room room = current.room(ROOM);
+        room.turns.add(new StudioInbox.Turn(StudioFrame.input("a", ROOM, "first input", null)));
+        room.draft = "keep draft";
+        StudioRecent initial = StudioRecent.list(channel,"").get(0);
+        assertEquals("工作站会话 · 测试电脑",initial.title);
+        assertTrue(StudioRecent.list(channel,ROOM).isEmpty());
+        dialog = new StudioDialog(activity,channel);
+        dialog.showRoom(current,room);
+        idle();
+        TextView title = org.robolectric.util.ReflectionHelpers.getField(dialog,"title");
+        assertEquals(initial.title,title.getText().toString());
+        assertNotNull(find(dialog.getWindow().getDecorView(),"正在加载会话…"));
+        assertNull(find(dialog.getWindow().getDecorView(),"当前目录未包含此会话，请返回刷新。"));
+        String request = sent.get(0).id;
+        receive(ROOM,"session","late","old-request","不应显示");
+        receive(ROOM,"session","new-title",request,"项目周报");
+        assertEquals(initial.title,title.getText().toString());
+        receive("catalog","end","end",request,"done");
+        StudioRecent updated = StudioRecent.list(channel,"项目周报").get(0);
+        assertEquals("项目周报 · 测试电脑",updated.title);
+        assertEquals(updated.title,title.getText().toString());
+        assertNull(find(dialog.getWindow().getDecorView(),"正在加载会话…"));
+        assertSame(room,updated.room);
+        assertEquals(initial.time,updated.time);
+        assertEquals("first input",updated.preview);
+        assertEquals("keep draft",room.draft);
+        assertEquals(1,room.turns.size());
+        assertEquals(1,sent.size());
     }
 
     @Test public void recentRowsReuseRoomAuthorizationDraftUnreadAndVoiceMetadata() throws Exception {

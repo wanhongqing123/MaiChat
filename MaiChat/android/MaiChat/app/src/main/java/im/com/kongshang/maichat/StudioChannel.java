@@ -64,7 +64,10 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
             if (!"changed".equals(kind) && !"session".equals(kind) && !"end".equals(kind))
                 inbox.project(device, entry, true);
         }
-        if (!entries.isEmpty()) update();
+        if (!entries.isEmpty()) {
+            queueTitlesIfMissing(device);
+            update();
+        }
     }
 
     @Override public void committed(StudioInbox.Device device, StudioStore.Entry entry) {
@@ -72,11 +75,77 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
         StudioFrame f = entry.frame;
         if ("changed".equals(f.kind) || "session".equals(f.kind) || "end".equals(f.kind)) {
             if (inbox.apply(device, f, null) && "changed".equals(f.kind)) listSessions(device);
-        } else inbox.project(device, entry, false);
+        } else {
+            StudioInbox.Room before = device.rooms.get(f.session);
+            boolean first = before == null || before.turns.isEmpty();
+            inbox.project(device, entry, false);
+            if (first && device.missingTitle(f.session)) queueTitlesIfMissing(device);
+        }
         update();
     }
 
+    // Input copies and files may precede the directory. Batch a burst into
+    // one read of server metadata, without sending a list frame to a peer.
+    private boolean titlesQueued;
+    private final Runnable titleRefresh = this::refreshTitles;
+    private void refreshTitles() {
+        titlesQueued = false;
+        if (!current() || !canSend || phone.mail == null) return;
+        boolean needed = false;
+        for (StudioInbox.Device device : inbox.devices.values())
+            if (device.active() && device.journaled() && needsTitles(device)) { needed = true; break; }
+        if (!needed) return;
+        long epoch = rosterEpoch;
+        BooleanSupplier valid = () -> current() && epoch == rosterEpoch;
+        io.execute(() -> {
+            try {
+                StudioPhone.Reply reply = phone.mail.postWhileCurrent("directory",new JSONObject(),valid);
+                if (reply.status != 200 || reply.body == null || !account.equals(reply.body.opt("ownerId"))) return;
+                org.json.JSONArray entries = reply.body.optJSONArray("studios");
+                if (entries == null) return;
+                main.post(() -> {
+                    if (!valid.getAsBoolean()) return;
+                    boolean changed = false;
+                    for (int i = 0; i < entries.length(); ++i) changed |= applyTitles(entries.optJSONObject(i));
+                    if (changed) update();
+                });
+            } catch (Exception unavailable) {
+                // A later catalog push or explicit directory refresh can still supply titles.
+            }
+        });
+    }
+    private static boolean needsTitles(StudioInbox.Device device) {
+        for (StudioInbox.Room room : device.rooms.values())
+            if (!room.turns.isEmpty() && device.missingTitle(room.id)) return true;
+        return false;
+    }
+    private void queueTitlesIfMissing(StudioInbox.Device device) {
+        if (titlesQueued || !device.journaled() || !needsTitles(device)) return;
+        titlesQueued = main.postDelayed(titleRefresh,150);
+    }
+    private boolean applyTitles(JSONObject entry) {
+        if (entry == null) return false;
+        StudioInbox.Device device = inbox.devices.get(entry.optString("deviceId"));
+        return device != null && device.acceptTitles(entry);
+    }
+    private SessionTransport directorySource;
+    private Runnable unsubscribeDirectory;
+    void bindDirectory(SessionTransport source) {
+        if (directorySource == source) return;
+        if (unsubscribeDirectory != null) unsubscribeDirectory.run();
+        directorySource = source;
+        unsubscribeDirectory = source == null ? null : source.subscribeStudioDirectory(this::acceptDirectory);
+    }
+    void acceptDirectory(String owner, JSONObject entry) {
+        long epoch = rosterEpoch;
+        main.post(() -> {
+            if (current() && epoch == rosterEpoch && account.equals(owner) && applyTitles(entry)) update();
+        });
+    }
+
     private void retireRoutes() {
+        main.removeCallbacks(titleRefresh);
+        titlesQueued = false;
         ++rosterEpoch;
         canSend = false;
         if (routes != null) {
@@ -202,6 +271,7 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
     void close() {
         if (closed) return;
         closed = true;
+        bindDirectory(null);
         retireRoutes();
         mailWorker.shutdown();
         main.removeCallbacksAndMessages(null);
@@ -262,6 +332,7 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
                         inbox.devices.values(), privateRoot, account, login, lifetime,
                         () -> current() && epoch == rosterEpoch, transport, policy));
                     canSend = true;
+                    for (StudioInbox.Device device : inbox.devices.values()) queueTitlesIfMissing(device);
                 } catch (Exception invalid) {
                     inbox.reset();
                     error = "设备列表加载失败，请刷新重试";

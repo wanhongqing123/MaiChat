@@ -133,6 +133,9 @@ public final class RemoteIMSessionController {
                 client::sendStudio, appContext.getCacheDir(), appContext.getNoBackupFilesDir(), ioExecutor,
                 clients.studioPolicy(), clients::studio);
         }
+        // The shared connection can become available after inbox startup.
+        studio.bindDirectory(AIAssistantController.desktopConnection(settings.loginUserId(),
+            authClient.accountSessionGeneration()));
         return studio;
     }
 
