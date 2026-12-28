@@ -19,6 +19,14 @@ function createStudioAuthority({db,now,roster,mock}) {
     CREATE UNIQUE INDEX IF NOT EXISTS studio_renewal ON studio_devices(renew_hash);
     CREATE UNIQUE INDEX IF NOT EXISTS studio_grant ON studio_devices(token_hash);
     UPDATE studio_devices SET grant_id=lower(hex(randomblob(16))) WHERE grant_id IS NULL;`);
+  // The previous issuer left the signed-in installation with a one-hour
+  // lease but no separate expiry witness. Record that still-active deadline
+  // unchanged. Never revive an expired login or mint a renewal credential.
+  const at=now();
+  db.prepare(`UPDATE studio_devices SET issued_until=expires WHERE issued_until IS NULL
+    AND app='maistudio' AND transport='maiim' AND revoked_at IS NULL AND renew_hash IS NULL
+    AND length(token_hash)=64 AND length(grant_id)=36 AND expires>? AND expires<=?
+    AND owner IN (SELECT id FROM users WHERE disabled_at IS NULL)`).run(at,at+3600000);
   const grants=(devices,self)=>Object.fromEntries(devices.filter(d=>d.transport==='maiim' && d.device_id!==self)
     .map(d=>[d.device_id,d.grant_id]));
   const grant=db.prepare(`SELECT d.owner,d.device,d.im,d.expires,d.grant_id,u.account_id,u.im_user_id,u.nickname

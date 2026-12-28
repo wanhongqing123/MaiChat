@@ -98,6 +98,29 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
   const stored=db.prepare('SELECT * FROM studio_files WHERE id=? AND owner=? AND expires>?');
   const expiredFiles=db.prepare('DELETE FROM studio_files WHERE expires<=?');
   const history=publicHistory(db,now);
+  // Before the history endpoint existed, v1 desktop replies were already
+  // accepted into the short-lived owner queue. Adopt only in-flight text
+  // from a live, independently attested original source. Keep the receipt,
+  // never run an input, re-alert, or copy a previous installation's data.
+  const pendingText=db.prepare(`SELECT room,receipt,payload,created,expires FROM maiim_pending
+    WHERE account_id=? AND viewer='owner' AND room GLOB 'studio:*' AND expires>?
+    AND json_extract(payload,'$.frame.replyTo') GLOB 'desktop-*' ORDER BY created,rowid`);
+  const moved=db.prepare("UPDATE maiim_pending SET viewer='studio-archived',alert=0 WHERE receipt=? AND viewer='owner'");
+  const adopt=db.transaction(who=>{
+    const at=now();
+    for (const row of pendingText.all(who.account,at)) {
+      const {frame,sender,source_grant:grant,attachment,file_id}=JSON.parse(row.payload);
+      if (!grant || attachment!==undefined || file_id!==undefined || row.created>at ||
+          row.created<at-3600000 || !validFrame(frame) || row.room!==stream(frame.from.device)) continue;
+      const device=frame.from.device, source=destination(who,device);
+      if (source?.grant_id!==grant || source.im_user_id!==sender || row.expires>source.expires ||
+          !who.history_sources?.some(d=>d.device_id===device && d.grant_id===grant && d.im_user_id===sender))
+        continue;
+      const part=paragraph(frame,key);
+      if (part && history.append({account:who.account,device,grant_id:grant,sender},frame,part,
+          JSON.stringify(JSON.parse(row.payload),wireOrder),row.created,row.receipt)) moved.run(row.receipt);
+    }
+  });
   const sweep=()=>{history.cleanup();return expiredFiles.run(now());};
   let nextSweep=0;
   function deliver(who,frame,body) {
@@ -109,7 +132,9 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
       const source=destination(who,device);
       if (!who.grant_id || source?.grant_id!==who.grant_id || source.im_user_id!==sender || who.expires<=now())
         return forbidden();
-      if (expected!==undefined || prior) return conflict();
+      if (expected!==undefined) return conflict();
+      if (prior) return JSON.stringify(JSON.parse(prior.payload),wireOrder)===payload ?
+        ok({id:prior.receipt}):conflict();
       const id=history.append(who,frame,paragraph(frame,key),payload);
       return id ? ok({id}) : conflict();
     }
@@ -142,6 +167,7 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
       if (device!=='owner') return forbidden();
       const after=b.after??0;
       if (!Number.isSafeInteger(after) || after<0) return invalid();
+      if (after===0) adopt.immediate(who);
       return ok(history.read(who,after));
     }
     if (op==='detail') return details.read(who,b,headers);

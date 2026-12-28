@@ -53,7 +53,7 @@ function publicHistory(db,now) {
   const sweep=db.prepare('DELETE FROM studio_public WHERE expires<=?');
   const page=db.prepare('SELECT * FROM studio_public WHERE account_id=? AND n>? AND expires>? ORDER BY n LIMIT 33');
   const parts=db.prepare('SELECT body FROM studio_public WHERE '+scope+' AND seq=? AND n<=? AND expires>? ORDER BY part');
-  function append(who,f,p,encoded) {
+  function append(who,f,p,encoded,received=now(),ticket=randomUUID()) {
     const route=[who.account,who.device,who.grant_id];
     const digest=createHash('sha256').update(encoded).digest('hex');
     const prior=previous.get(...route,f.id);
@@ -65,7 +65,7 @@ function publicHistory(db,now) {
     }
     // Anchor retention and turn ordering to the first arrival. A replay,
     // terminal marker or renewed grant cannot refresh the seven-day clock.
-    const start=first.get(...group),created=start?.created??now(),receipt=randomUUID();
+    const start=first.get(...group),created=start?.created??received,receipt=ticket;
     insert.run(...group,who.sender,p.item,p.seq,p.index,p.count,p.text,f.id,digest,receipt,
       created,created+7*86400000,start?.n??0);
     return receipt;

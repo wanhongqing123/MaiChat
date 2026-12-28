@@ -54,7 +54,7 @@ function fixture(t, options = {}) {
     assert.equal(r.statusCode,200);
     return r.body;
   }
-  return { db,call,login,scan,authorize,imports,advance:n=>{clock+=n;} };
+  return { db,messages,call,login,scan,authorize,imports,advance:n=>{clock+=n;} };
 }
 
 test('isolated phone approves a single Studio installation without evicting Mac or sharing owners',async t=>{
@@ -716,4 +716,40 @@ test('a phone and a separate owner desktop read the same immutable text without 
   }
   await api('logout',bound,host.refresh_token);
   for (const token of [phone,sibling]) assert.deepEqual((await api('maiim/history',{},token)).rows,[]);
+});
+
+test('upgrade adopts only unexpired verified public deliveries with their original timestamps',async t=>{
+  const {api,db,messages,phone,host,login,advance}=await publicFixture(t);
+  const {packets,expected}=publicFrames();
+  const created=Date.now()-120000;
+  const put=messages.prepare("INSERT INTO maiim_pending VALUES(?,'owner',?,?,?, ?,1,?,?,0)");
+  function queued(frame,grant=host.im.grant_id,expiry=created+3600000) {
+    put.run(host.owner_id,'studio:'+host.device_id,frame.id,randomUUID(),
+      JSON.stringify({sender:host.im.self,source_grant:grant,frame}),created,expiry);
+  }
+  for (const n of [5,4,0,2,1,3,6]) queued(packets[n]);
+  const extra=()=>({...packets[6],conversation:undefined,id:randomUUID(),replyTo:'desktop-'+randomUUID()});
+  queued(extra(),'other-grant');
+  queued(extra(),host.im.grant_id,created+500);
+  queued({...extra(),kind:'error'});
+  queued({...extra(),command:'never'});
+  queued({...extra(),replyTo:'ordinary'});
+  // Simulate the former one-hour schema before an app upgrade. Never
+  // infer an expiry for a login that has already expired at cutover.
+  db.exec('UPDATE studio_devices SET issued_until=NULL,renew_hash=NULL');
+  const {createStudioAuthority}=require('./studio-authority');
+  createStudioAuthority({db,now:Date.now,roster:()=>[]});
+  const read=async token=>(await api(token,'history')).body.rows;
+  const rows=await read(phone);
+  assert.equal(rows.length,4);
+  assert.ok(rows.every(r=>r.created===created && r.expires===created+7*86400000));
+  assert.ok(JSON.stringify(rows.sort((x,y)=>x.position-y.position||x.seq-y.seq).map(r=>r.text))===JSON.stringify(expected.flat()));
+  assert.equal((await read(phone)).length,4);
+  assert.equal(messages.prepare('SELECT count(*) n FROM studio_public').get().n,7);
+  assert.equal(messages.prepare("SELECT count(*) n FROM maiim_pending WHERE viewer='owner' AND expires>?").get(Date.now()).n,4);
+  advance(3700000);
+  assert.equal((await read(await login())).length,4);
+  db.prepare('UPDATE studio_devices SET issued_until=NULL,expires=?').run(Date.now()-1);
+  createStudioAuthority({db,now:Date.now,roster:()=>[]});
+  assert.equal(db.prepare('SELECT issued_until FROM studio_devices').get().issued_until,null);
 });
