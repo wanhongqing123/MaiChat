@@ -247,7 +247,7 @@ final class StudioInbox: ObservableObject {
             let address = Address(device: row.deviceId, session: row.session)
             let date = Date(timeIntervalSince1970: Double(row.created)/1000)
             var turn = Turn(date: date, id: row.turnId, input: "", status: "", standalone: true, archived: true)
-            if result[address]?.last?.id == row.turnId { turn = result[address]!.removeLast() }
+            if result[address]?.last?.id == row.turnId { turn = result[address,default:[]].removeLast() }
             turn.commentary = (turn.commentary ?? []) + [Commentary(itemId: row.itemId, seq: Int(row.seq),
                 pieces: nil, text: row.text, toolCard: nil)]
             if turn.stamps == nil { turn.stamps = [:] }
@@ -259,8 +259,11 @@ final class StudioInbox: ObservableObject {
 
     func displaySessions(_ device: String) -> [String:String] {
         var titles = sessions[device] ?? [:]
-        for (a, rows) in displayTurns where a.device == device && titles[a.session] == nil &&
-            rows.contains(where: { $0.standalone && $0.id.hasPrefix("desktop-") }) { titles[a.session] = "" }
+        let peer = devices.first { $0.id == device }
+        for (row,_) in historyRows.values where row.deviceId == device && titles[row.session] == nil {
+            if let peer, peer.imUserId != row.imUserId || (peer.active && peer.grantId != row.grantId) { continue }
+            titles[row.session] = ""
+        }
         return titles
     }
 

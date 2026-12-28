@@ -146,7 +146,8 @@ extension StudioInbox {
     var recentItems: [StudioRecent] {
         let known = Dictionary(uniqueKeysWithValues: friends.map { ($0.id, $0) })
         return displayTurns.compactMap { address, history in
-            guard let friend = known[address.device], displaySessions(address.device)[address.session] != nil
+            guard let friend = known[address.device], sessions[address.device]?[address.session] != nil ||
+                history.contains(where: { $0.standalone && $0.id.hasPrefix("desktop-") })
             else { return nil }
             var latest: (Date, String)?
             func include(_ date: Date, _ text: String) {
@@ -262,9 +263,9 @@ private struct StudioSessionsView: View {
                     .disabled(revoking)
             }
         }
-        .confirmationDialog("退出这台电脑的 MaiStudio？", isPresented: Binding(
+        .alert("退出这台电脑的 MaiStudio？", isPresented: Binding(
             get: { confirmLogout != nil }, set: { if !$0 { confirmLogout = nil } }),
-            titleVisibility: .visible, presenting: confirmLogout) { source in
+            presenting: confirmLogout) { source in
             Button("退出登录", role: .destructive) {
                 revoking = true
                 Task {
@@ -481,7 +482,9 @@ private struct StudioConversationView: View {
                 if let failure = failure ?? inbox.storageError {
                     Text(failure).font(.caption).foregroundStyle(.red)
                 }
-                if !online {
+                if inbox.sessions[address.device]?[address.session] == nil {
+                    Text("仅显示已同步的回复。").font(AppTypography.metadata)
+                } else if !online {
                     if inbox.hasServerDirectory(address.device) {
                         if let expiry = inbox.turns[address]?.last?.queuedUntil {
                             let deadline = Date(timeIntervalSince1970: Double(expiry) / 1000)

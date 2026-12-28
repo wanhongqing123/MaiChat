@@ -237,6 +237,83 @@ final class DesktopLoginUITests: XCTestCase {
     }
     #endif
 
+    // A signed-in owner can reopen answers without sending an input and
+    // withdraw exactly the source shown on the workstation directory.
+    @MainActor func testStudioPublicRepliesAndRevoke() async throws {
+        continueAfterFailure = false
+        guard let port = ProcessInfo.processInfo.environment["MAICHAT_STUDIO_TEST_PORT"],
+              UInt16(port) != nil else { throw XCTSkip("需要独立回环服务") }
+        let origin = "http://127.0.0.1:" + port
+        func call(_ path: String, _ body: [String:Any]?, _ bearer: String = "") async throws -> [String:Any] {
+            var request = URLRequest(url: URL(string:origin + path)!)
+            request.httpMethod = body == nil ? "GET" : "POST"
+            if let body {
+                request.setValue("application/json",forHTTPHeaderField:"Content-Type")
+                request.httpBody = try JSONSerialization.data(withJSONObject:body)
+            }
+            if !bearer.isEmpty { request.setValue("Bearer " + bearer,forHTTPHeaderField:"Authorization") }
+            let (data,response) = try await URLSession.shared.data(for:request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode,200)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? [String:Any])
+        }
+        func encode(_ data: Data) -> String {
+            data.base64EncodedString().replacingOccurrences(of:"+",with:"-")
+                .replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:"=",with:"")
+        }
+        let phone = try await call("/__test/phone",[:])
+        guard phone["mock"] as? Bool == true else { return XCTFail("需要模拟账号") }
+        let owner = try XCTUnwrap(phone["access_token"] as? String)
+        let device = UUID().uuidString, base = "/v1/auth/studio/"
+        let proof = Data((0..<32).map { _ in UInt8.random(in:0...255) })
+        let start = try await call(base+"request",["app_id":"maistudio","device_id":device,
+            "platform":"mac","device_name":"Studio Mac","code_challenge":encode(Data(SHA256.hash(data:proof))),
+            "maiim_version":1,"keep_login":true])
+        let id = try XCTUnwrap(start["request_id"] as? String)
+        _ = try await call(base+"request/"+id,nil,owner)
+        _ = try await call(base+"approve",["request_id":id,"display_code":try XCTUnwrap(start["display_code"] as? String),
+            "maiim_version":1],owner)
+        let claim = try await call(base+"claim",["app_id":"maistudio","device_id":device,
+            "request_id":id,"verifier":encode(proof)])
+        let im = try XCTUnwrap(claim["im"] as? [String:Any])
+        let short = try XCTUnwrap(im["token"] as? String)
+        let text = "电脑端公开回复已同步"
+        let frame: [String:Any] = ["ns":"maistudio.session","v":1,"kind":"result","id":UUID().uuidString,
+            "from":["device":device,"session":"fixture"],"to":["device":"owner","session":"inbox"],
+            "replyTo":"desktop-"+UUID().uuidString.lowercased(),"text":text]
+        for _ in 0..<2 { _ = try await call(base+"maiim/send",["frame":frame],short) }
+        let app = XCUIApplication()
+        app.launchArguments = ["--studio-loopback-ui-test","--studio-maiim-test","--studio-resume"]
+        app.launchEnvironment["MAICHAT_LOCAL_UI_PHONE"]="studio-mock"
+        app.launchEnvironment["MAICHAT_LOCAL_UI_AUTH_PORT"]=port
+        func tap(_ name: String) {
+            let node = app.descendants(matching:.any)[name].firstMatch
+            XCTAssertTrue(node.waitForExistence(timeout:12))
+            node.tap()
+        }
+        app.launch()
+        defer { app.terminate() }
+        tap("studio-friend-"+device)
+        tap("studio-session-fixture")
+        let matches=app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS %@",text))
+        XCTAssertTrue(matches.firstMatch.waitForExistence(timeout:10))
+        let shot=XCTAttachment(screenshot:app.screenshot())
+        shot.name="studio-public-reply";shot.lifetime = .keepAlways;add(shot)
+        app.terminate()
+        app.launch()
+        tap("studio-friend-"+device)
+        tap("退出这台电脑的 MaiStudio")
+        tap("取消")
+        tap("退出这台电脑的 MaiStudio")
+        tap("退出登录")
+        for _ in 0..<20 {
+            let result = try await call(base+"logins",nil,owner)
+            let logins = try XCTUnwrap(result["logins"] as? [[String:Any]])
+            if !logins.contains(where: { $0["device_id"] as? String == device }) { return }
+            try await Task.sleep(for:.milliseconds(200))
+        }
+        XCTFail("原工作站授权没有撤销")
+    }
+
     // The test process acts only as the other end of the wire. The app
     // approves, polls, uploads and ACKs via the production Swift/SDK bridge.
     @MainActor func testStudioMaiIMDelivery() async throws {
