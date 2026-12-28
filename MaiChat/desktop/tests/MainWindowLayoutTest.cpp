@@ -328,6 +328,7 @@ class MainWindowLayoutTest : public QObject {
 
 private slots:
     void storageSummaryProtectsWorkspace();
+    void studioAttachmentOnlyInput();
     void studioSessionsUseOrdinaryComposer();
     void studioDirectoryFromServer();
     void studioDirectoryHeaderShowsDeviceAndSyncState();
@@ -981,6 +982,88 @@ void MainWindowLayoutTest::studioDirectoryHeaderShowsDeviceAndSyncState() {
     QVERIFY(fixture->last.isEmpty());
 }
 
+void MainWindowLayoutTest::studioAttachmentOnlyInput() {
+    // Exercise the receiving installation without a real mailbox or account.
+    struct Channel final : WorkstationChannel {
+        Receiver receive;
+        Changed roster;
+        void subscribe(Changed r, Receiver cb) override { roster = r; receive = cb; }
+        void setRelay(Relay) override {}
+        void configure(QString, QString, Loader) override {}
+        void refresh() override { roster({{"pc", {"PC", "im-pc", "windows", 4102444800000LL, "grant"}}}, {}); }
+        QJsonObject sent;
+        void send(const QString&, const QByteArray& data, const QString&, const QString&, Submitted done) override {
+            sent = QJsonDocument::fromJson(data).object()["studio"].toObject();
+            done(Submission::Accepted);
+        }
+    };
+    auto channel = std::make_unique<Channel>();
+    auto* fixture = channel.get();
+    StudioSessions studio(std::move(channel));
+    studio.configure(QUuid::createUuid().toString(QUuid::WithoutBraces), "local-owner", {});
+    studio.refresh();
+    using Outcome = WorkstationChannel::Outcome;
+    WorkstationChannel::Delivery item;
+    item.sender = "local-owner";
+    item.projection = true;
+    item.name = "studio-voice-3s.m4a";
+    item.size = 3;
+    int downloads = 0;
+    bool stored = false;
+    item.settle = [&](bool ok) { stored = ok; };
+    item.download = [&](QString path, WorkstationChannel::Finish done) {
+        ++downloads;
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write("abc"), 3);
+        file.close();
+        done(true);
+    };
+    QJsonObject frame{{"ns","maistudio.session"},{"v",1},{"kind","input"},{"id","audio"},
+        {"from",QJsonObject{{"device","owner"},{"session","inbox"}}},
+        {"to",QJsonObject{{"device","pc"},{"session","room"}}}};
+    auto receive = [&] {
+        const QJsonObject envelope{{"namespace","multi-ai-code"},{"version",2},{"origin","human"},{"studio",frame},
+            {"attachment",QJsonObject{{"kind","file"},{"name",item.name},{"size",3}}}};
+        item.data = QJsonDocument(envelope).toJson(QJsonDocument::Compact);
+        return fixture->receive(item);
+    };
+    QCOMPARE(receive(), Outcome::Retry);
+    frame["text"] = 42;
+    QCOMPARE(receive(), Outcome::Retry);
+    frame["text"] = " \n";
+    QCOMPARE(receive(), Outcome::Retry);
+    frame["text"] = "";
+    item.data = QJsonDocument(frame).toJson(QJsonDocument::Compact);
+    QCOMPARE(fixture->receive(item), Outcome::Retry);
+    QCOMPARE(downloads, 0);
+    QCOMPARE(receive(), Outcome::Downloading);
+    QVERIFY(stored);
+    QCOMPARE(receive(), Outcome::Stored);
+    item.size = 4;
+    QCOMPARE(receive(), Outcome::Retry);
+    QCOMPARE(downloads, 1);
+    QCOMPARE(studio.recent().size(), 1);
+    QVERIFY(studio.select(studio.recent().first().key, "pc"));
+    QCOMPARE(studio.messages().size(), 1);
+    QVERIFY(studio.messages().first().hasVoice && studio.messages().first().text.isEmpty());
+    QVERIFY(!studio.send(" \n", {}, false).isEmpty());
+    item.size = 3;
+    frame["id"] = "literal";
+    frame["text"] = "请听这条语音并回复";
+    QCOMPARE(receive(), Outcome::Downloading);
+    QCOMPARE(studio.messages().last().text, QStringLiteral("请听这条语音并回复"));
+    QTemporaryDir tmp;
+    QFile doc(tmp.filePath("original.txt"));
+    QVERIFY(doc.open(QIODevice::WriteOnly));
+    QCOMPARE(doc.write("abc"), 3);
+    doc.close();
+    const QString literal = QStringLiteral("  请查看文件\n  ");
+    QVERIFY(studio.send(literal, doc.fileName(), false).isEmpty());
+    QCOMPARE(fixture->sent["text"].toString(), literal);
+    QCOMPARE(studio.messages().last().text, literal);
+}
+
 void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());
@@ -1123,6 +1206,9 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         QVERIFY(editor->isVisible());
         if (pass) {
             QCOMPARE(studio->messages().size(),6);
+            const auto restored = studio->messages();
+            QVERIFY(restored.at(4).hasImage && restored.at(4).text.isEmpty());
+            QVERIFY(restored.at(5).hasFile && restored.at(5).text.isEmpty());
             QCOMPARE(editor->toPlainText(),"A 草稿");
             choose("other");
             QCOMPARE(editor->toPlainText(),"B 草稿");
@@ -1351,6 +1437,10 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
             QCOMPARE(envelope["version"].toInt(),2);
             QCOMPARE(envelope["attachment"].toObject()["kind"].toString(),source==path?"file":"image");
             QCOMPARE(envelope["studio"].toObject()["to"].toObject()["session"].toString(),"fixture");
+            // A dropped original must not manufacture a user instruction.
+            const auto caption = envelope["studio"].toObject()["text"];
+            QVERIFY(caption.isString() && caption.toString().isEmpty());
+            QVERIFY(studio->messages().last().text.isEmpty());
             QFile sent(fixture->file), original(source);
             QVERIFY(sent.open(QIODevice::ReadOnly) && original.open(QIODevice::ReadOnly));
             QCOMPARE(sent.readAll(),original.readAll());

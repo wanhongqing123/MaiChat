@@ -447,7 +447,8 @@ final class StudioDialog extends Dialog {
                     finishUI();
                     if (voice == null) { toast("录音处理失败"); return; }
                     try {
-                        channel.send(device, target, StudioRecent.VOICE, voice);
+                        // The recording is the input. No transcription or reply instruction is implied.
+                        channel.send(device, target, "", voice);
                         bottom();
                     } catch (Exception failure) {
                         voice.remove();

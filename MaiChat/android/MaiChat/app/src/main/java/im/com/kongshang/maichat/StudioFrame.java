@@ -54,10 +54,21 @@ final class StudioFrame {
     }
     private static IOException invalid() { return new IOException("MaiStudio 消息格式或地址无效"); }
 
+    // Check for blank input without changing surrounding whitespace in a real caption.
+    private static boolean blank(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (!Character.isWhitespace(c) && !Character.isSpaceChar(c) && c != '\u0085' && c != '\ufeff')
+                return false;
+        }
+        return true;
+    }
+
     private StudioFrame(String device, String session, String id, String kind, String text,
                         String replyTo, Attachment file) throws IOException {
         if (!validDevice(device) || !validId(session) || !validId(id)
-            || (replyTo != null && !validId(replyTo)) || text == null || text.trim().isEmpty()
+            || (replyTo != null && !validId(replyTo)) || text == null
+            || (text.isEmpty() ? file == null || !"input".equals(kind) : blank(text))
             || utf8(text) > 8000) throw invalid();
         this.device = device;
         this.session = session;
@@ -76,12 +87,16 @@ final class StudioFrame {
 
     static StudioFrame input(String device, String session, String text, Attachment file) throws IOException {
         if ("catalog".equals(session)) throw invalid();
-        if (file != null && text.trim().isEmpty()) text = "image".equals(file.kind) ? "请查看图片" : "请查看文件";
+        // Only the sender normalizes a blank attachment caption to the wire value "".
+        if (file != null && text != null && blank(text)) text = "";
         return new StudioFrame(device, session, UUID.randomUUID().toString(), "input", text, null, file);
     }
 
     static Attachment metadata(JSONObject item) throws Exception {
-        return new Attachment(string(item, "name"), string(item, "kind"), item.getLong("size"));
+        // Do not let JSON coercion qualify a malformed attachment for an empty input.
+        Object size = item.opt("size");
+        if (item.length() != 3 || !(size instanceof Integer || size instanceof Long)) throw invalid();
+        return new Attachment(string(item, "name"), string(item, "kind"), ((Number)size).longValue());
     }
 
     JSONObject attachment() throws Exception {

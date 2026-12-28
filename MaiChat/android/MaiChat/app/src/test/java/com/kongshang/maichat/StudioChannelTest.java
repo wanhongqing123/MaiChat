@@ -352,13 +352,13 @@ public class StudioChannelTest {
         current.sessions.put("one", "计划");
         current.sessions.put("two", "计划");
         StudioInbox.Room first = current.room("one"), second = current.room("two");
-        StudioFrame voice = StudioFrame.input(current.id, first.id, StudioRecent.VOICE,
+        StudioFrame voice = StudioFrame.input(current.id, first.id, "",
             new StudioFrame.Attachment("studio-voice-12s.m4a", "file", 123));
         first.turns.add(new StudioInbox.Turn(voice));
         StudioRecent recent = StudioRecent.list(channel, "").get(0);
         assertSame(first, recent.room);
         assertEquals("[语音] 12″", recent.preview);
-        assertEquals("", StudioRecent.caption(voice));
+        assertEquals("", voice.text);
         assertEquals(1, StudioRecent.list(channel, "").size());
         first.unread = 3;
         second.unread = 7;
@@ -492,6 +492,27 @@ public class StudioChannelTest {
         assertTrue(sent.isEmpty());
     }
 
+    @Test public void attachmentOnlyReopens() throws Exception {
+        channel.refresh(); idle();
+        device = channel.inbox.devices.get("a");
+        String scope = StudioStore.scope("account",device,"test");
+        byte[] body = {1,2,3};
+        try (StudioStore store = new StudioStore(activity.getCacheDir(),"phone")) {
+            store.open();
+            StudioFiles file = store.allocate(new StudioFrame.Attachment("studio-voice-3s.m4a","file",body.length));
+            Files.write(file.original.toPath(),body);
+            StudioFrame voice = StudioFrame.input(device.id,"shared","",file.info);
+            store.save(scope,device.expires,voice.outgoing(),new StudioStore.Entry(voice,true,file,"sent"));
+        }
+        try (StudioStore store = new StudioStore(activity.getCacheDir(),"phone")) {
+            store.open();
+            StudioStore.Entry restored = store.history(scope).get(0);
+            assertEquals("",restored.frame.text);
+            assertEquals(3,StudioRecent.seconds(restored.frame));
+            assertArrayEquals(body,Files.readAllBytes(restored.original.original.toPath()));
+        }
+    }
+
     @Test public void originalAndMetadataTravelTogetherAndLateFilesDoNotReplaceResult() throws Exception {
         channel.refresh(); idle();
         device = channel.inbox.devices.get("a");
@@ -505,7 +526,7 @@ public class StudioChannelTest {
         Files.write(source.original.toPath(),body);
         channel.send(device,room,"",source);
         assertArrayEquals(body,uploaded);
-        assertEquals("请查看文件",sent.get(1).text);
+        assertEquals("",sent.get(1).text);
         String input = sent.get(1).id;
         receive("shared","result","final",input,"任务完成");
         JSONObject envelope=StudioInboxTest.file("late",input);

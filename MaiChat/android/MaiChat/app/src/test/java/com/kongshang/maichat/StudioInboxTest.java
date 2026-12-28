@@ -206,7 +206,30 @@ public class StudioInboxTest {
         byte[] data = StudioFrame.input("a","shared","",image).encode();
         JSONObject cloud = new JSONObject(new String(data,StandardCharsets.UTF_8));
         assertEquals("human",cloud.get("origin"));
-        assertEquals("请查看图片",cloud.getJSONObject("studio").get("text"));
+        JSONObject input = cloud.getJSONObject("studio");
+        assertEquals("",input.get("text"));
+        assertEquals("",StudioFrame.decode(input,image,true).text);
+        assertThrows(IOException.class,()->StudioFrame.input("a","shared","\u3000",null));
+        assertThrows(IOException.class,()->StudioFrame.metadata(new JSONObject()
+            .put("name","x.png").put("kind","image").put("size","1")));
+        assertThrows(IOException.class,()->StudioFrame.decode(input,null,true));
+        assertThrows(IOException.class,()->StudioFrame.input("a","shared"," \n",null));
+        assertThrows(IOException.class,()->StudioFrame.input("a","shared",null,image));
+        assertEquals("",StudioFrame.input("a","shared"," \n",image).text);
+        for (String caption : new String[]{"  保留\n换行  ","请查看图片","请听这条语音并回复"}) {
+            JSONObject frame = StudioFrame.input("a","shared",caption,image).outgoing();
+            StudioFrame projected = StudioFrame.decode(frame,image,true);
+            assertEquals(caption,projected.text);
+            assertEquals(caption,StudioRecent.caption(projected));
+        }
+        for (Object bad : new Object[]{JSONObject.NULL,123," \t",null}) {
+            input.put("text",bad);
+            assertThrows(IOException.class,()->StudioFrame.decode(input,image,true));
+        }
+        StudioFrame.Attachment audio = new StudioFrame.Attachment("studio-voice-12s.m4a","file",81);
+        StudioFrame voice = StudioFrame.decode(StudioFrame.input("a","shared","",audio).outgoing(),audio,true);
+        assertEquals("",voice.text);
+        assertEquals(12,StudioRecent.seconds(voice));
         assertEquals(StudioFrame.MAX_FILE,cloud.getJSONObject("attachment").get("size"));
         assertThrows(Exception.class,()->StudioFrame.incoming(bytes(file("f",null)),"图.png",43));
         assertThrows(Exception.class,()->StudioFrame.incoming(bytes(file("f",null)),"file.png",42));
