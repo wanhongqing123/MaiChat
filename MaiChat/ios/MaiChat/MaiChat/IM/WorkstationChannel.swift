@@ -40,6 +40,17 @@ final class InstalledWorkstationChannel: WorkstationChannel {
     func subscribe(identity: @escaping () -> WorkstationAccount?, connected: @escaping () -> Bool) {
         self.identity = identity
         self.connected = connected
+        studioInbox.refreshDirectory = { [weak self] in
+            guard let self else { throw CancellationError() }
+            try await self.refreshDirectory()
+        }
+        studioInbox.enqueue = { [weak self] login, installation, frame, file in
+            guard let self, let context = self.identity(), context.login == login,
+                  self.pin != "tencent" else { throw CancellationError() }
+            let expiry = try await self.accountAuth.queueStudioInput(frame, installation: installation, file: file)
+            guard self.identity() == context else { throw CancellationError() }
+            return expiry
+        }
         studioInbox.send = { [weak self] login, peer, frame in
             guard let self else { throw CancellationError() }
             try await self.send(login: login, peer: peer, frame: frame, file: nil)
@@ -102,6 +113,13 @@ final class InstalledWorkstationChannel: WorkstationChannel {
     func start() {
         guard studioPollTask == nil, let context = identity() else { return }
         studioInbox.openHistory(owner: context.owner, login: context.login)
+        // Let the negotiated session channel deliver the first directory. Only
+        // fall back to HTTP when it did not arrive, without blocking the roster.
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard let self, self.identity() == context, !self.studioInbox.receivedDirectory else { return }
+            try? await self.refreshDirectory()
+        }
         studioPollTask = Task { @MainActor [weak self] in
             var refresh = Date.distantPast
             while !Task.isCancelled {
@@ -184,6 +202,13 @@ final class InstalledWorkstationChannel: WorkstationChannel {
             guard studioInbox.storedProgress(frame) else { return false }
         }
         return studioInbox.confirmStored(address)
+    }
+
+    private func refreshDirectory() async throws {
+        guard let context = identity(), pin != "tencent" else { return }
+        let directory = try await accountAuth.studioDirectory()
+        guard context == identity(), context.owner == directory.ownerId else { throw CancellationError() }
+        for entry in directory.studios { studioInbox.applyDirectory(entry, owner: context.owner) }
     }
 
     func refresh() async throws {

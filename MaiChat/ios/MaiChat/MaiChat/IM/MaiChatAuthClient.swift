@@ -711,6 +711,41 @@ actor MaiChatAuthClient {
 
     private struct LegacyStudioEndpoint: Error {}
 
+    // 工作站未登录时只能向账号自己的待发箱投递，不能复用过期的 grant。
+    func studioDirectory() async throws -> StudioDirectory {
+        let version = sessionVersion
+        let token = try await currentAccessToken()
+        guard version == sessionVersion else { throw CancellationError() }
+        let result: StudioDirectory = try await request("auth/studio/maiim/directory",
+            method: "POST", body: [:], bearer: token)
+        guard version == sessionVersion else { throw CancellationError() }
+        return result
+    }
+
+    func queueStudioInput(_ frame: StudioSessionFrame, installation: String, file: StudioFile?) async throws -> Int64 {
+        struct Accepted: Decodable, Sendable { let expires: Int64 }
+        struct Upload: Decodable, Sendable { let fileId: String; let uploadUrl: String }
+        let version = sessionVersion
+        let token = try await currentAccessToken()
+        guard version == sessionVersion else { throw CancellationError() }
+        var body: [String:Any] = ["frame":try JSONSerialization.jsonObject(with: frame.encoded()),
+                                  "installation":installation]
+        if let file {
+            let info = try JSONSerialization.jsonObject(with: JSONEncoder().encode(file.info))
+            let grant: Upload = try await request("auth/studio/maiim/upload", method: "POST",
+                                                  body: ["attachment":info], bearer: token)
+            guard version == sessionVersion else { throw CancellationError() }
+            try await studioObject(grant.uploadUrl, file.url, file.info.size, uploading: true)
+            guard version == sessionVersion else { throw CancellationError() }
+            body["attachment"] = info
+            body["file_id"] = grant.fileId
+        }
+        let result: Accepted = try await request("auth/studio/maiim/enqueue",
+            method: "POST", body: body, bearer: token)
+        guard version == sessionVersion else { throw CancellationError() }
+        return result.expires
+    }
+
     func studioDevices() async throws -> StudioRoster {
         let token = try await currentAccessToken()
         var roster: StudioRoster

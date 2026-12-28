@@ -868,6 +868,32 @@ final class MySettingsUITests: XCTestCase {
     }
     #endif
 
+    @MainActor func testOfflineStudioDirectoryAndDeferredReply() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test", "--owned-studio-contacts",
+                               "--studio-directory-test", "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        let contacts = app.buttons["好友列表"].firstMatch
+        XCTAssertTrue(contacts.waitForExistence(timeout: 10))
+        contacts.tap()
+        for id in ["studio-friend-fixture-mac", "studio-session-owned"] {
+            let row = app.descendants(matching: .any)[id].firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 6))
+            row.tap()
+        }
+        let input = app.textViews["studio-input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 6))
+        input.tap()
+        input.typeText("offline-input\n")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS '消息已排队'")).firstMatch.waitForExistence(timeout: 3))
+        capture(app, "studio-deferred")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS '已补发至原会话'")).firstMatch.waitForExistence(timeout: 9))
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format:"label CONTAINS 'offline-input'")).count, 1)
+        capture(app, "studio-rejoined")
+    }
+
     @MainActor func testStudioNotificationOpensOnlyItsRoom() {
         let app = XCUIApplication()
         app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test", "--owned-studio-contacts",

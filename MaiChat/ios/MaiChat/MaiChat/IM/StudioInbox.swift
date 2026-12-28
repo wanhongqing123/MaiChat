@@ -39,6 +39,21 @@ struct StudioRoster: Decodable, Sendable {
     var deliveryVersion: Int? = nil
 }
 
+// 这是最后发布的会话目录，没有登录凭据，不能据此直接向工作站发送命令。
+struct StudioDirectory: Decodable, Sendable {
+    struct Entry: Decodable, Sendable {
+        let deviceId, imUserId, deviceName, platform: String
+        let revision: Int64
+        let titles: [String:String]
+    }
+    struct Update: Decodable, Sendable {
+        let ownerId: String
+        let entry: Entry
+    }
+    let ownerId: String
+    let studios: [Entry]
+}
+
 @MainActor
 final class StudioInbox: ObservableObject {
     typealias Address = StudioSessionFrame.Address
@@ -113,6 +128,8 @@ final class StudioInbox: ObservableObject {
         var standalone = false
         // 旧授权的正文可读，但新授权的回执、附件不能关联旧输入。
         var archived: Bool?
+        // 只有明确由服务端接收的离线输入可以等待下一次授权。
+        var queuedUntil: Int64?
         var phaseStarted: Date?
         var usingTool: Bool?
         mutating func activity(_ status: String, tool: Bool = false) {
@@ -150,6 +167,9 @@ final class StudioInbox: ObservableObject {
     private var human = ""
     var send: (@MainActor (String, String, Data) async throws -> Void)?
 
+    private var directoryVersions: [String:Int64] = [:]
+    var enqueue: (@MainActor (String, String, StudioSessionFrame, StudioFile?) async throws -> Int64)?
+    var refreshDirectory: (@MainActor () async throws -> Void)?
     var sendFile: (@MainActor (String, String, Data, StudioFile) async throws -> Void)?
 
     struct Draft: Codable {
@@ -283,6 +303,7 @@ final class StudioInbox: ObservableObject {
         human = ""
         owner = ""
         storageError = nil
+        directoryVersions = [:]
         authorizations = [:]
         drafts = [:]
         devices = []
@@ -314,6 +335,7 @@ final class StudioInbox: ObservableObject {
             // 同名或复用设备编号不能跨 IM 身份展示、接续或保存。
             sessions[old.id] = nil
             authorizations[old.id] = nil
+            directoryVersions[old.id] = nil
             turns = turns.filter { $0.key.device != old.id }
             drafts = drafts.filter { $0.key.device != old.id }
             seen = seen.filter { $0.key.device != old.id }
@@ -328,6 +350,16 @@ final class StudioInbox: ObservableObject {
                 for address in turns.keys where address.device == peer.id {
                     turns[address] = turns[address]?.map { item in
                         var row = item
+                        if let expires = row.queuedUntil, row.response == nil {
+                            row.queuedUntil = nil
+                            if expires > Int64(Date().timeIntervalSince1970 * 1000) {
+                                row.status = "已发送，等待回执"
+                                return row
+                            }
+                            row.status = "待发消息已过期"
+                            row.archived = true
+                            return row
+                        }
                         row.archived = true
                         if !row.standalone && row.response == nil { row.status = "上次连接已结束" }
                         for i in row.attachments.indices { row.attachments[i].retry = nil }
@@ -345,16 +377,47 @@ final class StudioInbox: ObservableObject {
             !current.contains { $0.id == old.id || $0.imUserId == old.imUserId } && sessions[old.id] != nil
         }.map(\.offline)
         devices = current + offline
-        if devices != previous, let indexURL, let storageRoot {
-            do {
-                try FileManager.default.createDirectory(at: storageRoot, withIntermediateDirectories: true)
-                try JSONEncoder().encode(devices.map(\.offline)).write(to: indexURL, options: .atomic)
-            } catch { storageError = "本机会话目录未保存。" }
-        }
+        if devices != previous { saveDeviceIndex() }
         for id in refresh {
             save(id)
             if send != nil { list(id) }
         }
+    }
+
+    private func saveDeviceIndex() {
+        guard let indexURL, let storageRoot else { return }
+        do {
+            try FileManager.default.createDirectory(at: storageRoot, withIntermediateDirectories: true)
+            try JSONEncoder().encode(devices.map(\.offline)).write(to: indexURL, options: .atomic)
+        } catch { storageError = "本机会话目录未保存。" }
+    }
+
+    var receivedDirectory: Bool { !directoryVersions.isEmpty }
+
+    func hasServerDirectory(_ device: String) -> Bool { directoryVersions[device] != nil }
+
+    // 接收已认证会话通道的完整设备快照。旧 HTTP 响应不能覆盖更新的推送。
+    func applyDirectory(_ entry: StudioDirectory.Entry, owner: String) {
+        let id = entry.deviceId
+        guard self.owner == owner, !owner.isEmpty, !human.isEmpty,
+              entry.revision > (directoryVersions[id] ?? 0),
+              StudioSessionFrame.validID(id), StudioSessionFrame.validID(entry.imUserId),
+              human != entry.imUserId, entry.titles.keys.allSatisfy(StudioSessionFrame.validID),
+              !devices.contains(where: { ($0.id == id) != ($0.imUserId == entry.imUserId) }) else { return }
+        if let current = devices.first(where: { $0.id == id }) {
+            guard !current.active || current.transport == "maiim" else { return }
+        } else {
+            let offline = StudioRoster.Device(deviceId: id, deviceName: entry.deviceName,
+                platform: entry.platform, imUserId: entry.imUserId, expires: 0)
+            do { try restore(offline) } catch { storageError = "本机会话读取失败。"; return }
+            devices.append(offline)
+            saveDeviceIndex()
+        }
+        directoryVersions[id] = entry.revision
+        unread = unread.filter { $0.key.device != id || entry.titles[$0.key.session] != nil }
+        sessions[id] = entry.titles
+        errors[id] = nil
+        save(id)
     }
 
     // Match only the current owner's authorized installation and published directory.
@@ -408,8 +471,20 @@ final class StudioInbox: ObservableObject {
 
     func loading(_ device: String) -> Bool { catalogs[device] != nil }
 
-    func list(_ device: String) {
-        guard !loading(device), let peer = devices.first(where: { $0.id == device && $0.active }) else { return }
+    func list(_ device: String, force: Bool = false) {
+        // Once subscribed, opening the list uses the latest pushed snapshot.
+        // A manual refresh still works independently of the socket.
+        if !force && hasServerDirectory(device) { return }
+        guard !loading(device), let peer = devices.first(where: { $0.id == device }) else { return }
+        if !peer.active {
+            guard let refreshDirectory else { return }
+            let epoch = generation
+            Task {
+                do { try await refreshDirectory() }
+                catch { if generation == epoch { errors[device] = "暂时无法更新，已保留本机历史。" } }
+            }
+            return
+        }
         let frame = StudioSessionFrame.list(device: device)
         catalogs[device] = Catalog(id: frame.id)
         errors[device] = nil
@@ -425,8 +500,10 @@ final class StudioInbox: ObservableObject {
     }
 
     func input(_ address: Address, text: String, file: StudioFile? = nil) async throws {
-        guard let peer = devices.first(where: { $0.id == address.device && $0.active }),
+        guard let peer = devices.first(where: { $0.id == address.device }),
+              peer.active || (enqueue != nil && hasServerDirectory(peer.id)),
               sessions[address.device]?[address.session] != nil else { throw StudioSessionFrame.InvalidFrame() }
+        let deferDelivery = !peer.active
         let envelope = file.map { StudioFileEnvelope.input(device: address.device, session: address.session,
                                                            text: text, attachment: $0.info) }
         let frame = envelope?.studio ?? StudioSessionFrame.input(device: address.device, session: address.session, text: text)
@@ -439,6 +516,16 @@ final class StudioInbox: ObservableObject {
         let epoch = generation
         defer { if generation == epoch { save(address.device) } }
         do {
+            if deferDelivery {
+                guard let enqueue else { throw StudioSessionFrame.InvalidFrame() }
+                let expires = try await enqueue(human, peer.imUserId, frame, file)
+                guard generation == epoch, let index = indexOf(frame.id, address) else { throw CancellationError() }
+                if turns[address]?[index].status == "发送中" {
+                    turns[address]?[index].queuedUntil = expires
+                    turns[address]?[index].status = "已排队，等待 MaiStudio 登录"
+                }
+                return
+            }
             if let file {
                 guard let sendFile else { throw StudioFileError.invalid }
                 try await sendFile(human, peer.imUserId, bytes, file)
@@ -595,7 +682,7 @@ final class StudioInbox: ObservableObject {
             if turns[a]?[index].response != nil { return }
             switch frame.kind {
             case "receipt":
-                if ["发送中", "已发送，等待回执", "未确认送达"].contains(turns[a]?[index].status ?? "") {
+                if ["发送中", "已发送，等待回执", "未确认送达", "已排队，等待 MaiStudio 登录"].contains(turns[a]?[index].status ?? "") {
                     turns[a]?[index].activity("已接收")
                 }
             case "progress":

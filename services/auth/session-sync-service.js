@@ -137,7 +137,8 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
     db,now,...chat,relayTarget:(p,record,frame)=>forwarding?.nativeTarget(p,record,frame)
   });
   const workstation=studio && require('./studio-maiim').createStudioMaiIM({
-    db,now,json:reply,authorize:studio.authorize,storage:studio.storage
+    db,now,json:reply,authorize:studio.authorize,storage:studio.storage,
+    onDirectory:account=>publishCatalog(account,{studio:true})
   });
   if (!db || typeof authorize !== 'function') throw new Error('Sync service needs a store and auth');
   const waiters = new Map();
@@ -761,7 +762,9 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
         ON devices.account_id=sessions.account_id AND devices.slot=sessions.slot
         WHERE sessions.account_id=? ORDER BY sessions.updated_at DESC`)
         .all(principal.accountId);
-      return reply(200, { sessions: rows.map(({ last_seen, receipt_epoch, input_parts, controls, change_seq, attention, invoke_epoch, ...row }) => ({ ...row,
+      return reply(200, {
+        ...(workstation && body.studio_catalog===1 ? {studios:workstation.directory(principal.accountId)} : {}),
+        sessions: rows.map(({ last_seen, receipt_epoch, input_parts, controls, change_seq, attention, invoke_epoch, ...row }) => ({ ...row,
         ...(invoke_epoch ? {invoke_epoch}:{}),
         ...(receipt_epoch || invoke_epoch ? {notification_route:mailbox.roomKey([
           principal.accountId,row.device_slot,row.login_session_id,row.id,receipt_epoch||invoke_epoch])} : {}),

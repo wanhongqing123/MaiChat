@@ -21,7 +21,7 @@ function createServer(service, authorize = async () => null, options = {}) {
     try {
       // Preserve the smaller Studio wire budgets on the message listener.
       const studio=request.url.startsWith('/v1/auth/studio/maiim/');
-      const budget=studio ? (/\/(send|upload)$/.test(request.url)?12288:4096) : MAX_BODY_BYTES;
+      const budget=studio ? (/\/(send|upload|enqueue)$/.test(request.url)?12288:4096) : MAX_BODY_BYTES;
       let bytes = 0;
       const chunks = [];
       for await (const chunk of request) {
@@ -100,6 +100,10 @@ function attachWebSocket(server, service, authorize = async () => null, options 
     let alive = true;
     let announced = false;
     let directory, wire, resolving;
+    // Studio has independent installation IDs. Keep its snapshots out of the
+    // creator replica, but use the same authenticated QUIC / TLS / WSS stream.
+    let wantsStudio=false;
+    const studioVersions=new Map();
     let incremental = false, localTimeline = false, releaseObserver, catalogTimer, snapshot;
     let catalogRevision = 0, catalogReading = false, catalogDirty = false;
     const identity = row => row.device_slot + '/' + row.id;
@@ -124,7 +128,12 @@ function attachWebSocket(server, service, authorize = async () => null, options 
     // delayed operation cannot renew the route of a replacement socket.
     const connection = {principal, current:()=>sockets.get(route)===socket && socket.readyState===WebSocket.OPEN};
     const call = (method, path, body = {}) => service.handle({ method, path, body, headers, connection });
-    function emitCatalog({sessions,devices}) {
+    function emitCatalog({sessions,devices,studios}) {
+      if (wantsStudio && studios) for (const entry of studios) {
+        if (studioVersions.get(entry.deviceId)===entry.revision) continue;
+        if (!send(socket,{type:'studio.catalog',ownerId:principal.accountId,entry})) return;
+        studioVersions.set(entry.deviceId,entry.revision);
+      }
       if (!incremental) return sendDirectory({type:'catalog',sessions,devices},sessions);
       const rows = new Map(sessions.map(row=>[identity(row),JSON.stringify(row)]));
       const previous = snapshot;
@@ -151,7 +160,7 @@ function attachWebSocket(server, service, authorize = async () => null, options 
         do {
           catalogDirty = false;
           if (socket.readyState !== WebSocket.OPEN) return;
-          const result = await call('GET','/v1/session-sync/sessions');
+          const result = await call('GET','/v1/session-sync/sessions',wantsStudio?{studio_catalog:1}:{});
           if (socket.readyState !== WebSocket.OPEN) return;
           if (result.statusCode !== 200) { socket.close(1008,'Account session expired'); return; }
           emitCatalog(result.body);
@@ -193,6 +202,7 @@ function attachWebSocket(server, service, authorize = async () => null, options 
     const unsubscribe = service.subscribe(principal,
       () => { void pushInbox().catch(() => socket.close(1011)); },
       change => {
+        if (change?.studio && !wantsStudio) return;
         if (!announced || (change && !incremental && !change.stateChanged)) return;
         if (!incremental || !change) return void pushCatalog().catch(() => socket.close(1011));
         if (!catalogTimer) catalogTimer = setTimeout(() => {
@@ -352,6 +362,7 @@ function attachWebSocket(server, service, authorize = async () => null, options 
           result.body.remote_desktop = 1;
         if (result.statusCode===200 && op==='presence' && frame.body.maiim_sync===1 && service.observe && options.incremental!==false) {
           incremental = true;
+          wantsStudio=frame.body.studio_catalog===1;
           // The authenticated socket owns its subscriptions. A replaced
           // login or closed socket must never receive delayed live events.
           releaseObserver ??= service.observe(principal, event=>{

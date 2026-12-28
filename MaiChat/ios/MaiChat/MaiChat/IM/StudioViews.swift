@@ -224,7 +224,8 @@ private struct StudioSessionsView: View {
     private var directory: some View {
         List {
             if !online {
-                Text("正在显示本机历史，MaiStudio 登录后同步。")
+                Text(inbox.errors[device.id] ?? (inbox.hasServerDirectory(device.id)
+                    ? "MaiStudio 离线，显示上次同步的会话。" : "正在显示本机历史，MaiStudio 登录后同步。"))
             } else if inbox.loading(device.id) && inbox.sessions[device.id] == nil {
                 ProgressView("正在获取会话").accessibilityIdentifier("studio-loading")
             } else if let error = inbox.errors[device.id] {
@@ -267,13 +268,13 @@ private struct StudioSessionsView: View {
         .toolbar {
             Button {
                 manualRefresh = true
-                inbox.list(device.id)
+                inbox.list(device.id, force: true)
             } label: {
                 if manualRefresh && inbox.loading(device.id) {
                     ProgressView().accessibilityLabel("正在刷新会话")
                 } else { Label("刷新会话", systemImage: "arrow.clockwise") }
             }
-            .disabled(inbox.loading(device.id) || !online)
+            .disabled(inbox.loading(device.id))
         }
         // A return to the directory refreshes in place. A cached list,
         // including an empty one, keeps the same row positions.
@@ -322,6 +323,8 @@ private struct StudioConversationView: View {
         inbox.devices.contains { $0.id == address.device && $0.active }
     }
 
+    private var canSend: Bool { online || inbox.hasServerDirectory(address.device) }
+
     private func saveDraft() {
         guard loaded else { return }
         inbox.setDraft(input.text, file: attachment, at: address)
@@ -348,12 +351,12 @@ private struct StudioConversationView: View {
     // this installation and fail closed if the grant changes during import.
     private func sendCapture(_ url: URL, image: Bool) async throws {
         guard !sending, !preparing, attachment == nil,
-              let device = inbox.devices.first(where: { $0.id == address.device && $0.active })
+              let device = inbox.devices.first(where: { $0.id == address.device && canSend })
         else { throw StudioFileError.invalid }
         preparing = true
         defer { preparing = false }
         let file = try await RemoteIMBackgroundWork.file { try StudioFile.importing(url, image: image) }
-        guard !Task.isCancelled, inbox.devices.contains(where: { $0.active && $0.sameAuthorization(device) })
+        guard !Task.isCancelled, canSend, inbox.devices.contains(where: { $0.sameAuthorization(device) })
         else { throw StudioFileError.invalid }
         attachment = file
         preparing = false
@@ -365,7 +368,7 @@ private struct StudioConversationView: View {
     private func sendVoice(_ recording: RemoteIMVoiceRecording) async {
         defer { try? FileManager.default.removeItem(at: recording.fileURL) }
         guard !sending, !preparing, attachment == nil,
-              let peer = inbox.devices.first(where: { $0.id == address.device && $0.active }) else { return }
+              let peer = inbox.devices.first(where: { $0.id == address.device && canSend }) else { return }
         sending = true
         failure = nil
         defer { sending = false }
@@ -373,7 +376,7 @@ private struct StudioConversationView: View {
             let file = try await Task.detached(priority: .userInitiated) {
                 try StudioFile.voice(recording)
             }.value
-            guard !Task.isCancelled, inbox.devices.contains(where: { $0.active && $0.sameAuthorization(peer) })
+            guard !Task.isCancelled, canSend, inbox.devices.contains(where: { $0.sameAuthorization(peer) })
             else { throw StudioFileError.invalid }
             try await inbox.input(address, text: "请听这条语音并回复", file: file)
         } catch { failure = error.localizedDescription }
@@ -434,14 +437,26 @@ private struct StudioConversationView: View {
                        actions: StudioComposerActions(
                         voice: sendVoice, submit: send, changed: saveDraft,
                         photo: { choosingPhoto = true }, file: { choosingFile = true },
-                        busy: sending || preparing || !online, hasAttachment: attachment != nil, capture: sendCapture)) {
+                        busy: sending || preparing || !canSend, hasAttachment: attachment != nil, capture: sendCapture)) {
             VStack(spacing: 6) {
                 if preparing { ProgressView("正在读取原件") }
                 if let failure = failure ?? inbox.storageError {
                     Text(failure).font(.caption).foregroundStyle(.red)
                 }
                 if !online {
-                    Text("当前为本机历史，MaiStudio 登录后可发送。").font(AppTypography.metadata)
+                    if inbox.hasServerDirectory(address.device) {
+                        if let expiry = inbox.turns[address]?.last?.queuedUntil {
+                            let deadline = Date(timeIntervalSince1970: Double(expiry) / 1000)
+                            TimelineView(.explicit([.now, deadline])) { tick in
+                                Text(tick.date >= deadline ? "待发消息已过期。" : "消息已排队，等待 MaiStudio 登录。")
+                                    .font(AppTypography.metadata).accessibilityIdentifier("studio-queued")
+                            }
+                        } else {
+                            Text("离线补发时限为文字 24 小时、附件 1 小时。").font(AppTypography.metadata)
+                        }
+                    } else {
+                        Text("当前为本机历史，MaiStudio 登录后可发送。").font(AppTypography.metadata)
+                    }
                 } else if let pending = inbox.turns[address]?.last(where: {
                     !$0.standalone && $0.archived != true && $0.response == nil
                 }) {
@@ -458,7 +473,7 @@ private struct StudioConversationView: View {
                 if let attachment {
                     HStack {
                         card(attachment)
-                        Button("发送", action: send).disabled(sending || preparing || !online)
+                        Button("发送", action: send).disabled(sending || preparing || !canSend)
                             .accessibilityIdentifier("studio-send")
                         Button { self.attachment = nil; failure = nil } label: {
                             Image(systemName: "xmark.circle").accessibilityLabel("移除附件")

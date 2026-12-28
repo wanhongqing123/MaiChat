@@ -600,6 +600,29 @@ enum StudioContactUITest {
         let device = StudioRoster.Device(deviceId: "fixture-mac", deviceName: "Mac",
             platform: "mac", imUserId: "ms_fixture", expires: Int64(Date().timeIntervalSince1970 * 1000) + 600000,
             transport: "maiim", grantId: "grant-a")
+        if ProcessInfo.processInfo.arguments.contains("--studio-directory-test") {
+            inbox.openHistory(owner: "tester", login: "human")
+            inbox.applyDirectory(.init(deviceId: device.id, imUserId: device.imUserId, deviceName: "Mac",
+                platform: "mac", revision: 3, titles: ["owned":"离线项目"]), owner: "tester")
+            inbox.enqueue = { [weak inbox] login, peer, message, _ in
+                guard message.to.session == "owned", peer == device.imUserId, login == "human" else {
+                    throw StudioSessionFrame.InvalidFrame()
+                }
+                // Simulate a later grant for this one device. Only a receipt and final response
+                // are injected. The original input must remain visible exactly once.
+                Task { @MainActor in
+                    try await Task.sleep(for: .seconds(4))
+                    try inbox?.install(.init(appId: "maistudio", ownerId: "tester", human: "human",
+                        devices: [device], mock: nil), owner: "tester", login: "human")
+                    let response = StudioSessionFrame(ns: StudioSessionFrame.namespace, v: 1,
+                        id: UUID().uuidString, kind: "result", from: message.to, to: .init(device: "owner", session: "inbox"),
+                        text: "已补发至原会话", replyTo: message.id)
+                    inbox?.receive(login: login, sender: peer, frame: response)
+                }
+                return Int64(Date().timeIntervalSince1970 * 1000) + 86400000
+            }
+            return
+        }
         try? inbox.install(.init(appId: "maistudio", ownerId: "tester", human: "human",
             devices: [device], mock: nil), owner: "tester", login: "human")
         if ProcessInfo.processInfo.environment["MAICHAT_TEST_STUDIO_ROUTE"] != nil {

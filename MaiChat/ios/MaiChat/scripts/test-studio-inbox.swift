@@ -256,6 +256,34 @@ struct StudioInboxTest {
         precondition(reopened.turns.isEmpty && reopened.draft(a).text.isEmpty && reopened.unread.isEmpty)
         inbox.reset()
         precondition(inbox.turns.isEmpty && inbox.devices.isEmpty && inbox.sessions.isEmpty)
+        // A new phone with no active roster sees only its own published directory.
+        let directory = StudioInbox(storageRoot: root)
+        directory.openHistory(owner: "fresh", login: "phone")
+        let entry = StudioDirectory.Entry(deviceId: "a", imUserId: "im-a", deviceName: "Desk", platform: "mac",
+                                          revision: 2, titles: ["s1":"latest"])
+        directory.applyDirectory(entry, owner: "other")
+        precondition(directory.devices.isEmpty)
+        directory.applyDirectory(entry, owner: "fresh")
+        directory.applyDirectory(.init(deviceId: "a", imUserId: "im-a", deviceName: "Desk",
+            platform: "mac", revision: 1, titles: ["s1":"stale"]), owner: "fresh")
+        precondition(directory.sessions["a"]?["s1"] == "latest" && directory.devices.first?.active == false)
+        var queued: Frame?
+        directory.enqueue = { login, installation, frame, _ in
+            precondition(login == "phone" && installation == "im-a" && frame.to == a)
+            queued = frame
+            return 4_000_000_000_000
+        }
+        try await directory.input(a, text: "later")
+        let deferred = try require(queued)
+        let again = StudioInbox(storageRoot: root)
+        again.openHistory(owner: "fresh", login: "phone")
+        precondition(again.turns[a]?.first?.queuedUntil != nil)
+        try again.install(.init(appId: "maistudio", ownerId: "fresh", human: "phone",
+            devices: [viewerRoster.devices[0]], mock: nil), owner: "fresh", login: "phone")
+        let delivered = Frame(ns: Frame.namespace,v: 1,id: "final",kind: "result",from:a,to:Frame.phone,
+                              text:"completed later",replyTo:deferred.id)
+        again.receive(login: "phone", sender: "im-a", frame: delivered)
+        precondition(again.turns[a]?.count == 1 && again.turns[a]?.first?.response == "completed later")
         print("Studio inbox routing and wire checks passed")
     }
     static func require<T>(_ value: T?) throws -> T {

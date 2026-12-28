@@ -96,7 +96,7 @@ async function directPresence(port,ca,local=false) {
 // With the native harness built, verify that the real client negotiates
 // QUIC through a non-writer IP. There is no TCP listener on this port.
 const nativeDirectory=process.env.MAIIM_TEST_BINARY_DIR;
-async function quicPresence(dir,port,local=false,exercise) {
+async function quicPresence(dir,port,local=false,exercise,studio=false) {
   const client=spawn(join(nativeDirectory,'maiim-quic-client-test'),
     [String(port),join(dir,'ca.pem'),tokens.tablet,join(dir,'viewer.sqlite')],
     {env:{},stdio:['pipe','pipe','inherit']});
@@ -105,7 +105,7 @@ async function quicPresence(dir,port,local=false,exercise) {
   try {
     await until(()=>frames.find(frame=>frame.type==='connected'));
     client.stdin.write(JSON.stringify({id:'native',op:'presence',body:{device_id:'tablet-test',
-      name:'tablet',maiim_version:1,maiim_sync:1,maiim_local:local?1:undefined,sessions:[]}})+'\n');
+      name:'tablet',maiim_version:1,maiim_sync:1,studio_catalog:studio?1:undefined,maiim_local:local?1:undefined,sessions:[]}})+'\n');
     const response=await until(()=>frames.find(frame=>frame.type==='response' && frame.id==='native'));
     assert.equal(response.status,200);
     assert.equal(response.body.login_session_id,'tabletlogin');
@@ -661,4 +661,51 @@ test('three independent gateways recover after writer SIGKILL and an unresponsiv
   assert.equal(db.prepare("SELECT count(*) n FROM sync_envelopes WHERE kind='session.input'").get().n,inputs.length);
   assert.ok(!last.owner.delivered().some(m=>m.kind==='session.input'));
   assert.ok(!last.owner.delivered().some(m=>m.kind==='session.control'));
+});
+
+// No listener on the client's TCP port. This exercises native UDP framing,
+// including the independent catalog and updates after the owner disconnected.
+if (nativeDirectory) test('native QUIC delivers offline creator, connector and Studio catalogs',async t=>{
+  const dir=fs.mkdtempSync(join(tmpdir(),'studio-quic-'));
+  const {identities:{fixture}}=certificates(dir,['fixture']);
+  const [port]=await ports(1);
+  const path=join(dir,'catalog.sqlite');
+  const self={accountId:'owner',slot:'mac',loginSessionId:'maclogin'};
+  const principal={accountId:'owner',slot:'tablet',loginSessionId:'tabletlogin'};
+  const authorize=async h=>h.authorization==='mac'?self:principal;
+  const studio={authorize:async()=>({account:'owner',device:'studio',sender:'worker',human:'human',
+    receiver:'studio:grant',grant_id:'grant',expires:Date.now()+3600000,
+    devices:[{device_id:'studio',device_name:'Mac',platform:'mac',transport:'maiim',grant_id:'grant',
+      im_user_id:'worker',expires:Date.now()+3600000}]})};
+  const open=db=>require('./session-sync-service').createSessionSyncService({db,authorize,studio});
+  let db=openSessionSyncStore(path),service=open(db),seq=0;
+  const post=(op,body)=>service.handle({method:'POST',path:'/v1/auth/studio/maiim/'+op,body,headers:{}});
+  async function publish(title) {
+    const send=(kind,session,replyTo,text)=>post('send',{frame:{id:'e'+(++seq),ns:'maistudio.session',v:1,kind,
+      from:{device:'studio',session},to:{device:'owner',session:'inbox'},replyTo,text}});
+    await send('changed','catalog',undefined,'changed');
+    const list=(await post('poll',{})).body.messages.at(-1);
+    const request=list.frame.id;
+    await post('ack',{ids:[list.id]});
+    await send('session','room',request,title);
+    await send('end','catalog',request,'end');
+  }
+  const rows=['creator','hcx_connector'].map(id=>({id,title:id,updated_at:1}));
+  assert.equal((await service.handle({method:'POST',path:'/v1/session-sync/presence',headers:{authorization:'mac'},
+    body:{device_id:'computer',name:'Mac',sessions:rows,maiim_version:1,maiim_actions:1}})).statusCode,200);
+  await publish('before');
+  db.close();db=openSessionSyncStore(path);service=open(db);
+  const server=require('./session-sync-server').createServer(service,authorize,{quic:{
+    port,executable:join(nativeDirectory,'maiim-quic-gateway'),certificate:fixture.MAIIM_CLUSTER_CERT,key:fixture.MAIIM_CLUSTER_KEY}});
+  t.after(async()=>{await new Promise(resolve=>server.close(resolve));await server.drainSessions();db.close();fs.rmSync(dir,{recursive:true,force:true});});
+  server.listen(0,'127.0.0.1');await once(server,'listening');await server.quicReady;
+  await quicPresence(dir,port,true,async(_request,frames)=>{
+    const catalog=await until(()=>frames.find(x=>x.type==='catalog' && x.sessions.length===2));
+    assert.deepEqual(catalog.sessions.map(x=>x.id).sort(),['creator','hcx_connector']);
+    assert.ok(catalog.sessions.every(x=>!x.online));
+    const first=await until(()=>frames.find(x=>x.type==='studio.catalog'));
+    assert.equal(first.entry.titles.room,'before');
+    await publish('after');
+    await until(()=>frames.find(x=>x.type==='studio.catalog' && x.entry.titles.room==='after'));
+  },true);
 });

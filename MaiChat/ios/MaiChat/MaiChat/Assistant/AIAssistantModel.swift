@@ -901,6 +901,14 @@ private actor AIRemoteSessionTransport {
                   let body = frame["body"] as? [String: Any],
                   let page = try? JSONSerialization.data(withJSONObject: body) {
             roomHandler?(owner, page)
+        } else if type == "studio.catalog",
+                  let update = try? JSONDecoder().decode(StudioDirectory.Update.self, from: data) {
+            // The same negotiated session stream carries workstation metadata, never agent commands.
+            Task { @MainActor in
+                guard let app = AIMobileHostToolProvider.shared.appState, app.hasUnifiedAccount,
+                      app.maiChatAccountID == update.ownerId else { return }
+                app.studioInbox.applyDirectory(update.entry, owner: update.ownerId)
+            }
         } else if type == "catalog", let catalog = try? JSONDecoder().decode(Catalog.self, from: data) {
             cachedCatalog = catalog.sessions
             cachedDevices = catalog.devices ?? []
@@ -1216,7 +1224,7 @@ private actor AIRemoteSessionTransport {
                     "busy": item.busy, "updated_at": updated - Int64(index)]
         }
         let body: [String: Any] = [
-            "remote_desktop": 1, "device_id": deviceID, "name": name, "sessions": entries, "maiim_version": 1, "maiim_parts": 1, "maiim_controls": 1, "maiim_actions": 1
+            "studio_catalog": 1, "remote_desktop": 1, "device_id": deviceID, "name": name, "sessions": entries, "maiim_version": 1, "maiim_parts": 1, "maiim_controls": 1, "maiim_actions": 1
         ]
         lastPresenceBody = body
         try await connect()
