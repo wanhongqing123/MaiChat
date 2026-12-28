@@ -5,7 +5,7 @@ import platform
 import subprocess
 from pathlib import Path
 
-from release import COMMON, TARGETS, directory, host_version, package_sdk, revision, sdk_manifest
+from release import COMMON, TARGETS, check_library, directory, host_version, package_sdk, revision, sdk_manifest
 
 source = Path(__file__).resolve().parent
 root = source.parents[1]
@@ -43,6 +43,7 @@ def main():
     if mac:
         run('lipo', '-verify_arch', 'arm64', dist / library)
     files = {name: (dist / name).read_bytes() for name in [*COMMON, library]}
+    check_library(files[library], args.target)
     manifest = sdk_manifest(args.target, files)
     if manifest['version'] != version:
         raise RuntimeError('MaiChat/VERSION changed while installing the SDK')

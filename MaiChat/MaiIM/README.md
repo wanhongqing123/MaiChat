@@ -1,6 +1,6 @@
 # MaiIM SDK
 
-Studio 的账号登录、设备授权和 UI 归宿主。此库处理消息创建、地址校验、附件步骤、异步请求关联、防止错误签名链接、设备名录、投递去重和确认。使用 C++17 标准库，编译时引用仓库固定版本的 nlohmann/json，消费端只需要 MaiIM.h、静态库和平台 C++ 运行库。
+Studio 的账号登录、设备授权和 UI 归宿主。此库处理消息创建、地址校验、附件步骤、异步请求关联、防止错误签名链接、设备名录、投递去重和确认。独立 SDK 通过一个头文件和一个静态库提供 C ABI、C++17 接口及原生会话传输。消费端还需链接平台运行库与下文列出的系统库。
 
 ## 公共接口与线路
 
@@ -21,7 +21,7 @@ messages.SendMessage(message, recipientID, {}, callbacks);
 - [Message.h](../IM/Message.h) 定义草稿、投递收据、错误和回调。[IMessageManager.h](../IM/IMessageManager.h) 校验单聊和群聊地址互斥，确保同一次发送最多报告一个终态。回调在适配器完成线程上执行。
 - [MaiIMChat.h](MaiIMChat.h) 的 ChatTransport 接受登录作用域内的 POST 函数，好友和群聊均支持文字和引用。UTF-8 自定义消息仅用于单聊。传入 ChatTransfer 及摘要和字节数后支持图片、文件、语音和视频。单个对象最大 20 MiB。宿主负责校验传输前后的字节摘要。网络结果不确定时保留原操作 ID。
 - [MaiIMStudioClient.h](MaiIMStudioClient.h) 的 Client 负责工作站授权、收件、附件和确认。旧的三参数 CreateTextMessage 仍兼容，新代码使用 CreateSessionTextMessage 明示用途。
-- [MaiIMC.h](MaiIMC.h) 提供 C ABI，maiim_chat_create 只生成普通发送请求体，由宿主发送给同一账号消息服务。静态库分发时按引用顺序合并成单个 MaiIM.h，仓库内源码按职责拆分。独立的原生会话组件 [SessionClient.h](SessionClient.h) 通过 SessionTransport 承接创作中心和连接器，未随工作站静态库打包。
+- [MaiIMC.h](MaiIMC.h) 提供 C ABI，maiim_chat_create 只生成普通发送请求体，由宿主发送给同一账号消息服务。静态库分发时按引用顺序合并成单个 MaiIM.h，仓库内源码按职责拆分。原生会话组件 [SessionClient.h](SessionClient.h) 通过 SessionTransport 承接创作中心和连接器，随两种原生目标的静态库一起构建。
 - FriendshipManager 使用宿主登录范围内的 AccountRequest 调用账号服务的 /v1/friends 系列接口。AddFriend 和 DeleteFriend 使用账号，GetFriendList 返回账号及 IM ID。GetFriendApplicationList 只返回待处理的来信。DecideApplication 使用这一轮的 requestID，旧申请不能批准新申请。C++ 宿主需要与新版头文件一起重新编译。
 - 群媒体和引用需要相应的消息服务和客户端。SDK 的收发及查询能力独立于各端当前的群聊控件。已有仅支持群文字的版本不能直接展示群媒体。
 - 目前没有等价实现腾讯的全部好友、群管理、漫游、未读、推送和媒体接口。自研聊天仍依赖原有联系人、群目录和登录流程。自定义消息承载的是应用数据，不能凭好友关系授权执行。
@@ -47,7 +47,7 @@ ctest --test-dir build/maiim -C Release --output-on-failure
 
 ## 构建
 
-SDK 与 MaiChat 桌面版共用 [VERSION](../VERSION)，只在该文件维护三段数字版本。源码包须保留同级的 `MaiChat/IM` 公共头文件目录，以及 `MaiChat/VERSION` 及 `MaiChat/MaiChatVersion.cmake`。SDK ABI、传输协议及移动端应用版本独立管理。Android 构建会检查 SDK 与宿主的 VERSION 完全一致。
+SDK 与 MaiChat 桌面版共用 [VERSION](../VERSION)，只在该文件维护三段数字版本。构建请使用完整仓库，保留 `MaiChat/IM`、`Conversation`、`SessionIM`、`MaiAgent/third_party` 和已有构建脚本。SDK ABI、传输协议及移动端应用版本独立管理。Android 构建会检查 SDK 与宿主的 VERSION 完全一致。
 
 从主仓库根目录执行当前系统对应的命令。
 
@@ -56,7 +56,7 @@ python3 MaiChat/MaiIM/build-sdk.py --target darwin-arm64
 python MaiChat/MaiIM/build-sdk.py --target win32-x64
 ```
 
-需 Python 3、CMake 3.22 或更高版本。Mac 使用 Apple Clang 和 libc++，部署目标为 macOS 11.0。Windows 使用 Visual Studio 的 x64 MSVC Release 动态 CRT。脚本先跑本机 CTest，再安装到 `.cache/maiim-sdk/<target>/`。跨仓消费者只编译自己的桥，链接 `manifest.json` 中指定的库。核对目标、ABI 1 和 sha256 各项，随包保留两份许可证。不要将平台账号凭据放进包或日志。
+需 Python 3、Perl、CMake 3.22 或更高版本。Mac 使用 Apple Clang、make 和 libc++，部署目标为 macOS 11.0。Windows 在具备 Perl、nmake、lib.exe 的 Visual Studio x64 开发者命令行构建，使用 MSVC Release 动态 CRT。脚本先跑本机 CTest，再安装到 `.cache/maiim-sdk/<target>/`。跨仓消费者只编译自己的桥，链接 `manifest.json` 中指定的库。核对目标、ABI 1 和 sha256 各项，随包保留两份许可证。不要将平台账号凭据放进包或日志。
 
 ## 随 MaiChat 发布
 
@@ -95,7 +95,31 @@ C 接口的 create 可传 `sessionRoute.to={device,session,epoch}`、`id`、`tex
 
 麦作客户端使用 `SessionClient.cmake` 中的 `MaiIM::Sessions`。C++ 入口为 `SessionClient.h` 的 `MaiIM::SessionClient::request`，C 入口为 `maiimSessionRequest`。两者使用相同的请求 ID、操作和 JSON 正文。SDK 统一完成封包和会话目录分页，授权与业务回执保持独立。连接、传输选择、按安装收件、版本确认和时间线都在本目录内。好友消息绑定到本地 Agent 的业务规则仍由 SessionIM 处理。
 
-独立分发的五件 SDK ZIP 供 MaiStudio 链接工作站接口。使用原生会话组件的宿主另外编译 SDK 的 Sessions 目标并提供现有的网络、TLS、SQLite 和线程依赖。两者均使用 MaiChat/VERSION，不能从工作站 ZIP 推断其中含原生会话组件或腾讯全量接口。
+独立分发包与应用内构建复用同一份会话源码。原生 ZIP 在静态库中合入 OpenSSL、curl、SQLite，使用仓库自带 Asio 和 WebSocket++ 头文件。第三方声明附在 `LICENSE.MaiChat`，分发时保留包内的两份许可证。应用源码内的 CMake 子项目继续链接宿主现有的依赖和 `MaiIM::Sessions`，不要再链接独立包。
+
+检查 `manifest.json` 的 `session_transports` 和 `session_system_links`。此前发布的 v7.1.19 工作站 SDK 只有传输抽象，不能只按版本号判断。使用原生会话时，通过 `#include <MaiIM.h>` 访问 `MaiIM::SessionClient` 或 `maiimSessionCreate`、`maiimSessionStart`、`maiimSessionRequest` 等 C 函数。回调在传输线程执行，销毁前应从调用方线程停止。C 接口也使用 C++ 链接器。
+
+- macOS arm64 链接 `lib/libMaiIM.a -framework CoreFoundation -framework SystemConfiguration`。
+- Windows x64 链接 `lib/MaiIM.lib ws2_32.lib crypt32.lib advapi32.lib user32.lib bcrypt.lib iphlpapi.lib normaliz.lib winmm.lib`。
+
+会话直连优先尝试 QUIC，失败可回退到 TCP/TLS 或 WSS，配置 HTTP CONNECT 代理时使用 WSS。宿主需要提供可信服务地址、账号授权和 CA。工作站 v1 的 `Client::Poll`、`SendMessage` 继续由宿主执行 HTTP 请求。编入原生会话传输不会转换工作站授权、切换线路或改变收件确认语义。
+
+### 独立包回环验收
+
+下面的 Mac 命令在主仓库根目录运行。将 SDK 指向解压后的五文件目录，先准备 services/auth 已有的测试依赖。网关与客户端仅使用本机合成数据。
+
+```sh
+set -e
+SDK="$PWD/.cache/maiim-sdk/darwin-arm64"
+OUT=$(mktemp -d)
+SSL=$(sed -n 's|^OPENSSL_INCLUDE_DIR:PATH=\(.*\)/include$|\1|p' .cache/maiim-sdk/build/darwin-arm64/CMakeCache.txt)
+bash services/auth/scripts/build-maiim-quic.sh "$SSL" "$OUT"
+clang++ -std=c++17 -I"$SDK/include" MaiChat/MaiIM/tests/QuicSessionClient.cpp \
+  "$SDK/lib/libMaiIM.a" -framework CoreFoundation -framework SystemConfiguration \
+  -o "$OUT/maiim-quic-client-test"
+MAIIM_TEST_BINARY_DIR="$OUT" node --test --test-name-pattern='native QUIC delivers offline' services/auth/maiim-process-failover.test.js
+node services/auth/bench/maiim-transport.js "$OUT/maiim-quic-client-test" "$OUT/maiim-quic-gateway"
+```
 
 ## 普通聊天和工作站的增量接口
 

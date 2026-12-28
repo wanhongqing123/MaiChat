@@ -1,16 +1,25 @@
 // Local transport harness. The Node fixture simulates platform requests and
 // observes normal socket callbacks. It cannot change the destination host.
+#ifdef MAICHAT_SESSION_SYNC_TEST
 #include "../SessionClient.h"
 #include <MaiThread.h>
+void MaiThread::setCurrentName(const std::string&) {}
+#else
+// The packaged smoke client must not see the checkout or host agent headers.
+#include <MaiIM.h>
+#endif
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <mutex>
 
-void MaiThread::setCurrentName(const std::string&) {}
-
 int main(int argc,char** argv) {
+    if (argc==2 && std::string(argv[1])=="--self-test") {
+        MaiIM::SessionClient socket([](auto,const auto&){});
+        socket.stop();
+        return socket.isConnected() ? 1 : 0;
+    }
     if (argc!=5 && argc!=6) return 2;
     std::ifstream pem(argv[2]);
     std::string ca((std::istreambuf_iterator<char>(pem)),{});

@@ -20,8 +20,12 @@ def ar_fixture(target):
     # Synthetic ar member for testing the cross-platform header checks only.
     header = bytes.fromhex('cffaedfe0c0000010000000001000000' if target == 'darwin-arm64'
                            else '6486') + bytes(20) + b'maiim_create'
-    return (b'!<arch>\n' + b'test.o/'.ljust(48) + str(len(header)).encode().ljust(10)
-            + b'`\n' + header)
+    def member(name, data):
+        return name.ljust(48) + str(len(data)).encode().ljust(10) + b'`\n' + data + b'\n' * (len(data) % 2)
+
+    mac = target == 'darwin-arm64'
+    symbols = b''.join((b'_' if mac else b'') + s + b'\0' for s in sdk.REQUIRED_SYMBOLS)
+    return b'!<arch>\n' + member(b'__.SYMDEF' if mac else b'/', symbols) + member(b'test.o/', header)
 
 
 class ReleaseTest(unittest.TestCase):
@@ -74,8 +78,16 @@ class ReleaseTest(unittest.TestCase):
         header = sdk.public_header()
         self.assertNotIn(b'#include "', header)
         for symbol in [b'class MessageManager final', b'struct MessageDraft', b'char* maiim_chat_create(',
-                       b'class Client {', b'MaiIMRoute maiim_resolve_route(']:
+                       b'class Client {', b'class SessionClient final', b'MaiIMSessionHandle* maiimSessionCreate(',
+                       b'MaiIMRoute maiim_resolve_route(']:
             self.assertEqual(header.count(symbol), 1)
+
+    def test_missing_session_implementation_or_quic_blocks_release(self):
+        for target in sdk.TARGETS:
+            for symbol in [b'maiimSessionCreate', b'OSSL_QUIC_client_method', b'curl_easy_perform']:
+                data = ar_fixture(target).replace(symbol, b'X' * len(symbol))
+                with self.assertRaisesRegex(ValueError, 'incomplete native Session SDK'):
+                    sdk.check_library(data, target)
 
     def test_version_is_shared_by_both_targets_and_both_tag_forms(self):
         for target in sdk.TARGETS:

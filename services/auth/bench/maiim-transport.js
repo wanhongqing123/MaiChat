@@ -142,12 +142,18 @@ async function run() {
     const localPage={owner_slot:'windows',session_id:'room',limit:8,before:''};
     const text='live'.repeat(128);
     const sendRow=async (id,text)=>owner.request('publish',{session_id:'room',messages:[{
-      id,role:'assistant',created:1,completed:2,active:false,parts:[{id:'part_1',kind:'text',text}]}],
-      busy:true,turnId:'turn'});
+      id,turnId:id,role:'assistant',created:1,completed:2,active:false,parts:[{id:'part_1',kind:'text',text}]}],
+      busy:false,turnId:'',outcome:{ns:'mai.conversation',v:1,kind:'result',sessionId:'room',turnId:id,id,state:'completed'}});
+    // Current clients negotiate the account inbox. Wait for a committed
+    // pre-open delivery, then remove it before the isolated loss scenarios.
     await sendRow('msg_old','prior to opening');
-    assert.deepEqual((await phone.request('history',localPage)).messages,[]);
-    await phone.next('live subscription',x=>x.type==='room.update' && x.body.messages.length===0);
+    await phone.next('pre-open unread',x=>x.type==='room.unread' && x.count===1 && x.notify);
+    assert.deepEqual((await phone.request('history',localPage)).messages.map(x=>x.id),['msg_old']);
+    await phone.next('pre-open read',x=>x.type==='room.unread' && x.count===0);
 
+    await owner.request('publish',{session_id:'room',session_epoch:epoch,messages:[],removed_ids:['msg_old']});
+    await phone.next('pre-open removal',x=>x.type==='room.update' && x.body.deleted?.includes('msg_old'));
+    assert.deepEqual((await phone.request('history',localPage)).messages,[]);
     await owner.request('publish',{session_id:'room',messages:[{id:'msg_1',role:'assistant',created:1,completed:2,
       active:false,parts:[{id:'part_1',kind:'text',text}]}],busy:true,turnId:'turn'});
     await phone.next('live row',x=>x.type==='room.update' && x.body.messages[0]?.id==='msg_1');

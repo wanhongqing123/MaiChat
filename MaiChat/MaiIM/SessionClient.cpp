@@ -2,7 +2,9 @@
 #include "SessionRequests.h"
 #include "MaiSessionReplica.h"
 
+#ifndef MAIIM_STANDALONE
 #include <MaiThread.h>
+#endif
 
 #include <chrono>
 #include <condition_variable>
@@ -21,6 +23,8 @@
 #if OPENSSL_VERSION_NUMBER >= 0x30300000L && !defined(OPENSSL_NO_QUIC)
 #include "MaiSessionQuic.h"
 #define MAI_SESSION_QUIC 1
+#elif defined(MAIIM_STANDALONE)
+#error "The distributed SDK requires QUIC-enabled OpenSSL"
 #endif
 
 namespace {
@@ -276,7 +280,10 @@ struct MaiIM::SessionClient::Runtime {
     }
 
     void loop() {
+#ifndef MAIIM_STANDALONE
+        // The standalone library does not depend on the host agent runtime.
         MaiThread::setCurrentName("mai-sync-ws");
+#endif
         std::pair<std::string,std::string> selection;
         auto actions=std::make_shared<MaiSessionActions>();
         unsigned fallback = 0;

@@ -1,6 +1,6 @@
 # Native hosts supply their existing OpenSSL, SQLite, WebSocket++ and curl
 # targets. Compile the SDK sources in that toolchain, including mobile archives.
-# The lightweight Node-API package does not pull in those native dependencies.
+# StandaloneSessions.cmake packages this same implementation for binary consumers.
 if(NOT TARGET MaiIM::Sessions)
   add_library(maiim_native_sessions INTERFACE)
   add_library(MaiIM::Sessions ALIAS maiim_native_sessions)

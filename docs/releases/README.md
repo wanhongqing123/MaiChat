@@ -21,6 +21,8 @@ python MaiChat/MaiIM/build-sdk.py --target win32-x64 --tag v7.1.14
 | macOS arm64，最低 11.0 | `MaiIM-SDK-7.1.14-darwin-arm64.zip` | `MaiIM-SDK-7.1.14-darwin-arm64.zip.sha256` |
 | Windows x64，MSVC Release /MD | `MaiIM-SDK-7.1.14-win32-x64.zip` | `MaiIM-SDK-7.1.14-win32-x64.zip.sha256` |
 
+独立 SDK 必须通过 C 和 C++ 会话入口的链接测试。发布校验会检查归档索引中是否定义了原生会话、QUIC 和依赖符号。清单中的 `session_system_links` 指明消费端需链接的系统库。
+
 标准 sha256sum 文件含一行小写十六进制摘要、两个空格、ZIP 基名和 LF。ZIP 无外层目录，只含 `include/MaiIM.h`、`lib/libMaiIM.a` 或 `lib/MaiIM.lib`、`LICENSE.MaiChat`、`LICENSE.nlohmann-json` 和 `manifest.json`。SDK 和桌面应用共用 [MaiChat/VERSION](../../MaiChat/VERSION)。仅在该文件更新三段数字版本。SDK 清单的 `version` 和标签的数字部分必须一致。预发布后缀保留在 `release_tag` 和资产名。详见 [SDK 接入文档](../../MaiChat/MaiIM/README.md)。
 
 ## 2. 同一草稿接收应用及 SDK

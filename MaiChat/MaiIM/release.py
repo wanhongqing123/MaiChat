@@ -18,6 +18,18 @@ TARGETS = {'darwin-arm64': 'lib/libMaiIM.a', 'win32-x64': 'lib/MaiIM.lib'}
 COMMON = {'include/MaiIM.h': SOURCE / 'MaiIM.h', 'LICENSE.MaiChat': ROOT / 'LICENSE',
           'LICENSE.nlohmann-json': SOURCE / 'LICENSE.nlohmann-json'}
 MAX_BYTES = 64 * 1024 * 1024
+VENDOR = ROOT / 'MaiAgent/third_party'
+SESSION_LICENSES = ('openssl/LICENSE.txt', 'curl/COPYING', 'websocketpp/COPYING',
+                    'asio/asio/COPYING', 'asio/asio/LICENSE_1_0.txt')
+SYSTEM_LINKS = {
+    'darwin-arm64': ['CoreFoundation', 'SystemConfiguration'],
+    'win32-x64': ['ws2_32', 'crypt32', 'advapi32', 'user32', 'bcrypt', 'iphlpapi', 'normaliz', 'winmm'],
+}
+# Both platforms must define these symbols in their archive index. A mere
+# undefined reference in an object file does not satisfy a consumer link.
+REQUIRED_SYMBOLS = (b'maiim_create', b'maiimSessionCreate', b'maiimSessionStart', b'maiimSessionRequest',
+                    b'maiimSessionDestroy', b'OSSL_QUIC_client_method', b'SSL_new_stream',
+                    b'curl_easy_perform', b'sqlite3_open_v2')
 
 
 def public_header():
@@ -40,7 +52,16 @@ def public_header():
 
 
 def common_bytes(name):
-    return public_header() if name == 'include/MaiIM.h' else COMMON[name].read_bytes()
+    if name == 'include/MaiIM.h':
+        return public_header()
+    data = COMMON[name].read_bytes()
+    if name == 'LICENSE.MaiChat':
+        # Keep the five-file layout consumed by MaiStudio. The following
+        # notices apply to their respective bundled components only.
+        for relative in SESSION_LICENSES:
+            data += ('\n\n--- ' + relative + ' ---\n').encode() + (VENDOR / relative).read_text(encoding='utf-8').encode('utf-8')
+        data += b'\n\n--- SQLite ---\nSQLite is in the public domain. https://sqlite.org/copyright.html\n'
+    return data
 
 
 def require(ok, reason):
@@ -78,7 +99,10 @@ def revision():
     # Bind the library to the checkout actually built, even before creating a tag.
     subprocess.run(['git', 'diff', '--quiet', 'HEAD', '--', 'MaiChat/IM', 'MaiChat/MaiIM', 'MaiChat/VERSION',
                     'MaiChat/MaiChatVersion.cmake', 'LICENSE',
-                    'MaiAgent/third_party/nlohmann/json.hpp'], cwd=ROOT, check=True)
+                    'MaiChat/SessionIM/MaiSessionEvents.h', 'MaiChat/Conversation/MaiRemoteEvent.h',
+                    'MaiAgent/scripts/build-openssl-windows.ps1', 'MaiAgent/third_party/nlohmann/json.hpp',
+                    *('MaiAgent/third_party/' + name for name in ('asio','websocketpp','sqlite','curl','openssl'))],
+                   cwd=ROOT, check=True)
     return subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
 
 
@@ -87,6 +111,7 @@ def check_library(data, target):
     require(data.startswith(b'!<arch>\n'), 'invalid static archive')
     pos = 8
     objects = 0
+    missing = set(REQUIRED_SYMBOLS)
     while pos < len(data):
         header = data[pos:pos + 60]
         require(header[58:] == b'`\n', 'invalid archive member')
@@ -99,7 +124,11 @@ def check_library(data, target):
         if name.startswith(b'#1/'):
             size = int(name[3:])
             name, member = member[:size], member[size:]
-        if name in (b'/', b'//') or name.startswith(b'__.SYMDEF'):
+        if name == b'/' or name.startswith(b'__.SYMDEF'):
+            prefix = b'_' if target == 'darwin-arm64' else b''
+            missing = {s for s in missing if prefix + s + b'\0' not in member}
+            continue
+        if name == b'//':
             continue
         if target == 'darwin-arm64':
             valid = member[:8] == bytes.fromhex('cffaedfe0c000001') and member[12:16] == b'\1\0\0\0'
@@ -109,13 +138,15 @@ def check_library(data, target):
             valid = len(member) > 20 and machine == b'\x64\x86'
         require(valid, 'wrong object architecture for ' + target)
         objects += 1
-    require(objects > 0 and b'maiim_create' in data, 'missing MaiIM object code')
+    require(objects > 0, 'missing MaiIM object code')
+    require(not missing, 'incomplete native Session SDK: ' + ', '.join(s.decode() for s in sorted(missing)))
 
 
 def sdk_manifest(target, files):
     system, arch = target.split('-')
     return dict(name='MaiIM', version=host_version(), abi=1, target=target, platform=system,
                 arch=arch, header='include/MaiIM.h', library=TARGETS[target],
+                session_transports=['quic', 'tls', 'wss'], session_system_links=SYSTEM_LINKS[target],
                 source_sha256=sha((SOURCE / 'MaiIM.cpp').read_bytes()),
                 sha256={key: sha(value) for key, value in files.items()})
 
