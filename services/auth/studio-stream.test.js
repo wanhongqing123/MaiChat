@@ -98,9 +98,10 @@ test('workstation WSS round trip with original authorization and receipts',async
   await roundTrip(f,client,'wss');
   await client.request('ack',{ids:new Array(33).fill('x')},400);
   await client.request('send',{frame:{...f.input('oversize'),text:'x'.repeat(13000)}},413);
-  const expired=once(client.socket,'close');
   const next=await f.pair();
-  await expired;
+  await client.take('studio.changed');
+  await client.request('poll',{},401);
+  client.socket.close();
   const fresh=await connect(t,f.live,next.im.token);
   assert.deepEqual((await fresh.request('poll')).messages,[]);
   const closed=once(fresh.socket,'close');
@@ -125,7 +126,15 @@ if(process.env.MAIIM_TEST_BINARY_DIR) for(const mode of ['quic','tls','wss']) {
     require('node:readline').createInterface({input:child.stdout}).on('line',push);
     await take('connected');
     await take('studio.changed');
-    await roundTrip(f,{take,request:bind(data=>child.stdin.write(data+'\n'))},mode);
+    const request=bind(data=>child.stdin.write(data+'\n'));
+    await roundTrip(f,{take,request},mode);
+    // A mobile revocation has an explicit authorization outcome. A plain
+    // transport loss is not enough to decide whether the login is valid.
+    await f.api('revoke',{owner_id:host.owner_id,app_id:host.app_id,device_id:host.device_id,
+      grant_id:host.im.grant_id},f.phone);
+    assert.deepEqual(await take('studio.changed'),{type:'studio.changed'});
+    await request('poll',{},401);
+    await request('roster',{},401);
     const exited=once(child,'exit');
     child.stdin.end();
     assert.equal((await exited)[0],0);
@@ -199,6 +208,26 @@ test('native stream and legacy HTTP share one input, file grant, ACK and result 
   const result=await client.request('send',{frame:receipt});
   assert.equal((await api('maiim/send',{frame:receipt},host.im.token)).id,result.id);
   assert.equal((await api('maiim/poll',{},phone)).messages.length,1);
+});
+
+test('a renewed workstation replaces the denied socket without losing the grant',async t=>{
+  const {host,live,api,owner,input}=await fixture(t);
+  const old=await connect(t,live,host.im.token);
+  const binding={owner_id:host.owner_id,app_id:host.app_id,device_id:host.device_id,grant_id:host.im.grant_id};
+  const renewed=await api('renew',binding,host.refresh_token);
+  assert.equal(renewed.im.grant_id,host.im.grant_id);
+  assert.deepEqual(await old.take('studio.changed'),{type:'studio.changed'});
+  const {id}=await owner('send',{frame:input('pending')});
+  assert.deepEqual(await old.request('poll',{},401),{error:'Studio authorization required'});
+  await old.request('ack',{ids:[id]},401);
+  const gone=once(old.socket,'close',{signal:AbortSignal.timeout(3000)});
+  const fresh=await connect(t,live,renewed.im.token);
+  await gone;
+  assert.deepEqual((await fresh.request('poll')).messages.map(m=>m.id),[id]);
+  await fresh.request('ack',{ids:[id]});
+  await owner('send',{frame:input('following')});
+  await fresh.take('studio.changed');
+  assert.equal((await fresh.request('poll')).messages[0].frame.id,'following');
 });
 
 test('sibling grants trigger roster refresh on claim, connect, disconnect, renewal and revocation',async t=>{

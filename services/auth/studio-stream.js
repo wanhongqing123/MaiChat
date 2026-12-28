@@ -41,16 +41,32 @@ function studioStream({authorize,now,db}) {
     const route=key(accountId,loginSessionId);
     let alive=true,notifying=false,again=false,refresh=false;
     let since=now(),frames=0,queued=0;
-    let lane=Promise.resolve(),timer;
+    let lane=Promise.resolve(),timer,drain;
+    let denied=false;
     function schedule() {
       clearTimeout(timer);
+      if (!authorized()) return;
       const at=now(),deadline=retry.get(accountId,'studio:'+loginSessionId,at);
       if (deadline) timer=setTimeout(()=>{ changed(); schedule(); },deadline-at+1);
     }
     const current=()=>socket.readyState===1 && active.get(route)===entry;
+    const authorized=()=>current() && !denied;
     const terminate=()=>socket.terminate();
+    const denial={statusCode:401,body:{error:'Studio authorization required'}};
+    // A disconnect has no authentication semantics on QUIC. Wake an idle
+    // client once so it can receive a correlated 401. Only denial responses
+    // are allowed during this fixed drain, including for in-flight requests.
+    function deny(wakeClient) {
+      if (!authorized()) return;
+      denied=true;
+      clearTimeout(timer);
+      clearTimeout(expiry);
+      clearInterval(heartbeat);
+      drain=setTimeout(terminate,5000);
+      if (wakeClient && !send(socket,{type:'studio.changed'})) terminate();
+    }
     async function changed(roster=false) {
-      if (!current()) return;
+      if (!authorized()) return;
       refresh ||= roster;
       if (notifying) { again=true;return; }
       notifying=true;
@@ -58,9 +74,9 @@ function studioStream({authorize,now,db}) {
         do {
           again=false;
           const renewed=await identify(headers);
-          if (!current()) return;
+          if (!authorized()) return;
           if (!renewed || renewed.accountId!==accountId || renewed.loginSessionId!==loginSessionId ||
-              renewed.device!==principal.device) return terminate();
+              renewed.device!==principal.device) return deny(true);
           const hint=refresh?{type:'studio.changed',roster:true}:{type:'studio.changed'};
           refresh=false;
           if (!send(socket,hint)) return terminate();
@@ -72,7 +88,7 @@ function studioStream({authorize,now,db}) {
     const previous=active.get(route);
     active.set(route,entry);
     previous?.terminate();
-    const expiry=setTimeout(terminate,Math.max(1,principal.expires-now()));
+    const expiry=setTimeout(()=>deny(true),Math.max(1,principal.expires-now()));
     const heartbeat=setInterval(()=>{
       if (!current() || !alive) return terminate();
       alive=false;
@@ -81,6 +97,7 @@ function studioStream({authorize,now,db}) {
     socket.on('pong',()=>{alive=true;});
     socket.on('error',terminate);
     socket.once('close',()=>{
+      clearTimeout(drain);
       clearTimeout(expiry);
       clearTimeout(timer);
       clearInterval(heartbeat);
@@ -106,18 +123,20 @@ function studioStream({authorize,now,db}) {
       lane=lane.then(async()=>{
         if (!current()) return;
         let response;
-        if (Buffer.byteLength(JSON.stringify(body))>budget(action))
+        if (denied) response=denial;
+        else if (Buffer.byteLength(JSON.stringify(body))>budget(action))
           response={statusCode:413,body:{error:'Request is too large'}};
         else {
-          try { response=await handle(action,body,headers,{principal,current}); }
+          try { response=await handle(action,body,headers,{principal,current:authorized}); }
           catch (error) {
             response={statusCode:error?.code==='AUTH_UNAVAILABLE'?503:500,body:{error:'Studio service unavailable'}};
           }
         }
         if (!current()) return;
+        if (response.statusCode===401) deny(false);
+        if (denied) response=denial;
         if (!send(socket,{type:'response',id,status:response.statusCode,body:response.body})) return terminate();
         if (response.statusCode===200 && ['ack','defer'].includes(action)) schedule();
-        if (response.statusCode===401) socket.close(1008,'Studio authorization expired');
       }).catch(terminate).finally(()=>{--queued;});
     });
     schedule();

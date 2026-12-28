@@ -29,3 +29,11 @@
 3. 使用解压库编译的客户端和两种本地网关分别运行 studio-stream.test.js，均为 8/8。生产协议网关配置 MAIIM_TEST_BINARY_DIR 后在 services/auth 运行 node --test，429/429。部署候选模块另在本机以两个独立内存库和真实路由复核扫码、名录、文字、确认、回复、历史及撤销。
 4. Mac 使用 MaiStudio f823a86e7 的独立副本、解压 SDK 和真实 Node 桥运行 test-studio-session.mjs 的 quic、wss、proxy 场景，工作站消息 HTTP 调用为零。覆盖空闲、首拉、重投、409、名录、证书拒绝和断线重连。Windows 协作者回报同源 SDK 两轮 CTest 6/6，原生 QUIC、WSS、代理和 TCP/TLS 4/4，QUIC 场景 11 项走 UDP。
 5. 上述测试为自有隔离环境，不能代替生产部署、生产链路验证及两端发行包验收。未用真实会话或用户令牌进行联调。
+
+## 12 月 29 日 01:35 至 01:39，已连接工作站撤销回归
+
+在 e977c0a00 的隔离环境扫码并完成一轮收发，从手机撤销工作站授权。预期工作站能收到明确的授权失败。Mac 使用上述冻结 SDK 和原生 QUIC 客户端复现等待 studio.changed 超时。原实现复核授权为空后直接断开，桌面看到的结果和网络中断相同。
+
+修复后立即禁用该连接的业务访问，取消重投和心跳。服务端主动发现失效时仅唤醒一次，最多 5 秒内允许原请求取得 401，后续请求不延长时限。账号服务不可用仍按服务故障处理。短令牌换代时保留有效授权的未确认投递，旧连接不能领取或确认，新连接可直接接管。
+
+在 services/auth 设置 MAIIM_TEST_BINARY_DIR 后执行 node --test，430/430。QUIC、TLS 和 WSS 撤销后 poll 与 roster 均返回 401。Mac 上另用 MAIIM_LOCAL_FIXTURE 网关执行 studio-stream.test.js，9/9。服务复验独立于 MaiStudio 发行包和线上部署，SDK 保持 b1f34d2c。
