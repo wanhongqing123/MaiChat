@@ -55,7 +55,7 @@ struct StudioDirectory: Decodable, Sendable {
 }
 
 // Account-only text. These projections never enter Saved, the task index,
-// the live grant roster, unread counters or command detail lookup.
+// the live grant roster or command detail lookup. Read markers are separate.
 struct StudioHistory: Decodable, Sendable {
     struct Source: Decodable, Equatable, Sendable {
         let deviceId, imUserId, grantId, deviceName, platform: String
@@ -184,12 +184,63 @@ final class StudioInbox: ObservableObject {
         var error: String?
     }
     private var historyRows: [String:(StudioHistory.Row,UUID)] = [:]
+    // Store only the hashed item identity and its original expiry. Receipts
+    // may arrive out of order, so a global read cursor would lose late replies.
+    private var readHistory: [String:Int64] = [:]
+    private var readHistoryURL: URL? {
+        guard !owner.isEmpty, !human.isEmpty else { return nil }
+        return storageRoot?.appendingPathComponent("read-" + key([owner,human]) + ".json")
+    }
+    private func saveReadHistory() {
+        guard let file = readHistoryURL else { return }
+        do {
+            try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+            try JSONEncoder().encode(readHistory).write(to:file,options:.atomic)
+        } catch { storageError = "工作站已读状态未保存。" }
+    }
+
+    // A single answer may span multiple paragraphs. Count its turn once,
+    // independently of ordinary phone inputs, and never count a replay.
+    private func updateHistoryUnread(now: Int64? = nil) {
+        var changed = false
+        if let now {
+            let count = readHistory.count
+            readHistory = readHistory.filter { $0.value > now }
+            changed = count != readHistory.count
+        }
+        var pending = [Address:Set<String>]()
+        for (id,pair) in historyRows where readHistory[id] == nil {
+            let row = pair.0
+            if let peer = devices.first(where: { $0.id == row.deviceId }),
+               peer.imUserId != row.imUserId || (peer.active && peer.grantId != row.grantId) { continue }
+            let address = Address(device:row.deviceId,session:row.session)
+            if address == visible {
+                readHistory[id] = row.expires
+                changed = true
+            } else {
+                pending[address,default:[]].insert(row.turnId)
+            }
+        }
+        if changed { saveReadHistory() }
+        historyUnread = pending.mapValues(\.count)
+        publishUnread()
+    }
+
+    private var historyUnread: [Address:Int] = [:]
+    private var mailUnread: [Address:Int] = [:] { didSet { publishUnread() } }
+    private func publishUnread() {
+        let merged = mailUnread.merging(historyUnread,uniquingKeysWith:+)
+        if merged != unread { unread = merged }
+    }
+
     @Published private(set) var sources: [String:StudioHistory.Source] = [:]
     private(set) var historyCursor: Int64 = 0
     var revokeLogin: (@MainActor (StudioHistory.Source) async throws -> Void)?
 
     func clearPublicHistory() {
         historyRows = [:]
+        historyUnread = [:]
+        publishUnread()
         historyCursor = 0
         sources = [:]
     }
@@ -221,7 +272,10 @@ final class StudioInbox: ObservableObject {
             if historyRows[id] == nil { historyRows[id] = (row, UUID()) }
         }
         historyCursor = page.next
-        if before != historyRows.count || sources != fresh || !page.rows.isEmpty { sources = fresh }
+        if before != historyRows.count || sources != fresh || !page.rows.isEmpty || after == 0 {
+            sources = fresh
+            updateHistoryUnread(now:page.now)
+        }
     }
 
     // Offline directory entries are display-only, including when the
@@ -341,6 +395,9 @@ final class StudioInbox: ObservableObject {
         reset()
         self.owner = owner
         human = login
+        if let file = readHistoryURL, let data = try? Data(contentsOf:file) {
+            readHistory = (try? JSONDecoder().decode([String:Int64].self,from:data)) ?? [:]
+        }
         guard let url = indexURL, FileManager.default.fileExists(atPath: url.path) else { return }
         do {
             let cached = try JSONDecoder().decode([StudioRoster.Device].self, from: Data(contentsOf: url))
@@ -379,7 +436,7 @@ final class StudioInbox: ObservableObject {
                 return row
             }
         }
-        for (addr, value) in saved.unread where addr.device == peer.id { unread[addr] = value }
+        for (addr, value) in saved.unread where addr.device == peer.id { mailUnread[addr] = value }
         for (addr, value) in saved.drafts where addr.device == peer.id { drafts[addr] = value }
         for (addr, value) in saved.seen where addr.device == peer.id { seen[addr] = value }
     }
@@ -394,7 +451,7 @@ final class StudioInbox: ObservableObject {
             values.isExcludedFromBackup = true
             try root.setResourceValues(values)
             let state = Saved(authorization: authorizations[id], titles: sessions[id] ?? [:], turns: turns.filter { $0.key.device == id },
-                              unread: unread.filter { $0.key.device == id }, seen: seen.filter { $0.key.device == id },
+                              unread: mailUnread.filter { $0.key.device == id }, seen: seen.filter { $0.key.device == id },
                               drafts: drafts.filter { $0.key.device == id })
             let encoder = JSONEncoder()
             encoder.userInfo[StudioFile.storageKey] = root
@@ -418,6 +475,7 @@ final class StudioInbox: ObservableObject {
     func reset() {
         generation = UUID()
         clearPublicHistory()
+        readHistory = [:]
         human = ""
         owner = ""
         storageError = nil
@@ -429,7 +487,7 @@ final class StudioInbox: ObservableObject {
         devices = []
         sessions = [:]
         turns = [:]
-        unread = [:]
+        mailUnread = [:]
         errors = [:]
         catalogs = [:]
         seen = [:]
@@ -459,7 +517,7 @@ final class StudioInbox: ObservableObject {
             turns = turns.filter { $0.key.device != old.id }
             drafts = drafts.filter { $0.key.device != old.id }
             seen = seen.filter { $0.key.device != old.id }
-            unread = unread.filter { $0.key.device != old.id }
+            mailUnread = mailUnread.filter { $0.key.device != old.id }
         }
         for peer in current {
             let old = previous.first { $0.id == peer.id && $0.imUserId == peer.imUserId }
@@ -497,7 +555,10 @@ final class StudioInbox: ObservableObject {
             !current.contains { $0.id == old.id || $0.imUserId == old.imUserId } && sessions[old.id] != nil
         }.map(\.offline)
         devices = current + offline
-        if devices != previous { saveDeviceIndex() }
+        if devices != previous {
+            updateHistoryUnread()
+            saveDeviceIndex()
+        }
         for id in refresh {
             save(id)
             if send != nil { list(id) }
@@ -557,7 +618,7 @@ final class StudioInbox: ObservableObject {
             saveDeviceIndex()
         }
         directoryVersions[id] = entry.revision
-        unread = unread.filter { $0.key.device != id || entry.titles[$0.key.session] != nil }
+        mailUnread = mailUnread.filter { $0.key.device != id || entry.titles[$0.key.session] != nil }
         sessions[id] = entry.titles
         errors[id] = nil
         save(id)
@@ -602,7 +663,10 @@ final class StudioInbox: ObservableObject {
 
     func reading(_ address: Address?) {
         visible = address
-        if let address { unread[address] = nil; save(address.device) }
+        if let address {
+            updateHistoryUnread()
+            if mailUnread.removeValue(forKey:address) != nil { save(address.device) }
+        }
     }
 
     struct Friend: Identifiable {
@@ -731,7 +795,7 @@ final class StudioInbox: ObservableObject {
         // transaction, before acknowledging, instead of staging a second copy.
         turns[a]?[index].attachments.append(SharedFile(id: f.id, text: f.text, info: envelope.attachment,
                                                        file: cached, retry: download))
-        if visible != a { unread[a, default: 0] += 1 }
+        if visible != a { mailUnread[a, default: 0] += 1 }
         save(a.device)
         if cached == nil { fetch(a, id: f.id) }
     }
@@ -826,7 +890,7 @@ final class StudioInbox: ObservableObject {
             guard let catalog = catalogs[a.device], catalog.id == frame.replyTo else { return }
             if frame.kind == "end" {
                 // 只有当前请求的完整目录可以撤下已删除会话和对应未读。
-                unread = unread.filter { $0.key.device != a.device || catalog.entries[$0.key.session] != nil }
+                mailUnread = mailUnread.filter { $0.key.device != a.device || catalog.entries[$0.key.session] != nil }
                 sessions[a.device] = catalog.entries
                 catalogs[a.device] = nil
             } else {
@@ -838,7 +902,7 @@ final class StudioInbox: ObservableObject {
                data["messageVersion"] != nil {
                 guard var turn = turns[a]?[index], let complete = turn.mergeCommentary(frame.text, from: a) else { return }
                 turns[a]?[index] = turn
-                if complete && visible != a { unread[a, default: 0] += 1 }
+                if complete && visible != a { mailUnread[a, default: 0] += 1 }
                 seen[a,default:[]].insert(frame.id)
                 save(a.device)
                 return
@@ -864,7 +928,7 @@ final class StudioInbox: ObservableObject {
                 if long { turns[a]?[index].longResultID = String(frame.id.dropFirst(4)) }
                 turns[a]?[index].response = frame.text
                 turns[a]?[index].status = frame.kind == "result" ? "已完成" : "失败"
-                if !long && visible != a { unread[a, default: 0] += 1 }
+                if !long && visible != a { mailUnread[a, default: 0] += 1 }
             default: return
             }
         }

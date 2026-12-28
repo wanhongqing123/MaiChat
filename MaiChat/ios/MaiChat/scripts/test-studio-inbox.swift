@@ -12,7 +12,9 @@ struct RemoteIMVoiceRecording: Sendable {
 @MainActor
 struct StudioInboxTest {
     static func publicHistory() throws {
-        let inbox = StudioInbox()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let inbox = StudioInbox(storageRoot:folder)
         let source = StudioHistory.Source(deviceId:"pc", imUserId:"ms_host", grantId:"original",
             deviceName:"Mac", platform:"mac", persistent:true)
         func row(_ seq: Int64, _ text: String) -> StudioHistory.Row {
@@ -29,18 +31,37 @@ struct StudioInboxTest {
             struct Test: Decodable { let expected: [String] }
             expected = try JSONDecoder().decode(Test.self,from:data).expected
         }
-        for _ in 0..<2 {
+        for attempt in 0..<2 {
             inbox.openHistory(owner:page.ownerId,login:page.human)
             try inbox.acceptHistory(page,after:0)
             try inbox.acceptHistory(page,after:page.next)
             let history = inbox.displayTurns.values.flatMap { $0 }
             precondition(history.flatMap { $0.publicReplies.map { $0.1 } } == expected)
             precondition(history.allSatisfy { $0.standalone && $0.input.isEmpty && $0.toolCards.isEmpty })
-            precondition(inbox.turns.isEmpty && inbox.unread.isEmpty && inbox.devices.isEmpty)
+            precondition(inbox.turns.isEmpty && inbox.devices.isEmpty)
+            let address = try require(inbox.displayTurns.keys.first)
+            let count = Set(page.rows.map(\.turnId)).count
+            precondition((inbox.unread[address] ?? 0) == (attempt == 0 ? count : 0))
+            inbox.reading(address)
+            precondition(inbox.unread.isEmpty)
+            inbox.reading(nil)
+            try inbox.acceptHistory(page,after:page.next)
+            precondition(inbox.unread.isEmpty)
+            if page.ownerId == "account" && attempt == 0 {
+                let later = StudioHistory(ownerId:"account",human:"phone",sources:[source],rows:[row(3,"late")],
+                    next:page.next,now:page.now,more:false)
+                try inbox.acceptHistory(later,after:page.next)
+                precondition(inbox.unread[address] == 1)
+                inbox.reading(address)
+                try inbox.acceptHistory(.init(ownerId:"account",human:"phone",sources:[source],rows:[row(4,"open")],
+                    next:page.next,now:page.now,more:false),after:page.next)
+                precondition(inbox.unread.isEmpty)
+                inbox.reading(nil)
+            }
             precondition(inbox.friends.count == 1 && !inbox.friends[0].device.active)
             try inbox.acceptHistory(.init(ownerId:page.ownerId,human:page.human,sources:[],rows:page.rows,
                 next:page.next,now:page.now,more:false),after:page.next)
-            precondition(inbox.displayTurns.isEmpty)
+            precondition(inbox.displayTurns.isEmpty && inbox.unread.isEmpty)
             inbox.reset()
         }
         inbox.openHistory(owner:"other",login:page.human)

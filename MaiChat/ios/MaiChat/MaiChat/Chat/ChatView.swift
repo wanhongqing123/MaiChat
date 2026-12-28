@@ -1298,7 +1298,7 @@ private struct ConversationListView: View {
 
     private func studioButton(_ item: StudioRecent) -> some View {
         Button {
-            guard studio.devices.contains(where: { $0.sameInstallation(item.device) }) else { return }
+            guard studio.displayDevices.contains(where: { $0.sameInstallation(item.device) }) else { return }
             pendingPreviewOpen = nil
             searchTargetMessageID = nil
             openStudio(item)

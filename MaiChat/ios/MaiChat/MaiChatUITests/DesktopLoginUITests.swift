@@ -292,7 +292,14 @@ final class DesktopLoginUITests: XCTestCase {
         }
         app.launch()
         defer { app.terminate() }
+        func captureDirectory(_ name: String) {
+            let row = app.buttons["studio-session-fixture"]
+            XCTAssertTrue(row.waitForExistence(timeout:10))
+            let image = XCTAttachment(screenshot:app.screenshot())
+            image.name=name;image.lifetime = .keepAlways;add(image)
+        }
         tap("studio-friend-"+device)
+        captureDirectory("studio-public-unread")
         tap("studio-session-fixture")
         let matches=app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS %@",text))
         XCTAssertTrue(matches.firstMatch.waitForExistence(timeout:10))
@@ -301,6 +308,7 @@ final class DesktopLoginUITests: XCTestCase {
         app.terminate()
         app.launch()
         tap("studio-friend-"+device)
+        captureDirectory("studio-public-after-relaunch")
         tap("退出这台电脑的 MaiStudio")
         tap("取消")
         tap("退出这台电脑的 MaiStudio")
