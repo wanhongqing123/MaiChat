@@ -27,6 +27,7 @@ final class InstalledWorkstationChannel: WorkstationChannel {
     private var identity: () -> WorkstationAccount? = { nil }
     private var connected: () -> Bool = { false }
     private var studioPollTask: Task<Void, Never>?
+    private var historyTask: Task<Void,Never>?
     private var refreshID: UInt64 = 0
 
     init(client: RemoteIMClient, account: MaiChatAuthClient, inbox: StudioInbox,
@@ -40,6 +41,16 @@ final class InstalledWorkstationChannel: WorkstationChannel {
     func subscribe(identity: @escaping () -> WorkstationAccount?, connected: @escaping () -> Bool) {
         self.identity = identity
         self.connected = connected
+        studioInbox.revokeLogin = { [weak self] source in
+            guard let self, let context = self.identity(), self.studioInbox.sources[source.deviceId] == source
+            else { throw CancellationError() }
+            try await self.accountAuth.revokeStudio(owner: context.owner, source: source)
+            guard self.identity() == context else { throw CancellationError() }
+            self.historyTask?.cancel()
+            self.studioInbox.clearPublicHistory()
+            self.startHistory(context)
+            try? await self.refresh()
+        }
         studioInbox.readCommand = { [weak self] target in
             guard let self, let context = self.identity(), self.pin != "tencent" else { throw CancellationError() }
             let result = try await self.accountAuth.studioCommandDetail(target)
@@ -111,14 +122,39 @@ final class InstalledWorkstationChannel: WorkstationChannel {
 
     func stop() {
         refreshID &+= 1
+        historyTask?.cancel()
+        historyTask = nil
+        studioInbox.clearPublicHistory()
         studioPollTask?.cancel()
         studioPollTask = nil
+    }
+
+    // Independent from the active roster: an owner may have no online hosts.
+    private func startHistory(_ context: WorkstationAccount) {
+        guard pin != "tencent" else { return }
+        historyTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                var delay = 5
+                if let self, self.identity() == context, UIApplication.shared.applicationState == .active {
+                    do {
+                        let after = self.studioInbox.historyCursor
+                        let page = try await self.accountAuth.studioHistory(after: after)
+                        guard !Task.isCancelled, self.identity() == context else { return }
+                        try self.studioInbox.acceptHistory(page, after: after)
+                        if page.more { continue }
+                        if page.sources.isEmpty { delay = 30 }
+                    } catch { delay = 30 }
+                }
+                try? await Task.sleep(for: .seconds(delay))
+            }
+        }
     }
 
     // 一个账号共用一个轮询器。逐条保存，成功集合确认，暂失败集合独立延期。
     func start() {
         guard studioPollTask == nil, let context = identity() else { return }
         studioInbox.openHistory(owner: context.owner, login: context.login)
+        startHistory(context)
         // Let the negotiated session channel deliver the first directory. Only
         // fall back to HTTP when it did not arrive, without blocking the roster.
         Task { [weak self] in

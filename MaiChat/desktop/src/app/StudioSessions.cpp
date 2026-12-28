@@ -93,6 +93,10 @@ void StudioSessions::configure(QString owner, QString human, Loader loader) {
     human_ = human;
     pending_.clear();
     snapshots_.clear();
+    history_.clear();
+    sources_.clear();
+    publicRooms_.clear();
+    historyCursor_ = 0;
     titleRefreshQueued_ = false;
     devices_.clear();
     rooms_.clear();
@@ -108,6 +112,8 @@ void StudioSessions::configure(QString owner, QString human, Loader loader) {
         if (!QDir().mkpath(root_)) root_.clear();
     }
     channel_->configure(owner, human, root_.isEmpty() ? Loader{} : std::move(loader));
+    if (!root_.isEmpty() && relay_ && qEnvironmentVariable("MAICHAT_STUDIO_TRANSPORT") != "tencent")
+        QTimer::singleShot(0,this,[this,epoch=generation_]{ if (epoch==generation_) requestHistory(); });
 }
 
 bool StudioSessions::active(const QString& device) const {
@@ -121,7 +127,8 @@ QString StudioSessions::key(const QString& device, const QString& session) const
 }
 // Listing a cached installation never makes it eligible for send, receive or file transfer.
 bool StudioSessions::listed(const QString& id) const {
-    return active(id) || (devices_.contains(id) && snapshots_.contains(id) &&
+    return active(id) || (sources_.contains(id) && devices_.contains(id) &&
+        sources_.value(id)["imUserId"] == devices_.value(id).im) || (devices_.contains(id) && snapshots_.contains(id) &&
         devices_.value(id).im == snapshots_.value(id)["imUserId"].toString());
 }
 
@@ -216,6 +223,107 @@ void StudioSessions::prepareRoom(const QString& device, const QString& session) 
     });
 }
 
+// History is an account projection. Never pass it to receive(), receipt
+// processing, command lookup or persist(). Each page reattests its sources.
+void StudioSessions::requestHistory() {
+    if (!relay_ || root_.isEmpty()) return;
+    relay_("history", {{"after",historyCursor_}}, [self=QPointer<StudioSessions>(this),epoch=generation_]
+           (int status, QJsonObject page) {
+        if (!self || self->generation_!=epoch) return;
+        int delay=30000;
+        const auto next=page["next"].toInteger(-1);
+        if (status==200 && page["ownerId"]==self->owner_ && page["human"]==self->human_ &&
+            page["sources"].isArray() && page["rows"].isArray() && next>=self->historyCursor_ &&
+            page["now"].toInteger()>0) {
+            QMap<QString,QJsonObject> sources;
+            for (const auto item:page["sources"].toArray()) {
+                const auto source=item.toObject();
+                const auto id=source["deviceId"].toString(), im=source["imUserId"].toString();
+                if (validId(id) && validId(im) && im!=self->human_ && validId(source["grantId"].toString()))
+                    sources.insert(id,source);
+            }
+            const auto allowed=[&](const QJsonObject& row) {
+                const auto source=sources.value(row["deviceId"].toString());
+                return !source.isEmpty() && source["grantId"]==row["grantId"] &&
+                    source["imUserId"]==row["imUserId"] && row["expires"].toInteger()>page["now"].toInteger();
+            };
+            bool dirty=sources!=self->sources_;
+            self->sources_=sources;
+            for (auto it=self->history_.begin();it!=self->history_.end();) {
+                if (!allowed(it.value())) { dirty=true; it=self->history_.erase(it); }
+                else ++it;
+            }
+            for (const auto item:page["rows"].toArray()) {
+                auto row=item.toObject();
+                if (!allowed(row) || !validId(row["session"].toString()) || row["session"]=="catalog" ||
+                    !row["turnId"].toString().startsWith("desktop-") || row["text"].toString().isEmpty()) continue;
+                const auto id=digest(row["deviceId"].toString()+"/"+row["grantId"].toString()+"/"+
+                    row["session"].toString()+"/"+row["turnId"].toString()+"/"+row["itemId"].toString());
+                if (self->history_.contains(id)) continue;
+                row["id"]="public-"+id;
+                self->history_.insert(id,row);
+                dirty=true;
+            }
+            delay=page["more"].toBool() && next>self->historyCursor_ ? 0 : sources.isEmpty() ? 30000 : 5000;
+            self->historyCursor_=next;
+            if (dirty) {
+                self->projectHistory();
+                emit self->changed();
+            }
+        }
+        if (self) QTimer::singleShot(delay,self,[self,epoch]{ if (self && self->generation_==epoch) self->requestHistory(); });
+    });
+}
+
+void StudioSessions::projectHistory() {
+    publicRooms_.clear();
+    auto ordered=history_.values();
+    std::sort(ordered.begin(),ordered.end(),[](const auto& a,const auto& b){
+        return a["position"]==b["position"] ? a["seq"].toInteger()<b["seq"].toInteger()
+                                             : a["position"].toInteger()<b["position"].toInteger();
+    });
+    for (const auto& r:ordered) {
+        const auto id=r["deviceId"].toString(), im=r["imUserId"].toString(), session=r["session"].toString();
+        const auto source=sources_.value(id);
+        if (!devices_.contains(id)) {
+            // A placeholder can only be used for display, never for a send.
+            devices_.insert(id,{source["deviceName"].toString(),im,source["platform"].toString(),0,{}});
+        }
+        const auto device=devices_.value(id);
+        if (im!=device.im || (active(id) && device.grant!=r["grantId"].toString())) continue;
+        auto& room=publicRooms_[key(id,session)];
+        room["im"]=im;
+        room["device"]=id;
+        room["session"]=session;
+        auto rows=room["rows"].toArray();
+        rows.append(QJsonObject{{"id",r["id"]},{"text",r["text"]},{"time",r["created"]}});
+        room["rows"]=rows;
+    }
+    if (!rooms_.contains(selected_) && !publicRooms_.contains(selected_)) selected_.clear();
+}
+
+// Merge only at presentation time. No synthetic input or task state is
+// needed even when the original workstation has no live catalog.
+QMap<QString,QJsonObject> StudioSessions::displayRooms() const {
+    auto result=rooms_;
+    for (auto it=publicRooms_.cbegin();it!=publicRooms_.cend();++it) {
+        if (!result.contains(it.key())) {
+            result.insert(it.key(),it.value());
+            continue;
+        }
+        auto& room=result[it.key()];
+        auto rows=room["rows"].toArray();
+        for (const auto row:it.value()["rows"].toArray()) {
+            const auto time=row.toObject()["time"].toInteger();
+            int i=rows.size();
+            while (i && rows.at(i-1).toObject()["time"].toInteger()>time) --i;
+            rows.insert(i,row);
+        }
+        room["rows"]=rows;
+    }
+    return result;
+}
+
 void StudioSessions::requestDirectory() {
     if (!relay_ || owner_.isEmpty() || human_.isEmpty() ||
         qEnvironmentVariable("MAICHAT_STUDIO_TRANSPORT") == "tencent") return;
@@ -293,8 +401,7 @@ void StudioSessions::updateRoster(const WorkstationChannel::Roster& fresh, const
         else
             ++it;
     }
-    if (!rooms_.contains(selected_))
-        selected_.clear();
+    projectHistory();
     if (!listed(device_))
         device_.clear();
     for (const auto& path : QDir(root_).entryList({"*.json"}, QDir::Files | QDir::NoSymLinks))
@@ -422,7 +529,8 @@ QList<StudioSessions::Item> StudioSessions::entries() const {
     QList<Item> result;
     if (!listed(device_))
         return result;
-    for (auto it = rooms_.cbegin(); it != rooms_.cend(); ++it) {
+    const auto visible = displayRooms();
+    for (auto it = visible.cbegin(); it != visible.cend(); ++it) {
         const auto& r = it.value();
         if (r["device"] != device_ || (r["archived"].toBool() && r["rows"].toArray().isEmpty() && r["draft"].toObject().isEmpty()))
             continue;
@@ -443,7 +551,8 @@ QList<StudioSessions::Recent> StudioSessions::recent() const {
     QMap<QString, Friend> available;
     for (const auto& device : friends({})) available.insert(device.device, device);
     QList<Recent> result;
-    for (auto it = rooms_.cbegin(); it != rooms_.cend(); ++it) {
+    const auto visible = displayRooms();
+    for (auto it = visible.cbegin(); it != visible.cend(); ++it) {
         const auto& room = it.value();
         const auto id = room["device"].toString();
         const auto rows = room["rows"].toArray();
@@ -465,13 +574,13 @@ int StudioSessions::unread() const {
     return count;
 }
 QString StudioSessions::title() const {
-    return selected_.isEmpty() ? devices_.value(device_).name : displayTitle(rooms_.value(selected_));
+    return selected_.isEmpty() ? devices_.value(device_).name : displayTitle(displayRooms().value(selected_));
 }
 bool StudioSessions::select(const QString& k, const QString& recentDevice) {
     // A recent row already identifies a local room. Validate its installation
     // and grant before switching, without opening or fetching the directory.
     const auto device = recentDevice.isEmpty() ? device_ : recentDevice;
-    const auto room = rooms_.value(k);
+    const auto room = displayRooms().value(k);
     if (!listed(device) || room["device"] != device || k != key(device, room["session"].toString()))
         return false;
     if (!recentDevice.isEmpty()) {
@@ -603,7 +712,7 @@ QList<RemoteIMMessage> StudioSessions::messages() const {
     static const QMap<QString, QString> attention{
         {"approval", tr("请在电脑审批")}, {"question", tr("请在电脑回答")},
         {"failed", tr("发送失败")}, {"unknown", tr("发送结果未知")}};
-    for (const auto& entry : rooms_.value(selected_)["rows"].toArray()) {
+    for (const auto& entry : displayRooms().value(selected_)["rows"].toArray()) {
         const auto r = entry.toObject();
         RemoteIMMessage m;
         const bool out = r["out"].toBool();

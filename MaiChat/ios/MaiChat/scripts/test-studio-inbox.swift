@@ -11,7 +11,45 @@ struct RemoteIMVoiceRecording: Sendable {
 @main
 @MainActor
 struct StudioInboxTest {
+    static func publicHistory() throws {
+        let inbox = StudioInbox()
+        let source = StudioHistory.Source(deviceId:"pc", imUserId:"ms_host", grantId:"original",
+            deviceName:"Mac", platform:"mac", persistent:true)
+        func row(_ seq: Int64, _ text: String) -> StudioHistory.Row {
+            .init(deviceId:"pc", imUserId:"ms_host", grantId:"original", session:"room",
+                turnId:"desktop-12345678-1234-4abc-8def-123456789abc", itemId:String(seq), text:text,
+                position:1, seq:seq, created:1, expires:200)
+        }
+        var page = StudioHistory(ownerId:"account", human:"phone", sources:[source],
+            rows:[row(2,"second"),row(1,"first"),row(2,"second")], next:3, now:100, more:false)
+        var expected = ["first","second"]
+        if let path = ProcessInfo.processInfo.environment["STUDIO_PUBLIC_PAGE"] {
+            let data = try Data(contentsOf: URL(fileURLWithPath:path))
+            page = try JSONDecoder().decode(StudioHistory.self,from:data)
+            struct Test: Decodable { let expected: [String] }
+            expected = try JSONDecoder().decode(Test.self,from:data).expected
+        }
+        for _ in 0..<2 {
+            inbox.openHistory(owner:page.ownerId,login:page.human)
+            try inbox.acceptHistory(page,after:0)
+            try inbox.acceptHistory(page,after:page.next)
+            let history = inbox.displayTurns.values.flatMap { $0 }
+            precondition(history.flatMap { $0.publicReplies.map { $0.1 } } == expected)
+            precondition(history.allSatisfy { $0.standalone && $0.input.isEmpty && $0.toolCards.isEmpty })
+            precondition(inbox.turns.isEmpty && inbox.unread.isEmpty && inbox.devices.isEmpty)
+            precondition(inbox.friends.count == 1 && !inbox.friends[0].device.active)
+            try inbox.acceptHistory(.init(ownerId:page.ownerId,human:page.human,sources:[],rows:page.rows,
+                next:page.next,now:page.now,more:false),after:page.next)
+            precondition(inbox.displayTurns.isEmpty)
+            inbox.reset()
+        }
+        inbox.openHistory(owner:"other",login:page.human)
+        do { try inbox.acceptHistory(page,after:0); preconditionFailure() }
+        catch is StudioSessionFrame.InvalidFrame {}
+    }
+
     static func main() async throws {
+        try publicHistory()
         typealias Frame = StudioSessionFrame
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

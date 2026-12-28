@@ -711,7 +711,27 @@ actor MaiChatAuthClient {
 
     private struct LegacyStudioEndpoint: Error {}
 
-    // 工作站未登录时只能向账号自己的待发箱投递，不能复用过期的 grant。
+    func studioHistory(after: Int64) async throws -> StudioHistory {
+        let version = sessionVersion
+        let token = try await currentAccessToken()
+        guard version == sessionVersion else { throw CancellationError() }
+        let result: StudioHistory = try await request("auth/studio/maiim/history", method: "POST",
+            body: ["after":after], bearer:token)
+        guard version == sessionVersion else { throw CancellationError() }
+        return result
+    }
+
+    func revokeStudio(owner: String, source: StudioHistory.Source) async throws {
+        struct Reply: Decodable, Sendable { let ok: Bool }
+        let version = sessionVersion
+        let token = try await currentAccessToken()
+        guard version == sessionVersion else { throw CancellationError() }
+        let reply: Reply = try await request("auth/studio/revoke", method:"POST", body:[
+            "app_id":"maistudio", "owner_id":owner, "device_id":source.deviceId, "grant_id":source.grantId
+        ], bearer:token)
+        guard version == sessionVersion, reply.ok else { throw CancellationError() }
+    }
+
     func studioCommandDetail(_ target: StudioCommandTarget) async throws -> StudioCommandDetail {
         let version = sessionVersion
         let token = try await currentAccessToken()
@@ -733,6 +753,7 @@ actor MaiChatAuthClient {
         return result
     }
 
+    // 离线投递只能走账号待发箱，不能复用过期授权。
     func queueStudioInput(_ frame: StudioSessionFrame, installation: String, file: StudioFile?) async throws -> Int64 {
         struct Accepted: Decodable, Sendable { let expires: Int64 }
         struct Upload: Decodable, Sendable { let fileId: String; let uploadUrl: String }

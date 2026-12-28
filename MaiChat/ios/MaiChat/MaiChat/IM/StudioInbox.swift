@@ -54,6 +54,24 @@ struct StudioDirectory: Decodable, Sendable {
     let studios: [Entry]
 }
 
+// Account-only text. These projections never enter Saved, the task index,
+// the live grant roster, unread counters or command detail lookup.
+struct StudioHistory: Decodable, Sendable {
+    struct Source: Decodable, Equatable, Sendable {
+        let deviceId, imUserId, grantId, deviceName, platform: String
+        let persistent: Bool
+    }
+    struct Row: Decodable, Sendable {
+        let deviceId, imUserId, grantId, session, turnId, itemId, text: String
+        let position, seq, created, expires: Int64
+    }
+    let ownerId, human: String
+    let sources: [Source]
+    let rows: [Row]
+    let next, now: Int64
+    let more: Bool
+}
+
 // Read-only address. The owner, live grant and request are rechecked after
 // the network await. Neither commands nor their output are encoded in Saved.
 struct StudioCommandTarget: Equatable, Sendable {
@@ -165,6 +183,87 @@ final class StudioInbox: ObservableObject {
         var retry: Download?
         var error: String?
     }
+    private var historyRows: [String:(StudioHistory.Row,UUID)] = [:]
+    @Published private(set) var sources: [String:StudioHistory.Source] = [:]
+    private(set) var historyCursor: Int64 = 0
+    var revokeLogin: (@MainActor (StudioHistory.Source) async throws -> Void)?
+
+    func clearPublicHistory() {
+        historyRows = [:]
+        historyCursor = 0
+        sources = [:]
+    }
+
+    // Only a current owner response can retain a source after normal expiry.
+    // Grant rotation invalidates even rows from the same physical computer.
+    func acceptHistory(_ page: StudioHistory, after: Int64) throws {
+        guard !owner.isEmpty, page.ownerId == owner, page.human == human,
+              after == historyCursor, page.next >= after, !page.more || page.next > after,
+              Set(page.sources.map(\.deviceId)).count == page.sources.count,
+              Set(page.sources.map(\.imUserId)).count == page.sources.count
+        else { throw StudioSessionFrame.InvalidFrame() }
+        var fresh = [String:StudioHistory.Source]()
+        for source in page.sources {
+            guard [source.deviceId, source.imUserId, source.grantId].allSatisfy(StudioSessionFrame.validID),
+                  source.imUserId != human else { throw StudioSessionFrame.InvalidFrame() }
+            fresh[source.deviceId] = source
+        }
+        let before = historyRows.count
+        historyRows = historyRows.filter { _, pair in
+            let r = pair.0
+            return r.expires > page.now && fresh[r.deviceId]?.grantId == r.grantId &&
+                fresh[r.deviceId]?.imUserId == r.imUserId
+        }
+        for row in page.rows where row.expires > page.now && row.turnId.hasPrefix("desktop-") &&
+            StudioSessionFrame.validID(row.session) && row.session != "catalog" && !row.text.isEmpty &&
+            fresh[row.deviceId]?.grantId == row.grantId && fresh[row.deviceId]?.imUserId == row.imUserId {
+            let id = key([row.deviceId,row.grantId,row.session,row.turnId,row.itemId])
+            if historyRows[id] == nil { historyRows[id] = (row, UUID()) }
+        }
+        historyCursor = page.next
+        if before != historyRows.count || sources != fresh || !page.rows.isEmpty { sources = fresh }
+    }
+
+    // Offline directory entries are display-only, including when the
+    // workstation never published a catalog before disconnecting.
+    var displayDevices: [StudioRoster.Device] {
+        devices + sources.values.compactMap { source in
+            guard !devices.contains(where: { $0.id == source.deviceId || $0.imUserId == source.imUserId }),
+                  source.persistent || historyRows.values.contains(where: { $0.0.deviceId == source.deviceId })
+            else { return nil }
+            return StudioRoster.Device(deviceId: source.deviceId, deviceName: source.deviceName,
+                platform: source.platform, imUserId: source.imUserId, expires: 0)
+        }
+    }
+
+    var displayTurns: [Address:[Turn]] {
+        var result = turns
+        let sorted = historyRows.values.sorted { left, right in
+            (left.0.position,left.0.seq) < (right.0.position,right.0.seq)
+        }
+        for (row,uuid) in sorted {
+            if let device = devices.first(where: { $0.id == row.deviceId }),
+               device.imUserId != row.imUserId || (device.active && device.grantId != row.grantId) { continue }
+            let address = Address(device: row.deviceId, session: row.session)
+            let date = Date(timeIntervalSince1970: Double(row.created)/1000)
+            var turn = Turn(date: date, id: row.turnId, input: "", status: "", standalone: true, archived: true)
+            if result[address]?.last?.id == row.turnId { turn = result[address]!.removeLast() }
+            turn.commentary = (turn.commentary ?? []) + [Commentary(itemId: row.itemId, seq: Int(row.seq),
+                pieces: nil, text: row.text, toolCard: nil)]
+            if turn.stamps == nil { turn.stamps = [:] }
+            turn.stamps?[row.itemId] = Stamp(id: uuid, date: date)
+            result[address,default:[]].append(turn)
+        }
+        return result
+    }
+
+    func displaySessions(_ device: String) -> [String:String] {
+        var titles = sessions[device] ?? [:]
+        for (a, rows) in displayTurns where a.device == device && titles[a.session] == nil &&
+            rows.contains(where: { $0.standalone && $0.id.hasPrefix("desktop-") }) { titles[a.session] = "" }
+        return titles
+    }
+
     private struct Catalog {
         let id: String
         var entries: [String: String] = [:]
@@ -315,6 +414,7 @@ final class StudioInbox: ObservableObject {
 
     func reset() {
         generation = UUID()
+        clearPublicHistory()
         human = ""
         owner = ""
         storageError = nil
@@ -511,7 +611,7 @@ final class StudioInbox: ObservableObject {
     // Match Qt: group known computers by OS, then enumerate installation IDs.
     // Editing a label or reordering the roster never changes the numbering.
     var friends: [Friend] {
-        let groups = Dictionary(grouping: devices, by: \.avatarPlatform)
+        let groups = Dictionary(grouping: displayDevices, by: \.avatarPlatform)
         return groups.keys.sorted().flatMap { key -> [Friend] in
             let members = (groups[key] ?? []).sorted { $0.id < $1.id }
             return members.enumerated().map { index, device in

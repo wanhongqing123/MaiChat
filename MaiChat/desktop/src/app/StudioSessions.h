@@ -70,6 +70,11 @@ class StudioSessions final : public QObject {
     bool active(const QString& device) const;
     bool listed(const QString& device) const;
     void requestDirectory();
+    void requestHistory();
+    void projectHistory();
+    QMap<QString,QJsonObject> displayRooms() const;
+    qint64 historyCursor_ = 0;
+    QMap<QString,QJsonObject> history_, sources_, publicRooms_;
     void prepareRoom(const QString& device, const QString& session);
     QString displayTitle(const QJsonObject& room) const;
     bool titleRefreshQueued_ = false;

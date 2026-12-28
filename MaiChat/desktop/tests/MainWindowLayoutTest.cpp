@@ -330,6 +330,7 @@ private slots:
     void storageSummaryProtectsWorkspace();
     void studioSessionsUseOrdinaryComposer();
     void studioDirectoryFromServer();
+    void studioPublicHistory();
     void studioMaiIMUsesInstalledRouteAndAck();
     void ordinaryImDividersUseTheCommonRowPolicy();
     void imAttachmentDividerSpacing_data();
@@ -778,6 +779,64 @@ void MainWindowLayoutTest::storageSummaryProtectsWorkspace() {
     QVERIFY(QFileInfo::exists(dir.filePath("cache/old.cache")));
     QVERIFY(QFileInfo::exists(dir.filePath("cache/new.cache")));
     QVERIFY(QFileInfo::exists(dir.filePath("workspace/keep.txt")));
+}
+
+void MainWindowLayoutTest::studioPublicHistory() {
+    StudioFixture client;
+    StudioSessions studio(client);
+    QJsonObject source{{"deviceId","pc"},{"imUserId","ms_host"},{"grantId","original"},
+                       {"deviceName","Offline"},{"platform","mac"}};
+    auto row=[&](int seq,QString text){
+        auto r=source;
+        r["session"]="room";
+        r["turnId"]="desktop-12345678-1234-4abc-8def-123456789abc";
+        r["position"]=1;
+        r["seq"]=seq;
+        r["itemId"]=QString::number(seq);
+        r["text"]=text;
+        r["expires"]=200;
+        r["created"]=1;
+        return r;
+    };
+    QJsonObject page{{"ownerId","fixture"},{"human","phone"},{"now",100},{"next",3},
+        {"sources",QJsonArray{source}},{"rows",QJsonArray{row(2,"second"),row(1,"first"),row(2,"second")}},
+        {"expected",QJsonArray{"first","second"}}};
+    QFile file(qEnvironmentVariable("STUDIO_PUBLIC_PAGE"));
+    if (!file.fileName().isEmpty()) {
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        page=QJsonDocument::fromJson(file.readAll()).object();
+    }
+    const auto owner=page["ownerId"].toString(), human=page["human"].toString();
+    const auto expected=page.take("expected").toArray();
+    QVERIFY(!expected.isEmpty());
+    int reads=0;
+    studio.setRelay([&](QString path,QJsonObject body,auto done) {
+        if (path!="history") { done(404,{}); return; }
+        QCOMPARE(body["after"].toInteger(),0);
+        ++reads;
+        done(200,page);
+    });
+    for (int i=1;i<=2;++i) {
+        studio.configure(owner,human,{});
+        QTRY_COMPARE(reads,i);
+        QCOMPARE(studio.recent().size(),1);
+        const auto recent=studio.recent().first();
+        QVERIFY(studio.select(recent.key,recent.device));
+        const auto messages=studio.messages();
+        QCOMPARE(messages.size(),expected.size());
+        for (int k=0;k<messages.size();++k) {
+            QVERIFY(messages.at(k).text==expected.at(k).toString());
+            QVERIFY(!messages.at(k).hasToolCard);
+            QCOMPARE(messages.at(k).direction,RemoteIMMessageDirection::Incoming);
+        }
+        QCOMPARE(studio.unread(),0);
+        QVERIFY(!studio.send("blocked",{},false).isEmpty());
+        QVERIFY(client.last.isEmpty());
+    }
+    page["sources"]=QJsonArray{};
+    studio.configure(owner,human,{});
+    QTRY_COMPARE(reads,3);
+    QVERIFY(studio.recent().isEmpty());
 }
 
 void MainWindowLayoutTest::studioDirectoryFromServer() {

@@ -145,8 +145,8 @@ struct StudioRecent: Identifiable {
 extension StudioInbox {
     var recentItems: [StudioRecent] {
         let known = Dictionary(uniqueKeysWithValues: friends.map { ($0.id, $0) })
-        return turns.compactMap { address, history in
-            guard let friend = known[address.device], sessions[address.device]?[address.session] != nil
+        return displayTurns.compactMap { address, history in
+            guard let friend = known[address.device], displaySessions(address.device)[address.session] != nil
             else { return nil }
             var latest: (Date, String)?
             func include(_ date: Date, _ text: String) {
@@ -188,8 +188,8 @@ struct StudioRecentDetail: View {
     let back: () -> Void
 
     private var available: Bool {
-        inbox.devices.contains { $0.sameInstallation(item.device) } &&
-            inbox.sessions[item.address.device]?[item.address.session] != nil
+        inbox.displayDevices.contains { $0.sameInstallation(item.device) } &&
+            inbox.displaySessions(item.address.device)[item.address.session] != nil
     }
 
     var body: some View {
@@ -206,6 +206,9 @@ private struct StudioSessionsView: View {
     @ObservedObject var inbox: StudioInbox
     let device: StudioRoster.Device
     @State private var manualRefresh = false
+    @State private var confirmLogout: StudioHistory.Source?
+    @State private var revoking = false
+    @State private var revokeError = false
     @EnvironmentObject private var appState: RemoteIMAppState
     @State private var selected: String?
     @State private var visit = UUID()
@@ -230,10 +233,10 @@ private struct StudioSessionsView: View {
                 ProgressView("正在获取会话").accessibilityIdentifier("studio-loading")
             } else if let error = inbox.errors[device.id] {
                 Text(error)
-            } else if inbox.sessions[device.id]?.isEmpty == true {
+            } else if inbox.displaySessions(device.id).isEmpty {
                 Text("请先在电脑上新建会话。")
             }
-            ForEach((inbox.sessions[device.id] ?? [:]).keys.sorted(), id: \.self) { key in
+            ForEach(inbox.displaySessions(device.id).keys.sorted(), id: \.self) { key in
                 let address = StudioSessionFrame.Address(device: device.id, session: key)
                 Button {
                     visit = UUID()
@@ -253,7 +256,25 @@ private struct StudioSessionsView: View {
                     .badge(inbox.unread[address] ?? 0)
                 }.accessibilityIdentifier("studio-session-" + key)
             }
+            if let source = inbox.sources[device.id], source.imUserId == device.imUserId,
+               source.persistent, inbox.revokeLogin != nil {
+                Button("退出这台电脑的 MaiStudio", role: .destructive) { confirmLogout = source }
+                    .disabled(revoking)
+            }
         }
+        .confirmationDialog("退出这台电脑的 MaiStudio？", isPresented: Binding(
+            get: { confirmLogout != nil }, set: { if !$0 { confirmLogout = nil } }),
+            titleVisibility: .visible, presenting: confirmLogout) { source in
+            Button("退出登录", role: .destructive) {
+                revoking = true
+                Task {
+                    defer { revoking = false }
+                    do { try await inbox.revokeLogin?(source) } catch { revokeError = true }
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { _ in Text("电脑需重新扫码登录。此授权下的云端回复将不再显示。") }
+        .alert("退出失败，请刷新后重试", isPresented: $revokeError) { Button("好") {} }
     }
 
     var body: some View {
@@ -262,8 +283,8 @@ private struct StudioSessionsView: View {
         // Match the ordinary IM navigation canvas behind the status bar.
         .background(AppAppearance.page, ignoresSafeAreaEdges: [.top, .bottom])
         .toolbar(selected == nil ? .visible : .hidden, for: .navigationBar)
-        .onChange(of: inbox.sessions[device.id]) { titles in
-            if let selected, titles?[selected] == nil { self.selected = nil }
+        .onChange(of: inbox.displaySessions(device.id)) { titles in
+            if let selected, titles[selected] == nil { self.selected = nil }
         }
         .navigationTitle(inbox.friendName(device, nickname: nickname))
         .navigationBarTitleDisplayMode(.inline)
@@ -325,7 +346,7 @@ private struct StudioConversationView: View {
         inbox.devices.contains { $0.id == address.device && $0.active }
     }
 
-    private var canSend: Bool { online || inbox.hasServerDirectory(address.device) }
+    private var canSend: Bool { inbox.sessions[address.device]?[address.session] != nil && (online || inbox.hasServerDirectory(address.device)) }
 
     private func saveDraft() {
         guard loaded else { return }
@@ -411,7 +432,7 @@ private struct StudioConversationView: View {
                               toolCard: card.flatMap { RemoteIMToolCard(canonicalJSON: $0) },
                               direction: out ? .outgoing : .incoming, status: out ? .sent : .received, createdAt: date))
         }
-        for turn in inbox.turns[address] ?? [] {
+        for turn in inbox.displayTurns[address] ?? [] {
             if !turn.standalone {
                 // Protocol instructions and task status are not user text.
                 // Also project previously persisted voice turns as plain audio.
