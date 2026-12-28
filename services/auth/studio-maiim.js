@@ -235,15 +235,6 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
           item.projection=true;
           item.target_grant=row.viewer.slice('studio:'.length);
         }
-        // Older receivers reject the entire page if one input has no caption.
-        // Adapt only the decoded poll copy after authorization. Never synthesize
-        // instructions, use a filename as a prompt, or rewrite stored frames.
-        const {frame,attachment}=item;
-        if (b.captionless_input!==1 && frame.kind==='input' && human(frame.from) &&
-            frame.text==='' && key(item.file_id) && validFile(attachment)) {
-          const voice=attachment.kind==='file' && /^studio-voice-[1-9][0-9]{0,3}s[.]m4a$/.test(attachment.name);
-          frame.text=voice?'[语音]':attachment.kind==='image'?'[图片]':'[文件]';
-        }
         return [item];
       }),more,
         ...(next?{next_cursor:next}:{}),delivery_version:2});
