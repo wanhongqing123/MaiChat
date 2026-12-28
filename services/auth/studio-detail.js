@@ -17,7 +17,8 @@ function studioDetails({authorize,json,now}) {
     const {device,grant,session,turn,item}=body;
     const query={device,grant,session,turn,item};
     if (![device,grant,session,turn,item].every(valid) || !/^[0-9a-f]{64}$/.test(item)) return fail(400);
-    if (!match(owner,query)) return fail(403);
+    // Workstation-originated public text never had a user input or tool grant.
+    if (turn.startsWith('desktop-') || !match(owner,query)) return fail(403);
     if (pending.size>=128 || [...pending.values()].filter(p=>p.account===owner.account).length>=6) return fail(429);
     const requestId=randomUUID();
     const result=await new Promise(resolve=>{

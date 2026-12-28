@@ -504,6 +504,9 @@ test('persistent Studio renews after offline expiry, rejects stale credentials a
     return r.body;
   }
   const first=await pair();
+  const invalid=proof('other').start;
+  assert.equal((await call('studio/request',{...invalid,keep_login:true})).statusCode,400);
+  assert.equal((await call('studio/request',{...invalid,maiim_version:1,keep_login:1})).statusCode,400);
   const binding={app_id:'maistudio',owner_id:first.owner_id,device_id:first.device_id,grant_id:first.im.grant_id};
   const renew=(token,body=binding)=>call('studio/renew',body,token);
   assert.equal((await renew(first.im.token)).statusCode,401);
@@ -609,6 +612,9 @@ test('desktop public replies keep original source across expiry, renewal, replay
     assert.ok(JSON.stringify(actual)===JSON.stringify(expected.flat()));
   };
   const page=await read(phone);check(page);
+  assert.equal((await api(phone,'detail',{device:host.device_id,grant:host.im.grant_id,
+    session:packets[0].from.session,turn:packets[0].replyTo,item:'a'.repeat(64)})).statusCode,403);
+  assert.ok(!(await api(host.im.token,'poll',{detail_version:1})).body.detail_request);
   assert.equal((await read(phone,page.next)).rows.length,0);
   assert.equal((await api(host.im.token,'history')).statusCode,403);
   assert.equal((await read(await login('13900000002'))).rows.length,0);
@@ -642,6 +648,8 @@ test('desktop public history requires positive expiry evidence, rejects extra da
   assert.equal((await send(badStep({parts:[{...step.parts[0],text:'changed'}]}))).statusCode,409);
   assert.equal((await send(packets[6])).statusCode,200);
   const rows=async token=>(await api(token,'history')).body.rows.length;
+  assert.equal((await api(phone,'history',{after:-1})).statusCode,400);
+  assert.equal((await api(host.refresh_token,'history')).statusCode,401);
   assert.equal(await rows(phone),1);
   db.exec('UPDATE studio_devices SET expires=expires-1');
   assert.equal(await rows(phone),0);
@@ -673,4 +681,39 @@ test('public history paginates through split text and is withdrawn after explici
   const revoked=(await api(owner,'history')).body;
   assert.deepEqual(revoked.rows,[]);
   assert.deepEqual(revoked.sources,[]);
+});
+
+test('a phone and a separate owner desktop read the same immutable text without consuming it',async t=>{
+  const s=localStudio();
+  await new Promise(resolve=>s.listen(0,'127.0.0.1',resolve));
+  t.after(()=>s.close());
+  async function api(action,body,bearer) {
+    const path=action.startsWith('/') ? action : '/v1/auth/studio/'+action;
+    const response=await fetch('http://127.0.0.1:'+s.address().port+path,{
+      method:body?'POST':'GET',body:JSON.stringify(body),headers:{'content-type':'application/json',
+        ...(bearer?{authorization:'Bearer '+bearer}:{})}});
+    assert.equal(response.status,200,action);
+    assert.equal(response.headers.get('cache-control'),'no-store');
+    return response.json();
+  }
+  const phone=(await api('/__test/phone',{})).access_token;
+  const {start,poll}=proof('fixture-host');
+  const {request_id,display_code}=await api('request',{...start,maiim_version:1,keep_login:true});
+  await api('request/'+request_id,undefined,phone);
+  await api('approve',{request_id,display_code,maiim_version:1},phone);
+  const host=await api('claim',{...poll,request_id});
+  const bound={owner_id:host.owner_id,device_id:host.device_id,app_id:host.app_id,grant_id:host.im.grant_id};
+  const renewed=await api('renew',bound,host.refresh_token);
+  const {packets,expected}=publicFrames();
+  for (const n of [5,4,4,0,2,1,3,6]) await api('maiim/send',{frame:packets[n]},renewed.im.token);
+  const sibling=(await api('/__test/sibling',{})).access_token;
+  for (const token of [phone,sibling,phone]) {
+    assert.equal((await api('maiim/roster',{},token)).history_version,1);
+    const {rows}=await api('maiim/history',{after:0},token);
+    const actual=rows.sort((a,b)=>a.position-b.position || a.seq-b.seq).map(r=>r.text);
+    assert.ok(JSON.stringify(actual)===JSON.stringify(expected.flat()));
+    assert.equal((await api('maiim/poll',{},token)).messages.length,0);
+  }
+  await api('logout',bound,host.refresh_token);
+  for (const token of [phone,sibling]) assert.deepEqual((await api('maiim/history',{},token)).rows,[]);
 });

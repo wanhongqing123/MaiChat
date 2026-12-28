@@ -177,7 +177,7 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
     }
     if (op==='roster') {
       const others=devices.filter(d=>d.device_id!==device && d.transport==='maiim');
-      return json(200,{...(mock && device==='owner'?{mock:true}:{}),app_id:'maistudio',owner_id:account,self:who.sender,human:who.human,nickname:who.nickname||'',
+      return json(200,{...(mock && device==='owner'?{mock:true}:{}),app_id:'maistudio',owner_id:account,...(device==='owner'?{history_version:1}:{}),self:who.sender,human:who.human,nickname:who.nickname||'',
         expires:who.expires,delivery_version:2,grant_id:who.grant_id,grants:Object.fromEntries(others.map(d=>[d.device_id,d.grant_id])),devices,peers:Object.fromEntries(others
           .map(d=>[d.device_id,d.im_user_id]))});
     }
