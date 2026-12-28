@@ -1240,9 +1240,14 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
             button->click();
             QTRY_VERIFY(menu->isVisible());
             const auto definitions=slashCommandDefinitions();
-            for (int i=0; i<definitions.size(); ++i)
+            // Both menus contain only commands. Dropping an attachment
+            // is exercised separately in this same workstation conversation.
+            QCOMPARE(menu->actions().size(),definitions.size());
+            for (int i=0; i<definitions.size(); ++i) {
                 QCOMPARE(menu->actions().at(i)->objectName(), definitions.at(i).objectName);
-            QVERIFY(menu->findChild<QAction*>("studioAttachOriginal"));
+                QVERIFY(!menu->actions().at(i)->isSeparator());
+            }
+            QCOMPARE(button->accessibleName(),QStringLiteral("命令"));
             if (!capture.isEmpty()) {
                 QTest::qWait(100);
                 QVERIFY(menu->grab().save(capture+"/studio-commands.png"));

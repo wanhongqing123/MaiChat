@@ -2497,20 +2497,6 @@ void MainWindow::buildUi() {
         action, &QAction::triggered, this,
         [this, command = definition.command] { sendSlashCommand(command); });
   }
-  studioSeparator_ = new QAction(commandMenu_);
-  studioSeparator_->setSeparator(true);
-  studioAttach_ = new QAction(tr("选择原图或文件…"), commandMenu_);
-  studioAttach_->setObjectName("studioAttachOriginal");
-  connect(studioAttach_, &QAction::triggered, this, [this] {
-    const auto current = commandMenu_->property("peerId").toString();
-    if (!studioMode_ || current.isEmpty() || current != displayedPeer()) return;
-    QPointer<MainWindow> owner(this);
-    const auto path = QFileDialog::getOpenFileName(this, tr("选择原图或文件"));
-    if (!owner || path.isEmpty() || !studioMode_ || current != displayedPeer()) return;
-    if (QStringList{"png","jpg","jpeg","gif","webp"}.contains(QFileInfo(path).suffix().toLower()))
-      insertComposerImageFile(path);
-    else insertComposerFile(path);
-  });
 
   pendingReplyBar_ = new QWidget(composer);
   pendingReplyBar_->setObjectName(QStringLiteral("pendingReplyBar"));
@@ -8524,8 +8510,6 @@ void MainWindow::updateComposerState() {
 void MainWindow::setStudioCommands(bool enabled) {
   commandMenu_->hide();
   commandMenu_->setProperty("peerId", QString());
-  commandMenu_->removeAction(studioSeparator_);
-  commandMenu_->removeAction(studioAttach_);
   // Studio v1 accepts ordinary input only. Keep control verbs disabled
   // until a real command capability exists, never forward them as prompts.
   for (auto* action : commandMenu_->actions()) {
@@ -8535,12 +8519,6 @@ void MainWindow::setStudioCommands(bool enabled) {
     action->setToolTip(available ? QString() : tr("当前工作站不支持此远端命令"));
   }
   commandMenu_->setToolTipsVisible(enabled);
-  if (enabled) {
-    commandMenu_->addAction(studioSeparator_);
-    commandMenu_->addAction(studioAttach_);
-  }
-  commandButton_->setAccessibleName(enabled ? tr("命令与附件") : tr("命令"));
-  commandButton_->setToolTip(enabled ? tr("命令与附件") : QString());
 }
 
 void MainWindow::showSlashCommandMenu() {

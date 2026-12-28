@@ -646,8 +646,6 @@ private:
     QTextEdit* messageEditor_ = nullptr;
     QPushButton* commandButton_ = nullptr;
     QMenu* commandMenu_ = nullptr;
-    QAction* studioAttach_ = nullptr;
-    QAction* studioSeparator_ = nullptr;
     // 「保存到本地」上次使用的目录：同一会话内多次保存不必每次从下载目录重新翻。
     QString lastAttachmentSaveDir_;
     // 图片预览只允许存在一个实例，避免重复点击或平台窗口事件重入后叠出多个预览。
