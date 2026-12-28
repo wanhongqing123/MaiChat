@@ -5,7 +5,7 @@ if(NOT TARGET maiagent OR NOT TARGET mai_sqlite)
     message(FATAL_ERROR "MaiChat History requires existing maiagent and mai_sqlite targets")
 endif()
 
-add_library(mai_im_history STATIC MaiIMHistorySnapshot.cpp MaiIMHistoryFormat.cpp)
+add_library(mai_im_history STATIC MaiIMHistorySnapshot.cpp MaiIMHistoryFormat.cpp MaiReceivedCommand.cpp)
 add_library(MaiChat::IMHistory ALIAS mai_im_history)
 target_compile_features(mai_im_history PUBLIC cxx_std_17)
 target_include_directories(mai_im_history PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}

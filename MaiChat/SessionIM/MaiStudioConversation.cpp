@@ -104,4 +104,34 @@ extern "C" char* mai_studio_merge(const char* peer, const char* session, const c
     } catch (...) { return nullptr; }
 }
 
+extern "C" char* mai_studio_command_card(const char* summary, const char* device, const char* grant,
+                                         const char* session, const char* turn, const char* item,
+                                         const char* reply) {
+    if (!summary || !reply || !device || !*device || !grant || !*grant || !session || !*session ||
+        !turn || !*turn || !item || std::strlen(item) != 64 || std::strlen(reply) > 32768 ||
+        std::strspn(item, "0123456789abcdef") != 64 || std::strncmp(turn, "desktop-", 8) == 0)
+        return nullptr;
+    try {
+        auto card = J::parse(summary);
+        const auto data = J::parse(reply);
+        if (card.at("schema") != "multi-ai-code-tool-card" || card.at("toolType") != "commandExecution" ||
+            card.at("sourceSessionId") != session || card.at("turnId") != turn || card.at("itemId") != item ||
+            card.at("item").at("id") != item || card.at("completed") != true || data.at("ok") != true ||
+            data.at("device") != device || data.at("grant") != grant || data.at("session") != session ||
+            data.at("turn") != turn || data.at("item") != item || !data.at("command").is_string() ||
+            !data.at("output").is_string() || !data.at("truncated").is_boolean()) return nullptr;
+        const auto& command = data.at("command").get_ref<const std::string&>();
+        if (command.find_first_not_of(" \t\r\n") == std::string::npos) return nullptr;
+        // The persisted card uses ordinary IM fields. Never merge arbitrary
+        // transport properties, change its identity, or invent another step.
+        card["item"]["command"] = command;
+        card["output"] = data.at("output");
+        card["truncated"] = card["outputTruncated"] = card["incomplete"] = data.at("truncated");
+        auto bytes = card.dump();
+        auto* copy = new char[bytes.size()+1];
+        std::memcpy(copy,bytes.c_str(),bytes.size()+1);
+        return copy;
+    } catch (...) { return nullptr; }
+}
+
 extern "C" void mai_studio_merge_free(char* value) { delete[] value; }

@@ -73,6 +73,10 @@ class StudioSessions final : public QObject {
     bool listed(const QString& device) const;
     void requestDirectory();
     void requestHistory();
+    void loadCommand(const QString& device, const QString& room, const QJsonObject& card, Reply done);
+    QMap<QString,QList<Reply>> pendingCommands_;
+    QList<std::function<void()>> commandQueue_;
+    void drainCommands();
     void projectHistory();
     QMap<QString,QJsonObject> displayRooms() const;
     qint64 historyCursor_ = 0;

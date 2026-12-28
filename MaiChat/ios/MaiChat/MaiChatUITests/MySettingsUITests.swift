@@ -990,17 +990,19 @@ final class MySettingsUITests: XCTestCase {
         let next = app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "正在检查缓存")).firstMatch
         XCTAssertLessThan(first.frame.midY, shell.frame.midY)
         XCTAssertLessThan(shell.frame.midY, next.frame.midY)
-        // The workstation sent only 53 milliseconds and exit code zero. Neither is a command.
+        // The summary carries only timing. The authenticated command is stored before disclosure.
         shell.tap()
-        let step = app.buttons.matching(NSPredicate(format:"label == 'Shell，已完成'")).firstMatch
+        let step = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH 'conversation-tool-' AND label CONTAINS '已完成'")).firstMatch
         XCTAssertTrue(step.waitForExistence(timeout: 4))
         step.tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS '0.05 秒' AND label CONTAINS '退出码 0'")).firstMatch.waitForExistence(timeout: 4))
         for placeholder in ["53", "未提供", "（空）", "commandExecution"] {
             XCTAssertFalse(app.staticTexts[placeholder].exists)
         }
-        XCTAssertFalse(app.buttons["复制命令"].exists)
-        capture(app, "studio-duration-only")
+        XCTAssertTrue(app.buttons["复制命令"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["echo owned-detail"].firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["读取中…"].exists)
+        capture(app, "studio-on-receipt")
         step.tap()
         step.tap()
         XCTAssertTrue(app.staticTexts["owned-output"].firstMatch.waitForExistence(timeout: 5))
@@ -1008,6 +1010,13 @@ final class MySettingsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["复制命令"].exists)
         capture(app, "studio-private-detail")
         shell.tap()
+        next.press(forDuration:0.7)
+        for name in ["引用","选择","转发","复制"] {
+            XCTAssertTrue(app.buttons[name].firstMatch.waitForExistence(timeout:3))
+        }
+        XCTAssertFalse(app.buttons["选择文本"].exists)
+        capture(app,"studio-im-menu")
+        app.buttons["复制"].firstMatch.tap()
         // 从好友进入也应支持在消息列表中间起手的右滑。
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.24, dy: 0.4)).press(forDuration: 0.05,
             thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.4)))

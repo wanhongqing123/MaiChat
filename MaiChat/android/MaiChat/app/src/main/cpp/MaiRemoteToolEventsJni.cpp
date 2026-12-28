@@ -145,3 +145,28 @@ JNIEXPORT void JNICALL Java_com_kongshang_maichat_NativeRemoteToolEvents_nativeD
     } catch (...) {
     }
 }
+
+// Use the same owner/revision-scoped SQLite adapter as iOS and Qt.
+// Do not use modified UTF-8 for arbitrary command output.
+#include "../../../../../../History/MaiReceivedCommand.h"
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_kongshang_maichat_NativeRemoteToolEvents_nativeCommandPage(
+        JNIEnv* env, jclass, jbyteArray database, jbyteArray identity, jbyteArray field, jbyteArray page) {
+    try {
+        std::string path, key, name, bytes;
+        if (!maiRemoteToolReadBytes(env,database,&path) || !maiRemoteToolReadBytes(env,identity,&key) ||
+            !maiRemoteToolReadBytes(env,field,&name)) return nullptr;
+        if (page) {
+            if (maiRemoteToolReadBytes(env,page,&bytes))
+                mai_received_command_save(path.c_str(),key.c_str(),name.c_str(),bytes.c_str());
+            return nullptr;
+        }
+        auto* raw = mai_received_command_read(path.c_str(),key.c_str(),name.c_str());
+        if (!raw) return nullptr;
+        std::unique_ptr<char,decltype(&mai_received_command_free)> owned(raw,mai_received_command_free);
+        const auto count=static_cast<jsize>(std::char_traits<char>::length(raw));
+        auto result=env->NewByteArray(count);
+        if (result) env->SetByteArrayRegion(result,0,count,reinterpret_cast<const jbyte*>(raw));
+        return result;
+    } catch (...) { return nullptr; }
+}

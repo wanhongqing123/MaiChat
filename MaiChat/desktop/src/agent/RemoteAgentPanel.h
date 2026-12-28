@@ -95,6 +95,7 @@ private:
     void clearReply();
     void syncToolDetailMetadata(const QJsonObject& tool);
     void activateToolDetail(const QJsonObject& tool, const QString& field);
+    void drainReceivedCommands();
     void requestToolDetailPage(const QString& key, const QString& field);
     bool receiveToolDetailResult(const QJsonObject& owner, const QJsonObject& payload);
     void invalidateToolDetailRequests(bool clearCache);

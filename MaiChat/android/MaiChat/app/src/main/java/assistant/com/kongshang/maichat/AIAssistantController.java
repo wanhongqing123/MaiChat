@@ -522,6 +522,7 @@ public final class AIAssistantController {
     AIAssistantController(Context context, String testEndpoint, SessionReads sessionReads, RemoteImageReads imageReads,
                           ImagePublicationCommands imageCommands, IMClients clients) {
         this.context = context.getApplicationContext();
+        toolDetails.useStore(new File(this.context.getNoBackupFilesDir(),"received-commands.sqlite"));
         this.sessionReads = sessionReads;
         this.imagePublicationCommands = imageCommands;
         accountAuth = MaiChatAuthClient.shared(this.context);
@@ -1394,6 +1395,9 @@ public final class AIAssistantController {
         JSONObject visible = selectedRemote == null ? data : remoteData;
         String shown = selectedRemote == null ? selected : selectedRemote.optString("id");
         JSONObject visibleOwner = selectedRemote;
+        // Restore immutable fields before publishing. Fetch only what is
+        // missing, after the new state is bound to this exact account.
+        List<java.util.function.Consumer<State>> previews = new ArrayList<>();
         try {
             visible = new JSONObject(visible.toString());
             JSONArray combined = new JSONArray();
@@ -1418,6 +1422,21 @@ public final class AIAssistantController {
             toolDetails.select(accountUserId, accountToolLoginGeneration, shown, selectedRemote);
             toolDetails.observeMessages(visible.optJSONArray("messages"));
             toolDetails.observeMessages(visible.optJSONArray("messageDisplayUpdates"));
+            if (ready && selectedRemote != null && pendingRemoteSelection == null && selectedRemote.has("invoke_epoch")) {
+                JSONArray rows = visible.optJSONArray("messages");
+                int budget = 8;
+                for (int i = rows == null ? -1 : rows.length()-1; i>=0 && budget>0; --i) {
+                    JSONObject row = rows.optJSONObject(i);
+                    JSONArray parts = row == null ? null : row.optJSONArray("parts");
+                    if (parts == null) continue;
+                    for (int j=parts.length()-1;j>=0 && budget>0;--j) {
+                        JSONObject part=parts.optJSONObject(j);
+                        if (part == null || !"tool".equals(part.optString("kind"))) continue;
+                        --budget;
+                        toolDetails.prepare(row.optString("id"),part,(id,value) -> previews.add(next -> loadToolDetails(next,id,value)));
+                    }
+                }
+            }
             visible.put("toolDetails", toolDetails.snapshot());
             JSONArray pending = outgoingQueue == null ? new JSONArray() : outgoingQueue.entries();
             visible.put("outgoing", pending);
@@ -1454,6 +1473,7 @@ public final class AIAssistantController {
             selectedRemote != null && !pendingRemoteCommandIds.isEmpty(), ready,
             prepareDisplayFiles(visible, selectedRemote != null));
         state = next;
+        for (java.util.function.Consumer<State> preview : previews) preview.accept(next);
         Listener target = listener;
         if (target != null)
             main.post(() -> {

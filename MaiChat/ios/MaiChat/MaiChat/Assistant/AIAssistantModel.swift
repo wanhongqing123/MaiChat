@@ -1805,6 +1805,46 @@ struct AIRemoteToolDetailsState: Equatable, Sendable {
     var fields: [AIRemoteToolDetailField: AIRemoteToolDetailFieldState] = [:]
 }
 
+// No UI selection generation or secret goes on disk. The stable owner
+// login, invoke epoch and exact revision remain mandatory across restarts.
+private struct ReceivedCommand: Sendable {
+    struct Page: Codable {
+        let text: String
+        let total, next: UInt64
+    }
+    let database, identity: String
+    init?(owner: AIRemoteImageOwner, epoch: String?, message: String, part: AIPart) {
+        guard let epoch, !epoch.isEmpty, let revision = part.detailRevision, revision.utf8.count == 64,
+              part.detailsAvailable == true, let tool = part.tool,
+              ["commandExecution","exec_command","shell","shell_input","write_stdin"].contains(tool),
+              let state = part.state, !["running","pending"].contains(state),
+              let folder = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first,
+              let encoded = try? JSONEncoder().encode([owner.accountID,owner.slot,owner.loginSessionID,
+                owner.sessionID,epoch,message,part.id,revision,tool,part.callID ?? "",state]) else { return nil }
+        database = folder.appendingPathComponent("received-commands.sqlite").path
+        identity = String(decoding:encoded,as:UTF8.self)
+    }
+    func load(_ field: AIRemoteToolDetailField) -> AIRemoteToolDetailFieldState? {
+        guard let raw = mai_received_command_read(database,identity,field.rawValue) else { return nil }
+        defer { mai_received_command_free(raw) }
+        guard let page = try? JSONDecoder().decode(Page.self,from:Data(String(cString:raw).utf8)) else { return nil }
+        var value = AIRemoteToolDetailFieldState()
+        value.text = page.text
+        value.loaded = true
+        value.nextOffset = page.next
+        value.totalBytes = page.total
+        value.hasMore = page.next != 0
+        value.sourceBytesRead = UInt64(page.text.utf8.count)
+        value.chunks = [.init(offset:0,sourceBytes:value.sourceBytesRead,text:page.text,rawBase64:nil)]
+        return value
+    }
+    func save(_ field: AIRemoteToolDetailField, _ value: AIRemoteToolDetailFieldState) {
+        guard value.loaded, value.retainedFromOffset == 0, !value.containsInvalidUtf8,
+              let data = try? JSONEncoder().encode(Page(text:value.text,total:value.totalBytes,next:value.nextOffset)) else { return }
+        _ = mai_received_command_save(database,identity,field.rawValue,String(decoding:data,as:UTF8.self))
+    }
+}
+
 private struct AIRemoteToolDetailChanged: Error {}
 
 struct AIMessage: Codable, Identifiable, Sendable, Equatable {
@@ -4977,9 +5017,13 @@ final class AIAssistantModel: ObservableObject {
             remoteToolDetails.removeValue(forKey: evicted)
         }
         nextToolDetailCacheOrder &+= 1
-        remoteToolDetails[key] = AIRemoteToolDetailsState(epoch: UUID(), createdOrder: nextToolDetailCacheOrder,
+        var prepared = AIRemoteToolDetailsState(epoch: UUID(), createdOrder: nextToolDetailCacheOrder,
             metadataRevision: part.detailRevision,
             metadataIdentity: identity, revision: refresh ? nil : part.detailRevision, state: refresh ? nil : part.state)
+        if !refresh, let store = ReceivedCommand(owner:owner,epoch:selectedRemote?.invokeEpoch,message:messageID,part:part) {
+            for field in AIRemoteToolDetailField.allCases { prepared.fields[field] = store.load(field) }
+        }
+        remoteToolDetails[key] = prepared
         return key
     }
 
@@ -5010,12 +5054,16 @@ final class AIAssistantModel: ObservableObject {
 
     private func prepareToolPreviews(_ rows: [AIMessage], retryFailures: Bool = false) {
         guard pageActive, pendingRemoteSelection == nil, let remote = selectedRemote,
-              remote.invokeEpoch != nil, remoteIsOnline(remote), let owner = remoteImageOwner else { return }
+              remote.invokeEpoch != nil, let owner = remoteImageOwner else { return }
         // 仅对支持版本化详情的同账号设备做首屏同步。旧通道和剩余大页仍可手动读取。
         for message in rows where message.role == "assistant" {
             for part in message.parts where part.detailsAvailable == true && part.usesRemoteToolDetails {
                 guard part.detailRevision?.isEmpty == false else { continue }
                 let messageID = message.sourceMessageID(for: part)
+                if ReceivedCommand(owner:owner,epoch:remote.invokeEpoch,message:messageID,part:part) != nil {
+                    _ = prepareToolDetails(owner:owner,messageID:messageID,part:part)
+                }
+                guard remoteIsOnline(remote) else { continue }
                 if let existing = remoteToolDetailState(owner: owner, messageID: messageID, partID: part.id),
                    existing.metadataIdentity == part.toolDetailIdentity {
                     if existing.fields.values.contains(where: { $0.loading || (!retryFailures && $0.error != nil) }) { continue }
@@ -5136,6 +5184,11 @@ final class AIAssistantModel: ObservableObject {
             value.totalBytes = page.totalBytes ?? 0; value.nextOffset = page.nextOffset ?? 0
             value.hasMore = page.hasMore ?? false; value.sourceBytesRead = offset + (page.sourceBytesRead ?? 0)
             current.fields[field] = value; remoteToolDetails[key] = current
+            if current.revision == part.detailRevision, current.state == part.state,
+               let store = ReceivedCommand(owner:owner,epoch:selectedRemote?.invokeEpoch,message:messageID,part:part) {
+                let snapshot = value
+                Task.detached(priority:.utility) { store.save(field,snapshot) }
+            }
         } catch {
             if var current = remoteToolDetails[key], current.epoch == epoch, var value = current.fields[field] {
                 value.loading = false

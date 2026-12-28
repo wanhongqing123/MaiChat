@@ -93,6 +93,8 @@ final class StudioCommentary {
         final long seq;
         final Tool tool;
         final String[] chunks;
+        // Filled only after checking all five identifiers of the private response.
+        StudioToolDetail.Result received;
         int filled;
         String body;
         Paragraph(Piece piece) {

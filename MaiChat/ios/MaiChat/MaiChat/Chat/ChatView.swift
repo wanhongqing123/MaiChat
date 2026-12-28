@@ -2419,7 +2419,20 @@ struct StudioIMDetail<Header: View>: View {
     @State private var voice = VoiceTranscriptionPresentation()
     @State private var image: PresentedRemoteIMImage?
     @State private var selecting: UUID?
-    @State private var selected: RemoteIMMessage?
+    @EnvironmentObject private var appState: RemoteIMAppState
+    @State private var selected: PresentedMessageActions?
+    @State private var forwarding: RemoteIMMessage?
+
+    // Studio v1 accepts text only. Show an editable quote in this room's
+    // draft and never modify the ordinary IM composer's selected peer.
+    private func quote(_ message: RemoteIMMessage) {
+        let text = RemoteIMMessageCopyPolicy.selectionText(for: message)
+        let prefix = text.components(separatedBy: .newlines).map { "> " + $0 }.joined(separator: "\n")
+        draft.text = prefix + "\n\n" + draft.text
+        actions.changed()
+        selecting = nil
+        selected = nil
+    }
 
     var body: some View {
         IMConversationMessages(peerUserID: peer, messages: messages, peerRelation: .friend,
@@ -2431,8 +2444,11 @@ struct StudioIMDetail<Header: View>: View {
                             image = PresentedRemoteIMImage(item: item, imageSize: size, sourceSnapshot: source,
                                 thumbnailImage: thumbnail, sequence: MaiMediaSequence(selected: chosen,
                                     items: MaiConversationMedia.items(in: messages)))
-                        }, showMessageActions: { message, _ in selected = message },
-                        replyToMessage: { _ in }, openQuote: { _ in }, loadEarlierMessages: {},
+                        }, showMessageActions: { message, frame in
+                            dismissKeyboard()
+                            selected = PresentedMessageActions(message: message, sourceFrame: frame)
+                        },
+                        replyToMessage: quote, openQuote: { _ in }, loadEarlierMessages: {},
                         returnToLatestMessages: {})
         .id(peer)
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -2447,11 +2463,37 @@ struct StudioIMDetail<Header: View>: View {
         .coordinateSpace(name: RemoteIMImagePreviewLayout.coordinateSpaceName)
         .background(RemoteIMStyle.pageBackground, ignoresSafeAreaEdges: [])
         .background { RemoteIMImagePresentationHost(presentation: $image, close: { image = nil }) }
-        .confirmationDialog("消息", isPresented: Binding(get: { selected != nil },
-            set: { if !$0 { selected = nil } }), presenting: selected) { message in
-            Button("复制") { RemoteIMClipboard.writeText(RemoteIMMessageCopyPolicy.fullText(for: message)) }
-            Button("选择文本") { selecting = message.id }
+        // Reuse IM geometry and callbacks. An owned workstation is not
+        // a reportable friend and does not support message recall.
+        .overlay {
+            if let selected, let current = messages.first(where: { $0.id == selected.id }) {
+                MessageActionDialog(sourceFrame: selected.sourceFrame,
+                    dismiss: { self.selected = nil },
+                    reply: { quote(current) },
+                    selectCopy: { selecting = current.id; self.selected = nil },
+                    forward: { forwarding = current; self.selected = nil; selecting = nil },
+                    copyAll: {
+                        RemoteIMClipboard.writeText(RemoteIMMessageCopyPolicy.fullText(for: current))
+                        self.selected = nil
+                        selecting = nil
+                    }, canReport: false, report: nil)
+                .transition(.opacity)
+            }
+            if let forwarding {
+                ForwardMessageDialog(message: forwarding,
+                    contacts: appState.chatState.contacts.filter { appState.acceptedFriendIMIDs.contains($0.userID) },
+                    accountIDForIM: { appState.maiChatAccountId(forIMUserID: $0) },
+                    cancel: { self.forwarding = nil },
+                    forward: { contact in
+                        self.forwarding = nil
+                        guard messages.contains(where: { $0.id == forwarding.id }),
+                              appState.acceptedFriendIMIDs.contains(contact.userID) else { return }
+                        Task { _ = await appState.forwardMessage(forwarding, to: contact) }
+                    })
+            }
         }
+        .animation(.easeOut(duration: 0.18), value: selected?.id)
+        .onChange(of: peer) { _ in selected = nil; forwarding = nil; selecting = nil }
     }
 }
 
@@ -3960,7 +4002,8 @@ private struct MessageBubbleView: View {
     let showActions: (CGRect) -> Void
     let reply: () -> Void
     let openQuote: (RemoteIMQuote) -> Void
-    // Per-disclosure only. Do not merge a private read into the stored IM row.
+    // Only old or incomplete deliveries need a read on expansion. Successful
+    // snapshots are saved by StudioInbox and rendered by the ordinary IM path.
     @State private var commandRead: UUID?
     @State private var commandDetails: StudioCommandDetail?
     @State private var commandUnavailable = false
@@ -3976,9 +4019,10 @@ private struct MessageBubbleView: View {
         commandRead = revision
         Task { @MainActor in
             let result = try? await inbox.commandDetail(message: message.id, turn: card.turnID, card: card.canonicalJSON)
-            guard commandRead == revision, toolPresentation.showsDetails, sourceIsCurrent(),
-                  identity == appState.remoteDiagnosticsIdentity else { return }
+            guard commandRead == revision else { return }
             commandRead = nil
+            guard toolPresentation.showsDetails, sourceIsCurrent(),
+                  identity == appState.remoteDiagnosticsIdentity else { return }
             commandDetails = result
             commandUnavailable = result == nil
         }
@@ -3990,7 +4034,7 @@ private struct MessageBubbleView: View {
 
     private var toolRevision: String {
         guard let card = message.toolCard else { return "" }
-        return card.cardKey + ":" + String(card.lastSequence)
+        return card.cardKey + ":" + String(card.lastSequence) + (card.command == nil ? "" : ":command")
     }
 
     private var presentation: ConversationMessagePresentation {
@@ -4022,7 +4066,7 @@ private struct MessageBubbleView: View {
                 : phase == "declined" ? "已拒绝"
                 : ["cancelled", "canceled", "interrupted"].contains(phase) ? "已中止" : card.completed ? "已完成" : "状态未知"
             let ready = preparedToolRevision == toolRevision
-            let detail = commandDetails
+            let detail = card.command == nil ? commandDetails : nil
             let command = detail?.command ?? card.command
             value.content = .tool(.init(partID: card.cardKey, name: card.toolName, status: status,
                 running: card.running, failed: card.failed, pending: phase == "pending", completed: card.completed,
@@ -4033,7 +4077,7 @@ private struct MessageBubbleView: View {
                          .workingDirectory: .init(text: card.displayFields.workingDirectory ?? ""),
                          .output: .init(loading: !ready, loaded: ready), .error: .init(text: card.displayFields.error)],
                 capturedOutputPages: detail.map { ConversationCapturedOutput.pages($0.output) } ?? (ready ? preparedPages : []),
-                sourceRevision: toolRevision, command: detail?.truncated == true ? nil : command))
+                sourceRevision: toolRevision, command: detail?.truncated == true || card.outputTruncated ? nil : command))
         }
         if message.imageAttachment != nil || message.videoAttachment != nil || message.voiceAttachment != nil || message.fileAttachment != nil {
             let caption = message.fileAttachment == nil ? message.text : (message.mediaCaption ?? message.text)
@@ -4075,6 +4119,9 @@ private struct MessageBubbleView: View {
             document: request, mediaRevision: appState.mediaFileRevision &+ previewRevision,
             selectingText: isSelectingText, finishSelecting: finishSelectingText)
         .onChange(of: toolPresentation.showsDetails) { toggleCommandDetails($0) }
+        .onChange(of: toolRevision) { _ in
+            if message.toolCard?.command != nil { toggleCommandDetails(false) }
+        }
         .onDisappear { toggleCommandDetails(false) }
         .task(id: toolRevision) {
             guard let card = message.toolCard else { return }

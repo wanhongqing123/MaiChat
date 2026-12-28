@@ -8183,8 +8183,8 @@ QWidget* MainWindow::createMessageBubble(const RemoteIMMessage& message) {
                 widget->setPreparedCard(unavailable);
                 return;
             }
-            // This view-local copy is discarded on collapse. Never write details
-            // into the IM archive, the Studio inbox, or the shared card cache.
+            // StudioSessions stored the authenticated card. Also update the
+            // visible widget if it was opened before the receipt arrived.
             auto value=prepared->card;
             auto item=value["item"].toObject();
             item["command"]=result["command"];

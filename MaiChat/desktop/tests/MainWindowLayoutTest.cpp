@@ -688,8 +688,8 @@ void MainWindowLayoutTest::studioMaiIMUsesInstalledRouteAndAck() {
     QVERIFY(studio.send("read-command",{},false).isEmpty());
     QTRY_COMPARE_WITH_TIMEOUT(acked,15,8000);
     const auto step=studio.messages().at(10).toolCardPresentation;
-    QVERIFY(step && step->fields.value("input").isEmpty());
-    QCOMPARE(detailReads,0);
+    QVERIFY(step && step->fields.value("input").contains("echo owned"));
+    QCOMPARE(detailReads,1);
     int callbacks=0;
     studio.readCommand(step->card,[&](auto result,auto error) {
         ++callbacks;
@@ -699,11 +699,18 @@ void MainWindowLayoutTest::studioMaiIMUsesInstalledRouteAndAck() {
     });
     studio.readCommand(step->card,[&](auto result,auto error) {
         ++callbacks;
+        QVERIFY(error.isEmpty());
+        QCOMPARE(result["output"].toString(),QStringLiteral("owned output"));
+    });
+    auto changed=step->card;
+    changed["turnId"]="wrong";
+    studio.readCommand(changed,[&](auto result,auto error) {
+        ++callbacks;
         QVERIFY(!error.isEmpty() && result.isEmpty());
     });
-    QCOMPARE(callbacks,2);
-    QCOMPARE(detailReads,2);
-    QVERIFY(studio.messages().at(10).toolCardPresentation->fields.value("input").isEmpty());
+    QCOMPARE(callbacks,3);
+    QCOMPARE(detailReads,1);
+    QCOMPARE(studio.messages().at(10).toolCardPresentation->card["output"].toString(),QStringLiteral("owned output"));
     // Another owner device can send before the directory has arrived.
     // The opaque session UUID is an address, never a fallback display title.
     titleReply={};

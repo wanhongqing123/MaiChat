@@ -11,6 +11,42 @@ struct RemoteIMVoiceRecording: Sendable {
 @main
 @MainActor
 struct StudioInboxTest {
+    static func commandHistory() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let peer = StudioRoster.Device(deviceId:"desk", deviceName:"test", platform:"mac",
+            imUserId:"ms_host", expires:4_000_000_000_000, transport:"maiim", grantId:"original")
+        var roster = StudioRoster(appId:"maistudio", ownerId:"owner1", human:"human",devices:[peer],mock:nil)
+        let inbox = StudioInbox(storageRoot:root)
+        try inbox.install(roster,owner:"owner1",login:"human")
+        let input = StudioSessionFrame.input(device:"desk",session:"room",text:"query")
+        precondition(inbox.mirror(input,file:nil))
+        let id=String(repeating:"b",count:64)
+        var reads=0
+        inbox.readCommand = { q in
+            reads += 1
+            return .init(ok:true,device:q.device,grant:q.grant,session:q.session,turn:q.turn,item:q.item,
+                         command:"echo sample",output:"sample",truncated:false)
+        }
+        func incoming() {
+            let body = #"{"messageVersion":1,"sessionId":"room","turnId":"\#(input.id)","role":"assistant","id":"\#(id)","seq":1,"created":0,"completed":0,"active":false,"parts":[{"kind":"tool","tool":"commandExecution","state":"completed","id":"\#(id)","created":0,"durationMs":53,"exitCode":0}]}"#
+            inbox.receive(login:"human",sender:peer.imUserId,frame:.init(ns:StudioSessionFrame.namespace,v:1,
+                id:UUID().uuidString,kind:"progress",from:input.to,to:.init(device:"owner",session:"inbox"),
+                text:body,replyTo:input.id))
+        }
+        incoming();incoming()
+        try await Task.sleep(for:.milliseconds(120))
+        precondition(reads == 1 && inbox.unread[input.to] == 1)
+        incoming()
+        let again = StudioInbox(storageRoot:root)
+        try again.install(roster,owner:"owner1",login:"human")
+        let card = try require(again.turns[input.to]?.first?.toolCards.values.first)
+        precondition(card.contains("echo sample") && card.contains(#""output":"sample""#))
+        roster.devices[0].grantId="replacement"
+        try again.install(roster,owner:"owner1",login:"human")
+        precondition(again.turns[input.to]?.first?.toolCards.values.first?.contains("echo sample") == false)
+    }
+
     static func publicHistory() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:folder) }
@@ -71,6 +107,7 @@ struct StudioInboxTest {
 
     static func main() async throws {
         try publicHistory()
+        try await commandHistory()
         typealias Frame = StudioSessionFrame
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

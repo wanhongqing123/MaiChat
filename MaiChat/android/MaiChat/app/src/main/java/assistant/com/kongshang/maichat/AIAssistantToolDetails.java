@@ -16,7 +16,46 @@ import org.json.JSONObject;
 final class AIAssistantToolDetails {
     static final String[] FIELDS = {"input", "output", "error"};
     private static final int PAGE_BYTES = 4096, MAX_PARTS = 24, MAX_FIELD_CHARS = 64 * 1024;
-    private String scope = "", session = "";
+    private String scope = "", session = "", account = "";
+    private String database;
+    void useStore(java.io.File path) { database = path.getAbsolutePath(); }
+    private String historyKey(String message,String id,Part part) {
+        if (database == null || owner == null || owner.optString("invoke_epoch").isEmpty() ||
+            !validRevision(part.revision) || !java.util.Arrays.asList("shell","exec_command","commandExecution",
+            "write_stdin","shell_input").contains(part.tool) || !java.util.Arrays.asList(
+            "completed","failed","error","declined","canceled").contains(part.metadataState)) return "";
+        return new JSONArray().put(account).put(owner.optString("device_slot")).put(owner.optString("login_session_id"))
+            .put(session).put(owner.optString("invoke_epoch")).put(message).put(id).put(part.revision).put(part.tool)
+            .put(part.call).put(part.metadataState).toString();
+    }
+
+    // Prepare at most the most recent visible commands. A page received
+    // before disclosure is reused, including after an application restart.
+    void prepare(String message, JSONObject source, java.util.function.BiConsumer<String,JSONObject> fetch) {
+        if (!source.optBoolean("detailsAvailable") || message.isEmpty() || source.optString("id").isEmpty()) return;
+        String id=source.optString("id"), key=key(message,id);
+        Part part=parts.get(key);
+        if (part != null && part.prepared) return;
+        if (part == null) {
+            if (parts.size()>=MAX_PARTS && !pending.isEmpty()) return;
+            part=new Part(source);
+        }
+        String scope=historyKey(message,id,part);
+        if (scope.isEmpty()) return;
+        if (!parts.containsKey(key) && parts.size()>=MAX_PARTS) parts.remove(parts.keySet().iterator().next());
+        parts.put(key,part);
+        part.prepared=true;
+        boolean missing=false;
+        for (String name:FIELDS) {
+            JSONObject saved=NativeRemoteToolEvents.commandPage(database,scope,name,null);
+            if (saved==null) { missing=true; continue; }
+            JSONObject f=part.fields.optJSONObject(name);
+            put(f,"text",saved.optString("text"));put(f,"nextOffset",saved.optLong("next"));
+            put(f,"hasMore",saved.optLong("next")>0);put(f,"totalBytes",saved.optLong("total"));
+            put(f,"detailRevision",part.revision);
+        }
+        if (missing && owner.optBoolean("online")) fetch.accept(message,source);
+    }
     private JSONObject owner;
     private long selection;
     private final LinkedHashMap<String, Part> parts = new LinkedHashMap<>(16, .75f, true);
@@ -35,7 +74,7 @@ final class AIAssistantToolDetails {
     private static final class Part {
         final String call, tool, revision, metadataState;
         String readRevision, observedCall, readState;
-        boolean mayAdoptState;
+        boolean mayAdoptState, prepared;
         final JSONObject fields = new JSONObject();
         Part(JSONObject part) {
             call = part.optString("callId"); tool = part.optString("tool"); revision = part.optString("detailRevision");
@@ -57,12 +96,19 @@ final class AIAssistantToolDetails {
     private static String identity(String account, long generation, String session, JSONObject owner) {
         return new JSONArray().put(account).put(generation).put(session)
             .put(owner == null ? "local" : owner.optString("device_slot"))
-            .put(owner == null ? "" : owner.optString("login_session_id")).toString();
+            .put(owner == null ? "" : owner.optString("login_session_id"))
+            .put(owner == null ? "" : owner.optString("invoke_epoch")).toString();
     }
     void select(String account, long generation, String session, JSONObject owner) {
         String next = identity(account, generation, session, owner);
-        if (next.equals(scope)) return;
-        scope = next; this.session = session; this.owner = copy(owner);
+        if (next.equals(scope)) {
+            if (owner != null && this.owner != null && !this.owner.optBoolean("online") && owner.optBoolean("online")) {
+                this.owner=copy(owner);
+                for (Part part:parts.values()) part.prepared=false;
+            }
+            return;
+        }
+        scope = next; this.account = account; this.session = session; this.owner = copy(owner);
         selection++; parts.clear(); pending.clear();
     }
     void clearPending() {
@@ -214,6 +260,13 @@ final class AIAssistantToolDetails {
         put(value, "hasMore", more); put(value, "nextOffset", next); put(value, "totalBytes", total);
         put(value, "detailRevision", response.optString("detailRevision"));
         put(value, "prefixOmitted", prefixOmitted);
+        String key = historyKey(request.optString("messageId"),request.optString("partId"),part);
+        if (!key.isEmpty() && !prefixOmitted && response.optBoolean("textIsValidUtf8") &&
+            part.readRevision.equals(part.revision) && part.readState.equals(part.metadataState)) {
+            JSONObject page = new JSONObject();
+            put(page,"text",combined); put(page,"total",total); put(page,"next",next);
+            NativeRemoteToolEvents.commandPage(database,key,request.optString("field"),page);
+        }
         return true;
     }
     boolean acceptCommandResult(JSONObject envelope, JSONObject payload) {

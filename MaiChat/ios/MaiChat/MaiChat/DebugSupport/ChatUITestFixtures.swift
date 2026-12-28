@@ -659,12 +659,12 @@ enum StudioContactUITest {
                 }
             }
         }
-        // First disclosure has no available detail, a second deliberate read
-        // returns the original command. Merely receiving the summary reads nothing.
+        // The only available read happens during delivery. Reopening must
+        // work even when the source no longer serves the command.
         var detailReads = 0
         inbox.readCommand = { target in
             detailReads += 1
-            guard detailReads == 2, target.grant == "grant-a", target.session == "owned" else {
+            guard detailReads == 1, target.grant == "grant-a", target.session == "owned" else {
                 throw StudioFileError.invalid
             }
             return StudioCommandDetail(ok: true, device: target.device, grant: target.grant, session: target.session,

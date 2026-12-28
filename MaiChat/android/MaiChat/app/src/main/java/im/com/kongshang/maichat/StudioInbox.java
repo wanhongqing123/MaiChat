@@ -281,6 +281,17 @@ final class StudioInbox {
         }
         int unread = room.unread;
         if (!apply(device, f, null, entry.original, entry.created)) return;
+        if (entry.commandJSON != null && f.commentary != null) {
+            Turn turn = room.find(f.replyTo);
+            if (turn != null) for (StudioCommentary.Paragraph step : turn.commentary.complete()) {
+                if (!step.key.equals(f.commentary.item) || !StudioToolDetail.allowed(device,step)) continue;
+                try {
+                    StudioToolDetail.Result value = new StudioToolDetail(device,room,turn,step,"")
+                        .parse(new StudioPhone.Reply(200,new JSONObject(entry.commandJSON)));
+                    if (!value.command.isEmpty()) step.received = value;
+                } catch (Exception invalid) { /* Never let a broken private value hide the public card. */ }
+            }
+        }
         if (replay) room.unread = unread;
     }
 

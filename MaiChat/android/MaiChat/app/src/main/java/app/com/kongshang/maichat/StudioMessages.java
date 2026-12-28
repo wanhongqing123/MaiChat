@@ -98,8 +98,8 @@ final class StudioMessages implements MessageRowActions {
             if (tool.exitCode != null) metadata += " · 退出码 " + tool.exitCode;
             summary.add(tool.name, tool.phase);
             boolean selected = detail != null && detail.turn == turn && detail.step == step;
-            StudioToolDetail.Result result = selected ? detail.result : null;
-            String note = !selected ? "" : result == null ? "正在读取详情…" : result.note;
+            StudioToolDetail.Result result = step.received != null ? step.received : selected ? detail.result : null;
+            String note = result != null ? result.note : selected ? "正在读取详情…" : "";
             tools.add(new MessagePresentation.Tool(step.key, source, 0, label + " " + tool.name,
                 tool.phase, label, metadata, note, result == null ? Collections.emptyList() : result.fields(source),
                 "", turn.openSteps.contains(step.key), false, result != null && result.retry,
@@ -148,7 +148,7 @@ final class StudioMessages implements MessageRowActions {
                 && (previous.group.equals(key) || previous.step.key.equals(key))) dialog.forgetDetail();
         if (expanded) for (StudioCommentary.Paragraph step : steps) {
             if (!step.key.equals(key) || step.tool == null) continue;
-            if (StudioToolDetail.allowed(device, step)) {
+            if (step.received == null && StudioToolDetail.allowed(device, step)) {
                 dialog.requestDetail(new StudioToolDetail(device, room, turn, step, "tools/" + steps.get(0).key));
                 return;
             }

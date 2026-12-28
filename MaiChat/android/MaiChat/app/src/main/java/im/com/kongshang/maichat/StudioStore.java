@@ -20,6 +20,7 @@ final class StudioStore implements AutoCloseable {
         final StudioFiles original;
         final String status;
         final long created;
+        String commandJSON;
         Entry(StudioFrame frame, boolean outgoing, StudioFiles original, String status) {
             this(frame, outgoing, original, status, System.currentTimeMillis());
         }
@@ -52,6 +53,7 @@ final class StudioStore implements AutoCloseable {
                 db.execSQL("ALTER TABLE events ADD COLUMN created INTEGER NOT NULL DEFAULT 0");
         }
         try (Cursor c = db.rawQuery("SELECT * FROM events LIMIT 0", null)) {
+            if (c.getColumnIndex("command_json") < 0) db.execSQL("ALTER TABLE events ADD COLUMN command_json TEXT");
             if (c.getColumnIndex("commentary") < 0) db.execSQL("ALTER TABLE events ADD COLUMN commentary TEXT");
         }
         db.execSQL("CREATE INDEX IF NOT EXISTS progress_items ON events(scope,session,commentary)");
@@ -151,9 +153,18 @@ final class StudioStore implements AutoCloseable {
         db.update("events", values, MATCH, keys(scope, frame, true));
     }
 
+    // A command belongs to the original received item. It expires and is
+    // purged with its event, never with a guessed current session.
+    void saveCommand(String scope, String session, String turn, String item, String value) {
+        ContentValues fields = new ContentValues();
+        fields.put("command_json",value);
+        db.update("events",fields,"scope=? AND session=? AND commentary=? AND outgoing=0 AND command_json IS NULL",
+            new String[]{scope,session,turn+"/"+item});
+    }
+
     List<Entry> history(String scope) throws Exception {
         List<Entry> result = new ArrayList<>();
-        try (Cursor c = db.rawQuery("SELECT frame,attachment,folder,outgoing,status,created FROM events WHERE scope=?"
+        try (Cursor c = db.rawQuery("SELECT frame,attachment,folder,outgoing,status,created,command_json FROM events WHERE scope=?"
                 + " ORDER BY rowid", new String[]{scope})) {
             while (c.moveToNext()) {
                 boolean outgoing = c.getInt(3) != 0;
@@ -163,8 +174,10 @@ final class StudioStore implements AutoCloseable {
                     attachment = StudioFrame.metadata(new JSONObject(c.getString(1)));
                     original = StudioFiles.stored(folder(c.getString(2)), attachment);
                 }
-                result.add(new Entry(StudioFrame.decode(new JSONObject(c.getString(0)), attachment, outgoing),
-                    outgoing, original, c.getString(4), c.getLong(5)));
+                Entry row = new Entry(StudioFrame.decode(new JSONObject(c.getString(0)), attachment, outgoing),
+                    outgoing, original, c.getString(4), c.getLong(5));
+                row.commandJSON = c.getString(6);
+                result.add(row);
             }
         }
         return result;

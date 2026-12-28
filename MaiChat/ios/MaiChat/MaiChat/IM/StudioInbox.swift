@@ -72,12 +72,12 @@ struct StudioHistory: Decodable, Sendable {
     let more: Bool
 }
 
-// Read-only address. The owner, live grant and request are rechecked after
-// the network await. Neither commands nor their output are encoded in Saved.
-struct StudioCommandTarget: Equatable, Sendable {
+// Private command snapshots are keyed by the original grant and input.
+// A late reply must not be written into a replacement login or turn.
+struct StudioCommandTarget: Hashable, Sendable {
     let device, grant, session, turn, item: String
 }
-struct StudioCommandDetail: Decodable, Sendable {
+struct StudioCommandDetail: Codable, Sendable {
     let ok: Bool
     let device, grant, session, turn, item, command, output: String
     let truncated: Bool
@@ -135,10 +135,13 @@ final class StudioInbox: ObservableObject {
             let dates = items.map { min($0.2, replyDate ?? $0.2) }.sorted()
             return zip(items,dates).map { ($0.0.0,$0.0.1,$0.1) }
         }
+        // Only this projection carries private fields. Keep the wire step
+        // unchanged for replay detection and never put output in the preview.
+        var receivedCards: [String:String]?
         var toolCards: [UUID:String] {
             var cards: [UUID:String] = [:]
             for item in commentary ?? [] {
-                if let card = item.toolCard, let stamp = stamps?[item.itemId] { cards[stamp.id] = card }
+                if let card = item.toolCard, let stamp = stamps?[item.itemId] { cards[stamp.id] = receivedCards?[item.itemId] ?? card }
             }
             return cards
         }
@@ -474,6 +477,8 @@ final class StudioInbox: ObservableObject {
 
     func reset() {
         generation = UUID()
+        for task in commandReads.values { task.cancel() }
+        commandReads.removeAll()
         clearPublicHistory()
         readHistory = [:]
         human = ""
@@ -528,6 +533,7 @@ final class StudioInbox: ObservableObject {
                 for address in turns.keys where address.device == peer.id {
                     turns[address] = turns[address]?.map { item in
                         var row = item
+                        row.receivedCards = nil
                         if let expires = row.queuedUntil, row.response == nil {
                             row.queuedUntil = nil
                             if expires > Int64(Date().timeIntervalSince1970 * 1000) {
@@ -650,15 +656,67 @@ final class StudioInbox: ObservableObject {
         return .init(device: address.device, grant: grant, session: address.session, turn: turn, item: item.itemId)
     }
 
-    func commandDetail(message: UUID, turn: String, card: String) async throws -> StudioCommandDetail {
+    private var commandReads: [StudioCommandTarget:Task<StudioCommandDetail,Error>] = [:]
+    private var activeReads = 0
+
+    // Both early receipt and a manual retry await one authenticated read.
+    // Closing a view does not cancel the durable delivery of an accepted item.
+    private func fetchCommand(_ target: StudioCommandTarget, summary: String) async throws -> StudioCommandDetail {
+        if let task = commandReads[target] { return try await task.value }
         let epoch = generation
-        guard let target = commandTarget(message: message, turn: turn, card: card), let readCommand else {
-            throw CancellationError()
+        let task = Task { @MainActor [weak self] () throws -> StudioCommandDetail in
+            guard let self, let read = self.readCommand else { throw CancellationError() }
+            while self.activeReads >= 2 { try await Task.sleep(for:.milliseconds(100)) }
+            try Task.checkCancellation()
+            let address = Address(device:target.device,session:target.session)
+            @MainActor func bound() -> Int? {
+                guard self.generation == epoch,
+                      self.devices.contains(where: { $0.id == target.device && $0.active &&
+                          $0.transport == "maiim" && $0.grantId == target.grant }),
+                      let index = self.indexOf(target.turn,address),
+                      self.turns[address]?[index].commentary?.contains(where: {
+                          $0.itemId == target.item && $0.toolCard == summary
+                      }) == true else { return nil }
+                return index
+            }
+            guard bound() != nil else { throw CancellationError() }
+            self.activeReads += 1
+            defer { self.activeReads -= 1 }
+            let result = try await read(target)
+            try Task.checkCancellation()
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .withoutEscapingSlashes
+            guard result.ok, result.target == target, let index = bound(),
+                  let raw = mai_studio_command_card(summary,target.device,target.grant,target.session,target.turn,
+                      target.item,String(decoding:try encoder.encode(result),as:UTF8.self)) else { throw CancellationError() }
+            defer { mai_studio_merge_free(raw) }
+            var turn = self.turns[address]![index]
+            if turn.receivedCards == nil { turn.receivedCards = [:] }
+            turn.receivedCards?[target.item] = String(cString:raw)
+            self.turns[address]?[index] = turn
+            self.save(target.device)
+            return result
         }
-        let reply = try await readCommand(target)
-        guard epoch == generation, reply.ok, reply.target == target,
-              target == commandTarget(message: message, turn: turn, card: card) else { throw CancellationError() }
-        return reply
+        commandReads[target] = task
+        defer { if generation == epoch { commandReads[target] = nil } }
+        return try await task.value
+    }
+
+    private func receiveCommand(_ step: Commentary, turn: String, address: Address) {
+        guard readCommand != nil, let summary = step.toolCard, step.itemId.utf8.count == 64,
+              let body = try? JSONSerialization.jsonObject(with:Data(summary.utf8)) as? [String:Any],
+              body["toolType"] as? String == "commandExecution",
+              let device = devices.first(where: { $0.id == address.device && $0.active && $0.transport == "maiim" }),
+              let grant = device.grantId else { return }
+        let target = StudioCommandTarget(device:address.device,grant:grant,session:address.session,turn:turn,item:step.itemId)
+        Task { [weak self] in _ = try? await self?.fetchCommand(target,summary:summary) }
+    }
+
+    func commandDetail(message: UUID, turn: String, card: String) async throws -> StudioCommandDetail {
+        guard let target = commandTarget(message:message,turn:turn,card:card) else { throw CancellationError() }
+        let result = try await fetchCommand(target,summary:card)
+        guard commandTarget(message:message,turn:turn,card:card) == target else { throw CancellationError() }
+        return result
     }
 
     func reading(_ address: Address?) {
@@ -905,6 +963,10 @@ final class StudioInbox: ObservableObject {
                 if complete && visible != a { mailUnread[a, default: 0] += 1 }
                 seen[a,default:[]].insert(frame.id)
                 save(a.device)
+                if complete, let item = data["id"] as? String,
+                   let step = turn.commentary?.first(where: { $0.itemId == item }) {
+                    receiveCommand(step,turn:key,address:a)
+                }
                 return
             }
             // 乱序的进度和重复结果都不能覆盖已经落库的终态。

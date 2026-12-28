@@ -15,6 +15,8 @@
 #include <QPushButton>
 #include <QProgressBar>
 #include <QTemporaryDir>
+#include <QThreadPool>
+#include "../../History/MaiReceivedCommand.h"
 #include <QTextEdit>
 #include <QTimer>
 #include <QToolButton>
@@ -255,6 +257,8 @@ private slots:
     void transportReplacementDiscardsPendingReads();
     void switchOwnerAndReconnectNeverReplayOldRead();
     void offlineCacheAndLegacyInlineRemainReadable();
+    void receivedCommandsSurviveRestartButNotOwnerRotation();
+    void receivedFieldsRejectMissingAuthorityAndRegressingPages();
     void busyAndInvalidUtf8PagesRemainExplicit();
 };
 
@@ -1181,6 +1185,66 @@ void RemoteToolDetailTest::switchOwnerAndReconnectNeverReplayOldRead() {
     QVERIFY(f.groupButton()); f.groupButton()->click();
     QVERIFY(f.itemButton()); f.itemButton()->click();
     QCOMPARE(f.reads.size(), count + 3);
+}
+
+void RemoteToolDetailTest::receivedFieldsRejectMissingAuthorityAndRegressingPages() {
+    QTemporaryDir tmp;
+    const auto path=tmp.filePath("commands.sqlite").toUtf8();
+    QJsonArray scope{"owned","mac","login","room","epoch","msg","step",kRevision,"commandExecution","","completed"};
+    const auto encoded=[&] { return QJsonDocument(scope).toJson(QJsonDocument::Compact); };
+    const auto key=encoded();
+    const char* prefix=R"({"text":"ab","total":4,"next":2})";
+    const char* full=R"({"text":"abcd","total":4,"next":0})";
+    QVERIFY(!mai_received_command_save(path,key,"input",R"({"text":"a","total":4,"next":0})"));
+    QVERIFY(mai_received_command_save(path,key,"input",prefix));
+    QVERIFY(mai_received_command_save(path,key,"input",full));
+    QVERIFY(mai_received_command_save(path,key,"input",prefix));
+    auto* loaded=mai_received_command_read(path,key,"input");
+    QVERIFY(loaded);
+    QCOMPARE(QByteArray(loaded),QByteArray(full));
+    mai_received_command_free(loaded);
+    QVERIFY(!mai_received_command_read(path,key,"output"));
+    for (int i=0;i<scope.size();++i) {
+        const auto previous=scope.at(i);
+        scope[i]="other";
+        QVERIFY(!mai_received_command_read(path,encoded(),"input"));
+        scope[i]=previous;
+    }
+    scope[4]="";
+    QVERIFY(!mai_received_command_save(path,encoded(),"output",full));
+}
+
+void RemoteToolDetailTest::receivedCommandsSurviveRestartButNotOwnerRotation() {
+    auto actor=owner("owned-room",QUuid::createUuid().toString(QUuid::WithoutBraces));
+    actor["invoke_epoch"]="epoch-A";
+    auto tool=part();
+    tool["tool"]="commandExecution";
+    {
+        Fixture f(false);
+        f.panel.openSession(actor);
+        snapshot(f.panel,actor,tool);
+        QTRY_COMPARE(f.reads.size(),3);
+        for (const auto& read:f.reads) {
+            auto field=read.command["field"].toString();
+            auto result=page(read,field=="input" ? "echo saved" : field=="output" ? "saved text" : "");
+            result["tool"]="commandExecution";
+            deliver(f.panel,read,result);
+        }
+        QVERIFY(QThreadPool::globalInstance()->waitForDone(4000));
+    }
+    Fixture reopened(false);
+    reopened.panel.openSession(actor);
+    snapshot(reopened.panel,actor,tool);
+    QVERIFY(reopened.groupButton()); reopened.groupButton()->click();
+    QVERIFY(reopened.itemButton()); reopened.itemButton()->click();
+    QCOMPARE(reopened.reads.size(),0);
+    QVERIFY(reopened.text("output"));
+    QCOMPARE(reopened.text("output")->text(),QString("saved text"));
+    actor["invoke_epoch"]="epoch-B";
+    Fixture rotated(false);
+    rotated.panel.openSession(actor);
+    snapshot(rotated.panel,actor,tool);
+    QTRY_COMPARE(rotated.reads.size(),3);
 }
 
 void RemoteToolDetailTest::offlineCacheAndLegacyInlineRemainReadable() {

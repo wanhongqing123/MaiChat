@@ -15,6 +15,7 @@
 #include "agent/AgentContextUsagePresentation.h"
 #include "agent/AgentSessionTaskDialog.h"
 
+#include "../../../History/MaiReceivedCommand.h"
 #include <QCache>
 #include <QDateTime>
 #include <QCoreApplication>
@@ -112,6 +113,26 @@ QString sessionKey(const QJsonObject& value) {
     return value.value(QStringLiteral("device_slot")).toString() + QLatin1Char(':') +
            value.value(QStringLiteral("login_session_id")).toString() + QLatin1Char(':') +
            value.value(QStringLiteral("id")).toString();
+}
+
+// Same owner and revision tuple as the mobile receivers. Never key local
+// command data by a visible label or by the currently selected widget.
+QByteArray receivedIdentity(const QString& account,const QJsonObject& room,const QJsonObject& tool) {
+    if (account.isEmpty() || !tool["detailsAvailable"].toBool() ||
+        (!room["account_id"].toString().isEmpty() && room["account_id"]!=account)) return {};
+    const auto epoch=room["invoke_epoch"].toString();
+    const auto name=tool["tool"].toString();
+    if (epoch.isEmpty() || !QStringList{"commandExecution","exec_command","shell","shell_input","write_stdin"}.contains(name) ||
+        !QStringList{"completed","error","declined","canceled","failed"}.contains(tool["state"].toString())) return {};
+    const QJsonArray fields{account,room["device_slot"],room["login_session_id"],room["id"],epoch,
+        tool["messageId"],tool["id"],tool["detailRevision"],name,tool["callId"].toString(),tool["state"]};
+    return QJsonDocument(fields).toJson(QJsonDocument::Compact);
+}
+
+QByteArray commandDatabase() {
+    const auto dir=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    if (dir.isEmpty() || !QDir().mkpath(dir)) return {};
+    return (dir+"/received-commands.sqlite").toUtf8();
 }
 
 const QStringList& sessionModelChoices() {
@@ -352,6 +373,7 @@ struct RemoteAgentPanel::Runtime {
         bool invalidUtf8 = false;
     };
     struct ToolDetail {
+        QByteArray receivedKey;
         QJsonObject metadata;
         QHash<QString, ToolField> fields;
         QString revision;
@@ -380,6 +402,7 @@ struct RemoteAgentPanel::Runtime {
     QHash<QString, ToolDetail> toolDetails;
     QHash<QString, ToolRead> toolReads;
     QSet<QString> toolRefresh;
+    QStringList commandQueue;
     // Only the latest part observed while this single history request was in
     // flight is retained. A fresh request clears the guard; hashes are unordered.
     quint64 historyToolGeneration = 0;
@@ -1201,6 +1224,7 @@ void RemoteAgentPanel::invalidateToolDetailRequests(bool clearCache) {
     ++runtime_->detailGeneration;
     runtime_->toolReads.clear();
     runtime_->toolRefresh.clear();
+    runtime_->commandQueue.clear();
     runtime_->historyLiveTools.clear();
     if (clearCache) {
         runtime_->toolDetails.clear();
@@ -1219,8 +1243,9 @@ void RemoteAgentPanel::syncToolDetailMetadata(const QJsonObject& tool) {
     const QString key = toolDetailKey(tool);
     auto& detail = runtime_->toolDetails[key];
     const bool existed = !detail.metadata.isEmpty();
+    const auto receivedKey=receivedIdentity(runtime_->detailAccount,runtime_->session,tool);
     const bool changed = existed &&
-        (detail.metadata.value(QStringLiteral("detailRevision")) != tool.value(QStringLiteral("detailRevision")) ||
+        (detail.receivedKey!=receivedKey || detail.metadata.value(QStringLiteral("detailRevision")) != tool.value(QStringLiteral("detailRevision")) ||
          detail.metadata.value(QStringLiteral("state")) != tool.value(QStringLiteral("state")) ||
          detail.metadata.value(QStringLiteral("callId")) != tool.value(QStringLiteral("callId")) ||
          detail.metadata.value(QStringLiteral("tool")) != tool.value(QStringLiteral("tool")) ||
@@ -1236,6 +1261,24 @@ void RemoteAgentPanel::syncToolDetailMetadata(const QJsonObject& tool) {
     if (!existed || changed) {
         detail.revision = tool.value(QStringLiteral("detailRevision")).toString();
         detail.state = tool.value(QStringLiteral("state")).toString();
+        detail.receivedKey=receivedKey;
+        if (!receivedKey.isEmpty()) {
+            const auto path=commandDatabase();
+            for (const auto& name:toolDetailFields()) {
+                auto* raw=mai_received_command_read(path,receivedKey,name.toUtf8());
+                if (!raw) continue;
+                const auto page=QJsonDocument::fromJson(raw).object();
+                mai_received_command_free(raw);
+                auto& field=detail.fields[name];
+                field.text=page["text"].toString();
+                field.raw=field.text.toUtf8();
+                field.loaded=true;
+                field.totalBytes=page["total"].toInteger();
+                field.nextOffset=page["next"].toInteger();
+                field.hasMore=field.nextOffset!=0;
+            }
+            if (runtime_->session["online"].toBool()) runtime_->toolRefresh.insert(key);
+        }
     }
     if (!tool.value(QStringLiteral("detailsAvailable")).toBool()) {
         // Old owners may have sent inline data. Display exactly what they did
@@ -1368,6 +1411,19 @@ void RemoteAgentPanel::activateToolDetail(const QJsonObject& tool, const QString
     refreshToolDetailViews();
 }
 
+// Limit concurrent owner reads without dropping commands behind a burst.
+// An explicit expansion may still ask for the selected field immediately.
+void RemoteAgentPanel::drainReceivedCommands() {
+    while (!runtime_->commandQueue.isEmpty() && runtime_->toolReads.size()<=9) {
+        const auto key=runtime_->commandQueue.takeFirst();
+        const auto detail=runtime_->toolDetails.value(key);
+        if (detail.receivedKey.isEmpty() || detail.restartRequired ||
+            detail.receivedKey!=receivedIdentity(runtime_->detailAccount,runtime_->session,detail.metadata)) continue;
+        for (const auto& field : toolDetailFields())
+            if (!detail.fields.value(field).loaded) requestToolDetailPage(key,field);
+    }
+}
+
 void RemoteAgentPanel::requestToolDetailPage(const QString& key, const QString& name) {
     auto found = runtime_->toolDetails.find(key);
     if (found == runtime_->toolDetails.end()) return;
@@ -1411,6 +1467,7 @@ void RemoteAgentPanel::requestToolDetailPage(const QString& key, const QString& 
         field.pendingId.clear();
         field.error = error.isEmpty() ? QStringLiteral("所属设备未确认详情读取，请重试") : error.left(240);
         guard->refreshToolDetailViews();
+        QTimer::singleShot(0,guard,&RemoteAgentPanel::drainReceivedCommands);
     };
     QTimer::singleShot(30'000, this, [fail] { fail({}); });
     // Read-only and deliberately outside the durable business outbox: reconnect
@@ -1440,6 +1497,7 @@ bool RemoteAgentPanel::receiveToolDetailResult(const QJsonObject& owner, const Q
     const QString fieldName = read.command.value(QStringLiteral("field")).toString();
     auto& field = detail->fields[fieldName];
     if (field.pendingId != id) return true;
+    QTimer::singleShot(0,this,&RemoteAgentPanel::drainReceivedCommands);
     if (!result.value(QStringLiteral("ok")).toBool()) {
         if (result.value(QStringLiteral("errorCode")) == QStringLiteral("busy")) {
             for (auto it = runtime_->toolReads.begin(); it != runtime_->toolReads.end();)
@@ -1505,6 +1563,13 @@ bool RemoteAgentPanel::receiveToolDetailResult(const QJsonObject& owner, const Q
     detail->revision = revision;
     detail->state = state;
     detail->busyIdentityPending = false;
+    if (!field.invalidUtf8 && !detail->receivedKey.isEmpty() && detail->metadata["detailRevision"]==revision &&
+        detail->state==detail->metadata["state"] && field.raw.size()<=65536) {
+        const auto page=QJsonDocument(QJsonObject{{"text",field.text},{"next",next},{"total",total}}).toJson(QJsonDocument::Compact);
+        const auto name=read.command["field"].toString().toUtf8();
+        const auto path=commandDatabase(), identity=detail->receivedKey;
+        (void)QtConcurrent::run([path,identity,name,page]{mai_received_command_save(path,identity,name,page);});
+    }
     refreshToolDetailViews();
     return true;
 }
@@ -3497,9 +3562,15 @@ void RemoteAgentPanel::renderRows(const QList<QJsonObject>& ordered,
     if (appendOnly) return;  // The sender scrolls once, after the new row is mounted.
     const auto refresh = runtime_->toolRefresh;
     runtime_->toolRefresh.clear();
-    for (const QString& key : refresh)
-        if (runtime_->toolDetails.value(key).expanded)
-            for (const QString& field : toolDetailFields()) requestToolDetailPage(key, field);
+    for (const QString& key : refresh) {
+        const auto detail=runtime_->toolDetails.value(key);
+        if (detail.expanded) {
+            for (const QString& field : toolDetailFields()) requestToolDetailPage(key,field);
+        } else if (!detail.receivedKey.isEmpty() && !runtime_->commandQueue.contains(key)) {
+            runtime_->commandQueue.append(key);
+        }
+    }
+    drainReceivedCommands();
     refreshToolDetailViews();
     updateThinking();
     if (followedLatest) runtime_->view->scrollToBottom();

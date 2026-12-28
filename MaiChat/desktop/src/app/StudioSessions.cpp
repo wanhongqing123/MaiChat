@@ -89,6 +89,8 @@ StudioSessions::StudioSessions(std::unique_ptr<WorkstationChannel> channel, QObj
 
 void StudioSessions::configure(QString owner, QString human, Loader loader) {
     ++generation_;
+    pendingCommands_.clear();
+    commandQueue_.clear();
     owner_ = owner;
     human_ = human;
     pending_.clear();
@@ -158,10 +160,21 @@ bool StudioSessions::applyTitles(const QString& dev, const QMap<QString,QString>
     return saved;
 }
 
-// This request cannot execute an input. Only the currently selected room
-// and an authenticated card from its own turn can address private details.
+// An old summary can be retried by the open room. Normal delivery stores
+// details immediately even when another room is currently selected.
 void StudioSessions::readCommand(const QJsonObject& card, Reply done) {
-    const auto dev=device_, key=selected_;
+    loadCommand(device_,selected_,card,std::move(done));
+}
+
+void StudioSessions::drainCommands() {
+    // Share a small in-flight budget with disclosure retries.
+    while (!commandQueue_.isEmpty() && pendingCommands_.size()<2) {
+        auto next=commandQueue_.takeFirst();
+        next();
+    }
+}
+
+void StudioSessions::loadCommand(const QString& dev,const QString& key,const QJsonObject& card,Reply done) {
     const auto peer=devices_.value(dev);
     const auto room=rooms_.value(key);
     const auto session=room["session"].toString(), turn=card["turnId"].toString(), item=card["itemId"].toString();
@@ -172,25 +185,64 @@ void StudioSessions::readCommand(const QJsonObject& card, Reply done) {
         index<0 || card["peerId"]!=key || card["sourceSessionId"]!=session ||
         card["toolType"]!="commandExecution" || !QRegularExpression("^[0-9a-f]{64}$").match(item).hasMatch())
         return done({},missing);
-    const auto entries=rows[index].toObject()["commentary"].toArray();
-    const bool bound=std::any_of(entries.begin(),entries.end(),[&](const auto& value){
+    const auto request=rows[index].toObject();
+    const auto entries=request["commentary"].toArray();
+    const auto stored=request["receivedCards"].toObject()[item].toString();
+    QString summary;
+    for (const auto& value:entries) {
         const auto entry=value.toObject();
-        return entry["itemId"]==item && QJsonDocument::fromJson(entry["toolCard"].toString().toUtf8()).object()==card;
-    });
-    if (!bound) return done({},missing);
+        if (entry["itemId"]==item) summary=entry["toolCard"].toString();
+    }
+    if (summary.isEmpty() || (QJsonDocument::fromJson(summary.toUtf8()).object()!=card &&
+        QJsonDocument::fromJson(stored.toUtf8()).object()!=card)) return done({},missing);
+    if (!stored.isEmpty()) {
+        const auto value=QJsonDocument::fromJson(stored.toUtf8()).object();
+        return done({{"command",value["item"].toObject()["command"]},{"output",value["output"]},
+                     {"truncated",value["truncated"]}},{});
+    }
+    const auto token=key+"/"+turn+"/"+item;
+    if (pendingCommands_.size()>=2 && !pendingCommands_.contains(token)) {
+        commandQueue_.append([this,dev,key,card,done=std::move(done)]{ loadCommand(dev,key,card,done); });
+        return;
+    }
+    const bool started=pendingCommands_.contains(token);
+    pendingCommands_[token].append(std::move(done));
+    if (started) return;
     const QJsonObject query{{"device",dev},{"grant",peer.grant},{"session",session},{"turn",turn},{"item",item}};
-    relay_("detail",query,[self=QPointer<StudioSessions>(this),epoch=generation_,dev,key,peer,query,done,missing]
-           (int status,QJsonObject result) {
-        if (!self || self->generation_!=epoch || self->selected_!=key || self->device_!=dev ||
-            !self->active(dev) || self->devices_.value(dev).grant!=peer.grant ||
-            self->rooms_.value(key)["archived"].toBool()) return;
-        if (status!=200 || !result["ok"].toBool() || encode(result).size()>32768 ||
-            !result["command"].isString() || result["command"].toString().isEmpty() ||
-            !result["output"].isString() || !result["truncated"].isBool()) return done({},missing);
-        for (auto it=query.begin();it!=query.end();++it)
-            if(result.value(it.key())!=it.value()) return done({},missing);
-        done(result,{});
-    });
+    auto settled=std::make_shared<bool>(false);
+    auto resolve=[self=QPointer<StudioSessions>(this),epoch=generation_,dev,key,peer,session,turn,item,
+                  token,summary,missing,settled](int status,QJsonObject result) {
+        if (!self || self->generation_!=epoch || std::exchange(*settled,true)) return;
+        const auto callbacks=self->pendingCommands_.take(token);
+        QTimer::singleShot(0,self,&StudioSessions::drainCommands);
+        const auto finish=[&](bool success){
+            for (const auto& callback:callbacks)
+                callback(success ? result : QJsonObject{}, success ? QString{} : missing);
+        };
+        const auto room=self->rooms_.value(key);
+        if (status!=200 || !self->active(dev) || self->devices_.value(dev).grant!=peer.grant ||
+            self->key(dev,session)!=key || room["archived"].toBool()) return finish(false);
+        auto rows=room["rows"].toArray();
+        const int index=requestRow(rows,turn);
+        if (index<0) return finish(false);
+        auto request=rows[index].toObject();
+        const auto entries=request["commentary"].toArray();
+        if (!std::any_of(entries.begin(),entries.end(),[&](const auto& part) {
+            return part.toObject()["toolCard"]==summary;
+        })) return finish(false);
+        char* raw=mai_studio_command_card(summary.toUtf8(),dev.toUtf8(),peer.grant.toUtf8(),
+            session.toUtf8(),turn.toUtf8(),item.toUtf8(),encode(result));
+        if (!raw) return finish(false);
+        auto cards=request["receivedCards"].toObject();
+        cards[item]=QString::fromUtf8(raw);
+        mai_studio_merge_free(raw);
+        request["receivedCards"]=cards;
+        rows[index]=request;
+        self->commitRows(key,rows,false);
+        finish(true);
+    };
+    QTimer::singleShot(12000,this,[resolve]{resolve(0,{});});
+    relay_("detail",query,resolve);
 }
 
 // A mirrored input or an attachment can arrive before the directory.
@@ -767,7 +819,8 @@ QList<RemoteIMMessage> StudioSessions::messages() const {
                 partial.createdAtMillis=item["time"].toInteger(m.createdAtMillis);
                 partial.text=item["text"].toString();
                 // Only validated public summaries use the ordinary IM tool renderer.
-                partial.toolCardJson=item["toolCard"].toString();
+                partial.toolCardJson=r["receivedCards"].toObject()[item["itemId"].toString()]
+                    .toString(item["toolCard"].toString());
                 if (!partial.toolCardJson.isEmpty()) {
                     partial.toolCardPresentation=prepareRemoteIMToolCardPresentation(partial.toolCardJson);
                     partial.hasToolCard=bool(partial.toolCardPresentation);
@@ -945,10 +998,12 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
         auto entries=step["entries"].toArray();
         const auto complete=step["completed"].toString();
         QString preview;
+        QJsonObject command;
         for (int n=0;n<entries.size();++n) {
             auto entry=entries.at(n).toObject();
             if (entry["itemId"]==complete) {
                 entry["time"]=now();
+                command=QJsonDocument::fromJson(entry.value("toolCard").toString().toUtf8()).object();
                 entries[n]=entry;
                 if (request["longResultId"]==complete) request["waitingForLongResult"]=false;
             }
@@ -957,7 +1012,10 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
         request["commentary"]=entries;
         request["commentaryPreview"]=preview;
         rows[index]=request;
-        return commitRows(k,rows,!complete.isEmpty()) ? Outcome::Stored : Outcome::Retry;
+        if (!commitRows(k,rows,!complete.isEmpty())) return Outcome::Retry;
+        if (command["toolType"]=="commandExecution")
+            loadCommand(dev,k,command,[](QJsonObject,QString){});
+        return Outcome::Stored;
     }
     const auto previous = request["status"].toString();
     if (previous == "result" || previous == "error")

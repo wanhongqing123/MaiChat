@@ -6,8 +6,8 @@ import java.util.ArrayList;
 import java.util.List;
 import org.json.JSONObject;
 
-// One explicit disclosure in one dialog. Never stored in the inbox, a frame,
-// a draft or an IM message. Only immutable identifiers cross to the worker.
+// Identity binding shared by receipt, restoration and disclosure retries.
+// Only command/output and truncation are persisted alongside the scoped event.
 final class StudioToolDetail {
     static final int MAX_BYTES = 32768, TIMEOUT_MS = 12000;
     final StudioInbox.Device device;

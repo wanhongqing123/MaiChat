@@ -82,6 +82,15 @@ public final class NativeRemoteToolEvents implements AutoCloseable {
         }
     }
 
+    static JSONObject commandPage(String database,String key,String field,JSONObject page) {
+        try {
+            Library.load();
+            byte[] result = nativeCommandPage(utf8(database),utf8(key),utf8(field),
+                page == null ? null : utf8(page.toString()));
+            return result == null ? null : new JSONObject(new String(result, StandardCharsets.UTF_8));
+        } catch (Exception | LinkageError unavailable) { return null; }
+    }
+    private static native byte[] nativeCommandPage(byte[] database,byte[] key,byte[] field,byte[] page);
     private static native long nativeCreate();
     private static native byte[] nativeProcessFrame(long handle, byte[] scope, byte[] peer,
             byte[] raw, long nowMs);

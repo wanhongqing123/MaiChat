@@ -79,6 +79,15 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
             StudioInbox.Room before = device.rooms.get(f.session);
             boolean first = before == null || before.turns.isEmpty();
             inbox.project(device, entry, false);
+            StudioInbox.Room room = device.rooms.get(f.session);
+            StudioInbox.Turn turn = room == null ? null : room.find(entry.outgoing ? f.id : f.replyTo);
+            if (turn != null && (entry.outgoing || f.commentary != null)) {
+                for (StudioCommentary.Paragraph step : turn.commentary.complete()) {
+                    if (!entry.outgoing && !step.key.equals(f.commentary.item)) continue;
+                    if (step.received == null && StudioToolDetail.allowed(device,step))
+                        fetchCommand(new StudioToolDetail(device,room,turn,step,""),null);
+                }
+            }
             if (first && device.missingTitle(f.session)) queueTitlesIfMissing(device);
         }
         update();
@@ -150,6 +159,7 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
         main.removeCallbacks(titleRefresh);
         titlesQueued = false;
         ++rosterEpoch;
+        commandReads.clear();
         canSend = false;
         if (routes != null) {
             // A directory refresh may retire an in-flight upload before its
@@ -424,21 +434,54 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
             done.accept(StudioToolDetail.Result.unavailable(""));
             return;
         }
-        // Never block the mailbox or reuse the input queue. Roster rotation
-        // invalidates requests even if the new installation reuses a room id.
+        fetchCommand(request,done);
+    }
+
+    private final java.util.Map<StudioCommentary.Paragraph,List<Consumer<StudioToolDetail.Result>>> commandReads =
+        new java.util.HashMap<>();
+
+    private void fetchCommand(StudioToolDetail request, Consumer<StudioToolDetail.Result> done) {
+        StudioInbox.Device device = request.device;
+        if (request.step.received != null) {
+            if (done != null) main.post(() -> { if (current(device)) done.accept(request.step.received); });
+            return;
+        }
+        List<Consumer<StudioToolDetail.Result>> waiters = commandReads.get(request.step);
+        if (waiters != null) {
+            if (done != null) waiters.add(done);
+            return;
+        }
+        List<Consumer<StudioToolDetail.Result>> callbacks = new ArrayList<>();
+        if (done != null) callbacks.add(done);
+        commandReads.put(request.step,callbacks);
+        // Card collapse cancels the view, never an accepted delivery.
         long epoch = rosterEpoch;
-        BooleanSupplier valid = () -> !request.canceled && request.result == null
-            && current() && epoch == rosterEpoch && device.active();
+        BooleanSupplier valid = () -> current() && epoch == rosterEpoch && device.active();
         io.execute(() -> {
             StudioToolDetail.Result response;
             try {
-                response = request.parse(phone.mail.postWhileCurrent("detail", request.request(), valid));
+                response = request.parse(phone.mail.postWhileCurrent("detail",request.request(),valid));
+                if (!response.command.isEmpty() && valid.getAsBoolean()) {
+                    try (StudioStore local = new StudioStore(privateRoot,login)) {
+                        local.open();
+                        if (valid.getAsBoolean()) local.saveCommand(StudioStore.scope(account,device,lifetime),
+                            request.room.id,request.turn.input.id,request.step.key,request.request().put("ok",true)
+                                .put("command",response.command).put("output",response.output)
+                                .put("truncated",response.truncated).toString());
+                    } catch (Exception unavailable) { /* Still render the validated in-memory result. */ }
+                }
             } catch (Exception unavailable) {
                 response = StudioToolDetail.Result.retry();
             }
             StudioToolDetail.Result result = response;
             main.post(() -> {
-                if (valid.getAsBoolean() && current(device)) done.accept(result);
+                if (commandReads.get(request.step) != callbacks) return;
+                commandReads.remove(request.step);
+                if (!valid.getAsBoolean() || !current(device) || device.rooms.get(request.room.id) != request.room ||
+                    request.room.find(request.turn.input.id) != request.turn) return;
+                if (!result.command.isEmpty()) request.step.received = result;
+                for (Consumer<StudioToolDetail.Result> callback : callbacks) callback.accept(result);
+                if (request.step.received != null) update();
             });
         });
     }

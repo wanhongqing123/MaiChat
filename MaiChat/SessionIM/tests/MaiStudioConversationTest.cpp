@@ -76,4 +76,23 @@ int main() {
     const auto card = Json::parse(rows[1]["toolCard"].get<std::string>());
     assert(card["phase"]=="declined" && card["output"]=="" && !card["failed"].get<bool>());
     assert(!receive({{"state","commentary"},{"itemId","old"},{"text","obsolete"}}));
+    const std::string commandId(64,'a');
+    auto summary=card;
+    summary["itemId"]=summary["item"]["id"]=commandId;
+    Json detail={{"ok",true},{"device","mac"},{"grant","generation"},{"session","room"},
+        {"turn","input"},{"item",commandId},{"command","echo synthetic"},{"output","synthetic\n"},
+        {"truncated",false},{"unrelated","omit"}};
+    const auto merge=[&](const Json& value) {
+        auto* raw=mai_studio_command_card(summary.dump().c_str(),"mac","generation","room",
+                                         "input",commandId.c_str(),value.dump().c_str());
+        if (!raw) return Json();
+        auto result=Json::parse(raw);mai_studio_merge_free(raw);return result;
+    };
+    auto stored=merge(detail);
+    assert(stored["item"]["command"]=="echo synthetic" && stored["output"]=="synthetic\n");
+    assert(!stored.contains("unrelated") && stored["cardKey"]==card["cardKey"]);
+    for (const char* key:{"device","grant","session","turn","item","truncated","ok"}) {
+        auto invalid=detail;invalid[key]="different";assert(merge(invalid).is_null());
+    }
+    detail["truncated"]=true;assert(merge(detail)["outputTruncated"]==true);
 }

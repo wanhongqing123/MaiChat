@@ -133,6 +133,45 @@ public class StudioChannelTest {
         assertTrue(sent.isEmpty());
     }
 
+    @Test public void commandSavedBeforeDisclosureCanBeRestoredOnlyInTheSameGrant() throws Exception {
+        channel.refresh();idle();
+        StudioInbox.Device device = new StudioInbox.Device("a","im-a","maiim","grant",false);
+        device.expires=System.currentTimeMillis()+60000;
+        channel.inbox.devices.put("a",device);
+        StudioFrame input=StudioFrame.input("a","room","query",null);
+        String item="b".repeat(64);
+        JSONObject raw=StudioInboxTest.step("room",input.id,item,1,1,1,"unused");
+        raw.getJSONArray("parts").put(0,new JSONObject().put("id",item).put("kind","tool")
+            .put("tool","commandExecution").put("state","completed"));
+        JSONObject data=StudioInboxTest.frame("a","room","progress-1","progress",input.id,raw.toString());
+        StudioFrame frame=StudioFrame.decode(data,null,false);
+        StudioStore.Entry a=new StudioStore.Entry(input,true,null,"sent");
+        StudioStore.Entry b=new StudioStore.Entry(frame,false,null,"received");
+        String scope=StudioStore.scope("account",device,"test");
+        try (StudioStore store=new StudioStore(activity.getCacheDir(),"phone")) {
+            store.open();
+            store.save(scope,device.expires,input.outgoing(),a);
+            store.save(scope,device.expires,data,b);
+        }
+        channel.committed(device,a);
+        channel.committed(device,b);
+        idle();
+        assertEquals(1,detailReads);
+        assertTrue(sent.isEmpty());
+        device.rooms.clear();
+        try (StudioStore store=new StudioStore(activity.getCacheDir(),"phone")) {
+            store.open();
+            channel.restore(device,store.history(scope));
+            StudioInbox.Device replacement=new StudioInbox.Device("a","im-a","maiim","next",false);
+            assertTrue(store.history(StudioStore.scope("account",replacement,"test")).isEmpty());
+        }
+        StudioCommentary.Paragraph restored=device.room("room").find(input.id).commentary.complete().get(0);
+        assertNotNull(restored.received);
+        assertEquals("echo local",restored.received.command);
+        assertEquals("local",restored.received.output);
+        assertEquals(1,detailReads);
+    }
+
     @Test public void detailIsNotMailAndOldAccountCannotReceiveIt() throws Exception {
         channel.refresh();
         idle();
@@ -160,7 +199,7 @@ public class StudioChannelTest {
         channel.detail(request,result -> fail("old account"));
         live.set(false);
         idle();
-        assertEquals(2,detailReads);
+        assertEquals(1,detailReads);
         assertTrue(sent.isEmpty());
     }
 
