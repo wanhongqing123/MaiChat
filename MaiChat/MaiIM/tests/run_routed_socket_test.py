@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def run_fixture(binary, directory, hostname, reject, first_route_fails=False):
+def run_fixture(binary, directory, hostname, reject, first_route_fails=False, proxy=False):
     cert, key = directory / f'{hostname}.pem', directory / f'{hostname}.key'
     subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
                     '-keyout', str(key), '-out', str(cert), '-days', '1',
@@ -58,11 +58,17 @@ def run_fixture(binary, directory, hostname, reject, first_route_fails=False):
     worker.start()
     env = {**os.environ, 'MAICHAT_TEST_WSS_ADDRESS': '127.0.0.2' if first_route_fails else '127.0.0.1',
            'MAICHAT_TEST_WSS_SECOND_ADDRESS': '127.0.0.1'}
+    if proxy:
+        # A valid direct listener must not receive even the TLS ClientHello.
+        listener.settimeout(8)
     result = subprocess.run([str(binary), str(listener.getsockname()[1]), str(cert),
-                             'reject' if reject else 'accept'], env=env, timeout=20)
+                             'proxy' if proxy else 'reject' if reject else 'accept'], env=env, timeout=20)
     listener.close()
     worker.join(4)
     assert result.returncode == 0, result.returncode
+    if proxy:
+        assert not snis and not requests
+        return
     assert snis and all(name == 'ichat.life' for name in snis), snis
     if reject:
         assert not requests, 'wrong-host certificate received an HTTP request'
@@ -97,6 +103,7 @@ def main():
         # 首个 DoH 地址的 TCP 连接失败时必须尝试第二个地址，不能一直重复首路。
         run_fixture(binary, directory, 'ichat.life', False, first_route_fails=True)
         run_fixture(binary, directory, 'wrong.example', True)
+        run_fixture(binary, directory, 'ichat.life', True, proxy=True)
     print('WSS route, SNI, Host, certificate rejection and no replay: PASS')
 
 

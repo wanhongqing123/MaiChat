@@ -287,8 +287,7 @@ struct MaiIM::SessionClient::Runtime {
         std::pair<std::string,std::string> selection;
         auto actions=std::make_shared<MaiSessionActions>();
         unsigned fallback = 0;
-        // A failed WSS endpoint (including a proxy CONNECT failure) must
-        // not pin the retry loop to the first node of a signed-in device.
+        // A failed direct WSS endpoint must not pin retries to the first node.
         std::size_t wssAttempt = 0;
         std::vector<MaiSessionRoute> orderedRound;
         std::size_t roundRevision=0;
@@ -313,7 +312,9 @@ struct MaiIM::SessionClient::Runtime {
             const bool session=path=="/api/v1/session-sync/ws" || path=="/v1/session-sync/ws";
             // Keep the public origin stable for certificate checks, HTTP Host
             // and local transcript partitions. Only the transport peer changes.
-            const bool addressed=session && !routes.empty();
+            // A configured CONNECT proxy owns every attempt, including retries.
+            // Do not probe, substitute a destination IP, or resolve via direct DoH.
+            const bool addressed=session && settings.proxyUrl.empty() && !routes.empty();
             if (!addressed) {
                 auto port=settings.tcpPort;
                 if (!port && origin.get_host()=="ichat.life" && origin.get_port()==443) port=8443;
@@ -471,9 +472,14 @@ struct MaiIM::SessionClient::Runtime {
                 });
             websocketpp::lib::error_code error;
             auto dial = endpoint->get_connection(settings.url, error);
+#ifdef MAICHAT_SESSION_SYNC_TEST
+            // Simulate a failed direct DNS route without contacting any external host.
+            if (settings.proxyUrl.empty() && wssAddress.empty() && std::getenv("MAICHAT_TEST_WSS_ADDRESS"))
+                error = websocketpp::error::make_error_code(websocketpp::error::invalid_uri);
+#endif
             if (!error) {
                 dial->append_header("Authorization", "Bearer " + settings.bearer);
-                if (dialAddress.empty() && !settings.proxyUrl.empty()) {
+                if (!settings.proxyUrl.empty()) {
                     ProxyAuthentication proxy;
                     if (!parseProxyAuthentication(settings.proxyUrl, proxy)) {
                         error = websocketpp::error::make_error_code(websocketpp::error::invalid_uri);
@@ -519,7 +525,7 @@ struct MaiIM::SessionClient::Runtime {
             if (opened) {
                 fallback = 0;
                 dialAddress.clear();
-            } else if (!addressed && !httpRejected && websocketpp::uri(settings.url).get_host() == "ichat.life" &&
+            } else if (settings.proxyUrl.empty() && !addressed && !httpRejected && origin.get_host() == "ichat.life" &&
                        (websocketpp::uri(settings.url).get_port() == 443
 #ifdef MAICHAT_SESSION_SYNC_TEST
                         || std::getenv("MAICHAT_TEST_WSS_ADDRESS") != nullptr
