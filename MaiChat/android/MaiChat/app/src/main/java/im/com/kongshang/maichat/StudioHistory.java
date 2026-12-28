@@ -16,6 +16,21 @@ import org.json.JSONObject;
 // paragraph is installed in the live roster, task index or delivery journal.
 final class StudioHistory {
     long cursor;
+    private final Map<String,StudioFiles> files = new LinkedHashMap<>();
+    private final Map<String,JSONObject> pending = new LinkedHashMap<>();
+    Map<String,JSONObject> missing() { return new LinkedHashMap<>(pending); }
+    boolean downloaded(String id, JSONObject row, StudioFiles file) {
+        if (!pending.remove(id,row)) { file.remove(); return false; }
+        files.put(id,file);
+        for (StudioInbox.Device device:sources.values()) for (StudioInbox.Room room:device.rooms.values())
+            for (StudioInbox.Turn turn:room.history) {
+                if (turn.input == null || !turn.input.id.equals(row.optString("turnId")) ||
+                    !room.id.equals(row.opt("session")) || !matches(device,row)) continue;
+                if ("input".equals(row.opt("kind"))) turn.upload=file;
+                else for (StudioInbox.Shared f:turn.files) if (f.frame.id.equals(row.opt("itemId"))) f.local=file;
+            }
+        return true;
+    }
     final Map<String,StudioInbox.Device> sources = new LinkedHashMap<>();
     private final Set<String> persistent = new HashSet<>();
     private final Map<String,JSONObject> rows = new LinkedHashMap<>();
@@ -50,6 +65,9 @@ final class StudioHistory {
         sources.clear();
         persistent.clear();
         rows.clear();
+        files.values().forEach(StudioFiles::remove);
+        files.clear();
+        pending.clear();
     }
 
     private static boolean matches(StudioInbox.Device d, JSONObject row) {
@@ -102,7 +120,9 @@ final class StudioHistory {
             String turn = row.optString("turnId"), item = row.optString("itemId");
             if (!matches(devices.get(id),row) || row.optLong("expires") <= now
                 || !StudioFrame.validId(session) || "catalog".equals(session) || !StudioFrame.validId(item)
-                || !turn.startsWith("desktop-") || !StudioFrame.validId(turn) || row.optString("text").isEmpty()) continue;
+                || turn.startsWith("desktop-") == row.has("kind") || !StudioFrame.validId(turn)
+                || !(row.opt("text") instanceof String) || (row.optString("text").isEmpty() &&
+                    !("input".equals(row.opt("kind")) && row.has("attachment") && row.has("fileId")))) continue;
             String key = id+"/"+devices.get(id).grant+"/"+session+"/"+turn+"/"+item;
             dirty |= rows.putIfAbsent(key,row) == null;
         }
@@ -116,15 +136,72 @@ final class StudioHistory {
         List<String> ordered = new ArrayList<>(rows.keySet());
         ordered.sort(Comparator.<String>comparingLong(k -> rows.get(k).optLong("position"))
             .thenComparingLong(k -> rows.get(k).optLong("seq")));
+        Map<String,StudioInbox.Turn> grouped = new LinkedHashMap<>();
+        pending.clear();
+        Set<String> retained = new HashSet<>();
         for (String key : ordered) {
             JSONObject row = rows.get(key);
-            StudioInbox.Room room = sources.get(row.optString("deviceId")).room(row.optString("session"));
-            StudioInbox.Turn reply = new StudioInbox.Turn(null);
-            reply.answered = reply.created = row.optLong("created");
-            reply.responseId = "public/"+key;
-            reply.response = row.optString("text");
-            room.history.add(reply);
+            StudioInbox.Device device = sources.get(row.optString("deviceId"));
+            StudioInbox.Room room = device.room(row.optString("session"));
+            String kind = row.optString("kind"), id = row.getString("turnId");
+            String group = device.id+"/"+room.id+"/"+id;
+            if (kind.isEmpty()) {
+                StudioInbox.Turn reply = new StudioInbox.Turn(null);
+                reply.answered = reply.created = row.optLong("created");
+                reply.responseId = "public/"+key;
+                reply.response = row.optString("text");
+                room.history.add(reply);
+                continue;
+            }
+            String file = row.optString("fileId");
+            if (StudioFrame.validId(file) && row.has("attachment")) {
+                retained.add(file);
+                if (!files.containsKey(file)) pending.put(file,row);
+            }
+            if ("input".equals(kind)) {
+                StudioInbox.Turn request = new StudioInbox.Turn(StudioFrame.history(row));
+                request.status = "";
+                request.created = row.getLong("created");
+                request.upload = files.get(file);
+                grouped.put(group,request);
+                room.history.add(request);
+                continue;
+            }
+            StudioInbox.Turn turn = grouped.get(group);
+            if (turn == null) continue;
+            String item = row.getString("itemId");
+            if ("result".equals(kind) || "error".equals(kind)) {
+                turn.responseId=item;
+                turn.response=row.getString("text");
+                turn.answered=row.getLong("created");
+            } else if ("attachment".equals(kind)) {
+                StudioInbox.Shared shared = new StudioInbox.Shared(StudioFrame.history(row),null);
+                shared.created=row.getLong("created");
+                shared.local=files.get(file);
+                turn.files.add(shared);
+            } else if ("message".equals(kind) || "tool".equals(kind)) {
+                String text=row.getString("text");
+                if ("message".equals(kind)) {
+                    JSONObject part=new JSONObject().put("kind","text").put("id",item).put("text",text);
+                    text=new JSONObject().put("messageVersion",1).put("sessionId",room.id).put("turnId",id)
+                        .put("id",item).put("seq",row.getLong("seq")).put("active",false).put("role","assistant")
+                        .put("parts",new JSONArray().put(part)).toString();
+                }
+                StudioCommentary.Piece piece=StudioCommentary.Piece.parse(text,room.id,id);
+                if (piece==null || !piece.item.equals(item) || !turn.commentary.add(piece)) continue;
+                if (device.active() && row.has("detail")) for (StudioCommentary.Paragraph step:turn.commentary.complete()) {
+                    if (!item.equals(step.key) || !StudioToolDetail.allowed(device,step)) continue;
+                    StudioToolDetail.Result detail=new StudioToolDetail(device,room,turn,step,"").parse(
+                        new StudioPhone.Reply(200,row.getJSONObject("detail")));
+                    if (!detail.retry) step.received=detail;
+                }
+            }
         }
+        files.entrySet().removeIf(e -> {
+            if (retained.contains(e.getKey())) return false;
+            e.getValue().remove();
+            return true;
+        });
         return true;
     }
 }

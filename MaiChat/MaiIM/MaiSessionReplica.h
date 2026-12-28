@@ -204,7 +204,10 @@ class MaiSessionReplica {
         }
         acknowledge(room,update);
         update.erase("receipts");
-        countChanged(room,timeline.unread(scope),!version.value("replay",false));
+        // Local notification fallback follows the same verified final as
+        // APNs. Unread counts still include all committed display messages.
+        countChanged(room,timeline.unread(scope),!version.value("replay",false) &&
+                     update.contains("finalReply") && update["finalReply"]==true);
         if (!visible && (!update["messages"].empty() || !update.value("deleted",Json::array()).empty()))
         {
             hiddenChanges.insert(room);

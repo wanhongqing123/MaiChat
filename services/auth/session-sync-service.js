@@ -480,11 +480,11 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
         // progress still require an explicit follow for this room.
         if (target && device.get(accountId,viewer.principal.slot)?.all_room_viewer===target.viewer)
           viewer.forward({...event,body:{ok:true,messages:changed.filter(m=>m.active!==true && ['user','assistant'].includes(m.role)),
-            deleted:event.body.deleted,receipts:target.receipts,...(event.body.delivery?{delivery:event.body.delivery}:{})}});
+            deleted:event.body.deleted,receipts:target.receipts,finalReply:target.finalReply,...(event.body.delivery?{delivery:event.body.delivery}:{})}});
         continue;
       }
       if (target && target.viewer===viewer.viewer)
-        viewer.forward({...event,body:{...event.body,receipts:target.receipts}});
+        viewer.forward({...event,body:{...event.body,receipts:target.receipts,finalReply:target.finalReply}});
       else viewer.forward(event);
     }
   }
@@ -587,7 +587,7 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
       // publication, before acknowledging the host or emitting live events.
       const row=liveRoom.get(principal.accountId,principal.slot,sessionId);
       const route=JSON.parse(liveKey(principal.accountId,principal.slot,sessionId,row));
-      const targets=mailbox.publish(route,changed,removed,runtime.delivery);
+      const targets=mailbox.publish(route,changed,removed,runtime.delivery,runtime.outcome);
       return {changed,members,stateChanged,targets};
     }
     for (const id of removed)

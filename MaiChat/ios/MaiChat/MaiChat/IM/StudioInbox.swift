@@ -54,7 +54,7 @@ struct StudioDirectory: Decodable, Sendable {
     let studios: [Entry]
 }
 
-// Account-only text. These projections never enter Saved, the task index,
+// Account-only history. These projections never enter Saved, the task index,
 // the live grant roster or command detail lookup. Read markers are separate.
 struct StudioHistory: Decodable, Sendable {
     struct Source: Decodable, Equatable, Sendable {
@@ -64,6 +64,10 @@ struct StudioHistory: Decodable, Sendable {
     struct Row: Decodable, Sendable {
         let deviceId, imUserId, grantId, session, turnId, itemId, text: String
         let position, seq, created, expires: Int64
+        var kind: String?
+        var attachment: StudioAttachment?
+        var fileId: String?
+        var detail: StudioCommandDetail?
     }
     let ownerId, human: String
     let sources: [Source]
@@ -186,6 +190,9 @@ final class StudioInbox: ObservableObject {
         var retry: Download?
         var error: String?
     }
+    // This cache belongs to the login's read-only projection, never the
+    // live inbox. StudioFile deletes its temporary folder on release.
+    @Published private var historyFiles: [String:StudioFile] = [:]
     private var historyRows: [String:(StudioHistory.Row,UUID)] = [:]
     // Store only the hashed item identity and its original expiry. Receipts
     // may arrive out of order, so a global read cursor would lose late replies.
@@ -217,7 +224,10 @@ final class StudioInbox: ObservableObject {
             if let peer = devices.first(where: { $0.id == row.deviceId }),
                peer.imUserId != row.imUserId || (peer.active && peer.grantId != row.grantId) { continue }
             let address = Address(device:row.deviceId,session:row.session)
-            if address == visible {
+            // An outgoing copy is not an alert. The live journal already
+            // accounts for delivery when the two paths overlap.
+            if row.kind == "input" { continue }
+            if address == visible || (row.kind != nil && turns[address]?.contains(where: { $0.id == row.turnId }) == true) {
                 readHistory[id] = row.expires
                 changed = true
             } else {
@@ -230,7 +240,11 @@ final class StudioInbox: ObservableObject {
     }
 
     private var historyUnread: [Address:Int] = [:]
-    private var mailUnread: [Address:Int] = [:] { didSet { publishUnread() } }
+    private var mailUnread: [Address:Int] = [:] {
+        // A live delivery can race an earlier history page. Reconcile the
+        // same turn before publishing either count to the tab badge.
+        didSet { updateHistoryUnread() }
+    }
     private func publishUnread() {
         let merged = mailUnread.merging(historyUnread,uniquingKeysWith:+)
         if merged != unread { unread = merged }
@@ -242,6 +256,7 @@ final class StudioInbox: ObservableObject {
 
     func clearPublicHistory() {
         historyRows = [:]
+        historyFiles = [:]
         historyUnread = [:]
         publishUnread()
         historyCursor = 0
@@ -268,12 +283,20 @@ final class StudioInbox: ObservableObject {
             return r.expires > page.now && fresh[r.deviceId]?.grantId == r.grantId &&
                 fresh[r.deviceId]?.imUserId == r.imUserId
         }
-        for row in page.rows where row.expires > page.now && row.turnId.hasPrefix("desktop-") &&
-            StudioSessionFrame.validID(row.session) && row.session != "catalog" && !row.text.isEmpty &&
+        for row in page.rows where row.expires > page.now && StudioSessionFrame.validID(row.turnId) &&
+            StudioSessionFrame.validID(row.itemId) && (row.kind == nil ? row.turnId.hasPrefix("desktop-") :
+                (!row.turnId.hasPrefix("desktop-") && ["input","message","result","error","tool","attachment"].contains(row.kind ?? ""))) &&
+            StudioSessionFrame.validID(row.session) && row.session != "catalog" && (!row.text.isEmpty || (row.kind == "input" && row.attachment != nil && row.fileId != nil)) &&
             fresh[row.deviceId]?.grantId == row.grantId && fresh[row.deviceId]?.imUserId == row.imUserId {
+            if let attachment = row.attachment {
+                guard let file = row.fileId, StudioSessionFrame.validID(file),
+                      (try? attachment.validate()) != nil else { continue }
+            }
             let id = key([row.deviceId,row.grantId,row.session,row.turnId,row.itemId])
             if historyRows[id] == nil { historyRows[id] = (row, UUID()) }
         }
+        let retained = Set(historyRows.values.compactMap { $0.0.fileId })
+        if !historyFiles.keys.allSatisfy(retained.contains) { historyFiles = historyFiles.filter { retained.contains($0.key) } }
         historyCursor = page.next
         if before != historyRows.count || sources != fresh || !page.rows.isEmpty || after == 0 {
             sources = fresh
@@ -293,25 +316,87 @@ final class StudioInbox: ObservableObject {
         }
     }
 
+    // A failed object must not block text, later pages or source revocation.
+    func missingHistoryFiles() -> [(String,StudioAttachment)] {
+        historyRows.values.compactMap { row,_ in
+            guard let id = row.fileId, let info = row.attachment, historyFiles[id] == nil else { return nil }
+            let address = Address(device:row.deviceId, session:row.session)
+            if let turn = turns[address]?.first(where: { $0.id == row.turnId }) {
+                if row.kind == "input" && turn.upload != nil { return nil }
+                if turn.attachments.contains(where: { $0.id == row.itemId && $0.file != nil }) { return nil }
+            }
+            return (id,info)
+        }
+    }
+
+    func acceptHistoryFile(_ file: StudioFile, id: String) {
+        guard historyRows.values.contains(where: { $0.0.fileId == id && $0.0.attachment == file.info }) else { return }
+        historyFiles[id] = file
+    }
+
     var displayTurns: [Address:[Turn]] {
         var result = turns
         let sorted = historyRows.values.sorted { left, right in
             (left.0.position,left.0.seq) < (right.0.position,right.0.seq)
         }
         for (row,uuid) in sorted {
-            if let device = devices.first(where: { $0.id == row.deviceId }),
-               device.imUserId != row.imUserId || (device.active && device.grantId != row.grantId) { continue }
+            let device = devices.first { $0.id == row.deviceId }
+            if let device, device.imUserId != row.imUserId || (device.active && device.grantId != row.grantId) { continue }
             let address = Address(device: row.deviceId, session: row.session)
             let date = Date(timeIntervalSince1970: Double(row.created)/1000)
-            var turn = Turn(date: date, id: row.turnId, input: "", status: "", standalone: true, archived: true)
-            if result[address]?.last?.id == row.turnId { turn = result[address,default:[]].removeLast() }
-            turn.commentary = (turn.commentary ?? []) + [Commentary(itemId: row.itemId, seq: Int(row.seq),
-                pieces: nil, text: row.text, toolCard: nil)]
-            if turn.stamps == nil { turn.stamps = [:] }
-            turn.stamps?[row.itemId] = Stamp(id: uuid, date: date)
-            result[address,default:[]].append(turn)
+            let file = row.fileId.flatMap { historyFiles[$0] }
+            let index = result[address]?.lastIndex { $0.id == row.turnId }
+            var turn: Turn
+            if let index { turn = result[address]![index] }
+            else if row.kind == nil || row.kind == "input" {
+                let input: String
+                if row.kind == nil { input = "" }
+                else if let info = row.attachment, file == nil { input = "[附件] " + info.name }
+                else { input = row.text }
+                turn = Turn(localID:uuid, date:date, id:row.turnId, input:input, status:"",
+                            upload:file, standalone:row.kind == nil, archived:true)
+            } else { continue }
+            // Merge by stable turn and step IDs only in the displayed copy.
+            switch row.kind {
+            case "input":
+                if turn.upload == nil { turn.upload = file }
+            case "attachment":
+                if let info = row.attachment, !turn.attachments.contains(where: { $0.id == row.itemId }) {
+                    turn.attachments.append(SharedFile(localID:uuid, date:date, id:row.itemId, text:row.text, info:info, file:file))
+                }
+            case "result", "error":
+                if turn.response == nil {
+                    turn.replyID = uuid
+                    turn.response = row.text
+                    turn.replyDate = max(turn.date,date)
+                }
+            default:
+                if turn.stamps?[row.itemId] != nil { continue }
+                if row.kind == "tool" {
+                    var tool = Turn(id:row.turnId,input:"")
+                    guard tool.mergeCommentary(row.text,from:address) == true,
+                          let entry = tool.commentary?.first, let summary = entry.toolCard else { continue }
+                    turn.commentary = (turn.commentary ?? []) + [entry]
+                    if let detail = row.detail, detail.ok, device?.active == true, device?.grantId == row.grantId,
+                       let data = try? JSONEncoder().encode(detail),
+                       let raw = mai_studio_command_card(summary,row.deviceId,row.grantId,row.session,row.turnId,
+                                                         row.itemId,String(decoding:data,as:UTF8.self)) {
+                        defer { mai_studio_merge_free(raw) }
+                        if turn.receivedCards == nil { turn.receivedCards = [:] }
+                        turn.receivedCards?[row.itemId] = String(cString:raw)
+                    }
+                } else {
+                    turn.commentary = (turn.commentary ?? []).filter { $0.itemId != row.itemId } +
+                        [Commentary(itemId:row.itemId,seq:Int(row.seq),pieces:nil,text:row.text,toolCard:nil)]
+                }
+                turn.commentary?.sort { $0.seq < $1.seq }
+                if turn.stamps == nil { turn.stamps = [:] }
+                turn.stamps?[row.itemId] = Stamp(id:uuid,date:max(date,turn.date))
+            }
+            if let index { result[address]?[index] = turn }
+            else { result[address,default:[]].append(turn) }
         }
-        return result
+        return result.mapValues { $0.sorted { $0.date < $1.date } }
     }
 
     func displaySessions(_ device: String) -> [String:String] {
@@ -630,7 +715,8 @@ final class StudioInbox: ObservableObject {
         save(id)
     }
 
-    // Match only the current owner's authorized installation and published directory.
+    // A cold tap may target a history-only session after natural expiry.
+    // Use the server-attested original source, never a replacement grant.
     // The opaque push key is never parsed as a device, session or command.
     func notificationAddress(_ route: String) -> Address? {
         guard !owner.isEmpty else { return nil }
@@ -638,6 +724,13 @@ final class StudioInbox: ObservableObject {
             guard let grant = peer.grantId, let titles = sessions[peer.id] else { continue }
             for session in titles.keys where key(["studio-v1", owner, peer.id, grant, session]) == route {
                 return Address(device: peer.id, session: session)
+            }
+        }
+        for (row,_) in historyRows.values {
+            if let live = devices.first(where: { $0.id == row.deviceId && $0.active }),
+               live.imUserId != row.imUserId || live.grantId != row.grantId { continue }
+            if key(["studio-v1",owner,row.deviceId,row.grantId,row.session]) == route {
+                return Address(device:row.deviceId,session:row.session)
             }
         }
         return nil

@@ -133,6 +133,7 @@ final class InstalledWorkstationChannel: WorkstationChannel {
     private func startHistory(_ context: WorkstationAccount) {
         guard pin != "tencent" else { return }
         historyTask = Task { @MainActor [weak self] in
+            var retryAfter = [String:Date]()
             while !Task.isCancelled {
                 var delay = 5
                 if let self, self.identity() == context, UIApplication.shared.applicationState == .active {
@@ -142,6 +143,18 @@ final class InstalledWorkstationChannel: WorkstationChannel {
                         guard !Task.isCancelled, self.identity() == context else { return }
                         try self.studioInbox.acceptHistory(page, after: after)
                         if page.more { continue }
+                        // Limit downloads per refresh. Each completion is checked against
+                        // the current account and retained history metadata before display.
+                        let now = Date()
+                        retryAfter = retryAfter.filter { $0.value > now }
+                        let files = self.studioInbox.missingHistoryFiles().filter { retryAfter[$0.0] == nil }
+                        for (id,info) in files.prefix(4) {
+                            guard !Task.isCancelled, self.identity() == context else { return }
+                            if let file = try? await self.accountAuth.studioHistoryFile(id,info:info),
+                               !Task.isCancelled, self.identity() == context {
+                                self.studioInbox.acceptHistoryFile(file,id:id)
+                            } else { retryAfter[id] = Date().addingTimeInterval(60) }
+                        }
                         if page.sources.isEmpty { delay = 30 }
                     } catch { delay = 30 }
                 }
@@ -226,7 +239,7 @@ final class InstalledWorkstationChannel: WorkstationChannel {
         else { return false }
         // 旧腾讯文件信封有独立的校验规则。原生 attachment 不属于普通文字帧，
         // 已由共享 SDK 校验地址与附件，避免按文字帧拒绝工作站返回的文件。
-        if item.attachment == nil || copy { _ = try frame.encoded() }
+        if item.attachment == nil || copy { _ = try frame.encoded(attachment:item.attachment) }
         if !copy && !studioInbox.canAssociate(frame) { return false }
         var cached: StudioFile?
         if let info = item.attachment {

@@ -1,13 +1,14 @@
-// A workstation-originated answer has no executable input. Project only
-// authenticated text into an account read model, never the delivery queue.
+// Both kinds of owner history share one cursor and retention policy. Desktop
+// turns are text-only. Chat turns require the exact accepted owner input.
+// Neither projection is an executable frame or a delivery acknowledgement.
 'use strict';
 const {createHash,randomUUID}=require('node:crypto');
 const {matchesStudio}=require('./maiim-conversation');
 const desktop=/^desktop-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const only=(obj,keys)=>Object.keys(obj).every(key=>keys.includes(key));
-function paragraph(frame,key) {
+function paragraph(frame,key,chat=false) {
   const {from,to,kind,id,replyTo,text}=frame;
-  if (!desktop.test(replyTo) || to.device!=='owner' || to.session!=='inbox' ||
+  if ((!chat && !desktop.test(replyTo)) || to.device!=='owner' || to.session!=='inbox' ||
       from.session==='catalog' || from.device==='owner' || text.includes('\0') ||
       !only(frame,['ns','v','from','to','kind','id','replyTo','text','conversation'])) return;
   if (kind==='result') {
@@ -22,9 +23,21 @@ function paragraph(frame,key) {
   if (step?.messageVersion!==1 || !key(step.id) || !only(step,
     ['messageVersion','id','sessionId','turnId','seq','created','completed','active','role','parts','fragment'])) return;
   const part=step.parts?.[0];
+  if ([step.created,step.completed,part?.created].some(v=>v!==undefined && !Number.isSafeInteger(v))) return;
+  if (chat && part?.kind==='tool' && key(part.tool)) {
+    const header={ns:'mai.conversation',v:1,kind:'tool',id:step.id,sessionId:from.session,
+      turnId:replyTo,seq:step.seq,state:part.state};
+    if (!matchesStudio({...frame,conversation:header})) return;
+    // Only the display summary belongs in history. Private fields require
+    // a separately authorized detail response, never arbitrary tool JSON.
+    const {kind,id,tool,state,created,durationMs,exitCode}=part;
+    const summary={kind,id,tool,state};
+    for (const [name,value] of Object.entries({created,durationMs,exitCode}))
+      if (Number.isFinite(value)) summary[name]=value;
+    return {item:id,seq:step.seq,index:1,count:1,kind:'tool',text:JSON.stringify({...step,parts:[summary]})};
+  }
   if (part?.kind!=='text' || !only(part,['kind','id','text','created']) ||
-      typeof part.text!=='string' || !part.text || part.text.includes('\0') ||
-      [step.created,step.completed,part.created].some(v=>v!==undefined && !Number.isSafeInteger(v))) return;
+      typeof part.text!=='string' || !part.text || part.text.includes('\0')) return;
   // Legacy frames may omit the optional header. Apply the exact same
   // session, turn, part, role, seq and fragment checks in either case.
   const header={ns:'mai.conversation',v:1,kind:'message',id:step.id,sessionId:from.session,
@@ -44,12 +57,19 @@ function publicHistory(db,now) {
     UNIQUE(account_id,device,grant_id,session,turn,seq,part));
     CREATE INDEX IF NOT EXISTS studio_public_page ON studio_public(account_id,n);
     CREATE INDEX IF NOT EXISTS studio_public_expiry ON studio_public(expires);`);
+  const columns=new Set(db.pragma('table_info(studio_public)').map(c=>c.name));
+  for (const name of ['kind','file_id','detail','notice']) if (!columns.has(name))
+    db.exec('ALTER TABLE studio_public ADD COLUMN '+name+' TEXT');
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS studio_history_object ON studio_public(file_id) WHERE file_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS studio_history_input ON studio_public(account_id,turn) WHERE kind='input';`);
   const scope='account_id=? AND device=? AND grant_id=? AND session=? AND turn=?';
   const previous=db.prepare('SELECT receipt,digest FROM studio_public WHERE account_id=? AND device=? AND grant_id=? AND message=?');
+  // The seven-day deadline belongs to the turn. Each displayed step still
+  // carries its own server acceptance time.
   const first=db.prepare('SELECT n,created,expires FROM studio_public WHERE '+scope+' ORDER BY n LIMIT 1');
-  const known=db.prepare('SELECT item,seq,part,total,body,receipt FROM studio_public WHERE '+scope+' AND (seq=? OR item=?)');
+  const known=db.prepare('SELECT item,seq,part,total,body,receipt,kind FROM studio_public WHERE '+scope+' AND (seq=? OR item=?)');
   const insert=db.prepare(`INSERT INTO studio_public(account_id,device,grant_id,session,turn,im,item,seq,part,total,
-    body,message,digest,receipt,created,expires,position) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+    body,message,digest,receipt,created,expires,position,kind,file_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
   const sweep=db.prepare('DELETE FROM studio_public WHERE expires<=?');
   const page=db.prepare('SELECT * FROM studio_public WHERE account_id=? AND n>? AND expires>? ORDER BY n LIMIT 33');
   const parts=db.prepare('SELECT body FROM studio_public WHERE '+scope+' AND seq=? AND n<=? AND expires>? ORDER BY part');
@@ -60,17 +80,89 @@ function publicHistory(db,now) {
     if (prior) return prior.digest===digest ? prior.receipt : null;
     const group=[...route,f.from.session,f.replyTo];
     for (const old of known.all(...group,p.seq,p.item)) {
-      if (old.item!==p.item || old.seq!==p.seq || old.total!==p.count) return null;
+      if (old.kind!==(p.kind??null) || old.item!==p.item || old.seq!==p.seq || old.total!==p.count) return null;
       if (old.part===p.index) return old.body===p.text ? old.receipt : null;
     }
     // Anchor retention and turn ordering to the first arrival. A replay,
     // terminal marker or renewed grant cannot refresh the seven-day clock.
-    const start=first.get(...group),created=start?.created??received,receipt=ticket;
+    const start=first.get(...group),created=p.kind?received:(start?.created??received),receipt=ticket;
     insert.run(...group,who.sender,p.item,p.seq,p.index,p.count,p.text,f.id,digest,receipt,
-      created,created+7*86400000,start?.n??0);
+      created,start?.expires??(created+7*86400000),start?.n??0,p.kind??null,p.fileId??null);
     return receipt;
   }
-  function read(who,after) {
+  // Bind to the authenticated destination at acceptance (or release from
+  // the offline outbox), not to the device's current grant at read time.
+  const input=db.prepare("SELECT * FROM studio_public WHERE "+scope+" AND kind='input' AND expires>?");
+  const duplicate=db.prepare("SELECT receipt,digest,expires FROM studio_public WHERE account_id=? AND turn=? AND kind='input' AND expires>?");
+  const object=db.prepare('SELECT * FROM studio_public WHERE account_id=? AND file_id=? AND expires>?');
+  const metadata=db.prepare('SELECT metadata FROM studio_files WHERE owner=? AND id=? AND expires>?');
+  const extend=db.prepare('UPDATE studio_files SET expires=? WHERE owner=? AND id=?');
+  const tool=" WHERE "+scope+" AND kind='tool' AND item=? AND expires>?";
+  const cached=db.prepare('SELECT detail FROM studio_public'+tool);
+  const cache=db.prepare("UPDATE studio_public SET detail=?"+tool+" AND detail IS NULL AND json_extract(body,'$.parts[0].tool')='commandExecution'");
+  function command(account,q,value) {
+    const args=[account,q.device,q.grant,q.session,q.turn,q.item,now()];
+    if (value) cache.run(JSON.stringify(value),...args);
+    else return JSON.parse(cached.get(...args)?.detail||'null');
+  }
+  function priorInput(account,frame,payload) {
+    if (frame.kind!=='input') return;
+    const old=duplicate.get(account,frame.id,now());
+    if (old) return {...old,match:old.digest===createHash('sha256').update(payload).digest('hex')};
+  }
+  function file(account,id) { return object.get(account,id,now()); }
+  function readable(who,r) {
+    return who.device==='owner' && who.history_sources?.some(d=>d.expires>0 && d.grant_id===r.grant_id &&
+      d.im_user_id===r.im && d.device_id===r.device);
+  }
+  function record(account,target,envelope,encoded,receipt,key) {
+    const {frame:f,file_id:fileId}=envelope;
+    const isInput=f.kind==='input';
+    if (!target?.grant_id || !target.im_user_id || (!isInput && !f.replyTo)) return;
+    const device=target.device_id, session=(isInput?f.to:f.from).session;
+    const turn=isInput?f.id:f.replyTo;
+    if (session==='catalog'||turn.startsWith('desktop-')) return;
+    const route=[account,device,target.grant_id,session,turn];
+    const root=isInput?null:input.get(...route,now());
+    if (!isInput && root?.im!==target.im_user_id) return;
+    let p={index:1,count:1,item:f.id,text:f.text,kind:f.kind,fileId};
+    if (isInput) p.seq=0;
+    else if (f.kind==='attachment') {
+      p.seq=1000002+attachmentCount.get(...route);
+    } else if (f.kind==='error') p.seq=1000001;
+    else {
+      const part=paragraph(f,key,true);
+      if (!part || !part.text) return;
+      p={...part,kind:part.kind || (f.kind==='result'?'result':'message')};
+    }
+    const at=now();
+    const saved=append({account,device,grant_id:target.grant_id,sender:target.im_user_id},
+      {from:{session},replyTo:turn,id:f.id},p,encoded,at,receipt);
+    if (saved!==receipt) return;
+    if (fileId) extend.run(root?.expires??at+7*86400000,account,fileId);
+    if (p.kind==='tool' && /^[a-f0-9]{64}$/.test(p.item) &&
+        JSON.parse(p.text).parts[0].tool==='commandExecution')
+      return {device,grant:target.grant_id,session,turn,item:p.item};
+  }
+  const attachmentCount=db.prepare("SELECT count(*) FROM studio_public WHERE "+scope+" AND kind='attachment'").pluck();
+  // Terminal and fragments can arrive in either order. Mark the original
+  // terminal exactly once in the insertion transaction, never on history read.
+  const terminal=db.prepare('SELECT n,message,receipt,body FROM studio_public WHERE '+scope+
+    ' AND kind IS NULL AND seq=1000001 AND notice IS NULL AND expires>?');
+  const assembled=db.prepare('SELECT total,COUNT(*) AS received FROM studio_public WHERE '+scope+
+    ' AND item=? AND kind IS NULL AND expires>? GROUP BY total');
+  const claimed=db.prepare("UPDATE studio_public SET notice='reserved' WHERE n=? AND notice IS NULL");
+  function takeDesktopFinal(who,frame) {
+    const group=[who.account,who.device,who.grant_id,frame.from.session,frame.replyTo],at=now();
+    const end=terminal.get(...group,at);
+    if (!end) return;
+    if (!end.body) {
+      const body=assembled.get(...group,end.message.slice(4),at);
+      if (!body || body.total!==body.received) return;
+    }
+    if (claimed.run(end.n).changes) return end.receipt;
+  }
+  function read(who,after,chat=false) {
     const time=now();
     // No substitution by device ID. The original IM identity and the
     // original generation must still be attested by the account process.
@@ -82,18 +174,28 @@ function publicHistory(db,now) {
       if (bytes>=192*1024) break;
       next=r.n;
       const source=sources.find(d=>d.deviceId===r.device && d.grantId===r.grant_id && d.imUserId===r.im);
-      if (!source || !r.body) continue;
+      if (!source || (!r.body && !(r.kind==='input' && r.file_id)) || (r.kind && !chat)) continue;
       // Only the final arriving piece yields a row, even across page
       // boundaries. Never send incomplete text or raw workstation payloads.
       const pieces=parts.all(who.account,r.device,r.grant_id,r.session,r.turn,r.seq,r.n,time);
       if (pieces.length!==r.total) continue;
       const text=pieces.map(p=>p.body).join('');
       bytes+=Buffer.byteLength(text);
-      rows.push({deviceId:r.device,imUserId:r.im,grantId:r.grant_id,session:r.session,turnId:r.turn,
+      const extra=r.kind?{kind:r.kind}:{};
+      if (r.file_id) {
+        const info=metadata.get(who.account,r.file_id,time);
+        if (info) Object.assign(extra,{fileId:r.file_id,attachment:JSON.parse(info.metadata)});
+      }
+      if (r.detail && who.devices.some(d=>d.device_id===r.device && d.grant_id===r.grant_id &&
+          d.im_user_id===r.im && d.expires>time)) {
+        extra.detail={ok:true,device:r.device,grant:r.grant_id,session:r.session,turn:r.turn,item:r.item,...JSON.parse(r.detail)};
+        bytes+=Buffer.byteLength(r.detail);
+      }
+      rows.push({...extra,deviceId:r.device,imUserId:r.im,grantId:r.grant_id,session:r.session,turnId:r.turn,
         itemId:r.item,seq:r.seq,text,created:r.created,expires:r.expires,position:r.position||r.n});
     }
     return {ownerId:who.account,human:who.human,sources,rows,next,more:pending.length>0 && next<pending.at(-1).n,now:time};
   }
-  return {append,read,cleanup:()=>sweep.run(now())};
+  return {append,read,record,file,readable,priorInput,command,takeDesktopFinal,cleanup:()=>sweep.run(now())};
 }
 module.exports={paragraph,publicHistory};

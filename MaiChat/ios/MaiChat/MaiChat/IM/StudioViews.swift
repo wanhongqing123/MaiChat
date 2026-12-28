@@ -146,8 +146,7 @@ extension StudioInbox {
     var recentItems: [StudioRecent] {
         let known = Dictionary(uniqueKeysWithValues: friends.map { ($0.id, $0) })
         return displayTurns.compactMap { address, history in
-            guard let friend = known[address.device], sessions[address.device]?[address.session] != nil ||
-                history.contains(where: { $0.standalone && $0.id.hasPrefix("desktop-") })
+            guard let friend = known[address.device], displaySessions(address.device)[address.session] != nil
             else { return nil }
             var latest: (Date, String)?
             func include(_ date: Date, _ text: String) {
@@ -402,7 +401,7 @@ private struct StudioConversationView: View {
             }.value
             guard !Task.isCancelled, canSend, inbox.devices.contains(where: { $0.sameAuthorization(peer) })
             else { throw StudioFileError.invalid }
-            try await inbox.input(address, text: "请听这条语音并回复", file: file)
+            try await inbox.input(address, text: "", file: file)
         } catch { failure = error.localizedDescription }
     }
 

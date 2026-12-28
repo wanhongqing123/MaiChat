@@ -47,6 +47,39 @@ struct StudioInboxTest {
         precondition(again.turns[input.to]?.first?.toolCards.values.first?.contains("echo sample") == false)
     }
 
+    static func chatHistory() throws {
+        let inbox = StudioInbox()
+        let address = StudioInbox.Address(device:"pc",session:"room1")
+        let source = StudioHistory.Source(deviceId:"pc",imUserId:"im",grantId:"g",deviceName:"PC",platform:"mac",persistent:false)
+        func row(_ seq: Int64, _ kind: String, _ text: String) -> StudioHistory.Row {
+            .init(deviceId:"pc",imUserId:"im",grantId:"g",session:"room1",turnId:"voice-turn",itemId:String(seq),
+                  text:text,position:1,seq:seq,created:1,expires:200,kind:kind)
+        }
+        var page = StudioHistory(ownerId:"owner",human:"phone",sources:[source],
+            rows:[row(0,"input","owned"),row(2,"result","done"),row(1,"message","12")],next:3,now:100,more:false)
+        if let sample = ProcessInfo.processInfo.environment["STUDIO_CHAT_SAMPLE"] {
+            page = try JSONDecoder().decode(StudioHistory.self,from:Data(contentsOf:URL(fileURLWithPath:sample)))
+        }
+        inbox.openHistory(owner:page.ownerId,login:page.human)
+        try inbox.acceptHistory(page,after:0)
+        try inbox.acceptHistory(page,after:page.next)
+        for (id,info) in inbox.missingHistoryFiles() {
+            let file = try StudioFile(info)
+            try Data(repeating:0,count:info.size).write(to:file.url)
+            try file.verify()
+            inbox.acceptHistoryFile(file,id:id)
+        }
+        let history = inbox.displayTurns[address] ?? []
+        precondition(history.count == 1 && inbox.turns.isEmpty && inbox.unread[address] == 1)
+        let turn = history[0]
+        precondition(turn.input == (turn.upload == nil ? "owned" : "") && turn.response == "done" && turn.archived == true)
+        precondition(turn.publicReplies.map { $0.1 } == ["12"])
+        if page.rows.first?.fileId != nil { precondition(turn.upload?.voiceDuration == 1) }
+        try inbox.acceptHistory(.init(ownerId:page.ownerId,human:page.human,sources:[],rows:page.rows,
+                                      next:page.next,now:page.now,more:false),after:page.next)
+        precondition(inbox.displayTurns.isEmpty && inbox.unread.isEmpty)
+    }
+
     static func publicHistory() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:folder) }
@@ -107,6 +140,7 @@ struct StudioInboxTest {
 
     static func main() async throws {
         try publicHistory()
+        try chatHistory()
         try await commandHistory()
         typealias Frame = StudioSessionFrame
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -201,7 +235,15 @@ struct StudioInboxTest {
         }
         try await inbox.input(a, text: "", file: file)
         let uploaded = try require(issued)
-        precondition(uploaded.studio.text == "请查看文件")
+        precondition(uploaded.studio.text.isEmpty && (try? uploaded.studio.encoded()) == nil)
+        for name in ["studio-voice-1s.m4a", "image.png", "file.txt"] {
+            let attachment = StudioAttachment(kind:name.hasSuffix(".png") ? "image" : "file",name:name,size:30)
+            for caption in ["", "   ", "  保留原文  "] {
+                let value = StudioFileEnvelope.input(device:"pc",session:"room",text:caption,attachment:attachment)
+                let parsed = try StudioFileEnvelope.decode(value.encoded())
+                precondition(parsed.studio.text == (caption.trimmingCharacters(in:.whitespaces).isEmpty ? "" : caption))
+            }
+        }
         func share(_ id: String, _ reply: String?) throws -> StudioFileEnvelope {
             let e = StudioFileEnvelope(namespace: "multi-ai-code", version: 2, origin: "machine",
                 attachment: file.info, studio: .init(ns: Frame.namespace, v: 1, id: id, kind: "attachment",

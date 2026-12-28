@@ -813,9 +813,13 @@ test('offline installation drains a newly created connector room on relogin befo
     phone.socket.close(); await once(phone.socket,'close');
     const host=await open('host');
     for(let index=0;index<23;index++){
-      const message={id:'msg'+index,role:'assistant',parts:[{id:'p',kind:'text',text:'owned '+index}]};
+      const message={id:'msg'+index,turnId:'turn',role:'assistant',parts:[{id:'p',kind:'text',text:'owned '+index}]};
       assert.equal((await host.request('send'+index,'room.live',{session_id:'hcx_new',messages:[message]})).status,200);
     }
+    await push.tick();
+    assert.equal(alerts.length,0);
+    const outcome={ns:'mai.conversation',v:1,sessionId:'hcx_new',kind:'result',id:'turn',turnId:'turn',state:'completed'};
+    assert.equal((await host.request('final','room.live',{session_id:'hcx_new',messages:[],outcome})).status,200);
     await push.tick();
     await push.tick();
     assert.equal(alerts.length,1);

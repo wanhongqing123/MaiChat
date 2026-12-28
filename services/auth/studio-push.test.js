@@ -13,6 +13,7 @@ function setup(t) {
   const device='fixture-mac',account='tester',grant='grant-a';
   const work={device,account,sender:'machine',grant_id:grant,expires:time+3600000,
     devices:[],receiver:'studio:'+grant};
+  work.devices=[{device_id:device,im_user_id:work.sender,transport:'maiim',grant_id:grant,expires:work.expires}];
   const owner=login=>({device:'owner',account,expires:work.expires,receiver:'login:'+
     createHash('sha256').update(login).digest('hex'),devices:[{device_id:device,
       transport:'maiim',grant_id:grant,expires:work.expires}]});
@@ -37,7 +38,7 @@ function setup(t) {
     assert.equal(r.status,200);
     return r.body.id;
   }
-  return {db,bind,sends,send,code:v=>{code=v;},tick:async(ms=4000)=>{time+=ms;await push.tick();},
+  return {db,bind,sends,send,publish:frame=>service.handle('send',{frame},work),code:v=>{code=v;},tick:async(ms=4000)=>{time+=ms;await push.tick();},
     ack:(id,login)=>service.handle('ack',{ids:[id]},owner(login)),
     poll:()=>service.handle('poll',{},owner('phone'))};
 }
@@ -57,6 +58,9 @@ test('Studio locks to the originating room, coalesces per session and leaves inb
   assert.equal((await f.poll()).body.messages.length,2);
   await f.send('progress','other','{"state":"approval"}');
   await f.tick();
+  assert.equal(f.sends.length,1);
+  await f.send('result','other');
+  await f.tick();
   assert.equal(f.sends.length,2);
   assert.notEqual(f.sends[1].room,f.sends[0].room);
 });
@@ -73,8 +77,10 @@ test('Studio excludes old builds, read notifications, catalog, receipts, fragmen
   await f.tick();
   assert.deepEqual(f.sends,[]);
   await f.send('progress','owned','{"state":"question"}');
+  await f.send('error');
+  await f.send('progress','owned','{"messageVersion":1,"parts":[{"kind":"tool"}]}');
   await f.tick();
-  assert.equal(f.sends.length,1);
+  assert.equal(f.sends.length,0);
 });
 
 test('Studio honors per-login ACK and retries, removes invalid registrations and ignores replaced logins',async t=>{
@@ -110,4 +116,29 @@ test('disabling a Studio registration drops its backlog without consuming delaye
   await f.send('result','updated');
   await f.tick();
   assert.equal(f.sends.length,1);
+});
+
+
+test('desktop public finals alert once, even when the terminal precedes fragments, with no owner mail',async t=>{
+  const f=setup(t);
+  f.bind();
+  const turn='desktop-12345678-1234-4abc-8def-123456789abc',id='final-'+'a'.repeat(64);
+  const base={ns:'maistudio.session',v:1,from:{device:'fixture-mac',session:'owned'},
+    to:{device:'owner',session:'inbox'},replyTo:turn};
+  const marker={...base,id:'end-'+id,kind:'result',text:'end'};
+  const part=index=>({...base,id:'m'+index,kind:'progress',text:JSON.stringify({
+    messageVersion:1,id,sessionId:'owned',turnId:turn,role:'assistant',active:false,seq:1,
+    fragment:{index,count:2},parts:[{id,kind:'text',text:'private text'}]})});
+  for (const frame of [marker,part(2),part(2)]) assert.equal((await f.publish(frame)).status,200);
+  await f.tick();
+  assert.equal(f.sends.length,0);
+  await f.publish(part(1));await f.tick();
+  await f.publish(marker);await f.tick();
+  assert.equal(f.sends.length,1);
+  assert.deepEqual((await f.poll()).body.messages,[]);
+  const short={...base,id:'short',replyTo:'desktop-22345678-1234-4abc-8def-123456789abc',kind:'result',text:'private short'};
+  await f.publish(short);await f.tick();await f.publish(short);await f.tick();
+  assert.equal(f.sends.length,2);
+  assert.ok(!JSON.stringify(f.sends).includes('private'));
+  assert.deepEqual((await f.poll()).body.messages,[]);
 });

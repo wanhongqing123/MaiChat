@@ -78,6 +78,8 @@ class StudioSessions final : public QObject {
     QList<std::function<void()>> commandQueue_;
     void drainCommands();
     void projectHistory();
+    void fetchHistoryFiles();
+    QMap<QString,std::shared_ptr<class QTemporaryDir>> historyFiles_;
     QMap<QString,QJsonObject> displayRooms() const;
     qint64 historyCursor_ = 0;
     QMap<QString,QJsonObject> history_, sources_, publicRooms_;

@@ -51,9 +51,10 @@ struct StudioSessionFrame: Codable, Equatable, Sendable {
                 (97...122).contains($0) || [95, 58, 64, 46, 45].contains($0) }
     }
 
-    private var valid: Bool {
+    private func valid(attachment: StudioAttachment? = nil) -> Bool {
+        let bare = kind == "input" && text.isEmpty && attachment != nil
         guard ns == Self.namespace, v == 1, Self.validID(id),
-              text.utf8.count <= 8000, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              text.utf8.count <= 8000, bare || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               [from.device, from.session, to.device, to.session].allSatisfy(Self.validID)
         else { return false }
         let outgoing = from == Self.phone
@@ -82,10 +83,12 @@ struct StudioSessionFrame: Codable, Equatable, Sendable {
         return remote.session != "catalog" && ["session", "receipt", "progress", "result", "error"].contains(kind)
     }
 
-    func encoded() throws -> Data {
+    // 只有通过校验的附件输入可以省略配文，纯文本解码仍然拒绝空消息。
+    func encoded(attachment: StudioAttachment? = nil) throws -> Data {
+        try attachment?.validate()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
-        guard valid else { throw InvalidFrame() }
+        guard valid(attachment:attachment) else { throw InvalidFrame() }
         let bytes = try encoder.encode(self)
         guard bytes.count <= 10000 else { throw InvalidFrame() }
         return bytes
@@ -99,7 +102,7 @@ struct StudioSessionFrame: Codable, Equatable, Sendable {
               !(object["replyTo"] is NSNull)
         else { throw InvalidFrame() }
         let frame = try JSONDecoder().decode(Self.self, from: data)
-        guard frame.valid else { throw InvalidFrame() }
+        guard frame.valid() else { throw InvalidFrame() }
         return frame
     }
 
@@ -156,22 +159,21 @@ struct StudioFileEnvelope: Codable, Equatable, Sendable {
     let studio: StudioSessionFrame
 
     static func input(device: String, session: String, text: String, attachment: StudioAttachment) -> Self {
-        let fallback = attachment.kind == "image" ? "请查看图片" : "请查看文件"
         return Self(namespace: "multi-ai-code", version: 2, origin: "human", attachment: attachment,
                     studio: .input(device: device, session: session,
-                                   text: text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? fallback : text))
+                                   text: text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : text))
     }
 
     private func validate() throws {
         try attachment.validate()
         guard namespace == "multi-ai-code", version == 2, studio.ns == StudioSessionFrame.namespace,
-              studio.v == 1, StudioSessionFrame.validID(studio.id),
-              !studio.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              studio.v == 1, StudioSessionFrame.validID(studio.id)
         else { throw StudioFileError.invalid }
         if origin == "human", studio.kind == "input" {
-            _ = try studio.encoded()
+            _ = try studio.encoded(attachment:attachment)
         } else {
-            guard origin == "machine", studio.kind == "attachment", studio.to == .init(device: "owner", session: "inbox"),
+            guard origin == "machine", !studio.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  studio.kind == "attachment", studio.to == .init(device: "owner", session: "inbox"),
                   StudioSessionFrame.validID(studio.from.device), StudioSessionFrame.validID(studio.from.session),
                   !["owner", "catalog", "inbox"].contains(studio.from.device), studio.from.session != "catalog",
                   studio.replyTo.map(StudioSessionFrame.validID) ?? true else { throw StudioFileError.invalid }

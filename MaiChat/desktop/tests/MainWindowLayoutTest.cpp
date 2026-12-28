@@ -332,6 +332,7 @@ private slots:
     void studioDirectoryFromServer();
     void studioDirectoryHeaderShowsDeviceAndSyncState();
     void studioPublicHistory();
+    void studioChatHistory();
     void studioMaiIMUsesInstalledRouteAndAck();
     void ordinaryImDividersUseTheCommonRowPolicy();
     void imAttachmentDividerSpacing_data();
@@ -787,6 +788,62 @@ void MainWindowLayoutTest::storageSummaryProtectsWorkspace() {
     QVERIFY(QFileInfo::exists(dir.filePath("cache/old.cache")));
     QVERIFY(QFileInfo::exists(dir.filePath("cache/new.cache")));
     QVERIFY(QFileInfo::exists(dir.filePath("workspace/keep.txt")));
+}
+
+void MainWindowLayoutTest::studioChatHistory() {
+    StudioFixture client;
+    StudioSessions studio(client);
+    QJsonObject source{{"deviceId","pc"},{"imUserId","ms_host"},{"grantId","original"},
+                       {"deviceName","Offline"},{"platform","mac"}};
+    auto row=[&](int seq,QString kind,QString text){
+        auto r=source;
+        r["session"]="room1";
+        r["turnId"]="voice-turn";
+        r["position"]=1;
+        r["seq"]=seq;
+        r["itemId"]=QString::number(seq);
+        r["kind"]=kind;
+        r["text"]=text;
+        r["expires"]=200;
+        r["created"]=1;
+        return r;
+    };
+    const auto input=row(0,"input","owned");
+    QJsonObject page{{"ownerId","fixture"},{"human","phone"},{"now",100},{"next",3},
+        {"sources",QJsonArray{source}},{"rows",QJsonArray{input,row(2,"result","done"),row(1,"message","12"),input}}};
+    QFile file(qEnvironmentVariable("STUDIO_CHAT_SAMPLE"));
+    if (!file.fileName().isEmpty()) {
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        page=QJsonDocument::fromJson(file.readAll()).object();
+    }
+    const auto owner=page["ownerId"].toString(), human=page["human"].toString();
+    int reads=0,downloads=0;
+    studio.setRelay([&](QString path,QJsonObject body,auto done) {
+        if (path=="download") { QVERIFY(body["history"].toBool()); ++downloads; }
+        if (path!="history") { done(404,{}); return; }
+        QCOMPARE(body["chat_version"].toInt(),1);
+        ++reads;
+        done(200,page);
+    });
+    for (int i=1;i<=2;++i) {
+        studio.configure(owner,human,{});
+        QTRY_COMPARE(reads,i);
+        QCOMPARE(studio.recent().size(),1);
+        const auto recent=studio.recent().first();
+        QVERIFY(studio.select(recent.key,recent.device));
+        const auto messages=studio.messages();
+        QCOMPARE(messages.size(),3);
+        QCOMPARE(messages.at(0).direction,RemoteIMMessageDirection::Outgoing);
+        QCOMPARE(messages.at(1).text,QStringLiteral("12"));
+        QCOMPARE(messages.at(2).text,QStringLiteral("done"));
+        QVERIFY(!studio.send("blocked",{},false).isEmpty());
+        QVERIFY(client.last.isEmpty());
+    }
+    if (!file.fileName().isEmpty()) QCOMPARE(downloads,2);
+    page["sources"]=QJsonArray{};
+    studio.configure(owner,human,{});
+    QTRY_COMPARE(reads,3);
+    QVERIFY(studio.recent().isEmpty());
 }
 
 void MainWindowLayoutTest::studioPublicHistory() {

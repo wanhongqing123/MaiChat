@@ -15,7 +15,9 @@ function studioPush(db,now) {
     PRIMARY KEY(account_id,viewer,receipt),
     FOREIGN KEY(account_id,viewer) REFERENCES maiim_studio_push(account_id,viewer) ON DELETE CASCADE);
     CREATE INDEX IF NOT EXISTS maiim_studio_alerts ON maiim_pending(account_id,created)
-      WHERE viewer='owner' AND alert=2;`);
+      WHERE viewer='owner' AND alert=2;
+    CREATE INDEX IF NOT EXISTS maiim_studio_notices ON maiim_pending(account_id,created)
+      WHERE viewer='studio-notice' AND alert=2;`);
   const clear=db.prepare('DELETE FROM maiim_studio_push WHERE account_id=? AND viewer=?');
   const add=db.prepare(`INSERT INTO maiim_studio_push VALUES(?,?,?,?)
     ON CONFLICT(account_id,viewer) DO UPDATE SET receiver=excluded.receiver,since=excluded.since
@@ -26,7 +28,8 @@ function studioPush(db,now) {
       json_extract(m.payload,'$.source_grant') AS grant_id
     FROM maiim_studio_push s JOIN maiim_push p USING(account_id,viewer)
     JOIN sync_devices d ON d.account_id=p.account_id AND d.slot=p.slot AND d.login_session_id=p.login
-    JOIN maiim_pending m ON m.account_id=s.account_id AND m.viewer='owner' AND m.alert=2
+    JOIN maiim_pending m ON m.account_id=s.account_id AND m.viewer IN ('owner','studio-notice') AND m.alert=2
+      AND json_extract(m.payload,'$.frame.kind')='result'
     WHERE p.until_at>@at AND p.retry_at<=@at AND m.expires>@at AND m.created BETWEEN s.since AND @cutoff
       AND NOT EXISTS(SELECT 1 FROM maiim_delivery_marks WHERE receipt=m.receipt
         AND receiver=s.receiver AND retry_at IS NULL)

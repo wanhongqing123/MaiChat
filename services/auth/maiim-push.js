@@ -48,7 +48,7 @@ function appleProvider(env,connect=http2.connect,now=Date.now) {
       stream.end(JSON.stringify(summary.chat ? {
         aps:{alert:{title:'麦作',body:'你有新消息'},sound:'default',badge:summary.badge},maiim_chat:true
       } : summary.studio ? {
-        aps:{alert:{title:'MaiStudio',body:'工作站会话有新消息'},sound:'default'},
+        aps:{alert:{title:'MaiStudio',body:'工作站会话有新回复'},sound:'default'},
         maiim_studio:true,maiim_room:summary.room
       } : {aps:{alert:{title:'创作中心',body:'远端会话有新回复'},sound:'default'},
         maiim_session:true,maiim_room:summary.room}));
@@ -91,7 +91,7 @@ function sessionPush(db,provider,now=Date.now,options=null,studioEnabled=false) 
       ROW_NUMBER() OVER (PARTITION BY p.account_id,p.viewer ORDER BY MIN(m.created),m.room) AS position
     FROM maiim_push p JOIN sync_devices d ON d.account_id=p.account_id AND d.slot=p.slot AND d.login_session_id=p.login
     JOIN maiim_pending m ON m.account_id=p.account_id AND m.viewer=p.viewer
-    WHERE p.until_at>? AND p.retry_at<=? AND m.expires>? AND m.alert=1 AND m.created<=?
+    WHERE p.until_at>? AND p.retry_at<=? AND m.expires>? AND m.alert=4 AND m.created<=?
     GROUP BY p.account_id,p.viewer,m.room) WHERE position=1 ORDER BY through LIMIT 16`);
   // Presence may replace an installation while APNs is replying. Only the
   // registration that started this attempt can consume or cancel its alert.

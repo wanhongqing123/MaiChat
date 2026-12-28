@@ -25,7 +25,8 @@ function fixture(t) {
   const id=mail.viewer(viewer,{device_id:'handset'});
   const read=(body={},target=id)=>mail.follow(route,viewer.slot,target,body);
   const row=(text,extra={})=>({id:'reply',role:'assistant',parts:[{kind:'text',text}],...extra});
-  const publish=(text,extra)=>mail.publish(route,[row(text,extra)],[],{through:1});
+  const publish=(text,extra)=>mail.publish(route,[row(text,{turnId:text,...extra})],[],{through:1},
+    {id:text,turnId:text,sessionId:route[3],kind:'result',state:'completed'});
   return {reopen,read,id,viewer,publish,now,get mail(){return mail;},get db(){return db;},advance:ms=>{time+=ms;mail.cleanup();}};
 }
 
@@ -96,8 +97,9 @@ test('alerts coalesce only in their own room, preserving the other room and a ne
   for(const [id,epoch] of [['alpha','one'],['beta','one'],['alpha','two']]) {
     const route=['account','mac','owner',id,epoch];
     f.mail.follow(route,f.viewer.slot,f.id,{});
-    f.mail.publish(route,['first','second'].map(key=>({id:key,role:'assistant',
-      parts:[{kind:'text',text:'private reply'}]})),[],{through:1});
+    f.mail.publish(route,['first','second'].map(key=>({id:key,turnId:'t',role:'assistant',
+      parts:[{kind:'text',text:'private reply'}]})),[],{through:1},
+      {kind:'result',id:'t',turnId:'t',sessionId:id,state:'completed'});
   }
   f.advance(4000);
   for(let tick=0;tick<4;tick++) await push.tick();
@@ -150,3 +152,40 @@ for (const change of ['token','login','heartbeat']) {
     assert.equal(f.read().messages.length,1);
   });
 }
+
+
+test('Creator alerts only for completed assistant turns and deduplicates a separate terminal event',async t=>{
+  const f=fixture(t);
+  f.db.prepare('INSERT INTO sync_devices(account_id,slot,login_session_id,device_id,name,last_seen) VALUES(?,?,?,?,?,?)')
+    .run('account','ios_phone','phone','device','fixture',f.now());
+  const sends=[];
+  const push=sessionPush(f.db,{mode:'sandbox',close(){},async send(_,s){ sends.push(s);return 200; }},f.now);
+  t.after(()=>push.close());
+  push.bind(f.viewer,f.id,{enabled:true,mode:'sandbox',token:randomBytes(32).toString('hex')});
+  f.read();
+  const route=['account','mac','owner','room','epoch'];
+  const publish=(turn,parts,state,extra={})=>{
+    const row={id:'r'+turn,turnId:turn,role:'assistant',parts,...extra};
+    const end=state && {kind:'result',id:turn,turnId:turn,sessionId:'room',state};
+    return f.mail.publish(route,parts?[row]:[],[],{through:1},end).get(f.viewer.slot);
+  };
+  const text=[{kind:'text',text:'owned'}];
+  publish('progress',text);
+  publish('failed',text,'error');
+  publish('cancel',text,'canceled');
+  publish('tool',[{kind:'tool'}],'completed');
+  publish('file',[{kind:'file'}],'completed');
+  publish('partial',text,'completed',{active:true});
+  publish('commentary',text,'completed',{phase:'commentary'});
+  publish('human',text,'completed',{role:'user'});
+  publish('missing',null,'completed');
+  f.advance(4000); await push.tick();
+  assert.equal(sends.length,0);
+  publish('answer',text);
+  assert.equal(publish('answer',null,'completed').finalReply,true);
+  f.advance(4000); await push.tick();
+  assert.equal(sends.length,1);
+  assert.equal(publish('answer',text,'completed').finalReply,false);
+  f.advance(4000); await push.tick();
+  assert.equal(sends.length,1);
+});

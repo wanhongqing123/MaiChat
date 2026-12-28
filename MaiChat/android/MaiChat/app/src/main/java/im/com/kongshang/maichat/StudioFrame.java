@@ -57,7 +57,8 @@ final class StudioFrame {
     private StudioFrame(String device, String session, String id, String kind, String text,
                         String replyTo, Attachment file) throws IOException {
         if (!validDevice(device) || !validId(session) || !validId(id)
-            || (replyTo != null && !validId(replyTo)) || text == null || text.trim().isEmpty()
+            || (replyTo != null && !validId(replyTo)) || text == null
+            || (text.trim().isEmpty() && !(text.isEmpty() && "input".equals(kind) && file != null))
             || utf8(text) > 8000) throw invalid();
         this.device = device;
         this.session = session;
@@ -68,6 +69,15 @@ final class StudioFrame {
         this.file = file;
         // Reject malformed or unbounded chunks before a delivery can be acknowledged.
         commentary = "progress".equals(kind) ? StudioCommentary.Piece.parse(text,session,replyTo) : null;
+    }
+
+    // Construct display data only. Never enqueue a restored turn for delivery.
+    static StudioFrame history(JSONObject row) throws Exception {
+        boolean input = "input".equals(row.opt("kind"));
+        String turn = string(row,"turnId");
+        return new StudioFrame(string(row,"deviceId"),string(row,"session"),input ? turn : string(row,"itemId"),
+            input ? "input" : "attachment",string(row,"text"),input ? null : turn,
+            row.has("attachment") ? metadata(row.getJSONObject("attachment")) : null);
     }
 
     static StudioFrame list(String device) throws IOException {

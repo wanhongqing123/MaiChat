@@ -211,6 +211,15 @@ int main(int argc, char** argv) {
         assert(received.back()["body"]["messages"].at(0)["text"]=="live");
         select(client,"hcx_owned",41);
         assert(received.back()["body"]["messages"]==mail["messages"]);
+        // Only a server-confirmed final reply can raise a local alert.
+        // Intermediate messages and replay still update the unread badge.
+        for (bool final : {false,true}) {
+            msg["id"]=final?"answer":"progress";
+            Json body={{"messages",Json::array({msg})},{"receipts",{"fresh"}},{"finalReply",final}};
+            client.incoming(Json{{"type","room.live"},{"owner_slot","mac"},{"owner_login","host"},
+                {"session_id","A"},{"session_epoch","A-epoch"},{"body",body}}.dump());
+            assert(received.back()["type"]=="room.unread" && received.back()["notify"]==final);
+        }
         assert(sent[before-1]["body"]["maiim_all_rooms"]==1);
     }
     // Legacy mailbox hosts do not advertise an account inbox. Follow both

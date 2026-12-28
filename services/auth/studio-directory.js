@@ -3,7 +3,7 @@
 'use strict';
 const {randomUUID}=require('node:crypto');
 const DAY=86400000;
-function studioDirectory(db,now,queue,changed) {
+function studioDirectory(db,now,queue,changed,archive) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS studio_directory(
       account_id TEXT, device TEXT, installation TEXT NOT NULL, human TEXT NOT NULL,
@@ -87,6 +87,7 @@ function studioDirectory(db,now,queue,changed) {
       if (row.installation===sender && JSON.parse(row.payload).sender===human &&
           Object.hasOwn(titles,row.session)) {
         release.run('studio:'+grant,Math.min(who.expires,now()+3600000),row.receipt);
+        archive?.(account,self,row);
         // Projection login IDs were fixed at submission. Do not expose a waiting
         // row to another owner until the destination grant has been validated.
         for (const receiver of JSON.parse(row.copies)) copy.run(row.receipt,receiver);

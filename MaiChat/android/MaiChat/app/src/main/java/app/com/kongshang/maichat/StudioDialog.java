@@ -396,15 +396,21 @@ final class StudioDialog extends Dialog {
         return expected != null && isShowing() && room == expected && channel.current(device)
             && device.rooms.get(expected.id) == expected;
     }
+    // Read-only history may play an already verified original. Recording,
+    // sending and new detail requests must still pass live().
+    boolean readableRoom(StudioInbox.Room expected) {
+        return expected != null && isShowing() && room == expected && channel.readable(device)
+            && device.rooms.get(expected.id) == expected;
+    }
     boolean audioCurrent(StudioInbox.Room expected) {
-        return room == expected && channel.current() && device != null && device.active();
+        return room == expected && channel.current() && device != null && (device.active() || device.expires == 0);
     }
     void play(String key, StudioFiles file, StudioInbox.Room expected) {
         audio = key;
         playback.toggle(key, file.original.getAbsolutePath(), () -> audioCurrent(expected),
-            playing -> { if (live(expected)) refreshView(); },
-            () -> { if (live(expected)) refreshView(); },
-            error -> { if (live(expected)) toast(error); });
+            playing -> { if (readableRoom(expected)) refreshView(); },
+            () -> { if (readableRoom(expected)) refreshView(); },
+            error -> { if (readableRoom(expected)) toast(error); });
     }
 
     // Pin gesture, grant and draft to the original room before requesting

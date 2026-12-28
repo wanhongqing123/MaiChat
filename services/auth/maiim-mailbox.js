@@ -17,6 +17,10 @@ function installMailbox(db) {
       viewer_slot TEXT, viewer TEXT, touched INTEGER NOT NULL,
       PRIMARY KEY(account_id,owner_slot,owner_login,session_id,epoch,viewer_slot));
     CREATE INDEX IF NOT EXISTS maiim_follow_expiry ON maiim_followers(touched);
+    CREATE TABLE IF NOT EXISTS maiim_final(
+      account_id TEXT, viewer TEXT, room TEXT, turn TEXT, message TEXT, reserved INTEGER, expires INTEGER,
+      PRIMARY KEY(account_id,viewer,room,turn));
+    CREATE INDEX IF NOT EXISTS maiim_final_expiry ON maiim_final(expires);
     CREATE TABLE IF NOT EXISTS maiim_push(
       account_id TEXT,viewer TEXT,slot TEXT,login TEXT,token TEXT,until_at INTEGER,retry_at INTEGER,
       PRIMARY KEY(account_id,viewer));
@@ -80,36 +84,59 @@ function createMailbox(db,now) {
     return result;
   });
 
-  function publish(route,changed,deleted,delivery) {
+  // A completed paragraph can be commentary. Wait for the authenticated
+  // turn outcome, including a separate terminal publication. Store IDs only.
+  const candidate=db.prepare(`INSERT INTO maiim_final VALUES(?,?,?,?,?,0,?)
+    ON CONFLICT(account_id,viewer,room,turn) DO UPDATE SET message=excluded.message
+    WHERE reserved=0`);
+  const reserve=db.prepare(`UPDATE maiim_final SET reserved=1 WHERE account_id=? AND viewer=? AND room=?
+    AND turn=? AND reserved=0 AND expires>? RETURNING message`);
+  const alert=db.prepare(`UPDATE maiim_pending SET alert=4,created=? WHERE account_id=? AND viewer=? AND room=?
+    AND message_id=? AND payload IS NOT NULL AND expires>?`);
+  const outstanding=db.prepare('SELECT alert FROM maiim_pending WHERE account_id=? AND viewer=? AND room=? AND message_id=?');
+  function publish(route,changed,deleted,delivery,outcome) {
     const targets=new Map();
     const at=now(),room=digest(route);
-    // Progress, commands, questions and permissions are never offline mail.
     const rows=changed.filter(m=>m.active!==true && ['user','assistant'].includes(m.role))
-      .map(m=>[m.id,JSON.stringify(m),m.role==='assistant' && m.parts.some(p=>
-        (p.kind==='text' && p.text) || ['image','file'].includes(p.kind))?1:0]);
-    for (const id of deleted) rows.push([id,null,0]);
-    if (!rows.length) return targets;
+      .map(m=>[m.id,JSON.stringify(m),m]);
+    for (const id of deleted) rows.push([id,null,null]);
+    const completed=outcome?.state==='completed' && outcome.kind==='result' && outcome.id &&
+      outcome.id===outcome.turnId && outcome.sessionId===route[3] && !delivery?.replay;
+    if (!rows.length && !completed) return targets;
     const revision=Number.isSafeInteger(delivery?.through) && delivery.through>0?delivery.through:0;
     const recipients=new Map(subscribers.all(...route,at-lifetime).map(row=>[row.viewer_slot,row.viewer]));
     // A new installation in the same slot supersedes any old room follow.
     for (const row of installations.all(route[0],route[1])) recipients.set(row.slot,row.all_room_viewer);
     for (const [viewer_slot,viewer] of recipients) {
       const receipts=[];
-      for (const [id,payload,alert] of rows) {
+      const scope=[route[0],viewer,room];
+      for (const [id,payload,m] of rows) {
+        const text=m?.role==='assistant' && m.turnId && !delivery?.replay && !m.imported &&
+          !['commentary','analysis'].includes(m.phase) &&
+          m.parts.some(p=>p.kind==='text' && typeof p.text==='string' && p.text.trim());
+        const tail=text && (!m.textChunk || m.textChunk.index===m.textChunk.count-1);
+        if (tail) candidate.run(...scope,m.turnId,id,at+lifetime);
+        // A repeated final snapshot must neither suppress a queued push
+        // nor re-arm it after a successful notification.
+        const retained=tail && outstanding.get(...scope,id)?.alert===4;
         const receipt=queue.publish({account:route[0],viewer,room,message:id,payload,revision,
-          created:at,expires:at+lifetime,alert});
+          created:at,expires:at+lifetime,alert:retained?4:0});
         receipts.push(receipt);
       }
-      targets.set(viewer_slot,{viewer,receipts});
+      const final=completed && reserve.get(...scope,outcome.id,at);
+      const finalReply=!!final && alert.run(at,...scope,final.message,at).changes===1;
+      targets.set(viewer_slot,{viewer,receipts,finalReply});
     }
     return targets;
   }
   function revoke(route) {
     removeRoom.run(route[0],digest(route));
+    db.prepare('DELETE FROM maiim_final WHERE account_id=? AND room=?').run(route[0],digest(route));
     unregister.run(...route);
   }
   function cleanup() {
     queue.cleanup();
+    db.prepare("DELETE FROM maiim_final WHERE expires<=?").run(now());
     clearOld.run(now()-lifetime*4);
   }
   // The same opaque key identifies queued mail and the owner's current

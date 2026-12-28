@@ -360,7 +360,7 @@ async function deliveryFixture(t,options={}) {
   const api=async (token,op,body={})=>call('studio/maiim/'+op,body,token);
   const frame=id=>({ns:'maistudio.session',v:1,kind:'input',id,text:'owned',
     from:{device:'owner',session:'inbox'},to:{device:'pc',session:id==='m33'?'room2':'room1'}});
-  return {api,frame,issue,advance,pc,phone,authorize};
+  return {api,frame,issue,advance,pc,phone,authorize,login};
 }
 
 test('MaiIM scans beyond 32 unconfirmed items and retries only the gap',async t=>{
@@ -480,7 +480,11 @@ test('fresh owner login reads an offline directory and the next QR grant receive
     from:{device:'owner',session:'inbox'},to:{device:'desk',session:'room'}};
   assert.equal((await api(phone,'enqueue',{frame,installation:saved.imUserId})).statusCode,200);
   assert.equal((await api(old.token,'poll')).statusCode,401);
+  assert.deepEqual((await api(phone,'history',{chat_version:1})).body.rows,[]);
   const fresh=await connect();
+  const released=(await api(phone,'history',{chat_version:1})).body.rows;
+  assert.equal(released.length,1);
+  assert.equal(released[0].grantId,fresh.grant_id);
   const tasks=(await api(fresh.token,'poll')).body.messages;
   assert.deepEqual(tasks.map(item=>item.frame),[frame]);
   await api(fresh.token,'ack',{ids:[tasks[0].id]});
@@ -752,4 +756,153 @@ test('upgrade adopts only unexpired verified public deliveries with their origin
   db.prepare('UPDATE studio_devices SET issued_until=NULL,expires=?').run(Date.now()-1);
   createStudioAuthority({db,now:Date.now,roster:()=>[]});
   assert.equal(db.prepare('SELECT issued_until FROM studio_devices').get().issued_until,null);
+});
+
+test('late owner login reads a voice turn for seven days without delivery or execution',async t=>{
+  const storage={upload:()=>({}),verify:()=>true,read:()=> 'fixture'};
+  const {api,frame,advance,phone,pc,login,authorize}=await deliveryFixture(t,{storage});
+  const input={...frame('voice-turn'),text:''}, attachment={name:'studio-voice-1s.m4a',kind:'file',size:30};
+  const file_id=(await api(phone,'upload',{attachment})).body.file_id;
+  const send={frame:input,attachment,file_id,target_grant:pc.grant_id};
+  const ticket=(await api(phone,'send',send)).body.id;
+  const reply=(kind,id,text,replyTo=input.id)=>api(pc.token,'send',{frame:{
+    ns:input.ns,v:1,from:input.to,to:input.from,kind,id,text,replyTo}});
+  await reply('result','stray','never pair','missing');
+  await reply('result','last','done');
+  for (const index of [2,1,1]) await reply('progress','part'+index,JSON.stringify({
+    messageVersion:1,role:'assistant',active:false,sessionId:'room1',turnId:input.id,
+    id:'step',seq:1,fragment:{index,count:2},parts:[{id:'step',kind:'text',text:String(index)}]}));
+  assert.equal((await api(phone,'send',send)).body.id,ticket);
+  const history=async token=>(await api(token,'history',{chat_version:1})).body.rows;
+  assert.deepEqual((await api(phone,'history')).body.rows,[]);
+  assert.equal((await history(phone)).length,3);
+  await api(pc.token,'ack',{ids:[ticket]});
+  assert.deepEqual((await api(pc.token,'poll')).body.messages,[]);
+  advance(3600001);
+  const fresh=await login();
+  const mac=(await authorize(fresh,'late-reader','desktop')).access_token;
+  const other=await login('13900000002');
+  const page=(await api(mac,'history',{chat_version:1})).body;
+  if (process.env.STUDIO_CHAT_SAMPLE)
+    require('node:fs').writeFileSync(process.env.STUDIO_CHAT_SAMPLE,JSON.stringify(page));
+  const rows=page.rows.sort((a,b)=>a.seq-b.seq);
+  assert.deepEqual(rows.map(r=>[r.kind,r.text]),[['input',''],['message','12'],['result','done']]);
+  assert.equal(rows[0].fileId,file_id);
+  assert.deepEqual(rows[0].attachment,attachment);
+  assert.equal(rows[0].expires-rows[0].created,7*86400000);
+  assert.equal((await api(mac,'download',{file_id,history:true})).statusCode,200);
+  assert.equal((await api(other,'download',{file_id,history:true})).statusCode,403);
+  assert.deepEqual(await history(other),[]);
+  assert.deepEqual((await api(mac,'poll',{sync_inputs:true})).body.messages,[]);
+  advance(7*86400000-3600001);
+  const later=await login();
+  assert.deepEqual(await history(later),[]);
+  assert.equal((await api(later,'download',{file_id,history:true})).statusCode,403);
+});
+
+test('a verified input object may have an empty caption, never an empty standalone instruction',async t=>{
+  const storage={upload:()=>({}),verify:()=>true,read:()=> 'fixture'};
+  const {api,frame,phone,pc}=await deliveryFixture(t,{storage});
+  const send=(text,extra={})=>api(phone,'send',{frame:{...frame('bare'),text},...extra});
+  for(const value of ['', ' ',null,undefined,12])
+    assert.equal((await send(value)).statusCode,400);
+  const attachment={name:'a.png',kind:'image',size:10};
+  const peer={...frame('bare'),from:{device:'pc',session:'room'},to:{device:'other',session:'room'},text:''};
+  assert.equal((await api(pc.token,'upload',{frame:peer,attachment})).statusCode,400);
+  assert.equal((await api(pc.token,'send',{frame:peer,attachment,file_id:'object'})).statusCode,400);
+  const file_id=(await api(phone,'upload',{frame:{...frame('bare'),text:''},attachment})).body.file_id;
+  assert.ok(file_id);
+  assert.equal((await send('',{attachment,file_id:'bad'})).statusCode,403);
+  assert.equal((await send('',{attachment,file_id})).statusCode,200);
+  const pending=(await api(pc.token,'poll')).body.messages;
+  assert.equal(pending.length,1);
+  assert.equal(pending[0].frame.text,'');
+  const page=(await api(phone,'history',{chat_version:1})).body;
+  assert.equal(page.rows[0].text,'');
+  assert.equal(page.rows[0].fileId,file_id);
+});
+
+test('chat command history binds to a real input and only the original live grant can read returned detail',async t=>{
+  const {api,phone,host,binding,advance,login,pair,call}=await publicFixture(t);
+  const input={ns:'maistudio.session',v:1,id:'turn-a',kind:'input',text:'hello',
+    from:{device:'owner',session:'inbox'},to:{device:host.device_id,session:'room'}};
+  await api(phone,'send',{frame:input});
+  const id='c'.repeat(64);
+  const step={messageVersion:1,id,turnId:input.id,sessionId:'room',role:'assistant',seq:1,active:false,
+    created:0,completed:0,parts:[{id,kind:'tool',tool:'commandExecution',created:0,state:'completed',exitCode:0,
+      command:'not-a-detail',output:'not-a-detail'}]};
+  const progress={...input,from:input.to,to:input.from,id:'command',kind:'progress',replyTo:input.id,text:JSON.stringify(step)};
+  assert.equal((await api(host.im.token,'send',{frame:progress})).statusCode,200);
+  const query={device:host.device_id,grant:host.im.grant_id,session:'room',turn:input.id,item:id};
+  const read=api(phone,'detail',query);
+  await new Promise(resolve=>setImmediate(resolve));
+  const {detail_request:request}=(await api(host.im.token,'poll',{detail_version:1})).body;
+  const detail={command:'echo test',output:'test',truncated:false};
+  await api(host.im.token,'detail-reply',{requestId:request.requestId,detail});
+  assert.equal((await read).body.output,'test');
+  const history=async token=>(await api(token,'history',{chat_version:1})).body.rows;
+  const rows=await history(phone);
+  assert.equal(rows.length,2);
+  assert.equal(rows[1].kind,'tool');
+  assert.ok(!rows[1].text.includes('not-a-detail'));
+  assert.deepEqual(rows[1].detail,{ok:true,...query,...detail});
+  assert.equal((await api(phone,'detail',query)).body.output,'test');
+  advance(3600001);
+  const fresh=await login();
+  const old=await history(fresh);
+  assert.equal(old.length,2);
+  assert.equal(old[1].detail,undefined);
+  assert.equal((await api(fresh,'detail',query)).statusCode,403);
+  assert.equal((await call('studio/renew',binding,host.refresh_token)).statusCode,200);
+  assert.equal((await history(fresh))[1].detail.output,'test');
+  const duplicate=await api(fresh,'send',{frame:input});
+  assert.equal(duplicate.statusCode,200);
+  assert.equal((await api(fresh,'send',{frame:{...input,text:'changed'}})).statusCode,409);
+  await pair(fresh);
+  assert.deepEqual(await history(fresh),[]);
+});
+
+test('without an online client, only new verified command steps request a private archive copy',async t=>{
+  const {api,phone,host,login,binding,call,advance}=await publicFixture(t);
+  const input={ns:'maistudio.session',v:1,id:'turn-a',kind:'input',text:'question',
+    from:{device:'owner',session:'inbox'},to:{device:host.device_id,session:'room'}};
+  const sent=(await api(phone,'send',{frame:input})).body;
+  const machine=host.im.token;
+  await api(machine,'ack',{ids:[sent.id]});
+  const id='e'.repeat(64);
+  const progress={...input,from:input.to,to:input.from,id:'command',kind:'progress',replyTo:input.id,
+    text:JSON.stringify({messageVersion:1,id,sessionId:'room',turnId:input.id,seq:1,role:'assistant',active:false,
+      created:0,completed:0,parts:[{kind:'tool',tool:'commandExecution',state:'completed',id,created:0}]})};
+  for (let i=0;i<2;i++) await api(machine,'send',{frame:progress});
+  const poll=async()=>(await api(machine,'poll',{detail_version:1})).body;
+  const request=await poll();
+  assert.deepEqual(request.messages,[]);
+  assert.equal(request.detail_request.item,id);
+  assert.equal((await poll()).detail_request,undefined);
+  const detail={command:'echo sample',output:'sample',truncated:false};
+  assert.equal((await api(machine,'detail-reply',{requestId:request.detail_request.requestId,detail})).statusCode,200);
+  advance(90000);
+  const token=await login();
+  const history=async()=>(await api(token,'history',{chat_version:1})).body;
+  const page=await history();
+  assert.equal(page.rows[1].detail.output,'sample');
+  assert.equal((await poll()).detail_request,undefined);
+  assert.equal((await call('studio/revoke',binding,token)).statusCode,200);
+  assert.deepEqual((await history()).rows,[]);
+});
+
+test('seven day owner input pages do not extend execution, even after a same-grant renewal',async t=>{
+  const {api,call,phone,host,login,binding,advance}=await publicFixture(t);
+  const input={ns:'maistudio.session',v:1,kind:'input',text:'owned',
+    from:{device:'owner',session:'inbox'},to:{device:host.device_id,session:'room'}};
+  for (let i=0;i<34;i++) assert.equal((await api(phone,'send',{frame:{...input,id:'turn'+i}})).statusCode,200);
+  advance(3601000);
+  const fresh=await login();
+  const page=async after=>(await api(fresh,'history',{chat_version:1,after})).body;
+  const a=await page(0),b=await page(a.next);
+  assert.ok(a.more && !b.more);
+  assert.equal(new Set([...a.rows,...b.rows].map(r=>r.turnId)).size,34);
+  const grant=(await call('studio/renew',binding,host.refresh_token)).body.im;
+  assert.equal((await api(fresh,'send',{frame:{...input,id:'turn0'}})).statusCode,200);
+  assert.deepEqual((await api(grant.token,'poll')).body.messages,[]);
 });

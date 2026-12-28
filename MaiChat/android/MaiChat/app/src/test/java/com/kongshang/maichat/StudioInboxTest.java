@@ -14,6 +14,40 @@ public class StudioInboxTest {
     final StudioInbox inbox = new StudioInbox();
     StudioInbox.Device a, b;
 
+    @Test public void lateLoginChatHistoryNeverCreatesAnExecutableInput() throws Exception {
+        JSONObject source = new JSONObject().put("deviceId","pc").put("imUserId","ms_host")
+            .put("deviceName","Offline").put("grantId","original").put("platform","mac");
+        JSONObject row = new JSONObject(source.toString()).put("session","room1").put("position",1)
+            .put("turnId","voice-turn").put("expires",200).put("created",10);
+        JSONArray rows = new JSONArray();
+        String[] kinds={"input","message","result"}, values={"owned","12","done"};
+        for (int i=0;i<3;i++) rows.put(new JSONObject(row.toString()).put("kind",kinds[i])
+            .put("itemId","item"+i).put("seq",i).put("text",values[i]));
+        JSONObject page = new JSONObject().put("sources",new JSONArray().put(source))
+            .put("ownerId","account").put("human","phone").put("next",3).put("more",false).put("now",100)
+            .put("rows",rows);
+        String path = System.getenv("STUDIO_CHAT_SAMPLE");
+        if (path != null && !path.isEmpty()) page = new JSONObject(new String(
+            java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(path)), StandardCharsets.UTF_8));
+        String owner=page.getString("ownerId"), human=page.getString("human");
+        StudioHistory history=new StudioHistory();
+        assertTrue(history.accept(page,owner,human,inbox.devices));
+        assertFalse(history.accept(page,owner,human,inbox.devices));
+        StudioInbox.Room room=history.sources.get("pc").room("room1");
+        assertTrue(room.turns.isEmpty() && room.waiting.isEmpty());
+        assertEquals(1,room.displayTurns().size());
+        StudioInbox.Turn turn=room.displayTurns().get(0);
+        assertEquals(turn.input.file==null ? "owned" : "",turn.input.text);
+        assertEquals("12",turn.commentary.complete().get(0).body);
+        assertEquals("done",turn.response);
+        if (path!=null) {
+            assertEquals(1,StudioRecent.seconds(turn.input));
+            assertEquals(1,history.missing().size());
+        }
+        assertTrue(history.accept(page.put("sources",new JSONArray()),owner,human,inbox.devices));
+        assertTrue(room.displayTurns().isEmpty() && history.missing().isEmpty());
+    }
+
     @Test public void publicHistoryIsReadOnlyOrderedAndBoundToOriginalGrant() throws Exception {
         JSONObject source = new JSONObject().put("deviceId","pc").put("imUserId","ms_host")
             .put("deviceName","Offline").put("grantId","original").put("persistent",true).put("platform","mac");

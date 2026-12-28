@@ -119,7 +119,7 @@ final class StudioMessages implements MessageRowActions {
 
     @Override public void lifetime(MessagePresentation.Binding binding, BooleanSupplier value) { attached = value; }
     @Override public boolean current(MessagePresentation.Binding binding) {
-        return attached.getAsBoolean() && dialog.live(room);
+        return attached.getAsBoolean() && dialog.readableRoom(room);
     }
     @Override public boolean ownerCurrentForWorker(MessagePresentation.Binding binding) {
         return dialog.audioCurrent(room);
@@ -138,7 +138,9 @@ final class StudioMessages implements MessageRowActions {
                                   MessagePresentation.Binding binding, String target) { }
     @Override public void disclosure(MessagePresentation.Binding binding, String key, boolean expanded,
                                      Consumer<MessagePresentation> callback) {
-        if (turn == null || !current(binding) || room.find(turn.input.id) != turn) return;
+        if (turn == null || !current(binding)) return;
+        boolean archived = room.history.contains(turn);
+        if (!archived && room.find(turn.input.id) != turn) return;
         if (expanded) turn.openSteps.add(key);
         else turn.openSteps.remove(key);
         // Group disclosure, row recycling and roster refresh never issue reads.
@@ -148,7 +150,7 @@ final class StudioMessages implements MessageRowActions {
                 && (previous.group.equals(key) || previous.step.key.equals(key))) dialog.forgetDetail();
         if (expanded) for (StudioCommentary.Paragraph step : steps) {
             if (!step.key.equals(key) || step.tool == null) continue;
-            if (step.received == null && StudioToolDetail.allowed(device, step)) {
+            if (!archived && step.received == null && StudioToolDetail.allowed(device, step)) {
                 dialog.requestDetail(new StudioToolDetail(device, room, turn, step, "tools/" + steps.get(0).key));
                 return;
             }

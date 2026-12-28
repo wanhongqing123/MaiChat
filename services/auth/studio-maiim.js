@@ -14,8 +14,11 @@ const wireOrder=(k,v)=>v && typeof v==='object' && !Array.isArray(v)
   ? Object.fromEntries(Object.keys(v).sort().map(name=>[name,v[name]])):v;
 
 function validFrame(f,attachment) {
+  // Only an authenticated input with verified attachment metadata may omit
+  // its caption. Send/enqueue also verify the uploaded object before delivery.
+  const bare=f?.kind==='input' && f.text==='' && f.from && human(f.from) && validFile(attachment);
   if (!f || !address(f.from) || !address(f.to) || f.ns!=='maistudio.session' || f.v!==1 ||
-      !key(f.id) || typeof f.text!=='string' || !f.text.trim() || Buffer.byteLength(f.text)>8000 ||
+      !key(f.id) || typeof f.text!=='string' || (!bare && !f.text.trim()) || Buffer.byteLength(f.text)>8000 ||
       Buffer.byteLength(JSON.stringify(f))>10000 || (f.replyTo!==undefined && !key(f.replyTo)) ||
       ![f.from,f.to].every(a=>human(a)||installation(a))) return false;
   if (!matchesStudio(f)) return false;
@@ -33,16 +36,10 @@ function validFrame(f,attachment) {
     f.from.session!=='catalog' && ['session','receipt','progress','result','error'].includes(f.kind);
 }
 
-// Only user-facing outcomes need an alert. A long reply has one terminal
-// result. Its individual fragments, receipts and tool updates stay silent.
+// Mail and APNs have separate eligibility. Only a final AI reply
+// is an alert. Receipts, controls, errors, attachments and steps are silent.
 function studioAlert(frame) {
-  if (frame.to.device!=='owner') return false;
-  if (['result','error','attachment'].includes(frame.kind)) return true;
-  if (frame.kind!=='progress') return false;
-  try {
-    const step=JSON.parse(frame.text);
-    return step.messageVersion===undefined && ['approval','question'].includes(step.state);
-  } catch { return false; }
+  return frame.to.device==='owner' && frame.kind==='result';
 }
 
 function validFile(a) {
@@ -65,8 +62,10 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
   // Keep the old source + frame ID index until expiry to answer retries.
   installDelivery(db,{fanout:true});
   const queue=deliveryQueue(db,now,{fanout:true});
-  const details=require('./studio-detail').studioDetails({authorize,json,now});
-  const catalog=require('./studio-directory').studioDirectory(db,now,queue,onDirectory);
+  const history=publicHistory(db,now);
+  const details=require('./studio-detail').studioDetails({authorize,json,now,history});
+  const catalog=require('./studio-directory').studioDirectory(db,now,queue,onDirectory,
+    (account,target,row)=>history.record(account,target,JSON.parse(row.payload),row.payload,row.receipt,key));
   // Ordinary and connector rooms have one row per receiving installation.
   // Only Studio operation keys are unique across projection recipients.
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS maiim_studio_operation ON maiim_pending(account_id,room,message_id)
@@ -97,7 +96,6 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
   }
   const stored=db.prepare('SELECT * FROM studio_files WHERE id=? AND owner=? AND expires>?');
   const expiredFiles=db.prepare('DELETE FROM studio_files WHERE expires<=?');
-  const history=publicHistory(db,now);
   // Before the history endpoint existed, v1 desktop replies were already
   // accepted into the short-lived owner queue. Adopt only in-flight text
   // from a live, independently attested original source. Keep the receipt,
@@ -136,14 +134,24 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
       if (prior) return JSON.stringify(JSON.parse(prior.payload),wireOrder)===payload ?
         ok({id:prior.receipt}):conflict();
       const id=history.append(who,frame,paragraph(frame,key),payload);
-      return id ? ok({id}) : conflict();
+      if (!id) return conflict();
+      // A desktop reply only has an account history row. Reserve a separate
+      // opaque wake-up, never a second owner delivery or executable frame.
+      const ready=history.takeDesktopFinal(who,frame);
+      if (ready) queue.publish({account:owner,viewer:'studio-notice',room:stream(device),
+        message:ready,expires:Math.min(who.expires,now()+3600000),alert:2,
+        payload:JSON.stringify({source_grant:who.grant_id,frame:{kind:'result',from:frame.from}})});
+      return ok({id});
     }
     if (prior) return JSON.stringify(JSON.parse(prior.payload),wireOrder)===payload ?
       ok({id:prior.receipt}):conflict();
+    // Retrying after the execution queue expired must not run a saved turn twice.
+    const old=history.priorInput(owner,frame,payload);
+    if (old) return old.match ? ok({id:old.receipt}) : conflict();
     const target=frame.to.device==='owner'?{expires:who.expires}:destination(who,frame.to.device);
     if (!target || target.expires<=now() || who.expires<=now()) return forbidden();
     if (expected!==undefined && expected!==target.grant_id) return conflict();
-    if (fileId && fileUse.get(fileId)) return conflict();
+    if (fileId && (fileUse.get(fileId) || history.file(owner,fileId))) return conflict();
     const expires=Math.min(who.expires,target.expires,now()+3600000);
     catalog.observe(who,frame);
     // These rows answer the relay's read-only catalog request. They have no
@@ -152,6 +160,13 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
         frame.replyTo.startsWith('directory-')) return ok({id:frame.id});
     const id=queue.publish({account:owner,viewer:inboxId(target.grant_id),room:stream(device),
       message:frame.id,payload,expires,alert:who.grant_id && studioAlert(frame) ? 2 : 0});
+    if ((device==='owner' && frame.kind==='input') || (who.grant_id && frame.to.device==='owner')) {
+      const source=device==='owner'?target:destination(who,device);
+      if (device==='owner' || (source?.grant_id===who.grant_id && source.im_user_id===sender)) {
+        const query=history.record(owner,source,JSON.parse(payload),payload,id,key);
+        if (query) details.capture(owner,query);
+      }
+    }
     if (device==='owner' && frame.kind==='input') for (const receiver of who.copies) copy.run(id,receiver);
     return ok({id});
   }
@@ -168,7 +183,7 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
       const after=b.after??0;
       if (!Number.isSafeInteger(after) || after<0) return invalid();
       if (after===0) adopt.immediate(who);
-      return ok(history.read(who,after));
+      return ok(history.read(who,after,b.chat_version===1));
     }
     if (op==='detail') return details.read(who,b,headers);
     if (op==='detail-reply') return details.reply(who,b);
@@ -196,7 +211,8 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
         const payload=JSON.stringify({sender:who.sender,frame,attachment,file_id:fileId},wireOrder);
         const prior=mail.get(owner,stream('owner'),frame.id);
         if (prior) return prior.payload===payload ? ok({id:prior.receipt,expires:prior.expires}) : conflict();
-        if (destination(who,frame.to.device) || (fileId && fileUse.get(fileId))) return conflict();
+        if (history.priorInput(owner,frame,payload) || destination(who,frame.to.device) ||
+            (fileId && (fileUse.get(fileId) || history.file(owner,fileId)))) return conflict();
         const accepted=catalog.enqueue(who,frame,installation,payload,file?.expires);
         return accepted ? ok(accepted) : conflict();
       }).immediate();
@@ -262,6 +278,16 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
     if (op==='download') {
       if (!key(b.file_id)) return invalid();
       const file=stored.get(b.file_id,owner,now());
+      if (b.history===true) {
+        const row=history.file(owner,b.file_id);
+        if (!storage || !file || !row || !history.readable(who,row)) return forbidden();
+        let url;
+        try { url=await storage.read(account,file.id); } catch { return unavailable(); }
+        const fresh=await authorize(headers);
+        if (fresh?.account!==account || fresh.receiver!==receiver || fresh.expires<=now() ||
+            row.expires<=now() || !history.readable(fresh,row)) return forbidden();
+        return ok({attachment:JSON.parse(file.metadata),read_url:url});
+      }
       const use=fileUse.get(b.file_id);
       if (!file || !use || use.account_id!==owner || use.expires<=now() || !visible(who,use,JSON.parse(use.payload))) return forbidden();
       if (use.viewer!==address.viewer && !db.prepare('SELECT 1 FROM maiim_copies WHERE receipt=? AND receiver=?')

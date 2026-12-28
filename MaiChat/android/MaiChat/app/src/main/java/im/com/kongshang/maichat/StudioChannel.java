@@ -230,7 +230,7 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
         io.execute(() -> {
             JSONObject data = null;
             try {
-                StudioPhone.Reply reply = phone.mail.postWhileCurrent("history",new JSONObject().put("after",after),
+                StudioPhone.Reply reply = phone.mail.postWhileCurrent("history",new JSONObject().put("after",after).put("chat_version",1),
                     () -> current() && epoch == rosterEpoch);
                 if (reply.ok()) data = reply.body;
             } catch (Exception ignored) {}
@@ -244,11 +244,52 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
                         for (StudioInbox.Device d : devices()) queueTitlesIfMissing(d);
                         update();
                     }
+                    if (page != null && !page.getBoolean("more")) fetchHistoryFiles(epoch);
                     if (page != null) delay = page.getBoolean("more") ? 0 : page.getJSONArray("sources").length()==0 ? 30000 : 5000;
                 } catch (Exception ignored) {}
                 if (foreground && current() && epoch == rosterEpoch) main.postDelayed(historyRead,delay);
             });
         });
+    }
+
+    // Use the existing private object transfer. Never pass the account
+    // bearer to the object host or settle an SDK receipt for history.
+    private final java.util.Set<String> fetching = new java.util.HashSet<>();
+    private void fetchHistoryFiles(long epoch) {
+        for (java.util.Map.Entry<String,JSONObject> entry:inbox.history.missing().entrySet()) {
+            String id=entry.getKey();
+            JSONObject row=entry.getValue();
+            if (fetching.size()>=4) break;
+            if (!fetching.add(id)) continue;
+            io.execute(() -> {
+                StudioFiles target=null;
+                try {
+                    BooleanSupplier valid=() -> current() && epoch==rosterEpoch;
+                    StudioPhone.Reply link=phone.mail.postWhileCurrent("download",
+                        new JSONObject().put("file_id",id).put("history",true),valid);
+                    if (!link.ok()) throw new IOException();
+                    StudioFrame.Attachment info=StudioFrame.metadata(row.getJSONObject("attachment"));
+                    StudioFrame.Attachment actual=StudioFrame.metadata(link.body.getJSONObject("attachment"));
+                    if (!info.kind.equals(actual.kind) || !info.name.equals(actual.name) || info.size!=actual.size)
+                        throw new IOException();
+                    target=new StudioFiles(folder,info);
+                    JSONObject get=new JSONObject().put("method","GET").put("headers",new JSONObject())
+                        .put("size",info.size).put("url",link.body.getString("read_url"));
+                    if (phone.objects.transfer(get,target.original,valid)!=200) throw new IOException();
+                    target.verify();
+                } catch (Exception | LinkageError failure) {
+                    if (target!=null) target.remove();
+                    target=null;
+                }
+                StudioFiles local=target;
+                main.post(() -> {
+                    fetching.remove(id);
+                    if (local==null) return;
+                    if (!current() || epoch!=rosterEpoch) local.remove();
+                    else if (inbox.history.downloaded(id,row,local)) update();
+                });
+            });
+        }
     }
 
     @Override public boolean loading() { return loading; }

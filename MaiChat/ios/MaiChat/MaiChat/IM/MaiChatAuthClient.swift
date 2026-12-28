@@ -645,7 +645,7 @@ actor MaiChatAuthClient {
         if let file {
             let envelope = try StudioFileEnvelope.decode(data)
             guard envelope.origin == "human", envelope.attachment == file.info else { throw StudioFileError.invalid }
-            create["frame"] = try JSONSerialization.jsonObject(with: envelope.studio.encoded())
+            create["frame"] = try JSONSerialization.jsonObject(with: envelope.studio.encoded(attachment:envelope.attachment))
             create["attachment"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(file.info))
         } else { create["frame"] = try JSONSerialization.jsonObject(with: data) }
         // 目录查询继续使用原帧，文字和附件共用 SDK 的同账号地址校验。
@@ -711,12 +711,26 @@ actor MaiChatAuthClient {
 
     private struct LegacyStudioEndpoint: Error {}
 
+    func studioHistoryFile(_ id: String, info: StudioAttachment) async throws -> StudioFile {
+        struct Link: Decodable { let readUrl: String; let attachment: StudioAttachment }
+        let version = sessionVersion
+        let token = try await currentAccessToken()
+        guard version == sessionVersion else { throw CancellationError() }
+        let link: Link = try await request("auth/studio/maiim/download", method:"POST",
+            body:["file_id":id,"history":true], bearer:token)
+        guard version == sessionVersion, link.attachment == info else { throw CancellationError() }
+        let file = try StudioFile(info)
+        try await studioObject(link.readUrl,file.url,info.size,uploading:false)
+        try file.verify()
+        return file
+    }
+
     func studioHistory(after: Int64) async throws -> StudioHistory {
         let version = sessionVersion
         let token = try await currentAccessToken()
         guard version == sessionVersion else { throw CancellationError() }
         let result: StudioHistory = try await request("auth/studio/maiim/history", method: "POST",
-            body: ["after":after], bearer:token)
+            body: ["after":after,"chat_version":1], bearer:token)
         guard version == sessionVersion else { throw CancellationError() }
         return result
     }
@@ -760,7 +774,7 @@ actor MaiChatAuthClient {
         let version = sessionVersion
         let token = try await currentAccessToken()
         guard version == sessionVersion else { throw CancellationError() }
-        var body: [String:Any] = ["frame":try JSONSerialization.jsonObject(with: frame.encoded()),
+        var body: [String:Any] = ["frame":try JSONSerialization.jsonObject(with: frame.encoded(attachment:file?.info)),
                                   "installation":installation]
         if let file {
             let info = try JSONSerialization.jsonObject(with: JSONEncoder().encode(file.info))

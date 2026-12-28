@@ -60,7 +60,15 @@ final class StudioInbox {
         List<Turn> displayTurns() {
             if (history.isEmpty()) return turns;
             List<Turn> visible = new ArrayList<>(turns);
-            visible.addAll(history);
+            // The live row and the history copy share a turn id. Keep both
+            // journals independent and display a single complete turn.
+            for (Turn saved:history) {
+                Turn live=saved.input==null ? null : find(saved.input.id);
+                if (live==null) visible.add(saved);
+                else if ((live.response==null && saved.response!=null) ||
+                         saved.commentary.complete().size()>live.commentary.complete().size())
+                    visible.set(visible.indexOf(live),saved);
+            }
             visible.sort(java.util.Comparator.comparingLong(t -> t.created));
             return visible;
         }
