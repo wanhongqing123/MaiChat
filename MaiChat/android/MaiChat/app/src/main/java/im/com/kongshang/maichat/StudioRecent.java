@@ -9,7 +9,6 @@ import java.util.regex.Pattern;
 // This is a projection of the authorized inbox. Receipts, catalog entries and
 // progress must not reorder conversations or leak protocol instructions.
 final class StudioRecent {
-    static final String VOICE = "请听这条语音并回复";
     private static final Pattern RECORDING = Pattern.compile("studio-voice-([1-9][0-9]{0,5})s[.]m4a");
     final StudioInbox.Device device;
     final StudioInbox.Room room;
@@ -23,8 +22,9 @@ final class StudioRecent {
         return matcher.matches() ? Integer.parseInt(matcher.group(1)) : 0;
     }
     static String caption(StudioFrame frame) {
-        if (frame.file != null && (frame.text.equals(VOICE) || frame.text.equals("请查看图片")
-                || frame.text.equals("请查看文件"))) return "";
+        // Recognize legacy workstation replies only. Never hide an owner's literal caption.
+        if ("attachment".equals(frame.kind) && (frame.text.equals("请听这条语音并回复")
+                || frame.text.equals("请查看图片") || frame.text.equals("请查看文件"))) return "";
         return frame.text;
     }
     private static String summary(StudioFrame frame) {

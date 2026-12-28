@@ -23,6 +23,12 @@
 
 namespace {
 using IMMetadata::validFile;
+// Match the SDK's blank-caption check, including a pasted byte-order mark.
+bool blankInput(const QString& text) {
+    return std::all_of(text.cbegin(), text.cend(), [](QChar c) {
+        return c.isSpace() || c == QChar::ByteOrderMark;
+    });
+}
 // Studio voice messages are regular file envelopes. Treat duration as
 // presentation metadata only, with the same limits as the mobile sender.
 int voiceDuration(const QJsonObject& file) {
@@ -822,10 +828,12 @@ QString StudioSessions::send(QString text, const QString& path, bool image) {
     if (!active(device_) || !rooms_.contains(selected_) || rooms_[selected_]["archived"].toBool())
         return tr("会话或授权已失效，请从通讯录重新选择");
     const auto k = selected_, session = rooms_[k]["session"].toString();
-    if (text.trimmed().isEmpty() && path.isEmpty())
-        return tr("请输入消息");
-    if (text.trimmed().isEmpty())
-        text = image ? tr("请查看图片") : tr("请查看文件");
+    // A verified original can be the whole input. Do not invent an instruction
+    // or trim the user's actual caption when serializing it and saving the row.
+    if (blankInput(text)) {
+        if (path.isEmpty()) return tr("请输入消息");
+        text = QStringLiteral("");
+    }
     auto input = frame(device_, session, "input", text);
     const auto id = input["id"].toString();
     // One logical input owns the remote turn until the sender closes it.
@@ -919,7 +927,9 @@ QList<RemoteIMMessage> StudioSessions::messages() const {
         if (const int seconds = voiceDuration(file)) {
             m.hasVoice = true;
             m.voice = {path, seconds};
-            if (m.text == "请听这条语音并回复") m.text.clear();
+            // Older workstation replies used this label for a bare recording.
+            // A caption typed by the owner must survive even if it matches.
+            if (!out && m.text == "请听这条语音并回复") m.text.clear();
         } else if (file["kind"] == "image") {
             m.hasImage = true;
             m.image = {path, 0, 0, file["size"].toInteger()};
@@ -998,11 +1008,21 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
     if (from.size()!=2 || to.size()!=2 || ownerAddress["device"]!="owner" || ownerAddress["session"]!="inbox" ||
         f["ns"]!="maistudio.session" || f["v"].toInt()!=1 || !validId(id) || !validId(session) ||
         !active(dev) ||
-        (copy ? (sender!=human_ || kind!="input")
+        (copy ? (sender!=human_ || kind!="input" || session=="catalog" || f.contains("replyTo"))
               : devices_.value(dev).im!=sender) ||
-        text.trimmed().isEmpty() || text.toUtf8().size()>8000 || (f.contains("replyTo") && !validId(reply))) {
+        !f["text"].isString() || text.toUtf8().size()>8000 || (f.contains("replyTo") && !validId(reply))) {
         return Outcome::Retry;
     }
+    // Only projected inputs can have an empty caption. Check their attachment
+    // before deduplication so a malformed replay cannot be acknowledged.
+    if (blankInput(text) && !(copy && file && text.isEmpty())) return Outcome::Retry;
+    const auto info = payload["attachment"].toObject();
+    const auto type = info["kind"].toString();
+    if (file && ((!copy && kind != "attachment") || payload["origin"] != (copy?"human":"machine") ||
+                 payload["namespace"] != "multi-ai-code" || payload["version"].toInt() != 2 ||
+                 (copy && info.size()!=3) || info["name"] != name || info["size"].toInteger() != size ||
+                 !validFile(name, size, type) || !item.download))
+        return Outcome::Retry;
     // All three session carriers use the same application identity. An IM
     // delivery ID is independent from the step ID shared by all fragments.
     if (f.contains("conversation")) {
@@ -1073,13 +1093,6 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
         }
     }
     if (file) {
-        const auto info = payload["attachment"].toObject();
-        const auto type = info["kind"].toString();
-        if ((!copy && kind != "attachment") || payload["origin"] != (copy?"human":"machine") ||
-            payload["namespace"] != "multi-ai-code" || payload["version"].toInt() != 2 ||
-            info["name"] != name || info["size"].toInteger() != size || !validFile(name, size, type) ||
-            !item.download)
-            return Outcome::Retry;
         const auto token = k + "/" + digest(id);
         if (downloading_.contains(token))
             return Outcome::Retry;

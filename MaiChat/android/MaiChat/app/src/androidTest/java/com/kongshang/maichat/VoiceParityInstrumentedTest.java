@@ -67,6 +67,12 @@ public class VoiceParityInstrumentedTest {
         try {
             sent = StudioFiles.voice(context.getCacheDir(), source, 2);
             assertEquals("studio-voice-2s.m4a", sent.info.name);
+            // The duration travels with the original, independently of the empty caption.
+            StudioFrame input = StudioFrame.input("pc", "work", "", sent.info);
+            StudioFrame copy = StudioFrame.decode(input.outgoing(), StudioFrame.metadata(input.attachment()), true);
+            assertEquals("", copy.text);
+            assertEquals(2, StudioRecent.seconds(copy));
+            assertEquals(sent.original.length(), copy.file.size);
             media.setDataSource(sent.original.getAbsolutePath());
             media.selectTrack(0);
             MediaFormat format = media.getTrackFormat(0);
