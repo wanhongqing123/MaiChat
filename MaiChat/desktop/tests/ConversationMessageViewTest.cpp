@@ -80,6 +80,7 @@ private slots:
     void approvalsUseProjectedState();
     void menuOrderAndOwnerLifetimeAreShared();
     void clipboardPreparationUsesOwnedFiles();
+    void voiceTimePrecedesBothBubbles();
     void lateCaptionKeepsTheAttachmentAndTimestamp();
     void retainedOwnerCannotInvokeActionsForAnOldSource();
     void asynchronousCopiesRecheckTheSource_data();
@@ -1547,6 +1548,42 @@ void ConversationMessageViewTest::toolRunKeepsRealPartRoutingAndLazyDetails() {
     foreign[2].partId = foreign[1].partId;
     QVERIFY(!row.updateToolRun(foreign));
     QCOMPARE(card->detailCount(), 6);
+}
+
+void ConversationMessageViewTest::voiceTimePrecedesBothBubbles() {
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("owned.wav"));
+    QVERIFY(writeSilentVoice(path));
+    for (bool outgoing : {true, false}) {
+        auto value = textPresentation();
+        value.message.direction = outgoing ? RemoteIMMessageDirection::Outgoing : RemoteIMMessageDirection::Incoming;
+        value.message.text.clear();
+        value.message.hasVoice = true;
+        value.message.voice = {path, 1};
+        value.attachmentState = ConversationMessageView::AttachmentState::Ready;
+        ConversationMessageView row(value, {});
+        row.resize(420, row.sizeHint().height());
+        row.setAvailableWidth(row.width());
+        row.show();
+        auto* bubble = row.findChild<QWidget*>(outgoing ? "messageBubbleOutgoing" : "messageBubbleIncoming");
+        QVERIFY(bubble);
+        // Creator can clear and restore the clock without rebuilding the player.
+        for (const auto& time : {value.timestamp, QStringLiteral("19:35")}) {
+            row.setTimestamp(time);
+            QCoreApplication::processEvents();
+            auto* date = row.findChild<QLabel*>(QStringLiteral("messageTimeLabel"));
+            QVERIFY(date);
+            QCOMPARE(date->parentWidget(), &row);
+            QCOMPARE(date->text(), time);
+            QVERIFY(date->isVisible());
+            QVERIFY(date->geometry().right() < bubble->x());
+            QVERIFY(qAbs(date->geometry().center().y() - bubble->geometry().center().y()) <= 1);
+            if (qEnvironmentVariableIsSet("MAICHAT_VOICE_SHOT"))
+                row.grab().save(qEnvironmentVariable("MAICHAT_VOICE_SHOT") + (outgoing ? "-out.png" : "-in.png"));
+            row.setTimestamp({});
+            QVERIFY(!date->isVisible());
+        }
+    }
 }
 
 void ConversationMessageViewTest::attachmentsKeepTimeInsideTheSameBubble_data() {

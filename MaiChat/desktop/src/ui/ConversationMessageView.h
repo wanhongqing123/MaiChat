@@ -156,6 +156,7 @@ private:
     void rebuildPermissionControls();
     void refreshAttachment();
     void refreshVoicePlayback();
+    void updateVoiceTime();
     void bindActions(Actions actions);
     bool activateAttachment();
     std::function<bool()> attachmentLease() const;
@@ -179,6 +180,7 @@ private:
     QLabel* image_ = nullptr;
     QPushButton* voice_ = nullptr;
     QLabel* voiceDuration_ = nullptr;
+    QLabel* voiceTime_ = nullptr;
     QTimer* voiceOwnerTimer_ = nullptr;
     DesktopAudioPlayback* voicePlayback_ = nullptr;
     bool videoPreparationPending_ = false;

@@ -278,7 +278,7 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertEqual(short.frame.maxX, last.frame.maxX, accuracy: 1)
         XCTAssertGreaterThan(last.frame.width - short.frame.width, 20)
         XCTAssertGreaterThanOrEqual(last.frame.height, 44)
-        // 时间在收发气泡相向的一侧，和播放按钮垂直居中。
+        // 时间统一放在收发气泡外左侧，和播放按钮垂直居中。
         let times = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH 'voice-time-'"))
         XCTAssertEqual(times.count, 3)
         for index in 0..<3 {
@@ -286,11 +286,7 @@ final class AIAssistantUITests: XCTestCase {
             let clock = times.element(boundBy: index)
             XCTAssertFalse(clock.label.hasPrefix("·"))
             XCTAssertEqual(clock.frame.midY, button.midY, accuracy: 1)
-            if index == 0 {
-                XCTAssertGreaterThan(clock.frame.minX, button.maxX)
-            } else {
-                XCTAssertLessThan(clock.frame.maxX, button.minX)
-            }
+            XCTAssertLessThan(clock.frame.maxX, button.minX)
         }
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "voice-clocks"; shot.lifetime = .keepAlways; add(shot)

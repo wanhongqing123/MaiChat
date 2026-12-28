@@ -867,10 +867,19 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
     bubbleRow->setContentsMargins(0, 0, 0, 0);
     bubbleRow->setSpacing(UiZoom::s(8));
     bubbleRow->setAlignment(outgoing ? Qt::AlignRight : Qt::AlignLeft);
+    // 收发语音都把时间放在气泡外左侧。创作中心可在绑定后才指定末段时间。
+    if (voice_) {
+        voiceTime_ = new QLabel(row);
+        voiceTime_->setObjectName(QStringLiteral("messageTimeLabel"));
+        voiceTime_->setTextFormat(Qt::PlainText);
+        voiceTime_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        bubbleRow->addWidget(voiceTime_, 0, Qt::AlignVCenter);
+        updateVoiceTime();
+    }
     bubbleRow->addWidget(bubble);
     int trailingWidth = deliveryStatusLabel ? UiZoom::s(24) : 0;
-    if (!inlineDate && !presentation_.timestamp.isEmpty()) {
-        // 附件/语音/审批的时间也属于气泡内部，在内容下方右对齐。
+    if (!voice_ && !inlineDate && !presentation_.timestamp.isEmpty()) {
+        // 其他附件和审批的时间保留在气泡内部，在内容下方右对齐。
         // 不挤占气泡外的横向空间，图片配文和视频卡片使用同一条路径。
         auto* date = new QLabel(QStringLiteral("· ") + presentation_.timestamp, row);
         date->setObjectName(QStringLiteral("messageTimeLabel"));
@@ -891,7 +900,8 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
 void ConversationMessageView::applyBubbleWidth(QWidget* bubble, int availableWidth, bool expanded) {
     if (!bubble) return;
     int maximumWidth = availableWidth;
-    maximumWidth = qMax(0, maximumWidth - bubble->property("trailingMetadataWidth").toInt());
+    maximumWidth = qMax(0, maximumWidth - bubble->property("trailingMetadataWidth").toInt()
+                                          - bubble->property("voiceTimeWidth").toInt());
     if (!bubble->property("fullWidthBody").toBool()) maximumWidth = qMin(maximumWidth, 1280);
     if (bubble->property("compactTextBubble").toBool()) {
         if (auto* body = bubble->findChild<MarkdownLabel*>(QStringLiteral("messageMarkdownView"))) {
@@ -1443,10 +1453,21 @@ void ConversationMessageView::bindTimelineDividers(MarkdownView& view) {
     refresh();
 }
 
+void ConversationMessageView::updateVoiceTime() {
+    const auto& time = presentation_.timestamp;
+    voiceTime_->setText(time);
+    voiceTime_->setProperty("messageTimestamp", time);
+    voiceTime_->setVisible(!time.isEmpty());
+    // 为外置时间及其间距留宽，清空时间时归还给播放控件。
+    bubble_->setProperty("voiceTimeWidth", time.isEmpty() ? 0 : voiceTime_->sizeHint().width() + UiZoom::s(8));
+}
+
 void ConversationMessageView::setTimestamp(const QString& timestamp) {
     if (presentation_.timestamp == timestamp) return;
     presentation_.timestamp = timestamp;
-    if (inlineTimestamp_ && text_) {
+    if (voiceTime_) {
+        updateVoiceTime();
+    } else if (inlineTimestamp_ && text_) {
         static_cast<ConversationMarkdownText*>(text_)->setTimestamp(timestamp);
     } else if (timestamp.isEmpty()) {
         if (time_) {

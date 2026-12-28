@@ -74,7 +74,7 @@ struct ConversationMessageView: View {
         if case .permission(let permission) = value.content { return permission }
         return value.permission
     }
-    // 语音时间放在气泡靠会话中间的一侧，播放按钮保留完整的点击范围。
+    // 收发语音的时间统一放在气泡外左侧，播放按钮保留完整的点击范围。
     private var isVoice: Bool { media?.kind == .audio }
     @ViewBuilder private var voiceTime: some View {
         if isVoice, let timestamp = value.timestamp, !timestamp.isEmpty {
@@ -98,7 +98,7 @@ struct ConversationMessageView: View {
         MessageBubbleLayout(isOutgoing: value.outgoing, showsHeader: false) { EmptyView() }
         metadata: { EmptyView() } content: {
             HStack(alignment: isVoice ? .center : .bottom, spacing: 10) {
-                if value.outgoing { voiceTime }
+                voiceTime
                 VStack(alignment: .leading, spacing: 8) {
                     if let quote = value.quote {
                         Button {
@@ -145,7 +145,6 @@ struct ConversationMessageView: View {
                 .background((value.outgoing || voiceOnly) && media?.kind != .image && media?.kind != .video
                             ? RemoteIMStyle.outgoingBubbleBackground : .clear,
                             in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                if !value.outgoing { voiceTime }
                 if value.deliveryFailed || actions.deliveryUnconfirmed {
                     // Keep the small status glyph, but restore the full retry touch target.
                     Button { if actions.isCurrent() { actions.retry?() } } label: {
