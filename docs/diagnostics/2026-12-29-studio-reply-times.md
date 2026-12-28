@@ -14,3 +14,11 @@
 - 将 STUDIO_PUBLIC_PAGE 指向该回包。iOS 的 scripts/test-studio-inbox.sh 分别用默认夹具和服务回包运行，验证两次登录的消息时间、条数和内容。另在临时测试中使用同一份 Swift 收件实现和 RemoteIMTimestampTextPolicy，将样本整体平移至昨晚 23:20，得到“昨天 23:20、昨天 23:24、昨天 23:35”。这些是模拟时间。
 - macOS Qt 6.12.0 离屏运行 MainWindowLayoutTest::studioPublicHistory，Android JDK 17 运行 StudioInboxTest.publicHistoryIsReadOnlyOrderedAndBoundToOriginalGrant，均接受该回包并通过原有读取、排序和隔离断言。
 - 本次为服务端代码及测试变更。未读取线上消息、未部署、未安装真机或核验真实消息界面。
+
+## 00:20 生产部署
+
+2026-12-29 北京时间，用户确认重新部署后，核验原 2fd7f5b9f 清单的 88 个文件。新包取自 27f6e660f，运行模块只变更 studio-public.js。两轮副本演练保持账号库 32 张表、消息库 37 张表和原有记录数。切换前另作一致性备份并校验，无在途待确认命令。仅切换 maichat-session-sync，账号服务进程未变。原版本目录和 pre-switch 备份保留用于回退，演练副本已清理。
+
+00:20:39 新目录 services-20261229-27f6e660f/sync 就绪，重启至健康检查通过耗时 638 毫秒。运行进程目录、文件摘要、服务状态、库完整性及外键均已核对。线上模块 SHA-256 与本地一致，为 19209e07874834b2446634b3bbc104263b5a60ca68680924b25f6d905349f286。
+
+使用运行进程所在目录的服务模块和独立内存库对照，同轮三条测试回复显示 23:20、23:24、23:35。分片补齐、重试、增量分页、重登和七天期限均通过。服务器和本机 Python 经 HTTPS 请求公网 history 均得到预期未授权 401。本机 curl 和 Node 直连曾在 TLS 握手时断开，原因未确认。未读取真实用户消息或做真机端到端收发，旧归档不回写。
