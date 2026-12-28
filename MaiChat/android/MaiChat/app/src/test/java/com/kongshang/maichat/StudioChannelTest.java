@@ -94,6 +94,45 @@ public class StudioChannelTest {
         });
     }
 
+    @Test public void offlineHistoryOpensFromRecentWithoutSendingOrEnablingComposer() throws Exception {
+        channel.refresh();
+        idle();
+        JSONObject source = new JSONObject().put("deviceId","mac").put("imUserId","ms_offline")
+            .put("grantId","original").put("deviceName","Studio Mac").put("platform","mac").put("persistent",true);
+        JSONObject row = new JSONObject(source.toString()).put("session","room").put("position",1)
+            .put("turnId","desktop-12345678-1234-4abc-8def-123456789abc").put("expires",200)
+            .put("created",10).put("itemId","one").put("seq",1).put("text","电脑端公开回复已同步");
+        JSONObject page = new JSONObject().put("sources",new JSONArray().put(source))
+            .put("ownerId","account").put("human","phone").put("next",1).put("more",false).put("now",100)
+            .put("rows",new JSONArray().put(row));
+        StudioInbox inbox = channel.inbox;
+        assertTrue(inbox.history.accept(page,"account","phone",inbox.devices));
+        StudioRecent recent = StudioRecent.list(channel,"").get(0);
+        assertFalse(channel.current(recent.device));
+        assertEquals("电脑端公开回复已同步",recent.preview);
+        channel.acceptDirectory("account",new JSONObject(source.toString()).put("revision",1)
+            .put("titles",new JSONObject().put("room","Mac 会话")));
+        idle();
+        assertEquals("Mac 会话",recent.device.displayTitle("room"));
+        assertTrue(recent.device.sessions.isEmpty());
+        dialog = new StudioDialog(activity,channel);
+        dialog.showRoom(recent.device,recent.room);
+        idle();
+        assertTrue(dialog.isShowing());
+        assertNotNull(find(dialog.getWindow().getDecorView(),"MaiStudio 离线，仅显示历史回复。"));
+        View composer = org.robolectric.util.ReflectionHelpers.getField(dialog,"composer");
+        assertEquals(View.GONE,composer.getVisibility());
+        snapshot("studio-public");
+        assertThrows(java.io.IOException.class, () -> channel.send(recent.device,recent.room,"blocked",null));
+        assertTrue(sent.isEmpty());
+        dialog.dismiss();
+        dialog = new StudioDialog(activity,channel);
+        dialog.showDevice(recent.device);
+        idle();
+        assertNotNull(find(dialog.getWindow().getDecorView(),"退出这台电脑的 MaiStudio"));
+        assertTrue(sent.isEmpty());
+    }
+
     @Test public void detailIsNotMailAndOldAccountCannotReceiveIt() throws Exception {
         channel.refresh();
         idle();

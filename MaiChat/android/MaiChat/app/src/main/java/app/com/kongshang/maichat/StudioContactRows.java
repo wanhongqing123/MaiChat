@@ -55,13 +55,13 @@ final class StudioContactRows extends LinearLayout {
         removeAllViews();
         if (!channel.current()) return;
         List<StudioInbox.Device> active = new ArrayList<>();
-        for (StudioInbox.Device d : channel.devices()) if (d.active()) active.add(d);
+        for (StudioInbox.Device d : channel.devices()) if (channel.readable(d)) active.add(d);
         active.sort(Comparator.comparing((StudioInbox.Device d) -> d.platform).thenComparing(d -> d.id));
         List<String> peers = new ArrayList<>();
         long expires = Long.MAX_VALUE;
         for (StudioInbox.Device device : active) {
             peers.add(device.peer);
-            expires = Math.min(expires, device.expires);
+            if (device.active()) expires = Math.min(expires, device.expires);
             int samePlatform = 0, number = 1, sameName = 0, suffix = 1;
             for (StudioInbox.Device other : active) {
                 if (other.platform.equals(device.platform)) {
@@ -76,7 +76,7 @@ final class StudioContactRows extends LinearLayout {
             String label = owner + " · " + device.name.trim() + (sameName > 1 ? " (" + suffix + ")" : "");
             addDevice(device, label, samePlatform > 1 ? number : 0);
         }
-        if (!active.isEmpty()) postDelayed(update, Math.max(1, expires - System.currentTimeMillis()));
+        if (expires != Long.MAX_VALUE) postDelayed(update, Math.max(1, expires - System.currentTimeMillis()));
         if (!peers.equals(knownPeers)) {
             knownPeers.clear();
             knownPeers.addAll(peers);
@@ -97,7 +97,7 @@ final class StudioContactRows extends LinearLayout {
         row.setPadding(dp(16), 0, dp(16), 0);
         row.setOnClickListener(v -> {
             if (channel.error() != null) channel.refresh();
-            else if (channel.current() && channel.current(device)) open.accept(device);
+            else if (channel.current() && channel.readable(device)) open.accept(device);
         });
         row.addView(avatar(device.platform, number), dp(40), dp(40));
         TextView title = MaiChatTheme.text(getContext(), label, MaiChatTypographyTokens.Role.BODY, MaiChatTheme.TEXT);

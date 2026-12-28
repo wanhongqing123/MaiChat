@@ -14,6 +14,46 @@ public class StudioInboxTest {
     final StudioInbox inbox = new StudioInbox();
     StudioInbox.Device a, b;
 
+    @Test public void publicHistoryIsReadOnlyOrderedAndBoundToOriginalGrant() throws Exception {
+        JSONObject source = new JSONObject().put("deviceId","pc").put("imUserId","ms_host")
+            .put("deviceName","Offline").put("grantId","original").put("persistent",true).put("platform","mac");
+        JSONObject row = new JSONObject(source.toString()).put("session","room").put("position",1)
+            .put("turnId","desktop-12345678-1234-4abc-8def-123456789abc").put("expires",200).put("created",10);
+        JSONObject a = new JSONObject(row.toString()).put("itemId","a").put("seq",1).put("text","first");
+        JSONObject b = new JSONObject(row.toString()).put("itemId","b").put("seq",2).put("text","second");
+        JSONObject page = new JSONObject().put("sources",new JSONArray().put(source))
+            .put("ownerId","account").put("human","phone").put("next",3).put("more",false).put("now",100)
+            .put("rows",new JSONArray().put(b).put(a).put(b)).put("expected",new JSONArray().put("first").put("second"));
+        String path = System.getenv("STUDIO_PUBLIC_PAGE");
+        if (path != null && !path.isEmpty()) page = new JSONObject(new String(
+            java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(path)), StandardCharsets.UTF_8));
+        String owner = page.getString("ownerId"), human = page.getString("human");
+        JSONArray expected = page.getJSONArray("expected");
+        for (int i=0;i<2;++i) {
+            StudioHistory history = new StudioHistory();
+            assertTrue(history.accept(page,owner,human,inbox.devices));
+            assertFalse(history.accept(page,owner,human,inbox.devices));
+            StudioInbox.Device offline = history.sources.values().iterator().next();
+            assertFalse(inbox.current(offline));
+            assertTrue(history.readable(offline));
+            assertNotNull(history.persistent(offline));
+            StudioInbox.Room room = offline.rooms.values().iterator().next();
+            assertEquals(0,room.unread);
+            assertTrue(room.turns.isEmpty() && room.waiting.isEmpty());
+            assertEquals(expected.length(),room.history.size());
+            int index=0;
+            for (StudioInbox.Turn t:room.displayTurns()) {
+                assertNull(t.input);
+                assertTrue(expected.getString(index++).equals(t.response));
+            }
+            JSONObject stale = new JSONObject(page.toString()).put("sources",new JSONArray());
+            assertThrows(IOException.class, () -> history.accept(stale,"another",human,inbox.devices));
+            assertTrue(history.accept(stale,owner,human,inbox.devices));
+            assertTrue(room.history.isEmpty());
+            assertFalse(history.readable(offline));
+        }
+    }
+
     private JSONObject device(String id, String peer) throws Exception {
         return new JSONObject().put("device_id",id).put("im_user_id",peer).put("platform","windows")
             .put("device_name","测试电脑").put("expires",System.currentTimeMillis()+60000);

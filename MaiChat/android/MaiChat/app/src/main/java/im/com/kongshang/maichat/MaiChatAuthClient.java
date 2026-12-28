@@ -627,7 +627,7 @@ public final class MaiChatAuthClient {
     // account lock and no failed write is retried on another transport.
     private StudioPhone.Reply studioPost(String owner, long generation, String operation, JSONObject body)
             throws Exception {
-        if (!operation.matches("roster|directory|send|poll|ack|defer|upload|download")) throw new IOException("不支持的消息操作");
+        if (!operation.matches("roster|directory|history|send|poll|ack|defer|upload|download")) throw new IOException("不支持的消息操作");
         return postIM(owner, generation, "auth/studio/maiim/" + operation, body);
     }
 

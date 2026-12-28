@@ -66,13 +66,21 @@ final class StudioPhone {
         return new MaiChatAuthClient.DesktopRequestInfo(platform, code, StudioFrame.string(data,"status"), ttl, name);
     }
 
+    void revoke(String owner, String device, String grant) throws Exception {
+        JSONObject result = request.send("auth/studio/revoke", "POST", new JSONObject().put("app_id","maistudio")
+            .put("owner_id",owner).put("device_id",device).put("grant_id",grant));
+        if (!result.getBoolean("ok")) throw new IOException("设备授权已更换");
+    }
+
     void decide(String raw, String code, boolean approve) throws Exception {
         String id = MaiChatAuthClient.canonicalRequestId(raw);
         MaiChatAuthClient.DesktopRequestInfo info = scan(id);
         if (!info.displayCode.equals(code)) throw new IOException("核对码已变化，请重新扫码");
         if (!info.isAwaitingDecision()) throw new IOException("二维码已过期或已处理");
-        JSONObject result = request.send(approve ? "auth/studio/approve" : "auth/studio/deny", "POST",
-            new JSONObject().put("request_id",id).put("display_code",code));
+        JSONObject decision = new JSONObject().put("request_id",id).put("display_code",code);
+        // An older workstation still negotiates the legacy route on the server.
+        if (approve && mail != null && StudioRoutes.selected("maiim")) decision.put("maiim_version",1);
+        JSONObject result = request.send(approve ? "auth/studio/approve" : "auth/studio/deny", "POST", decision);
         if (!(approve ? "approved" : "denied").equals(result.opt("status")))
             throw new IOException("MaiStudio 登录结果无效");
     }

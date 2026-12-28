@@ -55,6 +55,15 @@ final class StudioInbox {
     static final class Room {
         final String id;
         final List<Turn> turns = new ArrayList<>();
+        // Only the normal journal can match an input, change unread or own a tool.
+        final List<Turn> history = new ArrayList<>();
+        List<Turn> displayTurns() {
+            if (history.isEmpty()) return turns;
+            List<Turn> visible = new ArrayList<>(turns);
+            visible.addAll(history);
+            visible.sort(java.util.Comparator.comparingLong(t -> t.created));
+            return visible;
+        }
         final Set<String> seen = new HashSet<>();
         // A result from a second installation can precede its outgoing projection.
         final Map<String,Map<String,StudioStore.Entry>> waiting = new LinkedHashMap<>();
@@ -102,10 +111,14 @@ final class StudioInbox {
             return displayTitle(id) + (label.isEmpty() ? "" : " · " + label);
         }
 
-        boolean acceptTitles(JSONObject entry) {
+        boolean acceptTitles(JSONObject entry) { return acceptTitles(entry,false); }
+
+        // Archive placeholders can use display names from the account directory.
+        // This method never populates the task-authorizing sessions map.
+        boolean acceptTitles(JSONObject entry, boolean historyOnly) {
             Object raw = entry.opt("revision");
             JSONObject titles = entry.optJSONObject("titles");
-            if (!journaled() || !active() || !id.equals(entry.opt("deviceId")) || !peer.equals(entry.opt("imUserId"))
+            if (!journaled() || (!active() && !(historyOnly && expires == 0)) || !id.equals(entry.opt("deviceId")) || !peer.equals(entry.opt("imUserId"))
                     || !(raw instanceof Long || raw instanceof Integer) || titles == null
                     || ((Number)raw).longValue() <= directoryRevision) return false;
             Map<String,String> next = new LinkedHashMap<>();
@@ -155,12 +168,14 @@ final class StudioInbox {
         }
     }
 
+    final StudioHistory history = new StudioHistory();
     final Map<String,Device> devices = new LinkedHashMap<>();
     private String owner = "", human = "";
     private Room visible;
     boolean mock;
 
     void reset() {
+        history.clear();
         devices.clear();
         visible = null;
         mock = false;

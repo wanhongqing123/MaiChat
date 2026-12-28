@@ -211,7 +211,7 @@ final class StudioDialog extends Dialog {
     }
 
     void showRoom(StudioInbox.Device device, StudioInbox.Room selected) {
-        if (!channel.current(device) || device.rooms.get(selected.id) != selected) return;
+        if (!channel.readable(device) || device.rooms.get(selected.id) != selected) return;
         direct = true;
         this.device = device;
         fromContacts = true;
@@ -230,7 +230,7 @@ final class StudioDialog extends Dialog {
     }
 
     void showDevice(StudioInbox.Device selectedDevice) {
-        if (!channel.current() || !channel.current(selectedDevice)) return;
+        if (!channel.current() || !channel.readable(selectedDevice)) return;
         fromContacts = true;
         device = selectedDevice;
         show();
@@ -239,7 +239,7 @@ final class StudioDialog extends Dialog {
     @Override public void show() {
         super.show();
         if (unsubscribe == null) unsubscribe = channel.subscribe(this::refreshView);
-        if (fromContacts) channel.listSessions(device);
+        if (fromContacts) { if (channel.current(device)) channel.listSessions(device); }
         else channel.refresh();
         refreshView();
     }
@@ -304,7 +304,7 @@ final class StudioDialog extends Dialog {
             else if (channel.error() != null && channel.devices().isEmpty()) note(channel.error());
             else {
                 for (StudioInbox.Device peer : channel.devices()) {
-                    if (!peer.active()) continue;
+                    if (!channel.readable(peer)) continue;
                     int count = 0;
                     for (StudioInbox.Room item : peer.rooms.values()) count += item.unread;
                     entry(peer.name, peer.platform, count, () -> {
@@ -317,14 +317,14 @@ final class StudioDialog extends Dialog {
             }
             return;
         }
-        title.setText(room == null || !current ? device.name : device.conversationTitle(room.id));
-        if (!current) { leaveRoom(); note("设备授权已过期，请重新扫码。"); return; }
-        rows.postDelayed(expire, Math.max(1L, device.expires - System.currentTimeMillis()));
+        title.setText(room == null ? device.name : device.conversationTitle(room.id));
+        if (!channel.readable(device)) { leaveRoom(); note("设备授权已过期，请重新扫码。"); return; }
+        if (current) rows.postDelayed(expire, Math.max(1L, device.expires - System.currentTimeMillis()));
         if (room == null) {
             TreeSet<String> ids = new TreeSet<>(device.sessions.keySet());
             // A standalone share can arrive before the desktop returns its catalog.
             for (StudioInbox.Room existing : device.rooms.values())
-                if (!existing.turns.isEmpty() || !existing.pendingFiles.isEmpty()) ids.add(existing.id);
+                if (!existing.turns.isEmpty() || !existing.history.isEmpty() || !existing.pendingFiles.isEmpty()) ids.add(existing.id);
             if (ids.isEmpty()) note(device.listing != null ? "正在加载会话…"
                 : device.error != null ? device.error : "请先在电脑上新建会话。");
             for (String id : ids) {
@@ -335,10 +335,22 @@ final class StudioDialog extends Dialog {
                     bottom();
                 });
             }
+            String grant = channel.persistentGrant(device);
+            if (grant != null) {
+                StudioInbox.Device original = device;
+                rows.addView(action("退出这台电脑的 MaiStudio", () -> new AlertDialog.Builder(host)
+                    .setTitle("退出这台电脑的 MaiStudio？")
+                    .setMessage("电脑需重新扫码登录。此授权下的云端回复将不再显示。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("退出登录", (dialog, which) -> channel.revoke(original,grant,ok -> {
+                        if (!isShowing() || original != device) return;
+                        if (ok) dismiss(); else toast("退出失败，请刷新后重试");
+                    })).show()), -1, -2);
+            }
             return;
         }
         rows.setPadding(dp(12), 0, dp(12), 0);
-        for (StudioInbox.Turn turn : room.turns) {
+        for (StudioInbox.Turn turn : room.displayTurns()) {
             if (turn.input != null)
                 message(turn.input.id, StudioRecent.caption(turn.input), turn.upload, true,
                     turn.created, StudioRecent.seconds(turn.input), "发送失败".equals(turn.status));
@@ -361,7 +373,8 @@ final class StudioDialog extends Dialog {
         }
         for (String name : room.pendingFiles.values()) note("附件下载未完成，将自动重试：" + name);
         // A title snapshot can precede the live list that authorizes sending.
-        if (!device.sessions.containsKey(room.id)) note(device.listing != null ? "正在加载会话…"
+        if (!current) note("MaiStudio 离线，仅显示历史回复。");
+        else if (!device.sessions.containsKey(room.id)) note(device.listing != null ? "正在加载会话…"
             : device.error != null ? device.error : "当前目录未包含此会话，请返回刷新。");
         if (follow) bottom();
     }

@@ -42,7 +42,7 @@ final class StudioRecent {
         this.device = device;
         this.room = room;
         title = device.conversationTitle(room.id);
-        for (StudioInbox.Turn turn : room.turns) {
+        for (StudioInbox.Turn turn : room.displayTurns()) {
             if (turn.input != null) consider(turn.created, summary(turn.input));
             // A late progress packet cannot displace the final answer.
             if (turn.response == null)
@@ -55,9 +55,9 @@ final class StudioRecent {
         List<StudioRecent> result = new ArrayList<>();
         if (channel == null || !channel.current()) return result;
         for (StudioInbox.Device device : channel.devices()) {
-            if (!channel.current(device)) continue;
+            if (!channel.readable(device)) continue;
             for (StudioInbox.Room room : device.rooms.values()) {
-                if (room.turns.isEmpty()) continue;
+                if (room.turns.isEmpty() && room.history.isEmpty()) continue;
                 StudioRecent item = new StudioRecent(device, room);
                 if (item.time >= 0 && (query.isEmpty() || item.title.toLowerCase(Locale.ROOT).contains(query)
                         || item.preview.toLowerCase(Locale.ROOT).contains(query))) result.add(item);

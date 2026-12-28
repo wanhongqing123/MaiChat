@@ -2645,7 +2645,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
 
     private void openStudio(StudioInbox.Device device, StudioInbox.Room room) {
         WorkstationChannel studio = session.studio();
-        if (studio == null || !studio.current(device) || studioDialog != null) return;
+        if (studio == null || !studio.readable(device) || studioDialog != null) return;
         StudioDialog next = new StudioDialog(this, studio);
         next.setOnDismissListener(ignored -> {
             if (studioDialog == next) studioDialog = null;
@@ -4106,7 +4106,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             java.util.Set<String> peers = new java.util.HashSet<>();
             for (StudioInbox.Device device : studio.devices()) {
                 peers.add(device.peer);
-                if (device.active()) hasDevices = true;
+                if (studio.readable(device)) hasDevices = true;
             }
             contacts.removeIf(contact -> peers.contains(contact.userId()));
         }

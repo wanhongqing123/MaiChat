@@ -41,6 +41,26 @@ public class StudioPhoneTest {
         phone.decide(id,"000017",true);
     }
 
+    @Test public void nativePhoneNegotiatesMaiIMAndRevokesOnlyOriginalLogin() throws Exception {
+        String id = UUID.randomUUID().toString();
+        StudioPhone phone = new StudioPhone((path,method,data) -> {
+            if ("GET".equals(method)) return new JSONObject().put("app_id","maistudio").put("platform","mac")
+                .put("device_name","Mock").put("device_id","desk").put("display_code","001234")
+                .put("status","scanned").put("expires_in",60);
+            if ("auth/studio/approve".equals(path)) {
+                assertEquals(1,data.getInt("maiim_version"));
+                return new JSONObject().put("status","approved");
+            }
+            assertEquals("auth/studio/revoke",path);
+            assertEquals("owner1",data.getString("owner_id"));
+            assertEquals("desk",data.getString("device_id"));
+            assertEquals("generation",data.getString("grant_id"));
+            return new JSONObject().put("ok",true);
+        },(operation,body)->{throw new AssertionError();});
+        phone.decide(id,"001234",true);
+        phone.revoke("owner1","desk","generation");
+    }
+
     // Explicitly opt in only when studio-local.js is listening on this host.
     // No device, production client, preferences, IM SDK or real account is involved.
     @Test public void localPhoneDeniesThenApprovesAndReadsTheMockRoster() throws Exception {

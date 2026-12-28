@@ -10,6 +10,12 @@ public interface WorkstationChannel {
     Runnable subscribe(Runnable observer);
     boolean current();
     boolean current(StudioInbox.Device device);
+    // A display-only source is never current for task or file operations.
+    default boolean readable(StudioInbox.Device device) { return current(device); }
+    default String persistentGrant(StudioInbox.Device device) { return null; }
+    default void revoke(StudioInbox.Device device, String grant, java.util.function.Consumer<Boolean> done) {
+        done.accept(false);
+    }
     Collection<StudioInbox.Device> devices();
     boolean rosterRequested();
     boolean loading();

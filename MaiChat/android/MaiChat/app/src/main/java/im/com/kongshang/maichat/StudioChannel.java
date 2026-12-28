@@ -92,8 +92,8 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
         titlesQueued = false;
         if (!current() || !canSend || phone.mail == null) return;
         boolean needed = false;
-        for (StudioInbox.Device device : inbox.devices.values())
-            if (device.active() && device.journaled() && needsTitles(device)) { needed = true; break; }
+        for (StudioInbox.Device device : devices())
+            if (device.journaled() && needsTitles(device)) { needed = true; break; }
         if (!needed) return;
         long epoch = rosterEpoch;
         BooleanSupplier valid = () -> current() && epoch == rosterEpoch;
@@ -116,7 +116,7 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
     }
     private static boolean needsTitles(StudioInbox.Device device) {
         for (StudioInbox.Room room : device.rooms.values())
-            if (!room.turns.isEmpty() && device.missingTitle(room.id)) return true;
+            if ((!room.turns.isEmpty() || !room.history.isEmpty()) && device.missingTitle(room.id)) return true;
         return false;
     }
     private void queueTitlesIfMissing(StudioInbox.Device device) {
@@ -126,7 +126,8 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
     private boolean applyTitles(JSONObject entry) {
         if (entry == null) return false;
         StudioInbox.Device device = inbox.devices.get(entry.optString("deviceId"));
-        return device != null && device.acceptTitles(entry);
+        if (device == null || !device.active()) device = inbox.history.sources.get(entry.optString("deviceId"));
+        return device != null && device.acceptTitles(entry,inbox.history.readable(device));
     }
     private SessionTransport directorySource;
     private Runnable unsubscribeDirectory;
@@ -144,6 +145,8 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
     }
 
     private void retireRoutes() {
+        main.removeCallbacks(historyRead);
+        historyInFlight = false;
         main.removeCallbacks(titleRefresh);
         titlesQueued = false;
         ++rosterEpoch;
@@ -164,6 +167,7 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
         foreground = active;
         if (active && !loading) {
             if (routes == null || !routes.resume()) refresh();
+            else if (historyEnabled) { main.removeCallbacks(historyRead); main.post(historyRead); }
         }
     }
     private final List<Runnable> pendingShares = new ArrayList<>();
@@ -179,8 +183,64 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
     }
     @Override public boolean current(StudioInbox.Device device) { return current() && inbox.current(device); }
     @Override public java.util.Collection<StudioInbox.Device> devices() {
-        return java.util.Collections.unmodifiableCollection(inbox.devices.values());
+        return inbox.history.visible(inbox.devices);
     }
+    @Override public boolean readable(StudioInbox.Device d) {
+        return current(d) || (current() && inbox.history.readable(d));
+    }
+    @Override public String persistentGrant(StudioInbox.Device d) {
+        return readable(d) ? inbox.history.persistent(d) : null;
+    }
+    @Override public void revoke(StudioInbox.Device d, String grant, Consumer<Boolean> done) {
+        if (grant == null || !grant.equals(persistentGrant(d))) { done.accept(false); return; }
+        io.execute(() -> {
+            boolean revoked = false;
+            try {
+                if (current()) { phone.revoke(account,d.id,grant); revoked = true; }
+            } catch (Exception ignored) {}
+            boolean success = revoked;
+            main.post(() -> {
+                if (!current()) return;
+                if (success && grant.equals(persistentGrant(d))) {
+                    d.expires = 0;
+                    inbox.history.clear();
+                    refresh();
+                }
+                done.accept(success);
+            });
+        });
+    }
+
+    private boolean historyInFlight;
+    private final Runnable historyRead = this::readHistory;
+    private void readHistory() {
+        if (historyInFlight || !current() || !foreground || phone.mail == null) return;
+        historyInFlight = true;
+        long epoch = rosterEpoch, after = inbox.history.cursor;
+        io.execute(() -> {
+            JSONObject data = null;
+            try {
+                StudioPhone.Reply reply = phone.mail.postWhileCurrent("history",new JSONObject().put("after",after),
+                    () -> current() && epoch == rosterEpoch);
+                if (reply.ok()) data = reply.body;
+            } catch (Exception ignored) {}
+            JSONObject page = data;
+            main.post(() -> {
+                if (!current() || epoch != rosterEpoch) return;
+                historyInFlight = false;
+                long delay = 30000;
+                try {
+                    if (page != null && inbox.history.accept(page,account,login,inbox.devices)) {
+                        for (StudioInbox.Device d : devices()) queueTitlesIfMissing(d);
+                        update();
+                    }
+                    if (page != null) delay = page.getBoolean("more") ? 0 : page.getJSONArray("sources").length()==0 ? 30000 : 5000;
+                } catch (Exception ignored) {}
+                if (foreground && current() && epoch == rosterEpoch) main.postDelayed(historyRead,delay);
+            });
+        });
+    }
+
     @Override public boolean loading() { return loading; }
     @Override public boolean rosterRequested() { return rosterRequested; }
     @Override public String error() { return error; }
@@ -231,6 +291,7 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
             });
         });
     }
+    private boolean historyEnabled;
     boolean rosterRequested;
 
     StudioChannel(StudioPhone phone, String account, String login, BooleanSupplier sessionCurrent,
@@ -332,6 +393,10 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
                         inbox.devices.values(), privateRoot, account, login, lifetime,
                         () -> current() && epoch == rosterEpoch, transport, policy));
                     canSend = true;
+                    historyEnabled = result.body.optInt("history_version") == 1 && StudioRoutes.selected("maiim");
+                    inbox.history.reconcile(inbox.devices);
+                    if (historyEnabled) main.post(historyRead);
+                    else inbox.history.clear();
                     for (StudioInbox.Device device : inbox.devices.values()) queueTitlesIfMissing(device);
                 } catch (Exception invalid) {
                     inbox.reset();
