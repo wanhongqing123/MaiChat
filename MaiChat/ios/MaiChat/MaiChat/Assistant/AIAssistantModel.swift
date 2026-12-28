@@ -1067,7 +1067,8 @@ private actor AIRemoteSessionTransport {
             #else
             let mode = "sandbox"
             #endif
-            announcement["session_push"] = ["enabled": true, "token": token, "mode": mode,
+            // Studio registration is independent of the ordinary IM selection.
+            announcement["session_push"] = ["enabled": true, "token": token, "mode": mode, "studio": true,
                 "chat": ProcessInfo.processInfo.environment["MAICHAT_IM_TRANSPORT"] == "maiim"] as [String: Any]
         }
         #endif

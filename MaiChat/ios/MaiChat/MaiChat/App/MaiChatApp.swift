@@ -163,6 +163,7 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
     // 冷启动时通知点击可能先于 RootView 到达，保留最近一次目标直至前台消费。
     enum NotificationRoute: Sendable {
         case session(String?)
+        case studio(String)
         case chat
         case peer(String)
     }
@@ -188,6 +189,11 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
             case "chat": queueNotificationRoute(.chat)
             default: break
             }
+        }
+        if StudioContactUITest.enabled,
+           let key = ProcessInfo.processInfo.environment["MAICHAT_TEST_STUDIO_ROUTE"],
+           let route = Self.studioRoute(["maiim_studio": true, "maiim_room": key]) {
+            queueNotificationRoute(route)
         }
         if ProcessInfo.processInfo.environment["MAICHAT_LOCAL_UI_AUTH_PORT"] == "18190",
            let room = ProcessInfo.processInfo.environment["MAICHAT_TEST_SESSION_ROUTE"] {
@@ -390,6 +396,13 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
         return pendingRoute
     }
 
+    // A Studio alert must never fall through to the last creator or ordinary chat.
+    nonisolated private static func studioRoute(_ info: [AnyHashable: Any]) -> NotificationRoute? {
+        guard info["maiim_studio"] as? Bool == true, let key = info["maiim_room"] as? String,
+              validRoom(key) else { return nil }
+        return .studio(key)
+    }
+
     nonisolated static func validRoom(_ key: String) -> Bool {
         key.utf8.count == 64 && key.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
@@ -410,7 +423,10 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
     ) {
         let request = response.notification.request
         let route: NotificationRoute
-        if request.content.userInfo["maiim_chat"] as? Bool == true {
+        if request.content.userInfo["maiim_studio"] != nil {
+            guard let studio = Self.studioRoute(request.content.userInfo) else { completionHandler(); return }
+            route = studio
+        } else if request.content.userInfo["maiim_chat"] as? Bool == true {
             route = .chat
         } else if request.identifier == "remote-im-message-session-summary" ||
                     request.content.userInfo["maiim_session"] as? Bool == true {

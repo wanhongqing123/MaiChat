@@ -47,6 +47,9 @@ function appleProvider(env,connect=http2.connect,now=Date.now) {
       stream.resume();
       stream.end(JSON.stringify(summary.chat ? {
         aps:{alert:{title:'麦作',body:'你有新消息'},sound:'default',badge:summary.badge},maiim_chat:true
+      } : summary.studio ? {
+        aps:{alert:{title:'MaiStudio',body:'工作站会话有新消息'},sound:'default'},
+        maiim_studio:true,maiim_room:summary.room
       } : {aps:{alert:{title:'创作中心',body:'远端会话有新回复'},sound:'default'},
         maiim_session:true,maiim_room:summary.room}));
     });
@@ -56,8 +59,9 @@ function appleProvider(env,connect=http2.connect,now=Date.now) {
 
 // This adapter runs alongside the standalone writer only. An exclusive
 // writer must own these changes when using a replicated delivery store.
-function sessionPush(db,provider,now=Date.now,options=null) {
+function sessionPush(db,provider,now=Date.now,options=null,studioEnabled=false) {
   if (!provider) return null;
+  const studio=studioEnabled ? require('./maiim-studio-push').studioPush(db,now) : null;
   const chat=options && require('./maiim-chat-push').chatPush(db,now,options);
   const bind=db.transaction((principal,viewer,registration)=>{
     const {accountId,slot,loginSessionId}=principal;
@@ -77,6 +81,7 @@ function sessionPush(db,provider,now=Date.now,options=null) {
       retry_at=CASE WHEN login=excluded.login AND token=excluded.token THEN retry_at ELSE 0 END,
       login=excluded.login,token=excluded.token,until_at=excluded.until_at`)
       .run(accountId,viewer,slot,loginSessionId,token,now()+7*86400000);
+    studio?.bind(principal,viewer,registration.studio===true);
     chat?.bind(principal,viewer,registration.chat===true);
   });
   // One room per installation per tick keeps the existing per-device
@@ -119,6 +124,7 @@ function sessionPush(db,provider,now=Date.now,options=null) {
         if (closed || !db.open) return;
         finish(entry,args,deadline,status);
       }));
+    if (!closed && db.open && studio) await studio.tick(provider,()=>closed);
     if (!closed && db.open && chat) await chat.tick(provider,()=>closed);
     } finally { running=false; }
   }

@@ -28,3 +28,17 @@
 APNs 摘要与 iOS 本地提醒通过 maiim_room 定位，值等于登录后当前会话目录的 notification_route。只有账号、宿主槽位、宿主登录、会话和代次都匹配才能打开。该值不能用于鉴权，不写入分析日志。不同会话使用各自的折叠标识，同一会话连续消息可合并。每台设备每次调度按最早待提醒的房间处理，成功后只取消该房间已经覆盖的提醒，投递收据仍由收件端落库后确认。
 
 升级时将 session-sync-service.js 的目录字段、maiim-mailbox.js 的房间标识和 maiim-push.js 的分组合并逻辑一起部署，再更新手机。验证时应选择与上次打开不同的远端会话，覆盖冷启动、切换账号、同名会话及已关闭会话。不使用缺少对应目录标识的空通知验证会话定位。
+
+### MaiStudio 的 iOS 通知
+
+默认 MaiIM 工作站以 `MAICHAT_STUDIO_ENABLED=1` 启动。在消息进程一起部署 `session-sync-server.js`、`studio-maiim.js`、`maiim-push.js`、`maiim-studio-push.js`。沿用同账号 APNs 配置，普通聊天是否切换 MaiIM 不影响工作站。显式选择腾讯的旧工作站不走此路径。
+
+支持定位的 iOS 在已有的 `session_push` 中设置 `studio: true`。不支持该字段的旧客户端不接收工作站通知。工作站只对发往主账号的结果、错误、附件、审批和提问申请提醒。目录、回执、执行状态和长文本分片不提醒。服务保留原始投递行，用每个登录实例独立的落库确认和推送标记去重。推送成功不代表对话已读。
+
+通知包含 `maiim_studio` 和 `maiim_room`。后者是按顺序用单个 NUL 分隔 studio-v1、公开账号 ID、工作站安装 ID、当前授权代次、会话 ID 后计算的 UTF-8 SHA-256 小写十六进制值。不得传递消息内容或原始标识。手机切到消息页后，在当前账号的有效授权及已收会话中查找，最长等待 15 秒。授权已换、目录中已删除或超时时保留列表，不回退到最近会话。
+
+本地执行 `node --test studio-push.test.js session-sync-websocket.test.js` 验证投递。iOS 模拟器的 `MySettingsUITests/testStudioSystemBanner` 需为 xcodebuild 设置 `TEST_RUNNER_MAICHAT_STUDIO_PUSH_TEST=1`。待输出 `READY_FOR_STUDIO_BANNER`，在同一测试模拟器执行以下命令。使用合成账号的定位值，无需实际 APNs 凭据。
+
+```sh
+printf '%s' '{"aps":{"alert":{"title":"MaiStudio","body":"工作站会话有新消息"},"sound":"default"},"maiim_studio":true,"maiim_room":"ede71f2f2c491762893b498245b585a89abdb4de03a2399f36f828e4e5bca028"}' | xcrun simctl push "$SIMULATOR_UDID" com.kongshang.maichat -
+```

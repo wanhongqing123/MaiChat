@@ -357,6 +357,19 @@ final class StudioInbox: ObservableObject {
         }
     }
 
+    // Match only the current owner's authorized installation and published directory.
+    // The opaque push key is never parsed as a device, session or command.
+    func notificationAddress(_ route: String) -> Address? {
+        guard !owner.isEmpty else { return nil }
+        for peer in devices where peer.active && peer.transport == "maiim" {
+            guard let grant = peer.grantId, let titles = sessions[peer.id] else { continue }
+            for session in titles.keys where key(["studio-v1", owner, peer.id, grant, session]) == route {
+                return Address(device: peer.id, session: session)
+            }
+        }
+        return nil
+    }
+
     func reading(_ address: Address?) {
         visible = address
         if let address { unread[address] = nil; save(address.device) }

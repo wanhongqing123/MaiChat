@@ -1,5 +1,6 @@
 // 工作站和普通消息独立装配。收件箱沿用原来的目录、回执和附件持久化规则。
 import Foundation
+import UIKit
 
 struct WorkstationAccount: Equatable {
     let owner: String
@@ -111,7 +112,9 @@ final class InstalledWorkstationChannel: WorkstationChannel {
                         try await self.refresh()
                         refresh = Date().addingTimeInterval(30)
                     }
-                    if self.studioInbox.devices.contains(where: { $0.active && $0.transport == "maiim" }) {
+                    // Suspend polling on lock so the phone does not consume its own APNs alert.
+                    if UIApplication.shared.applicationState == .active,
+                       self.studioInbox.devices.contains(where: { $0.active && $0.transport == "maiim" }) {
                         if try await self.receiveStudioMail(context) { delay = 0 }
                     } else { delay = 5 }
                 } catch { delay = 5 }
@@ -139,6 +142,9 @@ final class InstalledWorkstationChannel: WorkstationChannel {
             }
         }
         guard identity() == context else { throw CancellationError() }
+        // The app may have entered the background while a batch was in flight.
+        // Replays are deduplicated by StudioInbox when the app becomes active again.
+        guard UIApplication.shared.applicationState == .active else { return false }
         if !received.isEmpty { try await accountAuth.studioAck(received) }
         // An ACK can suspend through logout. Never defer items on the next account.
         guard identity() == context else { throw CancellationError() }
