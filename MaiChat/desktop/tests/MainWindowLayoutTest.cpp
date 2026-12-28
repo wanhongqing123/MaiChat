@@ -559,9 +559,14 @@ void MainWindowLayoutTest::studioMaiIMUsesInstalledRouteAndAck() {
     const auto owner = QUuid::createUuid().toString(QUuid::WithoutBraces);
     QJsonArray incoming;
     int acked=0, sends=0, detailReads=0;
+    std::function<void(int,QJsonObject)> titleReply;
     QSet<QString> deferred;
     QJsonArray delayed;
     studio.setRelay([&](QString path,QJsonObject body,auto done) {
+        if (path=="directory") {
+            titleReply=std::move(done);
+            return;
+        }
         if (path=="detail") {
             ++detailReads;
             QCOMPARE(body["grant"].toString(),QStringLiteral("v1"));
@@ -697,6 +702,33 @@ void MainWindowLayoutTest::studioMaiIMUsesInstalledRouteAndAck() {
     QCOMPARE(callbacks,2);
     QCOMPARE(detailReads,2);
     QVERIFY(studio.messages().at(10).toolCardPresentation->fields.value("input").isEmpty());
+    // Another owner device can send before the directory has arrived.
+    // The opaque session UUID is an address, never a fallback display title.
+    titleReply={};
+    const auto roomID=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QJsonObject newRoom{{"device","pc"},{"session",roomID}};
+    const QJsonObject early{{"ns","maistudio.session"},{"v",1},{"id","early"},{"kind","input"},
+                            {"from",ownerAddress},{"to",newRoom},{"text","first input"}};
+    incoming={QJsonObject{{"id","early-copy"},{"sender","local-owner"},{"projection",true},
+                           {"target_grant","v1"},{"frame",early}}};
+    QTRY_COMPARE_WITH_TIMEOUT(acked,16,8000);
+    const auto recent=[&]()->StudioSessions::Recent {
+        for (const auto& item:studio.recent()) if (item.preview=="first input") return item;
+        return {};
+    };
+    QVERIFY(!recent().key.isEmpty());
+    QVERIFY(!recent().title.contains(roomID));
+    QVERIFY(studio.select(recent().key,"pc"));
+    QVERIFY(!studio.title().contains(roomID));
+    const auto beforeKey=studio.selected();
+    const QJsonObject snapshot{{"deviceId","pc"},{"imUserId","ms_owned"},{"deviceName","Office"},
+        {"platform","windows"},{"revision",2},{"titles",QJsonObject{{"room","Design"},{roomID,"New project"}}}};
+    QTRY_VERIFY_WITH_TIMEOUT(bool(titleReply),2000);
+    titleReply(200,{{"ownerId",owner},{"studios",QJsonArray{snapshot}}});
+    QCOMPARE(recent().title,QStringLiteral("New project · Office"));
+    QCOMPARE(studio.selected(),beforeKey);
+    QCOMPARE(studio.title(),QStringLiteral("New project"));
+    QCOMPARE(studio.messages().size(),1);
     QVERIFY(legacy.last.isEmpty());
 }
 

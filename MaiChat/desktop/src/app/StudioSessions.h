@@ -70,6 +70,9 @@ class StudioSessions final : public QObject {
     bool active(const QString& device) const;
     bool listed(const QString& device) const;
     void requestDirectory();
+    void prepareRoom(const QString& device, const QString& session);
+    QString displayTitle(const QJsonObject& room) const;
+    bool titleRefreshQueued_ = false;
     bool applyTitles(const QString& device, const QMap<QString, QString>& entries);
     Relay relay_;
     QMap<QString, QJsonObject> snapshots_;

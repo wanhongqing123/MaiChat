@@ -93,6 +93,7 @@ void StudioSessions::configure(QString owner, QString human, Loader loader) {
     human_ = human;
     pending_.clear();
     snapshots_.clear();
+    titleRefreshQueued_ = false;
     devices_.clear();
     rooms_.clear();
     downloading_.clear();
@@ -181,6 +182,37 @@ void StudioSessions::readCommand(const QJsonObject& card, Reply done) {
         for (auto it=query.begin();it!=query.end();++it)
             if(result.value(it.key())!=it.value()) return done({},missing);
         done(result,{});
+    });
+}
+
+// A mirrored input or an attachment can arrive before the directory.
+// Its session address is only a routing key. Older files stored that UUID
+// as the title, so repair their presentation without changing row identity.
+QString StudioSessions::displayTitle(const QJsonObject& room) const {
+    const auto id = room["session"].toString();
+    const auto title = room["title"].toString().trimmed();
+    if (!title.isEmpty() && (title != id || QUuid(id).isNull())) return title;
+    const auto snapshot = snapshots_.value(room["device"].toString());
+    if (snapshot["imUserId"] == room["im"]) {
+        const auto name = snapshot["titles"].toObject().value(id).toString().trimmed();
+        if (!name.isEmpty() && name != id) return name;
+    }
+    return tr("工作站会话");
+}
+
+void StudioSessions::prepareRoom(const QString& device, const QString& session) {
+    const auto k = key(device,session);
+    if (rooms_.contains(k)) return;
+    const auto title = snapshots_.value(device)["titles"].toObject().value(session).toString();
+    rooms_[k] = {{"device",device},{"session",session},{"title",title},{"im",devices_.value(device).im}};
+    if (!title.isEmpty() || !relay_ || titleRefreshQueued_) return;
+    // Coalesce one inbox batch. Never open a directory or change the selection
+    // to fetch metadata. A login change invalidates this delayed request.
+    titleRefreshQueued_ = true;
+    QTimer::singleShot(150, this, [this, generation=generation_] {
+        if (generation != generation_) return;
+        titleRefreshQueued_ = false;
+        requestDirectory();
     });
 }
 
@@ -400,7 +432,7 @@ QList<StudioSessions::Item> StudioSessions::entries() const {
                              : rows.isEmpty()
                                  ? QString()
                                  : previewText(rows.last().toObject()).left(54);
-        result.append({it.key(), r["session"].toString(), r["title"].toString(), preview, r["unread"].toInt()});
+        result.append({it.key(), r["session"].toString(), displayTitle(r), preview, r["unread"].toInt()});
     }
     std::sort(result.begin(), result.end(),
               [](const Item& a, const Item& b) { return a.title.localeAwareCompare(b.title) < 0; });
@@ -419,7 +451,7 @@ QList<StudioSessions::Recent> StudioSessions::recent() const {
         const auto& device = available[id];
         const auto last = rows.last().toObject();
         const auto name = devices_.value(id).name;
-        result.append({id, it.key(), room["title"].toString() + " · " + (name.isEmpty() ? device.platform : name),
+        result.append({id, it.key(), displayTitle(room) + " · " + (name.isEmpty() ? device.platform : name),
                        previewText(last), device.platform, device.avatarNumber, room["unread"].toInt(),
                        last["time"].toInteger()});
     }
@@ -433,7 +465,7 @@ int StudioSessions::unread() const {
     return count;
 }
 QString StudioSessions::title() const {
-    return selected_.isEmpty() ? devices_.value(device_).name : rooms_.value(selected_)["title"].toString();
+    return selected_.isEmpty() ? devices_.value(device_).name : displayTitle(rooms_.value(selected_));
 }
 bool StudioSessions::select(const QString& k, const QString& recentDevice) {
     // A recent row already identifies a local room. Validate its installation
@@ -737,8 +769,7 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
         incoming["out"]=true;
         incoming["status"]="sent";
         if (!file) {
-            if (!rooms_.contains(k))
-                rooms_[k]={{"device",dev},{"session",session},{"title",session},{"im",devices_[dev].im}};
+            prepareRoom(dev,session);
             rows.append(incoming);
             return commitRows(k,rows,false) ? Outcome::Stored : Outcome::Retry;
         }
@@ -774,10 +805,8 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
                     else emit self->problem(tr("未能接收 MaiStudio 附件，请在电脑上重发"));
                     return;
                 }
-                auto& room = self->rooms_[k];
-                if (room.isEmpty())
-                    room = {{"device", dev}, {"session", session}, {"title", session}, {"im", self->devices_[dev].im}};
-                auto latest = room["rows"].toArray();
+                self->prepareRoom(dev,session);
+                auto latest = self->rooms_.value(k)["rows"].toArray();
                 latest.append(incoming);
                 const bool stored = self->commitRows(k, latest, !copy);
                 if (settle) settle(stored);
