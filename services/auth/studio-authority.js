@@ -26,7 +26,7 @@ function createStudioAuthority({db,now,roster,mock}) {
     AND d.revoked_at IS NULL AND d.expires>? AND u.disabled_at IS NULL`);
   // Independent from live routing. No legacy row can prove natural expiry.
   // The expiry must still be the one recorded at the last legitimate issuance.
-  const history=db.prepare(`SELECT device AS device_id,im AS im_user_id,grant_id,name AS device_name,platform,expires
+  const history=db.prepare(`SELECT device AS device_id,im AS im_user_id,grant_id,name AS device_name,platform,expires,renew_hash IS NOT NULL AS persistent
     FROM studio_devices WHERE owner=? AND app='maistudio' AND transport='maiim' AND revoked_at IS NULL
     AND token_hash IS NOT NULL AND issued_until=expires AND expires>0 AND grant_id IS NOT NULL`);
   function actor(session,token) {

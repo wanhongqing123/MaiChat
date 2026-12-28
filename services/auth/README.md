@@ -1000,7 +1000,7 @@ Studio 不领取 MaiChat access/refresh 会话，不挤占 mac/windows 名额。
 
 单机两进程分别开启 `MAICHAT_STUDIO_ENABLED=1`。反向代理沿用原有客户端路径，只将 `/api/v1/auth/studio/maiim/` 转给消息进程。扫码和旧设备目录仍由账号进程提供。内部授权路径只允许同机环回访问，不可配置到公网。每次消息操作重新授权，无法核验时返回 503，不降级。附件启用时消息进程也需从受控配置获取原有私有 OSS 签发服务的地址和访问配置。不得把密钥放进仓库或测试产物。集群账本与对等预览未接入此变更。
 
-Session 的每安装版本确认保留七天上限，Studio 仍受授权与一小时上限约束。单端 ACK 不推进其他端收件进度。新客户端以 `delivery_version:2` 识别 Studio 增量能力。`studio-local.js` 在隔离测试中共用一个临时端口，仍使用两份内存库。运行 `node --test maiim-process.test.js` 可核对实际的两个进程、数据库隔离和断开账号服务后的行为。
+Session 的每安装版本确认保留七天上限，Studio 任务信箱仍受授权与一小时上限约束。单端 ACK 不推进其他端收件进度。新客户端以 `delivery_version:2` 识别 Studio 增量能力。`studio-local.js` 在隔离测试中共用一个临时端口，仍使用两份内存库。运行 `node --test maiim-process.test.js` 可核对实际的两个进程、数据库隔离和断开账号服务后的行为。
 
 - `poll` 的 `after` 只用于扫描，响应 `next_cursor` 在有下一页时返回。临时失败项可用 `defer` 提交 `ids` 和 `delay_ms`，每次最多 32 项、延迟 1–60 秒。旧 ACK 不影响新版本。旧端可以继续按原协议请求。
 - `sync_inputs:true` 为已登录的其他主账号安装返回仅显示的输入副本，不能当作工作站命令。工作站的实际收件资格绑定 `grant_id`。重新扫码使旧队列失去执行资格，旧操作 ID 在有效期内仍可核对原收据。未确认来源或授权不匹配不得退回其他通道。
@@ -1053,5 +1053,9 @@ find-messages 只读本账号可见消息，最多 100 个 ID，响应过大需�
 - invite-members、dismiss-group 和 mute-member 使用 group_id。仅自建群群主能修改。邀请使用 members，要求均为已确认好友，群总人数上限 20。禁言使用 member 与 seconds，0 解除，最长 30 天。预设测试群不可修改。检查群成员身份后方可拉取历史和申请下载。已签发的链接按原时限失效。
 - recall 使用消息 id，仅发送者在两分钟内可撤回普通消息。服务更换投递票据，在原消息位置保留同 ID 的撤回标记，去除正文和附件引用。客户端保存替换结果后才确认。撤回不会删除其他人已经独立保存的文件。
 - set-preferences 在 receiver 和 group_id 中任选一项，并传 pinned 或 muted。preferences 返回 rooms。置顶影响会话排序，免打扰保留未读。具备推送签名的 iOS 构建在既有 session_push 注册中显式设置 chat 后才接收普通聊天摘要。通知不携带正文或联系人标识。APNs 需要原有凭据和匹配的签名环境，默认不开启。
+
+仅对新版主动产生的公开回复，工作站继续向 owner/inbox 发送 v1，replyTo 使用 desktop- 加小写 UUID v4。服务只接收有效安装的 assistant text progress 和 result，拒绝同前缀 input。只读归档独立于执行信箱，无任务、推送、回执重放或历史补录。正文按本轮首次接收时间留存七天，长终态标记不展示。
+
+账号端登录后用自己的 bearer 调用 `POST /v1/auth/studio/maiim/history`，首次传 `{"after":0}`，之后传上页 next，more 为真时继续获取。响应含 ownerId、human、sources、rows、next、more 和服务时间 now。sources 每次返回可核验的来源，按 deviceId、imUserId、grantId 精确匹配，缺失即撤下。rows 是完成拼接的正文，按 session、turnId 分组，按 position 和 seq 排序。服务端校验最后一次签发的到期时间和撤销记录，明确自然过期仅保留账号读取权。换代、撤销、账号失效和无法证明来源时拒绝，不得替代实时名录、任务或工具授权。
 
 工作站保持 maistudio.session v1。progress 中只有 state 为 commentary 的公开段落会作为正文显示，按原始请求与 itemId 去重。分片序号 part 从 1 起，parts 不超过 256，seq 用于段落排序。长终态正文和普通进度使用相同的可靠收件路径。客户端必须在分片落盘后再确认，不能以已收到终态为由丢弃迟到正文。

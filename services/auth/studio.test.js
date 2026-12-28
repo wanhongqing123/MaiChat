@@ -558,3 +558,119 @@ test('persistent Studio grant rotation and owner revoke leave older clients shor
   assert.equal((await call('studio/renew',args(disabled),disabled.refresh_token)).statusCode,401);
   assert.equal((await call('studio/maiim/roster',{},disabled.im.token)).statusCode,401);
 });
+
+// Use the actual two-store boundary and clock. Optional integration samples
+// contain only synthetic public output and are never printed or committed.
+async function publicFixture(t) {
+  const f=fixture(t);
+  const api=(token,action,body={})=>f.call('studio/maiim/'+action,body,token);
+  const phone=await f.login();
+  async function pair(token=phone,device='fixture-host') {
+    const {start,poll}=proof(device);
+    const {request_id,display_code}=(await f.call('studio/request',{...start,maiim_version:1,keep_login:true})).body;
+    await f.call('studio/request/'+request_id,null,token);
+    await f.call('studio/approve',{request_id,display_code,maiim_version:1},token);
+    return (await f.call('studio/claim',{...poll,request_id})).body;
+  }
+  const host=await pair();
+  const binding={app_id:host.app_id,device_id:host.device_id,owner_id:host.owner_id,grant_id:host.im.grant_id};
+  return {...f,phone,host,binding,pair,api};
+}
+function publicFrames() {
+  if (process.env.STUDIO_PUBLIC_FIXTURE) return JSON.parse(require('node:fs').readFileSync(process.env.STUDIO_PUBLIC_FIXTURE,'utf8'));
+  const room=randomUUID(),turn='desktop-'+randomUUID(),last='final-'+'1'.repeat(64);
+  const frame=(kind,id,text,replyTo=turn)=>({ns:'maistudio.session',v:1,id,kind,text,replyTo,
+    from:{device:'fixture-host',session:room},to:{device:'owner',session:'inbox'}});
+  const piece=(seq,id,text,index)=>frame('progress',randomUUID(),JSON.stringify({messageVersion:1,sessionId:room,
+    turnId:turn,id,role:'assistant',active:false,seq,parts:[{kind:'text',id,text}],...(index?{fragment:{index,count:2}}:{})}));
+  return {packets:[piece(1,'a','甲',1),piece(1,'a','乙',2),piece(2,'b','中'),piece(3,last,'丙',1),
+    piece(3,last,'丁',2),frame('result','end-'+last,'已完成（长答复见分段消息）'),frame('result',randomUUID(),'短','desktop-'+randomUUID())],
+    expected:[['甲乙','中','丙丁'],['短']]};
+}
+test('desktop public replies keep original source across expiry, renewal, replay and rotation',async t=>{
+  const {api,host,phone,advance,login,call,binding,pair}=await publicFixture(t);
+  const {packets,expected}=publicFrames();
+  const read=async (token,after=0)=>{
+    const r=await api(token,'history',{after});
+    assert.equal(r.statusCode,200);
+    return r.body;
+  };
+  const receipts=new Map();
+  for(const n of [5,4,4,0,2,1,3,6]) {
+    const sent=await api(host.im.token,'send',{frame:packets[n]});
+    assert.equal(sent.statusCode,200);
+    if(receipts.has(n)) assert.equal(sent.body.id,receipts.get(n));
+    receipts.set(n,sent.body.id);
+  }
+  const check=page=>{
+    assert.equal(page.rows.length,4);
+    assert.ok(page.rows.every(r=>r.grantId===host.im.grant_id && r.imUserId===host.im.self));
+    const actual=page.rows.sort((a,b)=>a.position-b.position || a.seq-b.seq).map(r=>r.text);
+    assert.ok(JSON.stringify(actual)===JSON.stringify(expected.flat()));
+  };
+  const page=await read(phone);check(page);
+  assert.equal((await read(phone,page.next)).rows.length,0);
+  assert.equal((await api(host.im.token,'history')).statusCode,403);
+  assert.equal((await read(await login('13900000002'))).rows.length,0);
+  assert.equal((await api(phone,'poll')).body.messages.length,0);
+  advance(3700000);
+  const again=await login();
+  check(await read(again));
+  assert.equal((await api(again,'roster')).body.devices.length,0);
+  assert.equal((await api(host.im.token,'send',{frame:packets[6]})).statusCode,401);
+  const renewed=await call('studio/renew',binding,host.refresh_token);
+  assert.equal(renewed.statusCode,200);
+  check(await read(again));
+  assert.equal((await api(renewed.body.im.token,'poll')).body.messages.length,0);
+  await pair(again);
+  assert.equal((await read(again)).rows.length,0);
+});
+
+test('desktop public history requires positive expiry evidence, rejects extra data and expires in seven days',async t=>{
+  const {db,api,phone,host,advance,login,call,binding}=await publicFixture(t);
+  const {packets}=publicFrames();
+  const send=frame=>api(host.im.token,'send',{frame});
+  const p=packets[0],step=JSON.parse(p.text);
+  const badStep=patch=>({...p,text:JSON.stringify({...step,...patch})});
+  for(const frame of [{...p,command:'private'},badStep({role:'user'}),badStep({parts:[{kind:'tool',id:step.id}]}),
+    badStep({parts:[{...step.parts[0],command:'private'}]}),badStep({fragment:{index:0,count:2}}),
+    {...p,replyTo:'desktop-bad'}, {...p,kind:'error'}, {...p,to:{device:'other',session:'room'}}])
+    assert.equal((await send(frame)).statusCode,400);
+  const fake={...p,kind:'input',from:p.to,to:p.from,id:p.replyTo,text:'ignored',conversation:undefined,replyTo:undefined};
+  assert.equal((await api(phone,'send',{frame:fake})).statusCode,400);
+  assert.equal((await send(p)).statusCode,200);
+  assert.equal((await send(badStep({parts:[{...step.parts[0],text:'changed'}]}))).statusCode,409);
+  assert.equal((await send(packets[6])).statusCode,200);
+  const rows=async token=>(await api(token,'history')).body.rows.length;
+  assert.equal(await rows(phone),1);
+  db.exec('UPDATE studio_devices SET expires=expires-1');
+  assert.equal(await rows(phone),0);
+  db.exec('UPDATE studio_devices SET expires=issued_until');
+  advance(7*86400000-5000);
+  const fresh=await login();
+  assert.equal(await rows(fresh),1);
+  advance(5000);
+  assert.equal(await rows(fresh),0);
+  assert.equal((await call('studio/logout',binding,host.refresh_token)).statusCode,200);
+});
+
+test('public history paginates through split text and is withdrawn after explicit offline revocation',async t=>{
+  const {api,host,phone,advance,login,call,binding}=await publicFixture(t);
+  const [a,b,,,,,short]=publicFrames().packets;
+  const send=async frame=>assert.equal((await api(host.im.token,'send',{frame})).statusCode,200);
+  await send(b);
+  for(let i=0;i<31;++i)
+    await send({...short,conversation:undefined,id:randomUUID(),replyTo:'desktop-'+randomUUID()});
+  await send(a);
+  const first=(await api(phone,'history')).body;
+  assert.ok(first.more && first.sources[0].persistent);
+  assert.equal(first.rows.length,31);
+  const last=(await api(phone,'history',{after:first.next})).body;
+  assert.ok(!last.more && last.rows.length===1 && last.rows[0].seq===1);
+  advance(3700000);
+  const owner=await login();
+  assert.equal((await call('studio/revoke',binding,owner)).statusCode,200);
+  const revoked=(await api(owner,'history')).body;
+  assert.deepEqual(revoked.rows,[]);
+  assert.deepEqual(revoked.sources,[]);
+});

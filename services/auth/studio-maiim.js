@@ -2,6 +2,7 @@
 // data comes from the account service, never from caller-supplied addresses.
 'use strict';
 const {randomUUID}=require('node:crypto');
+const {paragraph,publicHistory}=require('./studio-public');
 const {matchesStudio}=require('./maiim-conversation');
 const {installDelivery,deliveryQueue}=require('./maiim-delivery');
 const key=value=>typeof value==='string' && /^[A-Za-z0-9_:@.-]{1,96}$/.test(value) &&
@@ -18,6 +19,9 @@ function validFrame(f,attachment) {
       Buffer.byteLength(JSON.stringify(f))>10000 || (f.replyTo!==undefined && !key(f.replyTo)) ||
       ![f.from,f.to].every(a=>human(a)||installation(a))) return false;
   if (!matchesStudio(f)) return false;
+  // A reserved reply cannot be paired to a user-created task, even offline.
+  if (f.kind==='input' && f.id.startsWith('desktop-')) return false;
+  if (f.replyTo?.startsWith('desktop-')) return !attachment && !!paragraph(f,key);
   if (attachment && !['attachment','input'].includes(f.kind)) return false;
   if (['input','list'].includes(f.kind))
     return !human(f.to) && !f.replyTo && (f.kind==='list')===(f.to.session==='catalog');
@@ -93,13 +97,22 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
   }
   const stored=db.prepare('SELECT * FROM studio_files WHERE id=? AND owner=? AND expires>?');
   const expiredFiles=db.prepare('DELETE FROM studio_files WHERE expires<=?');
-  const sweep=()=>expiredFiles.run(now());
+  const history=publicHistory(db,now);
+  const sweep=()=>{history.cleanup();return expiredFiles.run(now());};
   let nextSweep=0;
   function deliver(who,frame,body) {
     const {account:owner,device,sender}=who;
     const {attachment,file_id:fileId,target_grant:expected}=body;
     const prior=mail.get(owner,stream(device),frame.id);
     const payload=JSON.stringify({sender,frame,attachment,file_id:fileId,source_grant:who.grant_id},wireOrder);
+    if (frame.replyTo?.startsWith('desktop-')) {
+      const source=destination(who,device);
+      if (!who.grant_id || source?.grant_id!==who.grant_id || source.im_user_id!==sender || who.expires<=now())
+        return forbidden();
+      if (expected!==undefined || prior) return conflict();
+      const id=history.append(who,frame,paragraph(frame,key),payload);
+      return id ? ok({id}) : conflict();
+    }
     if (prior) return JSON.stringify(JSON.parse(prior.payload),wireOrder)===payload ?
       ok({id:prior.receipt}):conflict();
     const target=frame.to.device==='owner'?{expires:who.expires}:destination(who,frame.to.device);
@@ -125,6 +138,12 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
     const {device,receiver,account,devices,mock}=who;
     const owner=account;
     const address={account:owner,viewer:inboxId(who.grant_id),receiver};
+    if (op==='history') {
+      if (device!=='owner') return forbidden();
+      const after=b.after??0;
+      if (!Number.isSafeInteger(after) || after<0) return invalid();
+      return ok(history.read(who,after));
+    }
     if (op==='detail') return details.read(who,b,headers);
     if (op==='detail-reply') return details.reply(who,b);
     if (op==='directory' || op==='enqueue') {
