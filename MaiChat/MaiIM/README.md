@@ -68,8 +68,8 @@ python MaiChat/MaiIM/build-sdk.py --target win32-x64
 - 工作站 v1 帧必须包含字符串 `text`。仅当本人从 `owner/inbox` 向工作站非目录会话发送带有效附件的 `input` 时，允许明确传入 `""`。有配文时原样保留，纯空白、字段缺失或非字符串均拒绝。接收端须支持此约定。
 - C++ 通过 `MaiIM::Client` 的 CreateCustomMessage 或 CreateFileMessage 传入原 v1 帧及可选附件描述的 JSON，SendMessage 返回 Step。Poll、Ack、GetDeviceList、DownloadFile 同样返回 Step。AddAdvancedMsgListener 接收原始投递，取消监听用 RemoveAdvancedMsgListener。回调发生在完成 Poll 的线程。不要在回调期间释放正在调用的实例。
 - C 接口使用 maiim_create、maiim_call、maiim_free、maiim_destroy。所有输入是 UTF-8 JSON，每个返回字符串由调用者释放。create 操作输入 frame 和可选 attachment，结果中 message 交给 send。poll、roster 无其他参数，ack 带 ids，download 带 poll 返回的完整 message。
-- 处理 Step 时，若有 request，按 method 发起请求。POST 将 path 拼接至同源的 /v1/auth/studio/maiim/ 下，传 body 和当前账号或安装的 Bearer。PUT 和 GET 只使用 SDK 核对后的 url 和 headers，不发送账号凭证，禁用重定向。PUT 发本地原文件，GET 写入私有临时文件，核对长度后才对用户可见。
-- 每次 HTTP 完成调用 Complete 或发送 `{op:"complete",ticket,status,body,size}`。POST 的 body 是 JSON 对象，文件步骤用实际字节数 size，网络错误传 status 0。每个 ticket 只结算一次，每实例至多 128 个在途操作。继续处理下一步 request，直到 ok 为 false 或得到 result。
+- 处理 Step 时，工作站可将 POST 描述的 path 和 body 交给下文的原生会话。沿用 HTTP 的宿主将 path 拼接至同源的 /v1/auth/studio/maiim/ 下，传 body 和当前账号或安装的 Bearer。PUT 和 GET 只使用 SDK 核对后的 url 和 headers，不发送账号凭证，禁用重定向。PUT 发本地原文件，GET 写入私有临时文件，核对长度后才对用户可见。
+- 每次操作完成调用 Complete 或发送 `{op:"complete",ticket,status,body,size}`。POST 的 body 是 JSON 对象，文件步骤用实际字节数 size，网络错误传 status 0。每个 ticket 只结算一次，每实例至多 128 个在途操作。继续处理下一步 request，直到 ok 为 false 或得到 result。
 - send 的服务端接受、ack 的本地接收确认、业务 receipt 和 result 各自独立。断线后继续 poll，重发保留原 frame.id。接收端完成本地处理后才对该安装 ack，未确认的消息可能重投。若 needs_roster 为真，先处理本页已校验消息，再刷新名录并重拉。不要因未知来源确认整批。例见 tests/DeliveryTest.cpp。
 
 ## 同账号路由和收件
@@ -91,7 +91,7 @@ C 接口的 create 可传 `sessionRoute.to={device,session,epoch}`、`id`、`tex
 - 已持久提交的项用 Ack 确认。临时失败项调用 `Defer(ids,3000)`，对应 `{"op":"defer","ids":["delivery-id"],"delay_ms":3000}`，只影响本接收者。旧服务不支持时保持未确认。
 - 同一附件操作必须沿用原始消息 ID 和内容。新服务若已受理会直接返回原收据。仅 PUT 完成但提交结果不明时，不要凭进度重新创建发送任务。SDK 不持久化本机凭据或文件路径。
 
-## 原生创作中心和连接器
+## 原生会话传输
 
 麦作客户端使用 `SessionClient.cmake` 中的 `MaiIM::Sessions`。C++ 入口为 `SessionClient.h` 的 `MaiIM::SessionClient::request`，C 入口为 `maiimSessionRequest`。两者使用相同的请求 ID、操作和 JSON 正文。SDK 统一完成封包和会话目录分页，授权与业务回执保持独立。连接、传输选择、按安装收件、版本确认和时间线都在本目录内。好友消息绑定到本地 Agent 的业务规则仍由 SessionIM 处理。
 
@@ -102,7 +102,15 @@ C 接口的 create 可传 `sessionRoute.to={device,session,epoch}`、`id`、`tex
 - macOS arm64 链接 `lib/libMaiIM.a -framework CoreFoundation -framework SystemConfiguration`。
 - Windows x64 链接 `lib/MaiIM.lib ws2_32.lib crypt32.lib advapi32.lib user32.lib bcrypt.lib iphlpapi.lib normaliz.lib winmm.lib`。
 
-会话直连优先尝试 QUIC，失败可回退到 TCP/TLS 或 WSS，配置 HTTP CONNECT 代理时使用 WSS。宿主需要提供可信服务地址、账号授权和 CA。工作站 v1 的 `Client::Poll`、`SendMessage` 继续由宿主执行 HTTP 请求。编入原生会话传输不会转换工作站授权、切换线路或改变收件确认语义。
+会话直连优先尝试 QUIC，失败可回退到 TCP/TLS 或 WSS，配置 HTTP CONNECT 代理时使用 WSS。宿主需要提供可信服务地址、账号授权和 CA。代理失败时仍使用原代理重试。宿主按身份选择会话，工作站令牌不能注册创作中心设备或读取主账号历史。
+
+### 工作站接入
+
+用 `claim` 或 `renew` 返回的工作站短令牌创建独立 SessionClient，填写同一可信来源的会话地址和受信 CA，原生层支持包含多个证书的 PEM。刷新凭据只交给账号续期接口。连接建立后，按以下步骤驱动原工作站状态机。
+
+1. 启动时先刷新名录、拉取未确认项。将工作站 SDK 的 POST 描述转成 `{"op":"studio.poll","id":"r1","body":{"captionless_input":1,"detail_version":1}}` 这样的 JSON，用 `maiimSessionSend` 发送。保留 SDK 请求体中的分页和能力字段，前缀固定为 `studio.`，其他操作见[服务协议](../../services/auth/README.md#工作站原生长连接)。请求编号与 SDK ticket 在当前连接内一一对应。
+2. 收到 `{"type":"response","id":"r1","status":200,"body":{...}}` 后按编号交回 Complete。status 与原服务语义相同。断线后未收到回执的请求按结果未知处理，重试保留原消息 ID。上传和下载的原件依然用签名 URL，不把文件字节塞入长连接。
+3. `studio.changed` 表示收件箱有变化。收到时继续拉取，`roster:true` 同时要求刷新名录。拉取期间到达的信号要保留至本轮结束，more 为真时继续翻页。先完成本地保存再确认，断线重连后重新读取。空闲只保留心跳，不需要 HTTP 定时轮询。
 
 ### 独立包回环验收
 

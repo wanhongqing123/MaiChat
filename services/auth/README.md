@@ -971,9 +971,17 @@ node --test account-model-keys.test.js service.test.js server.test.js
 #### Studio 通过 MaiIM 收发
 
 - 新版工作站在 request 增加数值 `maiim_version: 1`，不支持旧通道时同时发 `maiim_required: true`。手机批准时也发 `maiim_version: 1`。双方协商成功后，claim 的 im 返回 transport=maiim、token、self、human、peers、expires 和 nickname。独立安装令牌只用于 Studio 消息接口，服务端只保存摘要。重新签发覆盖该安装上一次授权，不占用 MaiChat 登录槽。旧手机批准必需新版的工作站时，claim 返回 409 和 `studio_maiim_required`，不导入腾讯身份。未声明必需时仍允许旧版握手。
-- 所有消息操作通过 `POST /v1/auth/studio/maiim/<action>`，传 JSON 和 Bearer。主账号用原有登录，工作站用 claim 给出的短期 token。roster 返回当前设备、通道和同通道 peers，旧 devices 只列腾讯设备。send 接收原 `maistudio.session` v1 的 frame 和可选的 attachment、file_id。poll 最多 32 条，ack 使用该端已接收的投递 ID。未确认投递保留至授权到期，最长一小时。服务重启后从 SQLite 继续处理。过期、替换令牌或跨账号均不能领取原授权。
+- 现有 HTTP 客户端通过 `POST /v1/auth/studio/maiim/<action>`，传 JSON 和 Bearer。主账号用原有登录，工作站用 claim 给出的短期 token。roster 返回当前设备、通道和同通道 peers，旧 devices 只列腾讯设备。send 接收原 `maistudio.session` v1 的 frame 和可选的 attachment、file_id。poll 最多 32 条，ack 使用该端已接收的投递 ID。未确认投递保留至授权到期，最长一小时。服务重启后从 SQLite 继续处理。过期、替换令牌或跨账号均不能领取原授权。
 - upload 仅提交附件元数据，返回 file_id、upload_url 和 upload_headers。客户端直传，发送前服务端核对对象长度和类型。download 校验实时投递资格或同账号的历史来源后签发短期 read_url。单文件上限 20 MiB。生产入口使用私有云盘签名服务，独立前缀 `studio-mail/<account>/`，需要为该前缀配置私有访问，清理期限应覆盖上传到授权投递的等待期和后续七天，不能按旧的一小时清理。正式启用前需同步更新签名服务和反向代理的请求体、频率限制。
 - 本地入口仍为 `node services/auth/studio-local.js 19111`。仅绑定回环，使用内存账号和模拟对象存储。测试令牌只保存在内存。SDK 和宿主接入说明见 [MaiIM SDK](../../MaiChat/MaiIM/README.md)。
+
+#### 工作站原生长连接
+
+SDK 用 `wss://ichat.life/api/v1/session-sync/ws` 表示可信来源。直连先试 QUIC，依次可回退到 TCP/TLS 和 WSS，HTTP CONNECT 代理只走 WSS。网关把代理前缀去掉，传给 `/v1/session-sync/ws`。握手需要安装短令牌，连接按账号、安装和授权代次绑定。每次收发都重新核对授权，禁止以工作站身份登记主账号 presence、执行主账号操作或使用刷新凭据读取邮件。过期或换代后重建连接。
+
+- 每个请求包含 op、id 和对象 body。id 由 1–64 个英数字、下划线或连字符组成。允许的操作为 `studio.roster`、`studio.poll`、`studio.send`、`studio.ack`、`studio.defer`、`studio.upload`、`studio.download` 和 `studio.detail-reply`。与 HTTP 接口复用同一个授权处理器、投递记录及回执。响应 type 为 response，按 id 返回 status 和 body。409 仍表示冲突，401 表示需要重新核实授权。握手失败或中途断网本身不能证明令牌失效。
+- `studio.changed` 不带消息正文，用来唤醒首拉、在线收件、延后重试、目录请求和工具详情请求。名录变更带 `roster:true`。账号进程在扫码签发、续期、退出或撤销后调用仅同机可达的 `POST /internal/maiim/studio-roster`，只传作用域摘要。消息进程独立复核原授权，事件本身不授权、不提供名录。不要将内部接口配置到公网。连接提示不触发系统横幅，APNs 仍只提醒最终回复。
+- 隔离测试以 `localStudio()` 取得内存服务器，启动后可调用 `startStudioTransport({mode:'quic',executable})`。返回临时会话地址、CA、局部代理和仅含传输方式与操作名的 events。退出时先 await 关闭会话服务器再关账号回环。Windows 在 VS x64 开发者环境运行 `scripts/build-studio-loopback.ps1 -OutputDirectory <临时目录>`，测试网关仅绑定 127.0.0.1，不得部署。生产保持 Unix 私有通信。
 
 工作站可在 `POST /v1/auth/studio/request` 设置 `keep_login: true` 和 `maiim_version: 1`。申请和扫码信息回显选择。只有最终协商成 MaiIM 时，首次 claim 才额外返回顶层 keep_login 和 refresh_token。续期凭据由工作站保存在系统安全存储，服务只存摘要。没有凭据时沿用短期登录。
 

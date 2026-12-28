@@ -1,0 +1,31 @@
+# MaiIM 静态 SDK 和工作站原生连接
+
+2026-12-29 北京时间，macOS arm64。基础提交 5677705af。用户指出工作站仍在执行 HTTPS 轮询，要求先修正 SDK，再用 UDP 构建 MaiStudio。
+
+## 复现
+
+把已发布的 7.1.19 Mac 和 Windows SDK 解压，核对校验文件及头文件。只包含抽象 SessionTransport，静态库缺少会话实现。Mac 单独包含 MaiIM.h 调用 maiimSessionCreate 编译失败。独立目标仅编译 MaiIM.cpp，应用内另行编译的 SessionClient 和 SessionBindings 未进入分发包。工作站的 Step 仍交给宿主执行 POST，旧版从未先尝试 QUIC。
+
+## 修正
+
+- eb0e597c8 使两种独立目标复用 MaiIM::Sessions，增加 C 和 C++ 入口、QUIC 编译检查、静态依赖、系统链接清单和许可证。发布校验检查归档符号索引，旧版两套 ZIP 都无法通过新检查。
+- cfe171ebd 修复指定代理失败后触发直连探测的路径，代理重试保持 CONNECT。81b9d4757 修复 MSVC 嵌套捕获和大体积解压校验。静态包解压上限 256 MiB，下载上限仍为 64 MiB。
+- cb523b374 将工作站安装授权绑定到独立长连接。复用现有消息投递、详情、附件和 ACK 处理。重连后首拉，后续收到变化信号再拉，延后投递由服务按原期限唤醒。b1f34d2c4 增加同账号设备名录变更信号和双进程测试。1651e5b30 增加 WinSock 隔离验收入口，生产网关仍用 Unix 私有连接。
+- 旧 HTTP 入口保留给现有客户端。账号登录、续期和对象存储传输不在本次消息通道替换范围中。用户配置的 HTTP CONNECT 代理优先级高于直连，UDP 不通可回退到 TLS 或 WSS。
+
+## 同源输入
+
+两端在 b1f34d2c48c85640cdcbfda8ac5751cc589ea48f 构建 `v7.1.19-local.quic.3` 本地联调包。保留在 .cache/maiim-sdk/releases 下供 MaiStudio 7.1.1 联调复验，不改动已公开 MaiChat 7.1.19 的资产或标签。Mac 对两个 ZIP 和两份校验文件调用 release.verify，检查 SHA-256、提交、架构、入口、头文件、许可与内部清单。
+
+| 目标 | 静态库字节 | SDK ZIP SHA-256 |
+| --- | ---: | --- |
+| darwin-arm64 | 17175648 | dcbfd7aff5d81a928b37a87e3c2a59f4cea4b20361527ba9688a3f09a5292de2 |
+| win32-x64 | 127831148 | 41f109aea3174ccdaf190de8a37044b0dc7de5bf8d0e417d0e8ad02bc9cf97c7 |
+
+## 验证
+
+1. 按 MaiChat/MaiIM/README.md 从独立 SDK 解压目录链接 C、C++ 程序。Mac CTest 6/6，Python 发布校验 13/13。otool 核对仅依赖系统框架及系统运行库。服务端接入测试端口只开启 UDP，成功取得目录并接收更新。代理错误、未受信证书及未授权登录均未建立直连。
+2. 既有弱网测试原先假定首次打开前没有投递。更新为验证账号预收、显式终态和删除后再隔离测试其他消息。两端联调的 20 个输入各投递一次，含一次重试。在 342 个包中丢弃 35 个仍恢复回执。禁用 UDP 转入 WSS 后控制请求未重复。另测直接 TCP/TLS 和 WSS 冷启动，MAIIM_TEST_REJOIN=1 验证 24 轮离线数据、分页、编辑、删除和两次重启。
+3. 使用解压库编译的客户端和两种本地网关分别运行 studio-stream.test.js，均为 8/8。生产协议网关配置 MAIIM_TEST_BINARY_DIR 后在 services/auth 运行 node --test，429/429。部署候选模块另在本机以两个独立内存库和真实路由复核扫码、名录、文字、确认、回复、历史及撤销。
+4. Mac 使用 MaiStudio f823a86e7 的独立副本、解压 SDK 和真实 Node 桥运行 test-studio-session.mjs 的 quic、wss、proxy 场景，工作站消息 HTTP 调用为零。覆盖空闲、首拉、重投、409、名录、证书拒绝和断线重连。Windows 协作者回报同源 SDK 两轮 CTest 6/6，原生 QUIC、WSS、代理和 TCP/TLS 4/4，QUIC 场景 11 项走 UDP。
+5. 上述测试为自有隔离环境，不能代替生产部署、生产链路验证及两端发行包验收。未用真实会话或用户令牌进行联调。
