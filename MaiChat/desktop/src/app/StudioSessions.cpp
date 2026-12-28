@@ -357,7 +357,7 @@ void StudioSessions::acceptDirectory(const QString& owner, const QJsonObject& en
     }
     const bool saved=applyTitles(id,entries);
     if (!saved) notice_=tr("工作站目录暂时无法保存");
-    else if (device_==id) notice_=active(id) ? QString() : tr("工作站离线，显示上次同步的会话");
+    else if (device_==id) notice_.clear();
     emit changed();
 }
 
@@ -412,7 +412,7 @@ void StudioSessions::updateRoster(const WorkstationChannel::Roster& fresh, const
         acceptDirectory(owner_,entry);
     }
     notice_ = !error.isEmpty() ? error : devices_.isEmpty() ? tr("请先用手机扫码授权 MaiStudio")
-              : !device_.isEmpty() && !active(device_) ? tr("工作站离线，显示上次同步的会话") : QString();
+              : QString();
     emit changed();
 }
 
@@ -496,7 +496,7 @@ void StudioSessions::list(const QString& device, bool manual) {
         selected_.clear();
     device_ = device;
     if (!active(device) || (snapshots_.contains(device) && !manual)) {
-        notice_ = active(device) ? QString() : tr("工作站离线，显示上次同步的会话");
+        notice_.clear();
         emit changed();
         if (manual) requestDirectory();
         return;
@@ -708,10 +708,8 @@ void StudioSessions::completed(const QString& k, const QString& id, Submission s
 
 QList<RemoteIMMessage> StudioSessions::messages() const {
     QList<RemoteIMMessage> result;
-    // Routine acknowledgements never become copyable message text.
-    static const QMap<QString, QString> attention{
-        {"approval", tr("请在电脑审批")}, {"question", tr("请在电脑回答")},
-        {"failed", tr("发送失败")}, {"unknown", tr("发送结果未知")}};
+    // Receipts and progress belong to the turn, never to the user's body.
+    // Carry delivery state separately for the shared IM renderer.
     for (const auto& entry : displayRooms().value(selected_)["rows"].toArray()) {
         const auto r = entry.toObject();
         RemoteIMMessage m;
@@ -726,7 +724,6 @@ QList<RemoteIMMessage> StudioSessions::messages() const {
                                              : RemoteIMMessageStatus::Sent;
         m.origin = out ? RemoteIMMessageOrigin::Human : RemoteIMMessageOrigin::Machine;
         m.text = r["text"].toString();
-        const auto warning = attention.value(r["status"].toString());
         m.createdAtMillis = r["time"].toInteger();
         const auto file = r["attachment"].toObject();
         const auto path = r["path"].toString();
@@ -742,8 +739,6 @@ QList<RemoteIMMessage> StudioSessions::messages() const {
             m.file = {path, file["name"].toString(), QMimeDatabase().mimeTypeForFile(path).name(),
                       file["size"].toInteger()};
         }
-        if (out && !warning.isEmpty())
-            m.text += (m.text.isEmpty() ? QString() : QStringLiteral("\n")) + warning;
         result.append(m);
         if (out) {
             // Commentary is not a terminal reply. Order by the sender's

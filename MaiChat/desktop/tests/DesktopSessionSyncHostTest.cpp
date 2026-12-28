@@ -3705,6 +3705,8 @@ void DesktopSessionSyncHostTest::maiimSessionInputAndReceiptRecovery() {
                 response = {{"online",true},{"login_session_id","local"},{"maiim_version",1}};
             } else if (path == "session-sync/session.submit") {
                 ++sends;
+                // Sender metadata and attachment references stay outside prompt text.
+                QCOMPARE(body["text"].toString(), sends==2 ? QString() : QStringLiteral("test"));
                 if (sends==2) {
                     QCOMPARE(body["attachments"].toArray(),parts);
                     QCOMPARE(body["quoteMessageId"].toString(),QString("msg_first"));

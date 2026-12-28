@@ -1269,6 +1269,16 @@ QPushButton *makeHeaderIconButton(LineIconKind kind, const QString &tooltip,
   return button;
 }
 
+// Match the icon and title insets of the session rows, including app zoom.
+void sizeStudioHeader(QWidget* header, QLabel* monitor, QPushButton* refresh) {
+  header->layout()->setContentsMargins(UiZoom::s(20), UiZoom::s(12), UiZoom::s(14), UiZoom::s(12));
+  header->layout()->setSpacing(UiZoom::s(12));
+  monitor->setFixedSize(UiZoom::s(36), UiZoom::s(36));
+  const auto icon = makeLineIcon(LineIconKind::Screen, UiPalette::resolveColor(QColor("#1677d2")));
+  monitor->setPixmap(icon.pixmap(QSize(UiZoom::s(29), UiZoom::s(29)), monitor->devicePixelRatioF()));
+  refresh->setIconSize(QSize(UiZoom::s(18), UiZoom::s(18)));
+}
+
 // 附件右键菜单统一图标色（与聊天头部图标一致）。
 const QColor kMenuIconColor(QStringLiteral("#525252"));
 
@@ -2247,11 +2257,11 @@ void MainWindow::buildUi() {
 
   // 会话栏不再展示手动搜索，联系人和消息检索统一由 AI 助手完成。
   // 暂保留内部搜索对象供迁移期兼容旧回调，但不展示也不绑定快捷键。
-  auto *conversationToolbar = new QWidget(conversationPane);
-  conversationToolbar->setObjectName(QStringLiteral("conversationToolbar"));
+  conversationToolbar_ = new QWidget(conversationPane);
+  conversationToolbar_->setObjectName(QStringLiteral("conversationToolbar"));
   // The following one-pixel divider completes the same height as chatHeader.
-  conversationToolbar->setFixedHeight(UiZoom::s(44) - 1);
-  auto *conversationHeader = new QHBoxLayout(conversationToolbar);
+  conversationToolbar_->setFixedHeight(UiZoom::s(44) - 1);
+  auto *conversationHeader = new QHBoxLayout(conversationToolbar_);
   conversationHeader->setContentsMargins(0, 0, UiZoom::s(16), 0);
   conversationHeader->setSpacing(8);
   navSearchInput_ = new QLineEdit(conversationPane);
@@ -2262,7 +2272,7 @@ void MainWindow::buildUi() {
       makeLineIcon(LineIconKind::Search, UiPalette::resolveColor(QColor(QStringLiteral("#a3a3a3")))),
       QLineEdit::LeadingPosition);
   navSearchInput_->hide();
-  addContactButton_ = new QPushButton(conversationToolbar);
+  addContactButton_ = new QPushButton(conversationToolbar_);
   addContactButton_->setObjectName(QStringLiteral("addConversationButton"));
   addContactButton_->setIcon(
       makeLineIcon(LineIconKind::Add, UiPalette::resolveColor(QColor(QStringLiteral("#525252")))));
@@ -2274,24 +2284,13 @@ void MainWindow::buildUi() {
   addContactButton_->setCursor(Qt::PointingHandCursor);
   // 列表入口始终查当前账号，未选择好友或打开群聊时也能使用。
   myComputerButton_ = makeHeaderIconButton(
-      LineIconKind::Screen, QStringLiteral("我的电脑"), conversationToolbar);
+      LineIconKind::Screen, QStringLiteral("我的电脑"), conversationToolbar_);
   myComputerButton_->setObjectName(QStringLiteral("myComputerButton"));
   myComputerButton_->setAccessibleName(QStringLiteral("我的电脑"));
   connect(myComputerButton_, &QPushButton::clicked, this, [this] {
     requestRemoteDesktop(app_.chatState().ownerUserId());
   });
-  // The device directory shares the ordinary toolbar and divider. Its
-  // eliding title also supplies the flexible space in the recent list.
-  studioHeading_ = new ChatTitleLabel(conversationToolbar);
-  studioHeading_->setObjectName(QStringLiteral("conversationSectionTitle"));
-  studioHeading_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-  studioHeading_->setContentsMargins(UiZoom::s(16), 0, 0, 0);
-  conversationHeader->addWidget(studioHeading_, 1);
-  studioRefresh_ = makeHeaderIconButton(LineIconKind::Refresh, tr("刷新会话"), conversationToolbar);
-  studioRefresh_->setObjectName("studioRefresh");
-  studioRefresh_->setAccessibleName(studioRefresh_->toolTip());
-  conversationHeader->addWidget(studioRefresh_);
-  studioRefresh_->hide();
+  conversationHeader->addStretch(1);
   conversationHeader->addWidget(myComputerButton_, 0);
   conversationHeader->addWidget(addContactButton_, 0);
 
@@ -2304,7 +2303,38 @@ void MainWindow::buildUi() {
   conversationList_->setItemDelegate(
       new ConversationListDelegate(conversationList_));
 
-  conversationLayout->addWidget(conversationToolbar);
+  conversationLayout->addWidget(conversationToolbar_);
+
+  // The device identity and sync state form one header above the common
+  // divider. The ordinary IM toolbar stays intact when switching back.
+  studioHeader_ = new QWidget(conversationPane);
+  studioHeader_->setObjectName("studioDirectoryHeader");
+  auto* identity = new QHBoxLayout(studioHeader_);
+  studioMonitor_ = new QLabel(studioHeader_);
+  studioMonitor_->setObjectName("studioDirectoryIcon");
+  studioMonitor_->setAlignment(Qt::AlignCenter);
+  identity->addWidget(studioMonitor_);
+  auto* labels = new QVBoxLayout;
+  labels->setContentsMargins(0, 0, 0, 0);
+  labels->setSpacing(2);
+  studioHeading_ = new ChatTitleLabel(studioHeader_);
+  studioHeading_->setObjectName("studioDirectoryTitle");
+  studioHeading_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+  labels->addWidget(studioHeading_);
+  studioNotice_ = new QLabel(studioHeader_);
+  studioNotice_->setObjectName("studioDirectoryStatus");
+  studioNotice_->setTextFormat(Qt::PlainText);
+  studioNotice_->setWordWrap(true);
+  studioNotice_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+  labels->addWidget(studioNotice_);
+  identity->addLayout(labels, 1);
+  studioRefresh_ = makeHeaderIconButton(LineIconKind::Refresh, tr("刷新会话"), studioHeader_);
+  studioRefresh_->setObjectName("studioRefresh");
+  studioRefresh_->setAccessibleName(studioRefresh_->toolTip());
+  identity->addWidget(studioRefresh_);
+  sizeStudioHeader(studioHeader_, studioMonitor_, studioRefresh_);
+  studioHeader_->hide();
+  conversationLayout->addWidget(studioHeader_);
   auto *conversationHeaderDivider = new QFrame(conversationPane);
   conversationHeaderDivider->setObjectName(QStringLiteral("conversationHeaderDivider"));
   conversationHeaderDivider->setFixedHeight(1);
@@ -2316,10 +2346,6 @@ void MainWindow::buildUi() {
   studioPanel_ = new QWidget(conversationPane);
   auto* studioLayout = new QVBoxLayout(studioPanel_);
   studioLayout->setContentsMargins(8, 8, 8, 8);
-  studioNotice_ = new QLabel(studioPanel_);
-  studioNotice_->setTextFormat(Qt::PlainText);
-  studioNotice_->setWordWrap(true);
-  studioLayout->addWidget(studioNotice_);
   studioList_ = new QListWidget(studioPanel_);
   studioList_->setObjectName("studioList");
   studioList_->setFrameShape(QFrame::NoFrame);
@@ -3459,11 +3485,21 @@ void MainWindow::applyStyle() {
         }
         #conversationToolbar {background:#f5f5f5;}
         #conversationHeaderDivider {background:#dedede;border:0;}
-        #conversationSectionTitle {
-            color: #171717;
-            font-size: @title;
-            font-weight: 600;
+        #studioDirectoryHeader { background: #fafafa; }
+        #studioDirectoryIcon { background: #e4f0ff; border-radius: 10px; }
+        #studioDirectoryTitle { color: #171717; font-size: @body; font-weight: 600; }
+        #studioDirectoryStatus { color: #737373; font-size: @metadata; }
+        QPushButton#studioRefresh {
+            min-width: 30px; max-width: 30px;
+            min-height: 30px; max-height: 30px;
+            border: 1px solid #e5e5e5;
+            border-radius: 15px;
+            background: #ffffff;
+            padding: 0;
         }
+        QPushButton#studioRefresh:hover { background: #ededed; }
+        QPushButton#studioRefresh:pressed { background: #dedede; }
+        QPushButton#studioRefresh:focus { border-color: #60a5fa; }
         #friendRequestsButton {
             min-height: 30px;
             border: 1px solid #dedede;
@@ -8440,10 +8476,11 @@ void MainWindow::sendCurrentText() {
   if (peerId.isEmpty())
     return;
   QString text = messageEditor_->toPlainText();
-  text.remove(QChar(0xFFFC)); // 去掉内联图片/文件的对象替换占位符
-  text = text.trimmed();
   const QList<ComposerAttachment> attachments = collectComposerAttachments();
-  if (text.isEmpty() && attachments.isEmpty())
+  // Keep the user's Studio whitespace, including indentation and blank lines.
+  if (!studioMode_ || !attachments.isEmpty()) text.remove(QChar(0xFFFC));
+  if (!studioMode_) text = text.trimmed();
+  if (text.trimmed().isEmpty() && attachments.isEmpty())
     return;
 
   if (studioMode_) {
@@ -8605,11 +8642,12 @@ void MainWindow::applyScaledFixedGeometry() {
     header->setFixedHeight(UiZoom::s(44));
     sizeChatHeader(static_cast<QGridLayout *>(header->layout()));
   }
-  if (auto *toolbar = findChild<QWidget *>(QStringLiteral("conversationToolbar"))) {
-    toolbar->setFixedHeight(UiZoom::s(44) - 1);
-    toolbar->layout()->setContentsMargins(0, 0, UiZoom::s(16), 0);
-    if (studioHeading_) studioHeading_->setContentsMargins(UiZoom::s(16), 0, 0, 0);
+  if (conversationToolbar_) {
+    conversationToolbar_->setFixedHeight(UiZoom::s(44) - 1);
+    conversationToolbar_->layout()->setContentsMargins(0, 0, UiZoom::s(16), 0);
   }
+  if (studioHeader_)
+    sizeStudioHeader(studioHeader_, studioMonitor_, studioRefresh_);
   // Both pages can stay alive across zoom changes. Scale even hidden headers
   // so switching devices cannot shift the divider by a pixel.
   const int headerHeight = CreatorSurface::headerHeight();
@@ -9694,9 +9732,8 @@ void MainWindow::saveStudioDraft() {
 }
 void MainWindow::setStudioDirectoryVisible(bool visible) {
   conversationList_->setVisible(!visible);
-  myComputerButton_->setVisible(!visible);
-  addContactButton_->setVisible(!visible);
-  studioRefresh_->setVisible(visible);
+  conversationToolbar_->setVisible(!visible);
+  studioHeader_->setVisible(visible);
   studioPanel_->setVisible(visible);
   if (!visible) {
     studioHeading_->clear();
@@ -9770,11 +9807,16 @@ void MainWindow::updateStudio() {
                                         maiChatNicknameProvider_ ? maiChatNicknameProvider_() : QString());
   studioHeading_->setText(name);
   studioHeading_->setToolTip(name);
-  studioNotice_->setText(studio_->notice());
-  studioNotice_->setVisible(!studio_->notice().isEmpty());
+  const auto entries = studio_->entries();
+  const auto notice = studio_->notice();
+  const bool offline = studio_->showingOfflineDirectory();
+  const auto count = tr("%1 个会话").arg(entries.size());
+  const auto summary = offline ? tr("离线 · %1").arg(count) : count;
+  studioNotice_->setText(notice.isEmpty() ? summary : notice);
+  studioNotice_->setToolTip(offline ? tr("工作站离线，显示上次同步的会话") : QString());
   const auto scroll = studioList_->verticalScrollBar()->value();
   studioList_->clear();
-  for (const auto& item : studio_->entries()) {
+  for (const auto& item : entries) {
     auto* row = new QListWidgetItem(studioList_);
     row->setData(Qt::UserRole,item.key);
     row->setData(Qt::AccessibleTextRole, item.title + " " + item.detail);

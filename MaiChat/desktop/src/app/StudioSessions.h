@@ -47,6 +47,8 @@ class StudioSessions final : public QObject {
     QList<Recent> recent() const;
     int unread() const;
     QString notice() const { return notice_; }
+    // Derive presentation from authorization, independently of transient errors.
+    bool showingOfflineDirectory() const { return listed(device_) && !active(device_); }
     struct Friend {
         QString device, im, name, platform;
         int unread = 0;

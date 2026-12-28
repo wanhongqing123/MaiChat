@@ -330,6 +330,7 @@ private slots:
     void storageSummaryProtectsWorkspace();
     void studioSessionsUseOrdinaryComposer();
     void studioDirectoryFromServer();
+    void studioDirectoryHeaderShowsDeviceAndSyncState();
     void studioPublicHistory();
     void studioMaiIMUsesInstalledRouteAndAck();
     void ordinaryImDividersUseTheCommonRowPolicy();
@@ -672,7 +673,7 @@ void MainWindowLayoutTest::studioMaiIMUsesInstalledRouteAndAck() {
     QVERIFY(studio.send("lost-response", {}, false).isEmpty());
     QCOMPARE(sends, sentBefore + 1);
     QCOMPARE(studio.messages().last().status, RemoteIMMessageStatus::Pending);
-    QVERIFY(studio.messages().last().text.contains("发送结果未知"));
+    QCOMPARE(studio.messages().last().text,QStringLiteral("lost-response"));
     QCOMPARE(delayed.size(), 2);
     incoming = delayed;
     QTRY_COMPARE_WITH_TIMEOUT(acked, 8, 8000);
@@ -877,6 +878,82 @@ void MainWindowLayoutTest::studioDirectoryFromServer() {
     QVERIFY(studio.friends({}).isEmpty());
 }
 
+void MainWindowLayoutTest::studioDirectoryHeaderShowsDeviceAndSyncState() {
+    const auto owner=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QString nickname=QStringLiteral("设计工作室");
+    const QString computer=QStringLiteral("U-0GTEST-105-Office-Workstation");
+    auto client=std::make_unique<StudioFixture>();
+    auto* fixture=client.get();
+    RemoteIMApplication app("local-owner",std::move(client));
+    app.connectToService(123456,"local-only");
+    MainWindow window(app);
+    window.resize(1120,760);
+    window.setMaiChatAccountIdProvider([owner]{return owner;});
+    window.setMaiChatNicknameProvider([nickname]{return nickname;});
+    auto* studio=window.findChild<StudioSessions*>();
+    QVERIFY(studio);
+    int requests=0;
+    studio->setRelay([&](QString path,QJsonObject,auto done) {
+        if (path!="directory") { done(404,QJsonObject{}); return; }
+        QJsonObject entry{{"deviceId","mac1"},{"imUserId","ms_mac"},{"deviceName",computer},
+            {"platform","mac"},{"revision",++requests},{"titles",QJsonObject{
+                {"one","项目计划"},{"two","设计评审"},{"three","版本发布"}}}};
+        done(200,QJsonObject{{"ownerId",owner},{"studios",QJsonArray{entry}}});
+    });
+    window.setStudioDevicesProvider([owner](auto reply){
+        reply(QJsonObject{{"app_id","maistudio"},{"owner_id",owner},{"human","local-owner"},
+                          {"devices",QJsonArray{}}},QString());
+    });
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    window.findChild<QPushButton*>("contactsNavButton")->click();
+    auto* directory=window.findChild<QListWidget*>("contactsList");
+    auto* sessions=window.findChild<QListWidget*>("studioList");
+    QVERIFY(directory && sessions);
+    QTRY_COMPARE(directory->count(),1);
+    QTest::mouseClick(directory->viewport(),Qt::LeftButton,Qt::NoModifier,
+                      directory->visualItemRect(directory->item(0)).center());
+    QTRY_VERIFY(sessions->isVisible());
+    QTRY_COMPARE(sessions->count(),3);
+    const auto capture=qEnvironmentVariable("MAICHAT_STUDIO_CAPTURE");
+    QTest::qWait(180);
+    if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/offline.png"));
+    auto* header=window.findChild<QWidget*>("studioDirectoryHeader");
+    auto* title=window.findChild<QLabel*>("studioDirectoryTitle");
+    auto* status=window.findChild<QLabel*>("studioDirectoryStatus");
+    auto* refresh=window.findChild<QPushButton*>("studioRefresh");
+    QVERIFY(header && title && status && refresh);
+    QVERIFY(header->isVisible() && header->isAncestorOf(refresh) && header->isAncestorOf(status));
+    QCOMPARE(title->toolTip(),nickname+" · "+computer);
+    QCOMPARE(status->text(),QStringLiteral("离线 · 3 个会话"));
+    QVERIFY(status->toolTip().contains("上次同步"));
+    QVERIFY(status->fontMetrics().height()<title->fontMetrics().height());
+    QVERIFY(status->mapTo(header,QPoint()).y()>=title->mapTo(header,QPoint()).y()+title->height());
+    QVERIFY(!refresh->accessibleName().isEmpty());
+    auto* pane=window.findChild<QWidget*>("conversationPane");
+    QVERIFY(pane);
+    // Long host names may elide, but must not push out the refresh action.
+    if (!capture.isEmpty())
+        QVERIFY(pane->grab(QRect(0,0,pane->width(),header->height()+UiZoom::s(220))).save(capture+"/directory.png"));
+    pane->setFixedWidth(UiZoom::s(220));
+    QTest::qWait(100);
+    QVERIFY(header->rect().contains(refresh->geometry()));
+    QVERIFY(status->fontMetrics().horizontalAdvance(status->text()) <= status->width());
+    QVERIFY(title->width()>0 && title->geometry().right()<refresh->geometry().left());
+    if (!capture.isEmpty()) QVERIFY(header->grab().save(capture+"/narrow.png"));
+    const int previous=requests;
+    QTest::mouseClick(refresh,Qt::LeftButton);
+    QTRY_VERIFY(requests>previous);
+    QVERIFY(fixture->last.isEmpty());
+    window.findChild<QPushButton*>("messagesNavButton")->click();
+    QTRY_VERIFY(!header->isVisible());
+    QVERIFY(window.findChild<QListWidget*>("conversationList")->isVisible());
+    QVERIFY(window.findChild<QPushButton*>("addConversationButton")->isVisible());
+    auto* toolbar=window.findChild<QWidget*>("conversationToolbar");
+    QVERIFY(toolbar && toolbar->isVisible());
+    QCOMPARE(toolbar->height()+1,window.findChild<QWidget*>("chatHeader")->height());
+}
+
 void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());
@@ -1005,8 +1082,8 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         QCOMPARE(tints.size(),6);
         QVERIFY(!window.findChild<QAbstractButton*>("studioBack"));
         QVERIFY(window.findChild<QPushButton*>("studioRefresh")->isVisible());
-        QCOMPARE(window.findChild<QWidget*>("conversationToolbar")->height() + 1,
-                 window.findChild<QWidget*>("chatHeader")->height());
+        QVERIFY(!window.findChild<QWidget*>("conversationToolbar")->isVisible());
+        QCOMPARE(window.findChild<QLabel*>("studioDirectoryStatus")->text(),QStringLiteral("6 个会话"));
         shot("sessions");
         choose("fixture");
         QVERIFY(editor->isVisible());
@@ -1168,6 +1245,12 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
             QCOMPARE(editor->toPlainText(), QStringLiteral("Windows 草稿"));
             QCOMPARE(studio->draft().value("text").toString(), QStringLiteral("Windows 草稿"));
             QVERIFY(app.chatState().messagesWith("friend").isEmpty());
+            // Preserve deliberate line breaks, indentation, and literal status words.
+            const auto original = QStringLiteral("  first line\n    请在电脑审批\n  ");
+            editor->setPlainText(original);
+            send->click();
+            QCOMPARE(fixture->last["text"].toString(),original);
+            QCOMPARE(studio->messages().last().text,original);
             click("messagesNavButton");
             QCOMPARE(menu->actions().size(), definitions.size());
             status->trigger();
@@ -1177,8 +1260,20 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         editor->setPlainText("整理本周进度，列出两个重点。");
         send->click();
         QCOMPARE(fixture->last["kind"].toString(),"input");
+        QCOMPARE(fixture->last["from"].toObject().value("device").toString(),QStringLiteral("owner"));
+        QCOMPARE(fixture->last["from"].toObject().value("session").toString(),QStringLiteral("inbox"));
         const auto id=fixture->last["id"].toString();
+        QCOMPARE(fixture->last["text"].toString(),QStringLiteral("整理本周进度，列出两个重点。"));
         fixture->receive("receipt","fixture","已收到",id);
+        // These are display hints, never part of the user's Markdown or copy text.
+        fixture->receive("progress","fixture",R"({"state":"approval"})",id);
+        shot("approval");
+        QCOMPARE(studio->messages().first().text, QStringLiteral("整理本周进度，列出两个重点。"));
+        auto* sentBody=window.findChild<MarkdownLabel*>("messageMarkdownView");
+        QVERIFY(sentBody);
+        QCOMPARE(sentBody->markdown(),fixture->last["text"].toString());
+        fixture->receive("progress","fixture",R"({"state":"question"})",id);
+        QCOMPARE(studio->messages().first().text,fixture->last["text"].toString());
         fixture->receive("progress","fixture",R"({"state":"running"})",id);
         QCOMPARE(studio->messages().first().text, QStringLiteral("整理本周进度，列出两个重点。"));
         fixture->receive("result","fixture","手机回包","phone-only");
