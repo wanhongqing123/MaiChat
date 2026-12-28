@@ -30,11 +30,12 @@ function createStudio({ db, now, sdkAppId, imSecret, ipHash, validBase64Url32, m
   const authority = require('./studio-authority').createStudioAuthority({db,now,roster:owner=>roster(owner),mock});
   const roster = owner => db.prepare(`SELECT device AS device_id, name AS device_name,
     platform, im AS im_user_id, expires, transport, grant_id FROM studio_devices
-    WHERE owner=? AND app=? AND expires>? ORDER BY device`).all(owner, app, now());
+    WHERE owner=? AND app=? AND revoked_at IS NULL AND expires>? ORDER BY device`).all(owner, app, now());
   const pending = new Set();
 
   async function request(b, ip) {
-    if ((b.maiim_required!==undefined && typeof b.maiim_required!=='boolean') ||
+    if ((b.keep_login!==undefined && typeof b.keep_login!=='boolean') ||
+        (b.keep_login && b.maiim_version!==1) || (b.maiim_required!==undefined && typeof b.maiim_required!=='boolean') ||
         (b.maiim_required && b.maiim_version!==1)) return bad();
     if ((b.maiim_version !== undefined && b.maiim_version !== 1) || !validBase64Url32(b.code_challenge) || !['mac','windows','linux'].includes(b.platform) ||
         typeof b.device_name !== 'string' || !b.device_name.trim() ||
@@ -50,11 +51,11 @@ function createStudio({ db, now, sdkAppId, imSecret, ipHash, validBase64Url32, m
     return db.transaction(() => {
       db.prepare('DELETE FROM studio_requests WHERE expires<?').run(now() - 86400000);
       if (limited()) return json(429, { error: 'Please wait before retrying' });
-      db.prepare(`INSERT INTO studio_requests(id,app,device,name,platform,challenge,code,state,ip_hash,created,expires,maiim_version,maiim_required)
-        VALUES(?,?,?,?,?,?,?,'pending',?,?,?,?,?)`).run(id,app,b.device_id,b.device_name.trim(),
-        b.platform,b.code_challenge,code,hash,now(),now()+120000,b.maiim_version||0,Number(b.maiim_required===true));
+      db.prepare(`INSERT INTO studio_requests(id,app,device,name,platform,challenge,code,state,ip_hash,created,expires,maiim_version,maiim_required,keep_login)
+        VALUES(?,?,?,?,?,?,?,'pending',?,?,?,?,?,?)`).run(id,app,b.device_id,b.device_name.trim(),
+        b.platform,b.code_challenge,code,hash,now(),now()+120000,b.maiim_version||0,Number(b.maiim_required===true),Number(b.keep_login===true));
       return json(200, { request_id: id, display_code: code, expires_in: 120,
-        ...(b.maiim_version===1?{maiim_version:1}:{}),
+        ...(b.maiim_version===1?{maiim_version:1}:{}),...(b.keep_login?{keep_login:true}:{}),
         qr_png_base64: png.toString('base64') });
     }).immediate();
   }
@@ -71,7 +72,7 @@ function createStudio({ db, now, sdkAppId, imSecret, ipHash, validBase64Url32, m
       db.prepare(`UPDATE studio_requests SET scanner=?,state='scanned' WHERE id=? AND state='pending'`)
         .run(session.id,id);
       return json(200, { app_id: app, device_id: row.device, device_name: row.name,
-        platform: row.platform, ...(row.maiim_version===1?{maiim_version:1}:{}), display_code: row.code, status: row.state === 'prepared' ? 'approved' : lookup.get(id).state,
+        platform: row.platform, ...(row.keep_login?{keep_login:true}:{}), ...(row.maiim_version===1?{maiim_version:1}:{}), display_code: row.code, status: row.state === 'prepared' ? 'approved' : lookup.get(id).state,
         expires_in: Math.ceil((row.expires-now())/1000) });
     }
     if (!row.scanner || row.code !== b.display_code) return forbidden();
@@ -151,24 +152,68 @@ function createStudio({ db, now, sdkAppId, imSecret, ipHash, validBase64Url32, m
       const issued = Math.floor(now() / 1000);
       const expires = (issued + lifetime) * 1000;
       const native = current.maiim_version===1 ? authority.issue() : null;
+      const refresh = native && current.keep_login ? authority.renewal() : null;
       const transport = native ? 'maiim' : 'tencent';
       // Grant identity is public routing metadata, distinct from the actual credential.
       const generation=randomUUID();
       const credentials = native ? {transport,token:native.token,nickname:user.nickname||'',
         delivery_version:2,grant_id:generation} :
         {sdkAppId,sig:mock?'mock-only':createUserSig(sdkAppId,self,imSecret,issued,lifetime),...(mock?{mock:true}:{})};
-      db.prepare(`UPDATE studio_devices SET name=?,platform=?,expires=?,transport=?,token_hash=?,grant_id=?
-        WHERE owner=? AND app=? AND device=?`).run(row.name,row.platform,expires,transport,native?.digest||null,generation,user.id,app,row.device);
+      db.prepare(`UPDATE studio_devices SET name=?,platform=?,expires=?,transport=?,token_hash=?,grant_id=?,renew_hash=?,issued_until=?,revoked_at=NULL
+        WHERE owner=? AND app=? AND device=?`).run(row.name,row.platform,expires,transport,native?.digest||null,generation,refresh?.digest||null,native?expires:null,user.id,app,row.device);
       db.prepare("UPDATE studio_requests SET state='consumed' WHERE id=?").run(row.id);
       if (native) credentials.grants=authority.grants(roster(user.id),row.device);
       const peers = Object.fromEntries(roster(user.id).filter(d => d.device_id !== row.device && d.transport===transport)
         .map(d => [d.device_id, d.im_user_id]));
       return json(200, { app_id: app, device_id: row.device, owner_id: user.account_id,
+        ...(refresh ? {keep_login:true,refresh_token:refresh.token}:{}),
         im: { ...credentials, self, human: user.im_user_id, peers, expires } });
     }).immediate();
   }
 
-  const handle=async (method,path,b,ip,session)=>{
+  // Renewal rotates only the short access token; recovering after a lost
+  // response keeps the public grant, session address and existing ACK scope.
+  const revoke=db.prepare(`UPDATE studio_devices SET revoked_at=?,expires=0,token_hash=NULL,renew_hash=NULL
+    WHERE owner=? AND app=? AND device=? AND grant_id=? AND revoked_at IS NULL`);
+  const manage=db.transaction((path,b,session,bearer)=>{
+    if (b.app_id!==app || !validID(b.device_id) || !validID(b.owner_id) || !validID(b.grant_id)) return bad();
+    const reject=()=>json(401,{error:'Studio login expired'});
+    if (path==='revoke') {
+      if (!session) return reject();
+      if (!mobile.has(session.device_slot) || session.account_id!==b.owner_id) return forbidden();
+      return revoke.run(now(),session.user_id,app,b.device_id,b.grant_id).changes
+        ? json(200,{ok:true}) : json(409,{error:'Studio grant changed'});
+    }
+    const d=authority.resume(bearer);
+    if (!d) return reject();
+    if (d.account_id!==b.owner_id || d.device!==b.device_id || d.grant_id!==b.grant_id) return forbidden();
+    if (path==='logout') {
+      revoke.run(now(),d.owner,app,d.device,d.grant_id);
+      return json(200,{ok:true});
+    }
+    const access=authority.issue(),expires=now()+lifetime*1000;
+    db.prepare(`UPDATE studio_devices SET token_hash=?,expires=?,issued_until=?
+      WHERE owner=? AND app=? AND device=? AND grant_id=?`).run(access.digest,expires,expires,d.owner,app,d.device,d.grant_id);
+    const devices=roster(d.owner);
+    const peers=Object.fromEntries(devices.filter(x=>x.device_id!==d.device && x.transport==='maiim')
+      .map(x=>[x.device_id,x.im_user_id]));
+    return json(200,{app_id:app,device_id:d.device,owner_id:d.account_id,keep_login:true,
+      im:{transport:'maiim',token:access.token,expires,grant_id:d.grant_id,self:d.im,human:d.im_user_id,
+        delivery_version:2,nickname:d.nickname||'',grants:authority.grants(devices,d.device),peers}});
+  });
+
+  // This management list includes disconnected installations. It must
+  // never be merged into the active roster or used to route mail.
+  const logins=db.prepare(`SELECT device AS device_id,name AS device_name,platform,grant_id,expires
+    FROM studio_devices WHERE owner=? AND app=? AND transport='maiim' AND revoked_at IS NULL
+    AND renew_hash IS NOT NULL ORDER BY device`);
+  const handle=async (method,path,b,ip,session,bearer)=>{
+    if (method==='GET' && path==='logins') {
+      if (!session) return json(401,{error:'Authentication required'});
+      if (!mobile.has(session.device_slot)) return forbidden();
+      return json(200,{app_id:app,owner_id:session.account_id,logins:logins.all(session.user_id,app)});
+    }
+    if (method==='POST' && ['renew','logout','revoke'].includes(path)) return manage.immediate(path,b,session,bearer);
     if ((method === 'GET' && (path.startsWith('request/') || path === 'devices')) ||
         (method === 'POST' && ['approve','deny'].includes(path))) {
       if (!session) return json(401, { error: 'Authentication required' });

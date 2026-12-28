@@ -975,10 +975,15 @@ node --test account-model-keys.test.js service.test.js server.test.js
 - upload 仅提交附件元数据，返回 file_id、upload_url 和 upload_headers。客户端直传，发送前服务端核对对象长度和类型。download 仅对已收到该文件的授权端签发短期 read_url。单文件上限 20 MiB。生产入口使用私有云盘签名服务，独立前缀 `studio-mail/<account>/`，需要为该前缀配置私有访问和短期生命周期清理。正式启用前需同步更新签名服务和反向代理的请求体、频率限制。
 - 本地入口仍为 `node services/auth/studio-local.js 19111`。仅绑定回环，使用内存账号和模拟对象存储。测试令牌只保存在内存。SDK 和宿主接入说明见 [MaiIM SDK](../../MaiChat/MaiIM/README.md)。
 
+工作站可在 `POST /v1/auth/studio/request` 设置 `keep_login: true` 和 `maiim_version: 1`。申请和扫码信息回显选择。只有最终协商成 MaiIM 时，首次 claim 才额外返回顶层 keep_login 和 refresh_token。续期凭据由工作站保存在系统安全存储，服务只存摘要。没有凭据时沿用短期登录。
+
+- `POST /v1/auth/studio/renew` 和 `logout` 使用续期凭据作 Bearer，JSON 传 app_id=maistudio、owner_id、device_id、grant_id。renew 可在断网自然到期后恢复，返回原三项身份、keep_login 和完整 im，保留原 grant_id 和续期凭据，替换一小时访问令牌。并发时以最后一次签发为准，客户端需串行操作。logout 立即撤销两种令牌并返回 ok。
+- 手机用自己的登录调用 `GET /v1/auth/studio/logins` 可查包括断网设备的保持登录列表。用同样四字段调用 `POST /v1/auth/studio/revoke` 只撤销匹配的一代。管理列表不能用于发送。400 表示参数错误，401 表示登录无效，403 表示身份不符，409 表示授权已更换。网络故障或 5xx 可退避重试。
+
 Studio 的设备关系由 MaiChat 主账号授权目录管理。登录不调用腾讯好友接口，不要求主账号或其他工作站具有好友名额，也不会清理旧关系。
 接收端仍须核对当前主账号、设备身份、授权期限和实际发送方。单聊传输还受腾讯 IM 应用的好友关系检查配置影响，登录成功本身不能证明非好友单聊已开通。
 
-Studio 不领取 MaiChat access/refresh 会话，不挤占 mac/windows 名额。设备按主账号、应用和安装 ID 复用托管 IM 身份，授权一小时。首次导入较慢时 claim 返回 scanned，下次轮询再领取。授权到期后需重新扫码，桌面 peers 在领取时生成，不做自动续期、即时撤销或好友清理。多实例并行注册与外部 IM 操作失败后的补偿尚未做预发验证。
+Studio 不领取 MaiChat access/refresh 会话，不挤占 mac/windows 名额。设备按主账号、应用和安装 ID 复用托管 IM 身份，授权一小时。首次导入较慢时 claim 返回 scanned，下次轮询再领取。未选择保持登录或使用旧通道时，到期需重新扫码。多实例并行注册与外部 IM 操作失败后的补偿尚未做预发验证。
 
 手机从「扫一扫」确认后，每台已授权电脑在桌面和手机的好友列表各显示为一位「昵称 · 电脑名」好友。昵称来自扫码授权的主账号，可在 MaiChat「我的 → 个人资料 → 昵称」修改，未设置时显示公开账号 ID。电脑名由 MaiStudio 在申请扫码时提供。点选好友直接打开该电脑的会话目录。同名电脑按安装 ID 排序编号，名称不参与路由。使用腾讯 C2C 自定义数据的 `maistudio.session` v1 协议，`owner/inbox` 向设备的 `catalog` 查询目录，向实际会话发送 input。按真实发件人、设备、会话、replyTo 校验响应。历史、草稿与未读在当前终端按账号、电脑和会话保存，不保证离线补拉。实时进度只显示状态，审批和提问仍需在电脑处理。
 

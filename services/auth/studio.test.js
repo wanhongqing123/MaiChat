@@ -54,7 +54,7 @@ function fixture(t, options = {}) {
     assert.equal(r.statusCode,200);
     return r.body;
   }
-  return { call,login,scan,authorize,imports,advance:n=>{clock+=n;} };
+  return { db,call,login,scan,authorize,imports,advance:n=>{clock+=n;} };
 }
 
 test('isolated phone approves a single Studio installation without evicting Mac or sharing owners',async t=>{
@@ -485,4 +485,76 @@ test('fresh owner login reads an offline directory and the next QR grant receive
   assert.deepEqual(tasks.map(item=>item.frame),[frame]);
   await api(fresh.token,'ack',{ids:[tasks[0].id]});
   assert.deepEqual((await api(fresh.token,'poll')).body.messages,[]);
+});
+
+test('persistent Studio renews after offline expiry, rejects stale credentials and cannot cross installations',async t=>{
+  const {call,login,advance,db}=fixture(t);
+  const phone=await login();
+  async function pair() {
+    const {start,poll}=proof('workstation');
+    const response=await call('studio/request',{...start,maiim_version:1,maiim_required:true,keep_login:true});
+    assert.equal(response.body.keep_login,true);
+    const {request_id,display_code}=response.body;
+    const scanned=await call('studio/request/'+request_id,null,phone);
+    assert.equal(scanned.body.keep_login,true);
+    await call('studio/approve',{request_id,display_code,maiim_version:1},phone);
+    const r=await call('studio/claim',{...poll,request_id});
+    assert.equal(r.statusCode,200);
+    assert.ok(/^msr1_[A-Za-z0-9_-]{43}$/.test(r.body.refresh_token));
+    return r.body;
+  }
+  const first=await pair();
+  const binding={app_id:'maistudio',owner_id:first.owner_id,device_id:first.device_id,grant_id:first.im.grant_id};
+  const renew=(token,body=binding)=>call('studio/renew',body,token);
+  assert.equal((await renew(first.im.token)).statusCode,401);
+  for(const key of ['owner_id','device_id','grant_id'])
+    assert.equal((await renew(first.refresh_token,{...binding,[key]:'wrong'})).statusCode,403);
+  advance(30000);
+  const live=await renew(first.refresh_token);
+  assert.equal(live.statusCode,200);
+  assert.equal(live.body.im.grant_id,first.im.grant_id);
+  assert.ok(live.body.im.expires>first.im.expires && live.body.im.token!==first.im.token);
+  assert.ok(!live.body.refresh_token);
+  const roster=token=>call('studio/maiim/roster',{},token);
+  assert.equal((await roster(first.im.token)).statusCode,401);
+  assert.equal((await roster(first.refresh_token)).statusCode,401);
+  advance(3700000);
+  assert.equal((await roster(live.body.im.token)).statusCode,401);
+  const offline=(await call('studio/logins',null,await login())).body.logins;
+  assert.deepEqual(offline.map(row=>row.grant_id),[binding.grant_id]);
+  assert.ok(!JSON.stringify(offline).includes(first.refresh_token));
+  const again=await renew(first.refresh_token);
+  assert.equal(again.statusCode,200);
+  assert.equal(again.body.im.self,first.im.self);
+  assert.equal((await roster(again.body.im.token)).statusCode,200);
+  assert.equal((await call('studio/logout',binding,first.refresh_token)).statusCode,200);
+  assert.equal((await roster(again.body.im.token)).statusCode,401);
+  assert.equal((await renew(first.refresh_token)).statusCode,401);
+  assert.equal(db.prepare('SELECT renew_hash FROM studio_devices').get().renew_hash,null);
+});
+
+test('persistent Studio grant rotation and owner revoke leave older clients short-lived',async t=>{
+  const {call,login,db}=fixture(t);
+  const phone=await login(),other=await login('13900000002');
+  const pair=async keep=>{
+    const {start,poll}=proof('desk');
+    const {request_id,display_code}=(await call('studio/request',{...start,maiim_version:1,...(keep?{keep_login:true}:{})})).body;
+    await call('studio/request/'+request_id,null,phone);
+    await call('studio/approve',{request_id,display_code,maiim_version:1},phone);
+    return (await call('studio/claim',{...poll,request_id})).body;
+  };
+  const args=r=>({app_id:r.app_id,owner_id:r.owner_id,device_id:r.device_id,grant_id:r.im.grant_id});
+  const legacy=await pair(false);
+  assert.ok(!legacy.keep_login && !legacy.refresh_token);
+  const old=await pair(true),fresh=await pair(true);
+  assert.equal((await call('studio/renew',args(old),old.refresh_token)).statusCode,401);
+  assert.equal((await call('studio/revoke',args(fresh),other)).statusCode,403);
+  assert.equal((await call('studio/revoke',args(old),phone)).statusCode,409);
+  assert.equal((await call('studio/revoke',args(fresh),phone)).statusCode,200);
+  assert.equal((await call('studio/renew',args(fresh),fresh.refresh_token)).statusCode,401);
+  assert.equal((await call('studio/maiim/roster',{},fresh.im.token)).statusCode,401);
+  const disabled=await pair(true);
+  db.prepare('UPDATE users SET disabled_at=? WHERE account_id=?').run(Date.now(),disabled.owner_id);
+  assert.equal((await call('studio/renew',args(disabled),disabled.refresh_token)).statusCode,401);
+  assert.equal((await call('studio/maiim/roster',{},disabled.im.token)).statusCode,401);
 });
