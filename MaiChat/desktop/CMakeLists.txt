@@ -2078,6 +2078,10 @@ add_executable(maichat_host_tools_test tests/MaiChatHostToolsTest.cpp)
 target_link_libraries(maichat_host_tools_test PRIVATE remote_im_desktop_app remote_im_core maiagent mai_context_regression_support Qt6::Test)
 
 add_executable(conversation_source_view_test tests/ConversationSourceViewTest.cpp)
+# Test the production terminal SVG without embedding the full font bundle.
+qt6_add_resources(conversation_source_view_test connector_test_icons
+    PREFIX "/maichat/icons" BASE "resources/icons/tabler"
+    FILES "resources/icons/tabler/terminal-2.svg")
 target_link_libraries(conversation_source_view_test PRIVATE maichat_conversation_presentation mai_sqlite Qt6::Test)
 add_test(NAME conversation_source_view_test COMMAND conversation_source_view_test)
 

@@ -364,6 +364,7 @@ private slots:
     void remoteModelFailureSurvivesNormalHistory();
     void remoteSteeringBindsToTheOriginalOwnerTurn();
     void remotePromptQueuesWhileOwnerIsBusy();
+    void remoteConnectorUsesOneCornerAction();
     void remoteStopFollowsMountedTurnAcrossRoomSwitch();
     void remotePanelSendsMoreBeforePriorReceiptAndStopsSeparately();
     void remotePromptCreatesScheduledTaskOnItsOwner();
@@ -2734,6 +2735,43 @@ void DesktopSessionSyncHostTest::remotePromptCreatesScheduledTaskOnItsOwner() {
     QCOMPARE(tasks.value().size(), std::size_t(1));
     QCOMPARE(QString::fromStdString(tasks.value().front().status), QStringLiteral("scheduled"));
     QCOMPARE(QString::fromStdString(tasks.value().front().instruction), QStringLiteral("检查桌面构建并总结"));
+}
+
+void DesktopSessionSyncHostTest::remoteConnectorUsesOneCornerAction() {
+    QTemporaryDir spool;
+    RemoteAgentPanel panel(nullptr, spool.filePath("outbox.json"));
+    panel.resize(800, 540);
+    QJsonObject sent;
+    setBusinessCommandHandler(panel, [&](const auto&, const QJsonObject& action, auto done) {
+        sent = action;
+        done({});
+    });
+    QJsonObject room{{"id","hcx_owned"},{"device_slot","windows"},{"login_session_id","owner-login"},
+                     {"online",true},{"busy",true},{"turnId","turn-1"}};
+    panel.openSession(room);
+    panel.show();
+    auto* editor = panel.findChild<QTextEdit*>("remoteAgentComposer");
+    auto* primary = panel.findChild<QPushButton*>("remoteAgentSendButton");
+    auto* left = panel.findChild<QPushButton*>("remoteAgentStopButton");
+    QVERIFY(editor && primary && left);
+    QVERIFY(!primary->isEnabled() && !left->isVisible());
+    const QJsonObject prompt{{"id","input-1"},{"role","user"},{"turnId","turn-1"},
+                             {"parts",QJsonArray{QJsonObject{{"id","p"},{"kind","text"},{"text","hello"}}}}};
+    panel.receivePayload(room, "event", {{"ok",true},{"messages",QJsonArray{prompt}}});
+    QTRY_COMPARE(primary->accessibleName(), QStringLiteral("停止当前任务"));
+    QVERIFY(!left->isVisible());
+    QVERIFY(primary->isVisible() && primary->isEnabled());
+    QVERIFY(primary->x() > editor->width()/2);
+    if (auto capture=qEnvironmentVariable("MAICHAT_ECHO_CAPTURE"); !capture.isEmpty())
+        QVERIFY(panel.grab().save(capture+"/remote-running.png"));
+    editor->setPlainText("保留草稿");
+    primary->click();
+    QCOMPARE(sent["action"].toString(), QString("stop"));
+    QCOMPARE(sent["turnId"].toString(), QString("turn-1"));
+    QCOMPARE(editor->toPlainText(), QStringLiteral("保留草稿"));
+    panel.receivePayload(room,"event",{{"ok",true},{"busy",false},{"turnId",""},{"messages",QJsonArray{}}});
+    QTRY_VERIFY(primary->accessibleName()!=QStringLiteral("停止当前任务"));
+    QVERIFY(primary->isEnabled() && !left->isVisible());
 }
 
 void DesktopSessionSyncHostTest::remoteStopFollowsMountedTurnAcrossRoomSwitch() {

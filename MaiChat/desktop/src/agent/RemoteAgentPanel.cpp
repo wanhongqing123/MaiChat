@@ -307,24 +307,6 @@ const QStringList& toolDetailFields() {
     return AgentToolDetailRow::fields();
 }
 
-QIcon actionIcon(bool stop, const QColor& color) {
-    QPixmap pixmap(48, 48);
-    pixmap.fill(Qt::transparent);
-    QPainter painter(&pixmap);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(QPen(color, 4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    if (stop) {
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(color);
-        painter.drawRoundedRect(QRectF(14, 14, 20, 20), 3, 3);
-    } else {
-        painter.drawLine(QPointF(24, 38), QPointF(24, 10));
-        painter.drawLine(QPointF(13, 21), QPointF(24, 10));
-        painter.drawLine(QPointF(35, 21), QPointF(24, 10));
-    }
-    return QIcon(pixmap);
-}
-
 class RemotePromptEdit final : public ComposerTextEdit {
 public:
     explicit RemotePromptEdit(QWidget* parent) : ComposerTextEdit(parent) {}
@@ -872,13 +854,7 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     runtime_->stop->setObjectName(QStringLiteral("remoteAgentStopButton"));
     runtime_->stop->setEnabled(false);
     runtime_->stop->hide();
-    runtime_->stop->setFixedSize(UiZoom::s(36), UiZoom::s(36));
-    runtime_->stop->setIconSize(QSize(UiZoom::s(18), UiZoom::s(18)));
-    runtime_->stop->setIcon(actionIcon(true, UiPalette::resolveColor(QColor(QStringLiteral("#c62828")))));
-    runtime_->stop->setToolTip(QStringLiteral("\u505c\u6b62\u5f53\u524d\u4efb\u52a1"));
-    runtime_->stop->setAccessibleName(runtime_->stop->toolTip());
-    UiPalette::setStyleSheet(runtime_->stop,
-        QStringLiteral("QPushButton{background:#f5f5f5;border:1px solid #d4d4d4;border-radius:18px;}"));
+    CreatorSurface::stop(runtime_->stop);
     runtime_->editor->setSecondaryLeadingAction(runtime_->stop);
     connect(runtime_->stop, &QPushButton::clicked, this, [this] {
         const QString turn = runtime_->session.value(QStringLiteral("turnId")).toString();
@@ -912,14 +888,15 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     connect(runtime_->recover, &QPushButton::clicked, this, [this] { recoverQueuedDraft(); });
     runtime_->send = new QPushButton(runtime_->editor);
     runtime_->send->setObjectName(QStringLiteral("remoteAgentSendButton"));
-    runtime_->send->setCursor(Qt::PointingHandCursor);
-    runtime_->send->setFixedSize(UiZoom::s(36), UiZoom::s(36));
-    runtime_->send->setIconSize(QSize(UiZoom::s(18), UiZoom::s(18)));
+    CreatorSurface::send(runtime_->send);
     runtime_->editor->setCornerAction(runtime_->send);
     auto* splitter = CreatorSurface::splitter(this, transcript, composer);
     splitter->setObjectName(QStringLiteral("remoteAgentMessageComposerSplitter"));
     layout->addWidget(splitter, 1);
-    connect(runtime_->send, &QPushButton::clicked, this, [this] { sendOrStop(); });
+    connect(runtime_->send, &QPushButton::clicked, this, [this] {
+        if (CreatorSurface::isCornerStop(runtime_->send)) runtime_->stop->click();
+        else sendOrStop();
+    });
     connect(runtime_->editor, &QTextEdit::textChanged, this, [this] {
         if (!runtime_->restoringDraft && !runtime_->session.isEmpty())
             runtime_->drafts.insert(sessionKey(runtime_->session), runtime_->editor->toPlainText());
@@ -3931,8 +3908,9 @@ void RemoteAgentPanel::updateThinking() {
     const bool stop = running && runtime_->session["busy"].toBool() && !turn.isEmpty() &&
         (promptVisible || restoredAnswer || !runtime_->questions.isEmpty() || !runtime_->permissionRows.isEmpty());
     runtime_->stop->setEnabled(stop);
-    runtime_->stop->setVisible(stop);
-    runtime_->editor->positionCornerAction();
+    const bool connector = runtime_->session["id"].toString().startsWith("hcx_");
+    runtime_->stop->setVisible(stop && !connector);
+    updateControls();
     const bool show = running && promptVisible && runtime_->questions.isEmpty() && runtime_->permissionRows.isEmpty();
     if (show && !runtime_->thinking) {
         const bool followedLatest = runtime_->view->isAtBottom();
@@ -4058,16 +4036,19 @@ void RemoteAgentPanel::updateControls() {
     updateSessionModelControls();
     runtime_->tasks->setEnabled(sessionTasksAvailable());
     const bool online = runtime_->session.value(QStringLiteral("online")).toBool();
-    runtime_->send->setText({});
-    runtime_->send->setIcon(actionIcon(false, QColor(Qt::white)));
-    runtime_->send->setToolTip(QStringLiteral("\u53d1\u9001\u5230\u6240\u5c5e\u8bbe\u5907"));
-    runtime_->send->setAccessibleName(runtime_->send->toolTip());
-    UiPalette::setStyleSheet(runtime_->send, UiZoom::scaleQss(
-        QStringLiteral("QPushButton#remoteAgentSendButton{background:#171717;border:none;border-radius:18px;padding:0;}"
-                       "QPushButton#remoteAgentSendButton:hover{background:#171717;}"
-                       "QPushButton#remoteAgentSendButton:disabled{background:#d4d4d4;}")));
-    runtime_->send->setEnabled(
-        online && (!runtime_->editor->toPlainText().trimmed().isEmpty() || !runtime_->attachments.isEmpty()));
+    const bool connector = runtime_->session["id"].toString().startsWith("hcx_");
+    const bool hasText = !runtime_->editor->toPlainText().trimmed().isEmpty();
+    // Replies to explicit questions retain the send action. Ordinary drafts
+    // survive an interrupt; Return still submits through the existing path.
+    const bool answering = !runtime_->questions.isEmpty() ||
+        runtime_->recoveredQuestions.contains(sessionKey(runtime_->session));
+    const bool cornerStop = connector && online && runtime_->stop->isEnabled() && !(answering && hasText);
+    CreatorSurface::setCornerStop(runtime_->send, cornerStop);
+    if (!cornerStop) {
+        runtime_->send->setToolTip(tr("发送到所属设备"));
+        runtime_->send->setAccessibleName(runtime_->send->toolTip());
+    }
+    runtime_->send->setEnabled(online && (cornerStop || hasText || !runtime_->attachments.isEmpty()));
     runtime_->commands->setEnabled(online);
     runtime_->editor->positionCornerAction();
     bool recovery = false;

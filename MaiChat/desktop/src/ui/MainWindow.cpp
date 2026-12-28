@@ -2050,7 +2050,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
   if (watched == commandButton_ && event->type() == QEvent::Enter) {
     showSlashCommandMenu();
   }
-  if (!studioMode_ && watched == commandButton_ && event->type() == QEvent::KeyPress) {
+  if (watched == commandButton_ && event->type() == QEvent::KeyPress) {
     const int key = static_cast<QKeyEvent *>(event)->key();
     if (key == Qt::Key_Space || key == Qt::Key_Return || key == Qt::Key_Enter) {
       showSlashCommandMenu();
@@ -2551,13 +2551,7 @@ void MainWindow::buildUi() {
   commandButton_->setCursor(Qt::PointingHandCursor);
   commandButton_->installEventFilter(this);
   connect(commandButton_, &QPushButton::clicked, this, [this] {
-    if (!studioMode_) return;
-    const auto current = displayedPeer();
-    const auto path = QFileDialog::getOpenFileName(this, tr("选择原图或文件"));
-    if (path.isEmpty() || !studioMode_ || current != displayedPeer()) return;
-    if (QStringList{"png","jpg","jpeg","gif","webp"}.contains(QFileInfo(path).suffix().toLower()))
-        insertComposerImageFile(path);
-    else insertComposerFile(path);
+    if (studioMode_) showSlashCommandMenu();
   });
   commandButton_->setFixedSize(UiZoom::s(30), UiZoom::s(30));
   UiZoom::setStyle(commandButton_, QStringLiteral(
@@ -2575,10 +2569,25 @@ void MainWindow::buildUi() {
         commandMenu_->addAction(definition.command.trimmed() +
                                 QStringLiteral("    ") + definition.label);
     action->setObjectName(definition.objectName);
+    action->setData(definition.command.trimmed());
     connect(
         action, &QAction::triggered, this,
         [this, command = definition.command] { sendSlashCommand(command); });
   }
+  studioSeparator_ = new QAction(commandMenu_);
+  studioSeparator_->setSeparator(true);
+  studioAttach_ = new QAction(tr("选择原图或文件…"), commandMenu_);
+  studioAttach_->setObjectName("studioAttachOriginal");
+  connect(studioAttach_, &QAction::triggered, this, [this] {
+    const auto current = commandMenu_->property("peerId").toString();
+    if (!studioMode_ || current.isEmpty() || current != displayedPeer()) return;
+    QPointer<MainWindow> owner(this);
+    const auto path = QFileDialog::getOpenFileName(this, tr("选择原图或文件"));
+    if (!owner || path.isEmpty() || !studioMode_ || current != displayedPeer()) return;
+    if (QStringList{"png","jpg","jpeg","gif","webp"}.contains(QFileInfo(path).suffix().toLower()))
+      insertComposerImageFile(path);
+    else insertComposerFile(path);
+  });
 
   pendingReplyBar_ = new QWidget(composer);
   pendingReplyBar_->setObjectName(QStringLiteral("pendingReplyBar"));
@@ -6377,6 +6386,9 @@ void MainWindow::updateConnectionIndicator() {
 void MainWindow::syncComposerPeer(const QString &peerId) {
   if (!messageEditor_ || composerPeerId_ == peerId)
     return;
+  // Opening a different conversation invalidates a previously shown menu.
+  commandMenu_->hide();
+  commandMenu_->setProperty("peerId", QString());
   QScopedValueRollback<bool> switching(restoringComposer_, true);
   if (!composerPeerId_.isEmpty() && !composerPeerId_.startsWith("studio/")) {
     ComposerDraft draft;
@@ -8634,8 +8646,29 @@ void MainWindow::updateComposerState() {
   sendButton_->setEnabled(hasPeer && (hasText || hasAttachments));
 }
 
+void MainWindow::setStudioCommands(bool enabled) {
+  commandMenu_->hide();
+  commandMenu_->setProperty("peerId", QString());
+  commandMenu_->removeAction(studioSeparator_);
+  commandMenu_->removeAction(studioAttach_);
+  // Studio v1 accepts ordinary input only. Keep control verbs disabled
+  // until a real command capability exists, never forward them as prompts.
+  for (auto* action : commandMenu_->actions()) {
+    const QString name = action->data().toString();
+    const bool available = !enabled || name == "/status" || name == "/help";
+    action->setEnabled(available);
+    action->setToolTip(available ? QString() : tr("当前工作站不支持此远端命令"));
+  }
+  commandMenu_->setToolTipsVisible(enabled);
+  if (enabled) {
+    commandMenu_->addAction(studioSeparator_);
+    commandMenu_->addAction(studioAttach_);
+  }
+  commandButton_->setAccessibleName(enabled ? tr("命令与附件") : tr("命令"));
+  commandButton_->setToolTip(enabled ? tr("命令与附件") : QString());
+}
+
 void MainWindow::showSlashCommandMenu() {
-  if (studioMode_) return;
   const QString peerId = displayedPeer();
   if (peerId.isEmpty() || !commandButton_->isEnabled() ||
       commandMenu_->isVisible())
@@ -8647,10 +8680,19 @@ void MainWindow::showSlashCommandMenu() {
 }
 
 void MainWindow::sendSlashCommand(const QString &command) {
-  if (studioMode_) return;
   const QString peerId = commandMenu_->property("peerId").toString();
   if (peerId.isEmpty() || peerId != displayedPeer())
     return;
+  if (studioMode_) {
+    if (command == "/status") {
+      const auto device = studio_->friendName(studio_->currentDevice(),
+          maiChatNicknameProvider_ ? maiChatNicknameProvider_() : QString());
+      showToast(tr("%1 · %2 · 本地消息 %3 条").arg(device, studio_->title()).arg(studio_->messages().size()), 14, 3500);
+    } else if (command == "/help") {
+      showToast(tr("工作站支持发送文字、原图和文件。远端控制命令暂不可用。"), 14, 4000);
+    }
+    return;
+  }
   QString text = command.trimmed();
   if (command.endsWith(QLatin1Char(' '))) {
     bool accepted = false;
@@ -8666,7 +8708,7 @@ void MainWindow::sendSlashCommand(const QString &command) {
     if (!arguments.isEmpty())
       text += QLatin1Char(' ') + arguments;
   }
-  if (peerId != displayedPeer())
+  if (studioMode_ || peerId != displayedPeer() || peerId != commandMenu_->property("peerId").toString())
     return;
   app_.sendText(text);
 }
@@ -9927,10 +9969,7 @@ void MainWindow::openStudio(const QString& device, const QString& recentKey) {
   studioMode_ = true;
   setStudioDirectoryVisible(!studioFromRecent_);
   remoteDesktopButton_->hide();
-  commandButton_->setIcon({});
-  commandButton_->setText("+");
-  commandButton_->setAccessibleName(tr("选择原图或文件"));
-  commandButton_->setToolTip(tr("选择原图或文件"));
+  setStudioCommands(true);
   contentStack_->setCurrentWidget(messagesPage_);
   if (studioFromRecent_) {
     if (studio_->select(recentKey, device)) {
@@ -9954,10 +9993,7 @@ void MainWindow::closeStudio() {
   studioFromRecent_ = false;
   setStudioDirectoryVisible(false);
   refreshContacts();
-  commandButton_->setText({});
-  commandButton_->setIcon(QIcon(":/maichat/icons/terminal-2.svg"));
-  commandButton_->setAccessibleName(tr("命令"));
-  commandButton_->setToolTip({});
+  setStudioCommands(false);
   remoteDesktopButton_->show();
   chatConversationStack_->setCurrentIndex(activeGroupId_.isEmpty() ? 0 : 1);
   refreshMessages();

@@ -216,6 +216,21 @@ void stop(QPushButton* button) {
         QStringLiteral("QPushButton{background:#f5f5f5;border:1px solid #d4d4d4;border-radius:18px;}"
                        "QPushButton:hover{background:#ededed;}")));
 }
+
+bool isCornerStop(const QPushButton* button) {
+    return button->property("cornerStop").toBool();
+}
+
+void setCornerStop(QPushButton* button, bool stopping) {
+    if (isCornerStop(button) == stopping) return;
+    // A receipt can change the action while the pointer is pressed.
+    // Never turn release of a pending send into a click on Stop.
+    button->setDown(false);
+    if (stopping) stop(button);
+    else send(button);
+    button->setProperty("cornerStop", stopping);
+}
+
 ComposerResizeSplitter* splitter(QWidget* parent, QWidget* conversationSurface, QWidget* composerHost) {
     auto* messageComposerSplitter = new ComposerResizeSplitter(parent);
     messageComposerSplitter->setChildrenCollapsible(false);

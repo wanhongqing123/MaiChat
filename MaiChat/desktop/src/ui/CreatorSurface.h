@@ -25,6 +25,10 @@ void position(QFrame* panel, QPushButton* anchor);
 void editor(ComposerTextEdit* editor);
 void send(QPushButton* button);
 void stop(QPushButton* button);
+// Connector rooms use one corner action. The editor's Return shortcut
+// remains a separate submit path for follow-ups during a running turn.
+void setCornerStop(QPushButton* button, bool stopping);
+bool isCornerStop(const QPushButton* button);
 void attach(QPushButton* button);
 ComposerResizeSplitter* splitter(QWidget* parent, QWidget* transcript, QWidget* composer);
 }  // namespace CreatorSurface

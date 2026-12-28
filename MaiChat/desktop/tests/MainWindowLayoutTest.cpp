@@ -946,15 +946,53 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
                 }
                 QFAIL("missing Studio recent row");
             };
+            auto* button=window.findChild<QPushButton*>("composerCommandButton");
+            auto* menu=window.findChild<QMenu*>("composerCommandMenu");
+            QVERIFY(button && menu);
+            auto* status=menu->findChild<QAction*>("slashCommandButton_status");
+            QVERIFY(status);
             openRecent("mac1");
             QCOMPARE(editor->toPlainText(), QStringLiteral("A 草稿"));
+            QVERIFY(button->text().isEmpty() && !button->icon().isNull());
+            button->click();
+            QTRY_VERIFY(menu->isVisible());
+            const auto definitions=slashCommandDefinitions();
+            for (int i=0; i<definitions.size(); ++i)
+                QCOMPARE(menu->actions().at(i)->objectName(), definitions.at(i).objectName);
+            QVERIFY(menu->findChild<QAction*>("studioAttachOriginal"));
+            if (!capture.isEmpty()) {
+                QTest::qWait(100);
+                QVERIFY(menu->grab().save(capture+"/studio-commands.png"));
+            }
+            menu->hide();
+            const auto previous=fixture->last;
             openRecent("win1");
+            status->trigger();
+            QCOMPARE(fixture->last, previous);
+            QVERIFY(app.chatState().messagesWith("friend").isEmpty());
             QCOMPARE(editor->toPlainText(), QStringLiteral("Windows 草稿"));
             QCOMPARE(studio->messages().last().text, QStringLiteral("处理结果"));
             if (!capture.isEmpty()) {
                 QTest::qWait(200);
                 QVERIFY(window.grab().save(capture+"/recent-two-devices.png"));
             }
+            button->setFocus();
+            QTest::keyClick(button, Qt::Key_Space);
+            QTRY_VERIFY(menu->isVisible());
+            QVERIFY(status->isEnabled());
+            QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, menu->actionGeometry(status).center());
+            QTRY_VERIFY(!menu->isVisible());
+            // v1 inputs are model text. A command must never become a prompt.
+            QCOMPARE(fixture->last, previous);
+            QVERIFY(!menu->findChild<QAction*>("slashCommandButton_interrupt")->isEnabled());
+            QVERIFY(!menu->findChild<QAction*>("slashCommandButton_clear")->isEnabled());
+            QCOMPARE(editor->toPlainText(), QStringLiteral("Windows 草稿"));
+            QCOMPARE(studio->draft().value("text").toString(), QStringLiteral("Windows 草稿"));
+            QVERIFY(app.chatState().messagesWith("friend").isEmpty());
+            click("messagesNavButton");
+            QCOMPARE(menu->actions().size(), definitions.size());
+            status->trigger();
+            QVERIFY(app.chatState().messagesWith("friend").isEmpty());
             break;
         }
         editor->setPlainText("整理本周进度，列出两个重点。");

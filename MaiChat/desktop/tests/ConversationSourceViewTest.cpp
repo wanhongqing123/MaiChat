@@ -981,6 +981,9 @@ void ConversationSourceViewTest::stopWaitsForPrompt() {
     view.resize(820, 560);
     view.show();
     view.setSource(source, {backend.toStdString(), "owner", "thread"});
+    if (backend == "host-codex") view.enableConnectorCommands({});
+    auto* terminal = view.findChild<QPushButton*>("connectorCommandButton");
+    QVERIFY(terminal && terminal->isVisible() && !terminal->icon().pixmap(terminal->iconSize()).isNull());
     auto* editor = view.findChild<ComposerTextEdit*>("conversationSourceComposer");
     auto* timeline = view.findChild<MarkdownView*>();
     QPushButton* stop = nullptr;
@@ -1011,6 +1014,9 @@ void ConversationSourceViewTest::stopWaitsForPrompt() {
         }
     } observer;
     observer.timeline = timeline;
+    auto* primary = view.findChild<QPushButton*>("conversationSourceSend");
+    QVERIFY(primary);
+    const bool connector = backend == "host-codex";
     stop->installEventFilter(&observer);
     const auto prompt = QStringLiteral("请检查最新一条消息。");
     editor->setPlainText(prompt);
@@ -1025,8 +1031,15 @@ void ConversationSourceViewTest::stopWaitsForPrompt() {
     const auto request = source->commands.back().requestId;
     source->emitEvent(MaiConversationActivity{"current", true});
     source->emitEvent(MaiConversationInputReceipt{request, "user"});
-    QTRY_VERIFY(stop->isVisible() && stop->isEnabled());
-    QVERIFY(observer.mountedAtShow);
+    if (connector) {
+        QTRY_COMPARE(primary->accessibleName(), QStringLiteral("停止当前任务"));
+        QVERIFY(primary->isVisible() && primary->isEnabled());
+        QVERIFY(!stop->isVisible());
+        QVERIFY(primary->x() > editor->width() / 2);
+    } else {
+        QTRY_VERIFY(stop->isVisible() && stop->isEnabled());
+        QVERIFY(observer.mountedAtShow);
+    }
     QVERIFY(timeline->isAtBottom());
     auto* preview = sourceRows(view).last();
     QVERIFY(preview->isVisible() && timeline->viewport()->rect().intersects(preview->geometry()));
@@ -1040,9 +1053,16 @@ void ConversationSourceViewTest::stopWaitsForPrompt() {
     source->emitEvent(message);
     QTRY_VERIFY(timeline->contains("creator-turn-notice"));
     QCOMPARE(sourceRows(view).size(), 15);
-    QVERIFY(stop->isVisible());
+    if (connector) {
+        editor->setPlainText("保留草稿");
+        primary->click();
+        QVERIFY(std::holds_alternative<MaiConversationInterrupt>(source->commands.back().body));
+        QCOMPARE(editor->toPlainText(), QStringLiteral("保留草稿"));
+    } else QVERIFY(stop->isVisible());
     source->emitEvent(MaiConversationTurnOutcome{"current", MaiConversationTurnState::Completed});
     QTRY_VERIFY(stop->isHidden() && !stop->isEnabled());
+    QTRY_COMPARE(primary->accessibleName(), QStringLiteral("发送消息"));
+    QCOMPARE(primary->isEnabled(),connector);
 }
 
 void ConversationSourceViewTest::runningInputEcho_data() {
@@ -1099,8 +1119,9 @@ void ConversationSourceViewTest::runningInputEcho() {
     QVERIFY(notice && notice->isVisible());
     source->emitEvent(MaiConversationInputTurn{request,"ongoing"});
     source->emitEvent(MaiConversationInputReceipt{request,"actual"});
-    QTRY_VERIFY(send->isEnabled());
-    QVERIFY(notice->isHidden());
+    // Stop is already enabled during a pending follow-up. Wait for admission.
+    QTRY_VERIFY(notice->isHidden());
+    QVERIFY(send->isEnabled());
     QCOMPARE(sourceRows(view).size(), qsizetype(2));
     QCOMPARE(preview->property("messageTimestamp").toString(), timestamp);
     QCOMPARE(editor->toPlainText(), prompt);
@@ -1164,8 +1185,15 @@ void ConversationSourceViewTest::connectorEchoesBeforeReceipt() {
     QTRY_COMPARE(sourceRows(view).front()->logicalMessageId(), QString("turn/user"));
     QCOMPARE(sourceRows(view).size(), qsizetype(1));
     QCOMPARE(editor->toPlainText(), QString("next draft"));
+    // Completion between press and release must not send the next draft.
+    QTRY_COMPARE(send->accessibleName(), QStringLiteral("停止当前任务"));
+    QTest::mousePress(send, Qt::LeftButton);
     source->emitEvent(MaiConversationTurnOutcome{"turn", MaiConversationTurnState::Completed});
-    QTRY_VERIFY(send->isEnabled());
+    QTRY_COMPARE(send->accessibleName(), QStringLiteral("发送消息"));
+    QTest::mouseRelease(send, Qt::LeftButton);
+    QCOMPARE(source->commands.size(), std::size_t(1));
+    QCOMPARE(editor->toPlainText(), QString("next draft"));
+    QVERIFY(send->isEnabled());
     send->click();
     QCOMPARE(sourceRows(view).size(), qsizetype(2));
     source->emitEvent(MaiConversationFailure{source->commands.back().requestId, "send_failed", {}});

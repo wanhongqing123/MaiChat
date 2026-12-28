@@ -69,6 +69,11 @@ inline void applyStyle(QMenu& menu) {
             background: #f5f5f5;
             color: #262626;
         }
+        /* Explicit item colors otherwise mask the disabled palette. */
+        QMenu#composerCommandMenu::item:disabled {
+            background: transparent;
+            color: #999999;
+        }
         QMenu::icon {
             padding-left: 8px;
         }

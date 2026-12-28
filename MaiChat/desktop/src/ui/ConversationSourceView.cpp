@@ -638,7 +638,10 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
         else inputNotice(tr("请粘贴图片或选择本地图片文件"));
         return true;
     });
-    connect(state_->send, &QPushButton::clicked, this, &ConversationSourceView::sendText);
+    connect(state_->send, &QPushButton::clicked, this, [this] {
+        if (CreatorSurface::isCornerStop(state_->send)) state_->stop->click();
+        else sendText();
+    });
     connect(state_->stop, &QPushButton::clicked, this, [this] { state_->pendingStop = dispatch(MaiConversationInterrupt{}); });
     connect(state_->older, &QPushButton::clicked, this,
             [this] { readOlder(); });
@@ -706,14 +709,17 @@ void ConversationSourceView::enableConnectorCommands(ConnectorCommandButton::Han
 void ConversationSourceView::refreshComposer() {
     const bool clearing = !state_->clearingThread.isEmpty() &&
                           state_->clearingThread == text(state_->scope.identity.conversationId);
-    state_->send->setEnabled(!clearing && (state_->draftMode || state_->source) && state_->capabilities.send && state_->pendingInput.empty() &&
-                             state_->pendingModel.empty() && state_->pendingPolicy.empty() &&
-                             !state_->loadingFiles &&
-                             (!state_->images.isEmpty() || !state_->editor->toPlainText().trimmed().isEmpty()));
-    if (!state_->prompts.isEmpty()) {
-        state_->send->setEnabled(!clearing && state_->source && state_->capabilities.questions &&
-            state_->pendingAnswer.empty() && !state_->editor->toPlainText().trimmed().isEmpty());
-    }
+    const bool answering = !state_->prompts.isEmpty();
+    const bool hasText = !state_->editor->toPlainText().trimmed().isEmpty();
+    const bool canSend = !clearing && (answering
+        ? state_->source && state_->capabilities.questions && state_->pendingAnswer.empty() && hasText
+        : (state_->draftMode || state_->source) && state_->capabilities.send && state_->pendingInput.empty() &&
+          state_->pendingModel.empty() && state_->pendingPolicy.empty() && !state_->loadingFiles &&
+          (!state_->images.isEmpty() || hasText));
+    const bool connector = state_->scope.identity.backendId == "host-codex";
+    const bool cornerStop = connector && state_->stop->isEnabled() && !(answering && canSend);
+    CreatorSurface::setCornerStop(state_->send, cornerStop);
+    state_->send->setEnabled(cornerStop || canSend);
     if (state_->commands) state_->commands->setEnabled(state_->prompts.isEmpty() && !clearing);
     state_->attach->setEnabled(state_->prompts.isEmpty() && !state_->loadingFiles);
     const bool imagesVisible = !state_->images.isEmpty() && state_->prompts.isEmpty();
@@ -800,7 +806,9 @@ void ConversationSourceView::updateTurnNotice(const QString& failure) {
         (hasBody || (!preview.isEmpty() && state_->rows.value(preview)) ||
          !state_->prompts.isEmpty() || !state_->approvalRows.isEmpty());
     state_->stop->setEnabled(stopping);
-    state_->stop->setVisible(stopping);
+    const bool connector = state_->scope.identity.backendId == "host-codex";
+    state_->stop->setVisible(stopping && !connector);
+    if (connector) refreshComposer();
     const bool executing = failure.isEmpty() && hasBody &&
         state_->prompts.isEmpty() && state_->approvalRows.isEmpty();
     // Several tools can run concurrently. Keep the tool activity until
@@ -1157,6 +1165,7 @@ void ConversationSourceView::closeBinding() {
     for (const auto& id : approvals) closeApproval(bytes(id));
     state_->pendingApprovals.clear();
     refreshLiveControls();
+    CreatorSurface::setCornerStop(state_->send, false);
     state_->send->setEnabled(false);
     state_->stop->setEnabled(false);
     state_->stop->hide();
@@ -2623,7 +2632,9 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
             // A lost transcript must still permit an explicit session Stop.
             // No completion is inferred from successfully queuing that request.
             state_->stop->setEnabled(state_->capabilities.interrupt);
-            state_->stop->setVisible(state_->capabilities.interrupt);
+            const bool connector = state_->scope.identity.backendId == "host-codex";
+            state_->stop->setVisible(state_->capabilities.interrupt && !connector);
+            if (connector) refreshComposer();
         }
         const bool inputFailed = !request.empty() && request == state_->pendingInput;
         if (inputFailed) {
