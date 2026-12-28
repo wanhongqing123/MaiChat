@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "app/RemoteIMApplication.h"
@@ -393,9 +394,9 @@ private:
     RemoteIMApplication& app_;
     StudioSessions* studio_ = nullptr;
     StudioSessions::Loader studioLoader_;
+    std::optional<quint64> studioConnection_;
     QWidget *conversationToolbar_ = nullptr, *studioHeader_ = nullptr;
     QWidget *studioPanel_ = nullptr, *studioEmpty_ = nullptr;
-    QPushButton* studioRefresh_ = nullptr;
     QLabel *studioMonitor_ = nullptr, *studioNotice_ = nullptr, *studioHeading_ = nullptr;
     QListWidget* studioList_ = nullptr;
     bool studioMode_ = false;

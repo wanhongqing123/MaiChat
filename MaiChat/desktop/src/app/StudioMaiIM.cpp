@@ -136,7 +136,7 @@ void InstalledChannel::updateRoster(const QJsonObject& r, const QString& error) 
         devices_.clear();
         installRelay();
         native_.clear();
-        changed_({}, error.isEmpty() ? tr("无法验证授权设备，请刷新") : error);
+        changed_({}, error.isEmpty() ? tr("暂时无法验证授权设备") : error);
         return;
     }
     QSet<QString> native;

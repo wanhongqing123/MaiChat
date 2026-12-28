@@ -92,6 +92,7 @@ void StudioSessions::configure(QString owner, QString human, Loader loader) {
     owner_ = owner;
     human_ = human;
     pending_.clear();
+    legacyCatalogs_.clear();
     snapshots_.clear();
     history_.clear();
     sources_.clear();
@@ -350,6 +351,9 @@ void StudioSessions::acceptDirectory(const QString& owner, const QJsonObject& en
         if (!validId(it.key()) || it.key()=="catalog" || !it.value().isString()) return;
         entries.insert(it.key(),it.value().toString().left(120));
     }
+    // A versioned server push supersedes any earlier unversioned list reply.
+    pending_.remove(id);
+    legacyCatalogs_.remove(id);
     snapshots_.insert(id, entry);
     if (!devices_.contains(id)) {
         devices_.insert(id, {entry["deviceName"].toString(),im,entry["platform"].toString(),0,{}});
@@ -371,12 +375,13 @@ void StudioSessions::refresh() {
 void StudioSessions::updateRoster(const WorkstationChannel::Roster& fresh, const QString& error) {
     // A failed roster must withdraw active grants. Keep already verified
     // snapshots as read-only directories until the account changes.
-    if (!error.isEmpty()) pending_.clear();
-    for (const auto& id : pending_.keys()) {
-        if (!fresh.contains(id) || fresh.value(id).im != devices_.value(id).im ||
-            fresh.value(id).grant != devices_.value(id).grant)
-            pending_.remove(id);
-    }
+    const auto retired = [&](const QString& id) {
+        return !error.isEmpty() || !fresh.contains(id) || fresh.value(id).im != devices_.value(id).im ||
+               fresh.value(id).grant != devices_.value(id).grant;
+    };
+    for (const auto& id : pending_.keys())
+        if (retired(id)) pending_.remove(id);
+    legacyCatalogs_.removeIf(retired);
     const auto previous = devices_;
     devices_ = error.isEmpty() ? fresh : WorkstationChannel::Roster{};
     for (const auto& id : snapshots_.keys()) {
@@ -485,7 +490,7 @@ void StudioSessions::leave() {
     selected_.clear();
     reading_ = false;
 }
-void StudioSessions::list(const QString& device, bool manual) {
+void StudioSessions::list(const QString& device) {
     if (!listed(device)) {
         leave();
         emit problem(tr("授权已过期，请重新扫码"));
@@ -495,10 +500,16 @@ void StudioSessions::list(const QString& device, bool manual) {
     if (device_ != device)
         selected_.clear();
     device_ = device;
-    if (!active(device) || (snapshots_.contains(device) && !manual)) {
+    // Opening a server-backed directory only selects the local snapshot.
+    // Older devices lacking a snapshot still need a correlated list request.
+    if (!active(device) || snapshots_.contains(device) || legacyCatalogs_.contains(device)) {
         notice_.clear();
         emit changed();
-        if (manual) requestDirectory();
+        return;
+    }
+    if (pending_.contains(device)) {
+        notice_ = tr("正在加载会话…");
+        emit changed();
         return;
     }
     const auto f = frame(device, "catalog", "list", "sessions");
@@ -507,14 +518,14 @@ void StudioSessions::list(const QString& device, bool manual) {
     const bool cached = std::any_of(rooms_.cbegin(), rooms_.cend(), [&](const auto& room) {
         return room["device"] == device && !room["archived"].toBool();
     });
-    notice_ = manual || !cached ? tr("正在刷新会话…") : QString();
+    notice_ = cached ? QString() : tr("正在加载会话…");
     emit changed();
     const auto fail = [self = QPointer<StudioSessions>(this), device, id] {
         if (!self || self->pending_.value(device).id != id)
             return;
         self->pending_.remove(device);
         if (self->device_ == device) {
-            self->notice_ = tr("未收到会话列表，请确认电脑在线后刷新");
+            self->notice_ = tr("未收到会话列表，请确认电脑在线后重新打开");
             emit self->changed();
         }
     };
@@ -631,7 +642,7 @@ bool StudioSessions::commitRows(const QString& id, QJsonArray rows, bool incomin
 
 QString StudioSessions::send(QString text, const QString& path, bool image) {
     if (!active(device_) || !rooms_.contains(selected_) || rooms_[selected_]["archived"].toBool())
-        return tr("会话或授权已失效，请刷新设备");
+        return tr("会话或授权已失效，请从通讯录重新选择");
     const auto k = selected_, session = rooms_[k]["session"].toString();
     if (text.trimmed().isEmpty() && path.isEmpty())
         return tr("请输入消息");
@@ -830,7 +841,10 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
         } else if (header->kind!=kind.toStdString() || header->id!=id.toStdString()) return Outcome::Retry;
     }
     if (!file && kind == "changed" && reply.isEmpty() && session == "catalog") {
-        if (dev == device_ && !pending_.contains(dev))
+        // An inactive legacy directory will be read on its next opening.
+        // Server-backed rooms are refreshed by revisioned studio.catalog pushes.
+        legacyCatalogs_.remove(dev);
+        if (dev == device_ && !snapshots_.contains(dev) && !pending_.contains(dev))
             list(dev);
         return Outcome::Stored;
     }
@@ -848,6 +862,7 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
         const bool saved = applyTitles(dev, entries);
         if (!saved) return Outcome::Retry;
         pending_.remove(dev);
+        legacyCatalogs_.insert(dev);
         if (dev == device_)
             notice_ = entries.isEmpty() ? tr("电脑上暂无会话") : QString();
         emit changed();

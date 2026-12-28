@@ -921,29 +921,42 @@ void MainWindowLayoutTest::studioDirectoryHeaderShowsDeviceAndSyncState() {
     auto* header=window.findChild<QWidget*>("studioDirectoryHeader");
     auto* title=window.findChild<QLabel*>("studioDirectoryTitle");
     auto* status=window.findChild<QLabel*>("studioDirectoryStatus");
-    auto* refresh=window.findChild<QPushButton*>("studioRefresh");
-    QVERIFY(header && title && status && refresh);
-    QVERIFY(header->isVisible() && header->isAncestorOf(refresh) && header->isAncestorOf(status));
+    QVERIFY(header && title && status);
+    QVERIFY(header->isVisible() && header->isAncestorOf(status));
+    QVERIFY(!window.findChild<QAbstractButton*>("studioRefresh"));
+    QVERIFY(header->findChildren<QAbstractButton*>().isEmpty());
     QCOMPARE(title->toolTip(),nickname+" · "+computer);
-    QCOMPARE(status->text(),QStringLiteral("离线 · 3 个会话"));
+    QCOMPARE(status->text(),QStringLiteral("离线"));
     QVERIFY(status->toolTip().contains("上次同步"));
     QVERIFY(status->fontMetrics().height()<title->fontMetrics().height());
     QVERIFY(status->mapTo(header,QPoint()).y()>=title->mapTo(header,QPoint()).y()+title->height());
-    QVERIFY(!refresh->accessibleName().isEmpty());
     auto* pane=window.findChild<QWidget*>("conversationPane");
     QVERIFY(pane);
-    // Long host names may elide, but must not push out the refresh action.
+    // The title can use all remaining space, even in the narrowest sidebar.
     if (!capture.isEmpty())
         QVERIFY(pane->grab(QRect(0,0,pane->width(),header->height()+UiZoom::s(220))).save(capture+"/directory.png"));
     pane->setFixedWidth(UiZoom::s(220));
     QTest::qWait(100);
-    QVERIFY(header->rect().contains(refresh->geometry()));
     QVERIFY(status->fontMetrics().horizontalAdvance(status->text()) <= status->width());
-    QVERIFY(title->width()>0 && title->geometry().right()<refresh->geometry().left());
+    QCOMPARE(title->geometry().right(),header->layout()->contentsRect().right());
     if (!capture.isEmpty()) QVERIFY(header->grab().save(capture+"/narrow.png"));
-    const int previous=requests;
-    QTest::mouseClick(refresh,Qt::LeftButton);
-    QTRY_VERIFY(requests>previous);
+    // Login supplies one snapshot. Renames, additions and removals come
+    // from the authenticated push without re-opening the directory.
+    QCOMPARE(requests,1);
+    const auto selected=studio->entries().first();
+    QVERIFY(studio->select(selected.key));
+    const QJsonObject renamed{{selected.sessionId,"新的项目名"},{"other","新会话"}};
+    QJsonObject change{{"deviceId","mac1"},{"imUserId","ms_mac"},{"deviceName",computer},
+                       {"platform","mac"},{"revision",2},{"titles",renamed}};
+    window.acceptStudioDirectory(owner,change);
+    QTRY_COMPARE(sessions->count(),2);
+    QCOMPARE(studio->selected(),selected.key);
+    QCOMPARE(studio->title(),QStringLiteral("新的项目名"));
+    change["revision"]=1;
+    change["titles"]=QJsonObject{};
+    window.acceptStudioDirectory(owner,change);
+    QCOMPARE(sessions->count(),2);
+    QCOMPARE(requests,1);
     QVERIFY(fixture->last.isEmpty());
     window.findChild<QPushButton*>("messagesNavButton")->click();
     QTRY_VERIFY(!header->isVisible());
@@ -952,6 +965,13 @@ void MainWindowLayoutTest::studioDirectoryHeaderShowsDeviceAndSyncState() {
     auto* toolbar=window.findChild<QWidget*>("conversationToolbar");
     QVERIFY(toolbar && toolbar->isVisible());
     QCOMPARE(toolbar->height()+1,window.findChild<QWidget*>("chatHeader")->height());
+    window.findChild<QPushButton*>("contactsNavButton")->click();
+    QTRY_VERIFY(directory->isVisible());
+    QCOMPARE(requests,1);
+    app.connectToService(123456,"local-only");
+    QTRY_COMPARE(requests,2);
+    QTRY_COMPARE(studio->friends(nickname).size(),1);
+    QVERIFY(fixture->last.isEmpty());
 }
 
 void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
@@ -1081,9 +1101,16 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
             tints.insert(icon.pixel(icon.width()/2,icon.height()/12));
         QCOMPARE(tints.size(),6);
         QVERIFY(!window.findChild<QAbstractButton*>("studioBack"));
-        QVERIFY(window.findChild<QPushButton*>("studioRefresh")->isVisible());
+        QVERIFY(!window.findChild<QAbstractButton*>("studioRefresh"));
         QVERIFY(!window.findChild<QWidget*>("conversationToolbar")->isVisible());
-        QCOMPARE(window.findChild<QLabel*>("studioDirectoryStatus")->text(),QStringLiteral("6 个会话"));
+        auto* statusLine=window.findChild<QLabel*>("studioDirectoryStatus");
+        QVERIFY(statusLine && statusLine->isHidden() && statusLine->text().isEmpty());
+        auto* deviceTitle=window.findChild<QLabel*>("studioDirectoryTitle");
+        auto* deviceIcon=window.findChild<QLabel*>("studioDirectoryIcon");
+        QVERIFY(deviceTitle && deviceIcon);
+        QTRY_VERIFY(qAbs(deviceTitle->geometry().center().y()-deviceIcon->geometry().center().y())<=1);
+        QCOMPARE(window.findChild<QWidget*>("studioDirectoryHeader")->height()+1,
+                 window.findChild<QWidget*>("chatHeader")->height());
         shot("sessions");
         choose("fixture");
         QVERIFY(editor->isVisible());
@@ -1317,7 +1344,9 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
             QCOMPARE(sent.readAll(),original.readAll());
         }
         editor->setPlainText("A 草稿");
-        click("studioRefresh");
+        // Older workstations send an invalidation instead of a full snapshot.
+        fixture->receive("changed","catalog","sessions",{});
+        QCOMPARE(fixture->last["kind"].toString(),QStringLiteral("list"));
         const auto refreshed=fixture->last["id"].toString();
         QVERIFY(refreshed!=query);
         fixture->receive("session","s3","过期目录",query);

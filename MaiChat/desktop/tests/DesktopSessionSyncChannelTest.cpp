@@ -170,6 +170,9 @@ public:
     void sendDesktopNotice(int connection, const QJsonObject& body) {
         sendJson(connection, {{"type", "desktop.signal"}, {"from", "owned-user"}, {"signal", body}});
     }
+    void sendStudioCatalog(int connection, const QJsonObject& entry) {
+        sendJson(connection, {{"type","studio.catalog"},{"ownerId","test-owner"},{"entry",entry}});
+    }
     void sendCatalog(int connection) {
         sendJson(connection, {{QStringLiteral("type"), QStringLiteral("catalog")},
                               {QStringLiteral("sessions"), QJsonArray{}},
@@ -218,6 +221,7 @@ private slots:
     void initTestCase();
     void connectsToLocalWssWithBearer();
     void desktopSignalsShareTheAnnouncedConnection();
+    void studioDirectoryChangesArriveOnTheLoginConnection();
     void reauthenticatesWithoutRepeatingAnInFlightCommand();
     void failedReauthReconnectsWithoutRepeatingAnInFlightCommand();
 
@@ -279,6 +283,43 @@ void DesktopSessionSyncChannelTest::desktopSignalsShareTheAnnouncedConnection() 
     QTRY_VERIFY_WITH_TIMEOUT(sent && received == signal, 5000);
     QCOMPARE(server.connectionCount(), 1);
     QCOMPARE(server.operationCount("send"), 0);
+}
+
+void DesktopSessionSyncChannelTest::studioDirectoryChangesArriveOnTheLoginConnection() {
+    LocalWssServer server(identity_.certificate, identity_.privateKey);
+    QVERIFY(server.start());
+    const QString token(43, QLatin1Char('A'));
+    QList<QJsonObject> changes;
+    bool ready = false;
+    DesktopSessionSyncChannel channel(server.url(), [token] { return token; }, nullptr, identity_.certificate);
+    channel.setStudioHandler([&](const QString& owner, const QJsonObject& entry) {
+        QCOMPARE(owner, QStringLiteral("test-owner"));
+        changes.append(entry);
+    });
+    channel.setConnectedHandler([&] { ready = true; });
+    channel.start();
+    QTRY_VERIFY_WITH_TIMEOUT(ready, 5000);
+    channel.request("session-sync/presence", "POST",
+                    {{"device_id","test-installation"},{"name","Test"},{"sessions",QJsonArray{}}},
+                    [](const QJsonObject&, const QString& error) { QVERIFY(error.isEmpty()); });
+    QTRY_COMPARE_WITH_TIMEOUT(server.operationCount("presence"), 1, 5000);
+    const auto presence = server.operationFrame("presence");
+    QCOMPARE(presence["body"].toObject()["studio_catalog"].toInt(), 1);
+    server.respond(0, presence["id"].toString(), 200);
+
+    // The initial snapshot and later edits share the presence subscription.
+    QJsonObject entry{{"deviceId","mac1"},{"imUserId","ms_mac"},{"revision",1},
+                      {"titles",QJsonObject{{"one","Project"}}}};
+    server.sendStudioCatalog(0,entry);
+    entry["revision"]=2;
+    entry["titles"]=QJsonObject{{"one","Renamed"},{"two","New"}};
+    server.sendStudioCatalog(0,entry);
+    QTRY_COMPARE_WITH_TIMEOUT(changes.size(), 2, 5000);
+    QCOMPARE(changes.first()["revision"].toInt(),1);
+    QCOMPARE(changes.last(),entry);
+    QCOMPARE(server.connectionCount(),1);
+    QCOMPARE(server.operationCount("presence"),1);
+    QCOMPARE(server.operationCount("send"),0);
 }
 
 void DesktopSessionSyncChannelTest::reauthenticatesWithoutRepeatingAnInFlightCommand() {
