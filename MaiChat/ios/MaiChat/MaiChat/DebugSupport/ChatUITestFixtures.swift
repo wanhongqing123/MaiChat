@@ -541,15 +541,15 @@ enum VoiceHoldFixture {
             return provider.title + "语音转写测试"
         }
     }
-    static func recording() throws -> RemoteIMVoiceRecording {
+    static func recording(seconds: Int = 1) throws -> RemoteIMVoiceRecording {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
         let audio = try AVAudioFile(forWriting: url, settings: VoiceRecordingFormat.settings)
-        guard let samples = AVAudioPCMBuffer(pcmFormat: audio.processingFormat, frameCapacity: 16000)
+        guard let samples = AVAudioPCMBuffer(pcmFormat: audio.processingFormat, frameCapacity: AVAudioFrameCount(16000 * seconds))
         else { throw CocoaError(.fileWriteUnknown) }
-        samples.frameLength = 16000
-        samples.floatChannelData?[0].update(repeating: 0, count: 16000)
+        samples.frameLength = AVAudioFrameCount(16000 * seconds)
+        samples.floatChannelData?[0].update(repeating: 0, count: 16000 * seconds)
         try audio.write(from: samples)
-        return RemoteIMVoiceRecording(fileURL: url, durationSeconds: 1)
+        return RemoteIMVoiceRecording(fileURL: url, durationSeconds: seconds)
     }
 }
 
@@ -569,6 +569,16 @@ struct VoiceHoldUITestRoot: View {
                     direction: .outgoing, status: .sent, createdAt: Date()))
             }, submit: {}, changed: {}, photo: {}, file: {}, busy: false, hasAttachment: false)) { EmptyView() }
             .environmentObject(appState)
+            .onAppear {
+                guard ProcessInfo.processInfo.arguments.contains("--voice-bubble-widths"), rows.count == 1 else { return }
+                for seconds in [2, 4, 7] {
+                    guard let clip = try? VoiceHoldFixture.recording(seconds: seconds) else { continue }
+                    let out = seconds != 2
+                    rows.append(RemoteIMMessage(fromUserID: out ? "owner" : "peer", toUserID: out ? "peer" : "owner",
+                        text: "", voiceAttachment: .init(localFilePath: clip.fileURL.path, durationSeconds: seconds),
+                        direction: out ? .outgoing : .incoming, status: out ? .sent : .received, createdAt: Date()))
+                }
+            }
             .onDisappear {
                 for row in rows {
                     if let file = row.voiceAttachment?.localFilePath { try? FileManager.default.removeItem(atPath: file) }
@@ -609,8 +619,11 @@ enum StudioContactUITest {
             } else if request.kind == "input" {
                 try reply("receipt", "owned", "已接收")
                 if request.text == "hello" {
+                    try reply("progress", "owned", #"{"state":"running"}"#)
+                    try await Task.sleep(for: .milliseconds(1400))
                     try reply("progress", "owned", #"{"messageVersion":1,"sessionId":"owned","turnId":"\#(request.id)","id":"step1","role":"assistant","active":false,"created":0,"completed":0,"seq":1,"parts":[{"kind":"text","id":"step1","created":0,"text":"我先只读检查磁盘剩余空间。"}]}"#)
                     try reply("progress", "owned", #"{"state":"item","kind":"command","text":"不可展示工具原文"}"#)
+                    try await Task.sleep(for: .milliseconds(1800))
                     // A validated public step separates text, even if replayed with another delivery ID.
                     for _ in 0..<2 {
                         try reply("progress", "owned", #"{"messageVersion":1,"sessionId":"owned","turnId":"\#(request.id)","id":"tool1","seq":2,"role":"assistant","created":0,"completed":0,"active":false,"parts":[{"kind":"tool","id":"tool1","created":0,"tool":"commandExecution","state":"completed"}]}"#)

@@ -1300,16 +1300,27 @@ private final class AIMessageViewportLog {
 }
 
 private struct AICreatorExecutionLine: View {
+    let turn: String?
     let messages: [AIMessage]
     @State private var observedAt = Int64(Date().timeIntervalSince1970 * 1_000)
 
     var body: some View {
         // A remote busy signal can arrive before the first message. Never
         // reuse a completed turn's timestamp as the new task's start time.
-        let active = messages.last { $0.role == "assistant" && $0.active }
-        let phase = active.flatMap { $0.created > 0 ? $0.created : nil } ?? observedAt
-        let task = messages.last { $0.role == "user" && $0.created > 0 && $0.created <= phase }?.created
-        ConversationMachineActivity(kind: .machineWorking, startedAt: phase,
+        let active = messages.last { message in
+            message.role == "assistant" && message.active &&
+                (turn == nil || message.turnId == nil || message.turnId == turn)
+        }
+        // 组合工具行仍以本轮运行中的原始片段计时，不能把历史卡片当作当前工具。
+        let tool = active.flatMap { message in
+            (message.sourceParts ?? message.parts).last { $0.kind == "tool" && $0.state == "running" }
+        }
+        let phase = [tool?.created, active?.created].compactMap { $0 }.first { $0 > 0 } ?? observedAt
+        let task = messages.last {
+            $0.role == "user" && $0.created > 0 && $0.created <= phase &&
+                (turn == nil || $0.turnId == nil || $0.turnId == turn)
+        }?.created
+        ConversationMachineActivity(kind: tool == nil ? .machineWorking : .machineTool, startedAt: phase,
                                     taskStartedAt: active == nil ? observedAt : (task ?? phase))
             .padding(.horizontal, 12)
             .frame(height: 42)
@@ -1459,7 +1470,7 @@ private struct CreatorConversationMessages: View, Equatable {
                 }
                 if isActive && promptVisible && model.busy && model.modelRetry == nil &&
                     model.permissions.isEmpty && model.questions.isEmpty {
-                    AICreatorExecutionLine(messages: displayedMessages)
+                    AICreatorExecutionLine(turn: turn, messages: displayedMessages)
                         .id(model.messagePresentationBindingID + "-execution-" + (turn ?? ""))
                 }
                 ForEach(model.permissions) { permission in

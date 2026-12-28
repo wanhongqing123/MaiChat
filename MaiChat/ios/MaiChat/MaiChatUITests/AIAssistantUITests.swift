@@ -264,6 +264,32 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertTrue(body.exists)
     }
 
+    @MainActor func testVoiceBubbleWidths() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--im-voice-hold-ui-test", "--voice-bubble-widths"]
+        app.launch()
+        defer { app.terminate() }
+        let clips = app.buttons.matching(NSPredicate(format: "label == %@", "播放音频"))
+        let last = clips.element(boundBy: 2)
+        XCTAssertTrue(last.waitForExistence(timeout: 8))
+        let short = clips.element(boundBy: 1)
+        XCTAssertEqual(short.value as? String, "4 秒")
+        XCTAssertEqual(last.value as? String, "7 秒")
+        XCTAssertEqual(short.frame.maxX, last.frame.maxX, accuracy: 1)
+        XCTAssertGreaterThan(last.frame.width - short.frame.width, 20)
+        XCTAssertGreaterThanOrEqual(last.frame.height, 44)
+    }
+
+    @MainActor func testOwnerToolActivityClock() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--ai-remote-tool-details-ui-test", "--native-tool-run-test",
+                               "--remote-activity-clock"]
+        app.launch()
+        defer { app.terminate() }
+        let status = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '正在使用工具' AND label CONTAINS '任务总耗时'")).firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 10))
+    }
+
     @MainActor func testVoiceMessageHoldSlideAndDuration() {
         verifyVoiceHold(provider: "tencent", label: "腾讯云")
     }

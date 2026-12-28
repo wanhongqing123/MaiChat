@@ -859,6 +859,10 @@ final class MySettingsUITests: XCTestCase {
         }
         capture(app, "studio-input-typing")
         input.typeText("\n")
+        for title in ["正在执行", "正在使用工具"] {
+            let status = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", title, "任务总耗时"))
+            XCTAssertTrue(status.firstMatch.waitForExistence(timeout: 4))
+        }
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "收到 hello")).firstMatch.waitForExistence(timeout: 6))
         for line in ["我先只读检查磁盘剩余空间。", "正在检查缓存。"] {
             let matches = app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@",line))
@@ -866,6 +870,7 @@ final class MySettingsUITests: XCTestCase {
             XCTAssertEqual(matches.count, 1)
         }
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "不可展示工具原文")).firstMatch.exists)
+        XCTAssertFalse(app.descendants(matching: .any)["studio-execution-progress"].exists)
         capture(app,"studio-commentary")
         // A tool may show completion. Delivery acknowledgements must stay hidden.
         XCTAssertFalse(app.staticTexts["已完成"].exists)
@@ -875,7 +880,9 @@ final class MySettingsUITests: XCTestCase {
         let next = app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "正在检查缓存")).firstMatch
         XCTAssertLessThan(first.frame.midY, shell.frame.midY)
         XCTAssertLessThan(shell.frame.midY, next.frame.midY)
-        app.buttons["返回会话列表"].tap()
+        // 从好友进入也应支持在消息列表中间起手的右滑。
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.24, dy: 0.4)).press(forDuration: 0.05,
+            thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.4)))
         XCTAssertTrue(app.descendants(matching: .any)["studio-session-owned"].firstMatch.waitForExistence(timeout: 4))
         XCTAssertFalse(app.descendants(matching: .any)["studio-loading"].firstMatch.exists)
         capture(app, "studio-cached-no-spinner")

@@ -1268,7 +1268,7 @@ private struct ConversationListView: View {
 
     private func studioButton(_ item: StudioRecent) -> some View {
         Button {
-            guard studio.devices.contains(where: { $0.active && $0.sameAuthorization(item.device) }) else { return }
+            guard studio.devices.contains(where: { $0.sameInstallation(item.device) }) else { return }
             pendingPreviewOpen = nil
             searchTargetMessageID = nil
             openStudio(item)
@@ -5075,23 +5075,37 @@ struct VoiceBubbleContent: View {
     let outgoing: Bool
     let isPlaying: Bool
 
-    // Duration affects only the width up to a cap, leaving room for the date
-    // on narrow screens. The whole audio strip is one playback button.
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    // 短语音按秒拉开长度，长语音封顶。时长、声波和整块点按范围在播放时不移动。
     var body: some View {
         HStack(spacing: 8) {
-            if outgoing { Spacer(minLength: 0) }
-            if outgoing { duration }
-            Image(systemName: isPlaying ? "pause.fill" : "speaker.wave.2.fill")
-                .font(AppTypography.symbol(size: 17, weight: .medium))
-                .frame(width: 23)
+            if outgoing { Spacer(minLength: 0); duration }
+            TimelineView(.animation(minimumInterval: 0.24, paused: !isPlaying || reduceMotion)) { tick in
+                let count = isPlaying && !reduceMotion ? 1 + Int(tick.date.timeIntervalSinceReferenceDate / 0.24) % 3 : 3
+                Canvas { context, size in
+                    let origin = CGPoint(x: 1, y: size.height / 2)
+                    for index in 0..<count {
+                        var arc = Path()
+                        arc.addArc(center: origin, radius: 3 + CGFloat(index) * 5.5,
+                                   startAngle: .degrees(-36), endAngle: .degrees(36), clockwise: false)
+                        context.stroke(arc, with: .foreground, style: StrokeStyle(lineWidth: 2.3, lineCap: .round))
+                    }
+                }
+                .frame(width: 17, height: 22)
+                .scaleEffect(x: outgoing ? -1 : 1, y: 1)
+                .foregroundStyle(isPlaying && reduceMotion ? AppAppearance.accent : RemoteIMStyle.textPrimary)
+            }
             if !outgoing { duration; Spacer(minLength: 0) }
         }
         .foregroundStyle(RemoteIMStyle.textPrimary)
-        .frame(width: 68 + CGFloat(min(30, seconds)) * 3, height: 24)
+        .padding(.horizontal, MessageBubbleMetrics.textHorizontalInset)
+        .frame(width: 74 + CGFloat(min(17, seconds)) * 8, height: 44)
         .contentShape(Rectangle())
     }
+
     private var duration: some View {
-        Text("\(seconds)″").font(AppTypography.detail.weight(.semibold))
+        Text("\(seconds)\"").font(ChatTypography.body)
             .monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
     }
 }

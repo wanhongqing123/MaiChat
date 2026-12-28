@@ -74,6 +74,11 @@ struct ConversationMessageView: View {
         if case .permission(let permission) = value.content { return permission }
         return value.permission
     }
+    // 纯语音由播放按钮占满气泡，消息时间不挤占声波和时长的位置。
+    private var voiceOnly: Bool {
+        media?.kind == .audio && media?.state == .ready && media?.durationSeconds != nil &&
+            value.text.isEmpty && value.quote == nil
+    }
     private var inlineTime: Bool {
         if case .text = value.content { return !literalText && value.permission == nil }; return false
     }
@@ -108,7 +113,8 @@ struct ConversationMessageView: View {
                                     .frame(maxWidth: .infinity, alignment: .trailing)
                             }
                         }
-                    } else if inlineTime { content }
+                    } else if voiceOnly { content.accessibilityHint(value.timestamp ?? "") }
+                    else if inlineTime { content }
                     else { MarkdownTrailingDate(timestamp: value.timestamp) { content } }
                     if let permission = value.permission { permissionView(permission) }
                     ForEach(actions.additional) { action in
@@ -128,10 +134,10 @@ struct ConversationMessageView: View {
                     }
                 }
                 // 工具组标题、展开行和详情共用正文的左右边距。只让发出的图片和视频贴合气泡。
-                .padding(.horizontal, (media?.kind == .image || media?.kind == .video) && value.outgoing
+                .padding(.horizontal, voiceOnly || (media?.kind == .image || media?.kind == .video) && value.outgoing
                          ? 0 : MessageBubbleMetrics.textHorizontalInset)
-                .padding(.vertical, media?.kind == .image || media?.kind == .video || tool != nil ? 0 : 11)
-                .background(value.outgoing && media?.kind != .image && media?.kind != .video
+                .padding(.vertical, voiceOnly || media?.kind == .image || media?.kind == .video || tool != nil ? 0 : 11)
+                .background((value.outgoing || voiceOnly) && media?.kind != .image && media?.kind != .video
                             ? RemoteIMStyle.outgoingBubbleBackground : .clear,
                             in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 if value.deliveryFailed || actions.deliveryUnconfirmed {
@@ -497,8 +503,7 @@ private struct ConversationVoiceContent: View {
     @State private var measuredDuration: Int?
     @State private var lastSourceKey = ""
     private var playing: Bool { voice.sourceID == sourceKey && voice.isPlaying }
-    // Keep the timestamp next to the compact waveform. Changing playback
-    // state must never add a row or change the message's proposed width.
+    // Only audio without a known duration needs an asynchronous measurement.
     var body: some View {
         Button {
             if isCurrent() { voice.toggle(source: sourceKey, path: media.path) }
@@ -513,6 +518,7 @@ private struct ConversationVoiceContent: View {
         .accessibilityLabel(playing ? "暂停音频" : "播放音频")
         .accessibilityValue((measuredDuration ?? media.durationSeconds).map { "\(max(1, $0)) 秒" } ?? "")
         .task(id: media.path) {
+            guard (media.durationSeconds ?? 0) <= 0 else { return }
             let asset = AVURLAsset(url: URL(fileURLWithPath: media.path))
             if let value = try? await asset.load(.duration), value.seconds.isFinite, value.seconds > 0,
                !Task.isCancelled, isCurrent() { measuredDuration = max(1, Int(value.seconds.rounded())) }

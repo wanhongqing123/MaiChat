@@ -100,6 +100,7 @@ final class InstalledWorkstationChannel: WorkstationChannel {
     // 一个账号共用一个轮询器。逐条保存，成功集合确认，暂失败集合独立延期。
     func start() {
         guard studioPollTask == nil, let context = identity() else { return }
+        studioInbox.openHistory(owner: context.owner, login: context.login)
         studioPollTask = Task { @MainActor [weak self] in
             var refresh = Date.distantPast
             while !Task.isCancelled {

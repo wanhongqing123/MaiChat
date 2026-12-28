@@ -79,6 +79,28 @@ extension AIAssistantModel {
                 let peer = AIRemoteSession(sessionID: "native-room", title: "远端工具", updatedAt: nil, busy: false,
                     deviceSlot: "windows", deviceName: "Office PC", deviceID: "owned-pc",
                     loginSessionID: "owned-login", online: true, invokeEpoch: "owned-native-epoch")
+                // 复用同账号远端历史解码，验证工具阶段与任务计时使用不同的起点。
+                if ProcessInfo.processInfo.arguments.contains("--remote-activity-clock") {
+                    let now = Int64(Date().timeIntervalSince1970 * 1000)
+                    let rows: [[String: Any]] = [
+                        ["id":"prompt", "sessionId":peer.sessionID, "turnId":"run", "role":"user",
+                         "created":now-20000, "completed":now-20000, "active":false,
+                         "parts":[["id":"input", "kind":"text", "text":"检查目录"]]],
+                        ["id":"shell", "sessionId":peer.sessionID, "turnId":"run", "role":"assistant",
+                         "created":now-3000, "completed":0, "active":true,
+                         "parts":[["id":"shell", "kind":"tool", "state":"running", "tool":"exec_command"]]]
+                    ]
+                    var active = peer
+                    active.busy = true
+                    active.turnId = "run"
+                    applyUITestMutation(.remoteSessions([active]))
+                    let data = try JSONSerialization.data(withJSONObject:
+                        ["ok":true, "busy":true, "turnId":"run", "messages":rows])
+                    applyUITestMutation(.remoteImagePage(data, active))
+                    ready = true; configured = true; historyLoaded = true
+                    uiTestSupport.toolDetailPolicyResult = "远端工具"
+                    return
+                }
                 if ProcessInfo.processInfo.arguments.contains("--folded-remote-history") {
                     // The newest eight records collapse into five rows. The next eight
                     // join the first group without adding height. Only page three has text.

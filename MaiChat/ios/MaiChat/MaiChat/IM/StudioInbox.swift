@@ -5,7 +5,7 @@ import CryptoKit
 import Combine
 
 struct StudioRoster: Decodable, Sendable {
-    struct Device: Decodable, Identifiable, Equatable, Sendable {
+    struct Device: Codable, Identifiable, Equatable, Sendable {
         let deviceId: String
         let deviceName: String
         let platform: String
@@ -14,9 +14,16 @@ struct StudioRoster: Decodable, Sendable {
         var transport: String? = nil
         var grantId: String? = nil
         var id: String { deviceId }
+        func sameInstallation(_ other: Device) -> Bool {
+            id == other.id && imUserId == other.imUserId
+        }
         // 展示名称和到期时间可更新，授权身份不可更换。
         func sameAuthorization(_ other: Device) -> Bool {
-            id == other.id && imUserId == other.imUserId && grantId == other.grantId && transport == other.transport
+            sameInstallation(other) && grantId == other.grantId && transport == other.transport
+        }
+        // 本地目录永远不授予收发能力，连未过期的授权也要等服务器确认。
+        var offline: Self {
+            Self(deviceId: deviceId, deviceName: deviceName, platform: platform, imUserId: imUserId, expires: 0)
         }
         var avatarPlatform: String {
             let value = platform.lowercased()
@@ -104,6 +111,15 @@ final class StudioInbox: ObservableObject {
         var upload: StudioFile?
         var attachments: [SharedFile] = []
         var standalone = false
+        // 旧授权的正文可读，但新授权的回执、附件不能关联旧输入。
+        var archived: Bool?
+        var phaseStarted: Date?
+        var usingTool: Bool?
+        mutating func activity(_ status: String, tool: Bool = false) {
+            if self.status != status || (usingTool ?? false) != tool { phaseStarted = Date() }
+            self.status = status
+            usingTool = tool
+        }
     }
     typealias Download = @Sendable (URL, @escaping @Sendable (Bool) -> Void) -> Void
     struct SharedFile: Identifiable, Codable {
@@ -141,6 +157,7 @@ final class StudioInbox: ObservableObject {
         var file: StudioFile?
     }
     private struct Saved: Codable {
+        var authorization: String?
         var titles: [String:String]
         var turns: [Address:[Turn]]
         var unread: [Address:Int]
@@ -159,22 +176,61 @@ final class StudioInbox: ObservableObject {
             .appendingPathComponent("Studio", isDirectory: true)
     }
 
-    // A new authorization mapping must not inherit another installation's
-    // pending requests. The path is derived from trusted roster fields only.
+    private var authorizations: [String:String] = [:]
+
+    private func key(_ fields: [String]) -> String {
+        SHA256.hash(data: Data(fields.joined(separator: "\u{0}").utf8))
+            .map { String(format: "%02x", $0) }.joined()
+    }
+
+    private var indexURL: URL? {
+        storageRoot?.appendingPathComponent("devices-" + key([owner, human]) + ".json")
+    }
+
+    // 会话归属由账号、安装 ID 和 IM 身份决定。授权轮换只隔离在途请求。
     private func directory(_ device: StudioRoster.Device) -> URL? {
         guard let storageRoot, !owner.isEmpty, !human.isEmpty else { return nil }
-        let key = ([owner,human,device.id,device.imUserId] + [device.grantId].compactMap { $0 }).joined(separator: "\u{0}")
-        let hash = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
-        return storageRoot.appendingPathComponent(hash, isDirectory: true)
+        return storageRoot.appendingPathComponent(key([owner,human,device.id,device.imUserId]), isDirectory: true)
+    }
+
+    private func authorization(_ peer: StudioRoster.Device) -> String {
+        key([peer.transport ?? "", peer.grantId ?? ""])
+    }
+
+    // 先读已登录账号的本地目录。网络失败或空名录不能当成删除会话。
+    func openHistory(owner: String, login: String) {
+        guard !owner.isEmpty, !login.isEmpty else { reset(); return }
+        guard self.owner != owner || human != login else { return }
+        reset()
+        self.owner = owner
+        human = login
+        guard let url = indexURL, FileManager.default.fileExists(atPath: url.path) else { return }
+        do {
+            let cached = try JSONDecoder().decode([StudioRoster.Device].self, from: Data(contentsOf: url))
+            for peer in cached where !devices.contains(where: { $0.id == peer.id }) {
+                try restore(peer.offline)
+                devices.append(peer.offline)
+            }
+        } catch { storageError = "本机会话读取失败。" }
     }
 
     private func restore(_ peer: StudioRoster.Device) throws {
         guard let root = directory(peer) else { return }
         let url = root.appendingPathComponent("inbox.json")
+        // 旧目录没有账号明文，只迁移能由已验证的完整身份精确定位的存档。
+        if !FileManager.default.fileExists(atPath: url.path), let grant = peer.grantId {
+            let legacy = root.deletingLastPathComponent().appendingPathComponent(
+                key([owner,human,peer.id,peer.imUserId,grant]), isDirectory: true)
+            if FileManager.default.fileExists(atPath: legacy.appendingPathComponent("inbox.json").path) {
+                try FileManager.default.copyItem(at: legacy, to: root)
+                authorizations[peer.id] = authorization(peer)
+            }
+        }
         guard FileManager.default.fileExists(atPath: url.path) else { return }
         let decoder = JSONDecoder()
         decoder.userInfo[StudioFile.storageKey] = root
         let saved = try decoder.decode(Saved.self, from: Data(contentsOf: url))
+        authorizations[peer.id] = saved.authorization ?? authorizations[peer.id]
         sessions[peer.id] = saved.titles
         for (addr, rows) in saved.turns where addr.device == peer.id {
             turns[addr] = rows.map { original in
@@ -200,7 +256,7 @@ final class StudioInbox: ObservableObject {
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try root.setResourceValues(values)
-            let state = Saved(titles: sessions[id] ?? [:], turns: turns.filter { $0.key.device == id },
+            let state = Saved(authorization: authorizations[id], titles: sessions[id] ?? [:], turns: turns.filter { $0.key.device == id },
                               unread: unread.filter { $0.key.device == id }, seen: seen.filter { $0.key.device == id },
                               drafts: drafts.filter { $0.key.device == id })
             let encoder = JSONEncoder()
@@ -227,6 +283,7 @@ final class StudioInbox: ObservableObject {
         human = ""
         owner = ""
         storageError = nil
+        authorizations = [:]
         drafts = [:]
         devices = []
         sessions = [:]
@@ -247,23 +304,57 @@ final class StudioInbox: ObservableObject {
               current.allSatisfy({ StudioSessionFrame.validID($0.deviceId) &&
                   StudioSessionFrame.validID($0.imUserId) && $0.imUserId != login })
         else { reset(); throw StudioSessionFrame.InvalidFrame() }
-        if human != login || self.owner != owner { reset() }
-        self.owner = owner
-        human = login
-        // 设备名可改，IM 身份改变则旧请求不能移交给新设备。
-        for old in devices where !current.contains(where: { $0.sameAuthorization(old) }) {
-            sessions[old.id] = nil
+        openHistory(owner: owner, login: login)
+        let previous = devices
+        var refresh: [String] = []
+        for old in previous where !current.contains(where: { $0.sameAuthorization(old) }) {
             catalogs[old.id] = nil
             errors[old.id] = nil
+            if !current.contains(where: { $0.id == old.id && $0.imUserId != old.imUserId }) { continue }
+            // 同名或复用设备编号不能跨 IM 身份展示、接续或保存。
+            sessions[old.id] = nil
+            authorizations[old.id] = nil
             turns = turns.filter { $0.key.device != old.id }
             drafts = drafts.filter { $0.key.device != old.id }
             seen = seen.filter { $0.key.device != old.id }
             unread = unread.filter { $0.key.device != old.id }
         }
-        for peer in current where !devices.contains(where: { $0.sameAuthorization(peer) }) {
-            try restore(peer)
+        for peer in current {
+            let old = previous.first { $0.id == peer.id && $0.imUserId == peer.imUserId }
+            if old == nil { try restore(peer) }
+            let scope = authorization(peer)
+            if authorizations[peer.id] != scope {
+                // 保留已收到的历史，禁止把旧请求、下载回调和去重状态交给新授权。
+                for address in turns.keys where address.device == peer.id {
+                    turns[address] = turns[address]?.map { item in
+                        var row = item
+                        row.archived = true
+                        if !row.standalone && row.response == nil { row.status = "上次连接已结束" }
+                        for i in row.attachments.indices { row.attachments[i].retry = nil }
+                        return row
+                    }
+                }
+                seen = seen.filter { $0.key.device != peer.id }
+                authorizations[peer.id] = scope
+            }
+            if sessions[peer.id] != nil && (old?.active != true || old?.sameAuthorization(peer) != true) {
+                refresh.append(peer.id)
+            }
         }
-        devices = current
+        let offline = previous.filter { old in
+            !current.contains { $0.id == old.id || $0.imUserId == old.imUserId } && sessions[old.id] != nil
+        }.map(\.offline)
+        devices = current + offline
+        if devices != previous, let indexURL, let storageRoot {
+            do {
+                try FileManager.default.createDirectory(at: storageRoot, withIntermediateDirectories: true)
+                try JSONEncoder().encode(devices.map(\.offline)).write(to: indexURL, options: .atomic)
+            } catch { storageError = "本机会话目录未保存。" }
+        }
+        for id in refresh {
+            save(id)
+            if send != nil { list(id) }
+        }
     }
 
     func reading(_ address: Address?) {
@@ -277,10 +368,10 @@ final class StudioInbox: ObservableObject {
         var id: String { device.id }
     }
 
-    // Match Qt: group active computers by OS, then enumerate installation IDs.
+    // Match Qt: group known computers by OS, then enumerate installation IDs.
     // Editing a label or reordering the roster never changes the numbering.
     var friends: [Friend] {
-        let groups = Dictionary(grouping: devices.filter(\.active), by: \.avatarPlatform)
+        let groups = Dictionary(grouping: devices, by: \.avatarPlatform)
         return groups.keys.sorted().flatMap { key -> [Friend] in
             let members = (groups[key] ?? []).sorted { $0.id < $1.id }
             return members.enumerated().map { index, device in
@@ -297,7 +388,7 @@ final class StudioInbox: ObservableObject {
         let display = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = device.deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = (display.isEmpty ? owner : display) + " · " + (name.isEmpty ? device.platform : name)
-        let matches = devices.filter { $0.active && $0.deviceName == device.deviceName }.map(\.id).sorted()
+        let matches = devices.filter { $0.deviceName == device.deviceName }.map(\.id).sorted()
         guard matches.count > 1, let index = matches.firstIndex(of: device.id) else { return title }
         return title + " (\(index + 1))"
     }
@@ -361,7 +452,7 @@ final class StudioInbox: ObservableObject {
               seen[a]?.contains(f.id) != true else { return }
         let index: Int
         if let key = f.replyTo {
-            guard let row = turns[a]?.firstIndex(where: { !$0.standalone && $0.id == key }) else { return }
+            guard let row = indexOf(key, a) else { return }
             index = row
         } else {
             index = turns[a]?.count ?? 0
@@ -454,7 +545,7 @@ final class StudioInbox: ObservableObject {
     }
 
     private func indexOf(_ id: String, _ addr: Address) -> Int? {
-        turns[addr]?.firstIndex { $0.id == id && !$0.standalone }
+        turns[addr]?.firstIndex { $0.id == id && !$0.standalone && $0.archived != true }
     }
 
     func receive(login: String, sender: String, frame: StudioSessionFrame) {
@@ -469,6 +560,8 @@ final class StudioInbox: ObservableObject {
         case "session", "end":
             guard let catalog = catalogs[a.device], catalog.id == frame.replyTo else { return }
             if frame.kind == "end" {
+                // 只有当前请求的完整目录可以撤下已删除会话和对应未读。
+                unread = unread.filter { $0.key.device != a.device || catalog.entries[$0.key.session] != nil }
                 sessions[a.device] = catalog.entries
                 catalogs[a.device] = nil
             } else {
@@ -490,14 +583,15 @@ final class StudioInbox: ObservableObject {
             switch frame.kind {
             case "receipt":
                 if ["发送中", "已发送，等待回执", "未确认送达"].contains(turns[a]?[index].status ?? "") {
-                    turns[a]?[index].status = "已接收"
+                    turns[a]?[index].activity("已接收")
                 }
             case "progress":
-                struct Progress: Decodable { let state: String }
+                struct Progress: Decodable { let state: String; let kind: String? }
                 guard let p = try? JSONDecoder().decode(Progress.self, from: Data(frame.text.utf8)),
                       let status = ["running":"执行中", "item":"执行中", "approval":"请在电脑上审批",
                                     "question":"请在电脑上回答"][p.state] else { return }
-                turns[a]?[index].status = status
+                let tool = p.state == "item" && ["command", "diff", "tool"].contains(p.kind ?? "")
+                turns[a]?[index].activity(status, tool: tool)
             case "result", "error":
                 turns[a]?[index].replyDate = Date()
                 let long = frame.kind == "result" && frame.id.range(of: "^end-final-[0-9a-f]{64}$", options: .regularExpression) != nil &&

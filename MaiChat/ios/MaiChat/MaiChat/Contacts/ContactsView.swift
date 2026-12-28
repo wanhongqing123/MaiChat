@@ -398,7 +398,7 @@ private struct ContactList: View {
                             }
                         }
                     }
-                    if visibleContacts.isEmpty && appState.chatState.contactGroups.isEmpty && !studio.devices.contains(where: \.active) {
+                    if visibleContacts.isEmpty && appState.chatState.contactGroups.isEmpty && studio.friends.isEmpty {
                         EmptyContacts()
                             .padding(.top, 76)
                             .listRowInsets(EdgeInsets())

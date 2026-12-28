@@ -1,6 +1,12 @@
-// swiftc -swift-version 6 MaiChat/IM/Studio{SessionFrame,Inbox}.swift scripts/test-studio-inbox.swift -o <temporary binary>
+// Run bash scripts/test-studio-inbox.sh from MaiChat/ios/MaiChat.
 // No SDK or account network is started. Test exactly the same phone reducer as the App.
 import Foundation
+
+// Only the value passed by the recorder is needed in this standalone test.
+struct RemoteIMVoiceRecording: Sendable {
+    let fileURL: URL
+    let durationSeconds: Int
+}
 
 @main
 @MainActor
@@ -175,6 +181,14 @@ struct StudioInboxTest {
                               from: projection.to, to: Frame.phone, text: text, replyTo: projection.id)
             observer.receive(login: "phone", sender: "im-a", frame: event)
         }
+        observed("progress", #"{"state":"running"}"#)
+        observed("progress", #"{"state":"item","kind":"tool"}"#)
+        let started = observer.turns[projection.to]?.first?.phaseStarted
+        precondition(started != nil && observer.turns[projection.to]?.first?.usingTool == true)
+        observed("progress", #"{"state":"item","kind":"command"}"#)
+        precondition(observer.turns[projection.to]?.first?.phaseStarted == started)
+        observed("progress", #"{"state":"running"}"#)
+        precondition(observer.turns[projection.to]?.first?.usingTool == false)
         observed("result", "complete")
         observed("progress", #"{"state":"running"}"#)
         observed("result", "duplicate")
@@ -182,9 +196,52 @@ struct StudioInboxTest {
         precondition(observer.turns[projection.to]?.first?.response == "complete")
         precondition(observer.turns[projection.to]?.first?.status == "已完成")
         precondition(observer.unread[projection.to] == 1)
+        // 断开后不等网络即可从本机恢复。缓存设备不具备发送权限。
+        let cold = StudioInbox(storageRoot: root)
+        cold.openHistory(owner: "account", login: "phone")
+        precondition(cold.friends.contains { $0.id == "a" && !$0.device.active })
+        precondition(cold.turns[projection.to]?.first?.response == "complete")
+        var offline = viewerRoster
+        offline.devices.removeAll()
+        try cold.install(offline, owner: "account", login: "phone")
+        precondition(cold.sessions["a"]?["shared"] != nil)
+        do {
+            try await cold.input(projection.to, text: "offline")
+            preconditionFailure("cached roster must not authorize delivery")
+        } catch is StudioSessionFrame.InvalidFrame {}
+        try cold.install(viewerRoster, owner: "account", login: "phone")
+        precondition(cold.turns[projection.to]?.first?.archived != true)
+        let pending = Frame.input(device: "a", session: "shared", text: "previous grant")
+        precondition(observer.mirror(pending, file: nil))
         viewerRoster.devices[0].grantId = "renewed-grant"
         try observer.install(viewerRoster, owner: "account", login: "phone")
-        precondition(observer.turns[projection.to] == nil)
+        precondition(observer.turns[projection.to]?.first?.response == "complete")
+        precondition(observer.turns[projection.to]?.last?.archived == true)
+        let late = Frame(ns: Frame.namespace, v: 1, id: UUID().uuidString, kind: "result",
+            from: pending.to, to: Frame.phone, text: "wrong grant", replyTo: pending.id)
+        observer.receive(login: "phone", sender: "im-a", frame: late)
+        precondition(observer.turns[pending.to]?.last?.response == nil && !observer.canAssociate(late))
+        let restarted = StudioInbox(storageRoot: root)
+        restarted.openHistory(owner: "account", login: "phone")
+        precondition(restarted.turns[projection.to]?.first?.response == "complete")
+        var catalog: Frame?
+        restarted.send = { _, _, data in
+            let request = try Frame.decode(data)
+            if request.to.device == "a" { catalog = request }
+        }
+        try restarted.install(viewerRoster, owner: "account", login: "phone")
+        await Task.yield()
+        let listing = try require(catalog)
+        func end(_ id: String) {
+            restarted.receive(login: "phone", sender: "im-a", frame: Frame(ns: Frame.namespace,
+                v: 1, id: UUID().uuidString, kind: "end", from: listing.to, to: Frame.phone, text: "done", replyTo: id))
+        }
+        end("stale")
+        precondition(restarted.sessions["a"]?["shared"] != nil)
+        end(listing.id)
+        precondition(restarted.sessions["a"]?.isEmpty == true && restarted.unread[projection.to] == nil)
+        restarted.openHistory(owner: "account", login: "different")
+        precondition(restarted.friends.isEmpty && restarted.turns.isEmpty)
         let foreign = StudioRoster(appId: "maistudio", ownerId: "other", human: "phone", devices: peers, mock: nil)
         try reopened.install(foreign, owner: "other", login: "phone")
         precondition(reopened.turns.isEmpty && reopened.draft(a).text.isEmpty && reopened.unread.isEmpty)

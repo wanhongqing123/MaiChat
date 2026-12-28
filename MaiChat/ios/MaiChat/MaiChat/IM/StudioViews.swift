@@ -144,9 +144,9 @@ struct StudioRecent: Identifiable {
 
 extension StudioInbox {
     var recentItems: [StudioRecent] {
-        let active = Dictionary(uniqueKeysWithValues: friends.filter { $0.device.active }.map { ($0.id, $0) })
+        let known = Dictionary(uniqueKeysWithValues: friends.map { ($0.id, $0) })
         return turns.compactMap { address, history in
-            guard let friend = active[address.device], let name = sessions[address.device]?[address.session]
+            guard let friend = known[address.device], let name = sessions[address.device]?[address.session]
             else { return nil }
             var latest: (Date, String)?
             func include(_ date: Date, _ text: String) {
@@ -188,7 +188,7 @@ struct StudioRecentDetail: View {
     let back: () -> Void
 
     private var available: Bool {
-        inbox.devices.contains { $0.active && $0.sameAuthorization(item.device) } &&
+        inbox.devices.contains { $0.sameInstallation(item.device) } &&
             inbox.sessions[item.address.device]?[item.address.session] != nil
     }
 
@@ -206,11 +206,25 @@ private struct StudioSessionsView: View {
     @ObservedObject var inbox: StudioInbox
     let device: StudioRoster.Device
     @State private var manualRefresh = false
+    @EnvironmentObject private var appState: RemoteIMAppState
+    @State private var selected: String?
+    @State private var visit = UUID()
 
-    var body: some View {
+    private var online: Bool {
+        inbox.devices.contains { $0.sameInstallation(device) && $0.active }
+    }
+    // 与消息页复用相同的交互式返回控制器。弹栈只撤下会话，目录仍在好友列表之上。
+    private var detail: AnyView? {
+        guard let selected else { return nil }
+        let address = StudioSessionFrame.Address(device: device.id, session: selected)
+        return AnyView(StudioConversationView(inbox: inbox, address: address, back: { self.selected = nil })
+            .id(visit).environmentObject(appState))
+    }
+
+    private var directory: some View {
         List {
-            if !device.active {
-                Text("设备授权已过期，请重新扫码。")
+            if !online {
+                Text("正在显示本机历史，MaiStudio 登录后同步。")
             } else if inbox.loading(device.id) && inbox.sessions[device.id] == nil {
                 ProgressView("正在获取会话").accessibilityIdentifier("studio-loading")
             } else if let error = inbox.errors[device.id] {
@@ -220,19 +234,33 @@ private struct StudioSessionsView: View {
             }
             ForEach((inbox.sessions[device.id] ?? [:]).keys.sorted(), id: \.self) { key in
                 let address = StudioSessionFrame.Address(device: device.id, session: key)
-                NavigationLink {
-                    StudioConversationView(inbox: inbox, address: address)
+                Button {
+                    visit = UUID()
+                    selected = key
                 } label: {
                     HStack(spacing: 12) {
                         StudioSessionIcon(sessionID: key)
                         Text(verbatim: inbox.sessions[device.id]?[key] ?? key)
                             .font(AppTypography.body)
                             .lineLimit(2)
+                        Spacer()
+                        Image(systemName: "chevron.right").foregroundStyle(.secondary)
                     }
+                    .contentShape(Rectangle())
+                    .foregroundStyle(.primary)
                     .padding(.vertical, 4)
                     .badge(inbox.unread[address] ?? 0)
                 }.accessibilityIdentifier("studio-session-" + key)
             }
+        }
+    }
+
+    var body: some View {
+        ChatNavigationHost(root: AnyView(directory), detail: detail, selectionID: selected,
+                           onPop: { selected = nil })
+        .toolbar(selected == nil ? .visible : .hidden, for: .navigationBar)
+        .onChange(of: inbox.sessions[device.id]) { titles in
+            if let selected, titles?[selected] == nil { self.selected = nil }
         }
         .navigationTitle(inbox.friendName(device, nickname: nickname))
         .navigationBarTitleDisplayMode(.inline)
@@ -245,7 +273,7 @@ private struct StudioSessionsView: View {
                     ProgressView().accessibilityLabel("正在刷新会话")
                 } else { Label("刷新会话", systemImage: "arrow.clockwise") }
             }
-            .disabled(inbox.loading(device.id) || !device.active)
+            .disabled(inbox.loading(device.id) || !online)
         }
         // A return to the directory refreshes in place. A cached list,
         // including an empty one, keeps the same row positions.
@@ -289,6 +317,10 @@ private struct StudioConversationView: View {
     @StateObject private var input = RemoteIMDraftState()
     @State private var showingPanel = false
     @State private var loaded = false
+
+    private var online: Bool {
+        inbox.devices.contains { $0.id == address.device && $0.active }
+    }
 
     private func saveDraft() {
         guard loaded else { return }
@@ -402,20 +434,31 @@ private struct StudioConversationView: View {
                        actions: StudioComposerActions(
                         voice: sendVoice, submit: send, changed: saveDraft,
                         photo: { choosingPhoto = true }, file: { choosingFile = true },
-                        busy: sending || preparing, hasAttachment: attachment != nil, capture: sendCapture)) {
+                        busy: sending || preparing || !online, hasAttachment: attachment != nil, capture: sendCapture)) {
             VStack(spacing: 6) {
                 if preparing { ProgressView("正在读取原件") }
                 if let failure = failure ?? inbox.storageError {
                     Text(failure).font(.caption).foregroundStyle(.red)
                 }
-                if let pending = inbox.turns[address]?.last, pending.response == nil,
-                   ["未确认送达", "请在电脑上审批", "请在电脑上回答"].contains(pending.status) {
-                    Text(pending.status).font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
+                if !online {
+                    Text("当前为本机历史，MaiStudio 登录后可发送。").font(AppTypography.metadata)
+                } else if let pending = inbox.turns[address]?.last(where: {
+                    !$0.standalone && $0.archived != true && $0.response == nil
+                }) {
+                    if ["已接收", "执行中"].contains(pending.status) {
+                        ConversationMachineActivity(kind: pending.usingTool == true ? .machineTool : .machineWorking,
+                            startedAt: Int64((pending.phaseStarted ?? pending.date).timeIntervalSince1970 * 1_000),
+                            taskStartedAt: Int64(pending.date.timeIntervalSince1970 * 1_000))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("studio-execution-progress")
+                    } else if ["未确认送达", "请在电脑上审批", "请在电脑上回答"].contains(pending.status) {
+                        Text(pending.status).font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
+                    }
                 }
                 if let attachment {
                     HStack {
                         card(attachment)
-                        Button("发送", action: send).disabled(sending || preparing)
+                        Button("发送", action: send).disabled(sending || preparing || !online)
                             .accessibilityIdentifier("studio-send")
                         Button { self.attachment = nil; failure = nil } label: {
                             Image(systemName: "xmark.circle").accessibilityLabel("移除附件")
