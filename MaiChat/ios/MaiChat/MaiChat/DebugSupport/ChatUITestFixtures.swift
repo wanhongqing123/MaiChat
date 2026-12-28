@@ -656,6 +656,16 @@ enum StudioContactUITest {
                         kind: "result", from: input.to, to: .init(device: "owner", session: "inbox"),
                         text: "result-" + id, replyTo: input.id)
                     inbox.receive(login: "human", sender: device.imUserId, frame: result)
+                    // A notification can be opened after newer replies have filled the screen.
+                    if id == "owned", ProcessInfo.processInfo.arguments.contains("--studio-notice-backlog") {
+                        for index in 1...18 {
+                            let later = StudioSessionFrame.input(device: device.id, session: id, text: "later-\(index)")
+                            _ = inbox.mirror(later, file: nil)
+                            inbox.receive(login: "human", sender: device.imUserId, frame: StudioSessionFrame(
+                                ns: StudioSessionFrame.namespace, v: 1, id: UUID().uuidString, kind: "result",
+                                from: later.to, to: result.to, text: "newer-\(index)", replyTo: later.id))
+                        }
+                    }
                 }
             }
         }

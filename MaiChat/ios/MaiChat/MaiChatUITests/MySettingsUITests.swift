@@ -908,6 +908,20 @@ final class MySettingsUITests: XCTestCase {
         capture(app, "studio-notification-target")
     }
 
+    @MainActor func testStudioNotificationReturnsToEarlierReply() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test", "--owned-studio-contacts",
+                               "--studio-notice-backlog", "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launchEnvironment["MAICHAT_TEST_STUDIO_ROUTE"] = "ede71f2f2c491762893b498245b585a89abdb4de03a2399f36f828e4e5bca028"
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.descendants(matching: .any)["studio-input"].firstMatch.waitForExistence(timeout: 12))
+        let target = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'result-owned'")).firstMatch
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: target)
+        XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 5), .completed)
+        capture(app, "studio-notification-earlier-reply")
+    }
+
     @MainActor func testStudioProgressFollowsMessageLikeIM() {
         continueAfterFailure = false
         let app = XCUIApplication()

@@ -485,6 +485,7 @@ private struct RemoteIMImageEncodingInput: @unchecked Sendable {
 struct StudioNotice: Identifiable {
     let id = UUID()
     let key: String
+    let deliveredAt: Date
 }
 
 struct ChatView: View {
@@ -500,6 +501,7 @@ struct ChatView: View {
     @State private var isMessageActionsOpen = false
     @State private var activeStudio: StudioRecent?
     @State private var studioVisit = UUID()
+    @State private var studioDelivery: Date?
     @StateObject private var landscapeArrival = ChatNavigationArrival()
     @EnvironmentObject private var appState: RemoteIMAppState
 
@@ -569,7 +571,8 @@ struct ChatView: View {
                 guard !Task.isCancelled, studioNotice.wrappedValue?.id == request.id else { return }
                 if let address = inbox.notificationAddress(request.key),
                    let item = inbox.recentItems.first(where: { $0.address == address }) {
-                    studioVisit = UUID()
+                    studioVisit = request.id
+                    studioDelivery = request.deliveredAt
                     activeStudio = item
                     studioNotice.wrappedValue = nil
                     return
@@ -598,6 +601,7 @@ struct ChatView: View {
                         studioNotice.wrappedValue = nil
                         activeContact = nil
                         activeGroup = nil
+                        studioDelivery = nil
                         studioVisit = UUID()
                         activeStudio = item
                     }
@@ -666,7 +670,7 @@ struct ChatView: View {
         if !canPresentContact, let item = activeStudio {
             // The contact directory can change the same draft between visits.
             // Keep the controller cache but restore from the inbox on re-entry.
-            return AnyView(StudioRecentDetail(inbox: appState.studioInbox, item: item) {
+            return AnyView(StudioRecentDetail(inbox: appState.studioInbox, item: item, deliveredAt: studioDelivery) {
                 if activeStudio?.id == item.id { activeStudio = nil }
             }.id(studioVisit).environmentObject(appState))
         }
@@ -2410,7 +2414,10 @@ struct StudioComposerActions {
 struct StudioIMDetail<Header: View>: View {
     let peer: String
     let messages: [RemoteIMMessage]
+    var deliveredAt: Date? = nil
     var activity: RemoteIMActivitySignal? = nil
+    @State private var notificationTarget: UUID?
+    @State private var positionedNotification = false
     @ObservedObject var draft: RemoteIMDraftState
     @Binding var panel: Bool
     let actions: StudioComposerActions
@@ -2436,7 +2443,7 @@ struct StudioIMDetail<Header: View>: View {
 
     var body: some View {
         IMConversationMessages(peerUserID: peer, messages: messages, peerRelation: .friend,
-                        studioActivity: activity, searchTargetMessageID: nil, hasEarlierMessages: false, hasNewerMessages: false,
+                        studioActivity: activity, isStudio: true, searchTargetMessageID: notificationTarget, hasEarlierMessages: false, hasNewerMessages: false,
                         selectingMessageID: selecting, finishSelectingText: { selecting = nil },
                         dismissAttachmentPanel: { panel = false },
                         presentImagePreview: { item, size, source, thumbnail in
@@ -2460,6 +2467,19 @@ struct StudioIMDetail<Header: View>: View {
         }
         .environmentObject(arrival)
         .onAppear { arrival.complete() }
+        .task(id: deliveredAt != nil && messages.contains { $0.direction == .incoming && $0.toolCard == nil }) {
+            // APNs identifies the room only. Choose once per visit from its own
+            // rendered rows, then release the highlight so later arrivals can follow.
+            guard let deliveredAt, !positionedNotification else { return }
+            let incoming = messages.filter { $0.direction == .incoming && $0.toolCard == nil }
+            guard let closest = incoming.min(by: {
+                abs($0.createdAt.timeIntervalSince(deliveredAt)) < abs($1.createdAt.timeIntervalSince(deliveredAt))
+            }) else { return }
+            positionedNotification = true
+            notificationTarget = closest.id
+            defer { notificationTarget = nil }
+            try? await Task.sleep(for: .seconds(3))
+        }
         .coordinateSpace(name: RemoteIMImagePreviewLayout.coordinateSpaceName)
         .background(RemoteIMStyle.pageBackground, ignoresSafeAreaEdges: [])
         .background { RemoteIMImagePresentationHost(presentation: $image, close: { image = nil }) }
@@ -3461,6 +3481,7 @@ private struct IMConversationMessages: View {
     // Studio supplies its own authenticated turn. Both sources use the same
     // timeline row, spacing, scrolling and keyboard behavior.
     var studioActivity: RemoteIMActivitySignal? = nil
+    var isStudio = false
     @StateObject private var scrollIntent = MessageScrollIntent()
     let searchTargetMessageID: UUID?
     let hasEarlierMessages: Bool
@@ -3836,14 +3857,15 @@ private struct IMConversationMessages: View {
 
     @discardableResult
     private func scrollToSearchTarget(proxy: ScrollViewProxy, targetID: UUID?) -> Bool {
-        guard let targetID,
-              appState.chatState.messages(with: peerUserID).contains(where: { $0.id == targetID })
-        else { return false }
+        // Studio rows live in StudioInbox, outside the ordinary IM store.
+        guard let targetID else { return false }
+        let source = isStudio ? messages : appState.chatState.messages(with: peerUserID)
+        guard source.contains(where: { $0.id == targetID }) else { return false }
         let generation = scrollIntent.beginPositioning()
         Task { @MainActor in
             // 引用可能指向折叠组中的任意成员，也可能跨过当前的 36 条窗口。
             // 先补齐并展开同一运行，再让原来的消息 UUID 定位到真实消息行。
-            appState.revealToolRun(containing: targetID, with: peerUserID)
+            if !isStudio { appState.revealToolRun(containing: targetID, with: peerUserID) }
             guard isVisible, scrollIntent.isCurrent(generation) else { return }
             scrollIntent.anchors.cancelPendingPrepend()
             if let group = toolGroup(containing: targetID) {

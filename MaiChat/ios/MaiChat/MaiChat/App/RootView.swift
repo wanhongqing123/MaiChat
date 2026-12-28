@@ -659,10 +659,10 @@ struct RootView: View {
                       let route = systemNotificationCenter.consumePendingRoute() else { return }
                 studioNotice = nil
                 switch route {
-                case .studio(let key):
+                case .studio(let key, let deliveredAt):
                     activeChatContact = nil
                     activeChatGroup = nil
-                    studioNotice = StudioNotice(key: key)
+                    studioNotice = StudioNotice(key: key, deliveredAt: deliveredAt)
                     selectedTab = .messages
                 case .session(let room):
                     if let room { AIAssistantModel.shared.openNotificationSession(room) }

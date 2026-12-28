@@ -163,7 +163,7 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
     // 冷启动时通知点击可能先于 RootView 到达，保留最近一次目标直至前台消费。
     enum NotificationRoute: Sendable {
         case session(String?)
-        case studio(String)
+        case studio(String, deliveredAt: Date)
         case chat
         case peer(String)
     }
@@ -397,10 +397,10 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
     }
 
     // A Studio alert must never fall through to the last creator or ordinary chat.
-    nonisolated private static func studioRoute(_ info: [AnyHashable: Any]) -> NotificationRoute? {
+    nonisolated private static func studioRoute(_ info: [AnyHashable: Any], deliveredAt: Date = Date()) -> NotificationRoute? {
         guard info["maiim_studio"] as? Bool == true, let key = info["maiim_room"] as? String,
               validRoom(key) else { return nil }
-        return .studio(key)
+        return .studio(key, deliveredAt: deliveredAt)
     }
 
     nonisolated static func validRoom(_ key: String) -> Bool {
@@ -424,7 +424,7 @@ final class RemoteIMSystemNotificationCenter: NSObject, ObservableObject, UNUser
         let request = response.notification.request
         let route: NotificationRoute
         if request.content.userInfo["maiim_studio"] != nil {
-            guard let studio = Self.studioRoute(request.content.userInfo) else { completionHandler(); return }
+            guard let studio = Self.studioRoute(request.content.userInfo, deliveredAt: response.notification.date) else { completionHandler(); return }
             route = studio
         } else if request.content.userInfo["maiim_chat"] as? Bool == true {
             route = .chat

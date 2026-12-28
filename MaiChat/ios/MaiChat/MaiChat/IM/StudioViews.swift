@@ -185,6 +185,7 @@ extension StudioInbox {
 struct StudioRecentDetail: View {
     @ObservedObject var inbox: StudioInbox
     let item: StudioRecent
+    let deliveredAt: Date?
     let back: () -> Void
 
     private var available: Bool {
@@ -194,7 +195,7 @@ struct StudioRecentDetail: View {
 
     var body: some View {
         if available {
-            StudioConversationView(inbox: inbox, address: item.address, back: back)
+            StudioConversationView(inbox: inbox, address: item.address, deliveredAt: deliveredAt, back: back)
         } else {
             Color.clear.onAppear(perform: back)
         }
@@ -311,6 +312,7 @@ private struct StudioConversationView: View {
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var inbox: StudioInbox
     let address: StudioSessionFrame.Address
+    var deliveredAt: Date? = nil
     var back: (() -> Void)? = nil
     @State private var sending = false
     @State private var failure: String?
@@ -471,7 +473,7 @@ private struct StudioConversationView: View {
 
     var body: some View {
         StudioIMDetail(peer: "studio/" + address.device + "/" + address.session, messages: messages,
-                       activity: activity, draft: input, panel: $showingPanel,
+                       deliveredAt: deliveredAt, activity: activity, draft: input, panel: $showingPanel,
                        actions: StudioComposerActions(
                         voice: sendVoice, submit: send, changed: saveDraft,
                         photo: { choosingPhoto = true }, file: { choosingFile = true },
