@@ -6,9 +6,10 @@
 const {createHash,randomUUID}=require('node:crypto');
 const {resetSessionConnections}=require('./session-sync-store');
 
+// Replicate final-reply reservations with mail so takeover cannot re-alert a completed turn.
 const TABLES=['sync_devices','sync_sessions','sync_envelopes','sync_message_receipts',
   'sync_room_messages','sync_room_state','maiim_image_grants','maiim_session_receipts','maiim_room_changes',
-  'maiim_followers','maiim_pending','maiim_push'];
+  'maiim_followers','maiim_pending','maiim_push','maiim_final'];
 const PAGE=128;
 const invalid=()=>{throw Error('Invalid ledger request');};
 const quote=name=>'"'+name.replaceAll('"','""')+'"';

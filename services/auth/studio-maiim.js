@@ -133,11 +133,12 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
       if (expected!==undefined) return conflict();
       if (prior) return JSON.stringify(JSON.parse(prior.payload),wireOrder)===payload ?
         ok({id:prior.receipt}):conflict();
-      const id=history.append(who,frame,paragraph(frame,key),payload);
+      const ticket=randomUUID();
+      const id=history.append(who,frame,paragraph(frame,key),payload,now(),ticket);
       if (!id) return conflict();
       // A desktop reply only has an account history row. Reserve a separate
       // opaque wake-up, never a second owner delivery or executable frame.
-      const ready=history.takeDesktopFinal(who,frame);
+      const ready=id===ticket && history.takeDesktopFinal(who,frame);
       if (ready) queue.publish({account:owner,viewer:'studio-notice',room:stream(device),
         message:ready,expires:Math.min(who.expires,now()+3600000),alert:2,
         payload:JSON.stringify({source_grant:who.grant_id,frame:{kind:'result',from:frame.from}})});

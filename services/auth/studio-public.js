@@ -115,6 +115,7 @@ function publicHistory(db,now) {
     return who.device==='owner' && who.history_sources?.some(d=>d.expires>0 && d.grant_id===r.grant_id &&
       d.im_user_id===r.im && d.device_id===r.device);
   }
+  const attachmentCount=db.prepare("SELECT count(*) FROM studio_public WHERE "+scope+" AND kind='attachment'").pluck();
   function record(account,target,envelope,encoded,receipt,key) {
     const {frame:f,file_id:fileId}=envelope;
     const isInput=f.kind==='input';
@@ -144,7 +145,6 @@ function publicHistory(db,now) {
         JSON.parse(p.text).parts[0].tool==='commandExecution')
       return {device,grant:target.grant_id,session,turn,item:p.item};
   }
-  const attachmentCount=db.prepare("SELECT count(*) FROM studio_public WHERE "+scope+" AND kind='attachment'").pluck();
   // Terminal and fragments can arrive in either order. Mark the original
   // terminal exactly once in the insertion transaction, never on history read.
   const terminal=db.prepare('SELECT n,message,receipt,body FROM studio_public WHERE '+scope+

@@ -111,8 +111,8 @@ function createMailbox(db,now) {
       const receipts=[];
       const scope=[route[0],viewer,room];
       for (const [id,payload,m] of rows) {
-        const text=m?.role==='assistant' && m.turnId && !delivery?.replay && !m.imported &&
-          !['commentary','analysis'].includes(m.phase) &&
+        const text=m?.role==='assistant' && typeof m.turnId==='string' && m.turnId && !delivery?.replay && !m.imported &&
+          (m.phase==null || m.phase==='final_answer') &&
           m.parts.some(p=>p.kind==='text' && typeof p.text==='string' && p.text.trim());
         const tail=text && (!m.textChunk || m.textChunk.index===m.textChunk.count-1);
         if (tail) candidate.run(...scope,m.turnId,id,at+lifetime);

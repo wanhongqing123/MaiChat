@@ -972,7 +972,7 @@ node --test account-model-keys.test.js service.test.js server.test.js
 
 - 新版工作站在 request 增加数值 `maiim_version: 1`，不支持旧通道时同时发 `maiim_required: true`。手机批准时也发 `maiim_version: 1`。双方协商成功后，claim 的 im 返回 transport=maiim、token、self、human、peers、expires 和 nickname。独立安装令牌只用于 Studio 消息接口，服务端只保存摘要。重新签发覆盖该安装上一次授权，不占用 MaiChat 登录槽。旧手机批准必需新版的工作站时，claim 返回 409 和 `studio_maiim_required`，不导入腾讯身份。未声明必需时仍允许旧版握手。
 - 所有消息操作通过 `POST /v1/auth/studio/maiim/<action>`，传 JSON 和 Bearer。主账号用原有登录，工作站用 claim 给出的短期 token。roster 返回当前设备、通道和同通道 peers，旧 devices 只列腾讯设备。send 接收原 `maistudio.session` v1 的 frame 和可选的 attachment、file_id。poll 最多 32 条，ack 使用该端已接收的投递 ID。未确认投递保留至授权到期，最长一小时。服务重启后从 SQLite 继续处理。过期、替换令牌或跨账号均不能领取原授权。
-- upload 仅提交附件元数据，返回 file_id、upload_url 和 upload_headers。客户端直传，发送前服务端核对对象长度和类型。download 仅对已收到该文件的授权端签发短期 read_url。单文件上限 20 MiB。生产入口使用私有云盘签名服务，独立前缀 `studio-mail/<account>/`，需要为该前缀配置私有访问和短期生命周期清理。正式启用前需同步更新签名服务和反向代理的请求体、频率限制。
+- upload 仅提交附件元数据，返回 file_id、upload_url 和 upload_headers。客户端直传，发送前服务端核对对象长度和类型。download 校验实时投递资格或同账号的历史来源后签发短期 read_url。单文件上限 20 MiB。生产入口使用私有云盘签名服务，独立前缀 `studio-mail/<account>/`，需要为该前缀配置私有访问，清理期限应覆盖上传到授权投递的等待期和后续七天，不能按旧的一小时清理。正式启用前需同步更新签名服务和反向代理的请求体、频率限制。
 - 本地入口仍为 `node services/auth/studio-local.js 19111`。仅绑定回环，使用内存账号和模拟对象存储。测试令牌只保存在内存。SDK 和宿主接入说明见 [MaiIM SDK](../../MaiChat/MaiIM/README.md)。
 
 工作站可在 `POST /v1/auth/studio/request` 设置 `keep_login: true` 和 `maiim_version: 1`。申请和扫码信息回显选择。只有最终协商成 MaiIM 时，首次 claim 才额外返回顶层 keep_login 和 refresh_token。续期凭据由工作站保存在系统安全存储，服务只存摘要。没有凭据时沿用短期登录。
@@ -1054,8 +1054,20 @@ find-messages 只读本账号可见消息，最多 100 个 ID，响应过大需�
 - recall 使用消息 id，仅发送者在两分钟内可撤回普通消息。服务更换投递票据，在原消息位置保留同 ID 的撤回标记，去除正文和附件引用。客户端保存替换结果后才确认。撤回不会删除其他人已经独立保存的文件。
 - set-preferences 在 receiver 和 group_id 中任选一项，并传 pinned 或 muted。preferences 返回 rooms。置顶影响会话排序，免打扰保留未读。具备推送签名的 iOS 构建在既有 session_push 注册中显式设置 chat 后才接收普通聊天摘要。通知不携带正文或联系人标识。APNs 需要原有凭据和匹配的签名环境，默认不开启。
 
-仅对新版主动产生的公开回复，工作站继续向 owner/inbox 发送 v1，replyTo 使用 desktop- 加小写 UUID v4。服务只接收有效安装的 assistant text progress 和 result，拒绝同前缀 input。只读归档独立于执行信箱，无任务、推送、回执重放或历史补录。正文按本轮首次接收时间留存七天，长终态标记不展示。
+#### 工作站七天历史
 
-账号端登录后用自己的 bearer 调用 `POST /v1/auth/studio/maiim/history`，首次传 `{"after":0}`，之后传上页 next，more 为真时继续获取。响应含 ownerId、human、sources、rows、next、more 和服务时间 now。sources 每次返回可核验的来源，按 deviceId、imUserId、grantId 精确匹配，缺失即撤下。rows 是完成拼接的正文，按 session、turnId 分组，按 position 和 seq 排序。服务端校验最后一次签发的到期时间和撤销记录，明确自然过期仅保留账号读取权。换代、撤销、账号失效和无法证明来源时拒绝，不得替代实时名录、任务或工具授权。
+登录后主账号调用 `POST /v1/auth/studio/maiim/history`，首屏发送 `{"after":0,"chat_version":1}`，后续带上次 next，more 为真时立即继续。每次重新登录从 0 开始，按账号、原工作站、原授权、会话、轮次和消息项合并显示。每页返回 ownerId、human、sources、rows、next、more 和服务时间 now。客户端按 position、seq 排序，撤下过期数据和 sources 中已缺失或不匹配的来源。老客户端不传 chat_version 仍只获取电脑主动发起的 AI 公开正文。
+
+- MaiStudio 本地发起的轮次沿用 desktop- 加小写 UUID v4。只归档工作站通过 owner/inbox 送达的 AI 公开文字，不接收该轮的本地输入、工具或附件。
+- MaiChat 发起的轮次以服务端接收并绑定到实际工作站授权的 input 为起点。离线排队输入在目录核实后释放时归档。只收同账号、安装、原 grant、会话及 replyTo 匹配的后续内容。kind 包括 input、message、result、error、tool 和 attachment。正文分片收齐后显示，长终态标记不重复显示。重试、续期和再次阅读都不会重置七天期限。旧版未归档的输入和已过期数据不补录。
+- 只有 owner/inbox 的 input 携带有效附件时允许 text 为显式空字符串。语音、图片、文件不再插入默认指令。无附件、工作站互发、缺字段、非字符串和纯空白仍拒绝。需同时更新发送端、服务、接收端和内嵌 MaiIM SDK。
+- 只读附件由原账号携 `{"file_id":"…","history":true}` 调用 download。签发前后均核对授权来源，校验返回元数据和下载字节。实际可播放依赖原件仍在私有存储内。切勿将临时 URL 保存到历史库。
+- 工作站返回的已完成命令摘要可归档。仅对新收到的命令向原工作站请求有界详情，不可用时只保留摘要。仅在同一代实时授权有效时返回已核实的命令和输出。明确自然过期后只保留普通历史读取权。授权替换、撤销、账号失效及无法核实来源时拒绝。历史页不提供发送、执行、审批、回执或扩展授权的能力。
+
+#### 工作站与创作中心通知
+
+iOS 需启用 APNs 并通过 session_push 注册，工作站需显式设置 studio。MaiStudio 本地轮次和 MaiChat 发起的工作站轮次只有 result 进入提醒。电脑主动回传的长答复需同时收到终态标记和全部正文分片。通知仅携带通用提示和不透明会话路由。读历史不会再次推送。工作站本地轮次的通知记录不进入设备收件箱。
+
+创作中心将可展示的 assistant 正文与同一 turnId 的 completed 终态关联，允许终态单独到达。缺少明确终态的旧端不会触发提醒。推送去重表 maiim_final 随信箱清理、删号和故障切换同步，升级集群时账本和副本使用同一版表结构。中间进度、审批、提问、工具、独立附件、取消和失败不触发上述通知。客户端未读计数独立更新。普通好友通知策略保持原样。
 
 工作站保持 maistudio.session v1。progress 中只有 state 为 commentary 的公开段落会作为正文显示，按原始请求与 itemId 去重。分片序号 part 从 1 起，parts 不超过 256，seq 用于段落排序。长终态正文和普通进度使用相同的可靠收件路径。客户端必须在分片落盘后再确认，不能以已收到终态为由丢弃迟到正文。

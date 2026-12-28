@@ -1,6 +1,7 @@
 // Run bash scripts/test-studio-inbox.sh from MaiChat/ios/MaiChat.
 // No SDK or account network is started. Test exactly the same phone reducer as the App.
 import Foundation
+import CryptoKit
 
 // Only the value passed by the recorder is needed in this standalone test.
 struct RemoteIMVoiceRecording: Sendable {
@@ -71,6 +72,11 @@ struct StudioInboxTest {
         }
         let history = inbox.displayTurns[address] ?? []
         precondition(history.count == 1 && inbox.turns.isEmpty && inbox.unread[address] == 1)
+        // A notification may arrive after natural expiry. Its opaque key must
+        // resolve via this exact history source, even without a live directory.
+        let sourceKey = ["studio-v1",page.ownerId,"pc",page.sources[0].grantId,"room1"].joined(separator:"\u{0}")
+        let route = SHA256.hash(data:Data(sourceKey.utf8)).map { String(format:"%02x",$0) }.joined()
+        precondition(inbox.notificationAddress(route) == address)
         let turn = history[0]
         precondition(turn.input == (turn.upload == nil ? "owned" : "") && turn.response == "done" && turn.archived == true)
         precondition(turn.publicReplies.map { $0.1 } == ["12"])
@@ -78,6 +84,7 @@ struct StudioInboxTest {
         try inbox.acceptHistory(.init(ownerId:page.ownerId,human:page.human,sources:[],rows:page.rows,
                                       next:page.next,now:page.now,more:false),after:page.next)
         precondition(inbox.displayTurns.isEmpty && inbox.unread.isEmpty)
+        precondition(inbox.notificationAddress(route) == nil)
     }
 
     static func publicHistory() throws {
