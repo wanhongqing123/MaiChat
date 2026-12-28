@@ -8,6 +8,7 @@ const { openSessionSyncStore } = require('./session-sync-store');
 const { createSessionSyncService, DEVICE_SLOTS } = require('./session-sync-service');
 const { configured,accountReader } = require('./maiim-origin');
 
+const {budget:studioBudget}=require('./studio-stream');
 const MAX_BODY_BYTES = 96 * 1024;
 // Installed shared sockets accept at most 1 MiB per complete WS message.
 // Live events are chunked, but a history response is one correlated message.
@@ -21,7 +22,7 @@ function createServer(service, authorize = async () => null, options = {}) {
     try {
       // Preserve the smaller Studio wire budgets on the message listener.
       const studio=request.url.startsWith('/v1/auth/studio/maiim/');
-      const budget=studio ? (request.url.endsWith('/detail-reply') ? 32768 : /\/(send|upload|enqueue)$/.test(request.url)?12288:4096) : MAX_BODY_BYTES;
+      const budget=studio ? studioBudget(request.url.split('/').at(-1)) : MAX_BODY_BYTES;
       let bytes = 0;
       const chunks = [];
       for await (const chunk of request) {
@@ -88,7 +89,27 @@ function attachWebSocket(server, service, authorize = async () => null, options 
     socket.send(JSON.stringify(value));
     return true;
   }
+  // Token families are disjoint. A failed workstation handshake must never
+  // fall through to account presence, session controls or desktop signaling.
+  function authenticate(headers,stream) {
+    if (headers?.authorization?.startsWith('Bearer mi1_'))
+      return service.studioStream?.identify(headers) ?? null;
+    return authorize(headers,stream);
+  }
+  function removed(socket) {
+    connected.delete(socket);
+    if (!connected.size) {
+      for (const resolve of drains) resolve();
+      drains.clear();
+    }
+  }
   function connect(socket, request, principal) {
+    if (principal.workstation) {
+      connected.add(socket);
+      const transport=socket.stream ? (socket.stream.encrypted?'tls':'quic') : 'wss';
+      return service.studioStream.connect(socket,{authorization:request.headers.authorization},
+        principal,send,()=>removed(socket),op=>options.observeStudio?.(transport,op));
+    }
     const route = `${principal.accountId}:${principal.slot}:${principal.loginSessionId}`;
     const previous = sockets.get(route);
     if (previous && previous !== socket) previous.close(4001, 'Device connection replaced');
@@ -226,11 +247,7 @@ function attachWebSocket(server, service, authorize = async () => null, options 
         sockets.delete(route);
         service.markDisconnected(principal,connection);
       }
-      connected.delete(socket);
-      if (!connected.size) {
-        for (const resolve of drains) resolve();
-        drains.clear();
-      }
+      removed(socket);
     });
     // Validate and charge each incoming frame before scheduling. Limit work
     // to one active request per lane, even during large history backfills.
@@ -439,13 +456,13 @@ function attachWebSocket(server, service, authorize = async () => null, options 
   }
   // Both transports share the same authenticated route and disconnect guard.
   if (options.tcp) {
-    const ingress=require('./maiim-quic').listenTls(options.tcp,authorize,connect);
+    const ingress=require('./maiim-quic').listenTls(options.tcp,authenticate,connect);
     server.tcpReady=ingress.listening;
     server.once('close',ingress.close);
     server.tcpReady.catch(()=>console.error('MaiIM TCP listener unavailable. WSS remains available.'));
   }
   if (options.quic) {
-    const ingress = require('./maiim-quic').listenQuic(options.quic,authorize,connect);
+    const ingress = require('./maiim-quic').listenQuic(options.quic,authenticate,connect);
     server.quicReady = ingress.listening;
     server.once('close',ingress.close);
     server.quicReady.catch(()=>console.error('MaiIM UDP unavailable. WSS remains available.'));
@@ -454,7 +471,7 @@ function attachWebSocket(server, service, authorize = async () => null, options 
     const path = new URL(request.url, 'http://localhost').pathname;
     if (path !== '/v1/session-sync/ws') { rejectUpgrade(socket, '404 Not Found'); return; }
     try {
-      const principal = await authorize(request.headers);
+      const principal = await authenticate(request.headers);
       if (!principal) { rejectUpgrade(socket, '401 Unauthorized'); return; }
       if (!principal.accountId || !principal.slot || !principal.loginSessionId) {
         rejectUpgrade(socket, '403 Forbidden');

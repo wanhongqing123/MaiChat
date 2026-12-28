@@ -108,6 +108,8 @@ function localStudio({pairedWorkstation}={}) {
     res.writeHead(200);res.end();
   });
   server.on('close', () => { messages.close(); db.close(); });
+  // Opt in only from a local fixture. No alternate production listeners.
+  server.startStudioTransport=options=>require('./studio-transport-local').start(sync,options);
   return server;
 }
 if (require.main === module) {

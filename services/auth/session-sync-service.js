@@ -1038,7 +1038,13 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
     if (saved.changes) wake(target.accountId,target.slot,target.loginSessionId);
     return true;
   }
-  return { observe, handle, cleanup, subscribe, markDisconnected, acceptPeerResult };
+  return { observe, handle, cleanup, subscribe, markDisconnected, acceptPeerResult,
+    studioStream:workstation && {
+      identify:workstation.stream.identify,
+      connect:(socket,headers,principal,send,closed,observe)=>
+        workstation.stream.connect(socket,headers,principal,send,workstation.handle,closed,observe)
+    }
+  };
 }
 
 module.exports = { createSessionSyncService, DEVICE_SLOTS, ONLINE_TIMEOUT_MS };

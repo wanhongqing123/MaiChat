@@ -63,7 +63,8 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
   installDelivery(db,{fanout:true});
   const queue=deliveryQueue(db,now,{fanout:true});
   const history=publicHistory(db,now);
-  const details=require('./studio-detail').studioDetails({authorize,json,now,history});
+  const channel=require('./studio-stream').studioStream({authorize,now,db});
+  const details=require('./studio-detail').studioDetails({authorize,json,now,history,wake:channel.wake});
   const catalog=require('./studio-directory').studioDirectory(db,now,queue,onDirectory,
     (account,target,row)=>history.record(account,target,JSON.parse(row.payload),row.payload,row.receipt,key));
   // Ordinary and connector rooms have one row per receiving installation.
@@ -155,6 +156,10 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
     if (fileId && (fileUse.get(fileId) || history.file(owner,fileId))) return conflict();
     const expires=Math.min(who.expires,target.expires,now()+3600000);
     catalog.observe(who,frame);
+    // Catalog discovery enqueues a list request on changed and may release
+    // waiting owner inputs on end. Only wake this installation's own stream.
+    if (who.grant_id && ['changed','end'].includes(frame.kind))
+      queueMicrotask(()=>channel.wake(owner,who.grant_id));
     // These rows answer the relay's read-only catalog request. They have no
     // corresponding phone request and must not be fanned out a second time.
     if (target && frame.to.device==='owner' && ['session','end'].includes(frame.kind) &&
@@ -168,12 +173,16 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
         if (query) details.capture(owner,query);
       }
     }
+    if (target.grant_id) queueMicrotask(()=>channel.wake(owner,target.grant_id));
     if (device==='owner' && frame.kind==='input') for (const receiver of who.copies) copy.run(id,receiver);
     return ok({id});
   }
-  async function handle(op,b,headers) {
+  async function handle(op,b,headers,connection) {
     const who=await authorize(headers);
     if (!who || who.expires<=now()) return json(401,{error:'Studio authorization required'});
+    if (connection && (!connection.current() || who.account!==connection.principal.accountId ||
+        who.device!==connection.principal.device || who.grant_id!==connection.principal.loginSessionId))
+      return forbidden();
     if (!b || typeof b!=='object'||Array.isArray(b)) return invalid();
     if (nextSweep<=now()) { queue.cleanup(); catalog.cleanup(); sweep(); nextSweep=now()+60000; }
     const {device,receiver,account,devices,mock}=who;
@@ -307,11 +316,12 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
       try { if (!await storage.verify(account,file.id,file.bytes)) return conflict(); }
       catch { return unavailable(); }
       const fresh=await authorize(headers);
-      if (fresh?.receiver!==receiver || fresh?.account!==account) return forbidden();
+      if (fresh?.receiver!==receiver || fresh?.account!==account || (connection && !connection.current()))
+        return forbidden();
       who.devices=fresh.devices;
     }
     return db.transaction(()=>deliver(who,frame,b)).immediate();
   }
-  return {handle,sweep,directory:catalog.read};
+  return {handle,sweep,directory:catalog.read,stream:channel};
 }
 module.exports={createStudioMaiIM,validFile};

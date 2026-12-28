@@ -3,7 +3,7 @@
 'use strict';
 const {randomUUID}=require('node:crypto');
 
-function studioDetails({authorize,json,now,history}) {
+function studioDetails({authorize,json,now,history,wake}) {
   const pending=new Map();
   // Only newly accepted chat command summaries can request an archive copy.
   // Do not backfill old tasks. This is the same bounded, read-only lookup
@@ -13,6 +13,7 @@ function studioDetails({authorize,json,now,history}) {
   function capture(account,query) {
     if (captures.size>=512) captures.delete(captures.keys().next().value);
     captures.set(identity(account,query),{account,query,until:now()+60000});
+    queueMicrotask(()=>wake?.(account,query.grant));
   }
   const valid=value=>typeof value==='string' && /^[A-Za-z0-9_:@.-]{1,96}$/.test(value);
   const match=(owner,q)=>owner?.device==='owner' && owner.expires>now() &&
@@ -39,6 +40,7 @@ function studioDetails({authorize,json,now,history}) {
       pending.set(requestId,{account:owner.account,query,finish(value){
         clearTimeout(timer);pending.delete(requestId);resolve(value);
       }});
+      wake?.(owner.account,grant);
     });
     if (result===undefined) return fail(504);
     if (result===null) return fail(404);
@@ -83,6 +85,10 @@ function studioDetails({authorize,json,now,history}) {
           typeof truncated!=='boolean') return fail(400);
       row.finish({command,output,truncated});
     }
+    // The last poll may have coalesced several requests. Unblock the
+    // next one without requiring a permanent HTTP timer.
+    if ([...pending.values()].some(p=>!p.sent && same(machine,p)) ||
+        [...captures.values()].some(p=>same(machine,p))) wake?.(machine.account,machine.grant_id);
     return json(200,{ok:true});
   }
   return {read,next,reply,capture};
