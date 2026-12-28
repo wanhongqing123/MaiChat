@@ -40,6 +40,12 @@ final class InstalledWorkstationChannel: WorkstationChannel {
     func subscribe(identity: @escaping () -> WorkstationAccount?, connected: @escaping () -> Bool) {
         self.identity = identity
         self.connected = connected
+        studioInbox.readCommand = { [weak self] target in
+            guard let self, let context = self.identity(), self.pin != "tencent" else { throw CancellationError() }
+            let result = try await self.accountAuth.studioCommandDetail(target)
+            guard self.identity() == context else { throw CancellationError() }
+            return result
+        }
         studioInbox.refreshDirectory = { [weak self] in
             guard let self else { throw CancellationError() }
             try await self.refreshDirectory()

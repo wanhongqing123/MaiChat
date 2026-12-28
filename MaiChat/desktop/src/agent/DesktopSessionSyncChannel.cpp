@@ -234,6 +234,7 @@ void DesktopSessionSyncChannel::request(const QString& path, const QByteArray& m
     }
     const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces).remove(QLatin1Char('-'));
     QJsonObject content = body;
+    if (operation == "presence" && studioHandler_) content.insert("studio_catalog", 1);
     if (operation == "presence" && desktopHandler_) content.insert("remote_desktop", 1);
     // One SDK transaction owns directory pagination on every platform.
     pending_.insert(id, std::move(completion));
@@ -299,6 +300,11 @@ void DesktopSessionSyncChannel::consume(IM::SessionTransport::Event event, const
     }
     if (type == "desktop.signal") {
         if (desktopHandler_) desktopHandler_(frame["from"].toString(), frame["signal"].toObject());
+        return;
+    }
+    // Keep workstation metadata out of the creator directory and its grants.
+    if (type == "studio.catalog") {
+        if (studioHandler_) studioHandler_(frame["ownerId"].toString(), frame["entry"].toObject());
         return;
     }
     if (type == QStringLiteral("catalog")) {

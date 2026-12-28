@@ -329,6 +329,7 @@ class MainWindowLayoutTest : public QObject {
 private slots:
     void storageSummaryProtectsWorkspace();
     void studioSessionsUseOrdinaryComposer();
+    void studioDirectoryFromServer();
     void studioMaiIMUsesInstalledRouteAndAck();
     void ordinaryImDividersUseTheCommonRowPolicy();
     void imAttachmentDividerSpacing_data();
@@ -557,10 +558,22 @@ void MainWindowLayoutTest::studioMaiIMUsesInstalledRouteAndAck() {
     StudioSessions studio(legacy);
     const auto owner = QUuid::createUuid().toString(QUuid::WithoutBraces);
     QJsonArray incoming;
-    int acked=0, sends=0;
+    int acked=0, sends=0, detailReads=0;
     QSet<QString> deferred;
     QJsonArray delayed;
     studio.setRelay([&](QString path,QJsonObject body,auto done) {
+        if (path=="detail") {
+            ++detailReads;
+            QCOMPARE(body["grant"].toString(),QStringLiteral("v1"));
+            QCOMPARE(body["session"].toString(),QStringLiteral("room"));
+            QCOMPARE(body["device"].toString(),QStringLiteral("pc"));
+            body["ok"]=true;
+            body["command"]="echo owned";
+            body["output"]="owned output";
+            body["truncated"]=false;
+            if (detailReads==2) body["turn"]="wrong";
+            return done(200,body);
+        }
         if (path=="poll") {
             done(200,{{"messages",incoming},{"more",false},{"delivery_version",2}});
         } else if (path=="defer") {
@@ -589,6 +602,10 @@ void MainWindowLayoutTest::studioMaiIMUsesInstalledRouteAndAck() {
                 QCOMPARE(event["sessionId"].toString(),QStringLiteral("room"));
                 QCOMPARE(event["turnId"],sent["id"]);
                 push("receipt","room","ok");push("result","room","finished");
+            }
+            if (sent["text"] == "read-command") {
+                const auto tool=QString::fromLatin1(R"({"messageVersion":1,"sessionId":"room","id":"%1","turnId":"%2","role":"assistant","seq":1,"active":false,"created":0,"completed":0,"parts":[{"kind":"tool","tool":"commandExecution","state":"completed","durationMs":53,"exitCode":0,"id":"%1","created":0}]})").arg(QString(64,'b'),sent["id"].toString());
+                push("progress","room",tool.toUtf8().constData());
             }
             if (sent["text"] == "step-replay") {
                 // The real SDK sees opaque progress frames. The application
@@ -661,6 +678,25 @@ void MainWindowLayoutTest::studioMaiIMUsesInstalledRouteAndAck() {
     QCOMPARE(studio.messages().size(), 9);
     QCOMPARE(studio.messages().at(7).text, QStringLiteral("public step"));
     QCOMPARE(studio.messages().last().text, QStringLiteral("finished"));
+    QVERIFY(studio.send("read-command",{},false).isEmpty());
+    QTRY_COMPARE_WITH_TIMEOUT(acked,15,8000);
+    const auto step=studio.messages().at(10).toolCardPresentation;
+    QVERIFY(step && step->fields.value("input").isEmpty());
+    QCOMPARE(detailReads,0);
+    int callbacks=0;
+    studio.readCommand(step->card,[&](auto result,auto error) {
+        ++callbacks;
+        QVERIFY(error.isEmpty());
+        QCOMPARE(result["command"].toString(),QStringLiteral("echo owned"));
+        QCOMPARE(result["output"].toString(),QStringLiteral("owned output"));
+    });
+    studio.readCommand(step->card,[&](auto result,auto error) {
+        ++callbacks;
+        QVERIFY(!error.isEmpty() && result.isEmpty());
+    });
+    QCOMPARE(callbacks,2);
+    QCOMPARE(detailReads,2);
+    QVERIFY(studio.messages().at(10).toolCardPresentation->fields.value("input").isEmpty());
     QVERIFY(legacy.last.isEmpty());
 }
 
@@ -710,6 +746,44 @@ void MainWindowLayoutTest::storageSummaryProtectsWorkspace() {
     QVERIFY(QFileInfo::exists(dir.filePath("cache/old.cache")));
     QVERIFY(QFileInfo::exists(dir.filePath("cache/new.cache")));
     QVERIFY(QFileInfo::exists(dir.filePath("workspace/keep.txt")));
+}
+
+void MainWindowLayoutTest::studioDirectoryFromServer() {
+    StudioFixture client;
+    StudioSessions studio(client);
+    const auto owner = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QJsonObject entry{{"deviceId","mac1"},{"imUserId","ms_mac"},{"deviceName","Desk"},
+                      {"platform","mac"},{"revision",1},{"titles",QJsonObject{{"room","Project"}}}};
+    studio.setRelay([&](QString path,QJsonObject,auto done) {
+        if (path=="directory") done(200, QJsonObject{{"ownerId",owner},{"studios",QJsonArray{entry}}});
+        else done(404, QJsonObject{});
+    });
+    studio.configure(owner,"local-owner",[&](auto reply){
+        reply(QJsonObject{{"app_id","maistudio"},{"owner_id",owner},{"human","local-owner"},
+                          {"devices",QJsonArray{}}},QString());
+    });
+    studio.refresh();
+    QTRY_COMPARE_WITH_TIMEOUT(studio.friends({}).size(),1,2000);
+    studio.list("mac1");
+    QCOMPARE(studio.entries().size(),1);
+    QCOMPARE(studio.entries().first().title,QStringLiteral("Project"));
+    QVERIFY(studio.select(studio.entries().first().key));
+    QVERIFY(!studio.send("offline",{},false).isEmpty());
+    QVERIFY(client.last.isEmpty());
+    auto update=entry;
+    update["revision"]=2;
+    update["titles"]=QJsonObject{{"room","Updated"}};
+    studio.acceptDirectory("another-account",update);
+    QCOMPARE(studio.title(),QStringLiteral("Project"));
+    studio.acceptDirectory(owner,update);
+    studio.acceptDirectory(owner,entry);
+    QCOMPARE(studio.title(),QStringLiteral("Updated"));
+    update["revision"]=3;
+    update["titles"]=QJsonObject{};
+    studio.acceptDirectory(owner,update);
+    QVERIFY(studio.entries().isEmpty());
+    studio.configure({}, {}, {});
+    QVERIFY(studio.friends({}).isEmpty());
 }
 
 void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
@@ -911,7 +985,7 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
             publicText("one",1,"只读检查。");
             // A completed step delivered after the result has one stable
             // position between its neighboring public text messages.
-            const auto tool = QString::fromLatin1(R"({"messageVersion":1,"sessionId":"fixture","id":"shell","turnId":"%1","role":"assistant","seq":2,"active":false,"created":0,"completed":0,"parts":[{"kind":"tool","tool":"commandExecution","state":"completed","id":"shell","created":0}]})").arg(request);
+            const auto tool = QString::fromLatin1(R"({"messageVersion":1,"sessionId":"fixture","id":"shell","turnId":"%1","role":"assistant","seq":2,"active":false,"created":0,"completed":0,"parts":[{"kind":"tool","tool":"commandExecution","state":"completed","durationMs":53,"id":"shell","created":0}]})").arg(request);
             progress(tool);
             progress(tool);
             const auto projected=studio->messages();
@@ -923,6 +997,20 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
             QCOMPARE(projected.last().text,QStringLiteral("处理结果"));
             QTest::qWait(150);
             if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/commentary.png"));
+            // Duration is metadata, not a shell command. A single identified
+            // step still uses the same collapsed run and detail row as IM.
+            const auto prepared=projected[2].toolCardPresentation;
+            QVERIFY(prepared->fields.value("input").isEmpty());
+            QCOMPARE(prepared->detailSummary,QStringLiteral("0.05 秒"));
+            auto* summary=window.findChild<QPushButton*>("remoteImToolGroupSummary");
+            QVERIFY(summary && summary->isVisible());
+            QVERIFY(summary->text().endsWith(QStringLiteral("Shell 执行 1 次 · 已完成")));
+            summary->click();
+            auto* detail=window.findChild<RemoteIMToolCardWidget*>();
+            QTRY_VERIFY(detail && detail->isVisible());
+            QVERIFY(!detail->parentWidget()->findChild<QLabel*>("messageTimeLabel"));
+            if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/studio-tool-open.png"));
+            summary->click();
             // Both installations use the same raw session id. Switch directly
             // between their recent rows without replacing the inbox or drafts.
             editor->setPlainText("Windows 草稿");

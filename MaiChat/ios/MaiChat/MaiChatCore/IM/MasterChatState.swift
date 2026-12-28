@@ -1260,7 +1260,8 @@ public struct ToolCallDisplayFields: Equatable, Sendable {
         if let command = item["command"] as? String {
             parameters = command
         } else {
-            parameters = ["arguments", "changes", "query", "prompt", "revisedPrompt", "path", "durationMs"]
+            // 时间与退出码只描述执行结果，不能当作缺失的命令或参数显示。
+            parameters = ["arguments", "changes", "query", "prompt", "revisedPrompt", "path"]
                 .first(where: { item[$0] != nil }).map { Self.display(item[$0]) } ?? ""
         }
         workingDirectory = Self.nonempty(item["cwd"])

@@ -105,16 +105,9 @@ struct ConversationMessageView: View {
                     // MarkdownTrailingDate places each child in a horizontal row.
                     // An approval has both a command and controls, so it owns its footer.
                     if case .permission = value.content { content }
-                    else if tool != nil {
-                        VStack(alignment: .leading, spacing: 4) {
-                            content
-                            if let time = value.timestamp {
-                                Text(time).font(AppTypography.metadata).foregroundStyle(RemoteIMStyle.textSecondary)
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                            }
-                        }
-                    } else if voiceOnly { content.accessibilityHint(value.timestamp ?? "") }
-                    else if inlineTime { content }
+                    // Tool records already carry execution time and outcome.
+                    // Keep the message clock on adjoining text and media only.
+                    else if tool != nil || inlineTime { content }
                     else { MarkdownTrailingDate(timestamp: value.timestamp) { content } }
                     if let permission = value.permission { permissionView(permission) }
                     ForEach(actions.additional) { action in
@@ -294,7 +287,7 @@ struct ConversationMessageView: View {
         let command = tool.command
         let title = edit ? "已编辑的文件" : shell && command != nil
             ? (tool.completed ? "已运行 " : tool.running ? "正在运行 " : "Shell · ") + String((command ?? "").prefix(140).prefix { !$0.isNewline })
-            : tool.name
+            : shell ? "Shell" : tool.name
         return VStack(alignment: .leading, spacing: 10) {
             Button {
                 if actions.isCurrent() { toolState.showsDetails.toggle() }
@@ -305,7 +298,7 @@ struct ConversationMessageView: View {
                     ToolDisclosureIndicator(expanded: toolState.showsDetails, identifier: "conversation-tool-chevron-" + value.id)
                 }.frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier("conversation-tool-" + value.id)
-                .accessibilityLabel(tool.name + "，" + tool.status)
+                .accessibilityLabel((shell && command == nil ? "Shell" : tool.name) + "，" + tool.status)
                 .accessibilityValue(toolState.showsDetails ? "expanded" : "collapsed")
             if tool.incomplete { Text("记录不完整，部分事件可能尚未送达").font(AppTypography.metadata) }
             if tool.truncated { Text("输出已截断，仅显示已保留内容").font(AppTypography.metadata) }
@@ -328,7 +321,12 @@ struct ConversationMessageView: View {
                         } else if edit && (kind == .workingDirectory || (kind != .input && field?.text.isEmpty != false &&
                                    field?.loading != true && field?.error == nil && tool.capturedOutputPages.isEmpty)) {
                             EmptyView()
-                        } else if !(shell && kind == .error && field?.text.isEmpty == true && field?.error == nil && field?.loading != true) {
+                        } else if shell, let field, field.loaded, !field.loading, !field.hasMore,
+                                  !field.invalidUTF8, field.error == nil, field.text.isEmpty,
+                                  kind != .output || tool.capturedOutputPages.isEmpty {
+                            // Summary-only records have no capture. Preserve loading and retry controls.
+                            EmptyView()
+                        } else {
                             toolField(kind, tool: tool, heading: !shell)
                         }
                     }

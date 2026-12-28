@@ -659,6 +659,17 @@ enum StudioContactUITest {
                 }
             }
         }
+        // First disclosure has no available detail, a second deliberate read
+        // returns the original command. Merely receiving the summary reads nothing.
+        var detailReads = 0
+        inbox.readCommand = { target in
+            detailReads += 1
+            guard detailReads == 2, target.grant == "grant-a", target.session == "owned" else {
+                throw StudioFileError.invalid
+            }
+            return StudioCommandDetail(ok: true, device: target.device, grant: target.grant, session: target.session,
+                turn: target.turn, item: target.item, command: "echo owned-detail", output: "owned-output", truncated: false)
+        }
         inbox.send = { [weak inbox] login, sender, data in
             let request = try StudioSessionFrame.decode(data)
             @MainActor func reply(_ kind: String, _ session: String, _ text: String) throws {
@@ -684,7 +695,7 @@ enum StudioContactUITest {
                     try await Task.sleep(for: .milliseconds(1800))
                     // A validated public step separates text, even if replayed with another delivery ID.
                     for _ in 0..<2 {
-                        try reply("progress", "owned", #"{"messageVersion":1,"sessionId":"owned","turnId":"\#(request.id)","id":"tool1","seq":2,"role":"assistant","created":0,"completed":0,"active":false,"parts":[{"kind":"tool","id":"tool1","created":0,"tool":"commandExecution","state":"completed"}]}"#)
+                        try reply("progress", "owned", #"{"messageVersion":1,"sessionId":"owned","turnId":"\#(request.id)","id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","seq":2,"role":"assistant","created":0,"completed":0,"active":false,"parts":[{"kind":"tool","id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","created":0,"tool":"commandExecution","state":"completed","durationMs":53,"exitCode":0}]}"#)
                     }
                     try reply("progress", "owned", #"{"messageVersion":1,"sessionId":"owned","turnId":"\#(request.id)","id":"step2","role":"assistant","active":false,"created":0,"completed":0,"seq":3,"parts":[{"kind":"text","id":"step2","created":0,"text":"缓存。"}],"fragment":{"index":2,"count":2}}"#)
                 }

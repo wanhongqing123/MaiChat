@@ -61,6 +61,7 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
   // Keep the old source + frame ID index until expiry to answer retries.
   installDelivery(db,{fanout:true});
   const queue=deliveryQueue(db,now,{fanout:true});
+  const details=require('./studio-detail').studioDetails({authorize,json,now});
   const catalog=require('./studio-directory').studioDirectory(db,now,queue,onDirectory);
   // Ordinary and connector rooms have one row per receiving installation.
   // Only Studio operation keys are unique across projection recipients.
@@ -124,6 +125,8 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
     const {device,receiver,account,devices,mock}=who;
     const owner=account;
     const address={account:owner,viewer:inboxId(who.grant_id),receiver};
+    if (op==='detail') return details.read(who,b,headers);
+    if (op==='detail-reply') return details.reply(who,b);
     if (op==='directory' || op==='enqueue') {
       if (device!=='owner') return forbidden();
       if (op==='directory') return ok({ownerId:account,studios:catalog.read(account)});
@@ -162,7 +165,8 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
     if (op==='poll') {
       if (b.after!==undefined && !key(b.after)) return invalid();
       const {rows,more,next}=queue.page(address,{after:b.after,limit:32,copies:device==='owner' && b.sync_inputs===true});
-      return json(200,{messages:rows.flatMap(row=>{
+      const query=device!=='owner' && b.detail_version===1 ? details.next(who) : null;
+      return json(200,{...(query?{detail_request:query}:{}),messages:rows.flatMap(row=>{
         const item={id:row.receipt,...JSON.parse(row.payload)};
         if (!visible(who,row,item)) return [];
         if (row.viewer!==address.viewer) {

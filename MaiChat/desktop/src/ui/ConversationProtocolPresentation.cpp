@@ -97,6 +97,8 @@ ConversationMessageView::Presentation conversationProtocolPresentation(const Mai
     if (source.quote)
         result.quote = ConversationMessageView::Quote{text(source.quote->messageId), text(source.quote->senderId),
                                                       text(source.quote->preview)};
-    result.timestamp = timestamp;
+    // A tool owns its duration and outcome. No separate clock under the disclosure.
+    if (!result.message.hasToolCard && (!fragment || fragment->kind != MaiConversationPartKind::Tool))
+        result.timestamp = timestamp;
     return result;
 }

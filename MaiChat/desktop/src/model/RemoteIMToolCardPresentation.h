@@ -64,11 +64,11 @@ inline std::shared_ptr<const RemoteIMToolCardPresentation> prepareRemoteIMToolCa
     QString input;
     if (item.value(QStringLiteral("command")).isString()) input = item.value(QStringLiteral("command")).toString();
     else {
-        for (const auto& key : {"arguments", "changes", "query", "prompt", "revisedPrompt", "path", "durationMs"}) {
+        for (const auto& key : {"arguments", "changes", "query", "prompt", "revisedPrompt", "path"}) {
             const QString name = QString::fromLatin1(key);
             if (!item.contains(name)) continue;
-            input = name == QStringLiteral("durationMs") ? QStringLiteral("%1 毫秒").arg(item.value(name).toDouble())
-                : (name == QStringLiteral("arguments") || name == QStringLiteral("changes"))
+            // Elapsed time is never an argument or a copyable shell command.
+            input = (name == QStringLiteral("arguments") || name == QStringLiteral("changes"))
                     ? displayJson(item.value(name)) : item.value(name).toString();
             break;
         }
@@ -82,7 +82,7 @@ inline std::shared_ptr<const RemoteIMToolCardPresentation> prepareRemoteIMToolCa
     }
     const QString cwd = item.value(QStringLiteral("cwd")).toString();
     result->fields = {{QStringLiteral("input"), input},
-        {QStringLiteral("cwd"), cwd.isEmpty() ? QStringLiteral("未提供") : cwd},
+        {QStringLiteral("cwd"), cwd},
         {QStringLiteral("output"), output}, {QStringLiteral("error"), displayJson(item.value(QStringLiteral("error")))}};
     if (card.value(QStringLiteral("incomplete")).toBool() || card.value(QStringLiteral("truncated")).toBool() ||
         card.value(QStringLiteral("outputTruncated")).toBool()) result->note = QStringLiteral("部分详情不可用或输出已截断。");

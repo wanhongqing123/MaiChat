@@ -21,7 +21,7 @@ function createServer(service, authorize = async () => null, options = {}) {
     try {
       // Preserve the smaller Studio wire budgets on the message listener.
       const studio=request.url.startsWith('/v1/auth/studio/maiim/');
-      const budget=studio ? (/\/(send|upload|enqueue)$/.test(request.url)?12288:4096) : MAX_BODY_BYTES;
+      const budget=studio ? (request.url.endsWith('/detail-reply') ? 32768 : /\/(send|upload|enqueue)$/.test(request.url)?12288:4096) : MAX_BODY_BYTES;
       let bytes = 0;
       const chunks = [];
       for await (const chunk of request) {

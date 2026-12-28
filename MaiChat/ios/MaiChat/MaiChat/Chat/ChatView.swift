@@ -3960,6 +3960,30 @@ private struct MessageBubbleView: View {
     let showActions: (CGRect) -> Void
     let reply: () -> Void
     let openQuote: (RemoteIMQuote) -> Void
+    // Per-disclosure only. Do not merge a private read into the stored IM row.
+    @State private var commandRead: UUID?
+    @State private var commandDetails: StudioCommandDetail?
+    @State private var commandUnavailable = false
+
+    private func toggleCommandDetails(_ open: Bool) {
+        commandRead = nil
+        commandDetails = nil
+        commandUnavailable = false
+        guard open, let card = message.toolCard, card.toolType == "commandExecution", card.command == nil,
+              sourceBindingID.hasPrefix("studio/"), sourceIsCurrent() else { return }
+        let inbox = appState.studioInbox
+        let revision = UUID()
+        commandRead = revision
+        Task { @MainActor in
+            let result = try? await inbox.commandDetail(message: message.id, turn: card.turnID, card: card.canonicalJSON)
+            guard commandRead == revision, toolPresentation.showsDetails, sourceIsCurrent(),
+                  identity == appState.remoteDiagnosticsIdentity else { return }
+            commandRead = nil
+            commandDetails = result
+            commandUnavailable = result == nil
+        }
+    }
+
     @State private var preparedPages: [String] = []
     @State private var preparedToolRevision = ""
     @State private var previewRevision: UInt64 = 0
@@ -3998,13 +4022,18 @@ private struct MessageBubbleView: View {
                 : phase == "declined" ? "已拒绝"
                 : ["cancelled", "canceled", "interrupted"].contains(phase) ? "已中止" : card.completed ? "已完成" : "状态未知"
             let ready = preparedToolRevision == toolRevision
+            let detail = commandDetails
+            let command = detail?.command ?? card.command
             value.content = .tool(.init(partID: card.cardKey, name: card.toolName, status: status,
                 running: card.running, failed: card.failed, pending: phase == "pending", completed: card.completed,
-                incomplete: card.incomplete, truncated: card.outputTruncated, metadata: card.displayFields.metadata,
-                fields: [.input: .init(text: card.displayFields.parameters),
-                         .workingDirectory: .init(text: card.displayFields.workingDirectory ?? "未提供"),
+                incomplete: card.incomplete, truncated: card.outputTruncated || detail?.truncated == true,
+                metadata: card.displayFields.metadata,
+                fields: [.input: .init(text: command ?? card.displayFields.parameters, loading: commandRead != nil,
+                                      loaded: commandRead == nil && !commandUnavailable, error: commandUnavailable ? "命令详情暂不可用，重新展开可重试" : nil),
+                         .workingDirectory: .init(text: card.displayFields.workingDirectory ?? ""),
                          .output: .init(loading: !ready, loaded: ready), .error: .init(text: card.displayFields.error)],
-                capturedOutputPages: ready ? preparedPages : [], sourceRevision: toolRevision, command: card.command))
+                capturedOutputPages: detail.map { ConversationCapturedOutput.pages($0.output) } ?? (ready ? preparedPages : []),
+                sourceRevision: toolRevision, command: detail?.truncated == true ? nil : command))
         }
         if message.imageAttachment != nil || message.videoAttachment != nil || message.voiceAttachment != nil || message.fileAttachment != nil {
             let caption = message.fileAttachment == nil ? message.text : (message.mediaCaption ?? message.text)
@@ -4045,6 +4074,8 @@ private struct MessageBubbleView: View {
         return ConversationMessageView(value: presentation, actions: actions, toolState: $toolPresentation,
             document: request, mediaRevision: appState.mediaFileRevision &+ previewRevision,
             selectingText: isSelectingText, finishSelecting: finishSelectingText)
+        .onChange(of: toolPresentation.showsDetails) { toggleCommandDetails($0) }
+        .onDisappear { toggleCommandDetails(false) }
         .task(id: toolRevision) {
             guard let card = message.toolCard else { return }
             let revision = toolRevision

@@ -6879,7 +6879,9 @@ QJsonObject MainWindow::cachedImToolCardData(const RemoteIMMessage &message) {
   ImToolCardPresentation presentation;
   presentation.prepared = message.toolCardPresentation;
   presentation.card = message.toolCardPresentation ? message.toolCardPresentation->card : QJsonObject{};
-  presentation.identity = imTimelineGroup(message, peer, owner).value_or(QString());
+  // The studio/ prefix belongs to the navigation stack only. Validate the
+  // card against the authenticated room used by the workstation projection.
+  presentation.identity = imTimelineGroup(message, studioMode_ ? studio_->selected() : peer, owner).value_or(QString());
   imToolCardPresentationById_.insert(message.id, presentation);
   return presentation.card;
 }
@@ -7147,7 +7149,8 @@ void MainWindow::applyIncrementalMessageUpdate(
       // 工具增量只更新原卡片；保留展开状态、选择和滚动，不重建消息行。
       if (message.hasToolCard) {
         if (auto *card = existing->findChild<RemoteIMToolCardWidget *>()) {
-          card->setPreparedCard(message.toolCardPresentation);
+          // A timer refresh must not replace a private response with the public summary.
+          if (!card->property("studioRead").isValid()) card->setPreparedCard(message.toolCardPresentation);
           continue;
         }
       }
@@ -8330,10 +8333,41 @@ QWidget* MainWindow::createMessageBubble(const RemoteIMMessage& message) {
     actions.openQuote = [owner, peer](const QString& id) {
         if (owner && owner->displayedPeer() == peer) owner->jumpToQuotedMessage(id);
     };
-    actions.toolExpansionChanged = [owner, id = message.id](bool expanded) {
+    actions.toolExpansionChanged = [owner, id = message.id, prepared = message.toolCardPresentation](bool expanded) {
         if (!owner) return;
         owner->expandedToolCards_.insert(id, expanded);
         if (owner->expandedToolCards_.size() > 4096) owner->expandedToolCards_.erase(owner->expandedToolCards_.begin());
+        if (!owner->studioMode_ || !prepared || prepared->card["toolType"]!="commandExecution" ||
+            !prepared->fields.value("input").isEmpty()) return;
+        auto* row=owner->messageRowById_.value(id);
+        QPointer<RemoteIMToolCardWidget> widget=row ? row->findChild<RemoteIMToolCardWidget*>() : nullptr;
+        if (!widget) return;
+        widget->setProperty("studioRead",QVariant());
+        if (!expanded) { widget->setPreparedCard(prepared); return; }
+        const auto serial=QUuid::createUuid().toString();
+        widget->setProperty("studioRead",serial);
+        auto loading=std::make_shared<RemoteIMToolCardPresentation>(*prepared);
+        loading->note=tr("正在读取命令详情…");
+        widget->setPreparedCard(loading);
+        owner->studio_->readCommand(prepared->card,[widget,serial,prepared](QJsonObject result,QString error) {
+            if (!widget || !widget->isExpanded() || widget->property("studioRead").toString()!=serial) return;
+            if (!error.isEmpty()) {
+                auto unavailable=std::make_shared<RemoteIMToolCardPresentation>(*prepared);
+                unavailable->note=error;
+                widget->setPreparedCard(unavailable);
+                return;
+            }
+            // This view-local copy is discarded on collapse. Never write details
+            // into the IM archive, the Studio inbox, or the shared card cache.
+            auto value=prepared->card;
+            auto item=value["item"].toObject();
+            item["command"]=result["command"];
+            value["item"]=item;
+            value["output"]=result["output"];
+            value["truncated"]=result["truncated"];
+            widget->setPreparedCard(prepareRemoteIMToolCardPresentation(
+                QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Compact))));
+        });
     };
     actions.decidePermission = [owner, token = message.approvalRequest.token, allowed = message.approvalRequest.actions,
                                 messageId = message.id](const ConversationMessageView::PermissionDecision& decision) {

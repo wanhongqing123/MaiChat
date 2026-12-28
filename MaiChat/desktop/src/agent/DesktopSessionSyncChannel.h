@@ -29,6 +29,8 @@ public:
 
     void setNodesProvider(std::function<QByteArray()> provider) { nodesProvider_ = std::move(provider); }
     void setCatalogHandler(CatalogHandler handler);
+    using StudioHandler = std::function<void(const QString&, const QJsonObject&)>;
+    void setStudioHandler(StudioHandler handler) { studioHandler_ = std::move(handler); }
     void setDeviceHandler(DeviceHandler handler);
     void setInboxHandler(InboxHandler handler);
     using DesktopHandler = std::function<void(const QString&, const QJsonObject&)>;
@@ -58,6 +60,7 @@ private:
     QHash<QString, Completion> pending_;
     QHash<QString, QJsonArray> directories_;
     CatalogHandler catalogHandler_;
+    StudioHandler studioHandler_;
     DeviceHandler deviceHandler_;
     InboxHandler inboxHandler_;
     DesktopHandler desktopHandler_;

@@ -92,6 +92,7 @@ void StudioSessions::configure(QString owner, QString human, Loader loader) {
     owner_ = owner;
     human_ = human;
     pending_.clear();
+    snapshots_.clear();
     devices_.clear();
     rooms_.clear();
     downloading_.clear();
@@ -117,43 +118,162 @@ QString StudioSessions::key(const QString& device, const QString& session) const
     const auto suffix=peer.grant.isEmpty()?QString():("/"+peer.grant);
     return digest(owner_ + "/" + human_ + "/" + device + "/" + peer.im + "/" + session + suffix);
 }
+// Listing a cached installation never makes it eligible for send, receive or file transfer.
+bool StudioSessions::listed(const QString& id) const {
+    return active(id) || (devices_.contains(id) && snapshots_.contains(id) &&
+        devices_.value(id).im == snapshots_.value(id)["imUserId"].toString());
+}
+
+bool StudioSessions::applyTitles(const QString& dev, const QMap<QString,QString>& entries) {
+    bool saved = true;
+    for (auto it = rooms_.begin(); it != rooms_.end(); ++it) {
+        if (it.value()["device"] == dev && !entries.contains(it.value()["session"].toString())) {
+            if (it.value()["archived"].toBool()) continue;
+            it.value()["archived"] = true;
+            it.value()["unread"] = 0;
+            if (!persist(it.key())) saved = false;
+        }
+    }
+    for (auto it = entries.cbegin(); it != entries.cend(); ++it) {
+        const auto k = key(dev, it.key());
+        auto& room = rooms_[k];
+        if (room["title"] == it.value() && !room["archived"].toBool() && room["im"] == devices_.value(dev).im)
+            continue;
+        room["device"] = dev;
+        room["im"] = devices_.value(dev).im;
+        room["session"] = it.key();
+        room["title"] = it.value();
+        room["archived"] = false;
+        if (!persist(k)) saved = false;
+    }
+    return saved;
+}
+
+// This request cannot execute an input. Only the currently selected room
+// and an authenticated card from its own turn can address private details.
+void StudioSessions::readCommand(const QJsonObject& card, Reply done) {
+    const auto dev=device_, key=selected_;
+    const auto peer=devices_.value(dev);
+    const auto room=rooms_.value(key);
+    const auto session=room["session"].toString(), turn=card["turnId"].toString(), item=card["itemId"].toString();
+    const auto rows=room["rows"].toArray();
+    const int index=requestRow(rows,turn);
+    const auto missing=tr("命令详情暂不可用，重新展开可重试");
+    if (!relay_ || !active(dev) || room["archived"].toBool() || !validId(peer.grant) ||
+        index<0 || card["peerId"]!=key || card["sourceSessionId"]!=session ||
+        card["toolType"]!="commandExecution" || !QRegularExpression("^[0-9a-f]{64}$").match(item).hasMatch())
+        return done({},missing);
+    const auto entries=rows[index].toObject()["commentary"].toArray();
+    const bool bound=std::any_of(entries.begin(),entries.end(),[&](const auto& value){
+        const auto entry=value.toObject();
+        return entry["itemId"]==item && QJsonDocument::fromJson(entry["toolCard"].toString().toUtf8()).object()==card;
+    });
+    if (!bound) return done({},missing);
+    const QJsonObject query{{"device",dev},{"grant",peer.grant},{"session",session},{"turn",turn},{"item",item}};
+    relay_("detail",query,[self=QPointer<StudioSessions>(this),epoch=generation_,dev,key,peer,query,done,missing]
+           (int status,QJsonObject result) {
+        if (!self || self->generation_!=epoch || self->selected_!=key || self->device_!=dev ||
+            !self->active(dev) || self->devices_.value(dev).grant!=peer.grant ||
+            self->rooms_.value(key)["archived"].toBool()) return;
+        if (status!=200 || !result["ok"].toBool() || encode(result).size()>32768 ||
+            !result["command"].isString() || result["command"].toString().isEmpty() ||
+            !result["output"].isString() || !result["truncated"].isBool()) return done({},missing);
+        for (auto it=query.begin();it!=query.end();++it)
+            if(result.value(it.key())!=it.value()) return done({},missing);
+        done(result,{});
+    });
+}
+
+void StudioSessions::requestDirectory() {
+    if (!relay_ || owner_.isEmpty() || human_.isEmpty() ||
+        qEnvironmentVariable("MAICHAT_STUDIO_TRANSPORT") == "tencent") return;
+    relay_("directory", {}, [self=QPointer<StudioSessions>(this), generation=generation_](int status, QJsonObject result) {
+        if (!self || self->generation_ != generation || status != 200) return;
+        for (const auto& item : result["studios"].toArray()) {
+            if (!self || self->generation_ != generation) return;
+            self->acceptDirectory(result["ownerId"].toString(), item.toObject());
+        }
+    });
+}
+
+void StudioSessions::acceptDirectory(const QString& owner, const QJsonObject& entry) {
+    const auto id=entry["deviceId"].toString(), im=entry["imUserId"].toString();
+    if (owner.isEmpty() || owner!=owner_ || human_.isEmpty() || root_.isEmpty() || im==human_ ||
+        !validId(id) || !validId(im) || !entry["titles"].isObject() ||
+        qEnvironmentVariable("MAICHAT_STUDIO_TRANSPORT") == "tencent" ||
+        entry["revision"].toInteger() <= snapshots_.value(id)["revision"].toInteger()) return;
+    for (auto it=devices_.cbegin(); it!=devices_.cend(); ++it)
+        if ((it.key()==id) != (it->im==im)) return;
+    QMap<QString,QString> entries;
+    const auto titles=entry["titles"].toObject();
+    for (auto it=titles.begin();it!=titles.end();++it) {
+        if (!validId(it.key()) || it.key()=="catalog" || !it.value().isString()) return;
+        entries.insert(it.key(),it.value().toString().left(120));
+    }
+    snapshots_.insert(id, entry);
+    if (!devices_.contains(id)) {
+        devices_.insert(id, {entry["deviceName"].toString(),im,entry["platform"].toString(),0,{}});
+        for (const auto& session : entries.keys()) load(key(id, session));
+    }
+    const bool saved=applyTitles(id,entries);
+    if (!saved) notice_=tr("工作站目录暂时无法保存");
+    else if (device_==id) notice_=active(id) ? QString() : tr("工作站离线，显示上次同步的会话");
+    emit changed();
+}
+
 void StudioSessions::refresh() {
     notice_ = tr("正在获取授权设备…");
     emit changed();
     channel_->refresh();
+    if (snapshots_.isEmpty()) requestDirectory();
 }
 
 void StudioSessions::updateRoster(const WorkstationChannel::Roster& fresh, const QString& error) {
-    if (!error.isEmpty()) {
-        devices_.clear();
-        pending_.clear();
-        selected_.clear();
-        device_.clear();
-        rooms_.clear();
-        notice_ = error;
-        emit changed();
-        return;
-    }
+    // A failed roster must withdraw active grants. Keep already verified
+    // snapshots as read-only directories until the account changes.
+    if (!error.isEmpty()) pending_.clear();
     for (const auto& id : pending_.keys()) {
         if (!fresh.contains(id) || fresh.value(id).im != devices_.value(id).im ||
             fresh.value(id).grant != devices_.value(id).grant)
             pending_.remove(id);
     }
-    devices_ = fresh;
+    const auto previous = devices_;
+    devices_ = error.isEmpty() ? fresh : WorkstationChannel::Roster{};
+    for (const auto& id : snapshots_.keys()) {
+        const auto entry = snapshots_.value(id);
+        const auto im = entry["imUserId"].toString();
+        if (std::any_of(devices_.keyBegin(), devices_.keyEnd(), [&](const QString& key) {
+                return (key == id) != (devices_.value(key).im == im);
+            })) {
+            snapshots_.remove(id);
+            continue;
+        }
+        if (!devices_.contains(id)) {
+            // Keep the last local partition for reading; expiry zero forbids all sends.
+            devices_.insert(id, {entry["deviceName"].toString(),im,entry["platform"].toString(),0,
+                                  previous.value(id).im == im ? previous.value(id).grant : QString()});
+        }
+    }
     for (auto it = rooms_.begin(); it != rooms_.end();) {
         auto dev = it.value()["device"].toString();
-        if (!active(dev) || devices_[dev].im != it.value()["im"].toString() || it.key()!=key(dev,it.value()["session"].toString()))
+        if (!listed(dev) || devices_[dev].im != it.value()["im"].toString() || it.key()!=key(dev,it.value()["session"].toString()))
             it = rooms_.erase(it);
         else
             ++it;
     }
     if (!rooms_.contains(selected_))
         selected_.clear();
-    if (!active(device_))
+    if (!listed(device_))
         device_.clear();
     for (const auto& path : QDir(root_).entryList({"*.json"}, QDir::Files | QDir::NoSymLinks))
         load(path.chopped(5));
-    notice_ = devices_.isEmpty() ? tr("请先用手机扫码授权 MaiStudio") : QString();
+    for (const auto& id : snapshots_.keys()) {
+        if (previous.contains(id) && previous[id].grant == devices_[id].grant) continue;
+        const auto entry = snapshots_.take(id);
+        acceptDirectory(owner_,entry);
+    }
+    notice_ = !error.isEmpty() ? error : devices_.isEmpty() ? tr("请先用手机扫码授权 MaiStudio")
+              : !device_.isEmpty() && !active(device_) ? tr("工作站离线，显示上次同步的会话") : QString();
     emit changed();
 }
 
@@ -165,7 +285,7 @@ void StudioSessions::load(const QString& id) {
         return;
     auto room = QJsonDocument::fromJson(f.readAll()).object();
     const auto dev = room["device"].toString(), session = room["session"].toString();
-    if (!active(dev) || !validId(session) || room["im"] != devices_[dev].im || key(dev, session) != id)
+    if (!listed(dev) || !validId(session) || room["im"] != devices_[dev].im || key(dev, session) != id)
         return;
     rooms_[id] = room;
 }
@@ -206,7 +326,7 @@ QList<StudioSessions::Friend> StudioSessions::friends(const QString& nickname) c
     // cannot reorder the numbers. A single computer needs no corner badge.
     QMap<QString, QStringList> byPlatform;
     for (auto it = devices_.cbegin(); it != devices_.cend(); ++it) {
-        if (!active(it.key())) continue;
+        if (!listed(it.key())) continue;
         auto platform = it->platform.toLower();
         if (platform == "macos") platform = "mac";
         byPlatform[platform].append(it.key());
@@ -227,7 +347,7 @@ void StudioSessions::leave() {
     reading_ = false;
 }
 void StudioSessions::list(const QString& device, bool manual) {
-    if (!active(device)) {
+    if (!listed(device)) {
         leave();
         emit problem(tr("授权已过期，请重新扫码"));
         emit changed();
@@ -236,6 +356,12 @@ void StudioSessions::list(const QString& device, bool manual) {
     if (device_ != device)
         selected_.clear();
     device_ = device;
+    if (!active(device) || (snapshots_.contains(device) && !manual)) {
+        notice_ = active(device) ? QString() : tr("工作站离线，显示上次同步的会话");
+        emit changed();
+        if (manual) requestDirectory();
+        return;
+    }
     const auto f = frame(device, "catalog", "list", "sessions");
     const auto id = f["id"].toString();
     pending_[device] = {id, {}};
@@ -262,11 +388,11 @@ void StudioSessions::list(const QString& device, bool manual) {
 
 QList<StudioSessions::Item> StudioSessions::entries() const {
     QList<Item> result;
-    if (!active(device_))
+    if (!listed(device_))
         return result;
     for (auto it = rooms_.cbegin(); it != rooms_.cend(); ++it) {
         const auto& r = it.value();
-        if (r["device"] != device_)
+        if (r["device"] != device_ || (r["archived"].toBool() && r["rows"].toArray().isEmpty() && r["draft"].toObject().isEmpty()))
             continue;
         const auto rows = r["rows"].toArray();
         const auto preview = r["archived"].toBool()             ? tr("仅本地历史")
@@ -314,7 +440,7 @@ bool StudioSessions::select(const QString& k, const QString& recentDevice) {
     // and grant before switching, without opening or fetching the directory.
     const auto device = recentDevice.isEmpty() ? device_ : recentDevice;
     const auto room = rooms_.value(k);
-    if (!active(device) || room["device"] != device || k != key(device, room["session"].toString()))
+    if (!listed(device) || room["device"] != device || k != key(device, room["session"].toString()))
         return false;
     if (!recentDevice.isEmpty()) {
         if (room["archived"].toBool() || room["rows"].toArray().isEmpty()) return false;
@@ -498,6 +624,14 @@ QList<RemoteIMMessage> StudioSessions::messages() const {
                 if (!partial.toolCardJson.isEmpty()) {
                     partial.toolCardPresentation=prepareRemoteIMToolCardPresentation(partial.toolCardJson);
                     partial.hasToolCard=bool(partial.toolCardPresentation);
+                    // Use the canonical card key for the IM identity check, including
+                    // restored rows whose old local display ID was a commentary key.
+                    if (partial.hasToolCard) {
+                        const auto card = partial.toolCardPresentation->card;
+                        if (card["peerId"] == selected_ && card["itemId"] == item["itemId"] &&
+                            !card["cardKey"].toString().isEmpty())
+                            partial.id = card["cardKey"].toString();
+                    }
                 }
                 result.append(partial);
             }
@@ -575,23 +709,7 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
         if (session != "catalog")
             return Outcome::Stored;
         const auto entries = pending_[dev].entries;
-        bool saved = true;
-        for (auto it = rooms_.begin(); it != rooms_.end(); ++it) {
-            if (it.value()["device"] == dev && !entries.contains(it.value()["session"].toString())) {
-                it.value()["archived"] = true;
-                if (!persist(it.key())) saved = false;
-            }
-        }
-        for (auto it = entries.cbegin(); it != entries.cend(); ++it) {
-            const auto k = key(dev, it.key());
-            auto& room = rooms_[k];
-            room["device"] = dev;
-            room["im"] = sender;
-            room["session"] = it.key();
-            room["title"] = it.value();
-            room["archived"] = false;
-            if (!persist(k)) saved = false;
-        }
+        const bool saved = applyTitles(dev, entries);
         if (!saved) return Outcome::Retry;
         pending_.remove(dev);
         if (dev == device_)

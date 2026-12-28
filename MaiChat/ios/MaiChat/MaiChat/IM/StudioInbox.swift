@@ -54,6 +54,20 @@ struct StudioDirectory: Decodable, Sendable {
     let studios: [Entry]
 }
 
+// Read-only address. The owner, live grant and request are rechecked after
+// the network await. Neither commands nor their output are encoded in Saved.
+struct StudioCommandTarget: Equatable, Sendable {
+    let device, grant, session, turn, item: String
+}
+struct StudioCommandDetail: Decodable, Sendable {
+    let ok: Bool
+    let device, grant, session, turn, item, command, output: String
+    let truncated: Bool
+    var target: StudioCommandTarget {
+        .init(device: device, grant: grant, session: session, turn: turn, item: item)
+    }
+}
+
 @MainActor
 final class StudioInbox: ObservableObject {
     typealias Address = StudioSessionFrame.Address
@@ -431,6 +445,30 @@ final class StudioInbox: ObservableObject {
             }
         }
         return nil
+    }
+
+    var readCommand: (@MainActor (StudioCommandTarget) async throws -> StudioCommandDetail)?
+
+    func commandTarget(message: UUID, turn: String, card: String) -> StudioCommandTarget? {
+        guard let address = visible, sessions[address.device]?[address.session] != nil,
+              let peer = devices.first(where: { $0.id == address.device && $0.transport == "maiim" && $0.active }),
+              let grant = peer.grantId, let index = indexOf(turn, address),
+              let row = turns[address]?[index],
+              let item = row.commentary?.first(where: {
+                  $0.toolCard == card && row.stamps?[$0.itemId]?.id == message
+              }), item.itemId.utf8.count == 64 else { return nil }
+        return .init(device: address.device, grant: grant, session: address.session, turn: turn, item: item.itemId)
+    }
+
+    func commandDetail(message: UUID, turn: String, card: String) async throws -> StudioCommandDetail {
+        let epoch = generation
+        guard let target = commandTarget(message: message, turn: turn, card: card), let readCommand else {
+            throw CancellationError()
+        }
+        let reply = try await readCommand(target)
+        guard epoch == generation, reply.ok, reply.target == target,
+              target == commandTarget(message: message, turn: turn, card: card) else { throw CancellationError() }
+        return reply
     }
 
     func reading(_ address: Address?) {

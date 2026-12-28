@@ -712,6 +712,17 @@ actor MaiChatAuthClient {
     private struct LegacyStudioEndpoint: Error {}
 
     // 工作站未登录时只能向账号自己的待发箱投递，不能复用过期的 grant。
+    func studioCommandDetail(_ target: StudioCommandTarget) async throws -> StudioCommandDetail {
+        let version = sessionVersion
+        let token = try await currentAccessToken()
+        guard version == sessionVersion else { throw CancellationError() }
+        let (data, _) = try await requestData("auth/studio/maiim/detail", method: "POST",
+            body: ["device":target.device,"grant":target.grant,"session":target.session,
+                   "turn":target.turn,"item":target.item], bearer: token)
+        guard version == sessionVersion, data.count <= 32768 else { throw CancellationError() }
+        return try JSONDecoder().decode(StudioCommandDetail.self, from: data)
+    }
+
     func studioDirectory() async throws -> StudioDirectory {
         let version = sessionVersion
         let token = try await currentAccessToken()

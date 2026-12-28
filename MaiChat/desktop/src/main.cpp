@@ -436,6 +436,9 @@ int main(int argc, char* argv[]) {
         },
         // No legacy MaiAgent owner. Bind the account Codex backend on authenticated connect.
         []() -> AgentController* { return nullptr; });
+    sessionChannel.setStudioHandler([&window](const QString& owner,const QJsonObject& entry) {
+        window.acceptStudioDirectory(owner,entry);
+    });
     sessionChannel.setCatalogHandler([&sessionSync](const QJsonArray& sessions) {
         sessionSync.acceptCatalog(sessions);
     });

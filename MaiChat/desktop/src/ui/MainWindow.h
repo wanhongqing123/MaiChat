@@ -139,6 +139,7 @@ public:
     void setVideoCircleAccessProvider(std::function<DesktopVideoCircleAccess()> provider);
     void setStudioRelay(StudioSessions::Relay relay) { studio_->setRelay(std::move(relay)); }
     void setStudioDevicesProvider(StudioSessions::Loader loader);
+    void acceptStudioDirectory(const QString& owner, const QJsonObject& entry) { studio_->acceptDirectory(owner,entry); }
     void setFriendQrProvider(std::function<void(FriendQrCompletion)> provider);
     void setMaiChatAccountIdProvider(std::function<QString()> provider);
     void setMaiChatNicknameProvider(std::function<QString()> provider);

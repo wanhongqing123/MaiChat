@@ -16,7 +16,9 @@ class StudioSessions final : public QObject {
     using Reply = WorkstationChannel::Reply;
     using Relay = WorkstationChannel::Relay;
     using Loader = WorkstationChannel::Loader;
-    void setRelay(Relay relay) { channel_->setRelay(std::move(relay)); }
+    void setRelay(Relay relay) { relay_ = relay; channel_->setRelay(std::move(relay)); }
+    void readCommand(const QJsonObject& card, Reply done);
+    void acceptDirectory(const QString& owner, const QJsonObject& entry);
     explicit StudioSessions(std::unique_ptr<WorkstationChannel> channel, QObject* parent = nullptr);
     explicit StudioSessions(RemoteIMClient& client, QObject* parent = nullptr);
     void configure(QString owner, QString human, Loader loader);
@@ -66,6 +68,11 @@ class StudioSessions final : public QObject {
         QMap<QString, QString> entries;
     };
     bool active(const QString& device) const;
+    bool listed(const QString& device) const;
+    void requestDirectory();
+    bool applyTitles(const QString& device, const QMap<QString, QString>& entries);
+    Relay relay_;
+    QMap<QString, QJsonObject> snapshots_;
     QString key(const QString& device, const QString& session) const;
     bool persist(const QString& key);
     void updateRoster(const WorkstationChannel::Roster& devices, const QString& error);
