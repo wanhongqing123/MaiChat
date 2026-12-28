@@ -56,9 +56,24 @@ int main() {
     assert(parse(c.Complete(poll["ticket"],200,page.dump()))["result"]["messages"].empty());
     c.RemoveAdvancedMsgListener(listener);
     J info={{"name","owned.png"},{"size",42},{"kind","image"}};
+    // Empty captions are explicit strings, only on validated file inputs.
+    auto bare=input;
+    bare["text"]="";
+    assert(!c.CreateCustomMessage(bare.dump()));
+    assert(c.CreateFileMessage(bare.dump(),info.dump()));
+    auto bad=bare;
+    bad.erase("text");
+    assert(!c.CreateFileMessage(bad.dump(),info.dump()));
+    for (const auto& value : J::array({nullptr,12," \t\n","\xe3\x80\x80"})) {
+        bad["text"]=value;
+        assert(!c.CreateFileMessage(bad.dump(),info.dump()));
+    }
+    bad=result;
+    bad.update({{"kind","attachment"},{"text",""}});
+    assert(!c.CreateFileMessage(bad.dump(),info.dump()));
     auto file=c.CreateFileMessage(input.dump(),info.dump());
     assert(file);
-    auto upload=parse(c.SendMessage(file));
+    auto upload=parse(c.SendMessage(c.CreateFileMessage(bare.dump(),info.dump())));
     auto url="http://127.0.0.1:19000/__test/object/"+std::string(43,'a');
     // A local account fixture must opt in at the caller boundary. Message
     // metadata and server replies cannot enable or redirect this transport.
@@ -84,6 +99,7 @@ int main() {
     assert(put["request"]["method"]=="PUT");
     auto publish=parse(c.Complete(put["ticket"],200,"{}",42));
     assert(publish["request"]["body"]["file_id"]=="owned-file");
+    assert(publish["request"]["body"]["frame"]==bare);
     assert(!publish["request"]["body"].contains("upload_url"));
     incoming["id"]="file";
     incoming["frame"]["id"]="file-result";
@@ -98,7 +114,9 @@ int main() {
     auto get=parse(c.Complete(read["ticket"],200,link.dump()));
     assert(get["request"]["method"]=="GET");
     assert(!parse(c.Complete(get["ticket"],200,"{}",41))["ok"]);
+    const auto image=info;
     info["name"]="../invalid";
+    assert(!c.CreateFileMessage(bare.dump(),info.dump()));
     assert(!c.CreateFileMessage(input.dump(),info.dump()));
     Client production(R"({"device":"owner","self":"human","human":"human","peers":{"computer":"im-computer"},"expires":4102444800000})");
     auto prod=parse(production.SendMessage(file));
@@ -112,6 +130,36 @@ int main() {
     assert(maiim_resolve_route("session","maiim","text",0)==MaiIMNative);
     J cfg=config;
     cfg["grants"]={{"computer","v1"}};
+    // The Android JSON route must not turn a missing or mistyped field into "".
+    auto* binding=maiim_create(cfg.dump().c_str());
+    assert(binding);
+    auto to=machine;
+    to["epoch"]="v1";
+    J request={{"op","create"},{"sessionRoute",{{"to",to}}},{"id","message"},{"attachment",image}};
+    auto createInput=[&] {
+        char* bytes=maiim_call(binding,request.dump().c_str());
+        assert(bytes);
+        auto result=J::parse(bytes);
+        maiim_free(bytes);
+        return result;
+    };
+    assert(!createInput()["ok"]);
+    request["text"]=nullptr;
+    assert(!createInput()["ok"]);
+    request["text"]="";
+    assert(createInput()["message"]["frame"]==bare);
+    request["text"]="  caption\n ";
+    assert(createInput()["message"]["frame"]["text"]==request["text"]);
+    maiim_destroy(binding);
+
+    auto stationCfg=cfg;
+    stationCfg.update({{"device","laptop"},{"self","im-laptop"}});
+    Client station(stationCfg.dump());
+    auto forwarded=bare;
+    forwarded["from"]={{"device","laptop"},{"session","source"}};
+    assert(!station.CreateFileMessage(forwarded.dump(),image.dump()));
+    forwarded["text"]="caption";
+    assert(station.CreateFileMessage(forwarded.dump(),image.dump()));
     Client peer(cfg.dump());
     const MaiIM::SessionRoute toRoom{{"computer","work","v1"},{}};
     const auto typed=peer.CreateTextMessage(toRoom,"hello","text-id");
@@ -156,6 +204,13 @@ int main() {
     auto copies=parse(sibling.Complete(siblingPoll["ticket"],200,page.dump()));
     assert(copies["result"]["messages"].size()==1);
     assert(parse(sibling.Ack({"copy1"}))["ok"]);
+    auto siblingFile=projection;
+    siblingFile.update({{"frame",bare},{"id","copy2"},{"attachment",image},{"file_id","owned-file"}});
+    siblingPoll=parse(sibling.Poll());
+    const auto attachments=parse(sibling.Complete(siblingPoll["ticket"],200,
+        J{{"ok",true},{"delivery_version",2},{"messages",J::array({siblingFile})}}.dump()));
+    assert(attachments["result"]["messages"].at(0)["frame"]==bare);
+    assert(parse(sibling.DownloadFile({siblingFile.dump()}))["ok"]);
     auto oldPoll=parse(peer.Poll());
     assert(parse(peer.Complete(oldPoll["ticket"],200,page.dump()))["result"]["messages"].empty());
     projection["target_grant"]="other";

@@ -65,6 +65,7 @@ python MaiChat/MaiIM/build-sdk.py --target win32-x64
 ## 调用约定
 
 - 每个已认证身份创建一个实例。工作站传入 `{device,self,human,peers,expires}`。device 是安装 ID，其他字段来自 claim 的 im。手机和 MaiChat 桌面代表主账号，device 为 owner，self 等于 human。peers 仅含已授权同通道的安装 ID 到 IM ID 映射。expires 为 Unix 毫秒。切换账号时停止回调并销毁实例。仅隔离测试可设置非零 loopback_port。
+- 工作站 v1 帧必须包含字符串 `text`。仅当本人从 `owner/inbox` 向工作站非目录会话发送带有效附件的 `input` 时，允许明确传入 `""`。有配文时原样保留，纯空白、字段缺失或非字符串均拒绝。接收端须支持此约定。
 - C++ 通过 `MaiIM::Client` 的 CreateCustomMessage 或 CreateFileMessage 传入原 v1 帧及可选附件描述的 JSON，SendMessage 返回 Step。Poll、Ack、GetDeviceList、DownloadFile 同样返回 Step。AddAdvancedMsgListener 接收原始投递，取消监听用 RemoveAdvancedMsgListener。回调发生在完成 Poll 的线程。不要在回调期间释放正在调用的实例。
 - C 接口使用 maiim_create、maiim_call、maiim_free、maiim_destroy。所有输入是 UTF-8 JSON，每个返回字符串由调用者释放。create 操作输入 frame 和可选 attachment，结果中 message 交给 send。poll、roster 无其他参数，ack 带 ids，download 带 poll 返回的完整 message。
 - 处理 Step 时，若有 request，按 method 发起请求。POST 将 path 拼接至同源的 /v1/auth/studio/maiim/ 下，传 body 和当前账号或安装的 Bearer。PUT 和 GET 只使用 SDK 核对后的 url 和 headers，不发送账号凭证，禁用重定向。PUT 发本地原文件，GET 写入私有临时文件，核对长度后才对用户可见。

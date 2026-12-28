@@ -78,6 +78,24 @@ bool fileInfo(const J& a) {
     for (unsigned char c:name) if (c<32 || c==127) return false;
     return kind=="file" || (kind=="image" && std::regex_match(name,image));
 }
+// The JSON parser already guarantees UTF-8. Reject whitespace-only text
+// (including non-ASCII separators) without trimming a real caption.
+bool blankText(std::string_view text) {
+    constexpr std::string_view spaces = "\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005"
+        "\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
+    while (!text.empty()) {
+        const auto c = static_cast<unsigned char>(text.front());
+        if (c==' ' || (c>=9 && c<=13)) {
+            text.remove_prefix(1);
+            continue;
+        }
+        const size_t width = c<0xe0 ? 2 : 3;
+        if (c<0xc0 || c>=0xf0 || text.size()<width ||
+            spaces.find(text.substr(0,width))==std::string_view::npos) return false;
+        text.remove_prefix(width);
+    }
+    return true;
+}
 bool validMessage(const J& m) {
     if (!m.is_object() || !m.contains("frame")) return false;
     const auto& f=m["frame"];
@@ -88,7 +106,11 @@ bool validMessage(const J& m) {
     const auto text=str(f,"text"), kind=str(f,"kind");
     const bool file=m.contains("attachment");
     if (file && (!fileInfo(m["attachment"]) || (kind!="input" && kind!="attachment"))) return false;
-    if (text.size()>8000 || text.find_first_not_of(" \t\n\r")==std::string::npos) return false;
+    // The owner/inbox route alone can submit an original without a caption.
+    // Keep text mandatory and typed, including for projected copies.
+    const bool captionless = file && kind=="input" && f["from"]["device"]=="owner" && text.empty();
+    if (!f.contains("text") || !f["text"].is_string() || text.size()>8000 ||
+        (!captionless && blankText(text))) return false;
     if (kind=="list" || kind=="input")
         return !f.contains("replyTo") && f["to"]["device"]!="owner" && (kind=="list")== (f["to"]["session"]=="catalog");
     if (f["from"]["device"]=="owner") return false;
@@ -275,6 +297,7 @@ struct MaiIMClient {
     // Resolve a typed input once. Both the public C++ method and the JSON
     // bindings share the legacy frame encoder and the same send validation.
     J createInput(const J& in) {
+        if (!in.contains("text") || !in["text"].is_string()) return failure("invalid_message");
         const auto& route=in.at("sessionRoute");
         const auto& to=route.at("to");
         const auto target=str(to,"device"), room=str(to,"session");
