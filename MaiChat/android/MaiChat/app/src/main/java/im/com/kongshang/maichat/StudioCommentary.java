@@ -11,15 +11,18 @@ import org.json.JSONObject;
 // and input. Never interpret its text as a command, attachment or final answer.
 final class StudioCommentary {
     // Keep tool identity distinct from text, even when the visible label matches.
-    // Retain only public execution facts. Raw tool input/output never enters a card.
+    // Retain only public execution facts. Raw tool input/output never enters stored progress.
     static final class Tool {
         final String name, phase;
+        final boolean command;
         final Integer exitCode;
         final Double duration;
         Tool(JSONObject value) throws IOException {
             String original = StudioFrame.string(value, "tool");
             if (!StudioFrame.validId(original)) throw new IOException("无效的工具类型");
-            name = "commandExecution".equals(original) ? "Shell" : original;
+            // A friendly Shell alias does not grant access to command details.
+            command = "commandExecution".equals(original);
+            name = ConversationToolStatus.displayName(original);
             switch (StudioFrame.string(value, "state")) {
                 case "completed": case "declined": case "canceled": case "error": case "unknown": break;
                 default: throw new IOException("无效的工具状态");
@@ -34,7 +37,7 @@ final class StudioCommentary {
             phase = ConversationToolStatus.phase(value);
         }
         boolean same(Tool other) {
-            return other != null && name.equals(other.name) && phase.equals(other.phase)
+            return other != null && command == other.command && name.equals(other.name) && phase.equals(other.phase)
                 && java.util.Objects.equals(exitCode, other.exitCode) && java.util.Objects.equals(duration, other.duration);
         }
     }

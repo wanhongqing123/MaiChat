@@ -118,7 +118,7 @@ public final class AIAssistantPcParityInstrumentedTest {
                 final String[] names = {"owned_completed", "owned_running", "owned_error"};
                 final String[] states = {"completed", "running", "error"};
                 final String[] creatorStatus = {"已完成", "正在运行", "失败"};
-                final String[] imStatus = {"已运行", "正在运行", "运行失败"};
+                final String[] imStatus = creatorStatus;
                 final String cwd = "/owned/parity-workspace";
                 final String result = "Owned tool output\n中文 😀";
                 scenario.onActivity(activity -> {
@@ -143,7 +143,7 @@ public final class AIAssistantPcParityInstrumentedTest {
                             previous.baseUrl, previous.model, previous.policy, "", "", "", 0, false, true));
                     } catch (Exception error) { throw new AssertionError(error); }
                 });
-                await(scenario, panel -> parityShown(panel, "工具调用 3 次") != null);
+                await(scenario, panel -> parityShown(panel, "Shell 执行 3 次") != null);
                 AtomicReference<JSONObject> groupStyle = new AtomicReference<>(), titleStyle = new AtomicReference<>();
                 AtomicReference<JSONObject> detailTextStyle = new AtomicReference<>(), cardStyle = new AtomicReference<>();
                 AtomicReference<JSONObject> detailStyle = new AtomicReference<>();
@@ -151,7 +151,7 @@ public final class AIAssistantPcParityInstrumentedTest {
                 AtomicReference<String> creatorSections = new AtomicReference<>();
                 AtomicReference<View> touch = new AtomicReference<>();
                 scenario.onActivity(activity -> {
-                    TextView group = parityShown(activity.panel, "工具调用 3 次");
+                    TextView group = parityShown(activity.panel, "Shell 执行 3 次");
                     assertTrue(group.getText().toString().contains("运行中"));
                     parityArrow(group, false);
                     groupStyle.set(parityTextStyle(group)); touch.set(group);
@@ -163,7 +163,7 @@ public final class AIAssistantPcParityInstrumentedTest {
                 parityTap(scenario, owned, touch.get());
                 await(scenario, panel -> parityShown(panel, creatorStatus[2] + " Shell") != null);
                 scenario.onActivity(activity -> {
-                    parityArrow(parityShown(activity.panel, "工具调用 3 次"), true);
+                    parityArrow(parityShown(activity.panel, "Shell 执行 3 次"), true);
                     for (int index = 0; index < names.length; ++index) {
                         TextView title = parityShown(activity.panel, creatorStatus[index] + " Shell");
                         parityBadge(title, creatorStatus[index], states[index]); parityArrow(title, false);
@@ -236,9 +236,9 @@ public final class AIAssistantPcParityInstrumentedTest {
                         } catch (Exception error) { throw new AssertionError(error); }
                     });
                     await(scenario, ignored -> list.get().isLaidOut() && list.get().getCount() == 1
-                        && parityShown(list.get(), "工具调用 3 次") != null);
+                        && parityShown(list.get(), "Shell 执行 3 次") != null);
                     scenario.onActivity(activity -> {
-                        TextView group = parityShown(list.get(), "工具调用 3 次");
+                        TextView group = parityShown(list.get(), "Shell 执行 3 次");
                         assertTrue(group.getText().toString().contains("运行中")); parityArrow(group, false);
                         assertEquals("Both entries share the actual summary typography and touch target", groupStyle.get().toString(), parityTextStyle(group).toString());
                         assertNull(parityShown(list.get(), imStatus[0] + " Shell"));
@@ -249,7 +249,7 @@ public final class AIAssistantPcParityInstrumentedTest {
                     parityTap(scenario, owned, touch.get());
                     await(scenario, ignored -> list.get().getCount() == 4 && parityShown(list.get(), imStatus[2] + " Shell") != null);
                     scenario.onActivity(activity -> {
-                        parityArrow(parityShown(list.get(), "工具调用 3 次"), true);
+                        parityArrow(parityShown(list.get(), "Shell 执行 3 次"), true);
                         for (int index = 0; index < names.length; ++index) {
                             TextView title = parityShown(list.get(), imStatus[index] + " Shell");
                             parityBadge(title, imStatus[index], states[index]); parityArrow(title, false);

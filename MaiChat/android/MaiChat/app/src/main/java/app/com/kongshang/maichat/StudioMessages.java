@@ -61,14 +61,19 @@ final class StudioMessages implements MessageRowActions {
         turn = input;
         steps = row;
         MessageRowView view = new MessageRowView(dialog.getContext(), this, null, null);
-        view.bind(presentation(owner, room, input, row));
+        view.bind(presentation(owner, room, input, row, dialog.detail));
         return view;
     }
 
-    // The authenticated device, room and input own the row. Only completed
-    // public facts are exposed, so a card can expand but cannot execute work.
+    // History contains only public facts. Detail text, when explicitly requested,
+    // is overlaid from the current dialog and is never an executable action.
     static MessagePresentation presentation(StudioInbox.Device device, StudioInbox.Room room,
                                             StudioInbox.Turn turn, List<StudioCommentary.Paragraph> steps) {
+        return presentation(device, room, turn, steps, null);
+    }
+
+    private static MessagePresentation presentation(StudioInbox.Device device, StudioInbox.Room room,
+            StudioInbox.Turn turn, List<StudioCommentary.Paragraph> steps, StudioToolDetail detail) {
         MessagePresentation.Scope scope = new MessagePresentation.Scope(device.peer, 0,
             MessagePresentation.Channel.REMOTE_AGENT, room.id, device.id, device.grant);
         String input = turn.input.id;
@@ -92,11 +97,17 @@ final class StudioMessages implements MessageRowActions {
             if (tool.duration != null) metadata += " · " + Math.round(tool.duration) + " 毫秒";
             if (tool.exitCode != null) metadata += " · 退出码 " + tool.exitCode;
             summary.add(tool.name, tool.phase);
+            boolean selected = detail != null && detail.turn == turn && detail.step == step;
+            StudioToolDetail.Result result = selected ? detail.result : null;
+            String note = !selected ? "" : result == null ? "正在读取详情…" : result.note;
             tools.add(new MessagePresentation.Tool(step.key, source, 0, label + " " + tool.name,
-                tool.phase, label, metadata, "", Collections.emptyList(), "", turn.openSteps.contains(step.key), false));
+                tool.phase, label, metadata, note, result == null ? Collections.emptyList() : result.fields(source),
+                "", turn.openSteps.contains(step.key), false, result != null && result.retry,
+                result != null && result.truncated));
         }
-        if (tools.size() == 1) blocks.add(tools.get(0));
-        else if (!tools.isEmpty()) {
+        // Even a single authenticated step owns a run. Its disclosure stays
+        // independent from the card when an adjacent step arrives later.
+        if (!tools.isEmpty()) {
             String key = "tools/" + first.key;
             blocks.add(new MessagePresentation.ToolRun(key, members.get(0), 0, summary.title(), "",
                 tools, members, turn.openSteps.contains(key)));
@@ -130,6 +141,23 @@ final class StudioMessages implements MessageRowActions {
         if (turn == null || !current(binding) || room.find(turn.input.id) != turn) return;
         if (expanded) turn.openSteps.add(key);
         else turn.openSteps.remove(key);
-        callback.accept(presentation(device, room, turn, steps));
+        // Group disclosure, row recycling and roster refresh never issue reads.
+        // Retry is an explicit click on the detail note of the selected card.
+        StudioToolDetail previous = dialog.detail;
+        if (!expanded && previous != null && previous.turn == turn
+                && (previous.group.equals(key) || previous.step.key.equals(key))) dialog.forgetDetail();
+        if (expanded) for (StudioCommentary.Paragraph step : steps) {
+            if (!step.key.equals(key) || step.tool == null) continue;
+            if (StudioToolDetail.allowed(device, step)) {
+                dialog.requestDetail(new StudioToolDetail(device, room, turn, step, "tools/" + steps.get(0).key));
+                return;
+            }
+            if (previous != null) {
+                dialog.forgetDetail();
+                dialog.refreshView();
+                return;
+            }
+        }
+        callback.accept(presentation(device, room, turn, steps, dialog.detail));
     }
 }

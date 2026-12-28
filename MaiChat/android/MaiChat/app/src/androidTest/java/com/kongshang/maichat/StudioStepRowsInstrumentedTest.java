@@ -23,8 +23,23 @@ import org.junit.Test;
 
 public final class StudioStepRowsInstrumentedTest {
     private static final class Channel implements WorkstationChannel {
-        final StudioInbox.Device device = new StudioInbox.Device("desktop", "owned");
+        StudioInbox.Device device = new StudioInbox.Device("desktop", "owned");
         Runnable refresh;
+        final java.util.List<StudioToolDetail> requests = new java.util.ArrayList<>();
+        final java.util.List<Consumer<StudioToolDetail.Result>> readers = new java.util.ArrayList<>();
+        @Override public void detail(StudioToolDetail request, Consumer<StudioToolDetail.Result> done) {
+            assertTrue("Legacy entries cannot request details", device.journaled());
+            requests.add(request);
+            readers.add(done);
+        }
+        void answer(int index, boolean truncated) {
+            StudioToolDetail request = requests.get(index);
+            try {
+                JSONObject data = request.request().put("ok", true).put("command","echo owned-" + index)
+                    .put("output","result-" + index).put("truncated",truncated);
+                readers.get(index).accept(request.parse(new StudioPhone.Reply(200, data)));
+            } catch (Exception e) { throw new AssertionError(e); }
+        }
         @Override public Runnable subscribe(Runnable action) { refresh = action; return () -> refresh = null; }
         @Override public boolean current() { return true; }
         @Override public boolean current(StudioInbox.Device candidate) { return device == candidate; }
@@ -43,10 +58,10 @@ public final class StudioStepRowsInstrumentedTest {
     }
 
     private static void step(StudioInbox.Turn turn, int seq, String text, String state) throws Exception {
-        String key = "item-" + seq;
+        String key = String.format(java.util.Locale.ROOT, "%064x", seq);
         JSONObject part = new JSONObject().put("id", key).put("created", 0);
         if (state == null) part.put("kind","text").put("text",text);
-        else part.put("kind","tool").put("tool","commandExecution").put("state",state).put("durationMs",seq * 100);
+        else part.put("kind","tool").put("tool","commandExecution").put("state",state).put("durationMs",53);
         JSONObject row = new JSONObject().put("messageVersion",1).put("id",key).put("active",false)
             .put("seq",seq).put("created",0).put("completed",0).put("role","assistant")
             .put("sessionId",turn.input.session).put("turnId",turn.input.id).put("parts",new JSONArray().put(part));
@@ -72,6 +87,81 @@ public final class StudioStepRowsInstrumentedTest {
         int[] point = new int[2];
         view.getLocationOnScreen(point);
         return point[1];
+    }
+
+    @Test public void detailRequiresOneExplicitCurrentCommandAndNeverReplays() throws Exception {
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        Channel channel = new Channel();
+        channel.device = new StudioInbox.Device("desktop","owned","maiim","grant-a",false);
+        channel.device.expires = System.currentTimeMillis() + 60000;
+        channel.device.sessions.put("s","测试会话");
+        StudioInbox.Room room = channel.device.room("s");
+        StudioInbox.Turn turn = new StudioInbox.Turn(StudioFrame.input("desktop","s","检查工作区",null));
+        room.turns.add(turn);
+        step(turn,1,null,"completed");
+        step(turn,2,null,"declined");
+        Intent intent = new Intent(instrumentation.getTargetContext(), MarkdownPresentationTestActivity.class)
+            .putExtra("markdown_fixture","Owned disclosure").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try (ActivityScenario<MarkdownPresentationTestActivity> host = ActivityScenario.launch(intent)) {
+            StudioDialog[] dialog = new StudioDialog[1];
+            host.onActivity(activity -> {
+                dialog[0] = new StudioDialog(activity,channel);
+                dialog[0].showRoom(channel.device,room);
+            });
+            instrumentation.waitForIdleSync();
+            try {
+                host.onActivity(activity -> {
+                    View root = dialog[0].getWindow().getDecorView();
+                    assertTrue(find(root,"Shell 执行 2 次").performClick());
+                    assertEquals(0,channel.requests.size());
+                    assertTrue(find(root,"已完成 Shell").performClick());
+                    assertEquals(String.format(java.util.Locale.ROOT, "%064x", 1),channel.requests.get(0).step.key);
+                    assertTrue(find(root,"已拒绝 Shell").performClick());
+                    assertEquals(String.format(java.util.Locale.ROOT, "%064x", 2),channel.requests.get(1).step.key);
+                    channel.answer(0,false);
+                    assertNull(find(root,"echo owned-0"));
+                    channel.readers.get(1).accept(StudioToolDetail.Result.retry());
+                    channel.refresh();
+                    assertEquals(2,channel.requests.size());
+                    assertTrue(find(root,"点击重试").performClick());
+                    channel.answer(2,true);
+                    TextView command = find(root,"echo owned-2");
+                    assertNotNull(command);
+                    assertFalse(command.isTextSelectable());
+                    assertFalse(command.isLongClickable());
+                    assertNotNull(find(root,"result-2"));
+                    assertNotNull(find(root,"详情已截断"));
+                    channel.refresh();
+                    assertNotNull(find(root,"result-2"));
+                    assertEquals(3,channel.requests.size());
+                    assertTrue(find(root,"已拒绝 Shell").performClick());
+                    assertNull(find(root,"result-2"));
+                    assertTrue(find(root,"已拒绝 Shell").performClick());
+                    channel.answer(3,false);
+                    assertTrue(find(root,"echo owned-3").isTextSelectable());
+                    assertTrue(find(root,"Shell 执行 2 次").performClick());
+                    assertNull(find(root,"echo owned-3"));
+                    assertTrue(find(root,"Shell 执行 2 次").performClick());
+                    assertEquals(4,channel.requests.size());
+                    assertNull(find(root,"echo owned-3"));
+                    assertTrue(find(root,"已完成 Shell").performClick());
+                    assertTrue(find(root,"已完成 Shell").performClick());
+                    assertEquals(5,channel.requests.size());
+                    StudioInbox.Room second = channel.device.room("other");
+                    channel.device.sessions.put("other","另一个会话");
+                    dialog[0].showRoom(channel.device,second);
+                    channel.answer(4,false);
+                    assertNull(find(root,"echo owned-4"));
+                    dialog[0].showRoom(channel.device,room);
+                    assertTrue(find(root,"已完成 Shell").performClick());
+                    assertTrue(find(root,"已完成 Shell").performClick());
+                    assertEquals(6,channel.requests.size());
+                    channel.device = new StudioInbox.Device("desktop","owned","maiim","grant-b",false);
+                    channel.answer(5,false);
+                    assertNull(find(root,"echo owned-5"));
+                });
+            } finally { host.onActivity(activity -> dialog[0].dismiss()); }
+        }
     }
 
     @Test public void toolRowsKeepOrderAndDisclosureDuringRefresh() throws Exception {
@@ -102,12 +192,18 @@ public final class StudioStepRowsInstrumentedTest {
             try {
                 host.onActivity(activity -> {
                     View root = dialog[0].getWindow().getDecorView();
-                    TextView group = find(root,"工具调用 2 次");
+                    TextView group = find(root,"Shell 执行 2 次");
                     assertTrue(top(find(root,"正在检查工作区")) < top(group));
                     assertTrue(top(group) < top(find(root,"开始下一步检查")));
-                    assertTrue(top(find(root,"开始下一步检查")) < top(find(root,"已拒绝 Shell")));
-                    assertTrue(top(find(root,"已拒绝 Shell")) < top(find(root,"检查已结束")));
+                    assertTrue(top(find(root,"开始下一步检查")) < top(find(root,"Shell 执行 1 次 · 已拒绝")));
+                    assertTrue(top(find(root,"Shell 执行 1 次 · 已拒绝")) < top(find(root,"检查已结束")));
                     assertNull(find(root,"已完成 Shell"));
+                    assertNull(find(root,"已拒绝 Shell"));
+                    assertTrue(find(root,"Shell 执行 1 次 · 已拒绝").performClick());
+                    assertTrue(find(root,"已拒绝 Shell").performClick());
+                    assertNotNull(find(root,"步骤 5 · 53 毫秒"));
+                    assertNull(find(root,"参数"));
+                    assertTrue(find(root,"Shell 执行 1 次 · 已拒绝").performClick());
                     assertTrue(group.performClick());
                     assertTrue(find(root,"已完成 Shell").performClick());
                     assertNotNull(find(root,"步骤 2"));
@@ -118,7 +214,7 @@ public final class StudioStepRowsInstrumentedTest {
                     View root = dialog[0].getWindow().getDecorView();
                     assertNotNull(find(root,"步骤 2"));
                     assertNull(find(root,"步骤 3"));
-                    assertTrue(find(root,"工具调用 2 次").performClick());
+                    assertTrue(find(root,"Shell 执行 2 次").performClick());
                     assertNull(find(root,"步骤 2"));
                     assertNotNull(find(root,"开始下一步检查"));
                 });

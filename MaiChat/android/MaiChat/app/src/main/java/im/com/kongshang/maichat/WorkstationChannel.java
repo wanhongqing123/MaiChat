@@ -17,6 +17,7 @@ public interface WorkstationChannel {
     void refresh();
     void reading(StudioInbox.Room room);
     void listSessions(StudioInbox.Device device);
+    void detail(StudioToolDetail request, java.util.function.Consumer<StudioToolDetail.Result> done);
     void send(StudioInbox.Device device, StudioInbox.Room room, String text, StudioFiles file) throws Exception;
     void download(StudioInbox.Device device, StudioInbox.Shared entry);
     void prepareVoice(StudioInbox.Device device, java.io.File recording, int seconds,

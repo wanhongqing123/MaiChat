@@ -155,7 +155,7 @@ final class RemoteIMMessagePresentation {
         }
         String status = card.title.contains(" ") ? card.title.substring(0, card.title.indexOf(' ')) : card.title;
         return new MessagePresentation.Tool("tool:" + key, source, 0, card.title,
-            card.phase.equals("failed") ? "error" : card.phase, status, card.metadata, card.note,
+            card.phase, status, card.metadata, card.note,
             fields, details.toString(), state.expanded, false);
     }
     private static MessagePresentation.DecisionBlock approval(MessagePresentation.Source source, RemoteIMMessage message,

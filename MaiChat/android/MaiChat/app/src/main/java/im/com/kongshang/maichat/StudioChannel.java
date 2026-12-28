@@ -281,6 +281,32 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
         routes.send(device, frame, file, done);
     }
 
+    @Override public void detail(StudioToolDetail request, Consumer<StudioToolDetail.Result> done) {
+        StudioInbox.Device device = request.device;
+        if (!current(device) || !canSend || phone.mail == null || !request.visible(device, request.room)
+                || !StudioToolDetail.allowed(device, request.step)) {
+            done.accept(StudioToolDetail.Result.unavailable(""));
+            return;
+        }
+        // Never block the mailbox or reuse the input queue. Roster rotation
+        // invalidates requests even if the new installation reuses a room id.
+        long epoch = rosterEpoch;
+        BooleanSupplier valid = () -> !request.canceled && request.result == null
+            && current() && epoch == rosterEpoch && device.active();
+        io.execute(() -> {
+            StudioToolDetail.Result response;
+            try {
+                response = request.parse(phone.mail.postWhileCurrent("detail", request.request(), valid));
+            } catch (Exception unavailable) {
+                response = StudioToolDetail.Result.retry();
+            }
+            StudioToolDetail.Result result = response;
+            main.post(() -> {
+                if (valid.getAsBoolean() && current(device)) done.accept(result);
+            });
+        });
+    }
+
     @Override public void listSessions(StudioInbox.Device device) {
         if (!current() || !inbox.current(device) || device.listing != null) return;
         try {

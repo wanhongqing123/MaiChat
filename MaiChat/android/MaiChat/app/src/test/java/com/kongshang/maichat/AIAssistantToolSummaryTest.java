@@ -18,22 +18,22 @@ public final class AIAssistantToolSummaryTest {
         java.util.Map<String, JSONArray> groups = AIAssistantPanel.adjacentToolRuns(parts);
         assertEquals(java.util.Arrays.asList("a", "c"), new java.util.ArrayList<>(groups.keySet()));
         assertEquals(2, groups.get("a").length()); assertEquals(1, groups.get("c").length());
-        assertEquals("工具调用 1 次，运行中 · shell ×1", AIAssistantPanel.toolGroupTitle(groups.get("c")));
+        assertEquals("Shell 执行 1 次 · 运行中", AIAssistantPanel.toolGroupTitle(groups.get("c")));
     }
 
     @Test public void declinedAndUnknownAreNotRunningOrCompleted() throws Exception {
         JSONObject tool = new JSONObject().put("kind", "tool").put("id", "a")
             .put("tool", "shell").put("state", "declined");
         JSONArray group = new JSONArray().put(tool);
-        assertEquals("工具调用 1 次，已拒绝 · shell ×1", AIAssistantPanel.toolGroupTitle(group));
+        assertEquals("Shell 执行 1 次 · 已拒绝", AIAssistantPanel.toolGroupTitle(group));
         tool.put("state", "unknown");
-        assertEquals("工具调用 1 次，状态未知 · shell ×1", AIAssistantPanel.toolGroupTitle(group));
+        assertEquals("Shell 执行 1 次 · 状态未知", AIAssistantPanel.toolGroupTitle(group));
         tool.put("state", "completed").put("exitCode", 7);
-        assertEquals("工具调用 1 次，有失败 · shell ×1", AIAssistantPanel.toolGroupTitle(group));
+        assertEquals("Shell 执行 1 次 · 有失败", AIAssistantPanel.toolGroupTitle(group));
         tool.put("state", "canceled");
-        assertEquals("工具调用 1 次，已取消 · shell ×1", AIAssistantPanel.toolGroupTitle(group));
+        assertEquals("Shell 执行 1 次 · 已取消", AIAssistantPanel.toolGroupTitle(group));
         group.put(new JSONObject(tool.toString()).put("id", "b").put("state", "declined"));
-        assertEquals("工具调用 2 次，有拒绝 · shell ×2", AIAssistantPanel.toolGroupTitle(group));
+        assertEquals("Shell 执行 2 次 · 有拒绝", AIAssistantPanel.toolGroupTitle(group));
     }
 
     @Test public void groupsToolCallsIntoOneStatusLine() throws Exception {
@@ -45,13 +45,13 @@ public final class AIAssistantToolSummaryTest {
                 .put("state", "completed"))
             .put(new JSONObject().put("kind", "tool").put("tool", "agent_send_media")
                 .put("state", "completed"));
-        assertEquals("工具调用 3 次，已完成 · ffmpeg ×2 · agent_send_media ×1",
+        assertEquals("内置工具调用 3 次 · 已完成",
             AIAssistantPanel.toolGroupTitle(parts));
         parts.getJSONObject(2).put("state", "running");
-        assertEquals("工具调用 3 次，运行中 · ffmpeg ×2 · agent_send_media ×1",
+        assertEquals("内置工具调用 3 次 · 运行中",
             AIAssistantPanel.toolGroupTitle(parts));
         parts.getJSONObject(2).put("state", "error");
-        assertEquals("工具调用 3 次，有失败 · ffmpeg ×2 · agent_send_media ×1",
+        assertEquals("内置工具调用 3 次 · 有失败",
             AIAssistantPanel.toolGroupTitle(parts));
         JSONObject delivered = new JSONObject().put("kind", "tool")
             .put("tool", "agent_send_media").put("state", "completed")
@@ -59,7 +59,7 @@ public final class AIAssistantToolSummaryTest {
                 .put("path", "result.mp4").put("type", "video")
                 .put("mime_type", "video/mp4").toString());
         parts.put(delivered);
-        assertEquals("工具调用 3 次，有失败 · ffmpeg ×2 · agent_send_media ×1",
+        assertEquals("内置工具调用 3 次 · 有失败",
             AIAssistantPanel.toolGroupTitle(parts));
         assertEquals("", AIAssistantPanel.toolGroupTitle(new JSONArray().put(delivered)));
     }

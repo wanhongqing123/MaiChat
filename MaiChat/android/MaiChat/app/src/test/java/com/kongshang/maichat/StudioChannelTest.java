@@ -39,6 +39,7 @@ public class StudioChannelTest {
     StudioChannel channel;
     StudioDialog dialog;
     JSONObject roster;
+    private int detailReads;
     StudioInbox.Device device;
 
     @Before public void open() throws Exception {
@@ -55,6 +56,11 @@ public class StudioChannelTest {
             assertEquals("GET",method);
             return roster;
         }, (operation,body) -> {
+            if ("detail".equals(operation)) {
+                detailReads++;
+                return new StudioPhone.Reply(200,body.put("ok",true).put("command","echo local")
+                    .put("output","local").put("truncated",false));
+            }
             assertEquals("roster", operation);
             return new StudioPhone.Reply(404, new JSONObject());
         });
@@ -80,6 +86,37 @@ public class StudioChannelTest {
             assertEquals("",provider);
             return StudioNative.TENCENT;
         });
+    }
+
+    @Test public void detailIsNotMailAndOldAccountCannotReceiveIt() throws Exception {
+        channel.refresh();
+        idle();
+        StudioInbox.Device owner = new StudioInbox.Device("a","im-a","maiim","grant",false);
+        owner.expires = System.currentTimeMillis()+60000;
+        channel.inbox.devices.put(owner.id,owner);
+        StudioInbox.Room room = owner.room("s");
+        StudioFrame input = StudioFrame.input("a","s","hello",null);
+        StudioInbox.Turn turn = new StudioInbox.Turn(input);
+        room.turns.add(turn);
+        String item = "a".repeat(64);
+        JSONObject raw = StudioInboxTest.step("s",input.id,item,1,1,1,"unused");
+        raw.getJSONArray("parts").put(0,new JSONObject().put("id",item).put("kind","tool")
+            .put("tool","commandExecution").put("state","completed"));
+        turn.commentary.add(StudioCommentary.Piece.parse(raw.toString(),"s",input.id));
+        StudioToolDetail request = new StudioToolDetail(owner,room,turn,turn.commentary.rows(null).get(0).get(0),"tools/" + item);
+        List<String> commands = new ArrayList<>();
+        channel.detail(request,result -> assertTrue(result.command.isEmpty()));
+        assertEquals(0,detailReads);
+        turn.openSteps.add("tools/" + item);
+        turn.openSteps.add(item);
+        channel.detail(request,result -> commands.add(result.command));
+        idle();
+        assertEquals(java.util.Collections.singletonList("echo local"),commands);
+        channel.detail(request,result -> fail("old account"));
+        live.set(false);
+        idle();
+        assertEquals(2,detailReads);
+        assertTrue(sent.isEmpty());
     }
 
     @Test public void contactNumbersAreScopedToEachPlatform() throws Exception {

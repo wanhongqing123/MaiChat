@@ -18,8 +18,9 @@ final class RemoteIMToolCard {
             complete &= !value.trim().isEmpty(); fields.put(value);
         }
         identity = complete ? fields.toString() : "";
-        taskId = string(card, "taskId"); phase = string(card, "phase");
+        taskId = string(card, "taskId");
         JSONObject item = card.optJSONObject("item");
+        phase = ConversationToolStatus.phase(string(card, "phase"), item);
         String type = string(card, "toolType");
         String explicitTool = string(item, "tool").replaceAll("\\s+", " ").trim();
         tool = type.equals("commandExecution") ? "Shell" : type.equals("fileChange") ? "文件修改"
@@ -28,7 +29,7 @@ final class RemoteIMToolCard {
             : type.equals("sleep") ? "等待" : !explicitTool.isEmpty() ? explicitTool : "工具调用";
         // Commands and raw summaries belong to details; a title identifies the
         // tool without repeating or changing its canonical input and output.
-        title = status(phase) + " " + tool;
+        title = ConversationToolStatus.label(phase) + " " + tool;
         input = input(item);
         // Keep the raw directory separate from arguments; copying a command
         // must not append directory metadata to the original command text.
@@ -40,10 +41,7 @@ final class RemoteIMToolCard {
         output = result; error = item == null ? "" : display(item.opt("error"));
         note = card.optBoolean("incomplete") || card.optBoolean("truncated") || card.optBoolean("outputTruncated")
             ? "部分详情不可用或输出已截断。" : "";
-        String duration = item != null && item.opt("durationMs") instanceof Number
-            ? String.format(java.util.Locale.ROOT, "%.2f 秒", item.optDouble("durationMs") / 1000) : "";
-        String exit = item != null && item.opt("exitCode") instanceof Number ? "退出码 " + item.optInt("exitCode") : "";
-        metadata = duration + (duration.isEmpty() || exit.isEmpty() ? "" : " · ") + exit;
+        metadata = ConversationToolStatus.metadata(item);
     }
 
     static RemoteIMToolCard read(RemoteIMMessage message, String scope, String owner, String peer) {
@@ -86,10 +84,6 @@ final class RemoteIMToolCard {
         if (item.opt("command") instanceof String) return string(item, "command");
         for (String field : new String[] {"arguments", "changes", "query", "prompt", "revisedPrompt", "path"})
             if (item.has(field)) return display(item.opt(field));
-        return item.has("durationMs") ? display(item.opt("durationMs")) + " 毫秒" : "";
-    }
-    private static String status(String phase) {
-        return phase.equals("running") ? "正在运行" : phase.equals("completed") ? "已运行"
-            : phase.equals("failed") ? "运行失败" : ConversationToolStatus.label(phase);
+        return "";
     }
 }

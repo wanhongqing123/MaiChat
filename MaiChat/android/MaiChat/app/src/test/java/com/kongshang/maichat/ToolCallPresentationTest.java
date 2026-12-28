@@ -49,11 +49,17 @@ public final class ToolCallPresentationTest {
         if (activity != null) activity.finish();
     }
 
+    @Test public void standaloneToolHasNoMessageTimeBelowIt() throws Exception {
+        View creator = creatorRow(true);
+        assertTrue(creator instanceof MessageRowView);
+        assertEquals(1, ((MessageRowView)creator).getChildCount());
+    }
+
     @Test public void ordinaryImCardUsesTheCreatorTitleAndCardAppearance() throws Exception {
         View creator = creatorRow(true);
         MessageToolCardView creatorCard = creator.findViewWithTag(MessageToolCardView.TAG);
         TextView creatorTitle = (TextView) creatorCard.getChildAt(0);
-        assertEquals("shell", creatorTitle.getText().toString());
+        assertEquals("Shell", creatorTitle.getText().toString());
         assertNotNull(creatorTitle);
         RemoteIMToolCardView im = imCard("completed", new RemoteIMToolCardView.State());
         TextView imTitle = (TextView) im.getChildAt(0);
@@ -94,7 +100,7 @@ public final class ToolCallPresentationTest {
     }
 
     @Test public void ordinaryImGroupUsesTheCreatorDisclosureAndBottomGap() throws Exception {
-        TextView creatorSummary = text(creatorRow(false), "工具调用 1 次");
+        TextView creatorSummary = text(creatorRow(false), "Shell 执行 1 次");
         assertNotNull(creatorSummary);
         ChatMessageList list = new ChatMessageList(activity, message -> new TextView(activity));
         // The production disclosure checks that the current row is attached.
@@ -104,7 +110,7 @@ public final class ToolCallPresentationTest {
         list.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY));
         list.layout(0, 0, 400, 800);
-        TextView imSummary = text(list, "工具调用 2 次");
+        TextView imSummary = text(list, "Shell 执行 2 次");
         assertNotNull(imSummary);
         assertArrow(imSummary);
         assertEquals(creatorSummary.getTextSize(), imSummary.getTextSize(), .01f);

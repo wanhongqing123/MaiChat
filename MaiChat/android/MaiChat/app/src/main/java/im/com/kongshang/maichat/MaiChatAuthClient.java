@@ -600,7 +600,27 @@ public final class MaiChatAuthClient {
                 requireAccountSession(owner, generation);
                 return response;
             }
-        }, (operation, body) -> studioPost(owner, generation, operation, body));
+        }, new StudioPhone.Mail() {
+            @Override public StudioPhone.Reply post(String operation, JSONObject body) throws Exception {
+                return studioPost(owner, generation, operation, body);
+            }
+            @Override public StudioPhone.Reply postWhileCurrent(String operation, JSONObject body,
+                    java.util.function.BooleanSupplier current) throws Exception {
+                if (!"detail".equals(operation)) return StudioPhone.Mail.super.postWhileCurrent(operation, body, current);
+                // A detail request belongs to this phone login and the explicit
+                // disclosure. A 401 here must not automatically replay a read.
+                synchronized (MaiChatAuthClient.this) { requireAccountSession(owner, generation); }
+                if (!current.getAsBoolean()) throw new IOException();
+                String token = accessForRequest(owner, null);
+                synchronized (MaiChatAuthClient.this) { requireAccountSession(owner, generation); }
+                if (!current.getAsBoolean()) throw new IOException();
+                MaiChatHttpTransport.Result raw = MaiChatHttpTransport.studioDetail(
+                    new URL(BASE_URL + "auth/studio/maiim/detail"), body.toString().getBytes(StandardCharsets.UTF_8), token);
+                synchronized (MaiChatAuthClient.this) { requireAccountSession(owner, generation); }
+                if (!current.getAsBoolean()) throw new IOException();
+                return StudioToolDetail.decode(raw.status, raw.body);
+            }
+        });
     }
 
     // Auth refresh is scoped to this login. No slow poll holds the UI's

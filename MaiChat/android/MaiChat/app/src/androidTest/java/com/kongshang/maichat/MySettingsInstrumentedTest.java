@@ -222,37 +222,37 @@ public class MySettingsInstrumentedTest {
             capture(screenshots, "01-initial");
             on(scenario, activity -> {
                 View root = activity.getWindow().getDecorView();
-                assertOrder(root, "先检查文件，再执行处理。", "工具调用 2 次，已完成 · file_read ×1 · file_stat ×1",
+                assertOrder(root, "先检查文件，再执行处理。", "内置工具调用 2 次 · 已完成",
                     "A 段说明：文件检查已经完成。");
-                assertTrue(description(root, "工具调用 2 次，已完成 · file_read ×1 · file_stat ×1").performClick());
+                assertTrue(description(root, "内置工具调用 2 次 · 已完成").performClick());
             });
             InstrumentationRegistry.getInstrumentation().waitForIdleSync();
             on(scenario, activity -> ((AIAssistantPanel) get(activity, "aiAssistant")).onState(toolOrderState(1)));
             capture(screenshots, "02-next-run-streaming");
             on(scenario, activity -> {
                 View root = activity.getWindow().getDecorView();
-                assertOrder(root, "A 段说明：文件检查已经完成。", "工具调用 1 次，运行中 · shell ×1");
+                assertOrder(root, "A 段说明：文件检查已经完成。", "Shell 执行 1 次 · 运行中");
                 assertTrue(exactText(root, "file_read").isShown());
                 ((AIAssistantPanel) get(activity, "aiAssistant")).onState(toolOrderState(2));
             });
             capture(screenshots, "02b-current-run-completed");
             on(scenario, activity -> {
                 // 片段 ID 不变时，也必须刷新本次快照的工具状态。
-                assertNotNull(description(activity.getWindow().getDecorView(), "工具调用 1 次，已完成 · shell ×1"));
+                assertNotNull(description(activity.getWindow().getDecorView(), "Shell 执行 1 次 · 已完成"));
                 ((AIAssistantPanel) get(activity, "aiAssistant")).onState(toolOrderState(3));
             });
             capture(screenshots, "03-complete");
             on(scenario, activity -> {
                 View root = activity.getWindow().getDecorView();
-                assertOrder(root, "A 段说明：文件检查已经完成。", "工具调用 1 次，已完成 · shell ×1",
-                    "B 段说明：处理结果已经核对。", "工具调用 2 次，已完成 · file_write ×1 · shell ×1",
+                assertOrder(root, "A 段说明：文件检查已经完成。", "Shell 执行 1 次 · 已完成",
+                    "B 段说明：处理结果已经核对。", "内置工具调用 1 次 · Shell 执行 1 次 · 已完成",
                     "C 段说明：全部完成。");
-                assertTrue(description(root, "工具调用 1 次，已完成 · shell ×1").performClick());
+                assertTrue(description(root, "Shell 执行 1 次 · 已完成").performClick());
             });
             InstrumentationRegistry.getInstrumentation().waitForIdleSync();
             on(scenario, activity -> {
                 View root = activity.getWindow().getDecorView();
-                assertTrue(description(root, "工具调用 2 次，已完成 · file_read ×1 · file_stat ×1").performClick());
+                assertTrue(description(root, "内置工具调用 2 次 · 已完成").performClick());
             });
             InstrumentationRegistry.getInstrumentation().waitForIdleSync();
             on(scenario, activity -> {

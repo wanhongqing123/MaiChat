@@ -3,8 +3,8 @@ package com.kongshang.maichat;
 import java.io.IOException;
 import org.json.JSONObject;
 
-// Phone transport supplies the current authenticated session. The Studio device's
-// grant and IM credentials never pass through this client.
+// The phone authenticates as itself. Detail reads echo the public grant ID
+// from the roster, never the workstation's credential or IM login secret.
 final class StudioPhone {
     interface Request {
         JSONObject send(String path, String method, JSONObject body) throws Exception;

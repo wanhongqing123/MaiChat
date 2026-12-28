@@ -145,6 +145,28 @@ public final class SharedMessageRichEquivalenceTest {
         }
     }
 
+    @Test public void durationOnlyShellUsesOneSummaryAndNoArgumentsInBothAgents() throws Exception {
+        for (String session : new String[]{"owned-session", "hcx_owned"}) {
+            JSONObject part = new JSONObject().put("kind","tool").put("tool","commandExecution")
+                .put("id","call").put("state","completed").put("durationMs",53);
+            JSONObject message = new JSONObject().put("id","original").put("turnId","turn")
+                .put("role","assistant").put("created",100).put("sessionId",session).put("parts",new JSONArray().put(part));
+            JSONObject data = new JSONObject().put("sessions",new JSONArray()).put("messages",new JSONArray().put(message));
+            AIAssistantController.State state = OwnedPresentationState.publish(controller,data,null,session);
+            MessagePresentation value = AIAssistantMessagePresentation.project(state,message,Collections.emptySet(),new NoRemoteMedia());
+            MessagePresentation.ToolRun run = (MessagePresentation.ToolRun)value.blocks.get(0);
+            assertFalse(run.expanded);
+            assertEquals("Shell 执行 1 次 · 已完成",run.title);
+            MessagePresentation.Tool tool = run.calls.get(0);
+            assertEquals("已完成 Shell",tool.title);
+            assertEquals("53 毫秒",tool.metadata);
+            assertTrue(tool.fields.isEmpty());
+            assertEquals("call",tool.source.partId);
+            assertEquals(session,tool.source.scope.conversationId);
+            assertEquals("commandExecution",part.getString("tool"));
+        }
+    }
+
     @Test public void orderedTextToolMediaKeepTrueIdsAndExactSelectableFieldsWithoutMutatingSource() throws Exception {
         String command=" \tpython - <<'PY'\nprint('🙂 <owned>')\nPY\t ";
         String directory=" /owned/工作目录 🙂\t ",output=" \n<raw-output>🙂\t ";

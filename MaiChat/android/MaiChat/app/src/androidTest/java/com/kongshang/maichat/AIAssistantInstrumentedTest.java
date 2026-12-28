@@ -62,7 +62,7 @@ public class AIAssistantInstrumentedTest {
             await(scenario, panel -> panel.controller.state.remoteSession != null
                 && DetailReadOwner.SESSION.equals(panel.controller.state.selected));
             scenario.onActivity(activity -> {
-                View group = findDescription(activity.panel, "工具调用 1 次，有失败 · curl ×1");
+                View group = findDescription(activity.panel, "内置工具调用 1 次 · 有失败");
                 assertNotNull(group); assertTrue(group.performClick());
             });
             await(scenario, panel -> findContainingText(panel, "失败 curl") != null);
@@ -811,10 +811,10 @@ public class AIAssistantInstrumentedTest {
                     list.setSelection(0);
                 });
                 await(scenario, panel -> findDescription(panel,
-                    "工具调用 1 次，已完成 · system_resources ×1") != null);
+                    "内置工具调用 1 次 · 已完成") != null);
                 scenario.onActivity(activity -> {
                     View group = findDescription(activity.panel,
-                        "工具调用 1 次，已完成 · system_resources ×1");
+                        "内置工具调用 1 次 · 已完成");
                     assertTrue(group instanceof TextView);
                     assertEquals(1, ((TextView) group).getMaxLines());
                     assertNotNull(findDescription(activity.panel, "播放视频 parity-one.mp4"));

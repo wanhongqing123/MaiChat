@@ -21,7 +21,7 @@ final class ChatMessageRows {
             ConversationToolStatus.Summary summary = new ConversationToolStatus.Summary();
             for (int i = 0; i < cards.size(); i++) {
                 RemoteIMToolCard card = cards.get(i);
-                summary.add(card.tool, "failed".equals(card.phase) ? "error" : card.phase);
+                summary.add(card.tool, card.phase);
                 RemoteIMMessage message = values.get(i);
                 deliveryFailed |= message.direction() == RemoteIMMessage.Direction.OUTGOING &&
                     message.status() == RemoteIMMessage.Status.FAILED;

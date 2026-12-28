@@ -88,13 +88,15 @@ final class MessageRowView extends LinearLayout {
         bubble.setLayoutParams(body);
         bindChildren(bubble, nodes, next.blocks);
         bubble.setOnLongClickListener(view -> { showMenu(view, ""); return true; });
-        boolean externalDate = next.metadataOwner && !inlineDate(next);
+        // Tool groups already show execution state, with duration inside the
+        // detail. Only a real body or attachment owns a message timestamp.
+        boolean externalDate = next.metadataOwner && !inlineDate(next) && (!toolSurface || hasMedia(next));
         detach(date);
         if (externalDate) {
             date.setText("· " + timestamp(next.createdAtMillis));
             // A trailing time in the horizontal media row steals a column
             // from every line of a caption, including whole Markdown tables.
-            if (toolSurface || hasMultilineBody(next)) {
+            if (hasMultilineBody(next)) {
                 LayoutParams layout = new LayoutParams(-2, -2); layout.gravity = Gravity.END;
                 layout.topMargin = dp(4); layout.bottomMargin = dp(8); addView(date, layout);
             } else {
@@ -493,11 +495,17 @@ final class MessageRowView extends LinearLayout {
         MessagePresentation.Binding token = binding;
         actions.lifetime(token, () -> { MessageRowView row = weakSelf.get(); return row != null && row.binding == token && row.isAttachedToWindow(); });
     }
+    private static boolean hasMedia(MessagePresentation value) {
+        for (MessagePresentation.Block block : value.blocks)
+            if (block instanceof MessagePresentation.Media) return true;
+        return false;
+    }
     static boolean inlineDate(MessagePresentation value) {
         if (!value.metadataOwner) return false;
         for (MessagePresentation.Block block : value.blocks)
             if (!(block instanceof MessagePresentation.Text) && !(block instanceof MessagePresentation.Quote)
-                && !(block instanceof MessagePresentation.Metadata)) return false;
+                && !(block instanceof MessagePresentation.Metadata) && !(block instanceof MessagePresentation.Tool)
+                && !(block instanceof MessagePresentation.ToolRun)) return false;
         return lastText(value) != null;
     }
     private static MessagePresentation.Text lastText(MessagePresentation value) {

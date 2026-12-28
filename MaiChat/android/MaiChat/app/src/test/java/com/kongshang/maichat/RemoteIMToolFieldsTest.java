@@ -29,6 +29,13 @@ public final class RemoteIMToolFieldsTest {
     private static final String OUTPUT = "\t<owned-output> & result 🙂\n ";
     private static final String ERROR = " \n<owned-error> & exact\t ";
 
+    @Test public void durationAloneNeverSuppliesCommandInput() throws Exception {
+        RemoteIMToolCard card = read(message(new JSONObject().put("durationMs", 53), ""));
+        assertEquals("", card.input);
+        assertEquals("53 毫秒", card.metadata);
+        assertEquals("Shell", card.tool);
+    }
+
     @Test public void commandDirectoryAndOutputUseSeparateLabeledSections() throws Exception {
         RemoteIMMessage message = message(new JSONObject().put("command", COMMAND).put("cwd", CWD), OUTPUT);
         String originalJson = message.toolCardJson(), originalText = message.text();
@@ -159,6 +166,8 @@ public final class RemoteIMToolFieldsTest {
             message.setToolCard(SCOPE, new JSONObject(message.toolCardJson()).put(flag, true).toString());
             RemoteIMToolCard card = read(message);
             assertEquals("1.23 秒 · 退出码 2", card.metadata);
+            assertEquals("error", card.phase);
+            assertEquals("失败 Shell", card.title);
             assertBytes(ERROR, card.error);
             RemoteIMToolCardView view = view(card, new RemoteIMToolCardView.State());
             view.getChildAt(0).performClick();

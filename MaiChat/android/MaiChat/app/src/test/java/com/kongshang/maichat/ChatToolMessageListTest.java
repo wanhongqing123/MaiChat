@@ -97,13 +97,32 @@ public final class ChatToolMessageListTest {
         }
         return null;
     }
+    @Test public void durationOnlyShellKeepsOneSummaryWithoutSeparateTime() throws Exception {
+        RemoteIMMessage message = card("duration", "", "completed");
+        JSONObject raw = new JSONObject(message.toolCardJson());
+        raw.remove("title"); raw.remove("output");
+        raw.put("item", new JSONObject().put("durationMs", 53));
+        message.setToolCard(SCOPE, raw.toString());
+        ChatMessageList list = listWithOriginalActions(new AtomicReference<>());
+        update(list, Arrays.asList(message));
+        TextView summary = text(list, "Shell 执行 1 次 · 已完成");
+        assertNotNull(summary);
+        assertTrue(summary.performClick()); layout(list);
+        assertEquals(2, list.getCount());
+        TextView title = text(list.getChildAt(1), "Shell");
+        assertTrue(title.getContentDescription().toString().contains("已完成 Shell"));
+        assertTrue(title.performClick()); layout(list);
+        assertNotNull(text(list, "53 毫秒"));
+        assertNull(text(list, "参数"));
+    }
+
     @Test public void adjacentCanonicalCardsStartCollapsedAndExpandOriginalMessages() throws Exception {
         ChatMessageList list = list();
         List<RemoteIMMessage> values = Arrays.asList(card("a", "", "completed"), card("b", "", "completed"));
         update(list, values);
         assertEquals("Adjacent canonical tool messages need one collapsed summary", 1, list.getCount());
-        TextView summary = text(list, "工具调用 2 次，已完成"); assertNotNull(summary);
-        assertTrue(summary.getText().toString().contains("Shell ×2"));
+        TextView summary = text(list, "Shell 执行 2 次 · 已完成"); assertNotNull(summary);
+        assertEquals("Shell 执行 2 次 · 已完成", summary.getText().toString());
         assertNull(text(list, "运行命令 a"));
         assertTrue(summary.performClick()); layout(list);
         assertEquals(3, list.getCount());
@@ -115,9 +134,9 @@ public final class ChatToolMessageListTest {
         RemoteIMMessage first = card("single", "", "running");
         update(list, Arrays.asList(first));
         assertEquals(1, list.getCount());
-        TextView summary = text(list, "工具调用 1 次，运行中");
+        TextView summary = text(list, "Shell 执行 1 次 · 运行中");
         assertNotNull("One valid call has the same collapsed summary as a longer run", summary);
-        assertTrue(summary.getText().toString().contains("Shell ×1"));
+        assertEquals("Shell 执行 1 次 · 运行中", summary.getText().toString());
         assertNull(text(list, first.text()));
         assertTrue(summary.performClick()); layout(list);
         assertEquals(2, list.getCount());
@@ -126,11 +145,11 @@ public final class ChatToolMessageListTest {
         update(list, Arrays.asList(card("single", "", "completed"), card("next", "", "completed")));
         assertEquals("Adding a call must keep the user's explicit expanded state", 3, list.getCount());
         assertEquals(firstStableId, list.getItemIdAtPosition(1));
-        summary = text(list, "工具调用 2 次，已完成"); assertNotNull(summary);
+        summary = text(list, "Shell 执行 2 次 · 已完成"); assertNotNull(summary);
         assertTrue(summary.performClick()); layout(list);
         update(list, Arrays.asList(card("single", "", "completed")));
         assertEquals(1, list.getCount());
-        assertNotNull(text(list, "工具调用 1 次，已完成"));
+        assertNotNull(text(list, "Shell 执行 1 次 · 已完成"));
         assertNull(text(list, first.text()));
     }
     @Test public void singleLegacyCardWithoutCompleteGroupIdentityStaysStandalone() throws Exception {
@@ -147,7 +166,7 @@ public final class ChatToolMessageListTest {
                 assertEquals(field, legacy.id(), shown.id());
                 assertEquals(field, legacy.toolCardJson(), shown.toolCardJson());
                 assertNotNull(field, text(list, legacy.text()));
-                assertNull(field, text(list, "工具调用 1 次"));
+                assertNull(field, text(list, "Shell 执行 1 次"));
                 update(list, Arrays.asList(card("valid-before", "", "completed"), legacy,
                     card("valid-after", "", "completed")));
                 assertEquals(field, 3, list.getCount());
@@ -160,7 +179,7 @@ public final class ChatToolMessageListTest {
     @Test public void quoteNavigationRevealsTheOnlyCanonicalCard() throws Exception {
         ChatMessageList list = list(); RemoteIMMessage only = card("only", "", "completed");
         update(list, Arrays.asList(only));
-        assertNotNull(text(list, "工具调用 1 次，已完成"));
+        assertNotNull(text(list, "Shell 执行 1 次 · 已完成"));
         assertNull(text(list, only.text()));
         list.showMessage(only.id()); layout(list);
         assertEquals("Navigating to a hidden singleton reveals its original row", 2, list.getCount());
@@ -210,18 +229,18 @@ public final class ChatToolMessageListTest {
         ChatMessageList list = list(); update(list, Arrays.asList(card("a", "A", "completed"),
             card("older", "", "completed"), card("b", "B", "completed"), card("b2", "B", "completed")));
         assertEquals(2, list.getCount());
-        TextView first = text(list, "工具调用 2 次"); assertNotNull(first);
+        TextView first = text(list, "Shell 执行 2 次"); assertNotNull(first);
         first.performClick(); layout(list); assertEquals(4, list.getCount());
     }
     @Test public void expansionSurvivesStatusUpdateAndPrependedMembers() throws Exception {
         ChatMessageList list = list();
         update(list, Arrays.asList(card("b", "", "running"), card("c", "", "running")));
-        TextView summary = text(list, "工具调用 2 次"); assertNotNull(summary); summary.performClick(); layout(list);
+        TextView summary = text(list, "Shell 执行 2 次"); assertNotNull(summary); summary.performClick(); layout(list);
         long originalId = list.getItemIdAtPosition(1);
         update(list, Arrays.asList(card("a", "", "completed"), card("b", "", "completed"), card("c", "", "completed")));
         assertEquals(4, list.getCount()); assertEquals(originalId, list.getItemIdAtPosition(2));
         assertNotNull(text(list, "运行命令 c"));
-        text(list, "工具调用 3 次").performClick(); layout(list); assertEquals(1, list.getCount());
+        text(list, "Shell 执行 3 次").performClick(); layout(list); assertEquals(1, list.getCount());
         update(list, Arrays.asList(card("before", "", "completed"), card("a", "", "completed"),
             card("b", "", "completed"), card("c", "", "completed")));
         assertEquals(1, list.getCount());
@@ -235,7 +254,7 @@ public final class ChatToolMessageListTest {
         list.update(Arrays.asList(card("a", "", "completed"), card("b", "", "completed")), activity, 0, SCOPE, "owner", "peer");
         layout(list); assertEquals(4, list.getCount()); assertSame(activity, list.getItemAtPosition(3));
         long activityId = list.getItemIdAtPosition(3);
-        text(list, "工具调用 2 次").performClick(); layout(list);
+        text(list, "Shell 执行 2 次").performClick(); layout(list);
         assertEquals(2, list.getCount()); assertSame(activity, list.getItemAtPosition(1));
         assertEquals(activityId, list.getItemIdAtPosition(1));
     }
@@ -248,7 +267,7 @@ public final class ChatToolMessageListTest {
         ChatMessageList list = list(); update(list, Arrays.asList(card("a", "", "completed"), outgoing));
         assertEquals(2, list.getCount());
         List<RemoteIMMessage> pair = Arrays.asList(card("a", "", "completed"), card("b", "", "completed"));
-        update(list, pair); text(list, "工具调用 2 次").performClick(); layout(list); assertEquals(3, list.getCount());
+        update(list, pair); text(list, "Shell 执行 2 次").performClick(); layout(list); assertEquals(3, list.getCount());
         list.update(pair, null, 0, "other-scope", "owner", "peer"); layout(list);
         assertEquals(2, list.getCount());
         update(list, pair); assertEquals(1, list.getCount());
@@ -261,7 +280,7 @@ public final class ChatToolMessageListTest {
         json.getJSONObject("item").put("command", command).put("durationMs", 1234).put("exitCode", 0);
         json.put("output", output).put("incomplete", true); value.setToolCard(SCOPE, json.toString());
         RemoteIMToolCard card = RemoteIMToolCard.read(value, SCOPE, "owner", "peer");
-        assertNotNull(card); assertEquals("已运行 Shell", card.title);
+        assertNotNull(card); assertEquals("已完成 Shell", card.title);
         assertEquals(command, card.input); assertEquals("/owned", card.workingDirectory);
         assertEquals(output, card.output);
         RemoteIMToolCardView.State state = new RemoteIMToolCardView.State();
@@ -286,7 +305,7 @@ public final class ChatToolMessageListTest {
         payload.getJSONObject("item").put("command", command);
         first.setToolCard(SCOPE, payload.toString());
         update(list, values);
-        assertTrue(text(list, "工具调用 12 次").performClick());
+        assertTrue(text(list, "Shell 执行 12 次").performClick());
         layout(list);
         assertEquals(13, list.getCount());
         RemoteIMToolCardView card = list.getChildAt(1).findViewWithTag(MessageToolCardView.TAG);
@@ -294,7 +313,7 @@ public final class ChatToolMessageListTest {
         for (int width : new int[] {400, 320, 760}) {
             list.setSelectionFromTop(0, 0);
             layout(list, width);
-            TextView summary = text(list, "工具调用 12 次");
+            TextView summary = text(list, "Shell 执行 12 次");
             assertNotNull(summary);
             card = list.getChildAt(1).findViewWithTag(MessageToolCardView.TAG);
             assertNotNull(text(card, "echo owned long command"));
@@ -311,7 +330,7 @@ public final class ChatToolMessageListTest {
         for (int i = 0; i < 12; i++) values.add(card("call" + i, "", "running"));
         for (int i = 0; i < 20; i++) values.add(message("after" + i, "after " + i));
         update(list, values); list.setSelectionFromTop(20, -9); layout(list);
-        TextView summary = text(list, "工具调用 12 次"); assertNotNull(summary); summary.performClick(); layout(list);
+        TextView summary = text(list, "Shell 执行 12 次"); assertNotNull(summary); summary.performClick(); layout(list);
         list.setSelectionFromTop(20, -9); layout(list);
         assertEquals(20, list.getFirstVisiblePosition()); int offset = list.firstVisibleOffset();
         for (int i = 0; i < 12; i++) values.set(20 + i, card("call" + i, "", "completed"));
@@ -320,7 +339,7 @@ public final class ChatToolMessageListTest {
         assertEquals(offset, list.firstVisibleOffset());
         values.add(20, card("earlier-call", "", "completed")); update(list, values);
         assertEquals(20, list.getFirstVisiblePosition()); assertEquals(offset, list.firstVisibleOffset());
-        assertNotNull(text(list, "工具调用 13 次"));
+        assertNotNull(text(list, "Shell 执行 13 次"));
     }
     @Test public void changedToolTextRefreshesOriginalActionsWhileKeepingDetailDisclosure() throws Exception {
         AtomicReference<String> actionText = new AtomicReference<>();
@@ -328,7 +347,7 @@ public final class ChatToolMessageListTest {
         RemoteIMMessage started = message("changing", "初始命令摘要");
         started.setToolCard(SCOPE, card("changing", "", "running").toolCardJson());
         update(list, Arrays.asList(started));
-        TextView summary = text(list, "工具调用 1 次"); assertNotNull(summary);
+        TextView summary = text(list, "Shell 执行 1 次"); assertNotNull(summary);
         assertTrue(summary.performClick()); layout(list);
         RemoteIMToolCardView initial = list.getChildAt(1).findViewWithTag(RemoteIMToolCardView.TAG);
         assertNotNull(initial); initial.getChildAt(0).performClick(); layout(list);
@@ -347,7 +366,7 @@ public final class ChatToolMessageListTest {
         ChatMessageList list = listWithOriginalActions(actionText);
         RemoteIMMessage initial = card("output-update", "", "running");
         update(list, Arrays.asList(initial));
-        TextView summary = text(list, "工具调用 1 次"); assertNotNull(summary);
+        TextView summary = text(list, "Shell 执行 1 次"); assertNotNull(summary);
         assertTrue(summary.performClick()); layout(list);
         View originalShell = list.getChildAt(1);
         RemoteIMToolCardView originalCard = originalShell.findViewWithTag(RemoteIMToolCardView.TAG);

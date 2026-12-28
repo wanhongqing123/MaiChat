@@ -26,6 +26,39 @@ final class StudioDialog extends Dialog {
     private final Activity host;
     private final WorkstationChannel channel;
     private Runnable unsubscribe;
+    // Details belong to this open card only, never to the persisted turn.
+    StudioToolDetail detail;
+    private final Runnable detailTimeout = () -> finishDetail(detail, StudioToolDetail.Result.retry());
+
+    void forgetDetail() {
+        rows.removeCallbacks(detailTimeout);
+        if (detail != null) {
+            detail.canceled = true;
+            detail.result = null;
+        }
+        detail = null;
+    }
+
+    void requestDetail(StudioToolDetail request) {
+        if (!live(request.room) || !request.visible(device, room)) return;
+        forgetDetail();
+        detail = request;
+        refreshView();
+        rows.postDelayed(detailTimeout, StudioToolDetail.TIMEOUT_MS);
+        channel.detail(request, result -> finishDetail(request, result));
+    }
+
+    private void finishDetail(StudioToolDetail request, StudioToolDetail.Result result) {
+        if (request == null || request != detail || request.result != null) return;
+        rows.removeCallbacks(detailTimeout);
+        if (!live(request.room) || !request.visible(device, room)) {
+            forgetDetail();
+            return;
+        }
+        request.result = result;
+        refreshView();
+    }
+
     private final LinearLayout rows, composer;
     private final TextView title, refresh, selected, send;
     private final GrowingMessageEditText editor;
@@ -188,6 +221,7 @@ final class StudioDialog extends Dialog {
     }
 
     private void enter(StudioInbox.Room selected) {
+        forgetDetail();
         room = selected;
         draft = selected.attachment;
         editor.setText(selected.draft);
@@ -229,6 +263,7 @@ final class StudioDialog extends Dialog {
         draft = null;
     }
     private void leaveRoom() {
+        forgetDetail();
         cancelMic();
         if (playback != null && !audio.isEmpty()) playback.stopOwner(audio);
         audio = "";
@@ -248,7 +283,7 @@ final class StudioDialog extends Dialog {
         refreshView();
     }
 
-    private void refreshView() {
+    void refreshView() {
         if (!isShowing()) return;
         if (!channel.current()) { dismiss(); return; }
         rows.removeCallbacks(expire);
@@ -256,6 +291,7 @@ final class StudioDialog extends Dialog {
         rows.removeAllViews();
         rows.setPadding(0, 0, 0, 0);
         boolean current = channel.current(device);
+        if (detail != null && (!current || !detail.visible(device, room))) forgetDetail();
         refresh.setVisibility(room == null || !current ? View.VISIBLE : View.INVISIBLE);
         refresh.setEnabled(!channel.loading() && (!current || device.listing == null));
         composer.setVisibility(room != null && current ? View.VISIBLE : View.GONE);

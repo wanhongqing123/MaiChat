@@ -221,6 +221,89 @@ public class StudioInboxTest {
         return frame("a","s","envelope-" + seq,"progress",input.id,packet.toString());
     }
 
+    @Test public void detailEchoAndByteLimitAreStrictAndRetryIsExplicit() throws Exception {
+        StudioInbox.Device device = new StudioInbox.Device("a","im-a","maiim","grant-a",false);
+        device.expires = System.currentTimeMillis()+60000;
+        StudioFrame input = StudioFrame.input("a","s","start",null);
+        StudioInbox.Turn turn = new StudioInbox.Turn(input);
+        StudioInbox.Room room = device.room("s");
+        room.turns.add(turn);
+        String item = "e".repeat(64);
+        JSONObject packet = step("s",input.id,item,1,1,1,"unused");
+        JSONObject value = new JSONObject().put("kind","tool").put("id",item)
+            .put("tool","commandExecution").put("state","completed").put("durationMs",53);
+        packet.getJSONArray("parts").put(0,value);
+        assertTrue(turn.commentary.add(StudioCommentary.Piece.parse(packet.toString(),"s",input.id)));
+        StudioCommentary.Paragraph step = turn.commentary.rows(null).get(0).get(0);
+        assertTrue(StudioToolDetail.allowed(device,step));
+        assertFalse(StudioToolDetail.allowed(new StudioInbox.Device("a","im-a","maiim","",false),step));
+        assertFalse(StudioToolDetail.allowed(new StudioInbox.Device("a","im-a","tencent","grant-a",false),step));
+        value.put("tool","Shell");
+        assertFalse(turn.commentary.add(StudioCommentary.Piece.parse(packet.toString(),"s",input.id)));
+        StudioToolDetail detail = new StudioToolDetail(device,room,turn,step,"tools/" + item);
+        assertFalse(detail.visible(device,room));
+        turn.openSteps.add("tools/" + item);
+        turn.openSteps.add(item);
+        assertTrue(detail.visible(device,room));
+        assertFalse(detail.visible(device,device.room("other")));
+        assertFalse(detail.visible(new StudioInbox.Device("a","im-a","maiim","grant-b",false),room));
+        JSONObject request = detail.request();
+        assertEquals(5,request.length());
+        assertEquals("a",request.getString("device"));
+        assertEquals("grant-a",request.getString("grant"));
+        assertEquals("s",request.getString("session"));
+        assertEquals(input.id,request.getString("turn"));
+        assertEquals(item,request.getString("item"));
+        JSONObject echo = detail.request().put("ok",true).put("command","  echo test  ")
+            .put("output","本地结果").put("truncated",false);
+        byte[] bytes = echo.toString().getBytes(StandardCharsets.UTF_8);
+        byte[] full = java.util.Arrays.copyOf(bytes,32768);
+        java.util.Arrays.fill(full,bytes.length,full.length,(byte)' ');
+        assertEquals("  echo test  ",detail.parse(StudioToolDetail.decode(200,full)).command);
+        for (byte[] malformed : new byte[][] {java.util.Arrays.copyOf(full,32769), {(byte)0xff}}) {
+            try { StudioToolDetail.decode(200,malformed); fail(); } catch (IOException expected) { }
+        }
+        for (String field : new String[]{"device","grant","session","turn","item","command","output","truncated","ok"}) {
+            JSONObject wrong = new JSONObject(echo.toString()).put(field,42);
+            assertEquals("",detail.parse(new StudioPhone.Reply(200,wrong)).command);
+            if (request.has(field)) {
+                wrong.put(field,"other");
+                assertEquals("",detail.parse(new StudioPhone.Reply(200,wrong)).output);
+            }
+        }
+        for (int status : new int[]{401,403,404,409,429,504}) {
+            StudioToolDetail.Result result = detail.parse(new StudioPhone.Reply(status,echo));
+            assertTrue(result.command.isEmpty() && result.output.isEmpty());
+            assertEquals(status == 429 || status == 504,result.retry);
+            if (status == 404) assertTrue(result.note.isEmpty());
+        }
+        assertFalse(step.body.contains("echo test"));
+        turn.openSteps.clear();
+        assertFalse(detail.visible(device,room));
+    }
+
+    @Test public void onePublicStepStartsCollapsedWithDurationAsMetadataOnly() throws Exception {
+        StudioFrame input = StudioFrame.input("a","s","start",null);
+        StudioInbox.Turn turn = new StudioInbox.Turn(input);
+        StudioInbox.Room room = a.room("s");
+        room.turns.add(turn);
+        JSONObject packet = step("s",input.id,"single",1,1,1,"unused");
+        packet.getJSONArray("parts").put(0,new JSONObject().put("kind","tool").put("id","single")
+            .put("tool","commandExecution").put("state","completed").put("durationMs",53));
+        assertTrue(turn.commentary.add(StudioCommentary.Piece.parse(packet.toString(),"s",input.id)));
+        MessagePresentation row = StudioMessages.presentation(a,room,turn,turn.commentary.rows(null).get(0));
+        assertFalse(row.metadataOwner);
+        StudioInbox.Device maiim = new StudioInbox.Device("a","im-a","maiim","grant",false);
+        assertFalse(StudioToolDetail.allowed(maiim,turn.commentary.rows(null).get(0).get(0)));
+        assertTrue(row.blocks.get(0) instanceof MessagePresentation.ToolRun);
+        MessagePresentation.ToolRun run = (MessagePresentation.ToolRun)row.blocks.get(0);
+        assertFalse(run.expanded);
+        assertEquals("Shell 执行 1 次 · 已完成",run.title);
+        assertEquals(input.id,run.source.turnId);
+        assertEquals("步骤 1 · 53 毫秒",run.calls.get(0).metadata);
+        assertTrue(run.calls.get(0).fields.isEmpty());
+    }
+
     @Test public void publicToolsGroupOnlyAcrossAdjacentStepsOfOneInput() throws Exception {
         StudioFrame input = StudioFrame.input("a","s","start",null);
         StudioInbox.Turn turn = new StudioInbox.Turn(input);
@@ -249,8 +332,10 @@ public class StudioInboxTest {
         run = (MessagePresentation.ToolRun) StudioMessages.presentation(a, room, turn, rows.get(0)).blocks.get(0);
         assertTrue(run.expanded && run.calls.get(1).expanded && !run.calls.get(0).expanded);
         assertEquals("continue", StudioMessages.presentation(a,room,turn,rows.get(1)).copyBody);
-        MessagePresentation.Tool tail = (MessagePresentation.Tool)
+        MessagePresentation.ToolRun single = (MessagePresentation.ToolRun)
             StudioMessages.presentation(a, room, turn, rows.get(2)).blocks.get(0);
+        assertEquals("Shell 执行 1 次 · 有失败", single.title);
+        MessagePresentation.Tool tail = single.calls.get(0);
         assertEquals("error", tail.phase);
         assertTrue(tail.metadata.contains("退出码 7"));
         assertEquals("Shell · 失败", new StudioRecent(a, room).preview);

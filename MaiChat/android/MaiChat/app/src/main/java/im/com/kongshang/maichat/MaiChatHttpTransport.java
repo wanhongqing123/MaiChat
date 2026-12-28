@@ -81,6 +81,13 @@ final class MaiChatHttpTransport {
         }
     }
 
+    // Single authenticated Studio read, no redirects or automatic replay.
+    static Result studioDetail(URL url, byte[] body, String bearer) throws IOException {
+        MaiChatAuthTransport.validateRequest(url, "POST", body, bearer);
+        return perform(url, "POST", body, bearer, StudioToolDetail.MAX_BYTES, 5000,
+            StudioToolDetail.TIMEOUT_MS, 12);
+    }
+
     private static Result perform(URL url, String method, byte[] body, String bearer,
                                   int responseLimit, int connectTimeoutMs, int totalTimeoutMs,
                                   int lowSpeedSeconds) throws IOException {

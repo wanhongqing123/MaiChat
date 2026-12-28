@@ -43,11 +43,20 @@ class MessageToolCardView extends LinearLayout {
         details.setVisibility(next.expanded ? VISIBLE : GONE);
         metadata.setText(next.metadata); metadata.setVisibility(next.metadata.isEmpty() ? GONE : VISIBLE);
         note.setText(next.note); note.setVisibility(next.note.isEmpty() ? GONE : VISIBLE);
+        note.setOnClickListener(next.retryDetail ? ignored -> events.disclosure(value, true) : null);
+        note.setClickable(next.retryDetail);
+        note.setMinHeight(next.retryDetail ? dp(44) : 0);
+        note.setTextColor(next.retryDetail ? MaiChatTheme.LINK : MaiChatTheme.SECONDARY);
         java.util.Set<String> present = new java.util.HashSet<>();
         for (MessagePresentation.ToolField data : next.fields) {
             present.add(data.name); Field field = fields.get(data.name);
             if (field == null) { field = create(data.name); fields.put(data.name, field); details.addView(field.block, new LayoutParams(-1, -2)); }
             field.block.setVisibility(!data.shown.isEmpty() || data.showEmpty || !data.available || data.loading || !data.error.isEmpty() ? VISIBLE : GONE);
+            if ("command".equals(data.name)) {
+                // A prefix is not a safe command to copy or select.
+                field.value.setTextIsSelectable(!next.truncatedCommand);
+                field.value.setLongClickable(!next.truncatedCommand);
+            }
             if (next.expanded && !data.shown.contentEquals(field.value.getText())) field.value.setText(data.shown);
             String status = !data.available ? data.loading ? "正在读取所属设备…" : data.error.isEmpty() ? "尚未加载，点击读取" : data.error
                 : data.loading ? "正在读取下一页…" : data.error;
@@ -71,6 +80,7 @@ class MessageToolCardView extends LinearLayout {
         field.block.setPadding(0, dp(7), 0, dp(4));
         field.heading = text(heading(name), MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY); field.block.addView(field.heading);
         field.value = text("", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.TEXT); ToolCallPresentation.applyDetailText(field.value);
+        field.value.setSaveEnabled(false);
         field.block.addView(field.value, new LayoutParams(-1, -2));
         field.status = text("", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY); field.block.addView(field.status);
         field.more = text("", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.LINK); field.more.setMinHeight(dp(44)); field.block.addView(field.more);
@@ -81,5 +91,5 @@ class MessageToolCardView extends LinearLayout {
     static TextView disclosure(Context context) { return ToolCallPresentation.groupSummary(context); }
     private TextView text(String value, MaiChatTypographyTokens.Role role, int color) { return MaiChatTheme.text(getContext(), value, role, color); }
     private int dp(int value) { return MaiChatTheme.dp(getContext(), value); }
-    private static String heading(String name) { return name.equals("input") ? "参数" : name.equals("workingDirectory") ? "工作目录" : name.equals("output") ? "输出" : "错误"; }
+    private static String heading(String name) { return name.equals("command") ? "命令" : name.equals("input") ? "参数" : name.equals("workingDirectory") ? "工作目录" : name.equals("output") ? "输出" : "错误"; }
 }

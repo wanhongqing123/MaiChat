@@ -227,14 +227,23 @@ final class MessagePresentation {
         final String title, phase, statusLabel, metadata, note;
         final List<ToolField> fields;
         final String detailText;
-        final boolean expanded, readDetails;
+        final boolean expanded, readDetails, retryDetail, truncatedCommand;
         Tool(String key, Source source, long revision, String title, String phase, String statusLabel,
              String metadata, String note, List<ToolField> fields) {
             this(key, source, revision, title, phase, statusLabel, metadata, note, fields, "", false, false);
         }
         Tool(String key, Source source, long revision, String title, String phase, String statusLabel,
              String metadata, String note, List<ToolField> fields, String detailText, boolean expanded, boolean readDetails) {
+            this(key, source, revision, title, phase, statusLabel, metadata, note, fields, detailText,
+                expanded, readDetails, false, false);
+        }
+        // Explicit whole-card retries are separate from automatic paged reads.
+        Tool(String key, Source source, long revision, String title, String phase, String statusLabel,
+             String metadata, String note, List<ToolField> fields, String detailText, boolean expanded,
+             boolean readDetails, boolean retryDetail, boolean truncatedCommand) {
             super(key, source, revision); this.title = text(title); this.phase = text(phase);
+            this.retryDetail = retryDetail;
+            this.truncatedCommand = truncatedCommand;
             this.statusLabel = text(statusLabel); this.metadata = text(metadata); this.note = text(note);
             this.fields = copy(fields);
             this.detailText = text(detailText); this.expanded = expanded; this.readDetails = readDetails;

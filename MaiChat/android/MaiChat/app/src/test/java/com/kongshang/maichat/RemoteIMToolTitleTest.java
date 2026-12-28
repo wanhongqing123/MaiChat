@@ -45,7 +45,7 @@ public final class RemoteIMToolTitleTest {
         RemoteIMMessage message = command("call", "completed", OUTPUT);
         String originalJson = message.toolCardJson();
         RemoteIMToolCard card = read(message);
-        assertEquals("已运行 Shell", card.title);
+        assertEquals("已完成 Shell", card.title);
         assertBytes(COMMAND, card.input);
         assertBytes(CWD, card.workingDirectory);
         assertBytes(OUTPUT, card.output);
@@ -97,7 +97,7 @@ public final class RemoteIMToolTitleTest {
         TextView group = groupSummary(list.getChildAt(0));
         assertNotNull(group);
         assertTrue("The real shared summary must have an attached lifetime", group.isAttachedToWindow());
-        assertTrue(group.getText().toString().contains("工具调用 1 次"));
+        assertTrue(group.getText().toString().contains("Shell 执行 1 次"));
         assertTrue(group.performClick());
         layout(list);
         assertEquals("Disclosure projects the summary and its original call", 2, list.getCount());
@@ -148,7 +148,7 @@ public final class RemoteIMToolTitleTest {
             RemoteIMMessage message = fixture("call", name[0], "completed", item, OUTPUT);
             RemoteIMToolCard card = read(message);
             assertEquals(name[0], name[1], card.tool);
-            assertEquals(name[0], "已运行 " + name[1], card.title);
+            assertEquals(name[0], "已完成 " + name[1], card.title);
             assertBytes("\n full argument details \t", card.input);
             assertBytes(message.toolCardJson(), card.json);
         }
@@ -160,12 +160,12 @@ public final class RemoteIMToolTitleTest {
             RemoteIMToolCard card = read(fixture("call", "futureType", "completed", item, OUTPUT));
             String expected = tool.trim().isEmpty() ? "工具调用" : "Owned Remote Tool";
             assertEquals(expected, card.tool);
-            assertEquals("已运行 " + expected, card.title);
+            assertEquals("已完成 " + expected, card.title);
             assertBytes(COMMAND, card.input);
         }
         RemoteIMToolCard missing = read(fixture("call", "futureType", "completed",
             new JSONObject().put("arguments", COMMAND), OUTPUT));
-        assertEquals("已运行 工具调用", missing.title);
+        assertEquals("已完成 工具调用", missing.title);
     }
 
     @Test public void longExplicitToolNameStaysCompleteInSingleLineTitle() throws Exception {
@@ -196,7 +196,7 @@ public final class RemoteIMToolTitleTest {
         assertEquals(1, rows.rows().size());
         ChatMessageRows.Group group = rows.rows().get(0).group;
         assertNotNull(group);
-        assertEquals("工具调用 3 次，已完成 · Shell ×2 · 网页搜索 ×1", group.title);
+        assertEquals("内置工具调用 1 次 · Shell 执行 2 次 · 已完成", group.title);
         String groupKey = group.key;
         assertTrue(rows.toggle(groupKey));
         assertEquals(4, rows.rows().size());
@@ -225,7 +225,7 @@ public final class RemoteIMToolTitleTest {
     }
     private static TextView groupSummary(View root) {
         if (root instanceof TextView && root.isClickable()
-            && ((TextView) root).getText().toString().contains("工具调用 1 次")) return (TextView) root;
+            && ((TextView) root).getText().toString().contains("Shell 执行 1 次")) return (TextView) root;
         if (root instanceof ViewGroup) for (int index = 0; index < ((ViewGroup) root).getChildCount(); index++) {
             TextView summary = groupSummary(((ViewGroup) root).getChildAt(index));
             if (summary != null) return summary;

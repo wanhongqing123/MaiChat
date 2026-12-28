@@ -209,10 +209,15 @@ final class AIAssistantMessagePresentation {
         }
         String phase = ConversationToolStatus.phase(part), status = ConversationToolStatus.label(phase);
         String stage = seedanceToolStage(part);
-        String title = stage == null ? status + " " + part.optString("tool") : stage;
+        String title = stage == null ? status + " " + ConversationToolStatus.displayName(part.optString("tool")) : stage;
         String note = inline ? "" : part.optString("error");
-        if (!inline && !read) { fields.clear(); displayed.setLength(0); note = "所属设备未提供工具详情"; }
-        return new MessagePresentation.Tool(part.optString("id"), source, 0, title, phase, status, "", note, fields,
+        String metadata = ConversationToolStatus.metadata(part);
+        if (!inline && !read) {
+            fields.clear();
+            displayed.setLength(0);
+            if (metadata.isEmpty()) note = "所属设备未提供工具详情";
+        }
+        return new MessagePresentation.Tool(part.optString("id"), source, 0, title, phase, status, metadata, note, fields,
             displayed.toString(), expanded.contains(part.optString("id")), read);
     }
     private static void flushRun(List<MessagePresentation.Block> blocks, List<MessagePresentation.Tool> run, JSONArray parts,
@@ -220,7 +225,8 @@ final class AIAssistantMessagePresentation {
         if (run.isEmpty()) return;
         String key = "tools:" + source.messageId + ":" + run.get(0).source.partId;
         List<MessagePresentation.Source> members = new ArrayList<>(); for (MessagePresentation.Tool tool : run) members.add(tool.source);
-        blocks.add(new MessagePresentation.ToolRun(key, source, 0, toolGroupTitle(parts), "", run, members, expanded.contains(key)));
+        blocks.add(new MessagePresentation.ToolRun(key, source, 0, toolGroupTitle(parts,
+            source.scope.conversationId.startsWith("hcx_")), "", run, members, expanded.contains(key)));
         run.clear();
     }
     private static MessagePresentation.Media local(AIAssistantController.State state, MessagePresentation.Source source, String key,
@@ -328,7 +334,9 @@ final class AIAssistantMessagePresentation {
         return result;
     }
 
-    static String toolGroupTitle(JSONArray parts) {
+    static String toolGroupTitle(JSONArray parts) { return toolGroupTitle(parts, false); }
+
+    private static String toolGroupTitle(JSONArray parts, boolean external) {
         if (parts == null) return "";
         ConversationToolStatus.Summary summary = new ConversationToolStatus.Summary();
         for (int i = 0; i < parts.length(); i++) {
@@ -337,7 +345,7 @@ final class AIAssistantMessagePresentation {
                 mediaFromToolOutput(part) != null || fileFromToolOutput(part) != null) continue;
             summary.add(part.optString("tool", "工具"), ConversationToolStatus.phase(part));
         }
-        return summary.title();
+        return summary.title(external);
     }
     private static String seedanceToolStage(JSONObject part) {
         if (!part.optString("tool").equals("seedance_video")) return null;

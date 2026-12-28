@@ -175,10 +175,10 @@ public final class ChatToolGroupsInstrumentedTest {
     @Test public void realTouchesDiscloseThreeCallsAndPreserveDisclosureAcrossUpdateAndSearch() throws Exception {
         onMain(() -> list.update(cards, null, 1, SCOPE, OWNER, PEER));
         awaitState("Three canonical completed calls initially become one collapsed summary",
-                () -> list.getCount() == 1 && visibleCards().isEmpty() && summary("\u5de5\u5177\u8c03\u7528 3 \u6b21") != null);
+                () -> list.getCount() == 1 && visibleCards().isEmpty() && summary("Shell 执行 3 次") != null);
         capture("01-collapsed-summary");
 
-        tapSummary("\u5de5\u5177\u8c03\u7528 3 \u6b21");
+        tapSummary("Shell 执行 3 次");
         awaitState("Real summary tap reveals all three original production cards",
                 () -> list.getCount() == 4 && visibleCards().size() == 3);
         onMain(() -> {
@@ -201,7 +201,7 @@ public final class ChatToolGroupsInstrumentedTest {
         onMain(() -> list.update(updated, null, 2, SCOPE, OWNER, PEER));
         awaitState("A normal list update retains group and per-call disclosure",
                 () -> list.getCount() == 5 && shownText(list, output(1)) != null);
-        tapSummary("\u5de5\u5177\u8c03\u7528 3 \u6b21");
+        tapSummary("Shell 执行 3 次");
         awaitState("A second real summary tap hides the original members",
                 () -> list.getCount() == 2 && visibleCards().isEmpty());
 
@@ -224,18 +224,18 @@ public final class ChatToolGroupsInstrumentedTest {
         List<RemoteIMMessage> values = Arrays.asList(cards.get(0), boundary, cards.get(1), cards.get(2));
         onMain(() -> list.update(values, null, 1, SCOPE, OWNER, PEER));
         awaitState("Plain text separates the one-call summary from the remaining two-call summary",
-                () -> list.getCount() == 3 && summary("\u5de5\u5177\u8c03\u7528 1 \u6b21") != null
-                        && summary("\u5de5\u5177\u8c03\u7528 2 \u6b21") != null
+                () -> list.getCount() == 3 && summary("Shell 执行 1 次") != null
+                        && summary("Shell 执行 2 次") != null
                         && shownText(list, BOUNDARY) != null);
         onMain(() -> {
             assertTrue(list.getItemAtPosition(0) instanceof ChatMessageRows.Group);
             ChatMessageRows.Group single = (ChatMessageRows.Group) list.getItemAtPosition(0);
             assertEquals(1, single.members.size()); assertEquals(cards.get(0).id(), single.members.get(0).id());
             assertEquals(boundary.id(), ((RemoteIMMessage) list.getItemAtPosition(1)).id());
-            assertNull(summary("\u5de5\u5177\u8c03\u7528 3 \u6b21"));
+            assertNull(summary("Shell 执行 3 次"));
             assertTrue(visibleCards().isEmpty());
         });
-        tapSummary("\u5de5\u5177\u8c03\u7528 1 \u6b21");
+        tapSummary("Shell 执行 1 次");
         awaitState("The independent one-call group expands without revealing the following two calls",
                 () -> list.getCount() == 4 && visibleCards().size() == 1 && shownText(list, BOUNDARY) != null);
         onMain(() -> {
@@ -244,7 +244,7 @@ public final class ChatToolGroupsInstrumentedTest {
             assertEquals(1, visibleCards().size());
             assertNull(visibleMessageRow(cards.get(1).id())); assertNull(visibleMessageRow(cards.get(2).id()));
         });
-        tapSummary("\u5de5\u5177\u8c03\u7528 2 \u6b21");
+        tapSummary("Shell 执行 2 次");
         awaitState("The independent two-call group expands around the unchanged ordinary row",
                 () -> list.getCount() == 6 && visibleCards().size() == 3 && shownText(list, BOUNDARY) != null);
     }
@@ -311,14 +311,14 @@ public final class ChatToolGroupsInstrumentedTest {
             assertEquals(script, new JSONObject(persisted.toolCardJson()).getJSONObject("item").getString("command"));
             onMain(() -> list.update(Collections.singletonList(persisted), null, 1, SCOPE, OWNER, PEER));
             awaitState("A single canonical call initially presents the same collapsed group summary",
-                    () -> list.getCount() == 1 && visibleCards().isEmpty() && summary("工具调用 1 次") != null);
+                    () -> list.getCount() == 1 && visibleCards().isEmpty() && summary("Shell 执行 1 次") != null);
             onMain(() -> {
-                assertTrue(summary("工具调用 1 次").getText().toString().contains("Shell ×1"));
+                assertEquals("Shell 执行 1 次 · 已完成", summary("Shell 执行 1 次").getText().toString());
                 assertNull(visibleMessageRow(persisted.id()));
                 assertEquals(0, shownTextCount(list, marker));
             });
             capture("long-command-00-summary");
-            tapSummary("工具调用 1 次");
+            tapSummary("Shell 执行 1 次");
             awaitState("A single real long-command card has one collapsed heading",
                     () -> list.getCount() == 2 && visibleCards().size() == 1
                             && visibleMessageRow(persisted.id()) != null && shownText(list, "Shell") != null);
@@ -328,7 +328,7 @@ public final class ChatToolGroupsInstrumentedTest {
                 assertSame(card, visibleMessageRow(persisted.id()).findViewWithTag(RemoteIMToolCardView.TAG));
                 heading[0] = (TextView) card.getChildAt(0);
                 assertEquals("Shell", heading[0].getText().toString());
-                assertEquals("已运行 Shell，展开详情", heading[0].getContentDescription().toString());
+                assertEquals("已完成 Shell，展开详情", heading[0].getContentDescription().toString());
                 assertEquals(1, heading[0].getMaxLines()); assertEquals(1, heading[0].getLineCount());
                 assertEquals(TextUtils.TruncateAt.END, heading[0].getEllipsize());
                 assertTrue(heading[0].getMinHeight() >= MaiChatTheme.dp(activity, 44));
