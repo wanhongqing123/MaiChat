@@ -1056,7 +1056,7 @@ find-messages 只读本账号可见消息，最多 100 个 ID，响应过大需�
 
 #### 工作站七天历史
 
-登录后主账号调用 `POST /v1/auth/studio/maiim/history`，首屏发送 `{"after":0,"chat_version":1}`，后续带上次 next，more 为真时立即继续。每次重新登录从 0 开始，按账号、原工作站、原授权、会话、轮次和消息项合并显示。每页返回 ownerId、human、sources、rows、next、more 和服务时间 now。客户端按 position、seq 排序，撤下过期数据和 sources 中已缺失或不匹配的来源。老客户端不传 chat_version 仍只获取电脑主动发起的 AI 公开正文。
+登录后主账号调用 `POST /v1/auth/studio/maiim/history`，首屏发送 `{"after":0,"chat_version":1}`，后续带上次 next，more 为真时立即继续。每次重新登录从 0 开始，按账号、原工作站、原授权、会话、轮次和消息项合并显示。created 是该条消息被服务端接收的时间（毫秒），分片正文使用最后一片补齐的时间。同一轮共享 position 和七天截止时间 expires。每页返回 ownerId、human、sources、rows、next、more 和服务时间 now。客户端按 position、seq 排序，撤下过期数据和 sources 中已缺失或不匹配的来源。老客户端不传 chat_version 仍只获取电脑主动发起的 AI 公开正文。
 
 - MaiStudio 本地发起的轮次沿用 desktop- 加小写 UUID v4。只归档工作站通过 owner/inbox 送达的 AI 公开文字，不接收该轮的本地输入、工具或附件。
 - MaiChat 发起的轮次以服务端接收并绑定到实际工作站授权的 input 为起点。离线排队输入在目录核实后释放时归档。只收同账号、安装、原 grant、会话及 replyTo 匹配的后续内容。kind 包括 input、message、result、error、tool 和 attachment。正文分片收齐后显示，长终态标记不重复显示。重试、续期和再次阅读都不会重置七天期限。旧版未归档的输入和已过期数据不补录。

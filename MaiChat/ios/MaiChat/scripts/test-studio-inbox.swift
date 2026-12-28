@@ -96,23 +96,31 @@ struct StudioInboxTest {
         func row(_ seq: Int64, _ text: String) -> StudioHistory.Row {
             .init(deviceId:"pc", imUserId:"ms_host", grantId:"original", session:"room",
                 turnId:"desktop-12345678-1234-4abc-8def-123456789abc", itemId:String(seq), text:text,
-                position:1, seq:seq, created:1, expires:200)
+                position:1, seq:seq, created:seq, expires:200)
         }
         var page = StudioHistory(ownerId:"account", human:"phone", sources:[source],
             rows:[row(2,"second"),row(1,"first"),row(2,"second")], next:3, now:100, more:false)
         var expected = ["first","second"]
+        var expectedTimes: [Int64]? = [1,2]
         if let path = ProcessInfo.processInfo.environment["STUDIO_PUBLIC_PAGE"] {
             let data = try Data(contentsOf: URL(fileURLWithPath:path))
             page = try JSONDecoder().decode(StudioHistory.self,from:data)
-            struct Test: Decodable { let expected: [String] }
-            expected = try JSONDecoder().decode(Test.self,from:data).expected
+            struct Test: Decodable { let expected: [String]; let expectedTimes: [Int64]? }
+            let test = try JSONDecoder().decode(Test.self,from:data)
+            expected = test.expected
+            expectedTimes = test.expectedTimes
         }
         for attempt in 0..<2 {
             inbox.openHistory(owner:page.ownerId,login:page.human)
             try inbox.acceptHistory(page,after:0)
             try inbox.acceptHistory(page,after:page.next)
             let history = inbox.displayTurns.values.flatMap { $0 }
-            precondition(history.flatMap { $0.publicReplies.map { $0.1 } } == expected)
+            let replies = history.flatMap { $0.publicReplies }
+            precondition(replies.map { $0.1 } == expected)
+            // A batch read or re-login must preserve each paragraph's timestamp.
+            if let expectedTimes {
+                precondition(replies.map { Int64(($0.2.timeIntervalSince1970 * 1000).rounded()) } == expectedTimes)
+            }
             precondition(history.allSatisfy { $0.standalone && $0.input.isEmpty && $0.toolCards.isEmpty })
             precondition(inbox.turns.isEmpty && inbox.devices.isEmpty)
             let address = try require(inbox.displayTurns.keys.first)

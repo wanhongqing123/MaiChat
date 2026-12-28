@@ -932,3 +932,42 @@ test('a voice and subsequent text retain their original captions across polls, p
   assert.deepEqual(await poll(pc.token,{}),[]);
   assert.equal((await poll(mac,{sync_inputs:true})).length,2);
 });
+
+test('desktop history keeps each reply time across delayed reads, fragmented text and retries',async t=>{
+  const {api,host,phone,advance,login}=await publicFixture(t);
+  const turn='desktop-'+randomUUID();
+  const base={ns:'maistudio.session',v:1,replyTo:turn,from:{device:host.device_id,session:'room'},
+    to:{device:'owner',session:'inbox'}};
+  const step=(seq,text,index)=>({...base,kind:'progress',id:randomUUID(),text:JSON.stringify({
+    messageVersion:1,sessionId:'room',turnId:turn,id:'p'+seq,seq,created:0,completed:0,role:'assistant',
+    active:false,parts:[{id:'p'+seq,kind:'text',text,created:0}],...(index?{fragment:{index,count:2}}:{})})});
+  const send=async frame=>{
+    const response=await api(host.im.token,'send',{frame});
+    assert.equal(response.statusCode,200);
+    return response.body.id;
+  };
+  const read=async (owner,after=0)=>(await api(owner,'history',{after,chat_version:1})).body;
+  const first=step(1,'first');
+  const receipt=await send(first);
+  const initial=await read(phone);
+  const start=initial.rows[0].created;
+  advance(3*60000);
+  await send(step(2,'ond',2));
+  assert.deepEqual((await read(phone,initial.next)).rows,[]);
+  advance(60000);
+  await send(step(2,'sec',1));
+  advance(11*60000);
+  await send({...base,id:'end',kind:'result',text:'done'});
+  advance(60000);
+  assert.equal(await send(first),receipt);
+  const page=await read(phone);
+  assert.deepEqual(page.rows.map(x=>x.text),['first','second','done']);
+  assert.deepEqual(page.rows.map(x=>x.created-start),[0,4*60000,15*60000]);
+  if (process.env.STUDIO_TIME_SAMPLE)
+    require('node:fs').writeFileSync(process.env.STUDIO_TIME_SAMPLE,JSON.stringify({...page,
+      expected:['first','second','done'],expectedTimes:[start,start+240000,start+900000]}));
+  assert.ok(page.rows.every(x=>x.expires===start+7*86400000 && x.position===initial.rows[0].position));
+  assert.deepEqual((await read(phone,initial.next)).rows,page.rows.slice(1));
+  advance(3600000);
+  assert.deepEqual((await read(await login())).rows,page.rows);
+});

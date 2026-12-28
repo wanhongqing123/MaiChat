@@ -66,7 +66,7 @@ function publicHistory(db,now) {
   const previous=db.prepare('SELECT receipt,digest FROM studio_public WHERE account_id=? AND device=? AND grant_id=? AND message=?');
   // The seven-day deadline belongs to the turn. Each displayed step still
   // carries its own server acceptance time.
-  const first=db.prepare('SELECT n,created,expires FROM studio_public WHERE '+scope+' ORDER BY n LIMIT 1');
+  const first=db.prepare('SELECT n,expires FROM studio_public WHERE '+scope+' ORDER BY n LIMIT 1');
   const known=db.prepare('SELECT item,seq,part,total,body,receipt,kind FROM studio_public WHERE '+scope+' AND (seq=? OR item=?)');
   const insert=db.prepare(`INSERT INTO studio_public(account_id,device,grant_id,session,turn,im,item,seq,part,total,
     body,message,digest,receipt,created,expires,position,kind,file_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
@@ -83,12 +83,13 @@ function publicHistory(db,now) {
       if (old.kind!==(p.kind??null) || old.item!==p.item || old.seq!==p.seq || old.total!==p.count) return null;
       if (old.part===p.index) return old.body===p.text ? old.receipt : null;
     }
-    // Anchor retention and turn ordering to the first arrival. A replay,
-    // terminal marker or renewed grant cannot refresh the seven-day clock.
-    const start=first.get(...group),created=p.kind?received:(start?.created??received),receipt=ticket;
-    insert.run(...group,who.sender,p.item,p.seq,p.index,p.count,p.text,f.id,digest,receipt,
-      created,start?.expires??(created+7*86400000),start?.n??0,p.kind??null,p.fileId??null);
-    return receipt;
+    // Only order and expiry belong to the whole turn. Keep the actual
+    // acceptance time of each reply, including desktop-only paragraphs.
+    // A multipart reply becomes visible at the arrival of its last missing part.
+    const start=first.get(...group);
+    insert.run(...group,who.sender,p.item,p.seq,p.index,p.count,p.text,f.id,digest,ticket,
+      received,start?.expires??(received+7*86400000),start?.n??0,p.kind??null,p.fileId??null);
+    return ticket;
   }
   // Bind to the authenticated destination at acceptance (or release from
   // the offline outbox), not to the device's current grant at read time.
