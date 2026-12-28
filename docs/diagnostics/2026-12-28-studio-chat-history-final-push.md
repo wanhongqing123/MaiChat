@@ -21,3 +21,7 @@
 - macOS arm64 Qt 6.12.0 隔离运行 main_window_layout_test 的 studioAttachmentOnlyInput、studioChatHistory、studioPublicHistory、studioDirectoryFromServer、studioSessionsUseOrdinaryComposer、studioMaiIMUsesInstalledRouteAndAck，含初始化清理 8/8。重编 bin/麦作.app 7.1.18 后 --smoke 退出 0。SDK CTest 4/4，MaiSessionReplicaTest 冷重开、重放及最终提醒通过。
 - Android 使用 JDK 17、离线 Gradle testDebugUnitTest 和本地 studio-local.js 19111 回环，Studio、工具详情及远端工具共 63/63。Windows 同事独立验证的是空配文变更，未在 Windows 原生环境验证本次历史与通知。未在 Android 设备验证此次合并版本。
 - MaiStudio f006e5d6a 在临时目录链接本次 Mac 实际编译的 SDK，npm test 指定 maiim.test.ts、attachments.test.ts、voice.test.ts，26/26 通过。没有实际向公网 APNs 或私有对象存储发请求，未做真机跨网下载和播放、部署、安装或发布。
+
+## 20:38 真机覆盖安装
+
+按用户后续要求，使用上述 375 签名包。安装前 codesign 深度严格校验通过，主程序 SHA-256 与记录一致。devicectl 在唯一已配对的物理 iPhone 14 Pro Max（iOS 27.2）回读原版 7.1.4（372），原位安装 7.1.4（375），未卸载或清理应用数据。启动四秒后确认 MaiChat.app/MaiChat 进程 PID 2947，版本再次回读为 375。此次只核对安装和启动，未部署服务、未测试生产推送或云端补收。
