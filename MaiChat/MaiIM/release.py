@@ -17,7 +17,10 @@ REPO = 'wanhongqing123/MaiChat'
 TARGETS = {'darwin-arm64': 'lib/libMaiIM.a', 'win32-x64': 'lib/MaiIM.lib'}
 COMMON = {'include/MaiIM.h': SOURCE / 'MaiIM.h', 'LICENSE.MaiChat': ROOT / 'LICENSE',
           'LICENSE.nlohmann-json': SOURCE / 'LICENSE.nlohmann-json'}
+# The MSVC native archive includes the transport and its static dependencies.
+# Keep the original download budget separate from the unpacked inventory.
 MAX_BYTES = 64 * 1024 * 1024
+MAX_EXPANDED_BYTES = 256 * 1024 * 1024
 VENDOR = ROOT / 'MaiAgent/third_party'
 SESSION_LICENSES = ('openssl/LICENSE.txt', 'curl/COPYING', 'websocketpp/COPYING',
                     'asio/asio/COPYING', 'asio/asio/LICENSE_1_0.txt')
@@ -153,12 +156,13 @@ def sdk_manifest(target, files):
 
 def verify(tag, target, commit, data, checksum):
     archive, _ = names(tag, target)
+    require(len(data) <= MAX_BYTES, 'oversized SDK download')
     require(checksum == f'{sha(data)}  {archive}\n'.encode(), 'bad checksum for ' + archive)
     library = TARGETS[target]
     expected = set(COMMON) | {library, 'manifest.json'}
     with zipfile.ZipFile(io.BytesIO(data)) as package:
         require(sorted(package.namelist()) == sorted(expected), 'unexpected or duplicate ZIP entry')
-        require(sum(info.file_size for info in package.infolist()) <= MAX_BYTES, 'oversized SDK')
+        require(sum(info.file_size for info in package.infolist()) <= MAX_EXPANDED_BYTES, 'oversized SDK')
         for info in package.infolist():
             require(stat.S_IFMT(info.external_attr >> 16) in (0, stat.S_IFREG), 'non-file ZIP entry')
         files = {name: package.read(name) for name in expected}

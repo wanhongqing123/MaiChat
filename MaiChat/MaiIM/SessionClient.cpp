@@ -244,12 +244,14 @@ struct MaiIM::SessionClient::Runtime {
         maisession::Clock::time_point openedAt;
         try {
             const websocketpp::uri uri(settings.url);
+            // Bind the writer after construction, before run() can signal
+            // readiness. MSVC rejects a nested capture of its own initializer.
+            MaiSessionWire::Sink write;
             Channel channel(*io,[&]{
                 {
                     std::lock_guard<std::mutex> guard(mutex);
                     if (stopped) return;
-                    auto framing=std::make_shared<MaiSessionWire>(
-                        [&channel](const std::string& bytes,bool binary){ channel.send(bytes,binary); });
+                    auto framing=std::make_shared<MaiSessionWire>(write);
                     replica=std::make_shared<MaiSessionReplica>(settings.url,settings.cachePath,
                         [framing](const std::string& bytes){ framing->write(bytes); },
                         [this](const std::string& bytes){ notify(Event::Message,bytes); },framing,actions);
@@ -264,6 +266,7 @@ struct MaiIM::SessionClient::Runtime {
                 replica->incoming(bytes);
                 return true;
             });
+            write=[&channel](const std::string& bytes,bool binary){ channel.send(bytes,binary); };
             channel.run(uri.get_host(),ip,port,settings.caPem,settings.bearer);
         } catch (...) { /* Fall back without logging credentials or payloads. */ }
         {

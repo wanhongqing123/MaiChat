@@ -89,6 +89,16 @@ class ReleaseTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'incomplete native Session SDK'):
                     sdk.check_library(data, target)
 
+    def test_native_library_expansion_has_a_separate_bounded_budget(self):
+        self.assertGreater(sdk.MAX_EXPANDED_BYTES, 127839648 + 1024 * 1024)
+        self.assertEqual(sdk.MAX_BYTES, 64 * 1024 * 1024)
+        with patch.object(sdk, 'MAX_EXPANDED_BYTES', 100):
+            with self.assertRaisesRegex(ValueError, 'oversized SDK'):
+                sdk.verify(TAG, 'darwin-arm64', COMMIT, self.assets[2], self.assets[3])
+        with patch.object(sdk, 'MAX_BYTES', len(self.assets[2])-1):
+            with self.assertRaisesRegex(ValueError, 'oversized SDK download'):
+                sdk.verify(TAG, 'darwin-arm64', COMMIT, self.assets[2], self.assets[3])
+
     def test_version_is_shared_by_both_targets_and_both_tag_forms(self):
         for target in sdk.TARGETS:
             version = sdk.host_version()

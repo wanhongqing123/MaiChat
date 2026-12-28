@@ -65,7 +65,7 @@ target_include_directories(MaiIM PRIVATE "${vendor}/websocketpp" "${vendor}/asio
 target_compile_definitions(MaiIM PRIVATE MAIIM_STANDALONE ASIO_STANDALONE _WEBSOCKETPP_CPP11_STRICT_
     CURL_STATICLIB SQLITE_OMIT_LOAD_EXTENSION)
 if(MSVC)
-    target_compile_options(MaiIM PRIVATE /bigobj)
+    target_compile_options(MaiIM PRIVATE /bigobj "$<$<COMPILE_LANGUAGE:CXX>:/permissive->")
     target_compile_definitions(MaiIM PRIVATE _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN NOMINMAX)
     target_link_libraries(MaiIM INTERFACE ws2_32 crypt32 advapi32 user32 bcrypt iphlpapi normaliz winmm)
 endif()
