@@ -447,3 +447,42 @@ test('a lost attachment send response reuses the original receipt without a seco
   assert.equal((await api(mac,'download',{file_id:put.body.file_id})).statusCode,200);
   assert.equal(uploads,1);
 });
+
+test('fresh owner login reads an offline directory and the next QR grant receives the queued input once',async t=>{
+  const {call,login,advance}=fixture(t);
+  let phone=await login();
+  const api=(token,op,body={})=>call('studio/maiim/'+op,body,token);
+  const connect=async()=>{
+    const {start,poll}=proof('desk');
+    const {request_id,display_code}=(await call('studio/request',{...start,maiim_version:1,maiim_required:true})).body;
+    await call('studio/request/'+request_id,null,phone);
+    await call('studio/approve',{request_id,display_code,maiim_version:1},phone);
+    const {im}=(await call('studio/claim',{...poll,request_id})).body;
+    const send=(kind,session,replyTo)=>api(im.token,'send',{frame:{kind,replyTo,id:randomUUID(),
+      ns:'maistudio.session',v:1,from:{device:'desk',session},to:{device:'owner',session:'inbox'},text:'example'}});
+    await send('changed','catalog');
+    const [request]=(await api(im.token,'poll')).body.messages;
+    assert.equal(request.frame.kind,'list');
+    assert.equal(request.sender,im.human);
+    await api(im.token,'ack',{ids:[request.id]});
+    await send('session','room',request.frame.id);
+    await send('end','catalog',request.frame.id);
+    return im;
+  };
+  const old=await connect();
+  advance(3601000);
+  phone=await login();
+  const [saved]=(await api(phone,'directory')).body.studios;
+  assert.equal(saved.titles.room,'example');
+  assert.equal(saved.imUserId,old.self);
+  assert.equal((await api(phone,'roster')).body.devices.length,0);
+  const frame={ns:'maistudio.session',v:1,kind:'input',id:randomUUID(),text:'local input',
+    from:{device:'owner',session:'inbox'},to:{device:'desk',session:'room'}};
+  assert.equal((await api(phone,'enqueue',{frame,installation:saved.imUserId})).statusCode,200);
+  assert.equal((await api(old.token,'poll')).statusCode,401);
+  const fresh=await connect();
+  const tasks=(await api(fresh.token,'poll')).body.messages;
+  assert.deepEqual(tasks.map(item=>item.frame),[frame]);
+  await api(fresh.token,'ack',{ids:[tasks[0].id]});
+  assert.deepEqual((await api(fresh.token,'poll')).body.messages,[]);
+});
