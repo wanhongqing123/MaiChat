@@ -179,11 +179,6 @@ struct RootView: View {
     @State private var isShowingAddContact = false
     @State private var isShowingQRScanner = false
     @State private var pendingScannedFriendID: String?
-    @State private var movingContact: RemoteIMContact?
-    @State private var contactGroupActionName: String?
-    @State private var renamingContactGroup: String?
-    @State private var contactGroupRenameDraft = ""
-    @State private var deletingContactGroup: String?
     @State private var isShowingNotificationPermissionPrompt = false
     @AppStorage("maichat.notification-preprompt-dismissed")
     private var notificationPermissionPromptDismissed = false
@@ -255,8 +250,6 @@ struct RootView: View {
                             ContactsView(
                                 selectedTab: $selectedTab,
                                 activeContact: $activeChatContact,
-                                movingContact: $movingContact,
-                                groupActionName: $contactGroupActionName,
                                 showAddContact: {
                                     appState.newContactUserID = ""
                                     isShowingAddContact = true
@@ -313,14 +306,6 @@ struct RootView: View {
                     .zIndex(10)
             }
 
-            if let movingContact, !appState.shouldShowInitialLogin {
-                MoveContactGroupDialog(contact: movingContact) {
-                    self.movingContact = nil
-                }
-                .transition(.opacity.combined(with: .scale(scale: 0.96)))
-                .zIndex(20)
-            }
-
             if isShowingNotificationPermissionPrompt, !appState.shouldShowInitialLogin {
                 NotificationPermissionDialog(
                     later: dismissNotificationPermissionPrompt,
@@ -328,48 +313,6 @@ struct RootView: View {
                 )
                 .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 .zIndex(40)
-            }
-
-            if let contactGroupActionName, !appState.shouldShowInitialLogin {
-                ContactGroupActionDialog(
-                    groupName: contactGroupActionName,
-                    dismiss: { self.contactGroupActionName = nil },
-                    rename: {
-                        contactGroupRenameDraft = contactGroupActionName
-                        renamingContactGroup = contactGroupActionName
-                        self.contactGroupActionName = nil
-                    },
-                    delete: {
-                        deletingContactGroup = contactGroupActionName
-                        self.contactGroupActionName = nil
-                    }
-                )
-                .transition(.opacity.combined(with: .scale(scale: 0.96)))
-                .zIndex(50)
-            }
-
-            if let renamingContactGroup, !appState.shouldShowInitialLogin {
-                RenameContactGroupDialog(
-                    originalName: renamingContactGroup,
-                    name: $contactGroupRenameDraft,
-                    cancel: { self.renamingContactGroup = nil },
-                    save: saveRenamedContactGroup
-                )
-                .transition(.opacity.combined(with: .scale(scale: 0.96)))
-                .zIndex(60)
-            }
-
-            if let deletingContactGroup, !appState.shouldShowInitialLogin {
-                DeleteContactGroupDialog(
-                    groupName: deletingContactGroup,
-                    memberCount: appState.chatState.contacts.filter {
-                        $0.groupName == deletingContactGroup
-                    }.count,
-                    cancel: { self.deletingContactGroup = nil },
-                    delete: deleteContactGroup
-                )
-                .transition(.opacity.combined(with: .scale(scale: 0.96)))
-                .zIndex(70)
             }
 
         }
@@ -395,11 +338,7 @@ struct RootView: View {
             #endif
         }
         .animation(.easeOut(duration: 0.18), value: isShowingAddContact)
-        .animation(.easeOut(duration: 0.18), value: movingContact?.userID)
         .animation(.easeOut(duration: 0.18), value: isShowingNotificationPermissionPrompt)
-        .animation(.easeOut(duration: 0.18), value: contactGroupActionName)
-        .animation(.easeOut(duration: 0.18), value: renamingContactGroup)
-        .animation(.easeOut(duration: 0.18), value: deletingContactGroup)
         .background(RemoteIMStyle.pageBackground.ignoresSafeArea())
         // 系统模态覆盖主页面，不给主页面扣除宽高；原生宿主统一负责触摸和读屏隔离。
         .fullScreenCover(item: $appState.agentVideoPresentation) { presentation in
@@ -708,20 +647,6 @@ struct RootView: View {
         Task {
             await systemNotificationCenter.requestAuthorizationIfNeeded()
         }
-    }
-
-    private func saveRenamedContactGroup() {
-        guard let originalName = renamingContactGroup else { return }
-        if !appState.renameContactGroup(from: originalName, to: contactGroupRenameDraft) {
-            appState.errorMessage = "分组名不能为空，且不能与已有分组重名"
-        }
-        renamingContactGroup = nil
-    }
-
-    private func deleteContactGroup() {
-        guard let groupName = deletingContactGroup else { return }
-        _ = appState.deleteContactGroup(name: groupName)
-        deletingContactGroup = nil
     }
 
     private func schedulePendingNotificationRoute(sceneIsActive: Bool) {

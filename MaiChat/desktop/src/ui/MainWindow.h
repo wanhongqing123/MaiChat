@@ -192,16 +192,8 @@ private:
     void refreshContactDirectory();
     void refreshContactProfile();
     QList<RemoteIMContact> acceptedContacts() const;
-    // 通讯录分组：表头和联系人共用 contactsList_，表头是一种特殊行。
     QListWidgetItem* makeContactItem(const RemoteIMContact& contact);
-    void appendContactGroupSection(const QString& groupName,
-                                   const QList<RemoteIMContact>& members);
-    void toggleContactGroupCollapsed(const QString& groupName);
     void openForwardDialog(const RemoteIMMessage& message, const std::function<bool()>& current);
-    void renameContactGroup(const QString& groupName);
-    void deleteContactGroup(const QString& groupName);
-    void appendMoveToGroupMenu(QMenu& menu, const QString& userId, const QString& currentGroup);
-    void showContactGroupContextMenu(QListWidget* list, QListWidgetItem* item, const QPoint& pos);
     void refreshSettings();
     void refreshMessages();
     void syncComposerPeer(const QString& peerId);
@@ -458,9 +450,6 @@ private:
     // 启动补投不弹、同一联系人未查看前最多弹一次。计数与闸门放在可单测的模型里，
     // 避免这里只改显示文字却仍对每条消息调用一次 showMessage。
     MessageNotification::DeliveryTracker notificationTracker_;
-    // 折叠状态只活在内存里：重启后一律展开。持久化它的收益很小，
-    // 而"上次收起来的组这次还是收着的"反而容易让人以为联系人少了。
-    QSet<QString> collapsedContactGroups_;
     QPushButton* messageNavButton_ = nullptr;
     QPushButton* cloudNavButton_ = nullptr;
     QPushButton* contactsNavButton_ = nullptr;

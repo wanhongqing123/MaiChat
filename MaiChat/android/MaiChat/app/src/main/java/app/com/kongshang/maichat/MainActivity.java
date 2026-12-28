@@ -383,7 +383,6 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     private int sessionUnread;
     private SessionAlerts.Tap pendingSessionTap;
     private MaiAndroidNetworkRouter networkRouter;
-    private final Set<String> collapsedContactGroups = new HashSet<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -4092,7 +4091,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
 
         renderContactRows(friends);
         String identity = session.passwordChangeIdentity();
-        // 与 iOS 相同：申请只在列表顶部按需出现，不再占据标题栏；折叠好友分组不清空申请。
+        // 与 iOS 相同：申请只在列表顶部按需出现，不再占据标题栏。
         requests.post(() -> refreshContactRequests(requests, identity));
     }
 
@@ -4110,30 +4109,20 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             }
             contacts.removeIf(contact -> peers.contains(contact.userId()));
         }
-        List<String> groups = session.chatState().contactGroups();
-        if (contacts.isEmpty() && groups.isEmpty() && !hasDevices) {
+        if (contacts.isEmpty() && !hasDevices) {
             rows.addView(emptyState("◎", "暂无联系人", "添加好友账号后即可开始聊天。"), match(dp(280)));
             return;
         }
 
-        for (ContactGroupDisplayPolicy.Row row : ContactGroupDisplayPolicy.rows(
-            groups, contacts, collapsedContactGroups, ""
-        )) {
-            if (row.kind() == ContactGroupDisplayPolicy.Kind.GROUP_HEADER) {
-                rows.addView(contactGroupHeader(
-                    rows, row.groupName(), row.memberCount()
-                ), match(dp(42)));
-            } else {
-                addContactRow(rows, row.contact(), row.isIndented());
-            }
-        }
+        // 旧分组或已失效的名称不参与排序和筛选，避免隐藏已接受的好友。
+        for (RemoteIMContact contact : contacts) addContactRow(rows, contact);
     }
 
-    private void addContactRow(LinearLayout rows, RemoteIMContact contact, boolean grouped) {
+    private void addContactRow(LinearLayout rows, RemoteIMContact contact) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackgroundColor(MaiChatTheme.PANEL);
-        card.setPadding(dp(grouped ? 30 : 16), 0, 0, 0);
+        card.setPadding(dp(16), 0, 0, 0);
         card.addView(contactRow(contact), match(dp(60)));
         // Keep the sync hint outside the selected fill and inside the swipe target.
         View divider = new View(this);
@@ -4145,10 +4134,6 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         card.addView(divider, line);
         int height = dp(60);
         card.setOnClickListener(view -> openFriendProfile(contact.userId()));
-        card.setOnLongClickListener(view -> {
-            showContactGroupPicker(contact);
-            return true;
-        });
         SwipeActionRow row = new SwipeActionRow(
             this,
             card,
@@ -4164,115 +4149,6 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         // SwipeActionRow fills its parent. Give it the measured content height,
         // otherwise a single item can consume the entire ScrollView viewport.
         rows.addView(row, match(height));
-    }
-
-    private View contactGroupHeader(LinearLayout rows, String group, int count) {
-        LinearLayout header = new LinearLayout(this);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(16), dp(7), dp(16), dp(7));
-        boolean collapsed = collapsedContactGroups.contains(group);
-        ImageView arrow = new ImageView(this);
-        arrow.setImageResource(R.drawable.ic_ai_menu_chevron);
-        arrow.setColorFilter(MaiChatTheme.TEXT);
-        arrow.setRotation(collapsed ? 0 : 90);
-        header.addView(arrow, new LinearLayout.LayoutParams(dp(11), dp(11)));
-        TextView name = MaiChatTheme.label(this, group, MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.TEXT);
-        name.setTypeface(MaiChatTypography.semibold());
-        name.setSingleLine(true);
-        name.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams nameParams = new LinearLayout.LayoutParams(0, -2, 1);
-        nameParams.setMargins(dp(8), 0, dp(8), 0);
-        header.addView(name, nameParams);
-        header.addView(MaiChatTheme.label(this, String.valueOf(count),
-            MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY), wrapWrap());
-        header.setContentDescription(group + "，" + count + "人，" + (collapsed ? "已折叠" : "已展开"));
-        header.setOnClickListener(view -> {
-            if (collapsedContactGroups.contains(group)) collapsedContactGroups.remove(group);
-            else collapsedContactGroups.add(group);
-            renderContactRows(rows);
-        });
-        header.setOnLongClickListener(view -> {
-            showContactGroupActions(group);
-            return true;
-        });
-        return header;
-    }
-
-    private void showContactGroupPicker(RemoteIMContact contact) {
-        List<String> groups = session.chatState().contactGroups();
-        List<String> labels = new ArrayList<>(groups);
-        if (!contact.groupName().isEmpty()) labels.add("移出分组");
-        if (labels.isEmpty()) return;
-        new AlertDialog.Builder(this)
-            .setTitle("移动到分组")
-            .setItems(labels.toArray(new String[0]), (dialog, index) -> {
-                if (index < groups.size()) {
-                    session.setContactGroup(contact.userId(), groups.get(index));
-                } else if (!contact.groupName().isEmpty() && index == groups.size()) {
-                    session.setContactGroup(contact.userId(), "");
-                }
-            })
-            .show();
-    }
-
-    private void showContactGroupActions(String group) {
-        new AlertDialog.Builder(this)
-            .setTitle(group)
-            .setItems(new String[]{"重命名分组", "删除分组"}, (dialog, index) -> {
-                if (index == 0) {
-                    showContactGroupNameDialog("重命名分组", group, null);
-                    return;
-                }
-                int members = 0;
-                for (RemoteIMContact contact : session.acceptedFriends()) {
-                    if (group.equals(contact.groupName())) members += 1;
-                }
-                String detail = members == 0
-                    ? "这个分组是空的，删除后不影响任何联系人。"
-                    : "组里的 " + members + " 位联系人会直接列在通讯录里，好友本身不会被删除。";
-                confirm("删除分组？", detail, "删除分组", () -> session.deleteContactGroup(group));
-            })
-            .show();
-    }
-
-    private void showContactGroupNameDialog(String title, String originalName, String moveUserId) {
-        EditText input = MaiChatTypography.input(this);
-        input.setSingleLine(true);
-        input.setText(originalName);
-        input.setSelection(input.length());
-        input.setHint("分组名");
-        int horizontalPadding = dp(20);
-        FrameLayout wrapper = new FrameLayout(this);
-        wrapper.setPadding(horizontalPadding, dp(8), horizontalPadding, 0);
-        wrapper.addView(input, new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            dp(48)
-        ));
-        AlertDialog dialog = new AlertDialog.Builder(this)
-            .setTitle(title)
-            .setView(wrapper)
-            .setNegativeButton("取消", null)
-            .setPositiveButton("确定", null)
-            .create();
-        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-            .setOnClickListener(view -> {
-                String name = ContactGroups.normalize(input.getText().toString());
-                if (!ContactGroups.isAcceptableName(name)) {
-                    input.setError("分组名不能为空");
-                    return;
-                }
-                boolean changed = originalName.isEmpty()
-                    ? session.createContactGroup(name)
-                    : session.renameContactGroup(originalName, name);
-                if (!changed) {
-                    input.setError("已经有同名分组");
-                    return;
-                }
-                if (moveUserId != null) session.setContactGroup(moveUserId, name);
-                dialog.dismiss();
-            }));
-        allowKeyboardLocation = false;
-        dialog.show();
     }
 
     private View contactRow(RemoteIMContact contact) {

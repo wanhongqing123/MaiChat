@@ -1,5 +1,5 @@
 // 文件作用：展示联系人列表与联系人操作入口，并将选择结果交给 IM 状态层。
-// 展示联系人、分组、搜索和添加入口，并将选择结果交给主导航。
+// 展示好友、工作站、好友申请和添加入口，并将选择结果交给主导航。
 // 关系状态与资料更新来自 IM 状态层，本文件负责列表交互。
 import MaiChatCore
 import AVFoundation
@@ -25,8 +25,6 @@ struct ContactsView: View {
     @EnvironmentObject private var appState: RemoteIMAppState
     @Binding var selectedTab: AppTab
     @Binding var activeContact: RemoteIMContact?
-    @Binding var movingContact: RemoteIMContact?
-    @Binding var groupActionName: String?
     let showAddContact: () -> Void
     let bottomBar: AnyView
 
@@ -36,9 +34,7 @@ struct ContactsView: View {
                 ContactList(
                     studio: appState.studioInbox,
                     selectedTab: $selectedTab,
-                    activeContact: $activeContact,
-                    movingContact: $movingContact,
-                    groupActionName: $groupActionName
+                    activeContact: $activeContact
                 )
                 // Only the root list owns the main tabs. The pushed Studio
                 // conversation must own the keyboard and composer safe area.
@@ -349,9 +345,6 @@ private struct ContactList: View {
     @EnvironmentObject private var appState: RemoteIMAppState
     @Binding var selectedTab: AppTab
     @Binding var activeContact: RemoteIMContact?
-    @Binding var movingContact: RemoteIMContact?
-    @Binding var groupActionName: String?
-    @State private var collapsedGroups = Set<String>()
     @State private var profileContact: RemoteIMContact?
     @State private var profilePresented = false
 
@@ -398,20 +391,15 @@ private struct ContactList: View {
                             }
                         }
                     }
-                    if visibleContacts.isEmpty && appState.chatState.contactGroups.isEmpty && studio.friends.isEmpty {
+                    if visibleContacts.isEmpty && studio.friends.isEmpty && appState.pendingFriendRequests.isEmpty {
                         EmptyContacts()
                             .padding(.top, 76)
                             .listRowInsets(EdgeInsets())
                             .listRowSeparator(.hidden)
                             .listRowBackground(RemoteIMStyle.panelBackground)
                     } else {
-                        ForEach(contactListItems) { item in
-                            switch item {
-                            case let .group(name, memberCount):
-                                groupHeader(name: name, memberCount: memberCount)
-                            case let .contact(contact, indented):
-                                contactButton(contact, grouped: indented)
-                            }
+                        ForEach(visibleContacts) { contact in
+                            contactButton(contact)
                         }
                     }
                 }
@@ -453,56 +441,12 @@ private struct ContactList: View {
         }
     }
 
-    private var contactListItems: [RemoteIMContactListItem] {
-        RemoteIMContactGroupDisplayPolicy.items(
-            groups: appState.chatState.contactGroups,
-            contacts: visibleContacts,
-            collapsedGroupNames: collapsedGroups,
-            query: ""
-        )
-    }
-
     private var visibleContacts: [RemoteIMContact] {
-        let studioIDs = Set(studio.devices.map(\.imUserId))
-        return appState.chatState.contacts.filter {
-            appState.acceptedFriendIMIDs.contains($0.userID) && !studioIDs.contains($0.userID)
-        }
+        RemoteIMContactDirectory.visible(appState.chatState.contacts, accepted: appState.acceptedFriendIMIDs,
+            managed: Set(studio.displayDevices.map(\.imUserId)))
     }
 
-    private func groupHeader(name: String, memberCount: Int) -> some View {
-        let isExpanded = !collapsedGroups.contains(name)
-        return Button {
-            if collapsedGroups.contains(name) {
-                collapsedGroups.remove(name)
-            } else {
-                collapsedGroups.insert(name)
-            }
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                    .font(AppTypography.symbol(size: 11, weight: .bold))
-                Text(name)
-                    .font(AppTypography.detail.weight(.semibold))
-                Spacer()
-                Text("\(memberCount)")
-                    .font(AppTypography.metadata)
-                    .foregroundStyle(RemoteIMStyle.textSecondary)
-            }
-            .foregroundStyle(RemoteIMStyle.textPrimary)
-        }
-        .buttonStyle(.plain)
-        .listRowInsets(EdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 16))
-        .listRowSeparator(.hidden)
-        .listRowBackground(RemoteIMStyle.panelBackground)
-        .onLongPressGesture(minimumDuration: 0.42) {
-            groupActionName = name
-        }
-        .accessibilityAction(named: "分组操作") {
-            groupActionName = name
-        }
-    }
-
-    private func contactButton(_ contact: RemoteIMContact, grouped: Bool) -> some View {
+    private func contactButton(_ contact: RemoteIMContact) -> some View {
         Button {
             profileContact = contact
             profilePresented = true
@@ -519,18 +463,12 @@ private struct ContactList: View {
         .accessibilityIdentifier("friend-profile-\(contact.userID)")
         .listRowInsets(EdgeInsets(
             top: 0,
-            leading: grouped ? 30 : 16,
+            leading: 16,
             bottom: 0,
             trailing: 0
         ))
         .listRowSeparator(.hidden)
         .listRowBackground(RemoteIMStyle.panelBackground)
-        .onLongPressGesture(minimumDuration: 0.42) {
-            movingContact = contact
-        }
-        .accessibilityAction(named: "移动到分组") {
-            movingContact = contact
-        }
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             Button(role: .destructive) {
                 Task {
@@ -676,7 +614,10 @@ private struct FriendProfileView: View {
         .background(RemoteIMStyle.pageBackground.ignoresSafeArea())
         .appNavigationTitle("好友资料")
         .navigationBarTitleDisplayMode(.inline)
-        .confirmationDialog("确定删除这位好友？", isPresented: $showsDeleteConfirmation) {
+        // 整页挂载的操作菜单在新系统上会锚定到头像，并隐藏取消项。
+        // 破坏性操作用居中警告，明确展示对象、影响和取消入口。
+        .alert("删除好友？", isPresented: $showsDeleteConfirmation) {
+            Button("取消", role: .cancel) {}
             Button("删除好友", role: .destructive) {
                 isDeleting = true
                 Task {
@@ -686,16 +627,19 @@ private struct FriendProfileView: View {
                 }
             }
         } message: {
-            Text("删除后不再显示在通讯录，已有聊天记录会保留。")
+            Text(verbatim: "“\(profile.displayName)”将从通讯录中移除，已有聊天记录会保留。")
         }
-        .confirmationDialog("屏蔽后将不再收到对方的 IM 消息", isPresented: $showsBlockConfirmation) {
-            Button("屏蔽此用户", role: .destructive) {
+        .alert("屏蔽此用户？", isPresented: $showsBlockConfirmation) {
+            Button("取消", role: .cancel) {}
+            Button("屏蔽", role: .destructive) {
+                isBlocking = true
                 Task {
-                    isBlocking = true
                     _ = await appState.blockUser(userID)
                     isBlocking = false
                 }
             }
+        } message: {
+            Text(verbatim: "屏蔽后，你将不再收到“\(profile.displayName)”发来的消息。")
         }
         .sheet(isPresented: $showsReport) {
             AppSheetSurface {
@@ -788,356 +732,6 @@ struct SafetyReportView: View {
             )
             errorMessage = nil
         } catch { errorMessage = error.localizedDescription }
-    }
-}
-
-struct ContactGroupActionDialog: View {
-    let groupName: String
-    let dismiss: () -> Void
-    let rename: () -> Void
-    let delete: () -> Void
-
-    var body: some View {
-        ZStack {
-            Color.black.opacity(0.28)
-                .ignoresSafeArea()
-                .contentShape(Rectangle())
-                .onTapGesture(perform: dismiss)
-
-            VStack(alignment: .leading, spacing: 12) {
-                Text(groupName)
-                    .font(AppTypography.heading.weight(.bold))
-                    .foregroundStyle(RemoteIMStyle.textPrimary)
-                    .lineLimit(1)
-
-                groupActionButton(
-                    title: "重命名分组",
-                    systemImage: "pencil",
-                    color: AppAppearance.accent,
-                    destructive: false,
-                    action: rename
-                )
-                groupActionButton(
-                    title: "删除分组",
-                    systemImage: "trash",
-                    color: AppAppearance.danger,
-                    destructive: true,
-                    action: delete
-                )
-            }
-            .padding(14)
-            .frame(maxWidth: 330)
-            .background(
-                RemoteIMStyle.panelBackground,
-                in: RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(18), style: .continuous)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(18), style: .continuous)
-                    .strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth)
-            }
-            .shadow(color: AppAppearance.popupShadow, radius: 18, y: 6)
-            .padding(.horizontal, 28)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityAction(.escape, dismiss)
-    }
-
-    private func groupActionButton(
-        title: String,
-        systemImage: String,
-        color: Color,
-        destructive: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 13) {
-                Image(systemName: systemImage)
-                    .font(AppTypography.symbol(size: 17, weight: .semibold))
-                    .foregroundStyle(color)
-                    .frame(width: 30, height: 30)
-                    .background(color.opacity(0.1), in: Circle())
-                Text(title)
-                    .font(AppTypography.body.weight(.semibold))
-                    .foregroundStyle(destructive ? AppAppearance.danger : RemoteIMStyle.textPrimary)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 14)
-            .frame(height: 52)
-            .background(
-                RemoteIMStyle.pageBackground,
-                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-            )
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-struct RenameContactGroupDialog: View {
-    let originalName: String
-    @Binding var name: String
-    let cancel: () -> Void
-    let save: () -> Void
-    @FocusState private var isFocused: Bool
-
-    var body: some View {
-        ZStack {
-            Color.black.opacity(0.28)
-                .ignoresSafeArea()
-                .contentShape(Rectangle())
-                .onTapGesture(perform: cancel)
-
-            VStack(alignment: .leading, spacing: 16) {
-                Text("重命名分组")
-                    .font(AppTypography.title.weight(.bold))
-                    .foregroundStyle(RemoteIMStyle.textPrimary)
-                TextField(originalName, text: $name)
-                    .focused($isFocused)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .padding(.horizontal, 14)
-                    .frame(height: 48)
-                    .background(
-                        RemoteIMStyle.pageBackground,
-                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    )
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(AppAppearance.accent, lineWidth: 1.5)
-                    }
-
-                HStack(spacing: 12) {
-                    dialogButton(title: "取消", primary: false, action: cancel)
-                    dialogButton(title: "保存", primary: true, action: save)
-                }
-            }
-            .padding(20)
-            .frame(maxWidth: 360)
-            .background(
-                RemoteIMStyle.panelBackground,
-                in: RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(18), style: .continuous)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(18), style: .continuous)
-                    .strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth)
-            }
-            .shadow(color: AppAppearance.popupShadow, radius: 18, y: 6)
-            .padding(.horizontal, 24)
-        }
-        .onAppear {
-            DispatchQueue.main.async { isFocused = true }
-        }
-        .accessibilityAction(.escape, cancel)
-    }
-
-    private func dialogButton(
-        title: String,
-        primary: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(title, action: action)
-            .buttonStyle(.plain)
-            .font(AppTypography.body.weight(.semibold))
-            .foregroundStyle(primary ? AppAppearance.onAccent : RemoteIMStyle.textPrimary)
-            .frame(maxWidth: .infinity)
-            .frame(height: 46)
-            .background(
-                primary ? AppAppearance.accent : RemoteIMStyle.pageBackground,
-                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-            )
-    }
-}
-
-struct DeleteContactGroupDialog: View {
-    let groupName: String
-    let memberCount: Int
-    let cancel: () -> Void
-    let delete: () -> Void
-
-    var body: some View {
-        ZStack {
-            Color.black.opacity(0.28)
-                .ignoresSafeArea()
-                .contentShape(Rectangle())
-                .onTapGesture(perform: cancel)
-
-            VStack(alignment: .leading, spacing: 16) {
-                Text("删除分组？")
-                    .font(AppTypography.title.weight(.bold))
-                    .foregroundStyle(RemoteIMStyle.textPrimary)
-                Text(deleteMessage)
-                    .font(AppTypography.detail)
-                    .foregroundStyle(RemoteIMStyle.textSecondary)
-
-                HStack(spacing: 12) {
-                    dialogButton(title: "取消", destructive: false, action: cancel)
-                    dialogButton(title: "删除", destructive: true, action: delete)
-                }
-            }
-            .padding(20)
-            .frame(maxWidth: 360)
-            .background(
-                RemoteIMStyle.panelBackground,
-                in: RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(18), style: .continuous)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(18), style: .continuous)
-                    .strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth)
-            }
-            .shadow(color: AppAppearance.popupShadow, radius: 18, y: 6)
-            .padding(.horizontal, 24)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityAction(.escape, cancel)
-    }
-
-    private var deleteMessage: String {
-        memberCount == 0
-            ? "“\(groupName)”是空分组，删除后不影响联系人。"
-            : "删除“\(groupName)”后，\(memberCount) 位联系人会回到未分组。"
-    }
-
-    private func dialogButton(
-        title: String,
-        destructive: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(title, action: action)
-            .buttonStyle(.plain)
-            .font(AppTypography.body.weight(.semibold))
-            .foregroundStyle(destructive ? AppAppearance.danger : RemoteIMStyle.textPrimary)
-            .frame(maxWidth: .infinity)
-            .frame(height: 46)
-            .background(
-                RemoteIMStyle.pageBackground,
-                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-            )
-    }
-}
-
-struct MoveContactGroupDialog: View {
-    @EnvironmentObject private var appState: RemoteIMAppState
-    let contact: RemoteIMContact
-    let dismiss: () -> Void
-
-    var body: some View {
-        ZStack {
-            Color.black.opacity(0.28)
-                .ignoresSafeArea()
-                .contentShape(Rectangle())
-                .onTapGesture(perform: dismiss)
-
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("移动到分组")
-                        .font(AppTypography.title.weight(.bold))
-                        .foregroundStyle(RemoteIMStyle.textPrimary)
-                    Text("为 \(contact.displayName) 选择一个分组")
-                        .font(AppTypography.detail)
-                        .foregroundStyle(RemoteIMStyle.textSecondary)
-                        .lineLimit(2)
-                }
-
-                ScrollView(showsIndicators: false) {
-                    LazyVStack(spacing: 8) {
-                        groupOption(
-                            name: "",
-                            title: contact.groupName.isEmpty ? "不在分组中" : "移出当前分组",
-                            systemImage: "person"
-                        )
-                        ForEach(appState.chatState.contactGroups) { group in
-                            groupOption(
-                                name: group.name,
-                                title: group.name,
-                                systemImage: "folder"
-                            )
-                        }
-                    }
-                }
-                .frame(height: optionListHeight)
-
-                Button("取消", action: dismiss)
-                    .buttonStyle(.plain)
-                    .font(AppTypography.detail.weight(.semibold))
-                    .foregroundStyle(RemoteIMStyle.textPrimary)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 42)
-                    .background(
-                        AppAppearance.panel,
-                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    )
-            }
-            .padding(20)
-            .frame(maxWidth: 360)
-            .background(
-                RemoteIMStyle.panelBackground,
-                in: RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(16), style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(16), style: .continuous)
-                    .strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth)
-            )
-            .shadow(color: AppAppearance.popupShadow, radius: 18, y: 6)
-            .padding(.horizontal, 24)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("移动 \(contact.displayName) 到分组")
-    }
-
-    private var optionListHeight: CGFloat {
-        let count = appState.chatState.contactGroups.count + 1
-        let contentHeight = count * 46 + max(count - 1, 0) * 8
-        return min(CGFloat(contentHeight), 320)
-    }
-
-    private func groupOption(
-        name: String,
-        title: String,
-        systemImage: String
-    ) -> some View {
-        let isCurrent = contact.groupName == name
-        return Button {
-            if isCurrent {
-                dismiss()
-                return
-            }
-            if appState.setContactGroup(userID: contact.userID, groupName: name) {
-                dismiss()
-            } else {
-                appState.errorMessage = "联系人已不存在，无法移动到分组"
-                dismiss()
-            }
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: systemImage)
-                    .font(AppTypography.symbol(size: 15, weight: .semibold))
-                    .foregroundStyle(isCurrent ? AppAppearance.accent : RemoteIMStyle.textSecondary)
-                    .frame(width: 24)
-                Text(title)
-                    .font(AppTypography.detail.weight(isCurrent ? .semibold : .regular))
-                    .foregroundStyle(RemoteIMStyle.textPrimary)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                if isCurrent {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(AppTypography.symbol(size: 18))
-                        .foregroundStyle(AppAppearance.accent)
-                }
-            }
-            .padding(.horizontal, 14)
-            .frame(height: 46)
-            .background(
-                isCurrent ? AppAppearance.accentSoft : RemoteIMStyle.pageBackground,
-                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(
-                        isCurrent ? AppAppearance.accent.opacity(0.45) : RemoteIMStyle.border,
-                        lineWidth: 1
-                    )
-            )
-        }
-        .buttonStyle(.plain)
     }
 }
 

@@ -867,6 +867,12 @@ private struct AppBarsLayoutUITestRoot: View {
                 appState.chatState = MasterChatState(ownerUserID: owner,
                                                      contacts: contacts, messages: messages)
                 appState.hasCompletedInitialLogin = true
+                // Older installations can retain populated and empty contact groups.
+                if ProcessInfo.processInfo.arguments.contains("--legacy-contact-groups-ui-test") {
+                    _ = appState.chatState.createContactGroup(name: "历史分组")
+                    _ = appState.chatState.createContactGroup(name: "空分组")
+                    _ = appState.chatState.setContactGroup(userID: "bars-peer-1", groupName: "历史分组")
+                }
                 appState.configureTypographyUITestFriends()
                 if ProcessInfo.processInfo.arguments.contains("--im-group-navigation-ui-test") {
                     for index in 0..<60 {

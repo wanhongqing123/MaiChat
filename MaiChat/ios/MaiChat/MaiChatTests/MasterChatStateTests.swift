@@ -803,42 +803,18 @@ final class MasterChatStateTests: XCTestCase {
         XCTAssertEqual(contact.groupName, "")
     }
 
-    func testContactGroupDisplayKeepsEmptyGroupsAndSearchPiercesCollapse() {
-        let groups = [
-            RemoteIMContactGroup(name: "同事", sortOrder: 0),
-            RemoteIMContactGroup(name: "空组", sortOrder: 1),
-        ]
+    func testContactDirectoryIgnoresSavedGroupsAndOmitsManagedDevices() {
         let contacts = [
-            RemoteIMContact(userID: "alice", displayName: "Alice", groupName: "同事"),
-            RemoteIMContact(userID: "amy", displayName: "Amy", groupName: "同事"),
-            RemoteIMContact(userID: "bob", displayName: "Bob"),
+            RemoteIMContact(userID: "alice", displayName: "Alice"),
+            RemoteIMContact(userID: "amy", displayName: "Amy", groupName: "旧分组"),
+            RemoteIMContact(userID: "bob", displayName: "Bob", groupName: "已删除"),
+            RemoteIMContact(userID: "mac", displayName: "Mac", groupName: "旧分组"),
+            RemoteIMContact(userID: "pending", displayName: "Pending")
         ]
-
-        XCTAssertEqual(
-            RemoteIMContactGroupDisplayPolicy.items(
-                groups: groups,
-                contacts: contacts,
-                collapsedGroupNames: ["同事"],
-                query: ""
-            ),
-            [
-                .group(name: "同事", memberCount: 2),
-                .group(name: "空组", memberCount: 0),
-                .contact(contacts[2], indented: false),
-            ]
-        )
-        XCTAssertEqual(
-            RemoteIMContactGroupDisplayPolicy.items(
-                groups: groups,
-                contacts: contacts,
-                collapsedGroupNames: ["同事"],
-                query: "ali"
-            ),
-            [
-                .group(name: "同事", memberCount: 2),
-                .contact(contacts[0], indented: true),
-            ]
-        )
+        let visible = RemoteIMContactDirectory.visible(contacts,
+            accepted: ["alice","amy","bob","mac"], managed: ["mac"])
+        XCTAssertEqual(visible.map(\.userID), ["alice","amy","bob"])
+        XCTAssertEqual(visible[1].groupName, "旧分组")
     }
 
     func testApprovalRequestUsesVersionedActionsInsteadOfParsingMessageText() {

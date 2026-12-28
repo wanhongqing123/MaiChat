@@ -883,47 +883,11 @@ public struct RemoteIMContact: Identifiable, Codable, Equatable, Hashable, Senda
     }
 }
 
-public enum RemoteIMContactListItem: Equatable, Sendable, Identifiable {
-    case group(name: String, memberCount: Int)
-    case contact(RemoteIMContact, indented: Bool)
-
-    public var id: String {
-        switch self {
-        case let .group(name, _): return "group:\(name)"
-        case let .contact(contact, _): return "contact:\(contact.userID)"
-        }
-    }
-}
-
-public enum RemoteIMContactGroupDisplayPolicy {
-    public static func items(
-        groups: [RemoteIMContactGroup],
-        contacts: [RemoteIMContact],
-        collapsedGroupNames: Set<String>,
-        query: String
-    ) -> [RemoteIMContactListItem] {
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let searching = !needle.isEmpty
-        var result: [RemoteIMContactListItem] = []
-        for group in groups {
-            let allMembers = contacts.filter { $0.groupName == group.name }
-            let matchedMembers = allMembers.filter { matches($0, needle: needle) }
-            if searching && matchedMembers.isEmpty { continue }
-            result.append(.group(name: group.name, memberCount: allMembers.count))
-            if searching || !collapsedGroupNames.contains(group.name) {
-                result.append(contentsOf: matchedMembers.map { .contact($0, indented: true) })
-            }
-        }
-        result.append(contentsOf: contacts
-            .filter { $0.groupName.isEmpty && matches($0, needle: needle) }
-            .map { .contact($0, indented: false) })
-        return result
-    }
-
-    private static func matches(_ contact: RemoteIMContact, needle: String) -> Bool {
-        needle.isEmpty
-            || contact.displayName.lowercased().contains(needle)
-            || contact.userID.lowercased().contains(needle)
+// 使用好友关系确定可见性。旧分组名称不影响排序，工作站由自己的入口展示。
+public enum RemoteIMContactDirectory {
+    public static func visible(_ contacts: [RemoteIMContact], accepted: Set<String>,
+                               managed: Set<String>) -> [RemoteIMContact] {
+        contacts.filter { accepted.contains($0.userID) && !managed.contains($0.userID) }
     }
 }
 

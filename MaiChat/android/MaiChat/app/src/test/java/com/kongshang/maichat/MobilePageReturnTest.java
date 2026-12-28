@@ -110,7 +110,7 @@ public class MobilePageReturnTest {
                 pending.add(item.userId());
             }
             ReflectionHelpers.callInstanceMethod(host, "addContactRow", from(LinearLayout.class, contacts),
-                from(RemoteIMContact.class, item), from(boolean.class, false));
+                from(RemoteIMContact.class, item));
             View row = ReflectionHelpers.callInstanceMethod(host, "conversationRow", from(RemoteIMContact.class, item));
             messages.addView(row, -1, 72);
         }
@@ -144,7 +144,7 @@ public class MobilePageReturnTest {
         LinearLayout page = new LinearLayout(activity);
         page.setOrientation(LinearLayout.VERTICAL);
         ReflectionHelpers.callInstanceMethod(activity, "addContactRow", from(LinearLayout.class, page),
-            from(RemoteIMContact.class, contact), from(boolean.class, false));
+            from(RemoteIMContact.class, contact));
         page.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(150, View.MeasureSpec.EXACTLY));
         page.layout(0, 0, 400, 150);
@@ -159,7 +159,7 @@ public class MobilePageReturnTest {
             && "聊天服务同步中".contentEquals(((TextView) v).getText())));
     }
 
-    @Test public void messageActionsAndGroupedContactsFollowMobileLayout() throws Exception {
+    @Test public void messageActionsAndFlatContactsFollowMobileLayout() throws Exception {
         MainActivity activity = host();
         File dir = new File(activity.getCacheDir(), "owned-" + System.nanoTime());
         assertTrue(dir.mkdirs());
@@ -185,13 +185,15 @@ public class MobilePageReturnTest {
         LinearLayout page = new LinearLayout(activity);
         page.setOrientation(LinearLayout.VERTICAL);
         page.addView(header, -1, 54);
-        View group = ReflectionHelpers.callInstanceMethod(activity, "contactGroupHeader",
-            from(LinearLayout.class, page), from(String.class, "设计团队"), from(int.class, 2));
-        page.addView(group, -1, 42);
+        LinearLayout friends = new LinearLayout(activity);
+        friends.setOrientation(LinearLayout.VERTICAL);
+        page.addView(friends,-1,-2);
+        session.chatState().setContactGroups(List.of("设计团队", "空分组"));
         for (String name : new String[]{"同事甲", "同事乙"}) {
-            ReflectionHelpers.callInstanceMethod(activity, "addContactRow", from(LinearLayout.class, page),
-                from(RemoteIMContact.class, new RemoteIMContact(name, name)), from(boolean.class, true));
+            session.chatState().upsertContact(new RemoteIMContact(name,name));
         }
+        session.chatState().setContactGroup("同事乙","设计团队");
+        ReflectionHelpers.callInstanceMethod(activity,"renderContactRows",from(LinearLayout.class,friends));
         page.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(300, View.MeasureSpec.EXACTLY));
         page.layout(0, 0, 400, 300);
@@ -211,7 +213,18 @@ public class MobilePageReturnTest {
         assertTrue(requested.isEmpty());
         remote.performClick();
         assertEquals(List.of("fixture-owner"), requested);
-        assertEquals(16, group.getPaddingLeft());
-        assertEquals(16, group.getPaddingRight());
+        assertEquals(session.acceptedFriends().size(), friends.getChildCount());
+        assertEquals(2, session.chatState().contactGroups().size());
+        for (int i = 0; i < friends.getChildCount(); i++) {
+            ViewGroup row = (ViewGroup)friends.getChildAt(i);
+            assertEquals(60,row.getHeight());
+            List<View> children = new ArrayList<>();
+            visit(row, children);
+            String name = session.acceptedFriends().get(i).displayName();
+            assertTrue(children.stream().anyMatch(v -> v instanceof TextView && name.contentEquals(((TextView)v).getText())));
+            assertTrue(children.stream().anyMatch(v -> v.getPaddingLeft() == 16 && v.isClickable() && !v.isLongClickable()));
+            assertFalse(children.stream().anyMatch(v -> v instanceof TextView &&
+                ("设计团队".contentEquals(((TextView)v).getText()) || "空分组".contentEquals(((TextView)v).getText()))));
+        }
     }
 }

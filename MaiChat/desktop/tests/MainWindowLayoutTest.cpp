@@ -448,9 +448,9 @@ private slots:
     void conversationSidebarRetainsViewportDuringStateRefresh();
     void conversationSidebarRetainsHeldDragDuringStateRefresh();
     void conversationSidebarRefreshRetainsSelectionAndUpdatesUnreadOrdering();
-    void contactDirectoryStaysFlatUntilAGroupExists();
-    void contactDirectoryShowsGroupsWithUngroupedLast();
-    void clickingGroupHeaderCollapsesItsMembers();
+    void contactDirectoryShowsUngroupedContacts();
+    void contactDirectoryIgnoresSavedGroups();
+    void contactDirectoryIgnoresEmptyGroups();
     void rendersMarkdownMessageContent();
     void notificationClickPreservesWindowState_data();
     void notificationClickPreservesWindowState();
@@ -6871,9 +6871,8 @@ void MainWindowLayoutTest::conversationListsUseDelegateItemsForSmoothScrolling()
     QVERIFY(pane && pane->layout());
     QCOMPARE(pane->layout()->contentsMargins().left(), 0);
     QCOMPARE(pane->layout()->contentsMargins().top(), UiZoom::s(4));
-    // 通讯录有意不等高：分组表头比联系人行矮。开着 uniformItemSizes 会让所有行
-    // 都按第一行的高度画，表头和联系人叠在一起。会话列表仍然是等高的。
-    QVERIFY(!contactsList->uniformItemSizes());
+    // All friends occupy a single uniform row, including legacy grouped contacts.
+    QVERIFY(contactsList->uniformItemSizes());
     QCOMPARE(contactsList->item(0)->data(Qt::UserRole + 5).toString(),
              QStringLiteral("https://example.com/iphone.png"));
     for (int index = 0; index < contactsList->count(); ++index) {
@@ -9373,35 +9372,11 @@ void MainWindowLayoutTest::ctrlShortcutsZoomWholeUi() {
 
 namespace {
 
-// 通讯录列表的一行：要么是分组表头，要么是联系人。
-struct DirectoryRow {
-    bool isHeader = false;
-    QString text;
-    QString group;
-    int count = 0;
-    bool hidden = false;
-};
-
-QList<DirectoryRow> readDirectory(QListWidget* list) {
-    QList<DirectoryRow> rows;
-    for (int index = 0; index < list->count(); ++index) {
-        QListWidgetItem* item = list->item(index);
-        DirectoryRow row;
-        row.isHeader = item->data(Qt::UserRole + 8).toBool();
-        row.text = item->data(Qt::UserRole + 1).toString();
-        row.group = item->data(Qt::UserRole + 9).toString();
-        row.count = item->data(Qt::UserRole + 11).toInt();
-        row.hidden = item->isHidden();
-        rows.append(row);
-    }
-    return rows;
-}
-
 QStringList visibleLabels(QListWidget* list) {
     QStringList labels;
-    for (const DirectoryRow& row : readDirectory(list)) {
-        if (row.hidden) continue;
-        labels.append(row.isHeader ? QStringLiteral("[%1 %2]").arg(row.text).arg(row.count) : row.text);
+    for (int i = 0; i < list->count(); ++i) {
+        const auto* item = list->item(i);
+        if (!item->isHidden()) labels.append(item->data(Qt::UserRole + 1).toString());
     }
     return labels;
 }
@@ -9412,17 +9387,9 @@ QListWidget* openContactsPage(MainWindow& window) {
     return window.findChild<QListWidget*>(QStringLiteral("contactsList"));
 }
 
-int headerRowOf(QListWidget* list, const QString& groupName) {
-    for (int index = 0; index < list->count(); ++index) {
-        QListWidgetItem* item = list->item(index);
-        if (item->data(Qt::UserRole + 8).toBool() && item->data(Qt::UserRole + 9).toString() == groupName) return index;
-    }
-    return -1;
-}
-
 }  // namespace
 
-void MainWindowLayoutTest::contactDirectoryStaysFlatUntilAGroupExists() {
+void MainWindowLayoutTest::contactDirectoryShowsUngroupedContacts() {
     auto client = std::make_unique<FakeRemoteIMClient>();
     RemoteIMApplication app(QStringLiteral("desktop-user"), std::move(client));
     app.addContact(QStringLiteral("alice"), QStringLiteral("Alice"));
@@ -9434,12 +9401,10 @@ void MainWindowLayoutTest::contactDirectoryStaysFlatUntilAGroupExists() {
 
     // 一个分组都没建过的人不该被迫看见分组结构：连「未分组」表头也不该出现。
     QCOMPARE(visibleLabels(list), QStringList({"Alice", "Bob"}));
-    for (const DirectoryRow& row : readDirectory(list)) {
-        QVERIFY(!row.isHeader);
-    }
+
 }
 
-void MainWindowLayoutTest::contactDirectoryShowsGroupsWithUngroupedLast() {
+void MainWindowLayoutTest::contactDirectoryIgnoresSavedGroups() {
     auto client = std::make_unique<FakeRemoteIMClient>();
     RemoteIMApplication app(QStringLiteral("desktop-user"), std::move(client));
     app.addContact(QStringLiteral("alice"), QStringLiteral("Alice"));
@@ -9452,38 +9417,36 @@ void MainWindowLayoutTest::contactDirectoryShowsGroupsWithUngroupedLast() {
     QListWidget* list = openContactsPage(window);
     QVERIFY(list != nullptr);
 
-    // 分组按创建顺序；「家人」还没人也要显示，否则新建分组看起来什么都没发生。
-    // 没有分组的 Bob 不套任何标题，直接跟在分组后面、和分组同一层。
-    QCOMPARE(visibleLabels(list), QStringList({"[同事 1]", "Alice", "[家人 0]", "Bob"}));
-
-    // 移动之后 Bob 落到「家人」下面，没有分组的人一个不剩，列表里也不该
-    // 冒出一个空的「未分组」标题。
-    app.setContactGroup(QStringLiteral("bob"), QStringLiteral("家人"));
-    QCOMPARE(visibleLabels(list), QStringList({"[同事 1]", "Alice", "[家人 1]", "Bob"}));
+    // No historical name, count or collapse affordance can replace a contact.
+    QCOMPARE(list->count(), 2);
+    QCOMPARE(visibleLabels(list), QStringList({"Alice", "Bob"}));
+    app.setContactGroup(QStringLiteral("alice"), QStringLiteral("家人"));
+    app.setContactGroup(QStringLiteral("bob"), QStringLiteral("同事"));
+    QCOMPARE(visibleLabels(list), QStringList({"Alice", "Bob"}));
+    for (int i = 0; i < list->count(); ++i) {
+        QVERIFY(!list->item(i)->data(Qt::UserRole + 9).isValid());
+        emit list->itemClicked(list->item(i));
+        auto* name = window.findChild<QLabel*>("contactProfileName");
+        QVERIFY(name);
+        QCOMPARE(name->text(), i ? QString("Bob") : QString("Alice"));
+    }
+    QCOMPARE(app.chatState().contactGroups().size(), 2);
+    const auto shot = qEnvironmentVariable("MAICHAT_FLAT_CONTACT_CAPTURE");
+    if (!shot.isEmpty()) {
+        window.resize(960,650);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QVERIFY(window.grab().save(shot));
+    }
 }
 
-void MainWindowLayoutTest::clickingGroupHeaderCollapsesItsMembers() {
-    auto client = std::make_unique<FakeRemoteIMClient>();
-    RemoteIMApplication app(QStringLiteral("desktop-user"), std::move(client));
-    app.addContact(QStringLiteral("alice"), QStringLiteral("Alice"));
-    app.addContact(QStringLiteral("bob"), QStringLiteral("Bob"));
-    QVERIFY(app.createContactGroup(QStringLiteral("同事")));
-    app.setContactGroup(QStringLiteral("alice"), QStringLiteral("同事"));
-
+void MainWindowLayoutTest::contactDirectoryIgnoresEmptyGroups() {
+    RemoteIMApplication app("desktop-user", std::make_unique<FakeRemoteIMClient>());
+    QVERIFY(app.createContactGroup(QStringLiteral("空组")));
     MainWindow window(app);
     QListWidget* list = openContactsPage(window);
-    QVERIFY(list != nullptr);
-
-    const int headerRow = headerRowOf(list, QStringLiteral("同事"));
-    QVERIFY(headerRow >= 0);
-    emit list->itemClicked(list->item(headerRow));
-
-    // 收起后成员不见了，但表头和人数还在——那是唯一还能看出组里有人的线索。
-    // 没有分组的 Bob 不属于任何一节，折叠影响不到他。
-    QCOMPARE(visibleLabels(list), QStringList({"[同事 1]", "Bob"}));
-
-    emit list->itemClicked(list->item(headerRowOf(list, QStringLiteral("同事"))));
-    QCOMPARE(visibleLabels(list), QStringList({"[同事 1]", "Alice", "Bob"}));
+    QVERIFY(list);
+    QCOMPARE(list->count(), 0);
 }
 
 void MainWindowLayoutTest::videoCoverRetainsPhysicalPixels() {

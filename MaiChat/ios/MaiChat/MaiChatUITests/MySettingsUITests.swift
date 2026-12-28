@@ -1277,6 +1277,65 @@ final class MySettingsUITests: XCTestCase {
         app.buttons["font-family-system"].tap()
     }
 
+    // 删除和屏蔽共用好友资料页。只触发确认与取消，不修改测试账号关系。
+    @MainActor func testFriendProfileDestructiveActionsCanBeCancelled() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test", "--typography-ui-test", "--contacts-profile-ui-test", "--legacy-contact-groups-ui-test"]
+        app.launch()
+        defer {
+            XCUIDevice.shared.orientation = .portrait
+            app.terminate()
+        }
+        XCTAssertTrue(app.buttons["my-preferences-entry"].waitForExistence(timeout: 15))
+        let contacts = app.buttons["好友列表"].firstMatch
+        XCTAssertTrue(contacts.waitForExistence(timeout: 6))
+        if contacts.isHittable {
+            contacts.tap()
+        } else {
+            // iOS 26 can publish an offscreen accessibility duplicate of the tab.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.69, dy: 0.933)).tap()
+        }
+        let first = app.buttons["friend-profile-bars-peer-0"]
+        let second = app.buttons["friend-profile-bars-peer-1"]
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        XCTAssertTrue(second.waitForExistence(timeout: 8))
+        XCTAssertLessThan(first.frame.minY, second.frame.minY)
+        XCTAssertEqual(first.frame.minX, second.frame.minX, accuracy: 1)
+        XCTAssertFalse(app.staticTexts["历史分组"].exists)
+        XCTAssertFalse(app.staticTexts["空分组"].exists)
+        capture(app, "flat-contacts")
+        for peer in ["0", "1"] {
+            let row = app.buttons["friend-profile-bars-peer-" + peer]
+            XCTAssertTrue(row.waitForExistence(timeout: 8))
+            row.tap()
+            let nickname = app.staticTexts["friend-profile-nickname"]
+            XCTAssertTrue(nickname.waitForExistence(timeout: 8))
+            let name = nickname.label
+            for action in ["delete", "block"] {
+                let deleting = action == "delete"
+                XCUIDevice.shared.orientation = peer == "1" && !deleting ? .landscapeLeft : .portrait
+                let trigger = app.buttons["friend-profile-" + action]
+                XCTAssertTrue(trigger.waitForExistence(timeout: 5))
+                if !trigger.isHittable { app.swipeUp() }
+                trigger.tap()
+                let alert = app.alerts.firstMatch
+                XCTAssertTrue(alert.waitForExistence(timeout: 3))
+                XCTAssertTrue(alert.staticTexts[deleting ? "删除好友？" : "屏蔽此用户？"].exists)
+                XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS %@",name)).firstMatch.exists)
+                XCTAssertTrue(alert.buttons[deleting ? "删除好友" : "屏蔽"].exists)
+                XCTAssertTrue(alert.buttons["取消"].isHittable)
+                capture(app,"profile-confirm-" + action + "-" + peer)
+                alert.buttons["取消"].tap()
+                XCTAssertTrue(trigger.waitForExistence(timeout: 3))
+                XCTAssertTrue(app.buttons["friend-profile-message"].exists)
+                XCTAssertEqual(nickname.label,name)
+            }
+            XCUIDevice.shared.orientation = .portrait
+            app.navigationBars.buttons.firstMatch.tap()
+        }
+    }
+
     // 从正常联系人卡片进入资料页，对照同一个昵称，补上字体统一验收遗漏的导航路径。
     @MainActor func testContactProfileUsesTheSameBodyAsNicknameRow() {
         continueAfterFailure = false
