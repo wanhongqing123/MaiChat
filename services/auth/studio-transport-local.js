@@ -29,7 +29,8 @@ async function start(sync,{mode='quic',executable}={}) {
     await once(server,'listening');
     const port=server.address().port;
     const settings={observeStudio:(transport,op)=>events.push({transport,op})};
-    if (mode==='quic') settings.quic={executable,port,certificate,key};
+    if (mode==='quic') settings.quic={executable,port,certificate,key,
+      localFixture:process.platform==='win32' || process.env.MAIIM_TEST_LOCAL_GATEWAY==='1'};
     if (mode==='tls') settings.tcp={port:0,certificate,key};
     attachWebSocket(server,sync,async()=>null,settings);
     // Match the prefix stripped by the production reverse proxy.

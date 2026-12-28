@@ -79,7 +79,11 @@ function listenQuic(options,authorize,connect) {
       !Number.isInteger(port) || port<1 || port>65535 || !net.isIPv4(host))
     throw new Error('Invalid MaiIM QUIC configuration');
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'maiim-'));
-  const address=path.join(directory,'ingress');
+  // Only synthetic Studio tests opt into the loopback-only WinSock bridge.
+  // Production retains its private Unix domain socket.
+  const fixture=options.localFixture===true;
+  if (fixture && host!=='127.0.0.1') throw Error('Local gateway must use loopback');
+  const address=fixture ? {host:'127.0.0.1',port:0} : path.join(directory,'ingress');
   const streams=new Set();
   const local=net.createServer(stream=>{
     streams.add(stream);
@@ -105,8 +109,8 @@ function listenQuic(options,authorize,connect) {
     local.once('error',failed);
     local.listen(address,()=>{
       if (closed) return;
-      child=spawn(executable,[host,String(port),certificate,key,address],{
-        stdio:['pipe','pipe','inherit'],env:{}
+      child=spawn(executable,[host,String(port),certificate,key,fixture?String(local.address().port):address],{
+        stdio:['pipe','pipe','inherit'],env:process.platform==='win32'?{SystemRoot:process.env.SystemRoot}:{}
       });
       child.once('error',failed);
       child.once('exit',failed);
