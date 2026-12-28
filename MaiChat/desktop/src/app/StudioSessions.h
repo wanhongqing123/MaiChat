@@ -22,7 +22,7 @@ class StudioSessions final : public QObject {
     void configure(QString owner, QString human, Loader loader);
     void refresh();
     void list(const QString& device, bool manual = false);
-    bool select(const QString& key);
+    bool select(const QString& key, const QString& recentDevice = {});
     void leave();
     QString send(QString text, const QString& path, bool image);
     void saveDraft(const QString& text, const QString& path, bool image, int position);

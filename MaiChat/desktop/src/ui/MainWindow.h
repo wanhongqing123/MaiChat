@@ -391,6 +391,7 @@ private:
 
     void openStudio(const QString& device, const QString& recentKey = {});
     void closeStudio();
+    void setStudioDirectoryVisible(bool visible);
     void updateStudio();
     void saveStudioDraft();
     QString displayedPeer() const;
@@ -398,8 +399,8 @@ private:
     RemoteIMApplication& app_;
     StudioSessions* studio_ = nullptr;
     StudioSessions::Loader studioLoader_;
-    QWidget *studioPanel_ = nullptr, *studioEmpty_ = nullptr, *ordinaryToolbar_ = nullptr;
-    QPushButton* studioBack_ = nullptr;
+    QWidget *studioPanel_ = nullptr, *studioEmpty_ = nullptr;
+    QPushButton* studioRefresh_ = nullptr;
     QLabel *studioNotice_ = nullptr, *studioHeading_ = nullptr;
     QListWidget* studioList_ = nullptr;
     bool studioMode_ = false;

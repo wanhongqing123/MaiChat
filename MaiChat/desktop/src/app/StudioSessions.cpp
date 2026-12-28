@@ -309,9 +309,18 @@ int StudioSessions::unread() const {
 QString StudioSessions::title() const {
     return selected_.isEmpty() ? devices_.value(device_).name : rooms_.value(selected_)["title"].toString();
 }
-bool StudioSessions::select(const QString& k) {
-    if (!active(device_) || !rooms_.contains(k) || rooms_[k]["device"] != device_)
+bool StudioSessions::select(const QString& k, const QString& recentDevice) {
+    // A recent row already identifies a local room. Validate its installation
+    // and grant before switching, without opening or fetching the directory.
+    const auto device = recentDevice.isEmpty() ? device_ : recentDevice;
+    const auto room = rooms_.value(k);
+    if (!active(device) || room["device"] != device || k != key(device, room["session"].toString()))
         return false;
+    if (!recentDevice.isEmpty()) {
+        if (room["archived"].toBool() || room["rows"].toArray().isEmpty()) return false;
+        device_ = device;
+        notice_.clear();
+    }
     selected_ = k;
     setReading(true);
     emit changed();

@@ -225,7 +225,7 @@ constexpr int GroupNameRole = Qt::UserRole + 9;
 constexpr int GroupCollapsedRole = Qt::UserRole + 10;
 constexpr int GroupCountRole = Qt::UserRole + 11;
 constexpr int IsChatGroupRole = Qt::UserRole + 12;
-// Only directory rows carry this role. Do not identify a friend by name.
+// Studio devices appear in both contacts and recent conversations. Match by device, never by name.
 constexpr int StudioDeviceRole = Qt::UserRole + 13;
 constexpr int StudioPlatformRole = Qt::UserRole + 14;
 constexpr int StudioNumberRole = Qt::UserRole + 15;
@@ -1033,6 +1033,7 @@ enum class LineIconKind {
   Send,
   Assistant, // 创作中心：带播放符号的场记板，强调图片和视频创作。
   Preferences, // 应用设置齿轮；与既有“我的”图标及枚举值分开。
+  Refresh,
 };
 
 int lineIconKindValue(LineIconKind kind) { return static_cast<int>(kind); }
@@ -1060,6 +1061,7 @@ LineIconKind lineIconKindFromValue(int value) {
   case LineIconKind::Send:
   case LineIconKind::Assistant:
   case LineIconKind::Preferences:
+  case LineIconKind::Refresh:
     return static_cast<LineIconKind>(value);
   }
   return LineIconKind::Messages;
@@ -1157,6 +1159,11 @@ QIcon makeLineIcon(LineIconKind kind, const QColor &color) {
     painter.drawLine(QPointF(17, 38), QPointF(31, 38));
     painter.drawLine(QPointF(18, 17), QPointF(30, 28));
     painter.drawLine(QPointF(30, 17), QPointF(18, 28));
+    break;
+  case LineIconKind::Refresh:
+    painter.drawArc(QRectF(8, 8, 32, 32), 40 * 16, 280 * 16);
+    painter.drawLine(37, 7, 37, 15);
+    painter.drawLine(37, 15, 28, 15);
     break;
   case LineIconKind::Add:
     painter.drawLine(QPointF(24, 13), QPointF(24, 35));
@@ -2364,7 +2371,18 @@ void MainWindow::buildUi() {
   connect(myComputerButton_, &QPushButton::clicked, this, [this] {
     requestRemoteDesktop(app_.chatState().ownerUserId());
   });
-  conversationHeader->addStretch(1);
+  // The device directory shares the ordinary toolbar and divider. Its
+  // eliding title also supplies the flexible space in the recent list.
+  studioHeading_ = new ChatTitleLabel(conversationToolbar);
+  studioHeading_->setObjectName(QStringLiteral("conversationSectionTitle"));
+  studioHeading_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+  studioHeading_->setContentsMargins(UiZoom::s(16), 0, 0, 0);
+  conversationHeader->addWidget(studioHeading_, 1);
+  studioRefresh_ = makeHeaderIconButton(LineIconKind::Refresh, tr("刷新会话"), conversationToolbar);
+  studioRefresh_->setObjectName("studioRefresh");
+  studioRefresh_->setAccessibleName(studioRefresh_->toolTip());
+  conversationHeader->addWidget(studioRefresh_);
+  studioRefresh_->hide();
   conversationHeader->addWidget(myComputerButton_, 0);
   conversationHeader->addWidget(addContactButton_, 0);
 
@@ -2377,7 +2395,6 @@ void MainWindow::buildUi() {
   conversationList_->setItemDelegate(
       new ConversationListDelegate(conversationList_));
 
-  ordinaryToolbar_ = conversationToolbar;
   conversationLayout->addWidget(conversationToolbar);
   auto *conversationHeaderDivider = new QFrame(conversationPane);
   conversationHeaderDivider->setObjectName(QStringLiteral("conversationHeaderDivider"));
@@ -2390,27 +2407,6 @@ void MainWindow::buildUi() {
   studioPanel_ = new QWidget(conversationPane);
   auto* studioLayout = new QVBoxLayout(studioPanel_);
   studioLayout->setContentsMargins(8, 8, 8, 8);
-  auto* studioTools = new QHBoxLayout;
-  studioBack_ = new QPushButton(studioPanel_);
-  studioBack_->setIcon(style()->standardIcon(QStyle::SP_ArrowBack));
-  studioBack_->setAccessibleName(tr("返回好友列表"));
-  studioBack_->setToolTip(studioBack_->accessibleName());
-  studioBack_->setObjectName("studioBack");
-  studioHeading_ = new ChatTitleLabel(studioPanel_);
-  auto* refreshStudio = new QPushButton(studioPanel_);
-  refreshStudio->setIcon(style()->standardIcon(QStyle::SP_BrowserReload));
-  refreshStudio->setAccessibleName(tr("刷新会话"));
-  refreshStudio->setToolTip(refreshStudio->accessibleName());
-  refreshStudio->setObjectName("studioRefresh");
-  for (auto* button : {studioBack_, refreshStudio}) {
-    button->setFixedSize(UiZoom::s(30), UiZoom::s(32));
-    button->setFlat(true);
-    button->setCursor(Qt::PointingHandCursor);
-  }
-  studioTools->addWidget(studioBack_);
-  studioTools->addWidget(studioHeading_, 1);
-  studioTools->addWidget(refreshStudio);
-  studioLayout->addLayout(studioTools);
   studioNotice_ = new QLabel(studioPanel_);
   studioNotice_->setTextFormat(Qt::PlainText);
   studioNotice_->setWordWrap(true);
@@ -2424,11 +2420,7 @@ void MainWindow::buildUi() {
   studioLayout->addWidget(studioList_, 1);
   conversationLayout->addWidget(studioPanel_, 1);
   studioPanel_->hide();
-  connect(studioBack_, &QPushButton::clicked, this, [this] {
-    if (studioFromRecent_) showMessagesPage();
-    else showContactsPage();
-  });
-  connect(refreshStudio, &QPushButton::clicked, this, [this] {
+  connect(studioRefresh_, &QPushButton::clicked, this, [this] {
     studio_->list(studio_->currentDevice(), true);
   });
   auto openStudioItem = [this](QListWidgetItem* item) {
@@ -4174,23 +4166,32 @@ void MainWindow::bindSignals() {
           [this](QListWidgetItem *current) {
             if (!current)
               return;
+            // Changing pages may refresh and reorder the list. Copy the
+            // selection before closing the previous room or restoring drafts.
             const auto device = current->data(StudioDeviceRole).toString();
+            const auto userId = current->data(UserIdRole).toString();
+            const bool group = current->data(IsChatGroupRole).toBool();
             if (!device.isEmpty()) {
-              openStudio(device, current->data(UserIdRole).toString());
+              openStudio(device, userId);
               return;
             }
-            if (current->data(IsChatGroupRole).toBool()) {
-              openGroupConversation(current->data(UserIdRole).toString());
+            const bool wasStudio = studioMode_;
+            if (wasStudio) closeStudio();
+            if (group) {
+              openGroupConversation(userId);
               return;
             }
             activeGroupId_.clear();
             app_.clearSelectedGroup();
             chatConversationStack_->setCurrentIndex(0);
-            const QString userId = current->data(Qt::UserRole).toString();
             if (userId.isEmpty())
               return;
-            if (userId != app_.chatState().selectedPeerId()) {
+            if (wasStudio || userId != app_.chatState().selectedPeerId())
               app_.selectPeer(userId);
+            if (wasStudio) {
+              notificationTracker_.clear(userId);
+              updateVisibleReadCursor();
+              messageEditor_->setFocus();
             }
             // 搜索状态下，左列被过滤成「有命中的会话」。点进去只打开会话而不定位，
             // 等于筛出来了还得自己找——和右侧结果面板点进去的行为也不一致。
@@ -4657,7 +4658,9 @@ void MainWindow::refreshContacts() {
       item->setData(StudioPlatformRole, row.platform);
       item->setData(StudioNumberRole, row.number);
       item->setData(Qt::AccessibleTextRole, row.title + " " + row.preview);
-    } else if (row.group ? row.id == activeGroupId_ : activeGroupId_.isEmpty() && row.id == selectedPeer) {
+      if (studioMode_ && studioFromRecent_ && row.id == studio_->selected()) selectedItem = item;
+    } else if (!studioMode_ && (row.group ? row.id == activeGroupId_ :
+                                activeGroupId_.isEmpty() && row.id == selectedPeer)) {
       selectedItem = item;
     }
   }
@@ -8706,6 +8709,7 @@ void MainWindow::applyScaledFixedGeometry() {
   if (auto *toolbar = findChild<QWidget *>(QStringLiteral("conversationToolbar"))) {
     toolbar->setFixedHeight(UiZoom::s(44) - 1);
     toolbar->layout()->setContentsMargins(0, 0, UiZoom::s(16), 0);
+    if (studioHeading_) studioHeading_->setContentsMargins(UiZoom::s(16), 0, 0, 0);
   }
   // Both pages can stay alive across zoom changes. Scale even hidden headers
   // so switching devices cannot shift the divider by a pixel.
@@ -9901,26 +9905,43 @@ void MainWindow::saveStudioDraft() {
       !files.isEmpty() && files.first().kind == ComposerAttachment::Kind::Image,
       files.isEmpty() ? 0 : files.first().position);
 }
+void MainWindow::setStudioDirectoryVisible(bool visible) {
+  conversationList_->setVisible(!visible);
+  myComputerButton_->setVisible(!visible);
+  addContactButton_->setVisible(!visible);
+  studioRefresh_->setVisible(visible);
+  studioPanel_->setVisible(visible);
+  if (!visible) {
+    studioHeading_->clear();
+    studioHeading_->setToolTip({});
+  }
+}
+
 void MainWindow::openStudio(const QString& device, const QString& recentKey) {
+  saveStudioDraft();
   studioFromRecent_ = !recentKey.isEmpty();
-  studioBack_->setAccessibleName(studioFromRecent_ ? tr("返回消息") : tr("返回好友列表"));
-  studioBack_->setToolTip(studioBack_->accessibleName());
   app_.setHumanTypingActive(false);
   app_.chatState().setPeerViewSuspended(true);
   activeGroupId_.clear();
   app_.clearSelectedGroup();
   studioMode_ = true;
-  ordinaryToolbar_->hide();
-  conversationList_->hide();
-  studioPanel_->show();
+  setStudioDirectoryVisible(!studioFromRecent_);
   remoteDesktopButton_->hide();
   commandButton_->setIcon({});
   commandButton_->setText("+");
   commandButton_->setAccessibleName(tr("选择原图或文件"));
   commandButton_->setToolTip(tr("选择原图或文件"));
   contentStack_->setCurrentWidget(messagesPage_);
-  studio_->list(device);
-  if (studioFromRecent_ && studioMode_ && studio_->select(recentKey)) messageEditor_->setFocus();
+  if (studioFromRecent_) {
+    if (studio_->select(recentKey, device)) {
+      messageEditor_->setFocus();
+    } else {
+      closeStudio();
+      showToast(tr("工作站会话已失效，请从通讯录重新选择"), 14, 3200);
+    }
+  } else {
+    studio_->list(device);
+  }
   syncNavigationSelection();
 }
 void MainWindow::closeStudio() {
@@ -9930,9 +9951,9 @@ void MainWindow::closeStudio() {
   app_.chatState().setPeerViewSuspended(false);
   studio_->leave();
   studioRenderedText_.clear();
-  studioPanel_->hide();
-  ordinaryToolbar_->show();
-  conversationList_->show();
+  studioFromRecent_ = false;
+  setStudioDirectoryVisible(false);
+  refreshContacts();
   commandButton_->setText({});
   commandButton_->setIcon(QIcon(":/maichat/icons/terminal-2.svg"));
   commandButton_->setAccessibleName(tr("命令"));
@@ -9946,6 +9967,18 @@ void MainWindow::updateStudio() {
   if (!studioMode_) {
     refreshContacts();
     if (contentStack_->currentWidget() == contactsPage_) refreshContactDirectory();
+    return;
+  }
+  // The recent entry stays selected in the shared IM list, including
+  // when new traffic changes the order. Never replace it with the catalog.
+  if (studioFromRecent_) {
+    if (studio_->currentDevice().isEmpty() || studio_->selected().isEmpty()) {
+      closeStudio();
+      return;
+    }
+    refreshContacts();
+    chatConversationStack_->setCurrentIndex(0);
+    refreshMessages();
     return;
   }
   if (studio_->currentDevice().isEmpty()) {

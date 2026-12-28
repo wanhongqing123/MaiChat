@@ -838,6 +838,10 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         for (const auto& icon:original)
             tints.insert(icon.pixel(icon.width()/2,icon.height()/12));
         QCOMPARE(tints.size(),6);
+        QVERIFY(!window.findChild<QAbstractButton*>("studioBack"));
+        QVERIFY(window.findChild<QPushButton*>("studioRefresh")->isVisible());
+        QCOMPARE(window.findChild<QWidget*>("conversationToolbar")->height() + 1,
+                 window.findChild<QWidget*>("chatHeader")->height());
         shot("sessions");
         choose("fixture");
         QVERIFY(editor->isVisible());
@@ -847,7 +851,7 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
             choose("other");
             QCOMPARE(editor->toPlainText(),"B 草稿");
             QVERIFY(studio->messages().isEmpty());
-            click("studioBack");
+            click("contactsNavButton");
             openFriend("ms_win");
             QCOMPARE(fixture->lastPeer, "ms_win");
             const auto other = fixture->last["id"].toString();
@@ -919,6 +923,38 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
             QCOMPARE(projected.last().text,QStringLiteral("处理结果"));
             QTest::qWait(150);
             if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/commentary.png"));
+            // Both installations use the same raw session id. Switch directly
+            // between their recent rows without replacing the inbox or drafts.
+            editor->setPlainText("Windows 草稿");
+            click("messagesNavButton");
+            auto* recentList = window.findChild<QListWidget*>("conversationList");
+            QVERIFY(recentList && recentList->isVisible());
+            const auto openRecent = [&](const QString& device) {
+                QString key;
+                for (const auto& entry : studio->recent())
+                    if (entry.device == device) key = entry.key;
+                QVERIFY(!key.isEmpty());
+                for (int i = 0; i < recentList->count(); ++i) {
+                    auto* row = recentList->item(i);
+                    if (row->data(Qt::UserRole).toString() != key) continue;
+                    QTest::mouseClick(recentList->viewport(), Qt::LeftButton, Qt::NoModifier,
+                                      recentList->visualItemRect(row).center());
+                    QCOMPARE(studio->currentDevice(), device);
+                    QCOMPARE(recentList->currentItem(), row);
+                    QVERIFY(recentList->isVisible() && !list->isVisible());
+                    return;
+                }
+                QFAIL("missing Studio recent row");
+            };
+            openRecent("mac1");
+            QCOMPARE(editor->toPlainText(), QStringLiteral("A 草稿"));
+            openRecent("win1");
+            QCOMPARE(editor->toPlainText(), QStringLiteral("Windows 草稿"));
+            QCOMPARE(studio->messages().last().text, QStringLiteral("处理结果"));
+            if (!capture.isEmpty()) {
+                QTest::qWait(200);
+                QVERIFY(window.grab().save(capture+"/recent-two-devices.png"));
+            }
             break;
         }
         editor->setPlainText("整理本周进度，列出两个重点。");
@@ -997,14 +1033,44 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
                 shortcut = conversations->item(n);
         QVERIFY(shortcut);
         shot("recent");
+        const auto beforeShortcut = fixture->last;
         QTest::mouseClick(conversations->viewport(), Qt::LeftButton, Qt::NoModifier,
                           conversations->visualItemRect(shortcut).center());
         QTRY_COMPARE(studio->selected(), recent.first().key);
         QCOMPARE(studio->messages().size(), 6);
         QVERIFY(studio->notice().isEmpty());
         QCOMPARE(editor->toPlainText(),"A 草稿");
-        click("studioBack");
+        shot("recent-open");
         QVERIFY(conversations->isVisible());
+        QVERIFY(!list->isVisible());
+        QVERIFY(window.findChild<QWidget*>("conversationToolbar")->isVisible());
+        QCOMPARE(conversations->currentItem(), shortcut);
+        QCOMPARE(window.findChild<QLabel*>("chatTitle")->text(), QStringLiteral("重新命名的设计"));
+        QCOMPARE(fixture->last, beforeShortcut); // Opening a cached room requires no directory round trip.
+        editor->setPlainText("从最近消息续写");
+        fixture->emitIncomingText("friend","工作站打开时的普通消息");
+        QTRY_COMPARE(app.chatState().unreadCount("friend"), 1);
+        QCOMPARE(conversations->currentItem(), shortcut);
+        auto* ordinary = [&]() -> QListWidgetItem* {
+            for (int row=0; row<conversations->count(); ++row)
+                if (conversations->item(row)->data(Qt::UserRole).toString()=="friend")
+                    return conversations->item(row);
+            return nullptr;
+        }();
+        QVERIFY(ordinary);
+        QTest::mouseClick(conversations->viewport(),Qt::LeftButton,Qt::NoModifier,
+                          conversations->visualItemRect(ordinary).center());
+        QTRY_COMPARE(editor->toPlainText(),QStringLiteral("普通草稿"));
+        QCOMPARE(conversations->currentItem(), ordinary);
+        QCOMPARE(app.chatState().unreadCount("friend"),0);
+        QVERIFY(studio->selected().isEmpty());
+        QTest::mouseClick(conversations->viewport(),Qt::LeftButton,Qt::NoModifier,
+                          conversations->visualItemRect(shortcut).center());
+        QTRY_COMPARE(editor->toPlainText(),QStringLiteral("从最近消息续写"));
+        QCOMPARE(conversations->currentItem(), shortcut);
+        QVERIFY(!window.findChild<QAbstractButton*>("studioBack"));
+        editor->setPlainText("A 草稿");
+        click("messagesNavButton");
         QCOMPARE(editor->toPlainText(),"普通草稿");
     }
 }
