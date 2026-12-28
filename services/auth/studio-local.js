@@ -28,7 +28,8 @@ function localStudio({pairedWorkstation}={}) {
   };
   const service = createAuthService({ db, secret: key(), imSecret: key(), sdkAppId: 1,
     sms: { async send(_, value) { code = value; } },
-    studio: { mock: true, provision: async () => true } });
+    studio: { mock: true, provision: async () => true,
+      rosterChanged:account=>sync.studioStream.rosterChanged(require('./studio-stream').binding(account)) } });
   // Colocate only the test listeners. They still use independent stores and
   // the same message handler and authority boundary as the two processes.
   const messages=openSessionSyncStore(':memory:');

@@ -98,8 +98,9 @@ test('workstation WSS round trip with original authorization and receipts',async
   await roundTrip(f,client,'wss');
   await client.request('ack',{ids:new Array(33).fill('x')},400);
   await client.request('send',{frame:{...f.input('oversize'),text:'x'.repeat(13000)}},413);
+  const expired=once(client.socket,'close');
   const next=await f.pair();
-  await client.request('roster',{},401);
+  await expired;
   const fresh=await connect(t,f.live,next.im.token);
   assert.deepEqual((await fresh.request('poll')).messages,[]);
   const closed=once(fresh.socket,'close');
@@ -198,4 +199,24 @@ test('native stream and legacy HTTP share one input, file grant, ACK and result 
   const result=await client.request('send',{frame:receipt});
   assert.equal((await api('maiim/send',{frame:receipt},host.im.token)).id,result.id);
   assert.equal((await api('maiim/poll',{},phone)).messages.length,1);
+});
+
+test('sibling grants trigger roster refresh on claim, connect, disconnect, renewal and revocation',async t=>{
+  const {host,live,pair,api,phone}=await fixture(t);
+  const primary=await connect(t,live,host.im.token);
+  const refresh=async()=>{
+    assert.equal((await primary.take('studio.changed')).roster,true);
+    return primary.request('roster');
+  };
+  const sibling=await pair('sibling');
+  assert.equal((await refresh()).peers.sibling,sibling.im.self);
+  const other=await connect(t,live,sibling.im.token);
+  await refresh();
+  other.socket.close();
+  await refresh();
+  const binding={owner_id:sibling.owner_id,device_id:sibling.device_id,app_id:sibling.app_id,grant_id:sibling.im.grant_id};
+  await api('renew',binding,sibling.refresh_token);
+  assert.equal((await refresh()).grants.sibling,sibling.im.grant_id);
+  await api('revoke',binding,phone);
+  assert.equal((await refresh()).peers.sibling,undefined);
 });

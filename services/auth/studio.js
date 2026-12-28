@@ -10,7 +10,7 @@ const validID = id => typeof id === 'string' && /^[A-Za-z0-9_:@.-]{1,96}$/.test(
   !['.', '..', '__proto__', 'constructor', 'prototype', 'catalog', 'owner', 'inbox'].includes(id);
 const validRequest = id => typeof id === 'string' && /^[a-f0-9-]{36}$/.test(id);
 function createStudio({ db, now, sdkAppId, imSecret, ipHash, validBase64Url32, mobile, json,
-  config: { provision, mock = false, pollAfterMs = 5000 } }) {
+  config: { provision, mock = false, pollAfterMs = 5000, rosterChanged } }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS studio_requests (
       id TEXT PRIMARY KEY, app TEXT NOT NULL, device TEXT NOT NULL, name TEXT NOT NULL,
@@ -213,7 +213,12 @@ function createStudio({ db, now, sdkAppId, imSecret, ipHash, validBase64Url32, m
       if (!mobile.has(session.device_slot)) return forbidden();
       return json(200,{app_id:app,owner_id:session.account_id,logins:logins.all(session.user_id,app)});
     }
-    if (method==='POST' && ['renew','logout','revoke'].includes(path)) return manage.immediate(path,b,session,bearer);
+    if (method==='POST' && ['renew','logout','revoke'].includes(path)) {
+      const response=manage.immediate(path,b,session,bearer);
+      // Only emit an invalidation after the exact owner/grant transaction commits.
+      if (response.statusCode===200) rosterChanged?.(b.owner_id);
+      return response;
+    }
     if ((method === 'GET' && (path.startsWith('request/') || path === 'devices')) ||
         (method === 'POST' && ['approve','deny'].includes(path))) {
       if (!session) return json(401, { error: 'Authentication required' });
@@ -242,7 +247,9 @@ function createStudio({ db, now, sdkAppId, imSecret, ipHash, validBase64Url32, m
           WHERE id=? AND state NOT IN ('consumed','canceled')`).run(row.id).changes) return gone();
       return json(200, { status: 'canceled' });
     }
-    return claim(row);
+    const response=await claim(row);
+    if (response.statusCode===200) rosterChanged?.(response.body.owner_id);
+    return response;
   };
   return {handle,authorize:authority.authorize};
 }

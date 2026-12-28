@@ -1041,6 +1041,7 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
   return { observe, handle, cleanup, subscribe, markDisconnected, acceptPeerResult,
     studioStream:workstation && {
       identify:workstation.stream.identify,
+      rosterChanged:workstation.stream.rosterChanged,
       connect:(socket,headers,principal,send,closed,observe)=>
         workstation.stream.connect(socket,headers,principal,send,workstation.handle,closed,observe)
     }

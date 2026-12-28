@@ -5,12 +5,12 @@ if (!process.send) throw Error('Requires an isolated test parent');
 const {randomBytes}=require('node:crypto');
 const {openStore}=require('../store');
 const {createAuthService}=require('../service');
-const {createServer}=require('../server');
+const {createServer,studioRosterNotifier}=require('../server');
 const key=()=>randomBytes(32).toString('hex');
 const db=openStore(':memory:');
-let code;
+let code,notify;
 const auth=createAuthService({db,secret:key(),imSecret:key(),sdkAppId:1,
-  sms:{send:async(_,value)=>{code=value;}},studio:{provision:async()=>true}});
+  sms:{send:async(_,value)=>{code=value;}},studio:{provision:async()=>true,rosterChanged:account=>notify?.(account)}});
 const server=createServer(auth);
 server.listen(0,'127.0.0.1',async()=>{
   if (process.argv[2]==='relay') {
@@ -36,7 +36,12 @@ server.listen(0,'127.0.0.1',async()=>{
   code=undefined;
   process.send({port:server.address().port,token:user.body.access_token});
 });
-process.on('message',()=>{
+process.on('message',request=>{
+  if (Number.isInteger(request?.syncPort)) {
+    notify=studioRosterNotifier({MAICHAT_SESSION_SYNC_PORT:request.syncPort});
+    process.send({ready:true});
+    return;
+  }
   const tables=db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND (name LIKE 'maiim_%' OR name IN ('studio_files','studio_mail','studio_ack'))").all();
   process.send(tables);
 });

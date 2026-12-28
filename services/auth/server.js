@@ -160,6 +160,21 @@ function cloudDriveAllowedAccountsFromEnv(value) {
   return new Set(ids);
 }
 
+// Do not put a credential, account name, or installation ID on this link.
+// The short-lived notification is optional. Connecting and reconnecting
+// workstations also refresh their own and sibling directories.
+function studioRosterNotifier(env,fetcher=fetch) {
+  const port=Number(env.MAICHAT_SESSION_SYNC_PORT||9102);
+  if (!Number.isInteger(port) || port<1 || port>65535) throw Error('Invalid Session Sync port');
+  const {binding}=require('./studio-stream');
+  return account=>{
+    void fetcher('http://127.0.0.1:'+port+'/internal/maiim/studio-roster',{
+      method:'POST',redirect:'error',signal:AbortSignal.timeout(3000),
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({scope:binding(account)})
+    }).then(r=>r.body?.cancel()).catch(()=>{});
+  };
+}
+
 function createServer(service, routes = () => undefined) {
   return http.createServer(async (request, response) => {
     response.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -262,7 +277,7 @@ function start(env = process.env) {
     provisionTestImAccount: provision,
     // Studio rollout is independent of MaiChat desktop login. The loopback
     // fixture has its own process and cannot be enabled by this flag.
-    studio: env.MAICHAT_STUDIO_ENABLED === '1' ? { provision } : null,
+    studio: env.MAICHAT_STUDIO_ENABLED === '1' ? { provision,rosterChanged:studioRosterNotifier(env) } : null,
     requireDeviceSlot
   });
   const profileWriter = createTencentProfileWriter({
@@ -337,6 +352,6 @@ function start(env = process.env) {
 
 if (require.main === module) start();
 
-module.exports = { createServer, start, requireDeviceSlotFromEnv,
+module.exports = { createServer, start, requireDeviceSlotFromEnv, studioRosterNotifier,
   videoCircleFromEnv, cloudDriveFromEnv, cloudDriveAllowedAccountsFromEnv,
   sessionAttachmentAuthorizerFromEnv,sessionAttachmentOptionsFromEnv };

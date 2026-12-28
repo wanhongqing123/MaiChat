@@ -23,7 +23,7 @@ test('two processes isolate account data, share one IM writer, and fail closed w
   const server=createServer(sync,authorize);
   server.listen(0,'127.0.0.1');
   await once(server,'listening');
-  t.after(async()=>{await new Promise(resolve=>server.close(resolve));db.close();});
+  t.after(async()=>{await server.drainSessions();await new Promise(resolve=>server.close(resolve));db.close();});
   const messages='http://127.0.0.1:'+server.address().port;
   async function call(origin,path,body,access,status=200) {
     const response=await fetch(origin+path,{method:body?'POST':'GET',
@@ -61,8 +61,47 @@ test('two processes isolate account data, share one IM writer, and fail closed w
   const reply=once(child,'message');
   child.send('inspect');
   assert.deepEqual((await reply)[0],[]);
+  // A workstation opens its own route against the separate account
+  // process. Changing the roster never creates a regular account session.
+  const ready=once(child,'message');
+  child.send({syncPort:server.address().port});
+  assert.equal((await ready)[0].ready,true);
+  const ws=new (require('ws').WebSocket)('ws://127.0.0.1:'+server.address().port+'/v1/session-sync/ws',
+    {headers:{authorization:'Bearer '+im.token}});
+  const wait=async type=>{
+    const signal=AbortSignal.timeout(5000);
+    for (;;) {
+      const [packet]=await once(ws,'message',{signal});
+      const row=JSON.parse(packet);
+      if (row.type===type) return row;
+    }
+  };
+  const first=wait('studio.changed');
+  await once(ws,'open');
+  await first;
+  const command=async id=>{
+    const response=wait('response');
+    ws.send(JSON.stringify({op:'studio.roster',id,body:{}}));
+    return response;
+  };
+  assert.equal((await command('initial')).body.self,im.self);
+  const path=messages+'/internal/maiim/studio-roster';
+  for (const headers of [{origin:'http://invalid'},{'x-forwarded-for':'127.0.0.1'},{'x-real-ip':'127.0.0.1'}])
+    assert.equal((await fetch(path,{method:'POST',headers,body:JSON.stringify({scope:'0'.repeat(64)})})).status,403);
+  const sibling={...scan,device_id:'new-workstation'};
+  const newRequest=await call(auth,prefix+'request',{...sibling,platform:'mac',device_name:'Other',
+    code_challenge:createHash('sha256').update(proof).digest('base64url'),maiim_version:1,maiim_required:true});
+  await call(auth,prefix+'request/'+newRequest.request_id,null,token);
+  await call(auth,prefix+'approve',{request_id:newRequest.request_id,display_code:newRequest.display_code,maiim_version:1},token);
+  const hinted=wait('studio.changed');
+  const other=await call(auth,prefix+'claim',{...sibling,request_id:newRequest.request_id,verifier:proof.toString('base64url')});
+  assert.equal((await hinted).roster,true);
+  assert.equal((await command('peers')).body.peers[sibling.device_id],other.im.self);
+  assert.equal(db.prepare('SELECT count(*) n FROM sync_devices').get().n,1);
   const stopped=once(child,'exit');
   child.disconnect();
   await stopped;
   await mail('poll',{},im.token,503);
+  assert.equal((await command('offline')).status,503);
+  ws.close();
 });

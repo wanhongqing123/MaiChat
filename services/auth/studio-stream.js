@@ -2,6 +2,8 @@
 // workstation mailbox only. Never install an account presence or owner route.
 'use strict';
 
+const {createHash}=require('node:crypto');
+const binding=account=>createHash('sha256').update('studio-roster-v1\0'+account).digest('hex');
 const operations=new Set(['roster','poll','ack','defer','send','upload','download','detail-reply']);
 const budget=op=>op==='detail-reply'?32768:['send','upload','enqueue'].includes(op)?12288:4096;
 
@@ -29,10 +31,15 @@ function studioStream({authorize,now,db}) {
     active.get(key(account,grant))?.changed();
   }
 
+  function rosterChanged(scope,exclude) {
+    for (const listener of active.values())
+      if (listener.scope===scope && listener!==exclude) listener.changed(true);
+  }
+
   function connect(socket,headers,principal,send,handle,closed,observe) {
     const {accountId,loginSessionId}=principal;
     const route=key(accountId,loginSessionId);
-    let alive=true,notifying=false,again=false;
+    let alive=true,notifying=false,again=false,refresh=false;
     let since=now(),frames=0,queued=0;
     let lane=Promise.resolve(),timer;
     function schedule() {
@@ -42,8 +49,9 @@ function studioStream({authorize,now,db}) {
     }
     const current=()=>socket.readyState===1 && active.get(route)===entry;
     const terminate=()=>socket.terminate();
-    async function changed() {
+    async function changed(roster=false) {
       if (!current()) return;
+      refresh ||= roster;
       if (notifying) { again=true;return; }
       notifying=true;
       try {
@@ -53,12 +61,14 @@ function studioStream({authorize,now,db}) {
           if (!current()) return;
           if (!renewed || renewed.accountId!==accountId || renewed.loginSessionId!==loginSessionId ||
               renewed.device!==principal.device) return terminate();
-          if (!send(socket,{type:'studio.changed'})) return terminate();
+          const hint=refresh?{type:'studio.changed',roster:true}:{type:'studio.changed'};
+          refresh=false;
+          if (!send(socket,hint)) return terminate();
         } while (again);
       } catch { terminate(); }
       finally { notifying=false; }
     }
-    const entry={changed,terminate};
+    const entry={changed,terminate,scope:binding(accountId)};
     const previous=active.get(route);
     active.set(route,entry);
     previous?.terminate();
@@ -74,7 +84,10 @@ function studioStream({authorize,now,db}) {
       clearTimeout(expiry);
       clearTimeout(timer);
       clearInterval(heartbeat);
-      if (active.get(route)===entry) active.delete(route);
+      if (active.get(route)===entry) {
+        active.delete(route);
+        rosterChanged(entry.scope);
+      }
       closed();
     });
     socket.on('message',(bytes,binary)=>{
@@ -108,9 +121,10 @@ function studioStream({authorize,now,db}) {
       }).catch(terminate).finally(()=>{--queued;});
     });
     schedule();
+    rosterChanged(entry.scope,entry);
     // Include messages committed while the handshake was in flight.
     changed();
   }
-  return {identify,connect,wake};
+  return {identify,connect,wake,rosterChanged};
 }
-module.exports={studioStream,budget};
+module.exports={studioStream,budget,binding};

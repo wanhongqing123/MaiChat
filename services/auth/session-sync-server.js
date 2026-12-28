@@ -48,6 +48,17 @@ function createServer(service, authorize = async () => null, options = {}) {
         response.end(JSON.stringify({ ok: true }));
         return;
       }
+      // Only the co-located account service can invalidate a roster. The
+      // opaque scope is a wake-up hint, never authentication or new roster data.
+      if (path==='/internal/maiim/studio-roster') {
+        if (request.method!=='POST' || request.socket.remoteAddress!=='127.0.0.1' ||
+            request.headers['x-real-ip'] || request.headers['x-forwarded-for'] || request.headers.origin ||
+            !service.studioStream || typeof body?.scope!=='string' || !/^[0-9a-f]{64}$/.test(body.scope)) {
+          response.writeHead(403);response.end('{}');return;
+        }
+        service.studioStream.rosterChanged(body.scope);
+        response.writeHead(204);response.end();return;
+      }
       const result = await service.handle({ method: request.method,
         path: request.url, body, headers: request.headers });
       response.writeHead(result.statusCode);
@@ -92,7 +103,7 @@ function attachWebSocket(server, service, authorize = async () => null, options 
   // Token families are disjoint. A failed workstation handshake must never
   // fall through to account presence, session controls or desktop signaling.
   function authenticate(headers,stream) {
-    if (headers?.authorization?.startsWith('Bearer mi1_'))
+    if (/^Bearer mi1_[A-Za-z0-9_-]{43}$/.test(headers?.authorization))
       return service.studioStream?.identify(headers) ?? null;
     return authorize(headers,stream);
   }
