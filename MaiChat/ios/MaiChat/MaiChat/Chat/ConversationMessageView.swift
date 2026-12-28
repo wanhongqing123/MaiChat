@@ -74,9 +74,20 @@ struct ConversationMessageView: View {
         if case .permission(let permission) = value.content { return permission }
         return value.permission
     }
-    // 纯语音由播放按钮占满气泡，消息时间不挤占声波和时长的位置。
+    // 语音时间放在气泡靠会话中间的一侧，播放按钮保留完整的点击范围。
+    private var isVoice: Bool { media?.kind == .audio }
+    @ViewBuilder private var voiceTime: some View {
+        if isVoice, let timestamp = value.timestamp, !timestamp.isEmpty {
+            Text(verbatim: timestamp)
+                .font(ChatTypography.metadata)
+                .foregroundStyle(RemoteIMStyle.textSecondary)
+                .lineLimit(1).minimumScaleFactor(0.75)
+                .accessibilityIdentifier("voice-time-" + value.id)
+        }
+    }
+
     private var voiceOnly: Bool {
-        media?.kind == .audio && media?.state == .ready && media?.durationSeconds != nil &&
+        isVoice && media?.state == .ready && media?.durationSeconds != nil &&
             value.text.isEmpty && value.quote == nil
     }
     private var inlineTime: Bool {
@@ -86,7 +97,8 @@ struct ConversationMessageView: View {
     var body: some View {
         MessageBubbleLayout(isOutgoing: value.outgoing, showsHeader: false) { EmptyView() }
         metadata: { EmptyView() } content: {
-            HStack(alignment: .bottom, spacing: 10) {
+            HStack(alignment: isVoice ? .center : .bottom, spacing: 10) {
+                if value.outgoing { voiceTime }
                 VStack(alignment: .leading, spacing: 8) {
                     if let quote = value.quote {
                         Button {
@@ -107,7 +119,7 @@ struct ConversationMessageView: View {
                     if case .permission = value.content { content }
                     // Tool records already carry execution time and outcome.
                     // Keep the message clock on adjoining text and media only.
-                    else if tool != nil || inlineTime { content }
+                    else if isVoice || tool != nil || inlineTime { content }
                     else { MarkdownTrailingDate(timestamp: value.timestamp) { content } }
                     if let permission = value.permission { permissionView(permission) }
                     ForEach(actions.additional) { action in
@@ -133,6 +145,7 @@ struct ConversationMessageView: View {
                 .background((value.outgoing || voiceOnly) && media?.kind != .image && media?.kind != .video
                             ? RemoteIMStyle.outgoingBubbleBackground : .clear,
                             in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                if !value.outgoing { voiceTime }
                 if value.deliveryFailed || actions.deliveryUnconfirmed {
                     // Keep the small status glyph, but restore the full retry touch target.
                     Button { if actions.isCurrent() { actions.retry?() } } label: {
