@@ -323,7 +323,9 @@ struct MaiIMClient {
         if(op=="create" && in.contains("sessionRoute")) return createInput(in);
         if(op=="roster") return post(op,J::object());
         if(op=="poll") {
-            J body=J::object();
+            // Older SDKs reject an entire delivery page on an empty caption.
+            // Advertise support per read, including same-account input copies.
+            J body={{"captionless_input",1}};
             if (syncInputs && !grants.empty()) body["sync_inputs"]=true;
             if (!cursor.empty()) body["after"]=cursor;
             return post(op,body);

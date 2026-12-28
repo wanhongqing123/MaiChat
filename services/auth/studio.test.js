@@ -814,9 +814,10 @@ test('a verified input object may have an empty caption, never an empty standalo
   assert.ok(file_id);
   assert.equal((await send('',{attachment,file_id:'bad'})).statusCode,403);
   assert.equal((await send('',{attachment,file_id})).statusCode,200);
-  const pending=(await api(pc.token,'poll')).body.messages;
+  const pending=(await api(pc.token,'poll',{captionless_input:1})).body.messages;
   assert.equal(pending.length,1);
   assert.equal(pending[0].frame.text,'');
+  assert.equal((await api(pc.token,'poll')).body.messages[0].frame.text,'[图片]');
   const page=(await api(phone,'history',{chat_version:1})).body;
   assert.equal(page.rows[0].text,'');
   assert.equal(page.rows[0].fileId,file_id);
@@ -905,4 +906,32 @@ test('seven day owner input pages do not extend execution, even after a same-gra
   const grant=(await call('studio/renew',binding,host.refresh_token)).body.im;
   assert.equal((await api(fresh,'send',{frame:{...input,id:'turn0'}})).statusCode,200);
   assert.deepEqual((await api(grant.token,'poll')).body.messages,[]);
+});
+
+test('legacy Studio polls can read a blank voice followed by text without mutating the owner archive',async t=>{
+  const storage={upload:()=>({}),verify:()=>true,read:()=> 'fixture'};
+  const {api,frame,phone,pc,authorize}=await deliveryFixture(t,{storage});
+  const mac=(await authorize(phone,'old-copy','desktop')).access_token;
+  const voice={...frame('voice-compat'),text:''};
+  const attachment={name:'studio-voice-11s.m4a',kind:'file',size:31};
+  const file_id=(await api(phone,'upload',{frame:voice,attachment})).body.file_id;
+  const original={frame:voice,attachment,file_id};
+  const first=(await api(phone,'send',original)).body.id;
+  const text={...frame('m33'),text:'  hello  '};
+  const second=(await api(phone,'send',{frame:text})).body.id;
+  const poll=async (token,options)=>(await api(token,'poll',options)).body.messages;
+  const before=await poll(pc.token,{detail_version:1});
+  assert.deepEqual(before.map(m=>m.id),[first,second]);
+  assert.equal(before[0].frame.text,'[语音]');
+  assert.deepEqual(before[0].attachment,attachment);
+  assert.equal(before[0].file_id,file_id);
+  assert.deepEqual(before[1].frame,text);
+  assert.deepEqual((await poll(pc.token,{captionless_input:1}))[0].frame,voice);
+  assert.deepEqual((await poll(mac,{sync_inputs:true,captionless_input:1}))[0].frame,voice);
+  assert.equal((await poll(mac,{sync_inputs:true}))[0].frame.text,'[语音]');
+  assert.equal((await api(phone,'history',{chat_version:1})).body.rows[0].text,'');
+  assert.equal((await api(phone,'send',original)).body.id,first);
+  await api(pc.token,'ack',{ids:[first,second]});
+  assert.deepEqual(await poll(pc.token,{}),[]);
+  assert.equal((await poll(mac,{sync_inputs:true})).length,2);
 });

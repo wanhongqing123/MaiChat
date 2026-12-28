@@ -28,6 +28,7 @@ int main() {
         assert(error.value("outcome_unknown", false) == (status != 403));
     }
     auto poll = parse(c.Poll());
+    assert(poll["request"]["body"]["captionless_input"]==1);
     int events = 0;
     auto listener = c.AddAdvancedMsgListener([&](const MaiIM::Message& m) {
         assert(J::parse(m.json)["sender"] == "im-computer");
@@ -199,6 +200,7 @@ int main() {
     auto replay=parse(sibling.Complete(retry["ticket"],200,R"({"ok":true,"accepted_id":"old-receipt"})"));
     assert(!replay.contains("request") && replay["result"]["id"]=="old-receipt");
     auto siblingPoll=parse(sibling.Poll());
+    assert(siblingPoll["request"]["body"]["captionless_input"]==1);
     assert(siblingPoll["request"]["body"]["sync_inputs"]==true);
     page["messages"]=J::array({projection});
     auto copies=parse(sibling.Complete(siblingPoll["ticket"],200,page.dump()));
