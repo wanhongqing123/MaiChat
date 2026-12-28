@@ -170,6 +170,7 @@ struct RootView: View {
     #if DEBUG && targetEnvironment(simulator)
     @State private var installedAssistantVideoLayoutFixture = false
     #endif
+    @State private var studioNotice: StudioNotice?
     @State private var activeChatContact: RemoteIMContact?
     @State private var activeChatGroup: RemoteIMGroup?
     @State private var isShowingCreateGroup = false
@@ -210,6 +211,7 @@ struct RootView: View {
                             ChatView(
                                 activeContact: $activeChatContact,
                                 activeGroup: $activeChatGroup,
+                                studioNotice: $studioNotice,
                                 showRemoteDesktop: {
                                     activeChatContact = nil
                                     activeChatGroup = nil
@@ -372,6 +374,7 @@ struct RootView: View {
 
         }
         .onChange(of: selectedTab) { tab in
+            if tab != .messages { studioNotice = nil }
             AppHaptics.selectionChanged()
 #if DEBUG
             if tab == .cloudDrive { AIMobileScreenCapture.shared.captureCloudPageSmokeIfRequested() }
@@ -462,6 +465,7 @@ struct RootView: View {
         }
         .onChange(of: appState.shouldShowInitialLogin) { needsLogin in
             if needsLogin {
+                studioNotice = nil
                 activeChatContact = nil
                 activeChatGroup = nil
                 selectedTab = .messages
@@ -728,7 +732,13 @@ struct RootView: View {
             MainActor.assumeIsolated {
                 guard !appState.shouldShowInitialLogin,
                       let route = systemNotificationCenter.consumePendingRoute() else { return }
+                studioNotice = nil
                 switch route {
+                case .studio(let key):
+                    activeChatContact = nil
+                    activeChatGroup = nil
+                    studioNotice = StudioNotice(key: key)
+                    selectedTab = .messages
                 case .session(let room):
                     if let room { AIAssistantModel.shared.openNotificationSession(room) }
                     openAssistant()

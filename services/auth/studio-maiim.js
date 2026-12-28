@@ -29,6 +29,18 @@ function validFrame(f,attachment) {
     f.from.session!=='catalog' && ['session','receipt','progress','result','error'].includes(f.kind);
 }
 
+// Only user-facing outcomes need an alert. A long reply has one terminal
+// result. Its individual fragments, receipts and tool updates stay silent.
+function studioAlert(frame) {
+  if (frame.to.device!=='owner') return false;
+  if (['result','error','attachment'].includes(frame.kind)) return true;
+  if (frame.kind!=='progress') return false;
+  try {
+    const step=JSON.parse(frame.text);
+    return step.messageVersion===undefined && ['approval','question'].includes(step.state);
+  } catch { return false; }
+}
+
 function validFile(a) {
   return a && Object.keys(a).length===3 && ['image','file'].includes(a.kind) &&
     typeof a.name==='string' && a.name.trim()===a.name && a.name && Buffer.byteLength(a.name)<=180 &&
@@ -94,7 +106,7 @@ function createStudioMaiIM({db,now,json,authorize,storage}) {
     if (fileId && fileUse.get(fileId)) return conflict();
     const expires=Math.min(who.expires,target.expires,now()+3600000);
     const id=queue.publish({account:owner,viewer:inboxId(target.grant_id),room:stream(device),
-      message:frame.id,payload,expires});
+      message:frame.id,payload,expires,alert:who.grant_id && studioAlert(frame) ? 2 : 0});
     if (device==='owner' && frame.kind==='input') for (const receiver of who.copies) copy.run(id,receiver);
     return ok({id});
   }

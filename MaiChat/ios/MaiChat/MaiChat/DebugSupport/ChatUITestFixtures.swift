@@ -598,9 +598,24 @@ enum StudioContactUITest {
     static func prepare(_ inbox: StudioInbox) {
         guard inbox.devices.isEmpty else { return }
         let device = StudioRoster.Device(deviceId: "fixture-mac", deviceName: "Mac",
-            platform: "mac", imUserId: "ms_fixture", expires: Int64(Date().timeIntervalSince1970 * 1000) + 600000)
+            platform: "mac", imUserId: "ms_fixture", expires: Int64(Date().timeIntervalSince1970 * 1000) + 600000,
+            transport: "maiim", grantId: "grant-a")
         try? inbox.install(.init(appId: "maistudio", ownerId: "tester", human: "human",
             devices: [device], mock: nil), owner: "tester", login: "human")
+        if ProcessInfo.processInfo.environment["MAICHAT_TEST_STUDIO_ROUTE"] != nil {
+            // Deliver the target before a more recent unrelated room, after navigation begins.
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(600))
+                for id in ["owned", "other"] {
+                    let input = StudioSessionFrame.input(device: device.id, session: id, text: "request-" + id)
+                    _ = inbox.mirror(input, file: nil)
+                    let result = StudioSessionFrame(ns: StudioSessionFrame.namespace, v: 1, id: UUID().uuidString,
+                        kind: "result", from: input.to, to: .init(device: "owner", session: "inbox"),
+                        text: "result-" + id, replyTo: input.id)
+                    inbox.receive(login: "human", sender: device.imUserId, frame: result)
+                }
+            }
+        }
         inbox.send = { [weak inbox] login, sender, data in
             let request = try StudioSessionFrame.decode(data)
             @MainActor func reply(_ kind: String, _ session: String, _ text: String) throws {

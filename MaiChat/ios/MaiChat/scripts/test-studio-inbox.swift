@@ -196,9 +196,15 @@ struct StudioInboxTest {
         precondition(observer.turns[projection.to]?.first?.response == "complete")
         precondition(observer.turns[projection.to]?.first?.status == "已完成")
         precondition(observer.unread[projection.to] == 1)
+        // 路由绑定当前账号及授权代次。旧推送不能唤起同名的新授权会话。
+        let previousKey = "e1c00261c211f9e2d2025c9b7e4cb285c259796e37f84a11ca55de4bb5f2c8ab"
+        let currentKey = "b9357b1726297afb3bcc327912e9dd6253d9c7854d72396a55f6414630941321"
+        precondition(observer.notificationAddress(previousKey) == projection.to)
+        precondition(observer.notificationAddress(currentKey) == nil)
         // 断开后不等网络即可从本机恢复。缓存设备不具备发送权限。
         let cold = StudioInbox(storageRoot: root)
         cold.openHistory(owner: "account", login: "phone")
+        precondition(cold.notificationAddress(previousKey) == nil)
         precondition(cold.friends.contains { $0.id == "a" && !$0.device.active })
         precondition(cold.turns[projection.to]?.first?.response == "complete")
         var offline = viewerRoster
@@ -216,6 +222,8 @@ struct StudioInboxTest {
         viewerRoster.devices[0].grantId = "renewed-grant"
         try observer.install(viewerRoster, owner: "account", login: "phone")
         precondition(observer.turns[projection.to]?.first?.response == "complete")
+        precondition(observer.notificationAddress(previousKey) == nil)
+        precondition(observer.notificationAddress(currentKey) == projection.to)
         precondition(observer.turns[projection.to]?.last?.archived == true)
         let late = Frame(ns: Frame.namespace, v: 1, id: UUID().uuidString, kind: "result",
             from: pending.to, to: Frame.phone, text: "wrong grant", replyTo: pending.id)
@@ -239,6 +247,7 @@ struct StudioInboxTest {
         end("stale")
         precondition(restarted.sessions["a"]?["shared"] != nil)
         end(listing.id)
+        precondition(restarted.notificationAddress(currentKey) == nil)
         precondition(restarted.sessions["a"]?.isEmpty == true && restarted.unread[projection.to] == nil)
         restarted.openHistory(owner: "account", login: "different")
         precondition(restarted.friends.isEmpty && restarted.turns.isEmpty)

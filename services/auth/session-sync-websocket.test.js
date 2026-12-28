@@ -850,3 +850,46 @@ test('offline installation drains a newly created connector room on relogin befo
     db.close();
   }
 });
+
+test('Studio HTTP reply wakes only the opted-in iOS login after its presence socket closes',async()=>{
+  const db=openSessionSyncStore(':memory:');
+  let time=1800000000000;
+  const now=()=>time;
+  const authorize=async()=>({accountId:'tester',slot:'ios_phone',loginSessionId:'phone'});
+  const studio={authorize:async()=>({account:'tester',device:'fixture-mac',sender:'machine',
+    grant_id:'grant-a',receiver:'studio:grant-a',devices:[],expires:time+3600000})};
+  const service=createSessionSyncService({db,authorize,studio,now});
+  const alerts=[];
+  const push=require('./maiim-push').sessionPush(db,{mode:'sandbox',close(){},
+    async send(_,summary){alerts.push(summary);return 200;}},now,null,true);
+  const server=createServer(service,authorize,{push});
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  const base='127.0.0.1:'+server.address().port;
+  const phone=connected('ws://'+base+'/v1/session-sync/ws','phone');
+  try {
+    await once(phone.socket,'open');
+    const registration={enabled:true,studio:true,chat:false,mode:'sandbox',
+      token:require('node:crypto').randomBytes(32).toString('hex')};
+    const update=await phone.request('login','presence',{device_id:'phone-install',name:'phone',
+      maiim_sync:1,maiim_version:1,maiim_actions:1,maiim_local:1,maiim_mailbox:1,maiim_resume:1,
+      maiim_all_rooms:1,sessions:[],session_push:registration});
+    assert.equal(update.status,200);
+    assert.ok(!JSON.stringify(update).includes(registration.token));
+    phone.socket.close();await once(phone.socket,'close');
+    const frame={ns:'maistudio.session',v:1,id:'test',kind:'result',
+      from:{device:'fixture-mac',session:'owned'},to:{device:'owner',session:'inbox'},
+      text:'not part of a notification',replyTo:'input'};
+    const response=await fetch('http://'+base+'/v1/auth/studio/maiim/send',{
+      method:'POST',body:JSON.stringify({frame})});
+    assert.equal(response.status,200);
+    await response.json();
+    time+=5000;
+    await push.tick();
+    assert.deepEqual(alerts,[{studio:true,room:'ede71f2f2c491762893b498245b585a89abdb4de03a2399f36f828e4e5bca028'}]);
+  } finally {
+    phone.socket.terminate();
+    push.close();
+    await new Promise(resolve=>server.close(resolve));
+    db.close();
+  }
+});

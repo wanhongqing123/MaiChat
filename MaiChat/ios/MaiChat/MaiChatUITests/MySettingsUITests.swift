@@ -832,6 +832,56 @@ final class MySettingsUITests: XCTestCase {
         capture(app, "studio-common-composer-panel")
     }
 
+    #if targetEnvironment(simulator)
+    // Run with simctl push. A deliberately invalid launch key enables only
+    // the two fake rooms, leaving navigation to the actual system tap.
+    @MainActor func testStudioSystemBanner() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["MAICHAT_STUDIO_PUSH_TEST"] == "1",
+                          "需要从宿主机使用 simctl push 注入测试通知")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test", "--owned-studio-contacts",
+                               "-maichat.notification-preprompt-dismissed", "NO"]
+        app.launchEnvironment["MAICHAT_TEST_STUDIO_ROUTE"] = "no-launch-target"
+        app.launch()
+        defer { app.terminate() }
+        if app.buttons["开启通知"].waitForExistence(timeout: 4) {
+            app.buttons["开启通知"].tap()
+            let allow = springboard.buttons.matching(NSPredicate(format:"label IN {'Allow','允许'}")).firstMatch
+            if allow.waitForExistence(timeout: 4) { allow.tap() }
+        }
+        XCTAssertTrue(app.buttons["好友列表"].firstMatch.waitForExistence(timeout: 5))
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5))
+        print("READY_FOR_STUDIO_BANNER")
+        let banner = springboard.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS '工作站会话有新消息'")).firstMatch
+        XCTAssertTrue(banner.waitForExistence(timeout: 18))
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "studio-springboard"; shot.lifetime = .keepAlways; add(shot)
+        banner.tap()
+        // Both previews can be visible during the list transition. Assert on the detail screen.
+        XCTAssertTrue(app.descendants(matching: .any)["studio-input"].firstMatch.waitForExistence(timeout: 12))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS 'result-owned'")).firstMatch.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format:"label CONTAINS 'result-other'")).firstMatch.exists)
+        capture(app, "studio-banner-open")
+    }
+    #endif
+
+    @MainActor func testStudioNotificationOpensOnlyItsRoom() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test", "--owned-studio-contacts",
+                               "-maichat.notification-preprompt-dismissed", "YES"]
+        // Same account, grant and session as the server-side Studio delivery test.
+        app.launchEnvironment["MAICHAT_TEST_STUDIO_ROUTE"] = "ede71f2f2c491762893b498245b585a89abdb4de03a2399f36f828e4e5bca028"
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.descendants(matching: .any)["studio-input"].firstMatch.waitForExistence(timeout: 12))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'result-owned'")).firstMatch.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'result-other'")).firstMatch.exists)
+        capture(app, "studio-notification-target")
+    }
+
     @MainActor func testStudioComposerFromContactsOwnsBottomEdge() {
         continueAfterFailure = false
         let app = XCUIApplication()

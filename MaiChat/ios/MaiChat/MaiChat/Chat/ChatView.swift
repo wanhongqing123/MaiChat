@@ -482,9 +482,15 @@ private struct RemoteIMImageEncodingInput: @unchecked Sendable {
     let image: UIImage
 }
 
+struct StudioNotice: Identifiable {
+    let id = UUID()
+    let key: String
+}
+
 struct ChatView: View {
     @Binding var activeContact: RemoteIMContact?
     @Binding var activeGroup: RemoteIMGroup?
+    var studioNotice: Binding<StudioNotice?> = .constant(nil)
     let showRemoteDesktop: () -> Void
     let showCreateGroup: () -> Void
     let showAddContact: () -> Void
@@ -549,8 +555,31 @@ struct ChatView: View {
                   !joinedGroupIDs.contains(activeGroup.groupID) else { return }
             self.activeGroup = nil
         }
-        .onChange(of: activeContact?.userID) { if $0 != nil { activeStudio = nil } }
-        .onChange(of: activeGroup?.groupID) { if $0 != nil { activeStudio = nil } }
+        .task(id: studioNotice.wrappedValue?.id) {
+            guard let request = studioNotice.wrappedValue else { return }
+            activeStudio = nil
+            searchTargetMessageID = nil
+            let inbox = appState.studioInbox
+            #if DEBUG && targetEnvironment(simulator)
+            if StudioContactUITest.enabled { StudioContactUITest.prepare(inbox) }
+            #endif
+            // On cold start the tap can precede both roster and mail. Wait for
+            // the same authenticated history used by a manual tap, never a fallback.
+            for _ in 0..<60 {
+                guard !Task.isCancelled, studioNotice.wrappedValue?.id == request.id else { return }
+                if let address = inbox.notificationAddress(request.key),
+                   let item = inbox.recentItems.first(where: { $0.address == address }) {
+                    studioVisit = UUID()
+                    activeStudio = item
+                    studioNotice.wrappedValue = nil
+                    return
+                }
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            }
+            if studioNotice.wrappedValue?.id == request.id { studioNotice.wrappedValue = nil }
+        }
+        .onChange(of: activeContact?.userID) { if $0 != nil { studioNotice.wrappedValue = nil; activeStudio = nil } }
+        .onChange(of: activeGroup?.groupID) { if $0 != nil { studioNotice.wrappedValue = nil; activeStudio = nil } }
         .onChange(of: appState.chatState.ownerUserID) { _ in
             activeStudio = nil
             activeContact = nil
@@ -566,6 +595,7 @@ struct ChatView: View {
                     searchTargetMessageID: $searchTargetMessageID,
                     studio: appState.studioInbox,
                     openStudio: { item in
+                        studioNotice.wrappedValue = nil
                         activeContact = nil
                         activeGroup = nil
                         studioVisit = UUID()
