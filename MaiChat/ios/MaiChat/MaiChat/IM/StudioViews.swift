@@ -146,7 +146,7 @@ extension StudioInbox {
     var recentItems: [StudioRecent] {
         let known = Dictionary(uniqueKeysWithValues: friends.map { ($0.id, $0) })
         return turns.compactMap { address, history in
-            guard let friend = known[address.device], let name = sessions[address.device]?[address.session]
+            guard let friend = known[address.device], sessions[address.device]?[address.session] != nil
             else { return nil }
             var latest: (Date, String)?
             func include(_ date: Date, _ text: String) {
@@ -172,7 +172,7 @@ extension StudioInbox {
             }
             guard let (date, text) = latest else { return nil }
             let computer = friend.device.deviceName.isEmpty ? friend.device.platform : friend.device.deviceName
-            let title = (name.isEmpty ? address.session : name) + " · " + computer
+            let title = displayTitle(address) + " · " + computer
             let preview = String(text.prefix(160)).split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
             return StudioRecent(address: address, device: friend.device, number: friend.number,
                 title: title, preview: preview, date: date, unread: unread[address] ?? 0)
@@ -241,7 +241,7 @@ private struct StudioSessionsView: View {
                 } label: {
                     HStack(spacing: 12) {
                         StudioSessionIcon(sessionID: key)
-                        Text(verbatim: inbox.sessions[device.id]?[key] ?? key)
+                        Text(verbatim: inbox.displayTitle(address))
                             .font(AppTypography.body)
                             .lineLimit(2)
                         Spacer()
@@ -519,7 +519,7 @@ private struct StudioConversationView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .safeAreaInset(edge: .top, spacing: 0) {
-            ConversationPageHeader(title: inbox.sessions[address.device]?[address.session] ?? "MaiStudio",
+            ConversationPageHeader(title: inbox.displayTitle(address),
                 back: { if let back { back() } else { dismiss() } }) {
                 Color.clear.frame(width: 36, height: 34).accessibilityHidden(true)
             }

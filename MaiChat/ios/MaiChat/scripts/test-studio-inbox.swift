@@ -284,6 +284,16 @@ struct StudioInboxTest {
                               text:"completed later",replyTo:deferred.id)
         again.receive(login: "phone", sender: "im-a", frame: delivered)
         precondition(again.turns[a]?.count == 1 && again.turns[a]?.first?.response == "completed later")
+        // An incoming copy can precede the server directory. Keep the same
+        // message and room while replacing the temporary title with the real one.
+        let roomId = UUID().uuidString.lowercased()
+        let early = Frame.input(device: "a", session: roomId, text: "first")
+        precondition(again.mirror(early, file: nil))
+        precondition(again.displayTitle(early.to) == "工作站会话")
+        again.applyDirectory(.init(deviceId: "a", imUserId: "im-a", deviceName: "Desk", platform: "mac",
+            revision: 3, titles: [roomId:"New project"]), owner: "fresh")
+        precondition(again.displayTitle(early.to) == "New project")
+        precondition(again.turns[early.to]?.first?.id == early.id)
         print("Studio inbox routing and wire checks passed")
     }
     static func require<T>(_ value: T?) throws -> T {

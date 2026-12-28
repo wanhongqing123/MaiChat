@@ -182,6 +182,7 @@ final class StudioInbox: ObservableObject {
     var send: (@MainActor (String, String, Data) async throws -> Void)?
 
     private var directoryVersions: [String:Int64] = [:]
+    private var titleRefresh: Task<Void,Never>?
     var enqueue: (@MainActor (String, String, StudioSessionFrame, StudioFile?) async throws -> Int64)?
     var refreshDirectory: (@MainActor () async throws -> Void)?
     var sendFile: (@MainActor (String, String, Data, StudioFile) async throws -> Void)?
@@ -317,6 +318,8 @@ final class StudioInbox: ObservableObject {
         human = ""
         owner = ""
         storageError = nil
+        titleRefresh?.cancel()
+        titleRefresh = nil
         directoryVersions = [:]
         authorizations = [:]
         drafts = [:]
@@ -404,6 +407,29 @@ final class StudioInbox: ObservableObject {
             try FileManager.default.createDirectory(at: storageRoot, withIntermediateDirectories: true)
             try JSONEncoder().encode(devices.map(\.offline)).write(to: indexURL, options: .atomic)
         } catch { storageError = "本机会话目录未保存。" }
+    }
+
+    // Older archives used the session UUID for both identity and title.
+    // It remains a routing key only, including while the catalog is in flight.
+    func displayTitle(_ address: Address) -> String {
+        let title = sessions[address.device]?[address.session]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if title.isEmpty || (title == address.session && UUID(uuidString: title) != nil) { return "工作站会话" }
+        return title
+    }
+
+    private func prepareRoom(_ address: Address) {
+        guard sessions[address.device]?[address.session] == nil else { return }
+        sessions[address.device, default: [:]][address.session] = ""
+        guard titleRefresh == nil, let refreshDirectory else { return }
+        // Coalesce mirrored messages and attachments. Give the push a chance
+        // to arrive before requesting the same owner's directory over HTTP.
+        let epoch = generation
+        titleRefresh = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard let self, generation == epoch, !Task.isCancelled else { return }
+            titleRefresh = nil
+            if sessions.values.contains(where: { $0.values.contains("") }) { try? await refreshDirectory() }
+        }
     }
 
     var receivedDirectory: Bool { !directoryVersions.isEmpty }
@@ -595,7 +621,7 @@ final class StudioInbox: ObservableObject {
         } else {
             index = turns[a]?.count ?? 0
             turns[a, default: []].append(Turn(id: UUID().uuidString, input: "", status: "电脑分享", standalone: true))
-            if sessions[a.device]?[a.session] == nil { sessions[a.device, default: [:]][a.session] = a.session }
+            prepareRoom(a)
         }
         seen[a, default: []].insert(f.id)
         // MaiIM has already verified the object. Persist it in the first
@@ -614,9 +640,7 @@ final class StudioInbox: ObservableObject {
               devices.contains(where: { $0.id == address.device && $0.active })
         else { return false }
         if indexOf(frame.id, address) == nil {
-            if sessions[address.device]?[address.session] == nil {
-                sessions[address.device, default: [:]][address.session] = address.session
-            }
+            prepareRoom(address)
             turns[address, default: []].append(Turn(id: frame.id, input: frame.text,
                 status: "已发送，等待回执", upload: file))
         }
