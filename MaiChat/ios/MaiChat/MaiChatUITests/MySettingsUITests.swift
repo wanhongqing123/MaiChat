@@ -908,6 +908,40 @@ final class MySettingsUITests: XCTestCase {
         capture(app, "studio-notification-target")
     }
 
+    @MainActor func testStudioProgressFollowsMessageLikeIM() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        var reference: [CGRect] = []
+        for studio in [false, true] {
+            app.launchArguments = ["--ai-ui-test", "--compare-im-progress", "-maichat.notification-preprompt-dismissed", "YES"]
+                + (studio ? ["--my-settings-ui-test", "--owned-studio-contacts"] : ["--im-landscape-ui-test"])
+            app.launch()
+            defer { app.terminate() }
+            if studio {
+                for key in ["好友列表", "studio-friend-fixture-mac", "studio-session-MaiChat"] {
+                    let row = app.descendants(matching: .any)[key].firstMatch
+                    XCTAssertTrue(row.waitForExistence(timeout: 8))
+                    row.tap()
+                }
+            }
+            let progress = app.staticTexts.matching(NSPredicate(format:"label CONTAINS '正在执行'")).firstMatch
+            XCTAssertTrue(progress.waitForExistence(timeout: 8))
+            let message = app.staticTexts.matching(NSPredicate(format:"label CONTAINS '你好'")).firstMatch
+            XCTAssertTrue(message.waitForExistence(timeout: 4))
+            let title = app.staticTexts["im-conversation-title"].firstMatch
+            capture(app, studio ? "studio-progress" : "ordinary-progress")
+            let frames = [title.frame,message.frame,progress.frame]
+            if !studio { reference = frames; continue }
+            for (actual, expected) in zip(frames, reference) {
+                XCTAssertEqual(actual.minX, expected.minX, accuracy: 2)
+                XCTAssertEqual(actual.midY, expected.midY, accuracy: 2)
+            }
+            XCTAssertGreaterThan(progress.frame.minY, message.frame.maxY)
+            app.textViews["studio-input"].tap()
+            XCTAssertEqual(progress.frame.midY, reference[2].midY, accuracy: 2)
+        }
+    }
+
     @MainActor func testStudioComposerFromContactsOwnsBottomEdge() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -946,7 +980,7 @@ final class MySettingsUITests: XCTestCase {
             XCTAssertEqual(matches.count, 1)
         }
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "不可展示工具原文")).firstMatch.exists)
-        XCTAssertFalse(app.descendants(matching: .any)["studio-execution-progress"].exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '任务总耗时'")).firstMatch.exists)
         capture(app,"studio-commentary")
         // A tool may show completion. Delivery acknowledgements must stay hidden.
         XCTAssertFalse(app.staticTexts["已完成"].exists)

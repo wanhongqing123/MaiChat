@@ -531,9 +531,9 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     var selectedGroupID: String? { chatState.selectedGroupID }
 
 #if DEBUG && targetEnvironment(simulator)
-    func showOwnedHistoryActivity() {
+    func showOwnedHistoryActivity(_ userID: String = "im-test-peer") {
         guard chatState.ownerUserID == "im-layout-test" else { return }
-        activityByUserID["im-test-peer"] = RemoteIMActivitySignal(
+        activityByUserID[userID] = RemoteIMActivitySignal(
             activityID: "owned-task", kind: .machineWorking, active: true, ttlMilliseconds: 30000)
     }
 

@@ -259,6 +259,8 @@ private struct StudioSessionsView: View {
     var body: some View {
         ChatNavigationHost(root: AnyView(directory), detail: detail, selectionID: selected,
                            onPop: { selected = nil })
+        // Match the ordinary IM navigation canvas behind the status bar.
+        .background(AppAppearance.page, ignoresSafeAreaEdges: [.top, .bottom])
         .toolbar(selected == nil ? .visible : .hidden, for: .navigationBar)
         .onChange(of: inbox.sessions[device.id]) { titles in
             if let selected, titles?[selected] == nil { self.selected = nil }
@@ -431,9 +433,24 @@ private struct StudioConversationView: View {
         return rows.sorted { $0.createdAt < $1.createdAt }
     }
 
+    // Studio owns task state and timestamps only. The shared IM timeline
+    // places and animates the activity immediately after the latest message.
+    private var pendingTurn: StudioInbox.Turn? {
+        guard online else { return nil }
+        return inbox.turns[address]?.last { !$0.standalone && $0.archived != true && $0.response == nil }
+    }
+
+    private var activity: RemoteIMActivitySignal? {
+        guard let turn = pendingTurn, ["已接收", "执行中"].contains(turn.status) else { return nil }
+        return RemoteIMActivitySignal(activityID: turn.localID.uuidString,
+            kind: turn.usingTool == true ? .machineTool : .machineWorking, active: true, ttlMilliseconds: 30000,
+            startedAtMilliseconds: Int64((turn.phaseStarted ?? turn.date).timeIntervalSince1970 * 1000),
+            taskStartedAtMilliseconds: Int64(turn.date.timeIntervalSince1970 * 1000))
+    }
+
     var body: some View {
         StudioIMDetail(peer: "studio/" + address.device + "/" + address.session, messages: messages,
-                       draft: input, panel: $showingPanel,
+                       activity: activity, draft: input, panel: $showingPanel,
                        actions: StudioComposerActions(
                         voice: sendVoice, submit: send, changed: saveDraft,
                         photo: { choosingPhoto = true }, file: { choosingFile = true },
@@ -457,18 +474,9 @@ private struct StudioConversationView: View {
                     } else {
                         Text("当前为本机历史，MaiStudio 登录后可发送。").font(AppTypography.metadata)
                     }
-                } else if let pending = inbox.turns[address]?.last(where: {
-                    !$0.standalone && $0.archived != true && $0.response == nil
-                }) {
-                    if ["已接收", "执行中"].contains(pending.status) {
-                        ConversationMachineActivity(kind: pending.usingTool == true ? .machineTool : .machineWorking,
-                            startedAt: Int64((pending.phaseStarted ?? pending.date).timeIntervalSince1970 * 1_000),
-                            taskStartedAt: Int64(pending.date.timeIntervalSince1970 * 1_000))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .accessibilityIdentifier("studio-execution-progress")
-                    } else if ["未确认送达", "请在电脑上审批", "请在电脑上回答"].contains(pending.status) {
-                        Text(pending.status).font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
-                    }
+                } else if let pending = pendingTurn,
+                          ["未确认送达", "请在电脑上审批", "请在电脑上回答"].contains(pending.status) {
+                    Text(pending.status).font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
                 }
                 if let attachment {
                     HStack {

@@ -2410,6 +2410,7 @@ struct StudioComposerActions {
 struct StudioIMDetail<Header: View>: View {
     let peer: String
     let messages: [RemoteIMMessage]
+    var activity: RemoteIMActivitySignal? = nil
     @ObservedObject var draft: RemoteIMDraftState
     @Binding var panel: Bool
     let actions: StudioComposerActions
@@ -2422,7 +2423,7 @@ struct StudioIMDetail<Header: View>: View {
 
     var body: some View {
         IMConversationMessages(peerUserID: peer, messages: messages, peerRelation: .friend,
-                        searchTargetMessageID: nil, hasEarlierMessages: false, hasNewerMessages: false,
+                        studioActivity: activity, searchTargetMessageID: nil, hasEarlierMessages: false, hasNewerMessages: false,
                         selectingMessageID: selecting, finishSelectingText: { selecting = nil },
                         dismissAttachmentPanel: { panel = false },
                         presentImagePreview: { item, size, source, thumbnail in
@@ -3415,6 +3416,9 @@ private struct IMConversationMessages: View {
     let peerUserID: String
     let messages: [RemoteIMMessage]
     let peerRelation: RemoteIMContactRelation
+    // Studio supplies its own authenticated turn. Both sources use the same
+    // timeline row, spacing, scrolling and keyboard behavior.
+    var studioActivity: RemoteIMActivitySignal? = nil
     @StateObject private var scrollIntent = MessageScrollIntent()
     let searchTargetMessageID: UUID?
     let hasEarlierMessages: Bool
@@ -3465,7 +3469,7 @@ private struct IMConversationMessages: View {
 
     var body: some View {
         let decisionStates = approvalDecisionStates
-        let activity = appState.activity(with: peerUserID)
+        let activity = studioActivity ?? appState.activity(with: peerUserID)
         let timeline: [MessageTimelineItem] = RemoteIMToolTimelineProjection.items(messages).map { item in
             switch item {
             case .message(let message): return .message(message)

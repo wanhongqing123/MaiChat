@@ -163,6 +163,16 @@ struct ChatLandscapeUITestRoot: View {
                 }
             }
             .onAppear {
+                // Render the same single outgoing row on both real IM and Studio pages.
+                if ProcessInfo.processInfo.arguments.contains("--compare-im-progress") {
+                    let peer = RemoteIMContact(userID: UUID().uuidString, displayName: "MaiChat")
+                    let row = RemoteIMMessage(fromUserID: "im-layout-test", toUserID: peer.userID,
+                        text: "你好", direction: .outgoing, status: .sent, createdAt: Date())
+                    appState.chatState = MasterChatState(ownerUserID: "im-layout-test", contacts: [peer], messages: [row])
+                    appState.showOwnedHistoryActivity(peer.userID)
+                    activeContact = peer
+                    return
+                }
                 let searchFocus = ProcessInfo.processInfo.arguments.contains("--im-search-focus-ui-test")
                 guard ProcessInfo.processInfo.arguments.contains("--im-large-history-ui-test") ||
                         searchFocus,
@@ -600,6 +610,16 @@ enum StudioContactUITest {
         let device = StudioRoster.Device(deviceId: "fixture-mac", deviceName: "Mac",
             platform: "mac", imUserId: "ms_fixture", expires: Int64(Date().timeIntervalSince1970 * 1000) + 600000,
             transport: "maiim", grantId: "grant-a")
+        if ProcessInfo.processInfo.arguments.contains("--compare-im-progress") {
+            try? inbox.install(.init(appId: "maistudio", ownerId: "tester", human: "human",
+                devices: [device], mock: nil), owner: "tester", login: "human")
+            let message = StudioSessionFrame.input(device: device.id, session: "MaiChat", text: "你好")
+            _ = inbox.mirror(message, file: nil)
+            inbox.receive(login: "human", sender: device.imUserId, frame: .init(ns: StudioSessionFrame.namespace,
+                v: 1, id: "live", kind: "progress", from: message.to, to: .init(device: "owner", session: "inbox"),
+                text: #"{"state":"running"}"#, replyTo: message.id))
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("--studio-directory-test") {
             inbox.openHistory(owner: "tester", login: "human")
             inbox.applyDirectory(.init(deviceId: device.id, imUserId: device.imUserId, deviceName: "Mac",
