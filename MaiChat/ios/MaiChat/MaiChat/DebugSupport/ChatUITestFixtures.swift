@@ -615,6 +615,26 @@ enum StudioContactUITest {
                 devices: [device], mock: nil), owner: "tester", login: "human")
             let message = StudioSessionFrame.input(device: device.id, session: "MaiChat", text: "你好")
             _ = inbox.mirror(message, file: nil)
+            if ProcessInfo.processInfo.arguments.contains("--studio-joined-final") {
+                // Four inputs steer one task. Only its original request's
+                // result has reached the phone so far, via history.
+                for frame in [message] + (1...3).map({ StudioSessionFrame.input(
+                    device: device.id, session: "MaiChat", text: "追加 \($0)") }) {
+                    if frame.id != message.id { _ = inbox.mirror(frame, file: nil) }
+                    inbox.receive(login: "human", sender: device.imUserId, frame: .init(ns: StudioSessionFrame.namespace,
+                        v: 1, id: "live-" + frame.id, kind: "progress", from: frame.to, to: .init(device: "owner", session: "inbox"),
+                        text: #"{"state":"running","turnId":"shared-job"}"#, replyTo: frame.id))
+                }
+                let now = Int64(Date().timeIntervalSince1970 * 1000)
+                let source = StudioHistory.Source(deviceId: device.id, imUserId: device.imUserId, grantId: "grant-a",
+                    deviceName: "Mac", platform: "mac", persistent: true)
+                let final = StudioHistory.Row(deviceId: device.id, imUserId: device.imUserId, grantId: "grant-a",
+                    session: "MaiChat", turnId: message.id, itemId: "terminal", text: "任务已完成",
+                    position: 1, seq: 1000001, created: now, expires: now + 600000, kind: "result")
+                try? inbox.acceptHistory(.init(ownerId: "tester", human: "human", sources: [source], rows: [final],
+                    next: 1, now: now, more: false), after: 0)
+                return
+            }
             inbox.receive(login: "human", sender: device.imUserId, frame: .init(ns: StudioSessionFrame.namespace,
                 v: 1, id: "live", kind: "progress", from: message.to, to: .init(device: "owner", session: "inbox"),
                 text: #"{"state":"running"}"#, replyTo: message.id))

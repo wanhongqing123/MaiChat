@@ -148,10 +148,10 @@ extension StudioInbox {
         return displayTurns.compactMap { address, history in
             guard let friend = known[address.device], displaySessions(address.device)[address.session] != nil
             else { return nil }
-            var latest: (Date, String)?
-            func include(_ date: Date, _ text: String) {
-                if let latest, latest.0 > date { return }
-                latest = (date, text)
+            var latest: (Date, String, Bool)?
+            func include(_ date: Date, _ text: String, outgoing: Bool = false) {
+                if let latest, latest.0 > date || (latest.0 == date && !latest.2 && outgoing) { return }
+                latest = (date, text, outgoing)
             }
             // A reply or incoming file may belong to an earlier input.
             for turn in history {
@@ -159,8 +159,8 @@ extension StudioInbox {
                     if let file = turn.upload {
                         let label = file.voiceDuration != nil ? "[语音]" :
                             file.info.kind == "image" ? "[图片]" : "[文件] " + file.info.name
-                        include(turn.date, label)
-                    } else { include(turn.date, turn.input) }
+                        include(turn.date, label, outgoing: true)
+                    } else { include(turn.date, turn.input, outgoing: true) }
                 }
                 for attachment in turn.attachments {
                     let label = attachment.file?.voiceDuration != nil ? "[语音]" :
@@ -170,7 +170,7 @@ extension StudioInbox {
                 for (_,text,date) in turn.publicReplies { include(date,text) }
                 if let result = turn.visibleResponse { include(turn.replyDate ?? turn.date, result) }
             }
-            guard let (date, text) = latest else { return nil }
+            guard let (date, text, _) = latest else { return nil }
             let computer = friend.device.deviceName.isEmpty ? friend.device.platform : friend.device.deviceName
             let title = displayTitle(address) + " · " + computer
             let preview = String(text.prefix(160)).split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
@@ -453,7 +453,11 @@ private struct StudioConversationView: View {
             for (id,text,date) in turn.publicReplies { append(id,text,date,nil,card:cards[id]) }
             if let result = turn.visibleResponse { append(turn.replyID, result, turn.replyDate ?? turn.date, nil) }
         }
-        return rows.sorted { $0.createdAt < $1.createdAt }
+        // Match the recent preview: tied inputs precede their replies.
+        return rows.sorted {
+            if $0.createdAt != $1.createdAt { return $0.createdAt < $1.createdAt }
+            return $0.direction == .outgoing && $1.direction == .incoming
+        }
     }
 
     // Studio owns task state and timestamps only. The shared IM timeline
@@ -473,7 +477,7 @@ private struct StudioConversationView: View {
         // awaiting receipt must not hide a previous task. A recovered final
         // must stop it even if the live result was missed.
         let turns = inbox.displayTurns[address] ?? []
-        let pending = online ? turns.filter { !$0.standalone && $0.archived != true && $0.response == nil } : []
+        let pending = online ? StudioInbox.pendingTurns(in: turns) : []
         let active = pending.last { ["已接收", "执行中", "请在电脑上审批", "请在电脑上回答"].contains($0.status) }
         StudioIMDetail(peer: "studio/" + address.device + "/" + address.session, messages: messages(for: turns),
                        deliveredAt: deliveredAt, activity: activity(for: active), draft: input, panel: $showingPanel,

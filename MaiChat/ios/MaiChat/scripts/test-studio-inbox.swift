@@ -12,6 +12,46 @@ struct RemoteIMVoiceRecording: Sendable {
 @main
 @MainActor
 struct StudioInboxTest {
+    static func joinedActivity() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let device = StudioRoster.Device(deviceId:"desk", deviceName:"test", platform:"mac",
+            imUserId:"ms_host", expires:4_000_000_000_000, transport:"maiim", grantId:"original")
+        let roster = StudioRoster(appId:"maistudio", ownerId:"test", human:"human", devices:[device], mock:nil)
+        let inbox = StudioInbox(storageRoot:root)
+        try inbox.install(roster, owner:"test", login:"human")
+        let inputs = (0..<5).map { StudioSessionFrame.input(device:"desk", session:"room", text:String($0)) }
+        let address = inputs[0].to
+        func deliver(_ target: StudioInbox, _ index: Int, _ kind: String, _ text: String) {
+            target.receive(login:"human", sender:"ms_host", frame:.init(ns:StudioSessionFrame.namespace,
+                v:1, id:UUID().uuidString, kind:kind, from:address, to:StudioSessionFrame.phone, text:text, replyTo:inputs[index].id))
+        }
+        func active(_ model: StudioInbox) -> [String] {
+            StudioInbox.pendingTurns(in:model.displayTurns[address] ?? []).map(\.id)
+        }
+        for (i,frame) in inputs.enumerated() {
+            precondition(inbox.mirror(frame,file:nil))
+            deliver(inbox,i,"progress",i == 4 ? #"{"state":"running","turnId":"other"}"# :
+                                              #"{"state":"running","turnId":"shared"}"#)
+        }
+        precondition(active(inbox).count == 5)
+        deliver(inbox,0,"progress",#"{"state":"item","kind":"tool"}"#)
+        deliver(inbox,0,"result","finished")
+        deliver(inbox,3,"progress",#"{"state":"running","turnId":"shared"}"#)
+        precondition(active(inbox) == [inputs[4].id])
+        precondition(inbox.turns[address]?[3].response == nil)
+        precondition(inbox.unread[address] == 1)
+        // A stale clock from disk is not a new signal. Fresh activity for a
+        // different task can still arrive and end without a new submission.
+        let restored = StudioInbox(storageRoot:root)
+        try restored.install(roster, owner:"test", login:"human")
+        precondition(restored.turns[address]?.count == 5 && active(restored).isEmpty)
+        deliver(restored,4,"progress",#"{"state":"running","turnId":"other"}"#)
+        precondition(active(restored) == [inputs[4].id])
+        deliver(restored,4,"error","stopped")
+        precondition(active(restored).isEmpty)
+    }
+
     static func commandHistory() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
@@ -154,6 +194,7 @@ struct StudioInboxTest {
     }
 
     static func main() async throws {
+        try joinedActivity()
         try publicHistory()
         try chatHistory()
         try await commandHistory()

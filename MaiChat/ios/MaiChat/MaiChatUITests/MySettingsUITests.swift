@@ -960,18 +960,36 @@ final class MySettingsUITests: XCTestCase {
         }
     }
 
-    @MainActor func testStudioFollowUpKeepsEarlierTaskVisible() {
+    @MainActor func openStudioProgressFixture(_ argument: String) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test", "--owned-studio-contacts",
-                               "--compare-im-progress", "--studio-follow-up", "-maichat.notification-preprompt-dismissed", "YES"]
+                               "--compare-im-progress", argument, "-maichat.notification-preprompt-dismissed", "YES"]
         app.launch()
-        defer { app.terminate() }
         for key in ["好友列表", "studio-friend-fixture-mac", "studio-session-MaiChat"] {
             let row = app.descendants(matching: .any)[key].firstMatch
             XCTAssertTrue(row.waitForExistence(timeout: 8))
             row.tap()
         }
+        return app
+    }
+
+    @MainActor func testStudioJoinedInputsStopOnRecoveredResult() {
+        let app = openStudioProgressFixture("--studio-joined-final")
+        defer { app.terminate() }
+        let reply = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '任务已完成'")).firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 8))
+        let lastInput = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '追加 3'")).firstMatch
+        XCTAssertTrue(lastInput.exists)
+        XCTAssertGreaterThan(reply.frame.minY, lastInput.frame.maxY)
+        let activity = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '任务总耗时'")).firstMatch
+        capture(app, "studio-joined-final")
+        XCTAssertFalse(activity.waitForExistence(timeout: 2))
+    }
+
+    @MainActor func testStudioFollowUpKeepsEarlierTaskVisible() {
+        let app = openStudioProgressFixture("--studio-follow-up")
+        defer { app.terminate() }
         func line(_ text: String) -> XCUIElement {
             app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
         }

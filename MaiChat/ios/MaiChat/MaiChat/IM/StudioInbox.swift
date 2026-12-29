@@ -183,12 +183,29 @@ final class StudioInbox: ObservableObject {
         var queuedUntil: Int64?
         var phaseStarted: Date?
         var usingTool: Bool?
-        mutating func activity(_ status: String, tool: Bool = false) {
-            if self.status != status || (usingTool ?? false) != tool { phaseStarted = Date() }
+        // replyTo identifies an input. The progress payload's turnId identifies
+        // a single execution, including the inputs that steered it.
+        var executionID: String?
+        mutating func activity(_ status: String, tool: Bool = false, execution: String? = nil) {
+            if let execution, StudioSessionFrame.validID(execution) { executionID = execution }
+            if phaseStarted == nil || self.status != status || (usingTool ?? false) != tool { phaseStarted = Date() }
             self.status = status
             usingTool = tool
         }
     }
+    // Use one room's merged view. A final for any member ends that run's
+    // animation, even when the other per-input receipts arrive much later.
+    // Never synthesize replies, change delivery status or retire an unrelated job.
+    static func pendingTurns(in turns: [Turn]) -> [Turn] {
+        let live = turns.filter { !$0.standalone && $0.archived != true }
+        let finished = Set(live.compactMap { $0.response == nil ? nil : $0.executionID })
+        return live.filter { turn in
+            guard turn.response == nil else { return false }
+            if let id = turn.executionID, finished.contains(id) { return false }
+            return turn.phaseStarted != nil || turn.status == "未确认送达"
+        }
+    }
+
     typealias Download = @Sendable (URL, @escaping @Sendable (Bool) -> Void) -> Void
     struct SharedFile: Identifiable, Codable {
         // Signed URLs and the SDK callback are scoped to this login, never serialized.
@@ -417,7 +434,23 @@ final class StudioInbox: ObservableObject {
             if let index { result[address]?[index] = turn }
             else { result[address,default:[]].append(turn) }
         }
-        return result.mapValues { $0.sorted { $0.date < $1.date } }
+        return result.mapValues { rows in
+            // History dates have millisecond precision while local taps are
+            // submillisecond. A final cannot precede an input it resolved.
+            // Apply the bound only to this projection, never to stored dates.
+            var ordered = rows.sorted { $0.date < $1.date }
+            var lastInput: [String: Date] = [:]
+            for index in ordered.indices.reversed() {
+                let turn = ordered[index]
+                guard !turn.standalone, turn.archived != true, let job = turn.executionID else { continue }
+                if let last = lastInput[job], let date = turn.replyDate, date < last {
+                    ordered[index].replyDate = last
+                } else if lastInput[job] == nil {
+                    lastInput[job] = turn.date
+                }
+            }
+            return ordered
+        }
     }
 
     func displaySessions(_ device: String) -> [String:String] {
@@ -538,6 +571,10 @@ final class StudioInbox: ObservableObject {
         for (addr, rows) in saved.turns where addr.device == peer.id {
             turns[addr] = rows.map { original in
                 var row = original
+                // A saved phase has no live lease. A subsequent progress event
+                // can restart the clock, but reopening an archive cannot.
+                row.phaseStarted = nil
+                row.usingTool = nil
                 if row.status == "发送中" { row.status = "未确认送达" }
                 for index in row.attachments.indices where row.attachments[index].file == nil {
                     row.attachments[index].error = "下载中断，请在电脑上重发"
@@ -1091,12 +1128,12 @@ final class StudioInbox: ObservableObject {
                     turns[a]?[index].activity("已接收")
                 }
             case "progress":
-                struct Progress: Decodable { let state: String; let kind: String? }
+                struct Progress: Decodable { let state: String; let kind, turnId: String? }
                 guard let p = try? JSONDecoder().decode(Progress.self, from: Data(frame.text.utf8)),
                       let status = ["running":"执行中", "item":"执行中", "approval":"请在电脑上审批",
                                     "question":"请在电脑上回答"][p.state] else { return }
                 let tool = p.state == "item" && ["command", "diff", "tool"].contains(p.kind ?? "")
-                turns[a]?[index].activity(status, tool: tool)
+                turns[a]?[index].activity(status, tool: tool, execution: p.turnId)
             case "result", "error":
                 turns[a]?[index].replyDate = Date()
                 let long = frame.kind == "result" && frame.id.range(of: "^end-final-[0-9a-f]{64}$", options: .regularExpression) != nil &&
