@@ -864,7 +864,8 @@ if(APPLE)
   target_sources(maichat PRIVATE "${APP_ICON_MACOS}")
   set_target_properties(maichat PROPERTIES
     MACOSX_BUNDLE TRUE
-    OUTPUT_NAME "麦作"
+    # Keep the bundle path and executable stable across display-name changes.
+    OUTPUT_NAME "MaiChat"
     MACOSX_BUNDLE_BUNDLE_NAME "麦作"
     MACOSX_BUNDLE_INFO_STRING "麦作 ${PROJECT_VERSION}"
     MACOSX_BUNDLE_GUI_IDENTIFIER "com.kongshang.maichat"
@@ -878,6 +879,16 @@ if(APPLE)
     BUILD_RPATH "@executable_path/../Frameworks;${MAICHAT_QT_PREFIX}/lib"
     INSTALL_RPATH "@executable_path/../Frameworks"
   )
+  # Finder localizes a bundle only when its unlocalized display name
+  # matches the filename. Use the final target property for preview builds too.
+  foreach(locale IN ITEMS en zh-Hans)
+    set(name_file "${CMAKE_CURRENT_BINARY_DIR}/macos/${locale}.lproj/InfoPlist.strings")
+    file(GENERATE OUTPUT "${name_file}"
+      CONTENT "\"CFBundleDisplayName\" = \"$<TARGET_PROPERTY:maichat,MACOSX_BUNDLE_BUNDLE_NAME>\";\n")
+    set_source_files_properties("${name_file}" PROPERTIES
+      GENERATED TRUE MACOSX_PACKAGE_LOCATION "Resources/${locale}.lproj")
+    target_sources(maichat PRIVATE "${name_file}")
+  endforeach()
   if(MAICHAT_WEBRTC)
     add_custom_command(TARGET maichat POST_BUILD
       COMMAND /usr/bin/ditto "${MAICHAT_WEBRTC}" "$<TARGET_BUNDLE_DIR:maichat>/Contents/Frameworks/WebRTC.framework"

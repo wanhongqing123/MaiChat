@@ -192,7 +192,12 @@ MaiChat/desktop/scripts/package-macos.sh \
 ```
 
 `--build-dir` 和 `--out-dir` 可传绝对路径，或相对于 `MaiChat/desktop` 的路径。
-脚本不重新编译 App；默认读取 `build/bin/麦作.app`。`--app-only` 只输出旁挂依赖
+应用包固定为 `MaiChat.app`，主程序固定为 `Contents/MacOS/MaiChat`。打包、签名和启动脚本使用磁盘路径。
+正式版 Bundle ID 保持 `com.kongshang.maichat`。为让 Finder 加载本地化名称，
+`Info.plist` 的基础 `CFBundleDisplayName` 与文件名同为 `MaiChat`。
+中英文 `InfoPlist.strings` 由 CMake 按应用名生成，Finder 和 Qt 均显示「麦作」。
+
+脚本默认读取 `build/bin/MaiChat.app`，不会重新编译 App。`--app-only` 只输出旁挂依赖
 后的 App，不要求安装 Python 打包依赖。缺依赖时，DMG 打包会在修改 staging 前退出
 并提示安装命令。
 

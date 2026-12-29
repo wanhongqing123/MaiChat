@@ -11,7 +11,7 @@ Usage:
   MaiChat/desktop/scripts/package-macos.sh [--build-dir build] [--out-dir dist] [--app-only] [--macdeployqt /path/to/macdeployqt] [--python /path/to/python3]
 
 The script expects a built macOS bundle:
-  <build-dir>/bin/麦作.app
+  <build-dir>/bin/MaiChat.app
 Build/output paths may be absolute or relative to MaiChat/desktop.
 DMG layout needs Python 3.10+ and scripts/requirements-dmg.txt; --app-only does not.
 
@@ -80,7 +80,7 @@ if [[ ! "$release_version" =~ ^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]
   echo "Reconfigure MaiChat before packaging. VERSION and CMake cache must match." >&2
   exit 1
 fi
-app_name="麦作.app"
+app_name="MaiChat.app"
 source_app="$build_path/bin/$app_name"
 if [[ ! -d "$source_app" && -d "$build_path/$app_name" ]]; then
   source_app="$build_path/$app_name"
@@ -96,6 +96,29 @@ Build it first, for example:
 EOF
   exit 1
 fi
+
+# Validate the executable independently of the localized display name.
+# A renamed or stale bundle must fail before we replace the staging directory.
+if [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$source_app/Contents/Info.plist" 2>/dev/null || true)" != "MaiChat" ||
+      ! -x "$source_app/Contents/MacOS/MaiChat" ]]; then
+  echo "Expected MaiChat.app/Contents/MacOS/MaiChat. Rebuild the macOS target." >&2
+  exit 1
+fi
+
+# The Finder label comes from the localized resources, even in English.
+plist="$source_app/Contents/Info.plist"
+display_name="$(plutil -extract CFBundleName raw "$plist")"
+if [[ "$(plutil -extract CFBundleDisplayName raw "$plist")" != "MaiChat" || -z "$display_name" ]]; then
+  echo "Invalid base display name for MaiChat.app." >&2
+  exit 1
+fi
+for locale in en zh-Hans; do
+  strings="$source_app/Contents/Resources/$locale.lproj/InfoPlist.strings"
+  if [[ "$(plutil -extract CFBundleDisplayName raw "$strings")" != "$display_name" ]]; then
+    echo "Invalid Finder display name for $locale." >&2
+    exit 1
+  fi
+done
 
 if [[ -z "$macdeployqt" ]]; then
   cache_path="$build_path/CMakeCache.txt"

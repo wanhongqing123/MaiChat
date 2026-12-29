@@ -36,7 +36,9 @@ ICONS = {
     "scrollPositionX": 0.0,
     "scrollPositionY": 0.0,
 }
-POSITIONS = {"麦作.app": (150, 165), "Applications": (430, 165)}
+# Finder stores positions by the on-disk bundle name, not its display name.
+APP_NAME = "MaiChat.app"
+POSITIONS = {APP_NAME: (150, 165), "Applications": (430, 165)}
 
 
 def verify(path: Path) -> None:
@@ -58,8 +60,8 @@ def main() -> None:
     parser.add_argument("--verify-only", action="store_true")
     arguments = parser.parse_args()
     volume = arguments.volume
-    if not (volume / "麦作.app").is_dir():
-        parser.error("volume must contain 麦作.app")
+    if not (volume / APP_NAME).is_dir():
+        parser.error(f"volume must contain {APP_NAME}")
     applications = volume / "Applications"
     if not applications.is_symlink() or applications.readlink() != Path("/Applications"):
         parser.error("volume must contain an Applications symlink to /Applications")
