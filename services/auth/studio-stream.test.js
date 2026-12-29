@@ -92,6 +92,25 @@ async function roundTrip({input,owner,host,live},client,transport) {
   assert.deepEqual([...new Set(live.events.map(e=>e.transport))],[transport]);
 }
 
+test('owner roster follows the live installation independently of grant expiry',async t=>{
+  const {host,live,owner,pair,api}=await fixture(t);
+  const sibling=await pair('sibling');
+  const status=async()=>Object.fromEntries((await owner('roster',{})).devices.map(d=>[d.device_id,d.online]));
+  assert.deepEqual(await status(),{fixture:false,sibling:false});
+  const client=await connect(t,live,host.im.token);
+  assert.deepEqual(await status(),{fixture:true,sibling:false});
+  await client.request('poll');
+  const closed=once(client.socket,'close');
+  client.socket.close();
+  await closed;
+  assert.deepEqual(await status(),{fixture:false,sibling:false});
+  // A legacy installation can collect mail over HTTP without a socket.
+  await api('maiim/poll',{},sibling.im.token);
+  assert.deepEqual(await status(),{fixture:false,sibling:true});
+  await connect(t,live,host.im.token);
+  assert.deepEqual(await status(),{fixture:true,sibling:true});
+});
+
 test('workstation WSS round trip with original authorization and receipts',async t=>{
   const f=await fixture(t);
   const client=await connect(t,f.live,f.host.im.token);

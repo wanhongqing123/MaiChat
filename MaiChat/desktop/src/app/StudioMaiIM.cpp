@@ -155,7 +155,8 @@ void InstalledChannel::updateRoster(const QJsonObject& r, const QString& error) 
             updateRoster({}, tr("授权设备信息异常"));
             return;
         }
-        fresh.insert(id, {obj["device_name"].toString(), im, obj["platform"].toString(), expires, grant});
+        fresh.insert(id, {obj["device_name"].toString(), im, obj["platform"].toString(), expires, grant,
+                          obj["online"].toBool(true)});
         if (route == MaiIMNative) native.insert(id);
         peers.insert(im);
     }

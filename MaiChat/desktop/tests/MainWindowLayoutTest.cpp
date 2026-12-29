@@ -1276,10 +1276,12 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         window.resize(1120,760);
         window.setMaiChatAccountIdProvider([owner]{return owner;});
         window.setMaiChatNicknameProvider([] { return QStringLiteral("小麦"); });
-        window.setStudioDevicesProvider([owner](auto reply){
+        bool winOnline = true;
+        window.setStudioDevicesProvider([owner,&winOnline](auto reply){
             QJsonArray devices;
             const auto add = [&](QString id, QString name, QString im, QString platform) {
                 devices.append(QJsonObject{{"device_id",id},{"device_name",name},{"im_user_id",im},
+                    {"online",id!="win1" || winOnline},
                     {"platform",platform},{"transport","tencent"},{"expires",QDateTime::currentMSecsSinceEpoch()+60000}});
             };
             // Deliberately return the second computers first.
@@ -1340,6 +1342,15 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         QVERIFY(avatar(0) != avatar(2));
         QCOMPARE(avatar(0), avatar(1));
         QCOMPARE(avatar(2), avatar(3));
+        // A disconnected device can retain the same valid grant and IM address.
+        const auto windowsLogo = avatar(2);
+        winOnline = false;
+        studio->refresh();
+        QTRY_VERIFY(avatar(2) != windowsLogo);
+        QCOMPARE(avatar(3), windowsLogo);
+        winOnline = true;
+        studio->refresh();
+        QTRY_COMPARE(avatar(2), windowsLogo);
         auto openFriend=[&](const QString& im) {
             QTRY_VERIFY(directory->isVisible());
             for (int row=0;row<directory->count();++row) {
@@ -1572,6 +1583,38 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
             QVERIFY(app.chatState().messagesWith("friend").isEmpty());
             QCOMPARE(editor->toPlainText(), QStringLiteral("Windows 草稿"));
             QCOMPARE(studio->messages().last().text, QStringLiteral("处理结果"));
+            auto* title = window.findChild<QLabel*>("chatTitle");
+            QVERIFY(title && title->isVisible());
+            const auto titleText = title->text();
+            // Sample the tile just above the white mark, away from the
+            // ClearType edges of the title. A missing tile must also fail.
+            const auto tilesMatch = [&](bool online) {
+                const auto sample = [online](QWidget* widget, const QRect& tile) {
+                    const auto image = widget->grab(tile).toImage();
+                    if (image.isNull()) return false;
+                    const auto c = image.pixelColor(image.width()/2,image.height()/8);
+                    return online ? c.blue()-c.red()>120 : c.red()==c.green() && c.green()==c.blue() &&
+                           c.red()>120 && c.red()<210;
+                };
+                const auto area = title->contentsRect();
+                const int side = qMin(UiZoom::s(20),area.height());
+                const int width = title->fontMetrics().horizontalAdvance(titleText) + side + UiZoom::s(6);
+                const QRect icon(area.x()+(area.width()-width)/2,area.y()+(area.height()-side)/2,side,side);
+                const auto row = recentList->visualItemRect(recentList->currentItem());
+                const QRect avatar(row.x()+UiZoom::s(12),row.y()+2+UiZoom::s(10),UiZoom::s(40),UiZoom::s(40));
+                return sample(title,icon) && sample(recentList->viewport(),avatar);
+            };
+            QTRY_VERIFY(tilesMatch(true));
+            winOnline = false;
+            studio->refresh();
+            QTRY_VERIFY(!studio->online("win1"));
+            QTRY_VERIFY(tilesMatch(false));
+            if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/studio-device-offline.png"));
+            QCOMPARE(title->text(), titleText);
+            QCOMPARE(editor->toPlainText(), QStringLiteral("Windows 草稿"));
+            winOnline = true;
+            studio->refresh();
+            QTRY_VERIFY(tilesMatch(true));
             if (!capture.isEmpty()) {
                 QTest::qWait(200);
                 QVERIFY(window.grab().save(capture+"/recent-two-devices.png"));

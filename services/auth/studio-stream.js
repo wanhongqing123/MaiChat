@@ -16,6 +16,21 @@ function studioStream({authorize,now,db,diagnostic}) {
     WHERE p.account_id=? AND p.viewer=? AND p.expires>m.retry_at AND m.retry_at>?`).pluck();
   const active=new Map();
   const key=(account,grant)=>JSON.stringify([account,grant]);
+  // Presence is only a display hint. A long-lived grant can outlive a
+  // socket. Older HTTP-only installations prove reachability by polling.
+  const polling=new Map();
+  function polled(account,grant) {
+    const route=key(account,grant);
+    if (!active.has(route)) polling.set(route,now()+30000);
+  }
+  function online(account,grant) {
+    const route=key(account,grant);
+    return active.get(route)?.authorized() ?? (polling.get(route)>now());
+  }
+  function expirePolls() {
+    const at=now();
+    for (const [route,until] of polling) if (until<=at) polling.delete(route);
+  }
   async function identify(headers) {
     if (!/^Bearer mi1_[A-Za-z0-9_-]{43}$/.test(headers?.authorization)) return null;
     let who;
@@ -101,8 +116,9 @@ function studioStream({authorize,now,db,diagnostic}) {
       } catch { terminate('renewal_failed'); }
       finally { notifying=false; }
     }
-    const entry={changed,terminate,scope:binding(accountId)};
+    const entry={changed,terminate,authorized,scope:binding(accountId)};
     const previous=active.get(route);
+    polling.delete(route);
     active.set(route,entry);
     previous?.terminate();
     const expiry=setTimeout(()=>deny(true),Math.max(1,principal.expires-now()));
@@ -174,6 +190,6 @@ function studioStream({authorize,now,db,diagnostic}) {
     // Include messages committed while the handshake was in flight.
     changed();
   }
-  return {identify,connect,wake,rosterChanged};
+  return {identify,connect,wake,rosterChanged,online,polled,expirePolls};
 }
 module.exports={studioStream,budget,binding};

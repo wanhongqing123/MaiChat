@@ -583,6 +583,19 @@ async function publicFixture(t,options={}) {
   const binding={app_id:host.app_id,device_id:host.device_id,owner_id:host.owner_id,grant_id:host.im.grant_id};
   return {...f,phone,host,binding,pair,api};
 }
+test('HTTP workstation presence expires without expiring its grant',async t=>{
+  const {phone,host,api,advance}=await publicFixture(t);
+  const online=async()=>(await api(phone,'roster')).body.devices[0].online;
+  assert.equal(await online(),false);
+  assert.equal((await api(host.im.token,'poll')).statusCode,200);
+  advance(29999);
+  assert.equal(await online(),true);
+  advance(1);
+  assert.equal(await online(),false);
+  assert.equal((await api(host.im.token,'poll')).statusCode,200);
+  assert.equal(await online(),true);
+});
+
 function publicFrames() {
   if (process.env.STUDIO_PUBLIC_FIXTURE) return JSON.parse(require('node:fs').readFileSync(process.env.STUDIO_PUBLIC_FIXTURE,'utf8'));
   const room=randomUUID(),turn='desktop-'+randomUUID(),last='final-'+'1'.repeat(64);
