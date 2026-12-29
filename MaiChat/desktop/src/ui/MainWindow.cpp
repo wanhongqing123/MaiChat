@@ -658,6 +658,7 @@ static void drawUnreadBadge(QPainter *painter, const QStyleOptionViewItem &optio
 // A directory row uses the same IM layout, with the original session ID
 // selecting the robot tint independently of the device-scoped routing key.
 constexpr int StudioSessionIdRole = Qt::UserRole + 17;
+constexpr int StudioSessionCountRole = Qt::UserRole + 18;
 static void drawStudioSessionIcon(QPainter& painter, const QRect& rect, const QString& sessionId) {
   const auto colors = maiStudioSessionColors(sessionId.toUtf8().constData());
   painter.save();
@@ -681,7 +682,23 @@ static void drawStudioSessionIcon(QPainter& painter, const QRect& rect, const QS
   painter.restore();
 }
 
-static void drawStudioAvatar(QPainter*, const QRect&, const QString&, bool);
+// Only the two device lists show the count. Titles and individual room
+// avatars do not carry it. UnreadRole continues to drive the red indicator.
+static void setStudioDeviceData(QListWidgetItem* item, const StudioSessions& studio,
+                                const QString& device, const QString& platform) {
+  const bool online = studio.online(device);
+  const int count = studio.sessionCount(device);
+  item->setData(StudioDeviceRole, device);
+  item->setData(StudioPlatformRole, platform);
+  item->setData(StudioOnlineRole, online);
+  item->setData(StudioSessionCountRole, count);
+  const QString detail = count > 0 ? (online ? QObject::tr("工作站会话：%1 个")
+                                            : QObject::tr("上次同步的工作站会话：%1 个")).arg(count) : QString();
+  item->setData(Qt::AccessibleDescriptionRole, detail);
+  item->setToolTip(detail);
+}
+
+static void drawStudioAvatar(QPainter*, const QRect&, const QString&, bool, int sessionCount = 0);
 
 class ConversationListDelegate final : public QStyledItemDelegate {
 public:
@@ -724,7 +741,7 @@ public:
       drawStudioSessionIcon(*painter, avatarRect, session.toString());
     } else if (index.data(StudioDeviceRole).isValid()) {
       drawStudioAvatar(painter, avatarRect, index.data(StudioPlatformRole).toString(),
-                       index.data(StudioOnlineRole).toBool());
+                       index.data(StudioOnlineRole).toBool(), index.data(StudioSessionCountRole).toInt());
     } else if (index.data(IsChatGroupRole).toBool()) {
       painter->setPen(Qt::NoPen);
       painter->setBrush(UiPalette::resolveColor(QColor(QStringLiteral("#f0f0f0"))));
@@ -798,10 +815,10 @@ public:
   }
 };
 
-// Contacts and recent rooms use the same device tile. Only its background
-// reflects connectivity. The platform mark stays white and unread counts
-// keep the IM badge color even while a device is offline.
-static void drawStudioAvatar(QPainter *painter, const QRect &rect, const QString &platform, bool online) {
+// Count the device's sessions, not its position among computers. Draw the
+// last synced count in gray while offline and keep the platform mark white.
+static void drawStudioAvatar(QPainter *painter, const QRect &rect, const QString &platform,
+                             bool online, int sessionCount) {
   const bool mac = platform == "mac" || platform == "macos";
   const bool windows = platform == "windows";
   const QColor light(!online ? "#bdbdbd" : mac ? "#666e82" : windows ? "#17abff" : "#1aae96");
@@ -816,7 +833,13 @@ static void drawStudioAvatar(QPainter *painter, const QRect &rect, const QString
   fill.setColorAt(1, dark);
   painter->setBrush(fill);
   painter->drawRoundedRect(QRectF(0, 0, 40, 40), 10, 10);
-  painter->translate(20, 20);
+  painter->save();
+  if (sessionCount > 0) {
+    painter->translate(17, 17);
+    painter->scale(0.85, 0.85);
+  } else {
+    painter->translate(20, 20);
+  }
   painter->setBrush(Qt::white);
   if (mac) {
     // Use vector paths on both desktop hosts, including Windows where
@@ -845,6 +868,24 @@ static void drawStudioAvatar(QPainter *painter, const QRect &rect, const QString
     painter->drawRoundedRect(QRectF(-11, -9, 22, 15), 2, 2);
     painter->drawLine(0, 6, 0, 10);
     painter->drawLine(-5, 10, 5, 10);
+  }
+  painter->restore();
+  if (sessionCount > 0) {
+    const QString label = QString::number(sessionCount);
+    auto font = painter->font();
+    font.setPixelSize(11);
+    font.setBold(true);
+    painter->setFont(font);
+    const int width = qBound(16, QFontMetrics(font).horizontalAdvance(label) + 6, 38);
+    const QRectF badge(41 - width, 25, width, 16);
+    const QColor ink(online ? "#1459d9" : "#666666");
+    auto edge = ink;
+    edge.setAlphaF(0.35);
+    painter->setPen(QPen(edge, 1));
+    painter->setBrush(Qt::white);
+    painter->drawRoundedRect(badge, 8, 8);
+    painter->setPen(ink);
+    painter->drawText(badge, Qt::AlignCenter, label);
   }
   painter->restore();
 }
@@ -901,7 +942,7 @@ public:
                            UiZoom::s(36));
     if (index.data(StudioDeviceRole).isValid()) {
       drawStudioAvatar(painter, avatarRect, index.data(StudioPlatformRole).toString(),
-                       index.data(StudioOnlineRole).toBool());
+                       index.data(StudioOnlineRole).toBool(), index.data(StudioSessionCountRole).toInt());
     } else if (!drawRemoteAvatar(painter, avatarRect, avatarUrl, UiZoom::s(8),
                                  const_cast<QWidget *>(option.widget))) {
       const qreal dpr =
@@ -4598,9 +4639,7 @@ void MainWindow::refreshContacts() {
     item->setData(UnreadRole, row.unread);
     item->setData(AvatarUrlRole, row.avatar);
     if (!row.device.isEmpty()) {
-      item->setData(StudioDeviceRole, row.device);
-      item->setData(StudioPlatformRole, row.platform);
-      item->setData(StudioOnlineRole, studio_->online(row.device));
+      setStudioDeviceData(item, *studio_, row.device, row.platform);
       item->setData(Qt::AccessibleTextRole, row.title + " " + row.preview);
       if (studioMode_ && studioFromRecent_ && row.id == studio_->selected()) selectedItem = item;
     } else if (!studioMode_ && (row.group ? row.id == activeGroupId_ :
@@ -4887,9 +4926,7 @@ void MainWindow::refreshContactDirectory() {
   const auto nickname = maiChatNicknameProvider_ ? maiChatNicknameProvider_() : QString();
   for (const auto& friendRow : studio_->friends(nickname)) {
     auto* item = makeContactItem(RemoteIMContact{friendRow.im, friendRow.name});
-    item->setData(StudioDeviceRole, friendRow.device);
-    item->setData(StudioPlatformRole, friendRow.platform);
-    item->setData(StudioOnlineRole, studio_->online(friendRow.device));
+    setStudioDeviceData(item, *studio_, friendRow.device, friendRow.platform);
     item->setData(UnreadRole, friendRow.unread);
     item->setData(Qt::AccessibleTextRole, friendRow.name);
     contactsList_->addItem(item);
