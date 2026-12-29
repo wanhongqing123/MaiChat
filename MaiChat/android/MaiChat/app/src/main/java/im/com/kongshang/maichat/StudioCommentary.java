@@ -95,6 +95,8 @@ final class StudioCommentary {
         final String[] chunks;
         // Filled only after checking all five identifiers of the private response.
         StudioToolDetail.Result received;
+        // Only the fragment completing the paragraph establishes its public time.
+        long completedAt;
         int filled;
         String body;
         Paragraph(Piece piece) {
@@ -103,38 +105,33 @@ final class StudioCommentary {
             seq = piece.seq;
             chunks = new String[piece.parts];
         }
-        boolean add(Piece piece) {
+        boolean add(Piece piece, long receivedAt) {
             if (seq != piece.seq || piece.parts != chunks.length ||
                     (tool == null ? piece.tool != null : !tool.same(piece.tool))) return false;
             int index = piece.part - 1;
             if (chunks[index] != null) return chunks[index].equals(piece.text);
             chunks[index] = piece.text;
-            if (++filled == chunks.length) body = String.join("", chunks);
+            if (++filled == chunks.length) {
+                body = String.join("", chunks);
+                completedAt = receivedAt;
+            }
             return true;
         }
     }
 
     private final Map<String,Paragraph> byItem = new LinkedHashMap<>();
-    boolean add(Piece piece) {
+    boolean add(Piece piece) { return add(piece, System.currentTimeMillis()); }
+
+    boolean add(Piece piece, long receivedAt) {
         if (!byItem.containsKey(piece.item)) {
             if (byItem.size()>=512) return false;
             for (Paragraph existing : byItem.values()) if (existing.seq == piece.seq) return false;
         }
-        return byItem.computeIfAbsent(piece.item, unused -> new Paragraph(piece)).add(piece);
+        return byItem.computeIfAbsent(piece.item, unused -> new Paragraph(piece)).add(piece, receivedAt);
     }
-    // A missing ordinal can still become text. Never merge across a gap,
-    // including while an earlier paragraph is waiting for its last chunk.
-    List<List<Paragraph>> rows(String finalItem) {
-        List<List<Paragraph>> rows = new ArrayList<>();
-        Paragraph previous = null;
-        for (Paragraph step : complete()) {
-            if (step.key.equals(finalItem)) continue;
-            if (step.tool == null || previous == null || previous.tool == null || previous.seq + 1 != step.seq)
-                rows.add(new ArrayList<>());
-            rows.get(rows.size() - 1).add(step);
-            previous = step;
-        }
-        return rows;
+    // Missing ordinals may still become text, so never collapse across a gap.
+    static boolean adjacentTools(Paragraph previous, Paragraph next) {
+        return previous != null && previous.tool != null && next.tool != null && previous.seq + 1 == next.seq;
     }
 
     List<Paragraph> complete() {

@@ -212,6 +212,7 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
             main.post(() -> {
                 if (!current()) return;
                 if (success && grant.equals(persistentGrant(d))) {
+                    d.clearActivity();
                     d.expires = 0;
                     inbox.history.clear();
                     refresh();
@@ -424,6 +425,8 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
                 // A transport failure must not erase completed work. Keep the old rows
                 // inaccessible to new sends until a fresh roster confirms their identities.
                 if (result == null) {
+                    // Keep saved messages but do not resume stale phases on reconnect.
+                    for (StudioInbox.Device d : inbox.devices.values()) d.clearActivity();
                     pendingShares.clear();
                     error = "设备列表加载失败，请刷新重试";
                     if (phone.mail != null) {

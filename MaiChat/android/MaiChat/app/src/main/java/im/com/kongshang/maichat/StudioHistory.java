@@ -188,7 +188,7 @@ final class StudioHistory {
                         .put("parts",new JSONArray().put(part)).toString();
                 }
                 StudioCommentary.Piece piece=StudioCommentary.Piece.parse(text,room.id,id);
-                if (piece==null || !piece.item.equals(item) || !turn.commentary.add(piece)) continue;
+                if (piece==null || !piece.item.equals(item) || !turn.commentary.add(piece,row.getLong("created"))) continue;
                 if (device.active() && row.has("detail")) for (StudioCommentary.Paragraph step:turn.commentary.complete()) {
                     if (!item.equals(step.key) || !StudioToolDetail.allowed(device,step)) continue;
                     StudioToolDetail.Result detail=new StudioToolDetail(device,room,turn,step,"").parse(

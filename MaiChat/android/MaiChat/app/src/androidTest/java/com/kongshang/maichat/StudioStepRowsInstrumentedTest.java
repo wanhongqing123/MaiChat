@@ -216,6 +216,60 @@ public final class StudioStepRowsInstrumentedTest {
         }
     }
 
+    private static ActivityBubbleView tail(View root) {
+        if (root instanceof ActivityBubbleView) return (ActivityBubbleView)root;
+        if (root instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup)root;
+            for (int i=0; i<group.getChildCount(); i++) {
+                ActivityBubbleView found = tail(group.getChildAt(i));
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    @Test public void lateReplyAndLiveTailFollowTheSecondQuestion() throws Exception {
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        Channel channel = new Channel();
+        channel.device.expires = System.currentTimeMillis() + 60000;
+        channel.device.sessions.put("s", "工作站追问");
+        StudioInbox.Room room = channel.device.room("s");
+        StudioInbox.Turn first = new StudioInbox.Turn(StudioFrame.input("desktop","s","第一条问题",null));
+        StudioInbox.Turn second = new StudioInbox.Turn(StudioFrame.input("desktop","s","第二条追问",null));
+        first.created -= 120000;
+        second.created -= 60000;
+        room.turns.add(first);
+        room.turns.add(second);
+        first.response = "第一轮答复";
+        first.responseId = "late";
+        first.answered = System.currentTimeMillis();
+        second.phase(MessageActivityPresentation.Kind.TOOL,first.answered);
+        Intent intent = new Intent(instrumentation.getTargetContext(), MarkdownPresentationTestActivity.class)
+            .putExtra("markdown_fixture","Owned follow-up").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try (ActivityScenario<MarkdownPresentationTestActivity> host = ActivityScenario.launch(intent)) {
+            StudioDialog[] dialog = new StudioDialog[1];
+            host.onActivity(activity -> {
+                dialog[0] = new StudioDialog(activity, channel);
+                dialog[0].showRoom(channel.device, room);
+            });
+            instrumentation.waitForIdleSync();
+            try {
+                host.onActivity(activity -> {
+                    View root = dialog[0].getWindow().getDecorView();
+                    assertTrue(top(find(root,"第一条问题")) < top(find(root,"第二条追问")));
+                    assertTrue(top(find(root,"第二条追问")) < top(find(root,"第一轮答复")));
+                    assertTrue(top(find(root,"第一轮答复")) < top(tail(root)));
+                    assertTrue(tail(root).getContentDescription().toString().startsWith("正在使用工具"));
+                    second.response = "完成";
+                    second.responseId = "done";
+                    second.answered = first.answered + 1000;
+                    channel.refresh();
+                    assertNull(tail(root));
+                });
+            } finally { host.onActivity(activity -> dialog[0].dismiss()); }
+        }
+    }
+
     @Test public void toolRowsKeepOrderAndDisclosureDuringRefresh() throws Exception {
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
         Channel channel = new Channel();

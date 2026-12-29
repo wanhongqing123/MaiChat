@@ -350,27 +350,34 @@ final class StudioDialog extends Dialog {
             return;
         }
         rows.setPadding(dp(12), 0, dp(12), 0);
-        for (StudioInbox.Turn turn : room.displayTurns()) {
-            if (turn.input != null)
-                message(turn.input.id, StudioRecent.caption(turn.input), turn.upload, true,
-                    turn.created, StudioRecent.seconds(turn.input), "发送失败".equals(turn.status));
-            if (turn.input != null) for (java.util.List<StudioCommentary.Paragraph> steps :
-                    turn.commentary.rows(turn.longItem)) {
-                if (rows.getChildCount() > 0) separator(rows);
-                StudioMessages actions = new StudioMessages(this, room, turn.input.id, null, playback);
-                rows.addView(actions.renderSteps(device, turn, steps), -1, -2);
-            }
-            if (turn.response != null)
-                message(turn.responseId, turn.visibleResponse(), null, false, turn.answered, 0, "失败".equals(turn.status));
-            for (StudioInbox.Shared share : turn.files) {
-                if (share.local != null)
-                    message(share.frame.id, StudioRecent.caption(share.frame), share.local, false,
-                        share.created, StudioRecent.seconds(share.frame), false);
-                else if (share.error != null)
-                    rows.addView(action("重新下载 " + share.frame.file.name, () -> channel.download(device, share)), -1, -2);
-                else note("正在下载 " + share.frame.file.name);
+        for (StudioTimeline.Row row : StudioTimeline.rows(room)) {
+            StudioInbox.Turn turn = row.turn;
+            switch (row.kind) {
+                case INPUT:
+                    message(turn.input.id, StudioRecent.caption(turn.input), turn.upload, true,
+                        turn.created, StudioRecent.seconds(turn.input), "发送失败".equals(turn.status));
+                    break;
+                case STEP:
+                    if (rows.getChildCount() > 0) separator(rows);
+                    StudioMessages actions = new StudioMessages(this, room, turn.input.id, null, playback);
+                    rows.addView(actions.renderSteps(device, row), -1, -2);
+                    break;
+                case RESPONSE:
+                    message(turn.responseId, turn.visibleResponse(), null, false, turn.answered, 0, "失败".equals(turn.status));
+                    break;
+                case FILE:
+                    StudioInbox.Shared share = row.file;
+                    if (share.local != null)
+                        message(share.frame.id, StudioRecent.caption(share.frame), share.local, false,
+                            share.created, StudioRecent.seconds(share.frame), false);
+                    else if (share.error != null)
+                        rows.addView(action("重新下载 " + share.frame.file.name, () -> channel.download(device, share)), -1, -2);
+                    else note("正在下载 " + share.frame.file.name);
+                    break;
             }
         }
+        MessageActivityPresentation activity = current ? StudioMessages.activity(device, room) : null;
+        if (activity != null) rows.addView(new ActivityBubbleView(host, activity), -1, -2);
         for (String name : room.pendingFiles.values()) note("附件下载未完成，将自动重试：" + name);
         // A title snapshot can precede the live list that authorizes sending.
         if (!current) note("MaiStudio 离线，仅显示历史回复。");
