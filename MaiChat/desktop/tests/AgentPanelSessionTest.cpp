@@ -463,7 +463,15 @@ void AgentPanelSessionTest::importedImageSurvivesSwitchAndReachesModel() {
     QVERIFY(panel.hasDraftText());
     QTRY_VERIFY(send->isEnabled());
     QSignalSpy finished(&controller, &AgentController::turnFinished);
-    send->click();
+    auto* editor = panel.findChild<ComposerTextEdit*>("conversationSourceComposer");
+    QVERIFY(editor);
+    QTest::keyClick(editor, Qt::Key_Return);
+    // The worker cannot have delivered its queued receipt in this call stack.
+    // The original file was removed before sending, so only draft pixels work.
+    auto* preview = panel.findChild<QLabel*>("messageImageLabel");
+    QVERIFY(preview && !preview->pixmap().isNull());
+    QCOMPARE(preview->pixmap().toImage().pixelColor(0, 0), QColor(Qt::blue));
+    QVERIFY(!panel.findChild<QLabel*>("messageStatusLabel"));
     QTRY_COMPARE(finished.count(), 1);
     const auto request = captured->request();
     QVERIFY(!request.messages.empty());

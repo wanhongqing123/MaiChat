@@ -62,8 +62,8 @@ private:
     void receive(MaiConversationEvent event);
     void sendText();
     void showInputPreview();
-    void clearInputPreview(const std::string& confirmedId = {});
-    void removePreviewRow(const QString& key);
+    void clearInputPreview(const std::string& confirmedId = {}, bool failed = false);
+    void removePreviewRows(const QStringList& keys);
     void appendImage(const QImage& image);
     void refreshImages();
     void inputNotice(const QString& message);

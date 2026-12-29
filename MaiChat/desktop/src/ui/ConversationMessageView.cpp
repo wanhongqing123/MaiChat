@@ -27,6 +27,7 @@
 #include <QTimer>
 #include <QUrl>
 #include <QtMath>
+#include <utility>
 
 #include "agent/RemoteIMToolCardWidget.h"
 #include "markdown/MarkdownLabel.h"
@@ -74,14 +75,13 @@ void fitPermissionActions(QWidget* card, int width) {
         actions->itemAt(i)->widget()->setMinimumWidth(stack ? widest : UiZoom::s(68));
 }
 
-QString deliveryStatusIndicator(RemoteIMMessageStatus status) {
-    switch (status) {
-        case RemoteIMMessageStatus::Pending:
-        case RemoteIMMessageStatus::Sent:
-        case RemoteIMMessageStatus::Received: return QString();
-        case RemoteIMMessageStatus::Failed: return QStringLiteral("!");
-    }
-    return QString();
+// Shared by decoded IM attachments and the local, pre-dispatch image echo.
+// Fit physical pixels into the same logical slot, including fractional DPI.
+void showImageThumbnail(QLabel* label, const QPixmap& image, QSize slot) {
+    const qreal fit = qMax(qreal(image.width()) / slot.width(), qreal(image.height()) / slot.height());
+    auto thumbnail = image;
+    thumbnail.setDevicePixelRatio(qMax(100, qCeil(fit * 100)) / 100.0);
+    label->setPixmap(thumbnail);
 }
 
 // Captions use the same typed text/tail-note layout as ordinary messages.
@@ -540,7 +540,6 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
     auto* contentRow = new QHBoxLayout();
     contentRow->setContentsMargins(0, 0, 0, 0);
     contentRow->setSpacing(10);
-    QLabel* deliveryStatusLabel = nullptr;
 
     if (hasTool) {
         auto* card = new RemoteIMToolCardWidget(message.id, bubble);
@@ -800,28 +799,6 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
         contentRow->addWidget(markdownView, 1);
     }
 
-    const QString status = outgoing ? deliveryStatusIndicator(message.status) : QString();
-    // 仅发出失败时创建提示；成功消息不生成回执控件，也不预留其尾部宽度。
-    // 收到的消息不凭本地状态补一个假回执。
-    if (!status.isEmpty()) {
-        deliveryStatusLabel = new QLabel(status, row);
-        deliveryStatusLabel->setObjectName(QStringLiteral("messageStatusLabel"));
-        deliveryStatusLabel->setAlignment(Qt::AlignCenter);
-        deliveryStatusLabel->setFixedSize(UiZoom::s(16), UiZoom::s(16));
-        const QString receiptColor = QStringLiteral("#737373");
-        UiZoom::setStyle(deliveryStatusLabel, QStringLiteral(R"(
-            QLabel#messageStatusLabel {
-                border: 1px solid %1;
-                border-radius: 8px;
-                background: transparent;
-                color: %1;
-                font-size: @metadata;
-                font-weight: 700;
-                padding: 0;
-            }
-        )")
-                                                  .arg(receiptColor));
-    }
     bubbleLayout->addLayout(contentRow);
 
     if (!outgoing && hasPermission) {
@@ -863,7 +840,7 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
         }
     )"));
 
-    auto* bubbleRow = new QHBoxLayout();
+    auto* bubbleRow = bubbleRow_ = new QHBoxLayout();
     bubbleRow->setContentsMargins(0, 0, 0, 0);
     bubbleRow->setSpacing(UiZoom::s(8));
     bubbleRow->setAlignment(outgoing ? Qt::AlignRight : Qt::AlignLeft);
@@ -877,7 +854,6 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
         updateVoiceTime();
     }
     bubbleRow->addWidget(bubble);
-    int trailingWidth = deliveryStatusLabel ? UiZoom::s(24) : 0;
     if (!voice_ && !inlineDate && !presentation_.timestamp.isEmpty()) {
         // 其他附件和审批的时间保留在气泡内部，在内容下方右对齐。
         // 不挤占气泡外的横向空间，图片配文和视频卡片使用同一条路径。
@@ -887,14 +863,32 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
         date->setProperty("messageTimestamp", presentation_.timestamp);
         bubbleLayout->addWidget(date, 0, Qt::AlignRight);
     }
-    if (deliveryStatusLabel) bubbleRow->addWidget(deliveryStatusLabel, 0, Qt::AlignVCenter);
-    // 尾部时间和投递标识完成实测后再确定气泡宽度；
-    // 宽度不能提前凭文件类型估算，否则长文本和附件容易挤占可视区。
-    bubble->setProperty("trailingMetadataWidth", trailingWidth);
-    applyBubbleWidth(bubble, presentation_.availableWidth, expandedTextBubble);
+    if (outgoing && message.status == RemoteIMMessageStatus::Failed)
+        markDeliveryFailed();
+    else
+        applyBubbleWidth(bubble, presentation_.availableWidth, expandedTextBubble);
     if (outgoing && !hasTool) rowLayout->addStretch(1);
     rowLayout->addLayout(bubbleRow);
     refreshAttachment();
+}
+
+void ConversationMessageView::markDeliveryFailed() {
+    if (!bubbleRow_ || presentation_.message.direction != RemoteIMMessageDirection::Outgoing ||
+        findChild<QLabel*>("messageStatusLabel", Qt::FindDirectChildrenOnly)) return;
+    presentation_.message.status = RemoteIMMessageStatus::Failed;
+    auto* badge = new QLabel(QStringLiteral("!"), this);
+    badge->setObjectName(QStringLiteral("messageStatusLabel"));
+    badge->setAccessibleName(tr("发送失败"));
+    badge->setAlignment(Qt::AlignCenter);
+    badge->setFixedSize(UiZoom::s(16), UiZoom::s(16));
+    UiZoom::setStyle(badge, QStringLiteral(
+        "QLabel#messageStatusLabel { border: none; border-radius: 8px; background: #e53935;"
+        " color: white; font-size: @metadata; font-weight: 700; padding: 0; }"));
+    bubbleRow_->addWidget(badge, 0, Qt::AlignVCenter);
+    bubble_->setProperty("trailingMetadataWidth", UiZoom::s(24));
+    setAvailableWidth(presentation_.availableWidth);
+    badge->show();
+    updateGeometry();
 }
 
 void ConversationMessageView::applyBubbleWidth(QWidget* bubble, int availableWidth, bool expanded) {
@@ -1562,6 +1556,17 @@ void ConversationMessageView::refreshAttachment() {
                                               : failed ? QStringLiteral("failed")
                                                        : QStringLiteral("pending"));
         label->setProperty("pendingImageKey", QStringLiteral("media-update-%1").arg(attachmentEpoch_));
+        // A composer already owns the pixels. Show a bounded thumbnail now,
+        // without decoding a file or granting actions on a nonexistent path.
+        if (!presentation_.localImagePreview.isNull()) {
+            const auto image = std::exchange(presentation_.localImagePreview, {});
+            const QSize slot = label->minimumSize();
+            const QSize pixels = (QSizeF(slot) * label->devicePixelRatioF()).toSize();
+            const bool shrink = image.width() > pixels.width() || image.height() > pixels.height();
+            auto pixmap = QPixmap::fromImage(shrink ? image.scaled(pixels, Qt::KeepAspectRatio) : image);
+            showImageThumbnail(label, pixmap, slot);
+            return;
+        }
         label->setPixmap(QPixmap());
         label->setText(failed ? QStringLiteral("图片加载失败") : QStringLiteral("正在加载图片…"));
         if (ready) {
@@ -1573,16 +1578,7 @@ void ConversationMessageView::refreshAttachment() {
                 path, pixels, label,
                 [owner, epoch, label, slot](const QPixmap& image) {
                     if (!owner || owner->attachmentEpoch_ != epoch) return;
-                    // The cache stores physical pixels. Fit a local copy into
-                    // the reserved logical slot so late decodes above the
-                    // viewport cannot reflow history. Keep small images at 1:1.
-                    // QLabel can round the ratio to hundredths. Round up so
-                    // even a fractional fit (600 / 560) stays inside the slot.
-                    const qreal fit = qMax(qreal(image.width()) / slot.width(),
-                                           qreal(image.height()) / slot.height());
-                    auto thumbnail = image;
-                    thumbnail.setDevicePixelRatio(qMax(100, qCeil(fit * 100)) / 100.0);
-                    label->setPixmap(thumbnail);
+                    showImageThumbnail(label, image, slot);
                 },
                 [owner, epoch] {
                     if (!owner || owner->attachmentEpoch_ != epoch) return;

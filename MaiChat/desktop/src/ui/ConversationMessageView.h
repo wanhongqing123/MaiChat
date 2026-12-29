@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QImage>
 #include <QJsonObject>
 #include <QWidget>
 #include <QStringList>
@@ -66,6 +67,8 @@ public:
         std::optional<AttachmentState> attachmentState;
         bool toolExpanded = false;
         int availableWidth = 0;
+        // Composer pixels are consumed once, outside the wire message.
+        QImage localImagePreview;
     };
     // Source workers prepare authorized local paths in source order. This is
     // an ordinary playback value, with no SDK IDs, tokens or download logic.
@@ -113,6 +116,8 @@ public:
     bool updateToolRun(const QVector<ConversationToolPresentation>& tools);
     QStringList toolPartIds() const;
     void setAvailableWidth(int width);
+    // Reveal the ordinary IM failure badge without replacing a provisional row.
+    void markDeliveryFailed();
     // Only plain incoming IM text is eligible. The stable outer row keeps
     // its measured slot, message ID, divider, and source-owned actions.
     bool parkTextBody(QWidget* pool);
@@ -169,6 +174,7 @@ private:
     Presentation presentation_;
     Actions actions_;
     QWidget* bubble_ = nullptr;
+    QHBoxLayout* bubbleRow_ = nullptr;
     MarkdownLabel* text_ = nullptr;
     QHBoxLayout* plainTextLayout_ = nullptr;
     QWidget* permissionHost_ = nullptr;

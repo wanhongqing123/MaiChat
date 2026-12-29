@@ -78,6 +78,10 @@ public:
         emitEvent(capabilities());
     }
     QList<QImage> submittedImages;
+    QString storedPath;
+    QString preparedImagePath(const std::string& id) const override {
+        return id == "fixture-image" ? storedPath : QString();
+    }
     void dispatchImages(MaiConversationCommand command, QList<QImage> images) override {
         submittedImages = std::move(images);
         dispatch(std::move(command));
@@ -121,6 +125,9 @@ private slots:
     void switchRejectsOldEventsAndRestoresItsOwnDraft();
     void queuedWorkerDeliveryCannotUseADeletedView();
     void questionKeepsItsOriginalChoiceAndCanRetryAfterFailure();
+    void captionedImagesKeepNewDraftAndScope();
+    void imageEchoBeforeReceipt_data();
+    void imageEchoBeforeReceipt();
     void pastedImageStaysInItsDraft();
     void firstImageOnlyAndFileSelection();
     void modelsCommandFollowsSelectedProvider();
@@ -1330,6 +1337,150 @@ void ConversationSourceViewTest::backgroundFailureDoesNotInterruptLiveAnswer() {
     QTRY_VERIFY(status->isVisible());
     QCOMPARE(editor->toPlainText(),QString("keep"));
 }
+void ConversationSourceViewTest::captionedImagesKeepNewDraftAndScope() {
+    auto source = std::make_shared<OwnedSource>();
+    ConversationSourceView view;
+    view.resize(760,740);
+    view.enableInlineImages();
+    view.setSource(source,{"maiagent","owner","one"});
+    view.show();
+    auto* editor = view.findChild<ComposerTextEdit*>("conversationSourceComposer");
+    auto* send = view.findChild<QPushButton*>("conversationSourceSend");
+    auto* strip = view.findChild<QScrollArea*>("creatorImageStrip");
+    QVERIFY(editor && send && strip);
+    QTemporaryDir dir;
+    source->storedPath = dir.filePath("one.png");
+    const auto other = dir.filePath("two.png");
+    QImage sample(70,45,QImage::Format_RGB32);
+    sample.fill(Qt::red);
+    QVERIFY(sample.save(source->storedPath));
+    sample.fill(Qt::green);
+    QVERIFY(sample.save(other));
+    view.appendFiles({source->storedPath,other});
+    QTRY_VERIFY(strip->isVisible() && send->isEnabled());
+    editor->setPlainText("两张图片");
+    QTest::keyClick(editor,Qt::Key_Return);
+    QCOMPARE(source->submittedImages.size(),2);
+    QCOMPARE(QString::fromStdString(std::get<MaiConversationSend>(source->commands.back().body).text),
+             QString("两张图片"));
+    QCOMPARE(sourceRows(view).size(),3);
+    QVERIFY(editor->toPlainText().isEmpty() && !strip->isVisible());
+    const auto request = source->commands.back().requestId;
+    // A new draft and its own pixels must not be merged into a failed batch.
+    view.appendFiles({other});
+    editor->setPlainText("下一条");
+    QTRY_VERIFY(strip->isVisible());
+    source->emitEvent(MaiConversationFailure{request,"send_failed",{}});
+    QTRY_VERIFY(send->isEnabled());
+    const auto failed = sourceRows(view);
+    QCOMPARE(failed.size(),3);
+    QVERIFY(!failed.first()->findChild<QLabel*>("messageStatusLabel"));
+    for (int i : {1,2}) {
+        auto* badge = failed.at(i)->findChild<QLabel*>("messageStatusLabel");
+        QVERIFY(badge && badge->isVisible() && badge->styleSheet().contains("#e53935"));
+        QVERIFY(!failed.at(i)->findChild<QLabel*>("messageImageLabel")->pixmap().isNull());
+    }
+    QCOMPARE(editor->toPlainText(),QString("下一条"));
+    QTest::keyClick(editor,Qt::Key_Return);
+    QCOMPARE(source->submittedImages.size(),1);
+    QCOMPARE(source->submittedImages.front().pixelColor(0,0), QColor(Qt::green));
+    const auto next = source->commands.back().requestId;
+    auto otherSource = std::make_shared<OwnedSource>();
+    view.setSource(otherSource,{"maiagent","owner","two"});
+    source->emitEvent(MaiConversationInputReceipt{next,"stale"});
+    QCoreApplication::processEvents();
+    QVERIFY(sourceRows(view).isEmpty());
+    QVERIFY(!view.hasDraftText());
+    view.setSource(source,{"maiagent","owner","one"});
+    QTRY_VERIFY(strip->isVisible());
+    QCOMPARE(editor->toPlainText(),QString("下一条"));
+    QVERIFY(sourceRows(view).isEmpty());
+}
+
+void ConversationSourceViewTest::imageEchoBeforeReceipt_data() {
+    QTest::addColumn<QString>("backend");
+    for (const char* name : {"maiagent", "codex", "host-codex"})
+        QTest::newRow(name) << QString::fromLatin1(name);
+}
+
+void ConversationSourceViewTest::imageEchoBeforeReceipt() {
+    QFETCH(QString, backend);
+    QTemporaryDir dir;
+    auto source = std::make_shared<OwnedSource>();
+    source->storedPath = dir.filePath("sample.png");
+    QImage sample(960,540,QImage::Format_RGB32);
+    sample.fill(QColor("#3899aa"));
+    QVERIFY(sample.save(source->storedPath));
+    ConversationSourceView view;
+    view.resize(820,600);
+    view.enableInlineImages();
+    view.setSource(source,{backend.toStdString(),"owner","thread"});
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    auto* editor = view.findChild<ComposerTextEdit*>("conversationSourceComposer");
+    auto* send = view.findChild<QPushButton*>("conversationSourceSend");
+    auto* strip = view.findChild<QScrollArea*>("creatorImageStrip");
+    QVERIFY(editor && send && strip);
+    auto capture = [&](QString phase) {
+        const auto base = qEnvironmentVariable("MAICHAT_CREATOR_ECHO");
+        if (!base.isEmpty()) QVERIFY(view.grab().save(base+"/"+backend+"-"+phase+".png"));
+    };
+    view.appendFiles({source->storedPath});
+    QTRY_VERIFY(strip->isVisible() && send->isEnabled());
+    QTest::keyClick(editor,Qt::Key_Return);
+    QCOMPARE(source->commands.size(),1u);
+    QCOMPARE(source->submittedImages.size(),1);
+    QVERIFY(std::get<MaiConversationSend>(source->commands.back().body).text.empty());
+    // The source intentionally sends neither a body nor a receipt yet.
+    QCoreApplication::processEvents();
+    capture("pending");
+    QCOMPARE(sourceRows(view).size(),1);
+    auto* preview = sourceRows(view).first();
+    auto* image = preview->findChild<QLabel*>("messageImageLabel");
+    QVERIFY(image && !image->pixmap().isNull());
+    QVERIFY(!strip->isVisible());
+    QVERIFY(!preview->findChild<QLabel*>("messageStatusLabel"));
+    const auto request = source->commands.back().requestId;
+    source->emitEvent(MaiConversationFailure{"other","send_failed",{}});
+    QCoreApplication::processEvents();
+    QVERIFY(!preview->findChild<QLabel*>("messageStatusLabel"));
+    source->emitEvent(MaiConversationFailure{request,"image_unavailable",{}});
+    QTRY_VERIFY(strip->isVisible() && send->isEnabled());
+    QCOMPARE(sourceRows(view).size(),1);
+    QCOMPARE(sourceRows(view).first(),preview);
+    QTRY_VERIFY(preview->findChild<QLabel*>("messageStatusLabel"));
+    QVERIFY(!image->pixmap().isNull());
+    capture("failed");
+    QTest::keyClick(editor,Qt::Key_Return);
+    QCOMPARE(source->commands.size(),2u);
+    QCOMPARE(sourceRows(view).size(),1);
+    const auto retry = source->commands.back().requestId;
+    QVERIFY(retry != request);
+    editor->setPlainText("下一条");
+    source->emitEvent(MaiConversationInputReceipt{retry,"stored"});
+    QCoreApplication::processEvents();
+    QCOMPARE(sourceRows(view).size(),1);
+    MaiConversationMessage confirmed;
+    confirmed.id = "stored";
+    confirmed.role = MaiConversationRole::User;
+    confirmed.direction = MaiConversationDirection::Outgoing;
+    confirmed.delivery = MaiConversationDelivery::Sent;
+    MaiConversationPart part;
+    part.id = "image";
+    part.kind = MaiConversationPartKind::Image;
+    part.attachmentId = "fixture-image";
+    confirmed.parts.push_back(part);
+    source->emitEvent(confirmed);
+    QTRY_COMPARE(sourceRows(view).first()->logicalMessageId(),QString("stored"));
+    QCOMPARE(sourceRows(view).size(),1);
+    QVERIFY(!sourceRows(view).first()->findChild<QLabel*>("messageStatusLabel"));
+    QCOMPARE(editor->toPlainText(),QString("下一条"));
+    auto* ready = sourceRows(view).first()->findChild<QLabel*>("messageImageLabel");
+    QVERIFY(ready);
+    QTRY_VERIFY(!ready->pixmap().isNull());
+    capture("sent");
+}
+
 void ConversationSourceViewTest::pastedImageStaysInItsDraft() {
     if (QGuiApplication::platformName() != "offscreen") QSKIP("Uses isolated clipboard");
     auto source = std::make_shared<OwnedSource>();
