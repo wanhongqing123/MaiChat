@@ -41,7 +41,7 @@ class StudioSessions final : public QObject {
     // Present a shortcut to the original room, not another conversation store.
     struct Recent {
         QString device, key, title, preview, platform;
-        int number = 0, unread = 0;
+        int unread = 0;
         qint64 time = 0;
     };
     QList<Recent> recent() const;
@@ -52,7 +52,6 @@ class StudioSessions final : public QObject {
     struct Friend {
         QString device, im, name, platform;
         int unread = 0;
-        int avatarNumber = 0;
     };
     QList<Friend> friends(const QString& nickname) const;
     QString friendName(const QString& device, const QString& nickname) const;

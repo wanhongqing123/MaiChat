@@ -221,7 +221,6 @@ constexpr int IsChatGroupRole = Qt::UserRole + 12;
 // Studio devices appear in both contacts and recent conversations. Match by device, never by name.
 constexpr int StudioDeviceRole = Qt::UserRole + 13;
 constexpr int StudioPlatformRole = Qt::UserRole + 14;
-constexpr int StudioNumberRole = Qt::UserRole + 15;
 // 结果太多时列表本身就没用了，截断并提示收窄关键词。
 constexpr int MaxGlobalSearchResults = 60;
 // 导航栏与会话栏头部的图标统一用这个尺寸：混用会让一列图标看起来大小不一。
@@ -673,7 +672,7 @@ private:
   const UnreadBadge badge_;
 };
 
-static void drawStudioAvatar(QPainter*, const QRect&, const QString&, int);
+static void drawStudioAvatar(QPainter*, const QRect&, const QString&);
 
 class ConversationListDelegate final : public QStyledItemDelegate {
 public:
@@ -712,8 +711,7 @@ public:
                            rowRect.top() + UiZoom::s(10), UiZoom::s(40),
                            UiZoom::s(40));
     if (index.data(StudioDeviceRole).isValid()) {
-      drawStudioAvatar(painter, avatarRect, index.data(StudioPlatformRole).toString(),
-                       index.data(StudioNumberRole).toInt());
+      drawStudioAvatar(painter, avatarRect, index.data(StudioPlatformRole).toString());
     } else if (index.data(IsChatGroupRole).toBool()) {
       painter->setPen(Qt::NoPen);
       painter->setBrush(UiPalette::resolveColor(QColor(QStringLiteral("#f0f0f0"))));
@@ -820,9 +818,9 @@ private:
   const MaiStudioSessionColors colors_;
 };
 
-// Studio computers use the authenticated platform rather than the ordinary
-// avatar atlas. Keep the number on the icon, away from the red unread count.
-static void drawStudioAvatar(QPainter *painter, const QRect &rect, const QString &platform, int number) {
+// Contacts and recent rooms share one centered logo per platform. The
+// device name distinguishes installations and unread counts have their own badge.
+static void drawStudioAvatar(QPainter *painter, const QRect &rect, const QString &platform) {
   const bool mac = platform == "mac" || platform == "macos";
   const bool windows = platform == "windows";
   const QColor light(mac ? "#666e82" : windows ? "#17abff" : "#1aae96");
@@ -836,15 +834,11 @@ static void drawStudioAvatar(QPainter *painter, const QRect &rect, const QString
   fill.setColorAt(1, dark);
   painter->setBrush(fill);
   painter->drawRoundedRect(QRectF(0, 0, 40, 40), 10, 10);
-  painter->save();
-  const qreal center = number ? 18 : 20;
-  painter->translate(center, center);
+  painter->translate(20, 20);
   painter->setBrush(Qt::white);
   if (mac) {
     // Use vector paths on both desktop hosts, including Windows where
     // platform-specific Apple font characters are not generally available.
-    const qreal scale = number ? 22.0 / 24 : 1.0;
-    painter->scale(scale, scale);
     QPainterPath mark;
     mark.moveTo(0, -6.3);
     mark.cubicTo(-0.4, -9.1, 2.2, -11.8, 5.0, -12);
@@ -859,7 +853,7 @@ static void drawStudioAvatar(QPainter *painter, const QRect &rect, const QString
     mark.cubicTo(5.6, -7.8, 2.3, -5.0, 0, -4.9);
     painter->drawPath(mark);
   } else if (windows) {
-    const int side = number ? 9 : 10;
+    constexpr int side = 10;
     for (int x : {-side - 1, 1})
       for (int y : {-side - 1, 1})
         painter->drawRect(QRectF(x, y, side, side));
@@ -869,23 +863,6 @@ static void drawStudioAvatar(QPainter *painter, const QRect &rect, const QString
     painter->drawRoundedRect(QRectF(-11, -9, 22, 15), 2, 2);
     painter->drawLine(0, 6, 0, 10);
     painter->drawLine(-5, 10, 5, 10);
-  }
-  painter->restore();
-  if (number > 0) {
-    const auto text = QString::number(number);
-    auto font = painter->font();
-    font.setPixelSize(11);
-    font.setBold(true);
-    painter->setFont(font);
-    const int width = qMax(16, QFontMetrics(font).horizontalAdvance(text) + 6);
-    const QRectF badge(42 - width, 26, width, 16);
-    auto border = dark;
-    border.setAlphaF(0.38);
-    painter->setPen(QPen(border, 1));
-    painter->setBrush(Qt::white);
-    painter->drawRoundedRect(badge, 8, 8);
-    painter->setPen(dark);
-    painter->drawText(badge, Qt::AlignCenter, text);
   }
   painter->restore();
 }
@@ -922,8 +899,7 @@ public:
                            rowRect.top() + UiZoom::s(7), UiZoom::s(36),
                            UiZoom::s(36));
     if (index.data(StudioDeviceRole).isValid()) {
-      drawStudioAvatar(painter, avatarRect, index.data(StudioPlatformRole).toString(),
-                       index.data(StudioNumberRole).toInt());
+      drawStudioAvatar(painter, avatarRect, index.data(StudioPlatformRole).toString());
     } else if (!drawRemoteAvatar(painter, avatarRect, avatarUrl, UiZoom::s(8),
                                  const_cast<QWidget *>(option.widget))) {
       const qreal dpr =
@@ -4552,7 +4528,6 @@ void MainWindow::refreshContacts() {
     int unread;
     bool group = false;
     QString avatar, device, platform;
-    int number = 0;
   };
   QList<Summary> rows;
   for (const auto& contact : app_.chatState().contacts()) {
@@ -4561,7 +4536,7 @@ void MainWindow::refreshContacts() {
     rows.append({QStringLiteral("peer:") + contact.userId, contact.userId,
         contact.displayName.isEmpty() ? contact.userId : contact.displayName,
         latestMessageText(last), latestMessageTime(last), last ? last->createdAtMillis : 0,
-        app_.chatState().unreadCount(contact.userId), false, contact.avatarUrl, {}, {}, 0});
+        app_.chatState().unreadCount(contact.userId), false, contact.avatarUrl, {}, {}});
   }
   const auto clockText = [](qint64 at) {
     return at > 0 ? QDateTime::fromMSecsSinceEpoch(at).toString(QStringLiteral("HH:mm")) : QString();
@@ -4572,11 +4547,11 @@ void MainWindow::refreshContacts() {
     rows.append({QStringLiteral("group:") + group.groupId, group.groupId, group.name,
         group.pendingActivation ? QStringLiteral("群已创建，请发一条消息激活") : latest.text,
         clockText(latest.createdAtMillis), latest.createdAtMillis, app_.groupUnreadCount(group.groupId),
-        true, {}, {}, {}, 0});
+        true, {}, {}, {}});
   }
   for (const auto& recent : studio_->recent()) {
     rows.append({QStringLiteral("studio:") + recent.key, recent.key, recent.title, recent.preview,
-        clockText(recent.time), recent.time, recent.unread, false, {}, recent.device, recent.platform, recent.number});
+        clockText(recent.time), recent.time, recent.unread, false, {}, recent.device, recent.platform});
   }
   const auto roomKey = [](const Summary& row) {
     return (row.group ? QStringLiteral("group:") : QStringLiteral("direct:")) + row.id;
@@ -4602,7 +4577,6 @@ void MainWindow::refreshContacts() {
     if (!row.device.isEmpty()) {
       item->setData(StudioDeviceRole, row.device);
       item->setData(StudioPlatformRole, row.platform);
-      item->setData(StudioNumberRole, row.number);
       item->setData(Qt::AccessibleTextRole, row.title + " " + row.preview);
       if (studioMode_ && studioFromRecent_ && row.id == studio_->selected()) selectedItem = item;
     } else if (!studioMode_ && (row.group ? row.id == activeGroupId_ :
@@ -4891,7 +4865,6 @@ void MainWindow::refreshContactDirectory() {
     auto* item = makeContactItem(RemoteIMContact{friendRow.im, friendRow.name});
     item->setData(StudioDeviceRole, friendRow.device);
     item->setData(StudioPlatformRole, friendRow.platform);
-    item->setData(StudioNumberRole, friendRow.avatarNumber);
     item->setData(UnreadRole, friendRow.unread);
     item->setData(Qt::AccessibleTextRole, friendRow.name);
     contactsList_->addItem(item);

@@ -39,6 +39,7 @@
 #include <QScopeGuard>
 #include <QStyle>
 #include <QStyleOptionSlider>
+#include <QStyleOptionViewItem>
 #include <QLayout>
 #include <QLineEdit>
 #include <QPlainTextEdit>
@@ -1260,16 +1261,30 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         QTRY_VERIFY(directory->isVisible());
         QTRY_COMPARE(directory->count(),5);
         QVERIFY(!window.findChild<QPushButton*>("studioEntry"));
-        QMap<QString,int> numbers;
         QStringList order;
         for (const auto& f : studio->friends("小麦")) {
             order.append(f.device);
-            numbers.insert(f.device, f.avatarNumber);
             QVERIFY(f.name.startsWith("小麦 · "));
             QCOMPARE(f.platform, f.device.startsWith("mac") ? "mac" : "windows");
         }
         QCOMPARE(order, (QStringList{"mac1","mac2","win1","win2"}));
-        QCOMPARE(numbers, (QMap<QString,int>{{"win1",1},{"win2",2},{"mac1",1},{"mac2",2}}));
+        // Compare the avatar region painted by the real delegate at a fixed
+        // origin. Adding a second device must not number either platform logo.
+        auto avatar = [&](int row) {
+            QStyleOptionViewItem option;
+            option.initFrom(directory);
+            option.state &= ~QStyle::State_Selected;
+            option.rect = QRect(0, 0, UiZoom::s(320), UiZoom::s(54));
+            QImage pixels(UiZoom::s(52), option.rect.height(), QImage::Format_ARGB32_Premultiplied);
+            pixels.fill(Qt::transparent);
+            QPainter painter(&pixels);
+            directory->itemDelegate()->paint(&painter, option, directory->model()->index(row,0));
+            painter.end();
+            return pixels;
+        };
+        QVERIFY(avatar(0) != avatar(2));
+        QCOMPARE(avatar(0), avatar(1));
+        QCOMPARE(avatar(2), avatar(3));
         auto openFriend=[&](const QString& im) {
             QTRY_VERIFY(directory->isVisible());
             for (int row=0;row<directory->count();++row) {
@@ -1660,6 +1675,9 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
             if (conversations->item(n)->data(Qt::UserRole).toString() == recent.first().key)
                 shortcut = conversations->item(n);
         QVERIFY(shortcut);
+        // Retain the routing identity, with no old avatar ordinal on a recent row.
+        QCOMPARE(shortcut->data(Qt::UserRole + 13).toString(), recent.first().device);
+        QVERIFY(!shortcut->data(Qt::UserRole + 15).isValid());
         shot("recent");
         const auto beforeShortcut = fixture->last;
         QTest::mouseClick(conversations->viewport(), Qt::LeftButton, Qt::NoModifier,

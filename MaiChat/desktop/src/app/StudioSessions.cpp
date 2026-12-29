@@ -708,8 +708,8 @@ QList<StudioSessions::Friend> StudioSessions::friends(const QString& nickname) c
     QMap<QString, int> counts;
     for (const auto& room : rooms_)
         counts[room["device"].toString()] += room["unread"].toInt();
-    // Group by platform in installation ID order. A rename or roster refresh
-    // cannot reorder the numbers. A single computer needs no corner badge.
+    // Keep the directory ordered by platform and installation ID. Device
+    // identity and unread counts stay with the row, never with the logo.
     QMap<QString, QStringList> byPlatform;
     for (auto it = devices_.cbegin(); it != devices_.cend(); ++it) {
         if (!listed(it.key())) continue;
@@ -718,11 +718,8 @@ QList<StudioSessions::Friend> StudioSessions::friends(const QString& nickname) c
         byPlatform[platform].append(it.key());
     }
     for (auto group = byPlatform.cbegin(); group != byPlatform.cend(); ++group) {
-        int ordinal = 0;
-        for (const auto& id : group.value()) {
-            const int number = group->size() > 1 ? ++ordinal : 0;
-            result.append({id, devices_.value(id).im, friendName(id, nickname), group.key(), counts.value(id), number});
-        }
+        for (const auto& id : group.value())
+            result.append({id, devices_.value(id).im, friendName(id, nickname), group.key(), counts.value(id)});
     }
     return result;
 }
@@ -814,7 +811,7 @@ QList<StudioSessions::Recent> StudioSessions::recent() const {
         const auto last = latestLine(rows);
         const auto name = devices_.value(id).name;
         result.append({id, it.key(), displayTitle(room) + " · " + (name.isEmpty() ? device.platform : name),
-                       last.preview(), device.platform, device.avatarNumber, room["unread"].toInt(),
+                       last.preview(), device.platform, room["unread"].toInt(),
                        last.order.time});
     }
     return result;
