@@ -616,30 +616,62 @@ private:
   RemoteIMContact profile_;
 };
 
+// IM and the workstation directory use the same count, metrics and paint.
+// The badge has its own height even when the session has a second line.
+struct UnreadBadge {
+  QString text;
+  QFont font;
+  QSize size;
+
+  UnreadBadge(int count, QFont base)
+      : text(count > 99 ? QStringLiteral("99+") : QString::number(count)), font(base) {
+    font.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Metadata));
+    font.setBold(true);
+    const int height = UiZoom::s(18);
+    size = QSize(qMax(height, QFontMetrics(font).horizontalAdvance(text) + UiZoom::s(10)), height);
+  }
+
+  void paint(QPainter *painter, const QRect &rect) const {
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing);
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(UiPalette::resolveColor(QColor(QStringLiteral("#c62828"))));
+    painter->drawRoundedRect(rect, size.height() / 2.0, size.height() / 2.0);
+    painter->setFont(font);
+    painter->setPen(Qt::white);
+    painter->drawText(rect, Qt::AlignCenter, text);
+    painter->restore();
+  }
+};
+
 static void drawUnreadBadge(QPainter *painter, const QStyleOptionViewItem &option,
                             const QModelIndex &index, const QRect &rowRect, int top, QRect &label) {
-    const int unread = index.data(UnreadRole).toInt();
-    if (unread > 0) {
-      const QString badgeText =
-          unread > 99 ? QStringLiteral("99+") : QString::number(unread);
-      QFont badgeFont = option.font;
-      badgeFont.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Metadata));
-      badgeFont.setBold(true);
-      const int badgeHeight = UiZoom::s(18);
-      const int badgeWidth = qMax(
-          badgeHeight,
-          QFontMetrics(badgeFont).horizontalAdvance(badgeText) + UiZoom::s(10));
-      const QRect badgeRect(rowRect.right() - badgeWidth - UiZoom::s(10),
-                            top, badgeWidth, badgeHeight);
-      painter->setPen(Qt::NoPen);
-      painter->setBrush(UiPalette::resolveColor(QColor(QStringLiteral("#c62828"))));
-      painter->drawRoundedRect(badgeRect, badgeHeight / 2.0, badgeHeight / 2.0);
-      painter->setFont(badgeFont);
-      painter->setPen(Qt::white);
-      painter->drawText(badgeRect, Qt::AlignCenter, badgeText);
-      label.setRight(badgeRect.left() - UiZoom::s(8));
-    }
+  const int unread = index.data(UnreadRole).toInt();
+  if (unread <= 0) return;
+  const UnreadBadge badge(unread, option.font);
+  const QRect rect(QPoint(rowRect.right() - badge.size.width() - UiZoom::s(10), top), badge.size);
+  badge.paint(painter, rect);
+  label.setRight(rect.left() - UiZoom::s(8));
 }
+
+class StudioUnreadBadge final : public QLabel {
+public:
+  StudioUnreadBadge(int count, QWidget *parent) : QLabel(parent), badge_(count, parent->font()) {
+    setObjectName("studioUnreadBadge");
+    setText(badge_.text);
+    setAccessibleName(tr("%1 条未读消息").arg(count));
+    setFixedSize(badge_.size);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override {
+    QPainter painter(this);
+    badge_.paint(&painter, rect());
+  }
+
+private:
+  const UnreadBadge badge_;
+};
 
 static void drawStudioAvatar(QPainter*, const QRect&, const QString&, int);
 
@@ -9823,12 +9855,8 @@ void MainWindow::updateStudio() {
     addLabel(item.title,false);
     if (!item.detail.isEmpty()) addLabel(item.detail,true);
     line->addLayout(labels,1);
-    if (item.unread) {
-      auto* badge = new QLabel(QString::number(item.unread),content);
-      badge->setAlignment(Qt::AlignCenter);
-      badge->setStyleSheet("color:white;background:#e23b42;border-radius:10px;padding:2px 6px;");
-      line->addWidget(badge);
-    }
+    if (item.unread > 0)
+      line->addWidget(new StudioUnreadBadge(item.unread, content), 0, Qt::AlignVCenter);
     studioList_->setItemWidget(row,content);
     if (item.key==studio_->selected()) studioList_->setCurrentItem(row);
   }

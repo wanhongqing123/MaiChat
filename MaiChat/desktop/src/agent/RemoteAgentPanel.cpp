@@ -3497,8 +3497,8 @@ void RemoteAgentPanel::renderRows(const QList<QJsonObject>& ordered,
                         });
                         badge->setToolTip(tr("发送失败或未确认，点击取回草稿或按原请求重试"));
                         badge->setAccessibleName(badge->toolTip());
-                        UiZoom::setStyle(badge, QStringLiteral("QLabel#messageStatusLabel { color:white;"
-                                                              "background:#e53935; border-radius:8px; font-weight:bold; }"));
+                        // The shared message row owns failure styling. Only the
+                        // recovery action depends on this outbox request.
                     }
                 }
                 row->setProperty("sourceItemId", segment.id);

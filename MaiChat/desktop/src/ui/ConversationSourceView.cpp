@@ -248,10 +248,11 @@ struct ConversationSourceView::State {
     HistoryBatch history;
     std::vector<MaiConversationMessage> remainder;
     QString pendingDraft;
-    QString inputPreviewKey;
+    QStringList inputPreviewKeys, failedPreviewKeys, retryPreviewKeys;
+    quint64 retryImageRevision = 0;
     // A receipt can unlock the next send before the matching message is rendered.
     // Keep these rows scoped to the open page, outside history and sync.
-    QHash<QString, QString> receivedPreviews;
+    QHash<QString, QStringList> receivedPreviews;
     bool draftMode = false;
     QString firstText, firstModel;
     bool composing = false;
@@ -275,7 +276,7 @@ struct ConversationSourceView::State {
     int loadingFiles = 0;
     quint64 composerGeneration = 0;
     quint64 imageRevision = 0, submittedRevision = 0;
-    QList<qint64> sentImages;
+    QList<QImage> sentImages;
     bool firstSubmission = false;
 };
 ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent), state_(std::make_unique<State>()) {
@@ -800,10 +801,10 @@ void ConversationSourceView::updateTurnNotice(const QString& failure) {
         });
     // A local preview counts for Stop once execution is confirmed, even if
     // the canonical row trails its receipt. Keep the footer on stored rows.
-    const auto preview = state_->inputPreviewKey.isEmpty()
-        ? state_->receivedPreviews.value(text(state_->promptRowId)) : state_->inputPreviewKey;
+    const auto previews = state_->inputPreviewKeys.isEmpty()
+        ? state_->receivedPreviews.value(text(state_->promptRowId)) : state_->inputPreviewKeys;
     const bool stopping = state_->source && state_->capabilities.interrupt && state_->running &&
-        (hasBody || (!preview.isEmpty() && state_->rows.value(preview)) ||
+        (hasBody || (!previews.isEmpty() && state_->rows.value(previews.first())) ||
          !state_->prompts.isEmpty() || !state_->approvalRows.isEmpty());
     state_->stop->setEnabled(stopping);
     const bool connector = state_->scope.identity.backendId == "host-codex";
@@ -901,7 +902,7 @@ void ConversationSourceView::applyActivity(const MaiConversationActivity& activi
 }
 void ConversationSourceView::removeMessage(const std::string& id) {
     state_->liveMessages.insert(id);
-    if (!state_->receivedPreviews.isEmpty()) removePreviewRow(state_->receivedPreviews.take(text(id)));
+    if (!state_->receivedPreviews.isEmpty()) removePreviewRows(state_->receivedPreviews.take(text(id)));
     const auto found = state_->messages.find(id);
     if (found == state_->messages.end()) return;
     for (const auto& part : found->second.parts) {
@@ -1101,7 +1102,10 @@ void ConversationSourceView::detachSource() {
 }
 void ConversationSourceView::closeBinding() {
     clearInputPreview();
-    for (const auto& key : std::as_const(state_->receivedPreviews)) removePreviewRow(key);
+    for (const auto& keys : std::as_const(state_->receivedPreviews)) removePreviewRows(keys);
+    removePreviewRows(state_->failedPreviewKeys);
+    state_->failedPreviewKeys.clear();
+    state_->retryPreviewKeys.clear();
     state_->receivedPreviews.clear();
     ++state_->composerGeneration;
     // Invalidate list replies before switching owners or closing a task editor.
@@ -1422,60 +1426,92 @@ std::string ConversationSourceView::dispatch(MaiConversationCommandBody body) {
 // session synchronizer or other viewers. Only the host owns message identity.
 void ConversationSourceView::showInputPreview() {
     const auto& backend = state_->scope.identity.backendId;
-    if (backend != "codex" && backend != "host-codex") return;
+    if (state_->sentImages.isEmpty() && backend != "codex" && backend != "host-codex") return;
+    // Only a retry of the restored image selection replaces the failed rows.
+    // A fresh paste or an unrelated draft must not adopt the previous request.
+    if (!state_->retryPreviewKeys.isEmpty() && state_->retryImageRevision == state_->imageRevision) {
+        removePreviewRows(state_->retryPreviewKeys);
+        for (const auto& key : std::as_const(state_->retryPreviewKeys)) state_->failedPreviewKeys.removeAll(key);
+    }
+    state_->retryPreviewKeys.clear();
     MaiConversationMessage message;
     message.id = "sending/" + state_->pendingInput;
     message.role = MaiConversationRole::User;
     message.direction = MaiConversationDirection::Outgoing;
     message.delivery = MaiConversationDelivery::Sending;
-    QString preview = state_->pendingDraft;
-    if (!state_->sentImages.isEmpty())
-        preview.prepend(tr("[图片 × %1] ").arg(state_->sentImages.size()));
-    message.parts.push_back({"preview", MaiConversationPartKind::Text, bytes(preview)});
-    // Use the normal timestamp while delivery is tracked internally. The
-    // confirmed row will supply its own time and message identity.
-    auto presentation = conversationProtocolPresentation(message, &message.parts.front(), {},
-        QDateTime::currentDateTime().toString(QStringLiteral("HH:mm")));
-    presentation.availableWidth =
-        qMax(1, state_->timeline->viewport()->width() - 2 * ConversationMessageView::timelineHorizontalInset());
-    auto* row = new ConversationMessageView(std::move(presentation), {}, state_->timeline->viewport());
-    state_->inputPreviewKey = rowKey(message.id, "preview");
-    state_->rows.insert(state_->inputPreviewKey, row);
-    state_->timeline->addWidget(state_->inputPreviewKey, row);
-    if (state_->turnNotice)
-        state_->timeline->moveItemBefore(state_->inputPreviewKey, "creator-turn-notice");
+    const auto stamp = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm"));
+    auto append = [&](MaiConversationPart part, const QImage& pixels, bool last) {
+        RemoteIMMessage media;
+        media.hasImage = !pixels.isNull();
+        auto presentation = conversationProtocolPresentation(message, &part, std::move(media), last ? stamp : QString());
+        presentation.localImagePreview = pixels;
+        presentation.availableWidth =
+            qMax(1, state_->timeline->viewport()->width() - 2 * ConversationMessageView::timelineHorizontalInset());
+        auto* row = new ConversationMessageView(std::move(presentation), {}, state_->timeline->viewport());
+        const auto key = rowKey(message.id, part.id);
+        state_->inputPreviewKeys.append(key);
+        state_->rows.insert(key, row);
+        state_->timeline->addWidget(key, row);
+        if (state_->turnNotice) state_->timeline->moveItemBefore(key, "creator-turn-notice");
+    };
+    if (!state_->pendingDraft.trimmed().isEmpty())
+        append({"preview", MaiConversationPartKind::Text, bytes(state_->pendingDraft)}, {}, state_->sentImages.isEmpty());
+    for (qsizetype i = 0; i < state_->sentImages.size(); ++i)
+        append({"image-" + std::to_string(i), MaiConversationPartKind::Image, {}}, state_->sentImages.at(i),
+               i + 1 == state_->sentImages.size());
     state_->timeline->scrollToBottom();
-    // The submitted text remains recoverable in pendingDraft, while the
-    // composer is immediately available for the next, independent draft.
     state_->editor->clear();
+    if (!state_->sentImages.isEmpty()) refreshImages();
 }
 
-void ConversationSourceView::clearInputPreview(const std::string& confirmedId) {
-    if (state_->inputPreviewKey.isEmpty()) return;
-    const auto key = std::exchange(state_->inputPreviewKey, {});
+void ConversationSourceView::clearInputPreview(const std::string& confirmedId, bool failed) {
+    if (state_->inputPreviewKeys.isEmpty()) return;
+    const auto keys = std::exchange(state_->inputPreviewKeys, {});
+    auto images = std::exchange(state_->sentImages, {});
     if (!confirmedId.empty()) {
-        // Embedded Codex sends the receipt first. The connector usually sends
-        // the body first. Never deduplicate by text or by the running turn.
+        // Receipts and bodies can arrive in either order. Match only the
+        // backend message ID, never a caption or the currently running turn.
         const auto id = text(confirmedId);
-        removePreviewRow(state_->receivedPreviews.take(id));
+        removePreviewRows(state_->receivedPreviews.take(id));
         if (!state_->messages.count(confirmedId) && !state_->liveMessages.count(confirmedId)) {
-            state_->receivedPreviews.insert(id, key);
+            state_->receivedPreviews.insert(id, keys);
             return;
         }
-    } else if (!state_->pendingDraft.isEmpty()) {
-        if (state_->prompts.isEmpty()) {
-            if (state_->editor->toPlainText().isEmpty()) state_->editor->setPlainText(state_->pendingDraft);
-        } else if (state_->savedDraft.isEmpty()) {
-            state_->savedDraft = state_->pendingDraft;
+    } else {
+        const bool canRestore = state_->images.isEmpty() && !state_->loadingFiles &&
+            (state_->prompts.isEmpty() ? state_->editor->toPlainText().isEmpty() : state_->savedDraft.isEmpty());
+        if (canRestore || images.isEmpty()) {
+            if (state_->prompts.isEmpty()) {
+                if (state_->editor->toPlainText().isEmpty()) state_->editor->setPlainText(state_->pendingDraft);
+            } else if (state_->savedDraft.isEmpty()) state_->savedDraft = state_->pendingDraft;
+        }
+        if (!images.isEmpty()) {
+            if (failed) {
+                // Mark each failed image on its existing row, never the caption.
+                for (qsizetype i = keys.size() - images.size(); i < keys.size(); ++i)
+                    if (auto row = state_->rows.value(keys.at(i))) row->markDeliveryFailed();
+                state_->failedPreviewKeys.append(keys);
+            }
+            if (canRestore) {
+                state_->images = std::move(images);
+                ++state_->imageRevision;
+                if (failed) {
+                    state_->retryPreviewKeys = keys;
+                    state_->retryImageRevision = state_->imageRevision;
+                }
+                refreshImages();
+            }
+            if (failed) return;
         }
     }
-    removePreviewRow(key);
+    removePreviewRows(keys);
 }
 
-void ConversationSourceView::removePreviewRow(const QString& key) {
-    if (key.isEmpty()) return;
-    if (auto row = state_->rows.take(key)) row->hide();
-    state_->timeline->removeItem(key);
+void ConversationSourceView::removePreviewRows(const QStringList& keys) {
+    for (const auto& key : keys) {
+        if (auto row = state_->rows.take(key)) row->hide();
+        state_->timeline->removeItem(key);
+    }
 }
 
 void ConversationSourceView::sendText() {
@@ -1517,8 +1553,9 @@ void ConversationSourceView::sendText() {
     state_->pendingInputTurn.clear();
     state_->terminalBeforeBinding.clear();
     state_->pendingDraft = value;
-    state_->sentImages.clear();
-    for (const auto& image : std::as_const(state_->images)) state_->sentImages.append(image.cacheKey());
+    // Transfer this selection once. A later paste belongs to the next input,
+    // even when it has identical pixels and the same QImage cache key.
+    state_->sentImages = std::exchange(state_->images, {});
     if (!state_->running) {
         state_->taskStarted = QDateTime::currentMSecsSinceEpoch();
     }
@@ -1534,8 +1571,8 @@ void ConversationSourceView::sendText() {
     // Images travel separately. Neither the model nor persisted user text
     // should receive a UI-generated image count or a private filename.
     MaiConversationCommand command{state_->scope,state_->pendingInput,MaiConversationSend{bytes(value),{}, {}}};
-    if (state_->images.isEmpty()) state_->source->dispatch(std::move(command));
-    else if (receiver) receiver->dispatchImages(std::move(command),state_->images);
+    if (state_->sentImages.isEmpty()) state_->source->dispatch(std::move(command));
+    else if (receiver) receiver->dispatchImages(std::move(command),state_->sentImages);
     else {
         // Encode an immutable copy off the UI thread. A late result cannot
         // consume the next draft or reach a different conversation.
@@ -1548,7 +1585,7 @@ void ConversationSourceView::sendText() {
                 state_->pendingInput != command.requestId) return;
             auto images = watcher->future().takeResult();
             if (images.empty()) {
-                clearInputPreview();
+                clearInputPreview({}, true);
                 state_->pendingInput.clear();
                 refreshComposer();
                 updateTurnNotice();
@@ -1557,7 +1594,7 @@ void ConversationSourceView::sendText() {
             std::get<MaiConversationSend>(command.body).attachmentIds = std::move(images);
             state_->source->dispatch(std::move(command));
         });
-        watcher->setFuture(QtConcurrent::run([images = state_->images] {
+        watcher->setFuture(QtConcurrent::run([images = state_->sentImages] {
             Images urls;
             for (const auto& image : images) {
                 QBuffer buffer;
@@ -1666,7 +1703,7 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
             if (!deferred) state_->order.insert(insertion, key);
             state_->timeline->addWidget(key, row);
             if (!state_->receivedPreviews.isEmpty())
-                removePreviewRow(state_->receivedPreviews.take(text(message.id)));
+                removePreviewRows(state_->receivedPreviews.take(text(message.id)));
             // Keep one running row after streamed text and tool groups. Do
             // not recreate the spinner or force the user back to the bottom.
             if (state_->turnNotice)
@@ -2504,22 +2541,12 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         return;
     } else if (const auto* receipt = std::get_if<MaiConversationInputReceipt>(&event.body)) {
         if (!state_->pendingInput.empty() && receipt->requestId == state_->pendingInput) {
-            if (!state_->inputPreviewKey.isEmpty()) {
+            if (!state_->inputPreviewKeys.isEmpty()) {
                 // Even an identical string typed again is a new draft.
                 clearInputPreview(receipt->messageId);
             } else if (state_->prompts.isEmpty()) {
                 if (state_->editor->toPlainText() == state_->pendingDraft) state_->editor->clear();
             } else if (state_->savedDraft == state_->pendingDraft) state_->savedDraft.clear();
-            // A new paste while waiting for the receipt belongs to the next
-            // draft. Remove only the images included in this submission.
-            if (!state_->sentImages.isEmpty()) {
-                state_->images.removeIf([this](const QImage& image) {
-                    return state_->sentImages.removeOne(image.cacheKey());
-                });
-                state_->sentImages.clear();
-                ++state_->imageRevision;
-                refreshImages();
-            }
             state_->promptRowId = receipt->messageId;
             state_->pendingInput.clear();
             state_->status->clear();
@@ -2639,7 +2666,7 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         const bool inputFailed = !request.empty() && request == state_->pendingInput;
         if (inputFailed) {
             state_->awaitingPromptRow = false;
-            clearInputPreview();
+            clearInputPreview({}, true);
             state_->pendingInput.clear();
             refreshComposer();
         }
