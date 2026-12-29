@@ -497,7 +497,10 @@ private struct OwnedPanLabel: View {
 // The real composer, overlay and message renderer run without opening a mic,
 // requesting speech permission, sending IM or reading any account data.
 enum VoiceHoldFixture {
-    static var enabled: Bool { ProcessInfo.processInfo.arguments.contains("--im-voice-hold-ui-test") }
+    static var enabled: Bool {
+        let args = ProcessInfo.processInfo.arguments
+        return args.contains("--im-voice-hold-ui-test") || args.contains("--owned-voice-connector")
+    }
     static let levels: [CGFloat] = [0.14, 0.26, 0.38, 0.86, 0.52, 0.21, 0.12, 0.69, 0.55, 0.24]
     // Test a full minute without a real login, cloud transfer or microphone.
     // A second POST, wrong target or missing audio makes the gesture test fail.
