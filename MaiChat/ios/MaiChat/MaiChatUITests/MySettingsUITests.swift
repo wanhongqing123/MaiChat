@@ -960,6 +960,30 @@ final class MySettingsUITests: XCTestCase {
         }
     }
 
+    @MainActor func testStudioFollowUpKeepsEarlierTaskVisible() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test", "--owned-studio-contacts",
+                               "--compare-im-progress", "--studio-follow-up", "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        for key in ["好友列表", "studio-friend-fixture-mac", "studio-session-MaiChat"] {
+            let row = app.descendants(matching: .any)[key].firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 8))
+            row.tap()
+        }
+        func line(_ text: String) -> XCUIElement {
+            app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+        }
+        let input = line("补充要求"), step = line("较早任务的新进度"), activity = line("正在执行")
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        XCTAssertTrue(step.waitForExistence(timeout: 8))
+        XCTAssertGreaterThan(step.frame.minY, input.frame.maxY)
+        capture(app, "studio-follow-up")
+        XCTAssertTrue(activity.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(activity.frame.minY, step.frame.maxY)
+    }
+
     @MainActor func testStudioComposerFromContactsOwnsBottomEdge() {
         continueAfterFailure = false
         let app = XCUIApplication()

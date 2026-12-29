@@ -618,6 +618,14 @@ enum StudioContactUITest {
             inbox.receive(login: "human", sender: device.imUserId, frame: .init(ns: StudioSessionFrame.namespace,
                 v: 1, id: "live", kind: "progress", from: message.to, to: .init(device: "owner", session: "inbox"),
                 text: #"{"state":"running"}"#, replyTo: message.id))
+            if ProcessInfo.processInfo.arguments.contains("--studio-follow-up") {
+                // A follow-up is awaiting a receipt when the first task reports another step.
+                _ = inbox.mirror(.input(device: device.id, session: "MaiChat", text: "补充要求"), file: nil)
+                let step = #"{"messageVersion":1,"sessionId":"MaiChat","turnId":"\#(message.id)","role":"assistant","id":"note","seq":1,"created":0,"completed":0,"active":false,"parts":[{"kind":"text","text":"较早任务的新进度","id":"note","created":0}]}"#
+                inbox.receive(login: "human", sender: device.imUserId, frame: .init(ns: StudioSessionFrame.namespace,
+                    v: 1, id: "progress-after-input", kind: "progress", from: message.to, to: .init(device: "owner", session: "inbox"),
+                    text: step, replyTo: message.id))
+            }
             return
         }
         if ProcessInfo.processInfo.arguments.contains("--studio-directory-test") {

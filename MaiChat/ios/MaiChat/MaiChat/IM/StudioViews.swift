@@ -409,7 +409,7 @@ private struct StudioConversationView: View {
 
     // Standard IM uses stable row IDs for selection, scroll anchoring and
     // previews. Each attachment and final response gets its own identity.
-    private var messages: [RemoteIMMessage] {
+    private func messages(for turns: [StudioInbox.Turn]) -> [RemoteIMMessage] {
         var rows: [RemoteIMMessage] = []
         func append(_ id: UUID, _ text: String, _ date: Date, _ file: StudioFile?, out: Bool = false,
                     card: String? = nil) {
@@ -434,7 +434,7 @@ private struct StudioConversationView: View {
                               toolCard: card.flatMap { RemoteIMToolCard(canonicalJSON: $0) },
                               direction: out ? .outgoing : .incoming, status: out ? .sent : .received, createdAt: date))
         }
-        for turn in inbox.displayTurns[address] ?? [] {
+        for turn in turns {
             if !turn.standalone {
                 // Protocol instructions and task status are not user text.
                 // Also project previously persisted voice turns as plain audio.
@@ -458,22 +458,25 @@ private struct StudioConversationView: View {
 
     // Studio owns task state and timestamps only. The shared IM timeline
     // places and animates the activity immediately after the latest message.
-    private var pendingTurn: StudioInbox.Turn? {
-        guard online else { return nil }
-        return inbox.turns[address]?.last { !$0.standalone && $0.archived != true && $0.response == nil }
-    }
-
-    private var activity: RemoteIMActivitySignal? {
-        guard let turn = pendingTurn, ["已接收", "执行中"].contains(turn.status) else { return nil }
+    private func activity(for turn: StudioInbox.Turn?) -> RemoteIMActivitySignal? {
+        guard let turn else { return nil }
+        let waiting = turn.status == "请在电脑上审批" || turn.status == "请在电脑上回答"
         return RemoteIMActivitySignal(activityID: turn.localID.uuidString,
-            kind: turn.usingTool == true ? .machineTool : .machineWorking, active: true, ttlMilliseconds: 30000,
+            kind: waiting ? .machineWaiting : (turn.usingTool == true ? .machineTool : .machineWorking),
+            active: true, ttlMilliseconds: 30000,
             startedAtMilliseconds: Int64((turn.phaseStarted ?? turn.date).timeIntervalSince1970 * 1000),
             taskStartedAtMilliseconds: Int64(turn.date.timeIntervalSince1970 * 1000))
     }
 
     var body: some View {
-        StudioIMDetail(peer: "studio/" + address.device + "/" + address.session, messages: messages,
-                       deliveredAt: deliveredAt, activity: activity, draft: input, panel: $showingPanel,
+        // Use the same merged snapshot for rows and progress. A follow-up
+        // awaiting receipt must not hide a previous task. A recovered final
+        // must stop it even if the live result was missed.
+        let turns = inbox.displayTurns[address] ?? []
+        let pending = online ? turns.filter { !$0.standalone && $0.archived != true && $0.response == nil } : []
+        let active = pending.last { ["已接收", "执行中", "请在电脑上审批", "请在电脑上回答"].contains($0.status) }
+        StudioIMDetail(peer: "studio/" + address.device + "/" + address.session, messages: messages(for: turns),
+                       deliveredAt: deliveredAt, activity: activity(for: active), draft: input, panel: $showingPanel,
                        actions: StudioComposerActions(
                         voice: sendVoice, submit: send, changed: saveDraft,
                         photo: { choosingPhoto = true }, file: { choosingFile = true },
@@ -499,7 +502,7 @@ private struct StudioConversationView: View {
                     } else {
                         Text("当前为本机历史，MaiStudio 登录后可发送。").font(AppTypography.metadata)
                     }
-                } else if let pending = pendingTurn,
+                } else if let pending = pending.last,
                           ["未确认送达", "请在电脑上审批", "请在电脑上回答"].contains(pending.status) {
                     Text(pending.status).font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
                 }
