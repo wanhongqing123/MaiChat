@@ -267,13 +267,16 @@ public:
                 if (rc!=SQLITE_ROW && rc!=SQLITE_DONE) return -1;
                 const bool known=rc==SQLITE_ROW;
                 const auto previous=known?sqlite3_column_int64(old.get(),0):0;
-                if (revision && previous>=revision) return 0;
+                // Cloud history fills missing rows only. Never restore a
+                // tombstone or count a historical answer as a new alert.
+                const bool archive=delivery.value("archive",false);
+                if ((archive && known) || (revision && previous>=revision)) return 0;
                 const bool done=known && sqlite3_column_int(old.get(),1);
                 const bool pending=known && sqlite3_column_int(old.get(),2);
                 auto put=prepare("INSERT OR REPLACE INTO session_seen VALUES(?,?,?,?,?)",scope,id);
                 if (!put || sqlite3_bind_int64(put.get(),3,revision?revision:previous)!=SQLITE_OK ||
                     sqlite3_bind_int(put.get(),4,done||finished||removed)!=SQLITE_OK ||
-                    sqlite3_bind_int(put.get(),5,!removed && !visible && (pending || (finished && !done)))!=SQLITE_OK ||
+                    sqlite3_bind_int(put.get(),5,!archive && !removed && !visible && (pending || (finished && !done)))!=SQLITE_OK ||
                     sqlite3_step(put.get())!=SQLITE_DONE) return -1;
                 return 1;
             };

@@ -11,3 +11,8 @@ ConversationMessageView::Presentation conversationProtocolPresentation(const Mai
                                                                        const MaiConversationPart* fragment,
                                                                        RemoteIMMessage preparedMedia = {},
                                                                        const QString& timestamp = {});
+
+// IM, Studio and remote Agent rows retain one caption, even if the typed
+// attachment precedes it. Actions on a fragment target the logical message.
+ConversationMessageView::Presentation atomicConversationPresentation(
+    const RemoteIMMessage& message, const QString& timestamp, const QString& logicalId = {});

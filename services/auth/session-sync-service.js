@@ -394,6 +394,8 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
       observer.viewer=target;
       if (body.received!==undefined) return reply(200,queued);
     }
+    // Only a client with a local input cache can consume a compact live row.
+    if (body.local_inputs===1 && body.mailbox===1) observer.inputs??=new Map();
     // Continue receiving the remainder of a turn after switching tabs.
     observer.following.delete(id);
     observer.following.add(id);
@@ -419,7 +421,7 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
       return reply(200,{ok:true});
     }
     return reply(200,{ok:true,busy:!!row.busy,turnId:row.turn_id,
-      ...(queued?.receipts?.length?{mail:queued}:{}),
+      ...((queued?.receipts?.length || queued?.historyDone)?{mail:queued}:{}),
       ...(pendingControls.get(id)||{permissions:[],questions:[],questionMessages:[]})});
   }
   // A replay cannot publish controls, change busy state, allocate command
@@ -446,6 +448,59 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
       return reply(200,{ok:true});
     }
     return reply(409,{error:'Expired resume'});
+  }
+  // Match an authenticated command receipt, never a caption or the latest
+  // turn. Keep only a bounded fingerprint on the submitting connection.
+  const senderOf=db.prepare(`SELECT sender_slot,sender_login FROM maiim_session_receipts
+    WHERE account_id=? AND envelope_id=?`);
+  const inputDigest=(text,attachments)=>createHash('sha256')
+    .update(JSON.stringify([text??'',attachments?.map(a=>a.attachment_id)??[]])).digest('hex');
+  function trackInput(op,principal,body,result) {
+    if (result.statusCode!==200 || result.body.duplicate) return;
+    const {accountId,slot,loginSessionId}=principal;
+    if (op==='session.submit' || op==='session.invoke') {
+      const input=op==='session.submit'?body:body.operation;
+      const inputs=observers.get(key(accountId,slot,loginSessionId))?.inputs;
+      if (!inputs || (op==='session.invoke' && !['prompt','steer'].includes(input.action))) return;
+      // Native steer uses the action epoch, but the visible room follows
+      // the receipt epoch. Bind to the current authenticated directory row.
+      const owner=liveRoom.get(accountId,body.to_slot,body.session_id);
+      if (!owner || owner.login_session_id!==body.to_login_session_id) return;
+      if (inputs.size>=128) inputs.delete(inputs.keys().next().value);
+      inputs.set(result.body.id,{request:body.request_id,session:body.session_id,
+        owner:body.to_slot,login:body.to_login_session_id,epoch:owner.receipt_epoch||owner.invoke_epoch,
+        digest:inputDigest(input.text,input.attachments)});
+    } else if (['session.commit','session.resolve'].includes(op) && result.body.state && body.result?.ok &&
+               typeof body.result.user_message_id==='string') {
+      const sender=senderOf.get(accountId,body.input_id);
+      const entry=sender && observers.get(key(accountId,sender.sender_slot,sender.sender_login))?.inputs?.get(body.input_id);
+      if (entry && entry.request===body.request_id && entry.owner===slot && entry.login===loginSessionId)
+        entry.message=body.result.user_message_id;
+    }
+  }
+  function forViewer(viewer,event) {
+    if (!viewer.inputs?.size) return event;
+    const inputRefs=[];
+    const messages=event.body.messages.map((message,index)=>{
+      if (message.role!=='user' || message.active===true || !Array.isArray(message.parts) ||
+          !message.parts.every(p=>p && typeof p==='object')) return message;
+      const entry=Array.from(viewer.inputs.values()).find(e=>e.message===message.id &&
+        e.session===event.session_id && e.owner===event.owner_slot && e.login===event.owner_login &&
+        e.epoch===event.session_epoch);
+      if (!entry) return message;
+      const text=message.parts.filter(p=>p.kind==='text');
+      const files=message.parts.filter(p=>typeof p.attachment_id==='string');
+      if (text.length>1 || inputDigest(text[0]?.text,files)!==entry.digest) return message;
+      inputRefs.push({index,request:entry.request});
+      const parts=message.parts.map(part=>{
+        const copy={...part};
+        if (copy.kind==='text') delete copy.text;
+        delete copy.attachment_id;
+        return copy;
+      });
+      return {...message,parts};
+    });
+    return inputRefs.length?{...event,body:{...event.body,messages,inputRefs}}:event;
   }
   function forwardLive(principal,body,changed,targets) {
     const {accountId,slot,loginSessionId}=principal;
@@ -480,12 +535,12 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
         // Deliver committed display rows only. Approval prompts and live
         // progress still require an explicit follow for this room.
         if (target && device.get(accountId,viewer.principal.slot)?.all_room_viewer===target.viewer)
-          viewer.forward({...event,body:{ok:true,messages:changed.filter(m=>m.active!==true && ['user','assistant'].includes(m.role)),
-            deleted:event.body.deleted,receipts:target.receipts,finalReply:target.finalReply,...(event.body.delivery?{delivery:event.body.delivery}:{})}});
+          viewer.forward(forViewer(viewer,{...event,body:{ok:true,messages:changed.filter(m=>m.active!==true && ['user','assistant'].includes(m.role)),
+            deleted:event.body.deleted,receipts:target.receipts,finalReply:target.finalReply,...(event.body.delivery?{delivery:event.body.delivery}:{})}}));
         continue;
       }
       if (target && target.viewer===viewer.viewer)
-        viewer.forward({...event,body:{...event.body,receipts:target.receipts,finalReply:target.finalReply}});
+        viewer.forward(forViewer(viewer,{...event,body:{...event.body,receipts:target.receipts,finalReply:target.finalReply}}));
       else viewer.forward(event);
     }
   }
@@ -902,9 +957,10 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
         '/v1/session-sync/session.query'].includes(url.pathname)) {
       if (!isCurrent(principal)) return reply(409, { error:'Device login was replaced' });
       const operation=url.pathname.split('/').pop();
-      if (forwarding && ['session.commit','session.resolve'].includes(operation))
-        return commitWithRelay.immediate(operation,principal,body);
-      return maiim.handle(operation,principal,body);
+      const result=forwarding && ['session.commit','session.resolve'].includes(operation)
+        ? commitWithRelay.immediate(operation,principal,body) : maiim.handle(operation,principal,body);
+      trackInput(operation,principal,body,result);
+      return result;
     }
     if (method === 'POST' && url.pathname === '/v1/session-sync/send') {
       if (!isCurrent(principal)) return reply(409, { error: 'Device login was replaced' });

@@ -41,7 +41,7 @@ async function fixture(t, persistent = false) {
   const epoch = async () => (await call('phone', 'sessions')).body.sessions.find(s => s.id === 'room')?.session_epoch;
   const session_epoch = await epoch();
   assert.ok(session_epoch);
-  return {call, presence, epoch, restart, observe: key => service.observe(principal(key)), advance: ms => { now += ms; },
+  return {call, presence, epoch, restart, observe: (key,send) => service.observe(principal(key),send), advance: ms => { now += ms; },
     legacyHistory: async () => (await service.handle({method:'GET',headers:{key:'phone'},
       path:'/v1/session-sync/history?owner_slot=windows&session_id=room&limit=8'})).body,
     disconnect: key => service.markDisconnected(principal(key)),
@@ -465,4 +465,34 @@ test('control migration preserves the original input receipt and its deduplicati
   assert.deepEqual(saved.result,result);
   assert.equal((await f.submit()).body.duplicate,true);
   assert.deepEqual((await f.call('desktop','poll')).body.messages,[]);
+});
+
+test('only the verified sender receives a compact live confirmation, not siblings or later edits',async t=>{
+  const f=await fixture(t);
+  const sent=[],other=[];
+  await f.presence('mac');
+  f.observe('phone',e=>sent.push(e.body));
+  f.observe('mac',e=>other.push(e.body));
+  const route={owner_slot:'windows',owner_login:'desktop',session_id:'room',session_epoch:await f.epoch(),
+    mailbox:1,local_inputs:1,history:1};
+  for (const key of ['phone','mac']) {
+    const first=await f.call(key,'room.follow',route);
+    assert.equal(first.statusCode,200);
+    assert.equal(first.body.mail.historyDone,true);
+    assert.deepEqual(first.body.mail.receipts,[]);
+  }
+  assert.equal((await f.submit()).body.state,'accepted');
+  await f.call('desktop','poll');
+  assert.equal((await f.complete()).body.state,'received');
+  const user={id:result.user_message_id,role:'user',parts:[{kind:'text',id:'p',text:command.text}]};
+  const publish=()=>f.call('desktop','room.live',{session_id:'room',messages:[user]});
+  assert.equal((await publish()).statusCode,200);
+  assert.equal(JSON.stringify(sent).includes(command.text),false);
+  assert.equal(sent[0].inputRefs[0].request,command.request_id);
+  assert.deepEqual(other[0].messages,[user]);
+  const retry=(await f.call('phone','room.follow',route)).body.mail;
+  assert.deepEqual(retry.messages,[user]);
+  user.parts[0].text='corrected';
+  await publish();
+  assert.deepEqual(sent.at(-1).messages,[user]);
 });

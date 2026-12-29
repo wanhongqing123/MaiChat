@@ -1,3 +1,4 @@
+#include "model/ConversationAttachment.h"
 #include "agent/DesktopTextCapsule.h"
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -1473,7 +1474,7 @@ void ConversationSourceView::showInputPreview() {
     const auto stamp = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm"));
     auto append = [&](MaiConversationPart part, const QImage& pixels, bool last) {
         RemoteIMMessage media;
-        media.hasImage = !pixels.isNull();
+        if (!pixels.isNull()) ConversationAttachment{"image"}.apply(media, {});
         auto presentation = conversationProtocolPresentation(message, &part, std::move(media), last ? stamp : QString());
         presentation.localImagePreview = pixels;
         presentation.availableWidth =
@@ -1652,10 +1653,11 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
         RemoteIMMessage media;
         if (part.kind == MaiConversationPartKind::Image) {
             const auto* provider = dynamic_cast<const ConversationImageInput*>(state_->source.get());
-            if (provider) media.image.localPath = provider->preparedImagePath(part.attachmentId);
-            else if (state_->inlineImagePath) media.image.localPath = state_->inlineImagePath(part.attachmentId);
-            if (media.image.localPath.isEmpty()) continue;
-            media.hasImage = true;
+            QString path;
+            if (provider) path = provider->preparedImagePath(part.attachmentId);
+            else if (state_->inlineImagePath) path = state_->inlineImagePath(part.attachmentId);
+            if (path.isEmpty()) continue;
+            ConversationAttachment{"image"}.apply(media, path);
         } else if (part.kind != MaiConversationPartKind::Text && part.kind != MaiConversationPartKind::Tool) continue;
         const auto key = rowKey(message.id, part.id);
         auto row = state_->rows.value(key);

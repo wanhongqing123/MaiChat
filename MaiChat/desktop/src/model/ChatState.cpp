@@ -1,6 +1,7 @@
 // 文件作用：桌面端界面使用的数据模型；ChatState 负责状态定义与状态转换，本文件给出其实现。
 // 主要入口：ownerUserId、selectedPeerId、contacts、messages。
 // 直接依赖：model/ContactGroups.h；实现与这些接口协作。
+#include "model/ConversationAttachment.h"
 #include "model/ChatState.h"
 
 #include "model/ContactGroups.h"
@@ -262,10 +263,9 @@ RemoteIMMessage ChatState::queueOutgoingImageTo(const QString& peerId, const QSt
     message.direction = RemoteIMMessageDirection::Outgoing;
     message.status = RemoteIMMessageStatus::Pending;
     message.origin = RemoteIMMessageOrigin::Human;
-    message.hasImage = true;
     message.captionAbove = captionAbove;
     message.createdAtMillis = (message.createdAtMillis / 1000) * 1000;
-    message.image = RemoteIMImageAttachment{cleanPath, width, height, sizeBytes};
+    ConversationAttachment{"image", {}, {}, sizeBytes, 0, width, height}.apply(message, cleanPath);
     appendTracked(message);
     return message;
 }
@@ -286,8 +286,7 @@ RemoteIMMessage ChatState::queueOutgoingVoiceTo(const QString& peerId, const QSt
     message.direction = RemoteIMMessageDirection::Outgoing;
     message.status = RemoteIMMessageStatus::Pending;
     message.origin = RemoteIMMessageOrigin::Human;
-    message.hasVoice = true;
-    message.voice = RemoteIMVoiceAttachment{cleanPath, qMax(1, durationSeconds)};
+    ConversationAttachment{"audio", {}, {}, 0, qMax(1, durationSeconds)}.apply(message, cleanPath);
     appendTracked(message);
     return message;
 }
@@ -315,9 +314,8 @@ RemoteIMMessage ChatState::queueOutgoingFileTo(const QString& peerId, const QStr
     message.direction = RemoteIMMessageDirection::Outgoing;
     message.status = RemoteIMMessageStatus::Pending;
     message.origin = RemoteIMMessageOrigin::Human;
-    message.hasFile = true;
     message.captionAbove = captionAbove;
-    message.file = RemoteIMFileAttachment{cleanPath, cleanFileName, clean(mimeType), sizeBytes};
+    ConversationAttachment{"file", cleanFileName, clean(mimeType), sizeBytes}.apply(message, cleanPath);
     appendTracked(message);
     return message;
 }
@@ -347,10 +345,9 @@ RemoteIMMessage ChatState::queueOutgoingVideoTo(const QString& peerId, const QSt
     message.direction = RemoteIMMessageDirection::Outgoing;
     message.status = RemoteIMMessageStatus::Pending;
     message.origin = RemoteIMMessageOrigin::Human;
-    message.hasVideo = true;
     message.captionAbove = captionAbove;
-    message.video = RemoteIMVideoAttachment{cleanPath, cleanFileName, clean(coverPath),
-                                            durationSeconds > 0 ? durationSeconds : 0, sizeBytes};
+    ConversationAttachment{"video", cleanFileName, {}, sizeBytes, qMax(0, durationSeconds), 0, 0, clean(coverPath)}
+        .apply(message, cleanPath);
     appendTracked(message);
     return message;
 }
@@ -386,8 +383,7 @@ RemoteIMMessage ChatState::receiveImage(const QString& fromUserId, const QString
     message.text = "[图片消息] " + fileName(cleanPath);
     message.direction = RemoteIMMessageDirection::Incoming;
     message.status = RemoteIMMessageStatus::Received;
-    message.hasImage = true;
-    message.image = RemoteIMImageAttachment{cleanPath, width, height, sizeBytes};
+    ConversationAttachment{"image", {}, {}, sizeBytes, 0, width, height}.apply(message, cleanPath);
     appendTracked(message);
     return message;
 }
@@ -408,8 +404,7 @@ RemoteIMMessage ChatState::receiveFile(const QString& fromUserId, const QString&
     message.text = QString("[文件消息] %1").arg(cleanFileName.isEmpty() ? QStringLiteral("file") : cleanFileName);
     message.direction = RemoteIMMessageDirection::Incoming;
     message.status = RemoteIMMessageStatus::Received;
-    message.hasFile = true;
-    message.file = RemoteIMFileAttachment{cleanPath, cleanFileName, clean(mimeType), sizeBytes};
+    ConversationAttachment{"file", cleanFileName, clean(mimeType), sizeBytes}.apply(message, cleanPath);
     appendTracked(message);
     return message;
 }
@@ -426,8 +421,7 @@ RemoteIMMessage ChatState::receiveVoice(const QString& fromUserId, const QString
     message.text = QString("[语音消息 %1s]").arg(qMax(1, durationSeconds));
     message.direction = RemoteIMMessageDirection::Incoming;
     message.status = RemoteIMMessageStatus::Received;
-    message.hasVoice = true;
-    message.voice = RemoteIMVoiceAttachment{clean(localPath), qMax(1, durationSeconds)};
+    ConversationAttachment{"audio", {}, {}, 0, qMax(1, durationSeconds)}.apply(message, clean(localPath));
     appendTracked(message);
     return message;
 }

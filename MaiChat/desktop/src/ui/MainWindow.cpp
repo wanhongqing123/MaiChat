@@ -8047,18 +8047,8 @@ void MainWindow::jumpToQuotedMessage(const QString &sdkMsgId) {
 // IM 源适配：准备展示值与宿主动作；消息行、附件、时间和菜单统一由共用类组装。
 QWidget* MainWindow::createMessageBubble(const RemoteIMMessage& message) {
     if (studioMode_) studioRenderedText_[message.id] = message.text;
-    const auto projected = projectImConversationMessage(message);
-    // Prepared attachments already occupy this atomic IM row. Its caption
-    // can follow the media in the protocol and still needs to be displayed.
-    const auto caption = std::find_if(projected.parts.begin(), projected.parts.end(),
-        [](const auto& part) { return part.kind == MaiConversationPartKind::Text; });
-    auto presentation = conversationProtocolPresentation(projected,
-        caption == projected.parts.end() ? nullptr : &*caption, message, messageTimeText(message));
-    presentation.toolCard = message.toolCardPresentation;
+    auto presentation = atomicConversationPresentation(message, messageTimeText(message));
     presentation.toolExpanded = expandedToolCards_.value(message.id, false);
-    if (message.hasQuote && !message.quote.digest.isEmpty())
-        presentation.quote =
-            ConversationMessageView::Quote{message.quote.msgId, message.quote.senderId, message.quote.digest};
     if (message.hasApprovalRequest && message.approvalRequest.isValid()) {
         ConversationMessageView::Permission request;
         request.targetId = message.approvalRequest.token;

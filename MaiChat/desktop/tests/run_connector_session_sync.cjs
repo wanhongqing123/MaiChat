@@ -79,7 +79,18 @@ async function run(imageOnly, mixed = false) {
         return {account:'owned',actor:'owner-im',peer:'visitor',friendship}
       return null
     }
-    attachWebSocket(server, createSessionSyncService({ db, authorize, friendAccess }), authorize)
+    const service = createSessionSyncService({ db, authorize, friendAccess })
+    const observe = service.observe
+    let references = 0
+    service.observe = (principal, forward) => observe(principal, event => {
+      for (const ref of event.body?.inputRefs ?? []) {
+        const row = event.body.messages[ref.index]
+        if (row.parts.some(p => p.text || p.attachment_id)) throw new Error('Sender received redundant input')
+        references++
+      }
+      forward(event)
+    })
+    attachWebSocket(server, service, authorize)
     server.listen(0, '127.0.0.1')
     await once(server, 'listening')
     const url = 'wss://127.0.0.1:' + server.address().port + '/v1/session-sync/ws'
@@ -101,6 +112,7 @@ async function run(imageOnly, mixed = false) {
     child.stdin.end(JSON.stringify({ url, owner, phone, visitor, sameAccountOnly, attachment, imageOnly, doc: mixed ? doc : null, ca: cert.toString('base64') }) + '\n')
     const [code] = await done
     if (code !== 0) throw new Error('Connector WSS test failed')
+    if (sameAccountOnly && !references) throw new Error('Expected compact sender confirmation')
     if (reads !== (mixed ? 3 : 2)) throw new Error('Expected downloads for the account switch and valid prompt only')
   } finally {
     if (server) server.close()

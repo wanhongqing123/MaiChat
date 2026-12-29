@@ -189,3 +189,38 @@ test('Creator alerts only for completed assistant turns and deduplicates a separ
   f.advance(4000); await push.tick();
   assert.equal(sends.length,1);
 });
+
+test('seven-day room history is independent of ACK, paginated, silent and generation scoped',t=>{
+  const f=fixture(t), route=['account','mac','owner','room','epoch'];
+  f.read();
+  for(let i=0;i<24;i++) f.publish('text'+i,{id:'m'+i});
+  f.publish('draft',{id:'draft',active:true});
+  f.mail.publish(route,[],['m2']);
+  for(let page=f.read();page.receipts.length;page=f.read({received:page.receipts,next:true})) {}
+  f.reopen();
+  const fresh='fresh-installation';
+  const page=f.read({history:1},fresh);
+  assert.equal(page.messages.length,20);
+  assert.equal(page.more,true);
+  const last=f.read({received:page.receipts,next:true,history:1,historyAfter:page.historyAfter},fresh);
+  assert.equal(last.messages.length,3);
+  assert.equal(last.more,false);
+  assert.ok(!page.messages.concat(last.messages).some(row=>row.id==='m2'));
+  assert.equal(f.db.prepare('SELECT count(*) FROM maiim_pending WHERE viewer=? AND alert<>0').pluck().get(fresh),0);
+  assert.deepEqual(f.mail.follow([...route.slice(0,4),'new'],'tablet','other',{history:1}).messages,[]);
+  f.advance(7*86400000);
+  assert.deepEqual(f.read({history:1},'late').messages,[]);
+});
+
+test('retries cannot extend history, and explicit deletion revokes all copies',t=>{
+  const f=fixture(t);
+  f.publish('original');
+  f.advance(6*86400000);
+  f.publish('original');
+  assert.equal(f.read({history:1},'early').messages.length,1);
+  f.advance(86400000);
+  assert.equal(f.read({history:1},'late').messages.length,0);
+  f.publish('fresh',{id:'fresh'});
+  f.mail.revoke(['account','mac','owner','room','epoch']);
+  assert.equal(f.read({history:1},'after').messages.length,0);
+});

@@ -222,6 +222,42 @@ int main(int argc, char** argv) {
         }
         assert(sent[before-1]["body"]["maiim_all_rooms"]==1);
     }
+    // A cold device should recover silent display history even when the
+    // owner is offline. Sender confirmations reuse the original content.
+    {
+        MaiSessionReplica client("display-history",argv[1],send,deliver);
+        client.outgoing(presence.dump());
+        client.incoming(Json{{"type","response"},{"id","p"},{"status",200},
+            {"body",{{"maiim_sync",1},{"maiim_local",1},{"maiim_mailbox",1},{"maiim_resume",1},
+                {"maiim_all_rooms",1},{"owner_slot","ios_phone"},{"login_session_id","phone"}}}}.dump());
+        auto a=row("A",1);
+        a["online"]=false;
+        client.incoming(Json{{"type","catalog"},{"revision","1"},{"devices",Json::array()},
+            {"sessions",Json::array({a})}}.dump());
+        select(client,"A",90);
+        assert(sent.back()["body"]["history"]==1 && sent.back()["body"]["local_inputs"]==1);
+        Json mail={{"receipts",{"first"}},{"more",true},{"historyAfter","one"},
+            {"delivery",{{"replay",true},{"archive",true}}},
+            {"messages",Json::array({{{"id","one"},{"role","assistant"},
+                {"parts",Json::array({{{"kind","text"},{"text","saved"}}})}}})}};
+        client.incoming(Json{{"type","response"},{"id",sent.back()["id"]},{"status",200},
+            {"body",{{"mail",mail}}}}.dump());
+        assert(sent.back()["body"]["historyAfter"]=="one");
+        Json submit={{"op","session.submit"},{"id","submit"},{"body",{
+            {"session_id","A"},{"session_epoch","A-epoch"},{"to_slot","mac"},
+            {"to_login_session_id","host"},{"request_id","input"},{"text","hello"},
+            {"attachments",Json::array({{{"attachment_id","img"}}})}}}};
+        client.outgoing(submit.dump());
+        Json body={{"messages",Json::array({{{"id","two"},{"role","user"},
+             {"parts",Json::array({{{"kind","text"}},{{"kind","image"},{"name","file.png"}}})}}})},
+             {"receipts",{"confirmed"}},{"inputRefs",Json::array({{{"index",0},{"request","input"}}})}};
+        client.incoming(Json{{"type","room.live"},{"owner_slot","mac"},{"owner_login","host"},
+            {"session_id","A"},{"session_epoch","A-epoch"},{"body",body}}.dump());
+        select(client,"A",91);
+        const auto items=received.back()["body"]["messages"];
+        assert(items.size()==2 && items[1]["parts"][0]["text"]=="saved");
+        assert(items[0]["parts"][0]["text"]=="hello" && items[0]["parts"][1]["attachment_id"]=="img");
+    }
     // Legacy mailbox hosts do not advertise an account inbox. Follow both
     // types in bounded batches, including a room that is currently offline.
     {

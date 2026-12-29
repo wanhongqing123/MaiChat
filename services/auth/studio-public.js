@@ -3,6 +3,7 @@
 // Neither projection is an executable frame or a delivery acknowledgement.
 'use strict';
 const {createHash,randomUUID}=require('node:crypto');
+const {historyLifetime}=require('./maiim-delivery');
 const {matchesStudio}=require('./maiim-conversation');
 const desktop=/^desktop-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const only=(obj,keys)=>Object.keys(obj).every(key=>keys.includes(key));
@@ -92,7 +93,7 @@ function publicHistory(db,now) {
     // A multipart reply becomes visible at the arrival of its last missing part.
     const start=first.get(...group);
     insert.run(...group,who.sender,p.item,p.seq,p.index,p.count,p.text,f.id,digest,ticket,
-      received,start?.expires??(received+7*86400000),start?.n??0,p.kind??null,p.fileId??null);
+      received,start?.expires??(received+historyLifetime),start?.n??0,p.kind??null,p.fileId??null);
     return ticket;
   }
   // Bind to the authenticated destination at acceptance (or release from
@@ -158,7 +159,7 @@ function publicHistory(db,now) {
     const saved=append({account,device,grant_id:target.grant_id,sender:target.im_user_id},
       {from:{session},replyTo:turn,id:f.id},p,encoded,at,receipt);
     if (saved!==receipt) return;
-    if (fileId) extend.run(root?.expires??at+7*86400000,account,fileId);
+    if (fileId) extend.run(root?.expires??at+historyLifetime,account,fileId);
     if (p.kind==='tool' && /^[a-f0-9]{64}$/.test(p.item) &&
         JSON.parse(p.text).parts[0].tool==='commandExecution')
       return {device,grant:target.grant_id,session,turn,item:p.item};

@@ -1,3 +1,5 @@
+#include "ui/ConversationProtocolPresentation.h"
+#include "model/ConversationAttachment.h"
 #include "agent/DesktopAccountModelClient.h"
 // 文件作用：呈现远端 Session 的可见记录；普通输入按原问题或任务投递，权限决定独立发往所属设备。
 #include "ui/UiPalette.h"
@@ -3412,35 +3414,34 @@ void RemoteAgentPanel::renderRows(const QList<QJsonObject>& ordered,
                     path = runtime_->localImages.value(segment.logicalId).value(segment.image["id"].toString().toInt());
             }
             if (!binding.row) {
-                ConversationMessageView::Presentation presentation;
-                presentation.logicalMessageId = segment.logicalId;
-                presentation.message.id =
-                    segment.partIds.isEmpty() ? segment.id : segment.partIds.first();
-                presentation.message.text =
-                    segment.tools.isEmpty() && segment.image.isEmpty() ? segment.text : QString();
+                RemoteIMMessage message;
+                message.id = segment.partIds.isEmpty() ? segment.id : segment.partIds.first();
+                if (segment.tools.isEmpty() && segment.image.isEmpty()) message.text = segment.text;
                 if (!segment.image.isEmpty()) {
-                    const auto kind = segment.image.value(QStringLiteral("kind")).toString();
-                    const auto name =
-                        segment.image.value(QStringLiteral("name"))
-                            .toString(segment.image.value(QStringLiteral("filename")).toString());
-                    if (kind == QStringLiteral("image"))
-                        presentation.message.hasImage = true;
-                    else if (kind == QStringLiteral("video")) {
-                        presentation.message.hasVideo = true;
-                        presentation.message.video.fileName = name;
-                    } else if (kind == QStringLiteral("audio")) {
-                        presentation.message.hasVoice = true;
-                        presentation.message.voice.durationSeconds = 0;
-                    } else {
-                        presentation.message.hasFile = true;
-                        presentation.message.file.fileName = name;
-                        presentation.message.file.mimeType =
-                            segment.image.value(QStringLiteral("mimeType")).toString();
-                    }
-                    presentation.message.image.localPath = path;
+                    const auto& part = segment.image;
+                    ConversationAttachment{part["kind"].toString(), part["name"].toString(part["filename"].toString()),
+                                           part["mimeType"].toString(), part["size"].toInteger()}
+                        .apply(message, path);
+                }
+                const bool outgoing = segment.style == MarkdownView::Style::Bubble;
+                message.direction = outgoing ? RemoteIMMessageDirection::Outgoing
+                                             : RemoteIMMessageDirection::Incoming;
+                message.status =
+                    outgoing ? RemoteIMMessageStatus::Sent : RemoteIMMessageStatus::Received;
+                if (!path.isEmpty() && unconfirmedImages.contains(segment.logicalId) && segment.id.endsWith(":failed"))
+                    message.status = RemoteIMMessageStatus::Failed;
+                for (const auto& value : segment.source["parts"].toArray()) {
+                    const auto part = value.toObject();
+                    if (part["kind"] != "quote") continue;
+                    message.hasQuote = true;
+                    message.quote.msgId = part["messageId"].toString();
+                    message.quote.digest = part["preview"].toString();
+                    break;
+                }
+                auto presentation = atomicConversationPresentation(message, {}, segment.logicalId);
+                if (!segment.image.isEmpty())
                     presentation.attachmentState = path.isEmpty() ? ConversationMessageView::AttachmentState::Pending
                                                                   : ConversationMessageView::AttachmentState::Ready;
-                }
                 if (!segment.tools.isEmpty()) {
                     const auto tool = segment.tools.first().toObject();
                     presentation.tool = sharedToolPresentation(tool);
@@ -3448,25 +3449,8 @@ void RemoteAgentPanel::renderRows(const QList<QJsonObject>& ordered,
                         presentation.toolRun.append(sharedToolPresentation(member.toObject()));
                     presentation.toolExpanded = runtime_->toolRunExpanded.value(segment.id);
                 }
-                const bool outgoing = segment.style == MarkdownView::Style::Bubble;
-                presentation.message.direction = outgoing ? RemoteIMMessageDirection::Outgoing
-                                                          : RemoteIMMessageDirection::Incoming;
-                presentation.message.status =
-                    outgoing ? RemoteIMMessageStatus::Sent : RemoteIMMessageStatus::Received;
-                if (!path.isEmpty() && unconfirmedImages.contains(segment.logicalId) && segment.id.endsWith(":failed"))
-                    presentation.message.status = RemoteIMMessageStatus::Failed;
                 presentation.availableWidth =
                     qMax(1, runtime_->view->viewport()->width() - 2 * ConversationMessageView::timelineHorizontalInset());
-                for (const auto& value : segment.source.value(QStringLiteral("parts")).toArray()) {
-                    const auto part = value.toObject();
-                    if (part.value(QStringLiteral("kind")) == QStringLiteral("quote")) {
-                        presentation.quote = ConversationMessageView::Quote{
-                            part.value(QStringLiteral("messageId")).toString(),
-                            {},
-                            part.value(QStringLiteral("preview")).toString()};
-                        break;
-                    }
-                }
                 const auto attachment = presentation.message;
                 auto* row = new ConversationMessageView(std::move(presentation), {});
                 if (attachment.status == RemoteIMMessageStatus::Failed) {
@@ -3860,14 +3844,7 @@ void RemoteAgentPanel::prepareRemoteAttachment(ConversationMessageView* row,
             panel->runtime_->imageTransfers.remove(identity);
         auto& current = panel->runtime_->messageRows[itemId];
         const bool ready = error.isEmpty() && !path.isEmpty();
-        if (current.attachment.hasImage)
-            current.attachment.image.localPath = path;
-        else if (current.attachment.hasVideo)
-            current.attachment.video.localPath = path;
-        else if (current.attachment.hasVoice)
-            current.attachment.voice.localPath = path;
-        else
-            current.attachment.file.localPath = path;
+        ConversationAttachment::setPath(current.attachment, path);
         current.attachmentState = ready ? ConversationMessageView::AttachmentState::Ready
                                         : ConversationMessageView::AttachmentState::Failed;
         source->setToolTip(error);

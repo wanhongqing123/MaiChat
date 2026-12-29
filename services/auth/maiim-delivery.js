@@ -85,4 +85,6 @@ function deliveryQueue(db,now,{fanout=false,includeOwnRecalls=false}={}) {
   });
   return {publish,page,confirm,cleanup:()=>expire.run(now())};
 }
-module.exports={installDelivery,deliveryQueue};
+// Display history only. Command deadlines and temporary media leases are independent.
+const historyLifetime=7*86400000;
+module.exports={installDelivery,deliveryQueue,historyLifetime};

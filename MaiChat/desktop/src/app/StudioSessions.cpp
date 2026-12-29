@@ -1,3 +1,4 @@
+#include "model/ConversationAttachment.h"
 #include "im/AttachmentMetadata.h"
 #include "../../../SessionIM/MaiStudioConversation.h"
 #include "../../../Conversation/MaiRemoteEvent.h"
@@ -1099,19 +1100,14 @@ QList<RemoteIMMessage> StudioSessions::messages() const {
         m.text = r["text"].toString();
         const auto file = r["attachment"].toObject();
         const auto path = r["path"].toString();
-        if (const int seconds = voiceDuration(file)) {
-            m.hasVoice = true;
-            m.voice = {path, seconds};
-            // Older workstation replies used this label for a bare recording.
-            // A caption typed by the owner must survive even if it matches.
-            if (!out && m.text == "请听这条语音并回复") m.text.clear();
-        } else if (file["kind"] == "image") {
-            m.hasImage = true;
-            m.image = {path, 0, 0, file["size"].toInteger()};
-        } else if (!file.isEmpty()) {
-            m.hasFile = true;
-            m.file = {path, file["name"].toString(), QMimeDatabase().mimeTypeForFile(path).name(),
-                      file["size"].toInteger()};
+        if (!file.isEmpty()) {
+            const int seconds = voiceDuration(file);
+            const QString kind = seconds ? "audio" : file["kind"] == "image" ? "image" : "file";
+            const auto mime = kind == "file" ? QMimeDatabase().mimeTypeForFile(path).name() : QString();
+            ConversationAttachment{kind, file["name"].toString(), mime, file["size"].toInteger(), seconds}
+                .apply(m, path);
+            // Only legacy incoming recordings used this generated caption.
+            if (seconds && !out && m.text == "请听这条语音并回复") m.text.clear();
         }
         result.append(m);
 

@@ -9,6 +9,7 @@
 #include "MaiSessionActions.h"
 #include <algorithm>
 #include <functional>
+#include <deque>
 #include <map>
 #include <set>
 #include <string>
@@ -96,6 +97,56 @@ class MaiSessionReplica {
         deliver(Json{{"type","room.unread"},{"owner",directory.at(room)},
             {"count",count},{"notify",notify && previous<count}}.dump());
     }
+    // Only the sending socket may expand compact input confirmations.
+    // The full pending version remains available until SQLite accepts it.
+    struct Input {
+        std::string request,room,login,epoch,text;
+        Json attachments;
+    };
+    std::deque<Input> inputs;
+    void rememberInput(const Json& body,const Json& input) {
+        if (!mailbox() || field(body,"request_id").empty()) return;
+        const auto room=field(body,"to_slot")+"/"+field(body,"session_id");
+        const auto owner=directory.find(room);
+        if (owner==directory.end()) return;
+        const auto request=field(body,"request_id");
+        for (auto& item:inputs) if (item.request==request) {
+            // A conflicting retry cannot safely reconstruct either payload.
+            if (item.room!=room || item.text!=field(input,"text") ||
+                item.attachments!=input.value("attachments",Json::array())) item.attachments=nullptr;
+            return;
+        }
+        if (inputs.size()>=128) inputs.pop_front();
+        inputs.push_back({request,room,field(body,"to_login_session_id"),epochOf(owner->second),
+                          field(input,"text"),input.value("attachments",Json::array())});
+    }
+    bool expandInputs(const std::string& room,const std::string& epoch,Json& update) {
+        if (!update.contains("inputRefs")) return true;
+        auto& rows=update["messages"];
+        if (!rows.is_array() || !update["inputRefs"].is_array()) return false;
+        for (const auto& ref:update["inputRefs"]) {
+            if (!ref.is_object() || !ref.contains("index") || !ref["index"].is_number_unsigned()) return false;
+            const auto index=ref["index"].get<size_t>();
+            if (index>=rows.size() || field(rows[index],"role")!="user" || !rows[index]["parts"].is_array()) return false;
+            const auto found=std::find_if(inputs.begin(),inputs.end(),[&](const Input& item) {
+                return item.request==field(ref,"request") && item.room==room && item.epoch==epoch &&
+                       item.login==field(directory.at(room),"login_session_id");
+            });
+            if (found==inputs.end() || !found->attachments.is_array()) return false;
+            size_t file=0;
+            for (auto& part:rows[index]["parts"]) {
+                const auto kind=field(part,"kind");
+                if (kind=="text") part["text"]=found->text;
+                else if (kind=="image" || kind=="file" || kind=="audio" || kind=="video") {
+                    if (file>=found->attachments.size()) return false;
+                    part["attachment_id"]=field(found->attachments[file++],"attachment_id");
+                }
+            }
+            if (file!=found->attachments.size()) return false;
+        }
+        update.erase("inputRefs");
+        return true;
+    }
     void followRoom(const std::string& room,bool resume=false) {
         if (!directory.count(room) || !grant.is_object() || grant.value("maiim_local",0)!=1) return;
         const auto& owner=directory.at(room);
@@ -110,7 +161,11 @@ class MaiSessionReplica {
             body["after"]=cursor;
             internal.insert(id);
         } else {
-            if (mailbox()) body["mailbox"]=1;
+            if (mailbox()) {
+                body["mailbox"]=1;
+                body["local_inputs"]=1;
+                if (timeline.cursor(partition(owner)+"/archive")==-2) body["history"]=1;
+            }
             following[room]=epoch;
             follows[id]={room,epoch};
         }
@@ -128,9 +183,14 @@ class MaiSessionReplica {
         const bool next=update.value("more",false);
         if (next) follows[id]={room,epochOf(owner)};
         else internal.insert(id);
-        send(Json{{"op","room.follow"},{"id",id},{"body",{{"mailbox",1},{"received",update["receipts"]},
-            {"next",next},{"owner_slot",owner.at("device_slot")},{"owner_login",owner.at("login_session_id")},
-            {"session_id",owner.at("id")},{"session_epoch",epochOf(owner)}}}}.dump());
+        Json body={{"mailbox",1},{"received",update["receipts"]},{"next",next},
+                   {"owner_slot",owner.at("device_slot")},{"owner_login",owner.at("login_session_id")},
+                   {"session_id",owner.at("id")},{"session_epoch",epochOf(owner)}};
+        if (update.contains("historyAfter")) {
+            body["history"]=1;
+            body["historyAfter"]=update.at("historyAfter");
+        }
+        send(Json{{"op","room.follow"},{"id",id},{"body",body}}.dump());
     }
     // Drain pending mail and previously opened rooms in bounded batches. A large directory
     // must not exhaust the socket's per-minute frame allowance on reconnect.
@@ -193,6 +253,13 @@ class MaiSessionReplica {
             (!accountInbox() || field(directory.at(room),"device_slot")==ownerSlot ||
              !update.contains("receipts") || update["receipts"].empty())) return;
         const auto& owner=directory.at(room);
+        if (!expandInputs(room,epoch,update)) {
+            // Eviction or a lost local draft: request the unacknowledged full
+            // mailbox version without executing the original command again.
+            following.erase(room);
+            followRoom(room);
+            return;
+        }
         if (!update.contains("messages")) update["messages"]=Json::array();
         const auto scope=partition(owner);
         const bool visible=room==watch && epoch==watchedEpoch;
@@ -202,8 +269,11 @@ class MaiSessionReplica {
             deliver(Json{{"type","room.storage_error"},{"session_id",owner.at("id")}}.dump());
             return;
         }
+        if (update.value("historyDone",false)) timeline.read(scope+"/archive");
         acknowledge(room,update);
         update.erase("receipts");
+        update.erase("historyAfter");
+        update.erase("historyDone");
         // Local notification fallback follows the same verified final as
         // APNs. Unread counts still include all committed display messages.
         countChanged(room,timeline.unread(scope),!version.value("replay",false) &&
@@ -372,8 +442,13 @@ public:
                     field(body,"session_id"),field(body,"session_epoch")))
                 return respond(id,{{"error","Session replaced"}},409);
         }
+        if (op=="session.submit") rememberInput(body,body);
         if (op=="session.invoke" || op=="session.resolve") {
             if (!grant.is_object() || grant.value("maiim_actions",0)!=1) return respond(id,{{"error","Session actions unavailable"}},409);
+            if (op=="session.invoke" && body.contains("operation")) {
+                const auto action=field(body["operation"],"action");
+                if (action=="prompt" || action=="steer") rememberInput(body,body["operation"]);
+            }
             return actions->outgoing(frame,send);
         }
         if (op=="presence" && body.value("maiim_version",0)==1) {
@@ -432,6 +507,7 @@ public:
                     grant=frame.at("body");
                     active=grant.value("maiim_sync",0)==1;
                     if (wire) wire->negotiate(active && grant.value("maiim_wire",0)==1);
+                    if (login!=field(grant,"login_session_id")) inputs.clear();
                     login=field(grant,"login_session_id");
                     ownerSlot=field(grant,"owner_slot");
                     lastPresence=std::move(presences.at(id));
@@ -459,6 +535,8 @@ public:
                         receiveLive(target.first,target.second,response);
                     if (mail.contains("receipts") && !mail["receipts"].empty())
                         receiveLive(target.first,target.second,mail);
+                    else if (mail.value("historyDone",false))
+                        timeline.read(partition(directory.at(target.first))+"/archive");
                     // Owner recovery covers gaps preceding an unavailable relay.
                     if (!mail.value("more",false) && recovery() && directory.at(target.first).value("online",true))
                         followRoom(target.first,true);

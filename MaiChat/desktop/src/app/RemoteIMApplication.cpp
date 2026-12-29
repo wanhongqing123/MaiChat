@@ -1,6 +1,7 @@
 // 文件作用：桌面端应用启动和窗口装配；RemoteIMApplication 负责应用生命周期和全局服务装配，本文件给出其实现。
 // 主要入口：selfProfile、createContactGroup、renameContactGroup、deleteContactGroup。
 // 直接依赖：app/VideoCoverImage.h、im/VideoFileMetadata.h、remote/RemoteDesktopSignal.h；实现与这些接口协作。
+#include "model/ConversationAttachment.h"
 #include "app/RemoteIMApplication.h"
 #include "im/ConversationSender.h"
 #include "im/DesktopIMClient.h"
@@ -2661,8 +2662,7 @@ bool RemoteIMApplication::sendMachineMediaTo(const QString& peerId, const QStrin
     const QString source = file.absoluteFilePath();
     if (type == QStringLiteral("image")) {
         if (file.size() > 32ll * 1024 * 1024) return reject(QStringLiteral("图片超过 IM 的现有大小限制"));
-        message.hasImage = true;
-        message.image = {source, 0, 0, file.size()};
+        ConversationAttachment{"image", {}, {}, file.size()}.apply(message, source);
         const bool queued = sendMachineMessageTo(target, message,
             [this, target, source, message](RemoteIMSendCompletion done) {
                 client_->sendMachineImageWithText(target, source, message.text, false, message.quote,
@@ -2673,8 +2673,8 @@ bool RemoteIMApplication::sendMachineMediaTo(const QString& peerId, const QStrin
     }
     if (type == QStringLiteral("audio") || type == QStringLiteral("file")) {
         if (file.size() > 512ll * 1024 * 1024) return reject(QStringLiteral("文件超过 IM 的现有大小限制"));
-        message.hasFile = true;
-        message.file = {source, file.fileName(), QMimeDatabase().mimeTypeForFile(file).name(), file.size()};
+        ConversationAttachment{"file", file.fileName(), QMimeDatabase().mimeTypeForFile(file).name(), file.size()}
+            .apply(message, source);
         const bool queued = sendMachineMessageTo(target, message,
             [this, target, source, message](RemoteIMSendCompletion done) {
                 client_->sendMachineFileWithText(target, source, message.file.fileName, message.text, false,
@@ -2744,9 +2744,8 @@ bool RemoteIMApplication::prepareMachineVideoTo(const QString& peerId, const QSt
             message.text = caption.trimmed();
             message.quote = quote;
             message.hasQuote = hasQuote && !quote.digest.isEmpty();
-            message.hasVideo = true;
-            message.video = {payload.videoPath, QFileInfo(payload.videoPath).fileName(), payload.coverPath,
-                             payload.durationSeconds, payload.videoSizeBytes};
+            ConversationAttachment{"video", QFileInfo(payload.videoPath).fileName(), {}, payload.videoSizeBytes,
+                                   payload.durationSeconds, 0, 0, payload.coverPath}.apply(message, payload.videoPath);
             const bool queued = self->sendMachineMessageTo(peerId, message,
                 [self, peerId, payload, message](RemoteIMSendCompletion done) {
                     if (self) self->client_->sendMachineVideoWithText(peerId, payload, message.text, false,

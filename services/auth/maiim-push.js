@@ -87,25 +87,27 @@ function sessionPush(db,provider,now=Date.now,options=null,studioEnabled=false) 
   // One room per installation per tick keeps the existing per-device
   // retry budget. A successful push only consumes that room's alerts.
   const next=db.prepare(`SELECT * FROM (
-    SELECT p.account_id,p.viewer,p.login,p.token,m.room,MAX(m.created) AS through,
+    SELECT p.account_id,p.viewer,p.login,p.token,m.room,MIN(m.created) AS created,MAX(m.created) AS through,
       ROW_NUMBER() OVER (PARTITION BY p.account_id,p.viewer ORDER BY MIN(m.created),m.room) AS position
     FROM maiim_push p JOIN sync_devices d ON d.account_id=p.account_id AND d.slot=p.slot AND d.login_session_id=p.login
     JOIN maiim_pending m ON m.account_id=p.account_id AND m.viewer=p.viewer
     WHERE p.until_at>? AND p.retry_at<=? AND m.expires>? AND m.alert=4 AND m.created<=?
-    GROUP BY p.account_id,p.viewer,m.room) WHERE position=1 ORDER BY through LIMIT 16`);
+    GROUP BY p.account_id,p.viewer,m.room) WHERE position=1 ORDER BY created LIMIT 16`);
   // Presence may replace an installation while APNs is replying. Only the
   // registration that started this attempt can consume or cancel its alert.
   const claim=db.prepare(`UPDATE maiim_push SET retry_at=?
-    WHERE account_id=? AND viewer=? AND login=? AND token=?`);
+    WHERE account_id=? AND viewer=? AND login=? AND token=? AND retry_at<=?`);
   const release=db.prepare(`UPDATE maiim_push SET retry_at=0
     WHERE account_id=? AND viewer=? AND login=? AND token=? AND retry_at=?`);
   const remove=db.prepare(`DELETE FROM maiim_push
     WHERE account_id=? AND viewer=? AND login=? AND token=? AND retry_at=?`);
   const sent=db.prepare('UPDATE maiim_pending SET alert=0 WHERE account_id=? AND viewer=? AND room=? AND created<=?');
   const finish=db.transaction((entry,args,deadline,status)=>{
+    if (entry.studio && !studio.current(entry)) return;
     if (status===410) remove.run(...args,deadline);
-    if (status===200 && release.run(...args,deadline).changes)
-      sent.run(entry.account_id,entry.viewer,entry.room,entry.through);
+    if (status!==200 || !release.run(...args,deadline).changes) return;
+    if (entry.studio) studio.sent(entry);
+    else sent.run(entry.account_id,entry.viewer,entry.room,entry.through);
   });
   let running=false,closed=false;
   async function tick() {
@@ -114,18 +116,29 @@ function sessionPush(db,provider,now=Date.now,options=null,studioEnabled=false) 
     try {
       const at=now();
       db.prepare('DELETE FROM maiim_push WHERE until_at<=?').run(at);
-      // Give foreground clients time to commit and acknowledge first.
-      await Promise.all(next.all(at,at,at,at-3000).map(async entry=>{
+      // One lease and one room per device across all Agent sources. Give
+      // foreground ACKs the same grace period and prefer the oldest final.
+      const cutoff=at-3000, batches=new Map();
+      const rows=next.all(at,at,at,cutoff).concat(studio?.candidates(at,cutoff)??[]);
+      for (const row of rows.sort((a,b)=>a.created-b.created)) {
+        const batch=batches.get(row.token);
+        if (!batch && batches.size<16)
+          batches.set(row.token,{...row,receipts:row.studio?[row.receipt]:[]});
+        else if (batch?.studio && row.studio && batch.room===row.room)
+          batch.receipts.push(row.receipt);
+      }
+      await Promise.all([...batches.values()].map(async entry=>{
         const args=[entry.account_id,entry.viewer,entry.login,entry.token];
         const deadline=at+60000;
-        if (!claim.run(deadline,...args).changes) return;
+        if (!claim.run(deadline,...args,at).changes) return;
+        const start=performance.now();
         let status;
-        try { status=await provider.send(entry.token,{room:entry.room}); } catch { return; }
-        if (closed || !db.open) return;
-        finish(entry,args,deadline,status);
+        try { status=await provider.send(entry.token,{room:entry.room,...(entry.studio?{studio:true}:{})}); }
+        catch { return; }
+        finally { if (entry.studio) studio.report(entry,status,start); }
+        if (!closed && db.open) finish(entry,args,deadline,status);
       }));
-    if (!closed && db.open && studio) await studio.tick(provider,()=>closed);
-    if (!closed && db.open && chat) await chat.tick(provider,()=>closed);
+      if (!closed && db.open && chat) await chat.tick(provider,()=>closed);
     } finally { running=false; }
   }
   return {bind,tick,close(){closed=true;provider.close();}};

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "ui/ConversationProtocolPresentation.h"
 #include "MaiConversationStep.h"
 
@@ -101,4 +102,18 @@ ConversationMessageView::Presentation conversationProtocolPresentation(const Mai
     if (!result.message.hasToolCard && (!fragment || fragment->kind != MaiConversationPartKind::Tool))
         result.timestamp = timestamp;
     return result;
+}
+
+ConversationMessageView::Presentation atomicConversationPresentation(
+    const RemoteIMMessage& message, const QString& timestamp, const QString& logicalId) {
+    const auto projected = projectImConversationMessage(message);
+    // Prepared attachments already occupy this atomic IM row. Its caption
+    // can follow the media in the protocol and still needs to be displayed.
+    const auto caption = std::find_if(projected.parts.begin(), projected.parts.end(),
+        [](const auto& part) { return part.kind == MaiConversationPartKind::Text; });
+    auto presentation = conversationProtocolPresentation(projected,
+        caption == projected.parts.end() ? nullptr : &*caption, message, timestamp);
+    presentation.toolCard = message.toolCardPresentation;
+    if (!logicalId.isEmpty()) presentation.logicalMessageId = logicalId;
+    return presentation;
 }

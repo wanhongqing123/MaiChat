@@ -39,7 +39,7 @@ async function fixture(t) {
   const take=async()=> (await host('poll')).body.messages;
   const resolve=(item,result,from=host)=>from('session.resolve',{input_id:item.id,
     request_id:item.client_message_id,invoke_epoch:item.invoke_epoch,result});
-  return {phone,host,route,invoke,resolve,presence,get db(){return db;},restart,take,advance:ms=>clock+=ms};
+  return {phone,host,route,invoke,resolve,presence,observe:send=>service.observe({accountId:"a",slot:"ios_phone",loginSessionId:"ios_phoneLogin"},send),get db(){return db;},restart,take,advance:ms=>clock+=ms};
 }
 
 test('device-bound create survives empty directory and cannot be executed twice', async t=>{
@@ -201,4 +201,28 @@ test('task create, edit, fetch and cancel carry immutable owner and request iden
     assert.equal((await f.invoke(target,command)).body.duplicate,true);
     assert.deepEqual(await f.take(),[]);
   }
+});
+
+test('connector confirmation carries identity and metadata without repeating the sender attachment',async t=>{
+  const f=await fixture(t);
+  const target=f.route('hcx_test','picture');
+  const events=[];
+  f.observe(e=>events.push(e.body));
+  const route={session_id:target.session_id,owner_slot:'mac',owner_login:'macLogin',
+    session_epoch:target.invoke_epoch,mailbox:1,local_inputs:1};
+  assert.equal((await f.phone('room.follow',route)).statusCode,200);
+  const attachment_id='11111111-1111-4111-8111-111111111111';
+  assert.equal((await f.invoke(target,{action:'prompt',text:'',attachments:[{attachment_id}]})).statusCode,200);
+  const [item]=await f.take();
+  assert.equal((await f.resolve(item,{ok:true,user_message_id:'photo'})).statusCode,200);
+  const message={role:'user',id:'photo',parts:[{id:'p',kind:'image',name:'a.png',attachment_id}]};
+  assert.equal((await f.host('room.live',{session_id:target.session_id,messages:[message]})).statusCode,200);
+  assert.deepEqual(events[0].inputRefs,[{index:0,request:'picture'}]);
+  assert.deepEqual(events[0].messages[0].parts,[{id:'p',kind:'image',name:'a.png'}]);
+  const full=(await f.phone('room.follow',route)).body.mail;
+  assert.deepEqual(full.messages,[message]);
+  await f.phone('room.follow',{...route,received:full.receipts});
+  const page=(await f.phone('room.follow',{...route,history:1})).body.mail;
+  assert.deepEqual(page.messages,[message]);
+  assert.equal(page.delivery.archive,true);
 });

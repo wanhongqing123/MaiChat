@@ -149,3 +149,19 @@ test('desktop public finals alert once, even when the terminal precedes fragment
   assert.doesNotMatch(JSON.stringify(events),/private|fixture-mac|12345678-/);
   assert.deepEqual((await f.poll()).body.messages,[]);
 });
+
+test('Studio and Creator share a single device push budget without losing either route',async t=>{
+  const f=setup(t);
+  f.bind();
+  await f.send();
+  f.db.prepare("INSERT INTO maiim_pending VALUES('tester','ios_phone',?,'answer','creator','{}',0,?,?,4)")
+    .run('a'.repeat(64),1800000000001,1800000060000);
+  await f.tick();
+  assert.equal(f.sends.length,1);
+  assert.equal(f.sends[0].studio,true);
+  await f.tick();
+  assert.equal(f.sends.length,2);
+  assert.equal(f.sends[1].room,'a'.repeat(64));
+  await f.tick();
+  assert.equal(f.sends.length,2);
+});
