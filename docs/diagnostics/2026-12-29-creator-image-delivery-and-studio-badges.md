@@ -16,3 +16,14 @@
 - ConversationSourceViewTest 54 通过、1 个剪贴板用例另跑。ConversationMessageViewTest 68 通过、2 个条件用例另跑。三个条件用例分别在隔离剪贴板和有证据目录时通过。远端附件 14、创作中心共用行 21、MaiAgent 来源 8、会话 44 均通过。窗口用例 100% 下 19 项，150% 下 17 项通过，含工作站、投递红点和 IM 列表。统计包含初始化与清理。首次并行测试冲突于 CTest 固定日志文件，已串行重跑。
 - 复核了两档截图，包括回车时立即出现图片、失败原图和红色感叹号、重试成功、工作站圆形未读数。未调用付费模型，未发送真实会话消息。测试可执行文件的资源中有终端图标告警。未在 Mac 上运行新提交。
 - 本地验证包 MaiChat-win64-v7.1.20-20261229-aedce1298.zip，SHA-256 35b5bbd88345f8f8b42bf79330135f3854963efdcdfe8e738c1f5a00022cda6b。应用 SHA-256 7a883416cb7ceb49733c36cf40b4ba38ebfea64473b353e5c729d8c64bc19655。验证 38 个二进制文件、504 项 PE 导入及 Qt 插件。便携暂存目录和解压后的 134 个文件逐项一致。两处以系统 PATH 运行 --smoke，进程 53504 和 58232 分别返回 0 并加载对应目录的 WebRTC。未安装或发布，保留本地 ZIP、截图和增量供回归。
+
+## macOS 合入复验
+
+2026-12-29 北京时间 14:10 至 14:13。核对 10874 字节增量的 SHA-256、前置 6431b456a 和 74f3c012f、aedce1298、c23496e76 的父提交。合并到本地 main 的 642cdb4ba，桌面源码树与 c23496e76 一致，原 iOS、Android、SDK 和服务树与合并前 09868acb8 一致。
+
+复用 macOS 27.2 arm64 的 Qt 6.12.0 Release 构建目录。在独立临时用户目录使用本地测试图片和捕获模型，未调用真实服务。
+
+- Cocoa 原生窗口运行 conversation_source_view_test 的 imageEchoBeforeReceipt 和 captionedImagesKeepNewDraftAndScope，6/6。查看回车、失败和重试截图，三种来源均在收到回执前显示图片，失败保留原图和红色感叹号，重试成功只有一份正式消息。带配文的两张图片发送失败后，下一条草稿及其图片仍独立。
+- main_window_layout_test 的 studioSessionsUseOrdinaryComposer 通过，3/3。核对截图和断言，带双行摘要的目录未读数为 1 时，角标高 18 个逻辑像素，垂直居中，打开后消失。agent_panel_session_test 的 importedImageSurvivesSwitchAndReachesModel 通过，3/3。
+- Qt 离屏下会话来源 55 项通过，主窗口 5 项通过，消息视图 69 项通过，1 项仅 Windows 原生文件引用截图测试跳过，图片导入 3 项通过。以上计数均含初始化和清理。
+- 本地测试程序仍沿用 7.1.20 版本字段，主程序 SHA-256 为 22ecffe66d35ce165cb1e75e9157f02ce36d7009ffb3b72ed6fd2d9d06819bdb。腾讯 IM、MaiIM 两种配置均从构建目录通过 --smoke。未更改公开包、标签、线上服务或现装，原应用进程未重启。
