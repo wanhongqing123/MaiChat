@@ -27,6 +27,15 @@ bool validId(const QString& id) {
     static const QRegularExpression pattern(QStringLiteral("\\A[A-Za-z0-9_-]{1,128}\\z"));
     return pattern.match(id).hasMatch();
 }
+QString directoryTitle(const QString& name, qsizetype limit) {
+    // Let the regex engine parse both control ranges. A missing upper bound
+    // in a C++ string literal turns the final hyphen into a literal match.
+    static const QRegularExpression controls(QStringLiteral("[\\x00-\\x1f\\x7f-\\x9f]"));
+    auto title = name.simplified().left(limit);
+    title.remove(controls);
+    if (!title.isEmpty() && title.back().isHighSurrogate()) title.chop(1);
+    return title;
+}
 // Use the authenticated device catalog for both admission and late replies.
 // A slot can belong to a different login by the time the CLI answers.
 bool currentSender(const QJsonArray& devices, const QJsonObject& envelope) {
@@ -233,9 +242,7 @@ QString DesktopCodexSyncHost::share(const std::shared_ptr<MaiConversationSession
         session->identity().backendId != "host-codex" || session->identity().conversationId.empty())
         return {};
 
-    auto title = name.simplified().left(96);
-    title.remove(QRegularExpression(QStringLiteral("[\x00-\x1f\x7f-\x9f]")));
-    if (!title.isEmpty() && title.back().isHighSurrogate()) title.chop(1);
+    auto title = directoryTitle(name, 96);
     title = QStringLiteral("Codex · ") + (title.isEmpty() ? tr("新对话") : title);
     const auto threadId = text(session->identity().conversationId);
     const auto existing = sharedBySession_.value(threadId);
@@ -513,9 +520,7 @@ void DesktopCodexSyncHost::publishPresence() {
     for (const auto& entry : entries) {
         const QString id = text(entry.id);
         if (!validId(id) || ids.contains(id)) continue;
-        QString title = text(entry.title).simplified().left(100);
-        title.remove(QRegularExpression(QStringLiteral("[\\x00-\\x1f\\x7f-\\x9f]")));
-        if (!title.isEmpty() && title.back().isHighSurrogate()) title.chop(1);
+        QString title = directoryTitle(text(entry.title), 100);
         if (title.isEmpty()) title = tr("新对话");
         const auto& room = rooms_[id];
         sessions.append(QJsonObject{{"id", id}, {"title", title}, {"updated_at", qint64(entry.updatedMillis)},

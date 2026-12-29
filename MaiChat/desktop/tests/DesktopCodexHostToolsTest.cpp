@@ -1,4 +1,5 @@
 #include "agent/AgentController.h"
+#include "connector/HostCodexPage.h"
 #include "connector/HostCodexSource.h"
 #include "connector/HostCodexTools.h"
 #include "MaiSessionSchedule.h"
@@ -1193,7 +1194,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         // Count network rows separately so a replay cannot pass as local history.
         const auto viewerPath = fixture.database.filePath("viewer.sqlite").toStdString();
         int sentRows = 0;
-        QSet<QString> listed;
+        QHash<QString, QString> listed;
         QString friendTarget;
         QJsonObject friendResponse;
         DesktopSessionSyncCoordinator::Completion firstDirectory;
@@ -1209,8 +1210,10 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
                 }
                 if (path == "session-sync/presence") {
                     listed.clear();
-                    for (const auto& row : body.value("sessions").toArray())
-                        listed.insert(row.toObject().value("id").toString());
+                    for (const auto& row : body.value("sessions").toArray()) {
+                        const auto item = row.toObject();
+                        listed.insert(item["id"].toString(), item["title"].toString());
+                    }
                     if (holdDirectory && !listed.isEmpty()) {
                         holdDirectory = false;
                         firstDirectory = std::move(completion);
@@ -1299,11 +1302,27 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             sync.setConversationOwner({"other-account", "owned-owner"}, [] { return true; });
             QVERIFY(sync.shareConversation(session, "other").isEmpty());
             sync.setConversationOwner({"owned-account", "owned-owner"}, [&] { return sameOwner.load(); });
-            const auto shared = sync.shareConversation(session, "Project");
+            const auto shared = sync.shareConversation(session, "whq-u3player-trial");
             QVERIFY(shared.startsWith("hcx_") && shared != "host-thread");
             QVERIFY(!host.releaseIdleThread("host-thread"));
             QTRY_VERIFY(listed.contains(shared) && listed.contains(id));
             QCOMPARE(listed.size(), 2);
+            // Check the directory sent to remote devices, including updates to the same room.
+            QCOMPARE(listed.value(shared), QStringLiteral("Codex · whq-u3player-trial"));
+            const auto renamed = QStringLiteral("whq-u3player_pcwebtest") + QChar(0x01) + QChar(0x80);
+            QCOMPARE(sync.shareConversation(session, renamed), shared);
+            QTRY_COMPARE(listed.value(shared), QStringLiteral("Codex · whq-u3player_pcwebtest"));
+            // Feed the published title back through the viewer's prefix removal and list model.
+            HostCodexPage viewer("owned-viewer");
+            const QJsonObject device{{"device_slot", "windows"}, {"device_id", "pc"}, {"online", true}};
+            auto row = device;
+            row["id"] = shared;
+            row["title"] = listed.value(shared);
+            viewer.setRemoteDevices({device});
+            viewer.setRemoteSessions({row});
+            const auto* entries = viewer.findChild<QListWidget*>("agentSessionEntries");
+            QVERIFY(entries);
+            QCOMPARE(entries->findItems("whq-u3player_pcwebtest", Qt::MatchExactly).size(), 1);
             QTRY_VERIFY(rooms.contains(shared));
             QVERIFY(messages.isEmpty());
             QCOMPARE(localPages, 0);
