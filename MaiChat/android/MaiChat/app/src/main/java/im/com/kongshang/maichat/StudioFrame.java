@@ -81,12 +81,18 @@ final class StudioFrame {
         commentary = "progress".equals(kind) ? StudioCommentary.Piece.parse(text,session,replyTo) : null;
     }
 
-    // Construct display data only. Never enqueue a restored turn for delivery.
+    // A published desktop turn is not a phone request. Its send operation
+    // stays a standalone attachment even when it shares the edit's turn ID.
+    boolean standaloneShare() {
+        return file != null && "attachment".equals(kind) && (replyTo == null || StudioFileChange.desktop(replyTo));
+    }
+
     boolean desktopFile() {
         return commentary != null && commentary.tool != null && commentary.tool.file != null
             && StudioFileChange.desktop(replyTo);
     }
 
+    // Construct display data only. Never enqueue a restored turn for delivery.
     static StudioFrame history(JSONObject row) throws Exception {
         boolean input = "input".equals(row.opt("kind"));
         String turn = string(row,"turnId");

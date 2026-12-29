@@ -3,7 +3,9 @@ package com.kongshang.maichat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 // A display-only view shared by the open room, tool disclosure and recent list.
 // Never move a reply to a different request or modify the delivery journal.
@@ -27,7 +29,8 @@ final class StudioTimeline {
 
     static List<Row> rows(StudioInbox.Room room) {
         List<Row> events = new ArrayList<>();
-        for (StudioInbox.Turn turn : room.displayTurns()) {
+        List<StudioInbox.Turn> visible = room.displayTurns();
+        for (StudioInbox.Turn turn : visible) {
             if (turn.input != null) {
                 events.add(new Row(turn, Kind.INPUT, turn.created, null));
             }
@@ -35,6 +38,31 @@ final class StudioTimeline {
             for (StudioInbox.Shared file : turn.files)
                 events.add(new Row(turn, Kind.FILE, file.created, file));
             if (turn.response != null) events.add(new Row(turn, Kind.RESPONSE, turn.answered, null));
+        }
+        if (!room.history.isEmpty() && !room.turns.isEmpty()) {
+            // A more complete reply can win displayTurns() while the live
+            // journal alone has the edit, or history alone has the send.
+            // Merge these actions by their separate IDs, never by path.
+            Set<StudioInbox.Turn> shown = new HashSet<>(visible);
+            Set<String> sends = new HashSet<>(), changes = new HashSet<>();
+            for (Row row : events) {
+                if (row.kind == Kind.FILE) sends.add(row.file.frame.id);
+                if (row.kind == Kind.STEP) changes.add(row.turn.turnId()+"/"+row.steps.get(0).key);
+            }
+            for (List<StudioInbox.Turn> journal : Arrays.asList(room.turns,room.history)) {
+                for (StudioInbox.Turn turn : journal) {
+                    if (shown.contains(turn)) continue;
+                    for (StudioCommentary.Paragraph step : turn.commentary.complete()) {
+                        if (step.tool == null || step.tool.file == null ||
+                                !changes.add(turn.turnId()+"/"+step.key)) continue;
+                        Row row = new Row(turn,Kind.STEP,Math.max(turn.created,step.completedAt),null);
+                        row.steps.add(step);
+                        events.add(row);
+                    }
+                    for (StudioInbox.Shared file : turn.files) if (sends.add(file.frame.id))
+                        events.add(new Row(turn,Kind.FILE,file.created,file));
+                }
+            }
         }
         // List.sort is stable. Equal times retain source order, including the
         // terminal row after steps clamped to its time.

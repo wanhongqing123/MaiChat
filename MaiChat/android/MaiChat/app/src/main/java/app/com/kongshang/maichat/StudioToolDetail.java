@@ -31,7 +31,7 @@ final class StudioToolDetail {
         if (step.tool != null && step.tool.file != null) {
             return !canceled && owner == device && selected == room && device.active()
                 && device.rooms.get(room.id) == room && room.openFiles.contains(group)
-                && room.displayTurns().contains(turn) && turn.commentary.complete().contains(step);
+                && StudioTimeline.rows(room).stream().anyMatch(row -> row.turn == turn && row.steps.contains(step));
         }
         return !canceled && device == owner && room == selected && owner.active()
             && owner.id.equals(turn.input.device) && room.id.equals(turn.input.session)

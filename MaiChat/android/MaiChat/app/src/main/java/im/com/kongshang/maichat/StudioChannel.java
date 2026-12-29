@@ -574,7 +574,7 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
         StudioInbox.Device device = inbox.devices.get(frame.device);
         // A previously unseen proactive share may precede opening Contacts. Resolve the
         // grant once, before invoking the SDK download closure. Never refresh on unknown text.
-        if ((download != null && frame.replyTo == null && !inbox.current(device)) || loading) {
+        if ((download != null && frame.standaloneShare() && !inbox.current(device)) || loading) {
             if (pendingShares.size() >= 32) return;
             pendingShares.add(() -> accept(sdkLogin, sender, frame, download));
             refresh();
@@ -591,7 +591,7 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
         if ("changed".equals(frame.kind)) { listSessions(d); return; }
         if (download != null) {
             StudioInbox.Room room = d.room(frame.session);
-            StudioInbox.Turn turn = frame.replyTo == null ? room.turns.get(room.turns.size()-1) : room.find(frame.replyTo);
+            StudioInbox.Turn turn = frame.standaloneShare() ? room.turns.get(room.turns.size()-1) : room.find(frame.replyTo);
             download(d, turn.files.get(turn.files.size()-1));
         }
         update();

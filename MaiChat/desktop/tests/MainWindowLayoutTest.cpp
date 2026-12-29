@@ -356,6 +356,7 @@ private slots:
     void remoteImToolCommandsGroupAndCollapseByDefault();
     void remoteImSingleToolSummaryAndThreeDetailFields();
     void studioFileCards();
+    void studioAttachmentsStaySeparateFromChanges();
     void editedFilesUseOneReadOnlyProjection();
     void remoteImToolGroupRetainsDisclosureAcrossIncrementalUpdates();
     void remoteImToolGroupsRespectTextTurnAndPeerBoundaries();
@@ -878,16 +879,24 @@ void MainWindowLayoutTest::studioChatHistory() {
     picture["fileId"]="object";
     picture["attachment"]=QJsonObject{{"kind","image"},{"name","design.png"},{"size",23}};
     page["sources"]=QJsonArray{source};
-    page["rows"]=QJsonArray{picture,picture};
+    auto share=picture;
+    share["turnId"]="report";
+    share["itemId"]="report";
+    share["fileId"]="report-file";
+    share["seq"]=1000003;
+    share["attachment"]=QJsonObject{{"kind","file"},{"name","remote-im-diff-old.html"},{"size",23}};
+    page["rows"]=QJsonArray{picture,picture,share,share};
     page["now"]=100;
     studio.configure(owner,human,{});
     QTRY_COMPARE(reads,3);
     QCOMPARE(studio.recent().size(),1);
     const auto recent=studio.recent().first();
     QVERIFY(studio.select(recent.key,recent.device));
-    QCOMPARE(studio.messages().size(),1);
+    QCOMPARE(studio.messages().size(),2);
     QCOMPARE(studio.messages().first().direction,RemoteIMMessageDirection::Incoming);
     QVERIFY(studio.messages().first().text.contains("design.png"));
+    QVERIFY(studio.messages().last().text.contains("remote-im-diff-old.html"));
+    QVERIFY(!studio.messages().last().hasToolCard);
     QVERIFY(client.last.isEmpty());
     page["sources"]=QJsonArray{};
     studio.configure(owner,human,{});
@@ -1141,9 +1150,9 @@ void MainWindowLayoutTest::studioDirectoryHeaderShowsDeviceAndSyncState() {
     QVERIFY(fixture->last.isEmpty());
 }
 
-void MainWindowLayoutTest::studioAttachmentOnlyInput() {
-    // Exercise the receiving installation without a real mailbox or account.
-    struct Channel final : WorkstationChannel {
+namespace {
+// Exercise the receiving installation without a real mailbox or account.
+    struct AttachmentTestChannel final : WorkstationChannel {
         Receiver receive;
         Changed roster;
         void subscribe(Changed r, Receiver cb) override { roster = r; receive = cb; }
@@ -1161,7 +1170,71 @@ void MainWindowLayoutTest::studioAttachmentOnlyInput() {
             else done(Submission::Accepted);
         }
     };
-    auto channel = std::make_unique<Channel>();
+}
+
+void MainWindowLayoutTest::studioAttachmentsStaySeparateFromChanges() {
+    const QString turn="desktop-12345678-1234-4abc-8def-123456789abc";
+    const auto owner=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    auto channel=std::make_unique<AttachmentTestChannel>();
+    auto* fixture=channel.get();
+    StudioSessions studio(std::move(channel));
+    studio.configure(owner,"local-owner",{});
+    const auto hash=[](const QString& text) {
+        return QString::fromLatin1(QCryptographicHash::hash(text.toUtf8(),QCryptographicHash::Sha256).toHex());
+    };
+    const auto account=owner+"/local-owner";
+    const auto key=hash(account+"/pc/im-pc/room/grant");
+    // Restore a previously validated FC1 step, then deliver actual machine
+    // attachments. Even a caption containing the entire card is just text.
+    const QString id(64,'f');
+    const QJsonObject file{{"path","App/Login.swift"},{"action","update"},{"additions",2},{"deletions",1}};
+    QJsonObject card{{"scopeKey","[\"studio\",\"pc\",\"room\"]"},{"toolType","fileChange"},
+                     {"phase","completed"},{"itemId",id},{"item",QJsonObject{{"file",file}}}};
+    const auto text=QString::fromUtf8(QJsonDocument(card).toJson(QJsonDocument::Compact));
+    const QJsonObject part{{"itemId",id},{"seq",1},{"text","Login.swift"},{"toolCard",text}};
+    const QJsonObject step{{"published",true},{"id",turn},{"time",1},{"commentary",QJsonArray{part}}};
+    const QJsonObject room{{"im","im-pc"},{"device","pc"},{"session","room"},{"rows",QJsonArray{step}}};
+    QFile cache(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
+                +"/Studio/"+hash(account)+"/"+key+".json");
+    QVERIFY(cache.open(QIODevice::WriteOnly));
+    QVERIFY(cache.write(QJsonDocument(room).toJson())>0);
+    cache.close();
+    studio.refresh();
+    QVERIFY(studio.select(key,"pc"));
+    QCOMPARE(studio.messages().size(),1);
+    QVERIFY(studio.messages().first().hasToolCard);
+    int count=1;
+    for (QString name : {"Login.swift","Existing.cpp","remote-im-diff-old.html"}) {
+        QJsonObject frame{{"ns","maistudio.session"},{"v",1},{"id",QString::number(count)},{"kind","attachment"},
+            {"from",QJsonObject{{"device","pc"},{"session","room"}}},
+            {"to",QJsonObject{{"device","owner"},{"session","inbox"}}},{"text",text}};
+        if (count==1) frame["replyTo"]=turn;
+        WorkstationChannel::Delivery item;
+        item.sender="im-pc";
+        item.name=name;
+        item.size=3;
+        item.data=QJsonDocument(QJsonObject{{"namespace","multi-ai-code"},{"version",2},{"origin","machine"},
+            {"studio",frame},{"attachment",QJsonObject{{"name",name},{"kind","file"},{"size",3}}}}).toJson();
+        item.download=[](QString path,WorkstationChannel::Finish done) {
+            QFile payload(path);
+            QVERIFY(payload.open(QIODevice::WriteOnly));
+            QCOMPARE(payload.write("abc"),3);
+            payload.close();
+            done(true);
+        };
+        QCOMPARE(fixture->receive(item),WorkstationChannel::Outcome::Downloading);
+        QCOMPARE(fixture->receive(item),WorkstationChannel::Outcome::Stored);
+        ++count;
+        const auto rows=studio.messages();
+        QCOMPARE(rows.size(),count);
+        QVERIFY(rows.first().hasToolCard && !rows.first().hasFile);
+        QVERIFY(rows.last().hasFile && !rows.last().hasToolCard && rows.last().toolCardJson.isEmpty());
+        QVERIFY(rows.last().id!=rows.first().id);
+    }
+}
+
+void MainWindowLayoutTest::studioAttachmentOnlyInput() {
+    auto channel = std::make_unique<AttachmentTestChannel>();
     auto* fixture = channel.get();
     StudioSessions studio(std::move(channel));
     studio.configure(QUuid::createUuid().toString(QUuid::WithoutBraces), "local-owner", {});
