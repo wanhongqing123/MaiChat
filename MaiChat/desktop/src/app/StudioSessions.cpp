@@ -152,6 +152,16 @@ bool desktopTurn(const QString& id) {
     return pattern.match(id).hasMatch();
 }
 
+// A send has its own message identity, even if a published change in the
+// same desktop turn mentions that filename. Never infer a tool from a caption.
+bool standaloneShare(const QJsonObject& row) {
+    const auto turn=row["turnId"].toString();
+    const auto info=row["attachment"].toObject();
+    return row["kind"]=="attachment" && (turn==row["itemId"].toString() || desktopTurn(turn))
+        && validId(row["fileId"].toString())
+        && validFile(info["name"].toString(),info["size"].toInteger(),info["kind"].toString());
+}
+
 // Read-only desktop events must never participate in request/receipt matching.
 int stepRow(const QJsonArray& rows,const QString& turn) {
     if (!desktopTurn(turn)) return requestRow(rows,turn);
@@ -424,7 +434,7 @@ void StudioSessions::requestHistory() {
                 if (!allowed(row) || !validId(row["session"].toString()) || row["session"]=="catalog" ||
                     !validId(row["turnId"].toString()) || !validId(row["itemId"].toString()) ||
                     (row.contains("kind")==row["turnId"].toString().startsWith("desktop-") &&
-                     !(desktopTurn(row["turnId"].toString()) && row["kind"]=="tool")) ||
+                     !(desktopTurn(row["turnId"].toString()) && (row["kind"]=="tool" || standaloneShare(row)))) ||
                     !row["text"].isString() || (row["text"].toString().isEmpty() &&
                     !(row["kind"]=="input" && row["attachment"].isObject() && validId(row["fileId"].toString())))) continue;
                 const auto id=digest(row["deviceId"].toString()+"/"+row["grantId"].toString()+"/"+
@@ -519,10 +529,8 @@ void StudioSessions::projectHistory() {
             row["id"]=turn;
             row["out"]=true;
             row["status"]="sent";
-        } else if (kind=="attachment" && turn==item && validId(r["fileId"].toString()) &&
-                   r["attachment"].toObject()["kind"]=="image") {
-            // A standalone image has no input. Match its live message ID
-            // when merging history, without creating a second task.
+        } else if (standaloneShare(r)) {
+            // Match the live attachment by ID without creating a task.
             row["id"]=item;
         } else if (!kind.isEmpty()) {
             const bool published=desktopTurn(turn) && kind=="tool";
@@ -1264,7 +1272,9 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
         index=rows.size();
         rows.append(QJsonObject{{"id",reply},{"time",now()},{"published",true}});
     }
-    if (!copy && index < 0 && !(file && !f.contains("replyTo"))) {
+    // A desktop share does not require a phone input or a preceding edit.
+    const bool share=file && (!f.contains("replyTo") || desktopTurn(reply));
+    if (!copy && index < 0 && !share) {
         // A result can beat an input whose attachment is still downloading.
         return Outcome::Retry;
     }

@@ -25,7 +25,7 @@ final class StudioHistory {
         for (StudioInbox.Device device:sources.values()) for (StudioInbox.Room room:device.rooms.values())
             for (StudioInbox.Turn turn:room.history) {
                 if (!room.id.equals(row.opt("session")) || !matches(device,row)) continue;
-                if (turn.input == null ? !standaloneImage(row) : !turn.input.id.equals(row.optString("turnId"))) continue;
+                if (turn.input == null ? !standaloneShare(row) : !turn.input.id.equals(row.optString("turnId"))) continue;
                 if ("input".equals(row.opt("kind"))) turn.upload=file;
                 else for (StudioInbox.Shared f:turn.files) if (f.frame.id.equals(row.opt("itemId"))) f.local=file;
             }
@@ -81,12 +81,15 @@ final class StudioHistory {
         pending.clear();
     }
 
-    // A desktop-only image carries its own message ID in both fields.
-    // Never synthesize an input or make the history entry addressable as a task.
-    private static boolean standaloneImage(JSONObject row) {
+    // A standalone send owns its message ID. Even when linked to a published
+    // desktop turn it must not become an input, a tool or a second copy of one.
+    private static boolean standaloneShare(JSONObject row) {
         JSONObject info = row.optJSONObject("attachment");
-        return "attachment".equals(row.opt("kind")) && info != null && "image".equals(info.opt("kind"))
-            && StudioFrame.validId(row.optString("fileId")) && row.optString("turnId").equals(row.opt("itemId"));
+        String turn = row.optString("turnId");
+        return "attachment".equals(row.opt("kind")) && info != null
+            && ("image".equals(info.opt("kind")) || "file".equals(info.opt("kind")))
+            && StudioFrame.validId(row.optString("fileId"))
+            && (turn.equals(row.opt("itemId")) || StudioFileChange.desktop(turn));
     }
 
     private static boolean matches(StudioInbox.Device d, JSONObject row) {
@@ -140,7 +143,7 @@ final class StudioHistory {
             if (!matches(devices.get(id),row) || row.optLong("expires") <= now
                 || !StudioFrame.validId(session) || "catalog".equals(session) || !StudioFrame.validId(item)
                 || (turn.startsWith("desktop-") == row.has("kind")
-                    && !(StudioFileChange.desktop(turn) && "tool".equals(row.opt("kind")))) || !StudioFrame.validId(turn)
+                    && !(StudioFileChange.desktop(turn) && ("tool".equals(row.opt("kind")) || standaloneShare(row)))) || !StudioFrame.validId(turn)
                 || !(row.opt("text") instanceof String) || (row.optString("text").isEmpty() &&
                     !("input".equals(row.opt("kind")) && row.has("attachment") && row.has("fileId")))) continue;
             String key = id+"/"+devices.get(id).grant+"/"+session+"/"+turn+"/"+item;
@@ -194,7 +197,7 @@ final class StudioHistory {
                 continue;
             }
             StudioInbox.Turn turn = grouped.get(group);
-            if (standaloneImage(row)) {
+            if (standaloneShare(row)) {
                 turn = new StudioInbox.Turn(null);
                 turn.created = row.getLong("created");
                 room.history.add(turn);

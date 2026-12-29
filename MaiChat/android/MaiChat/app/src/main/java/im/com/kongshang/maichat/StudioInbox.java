@@ -333,7 +333,7 @@ final class StudioInbox {
             published.created = entry.created;
             room.turns.add(published);
         }
-        if (f.replyTo != null && !f.desktopFile() && room.find(f.replyTo) == null) {
+        if (f.replyTo != null && !f.desktopFile() && !f.standaloneShare() && room.find(f.replyTo) == null) {
             room.waiting.computeIfAbsent(f.replyTo, k -> new LinkedHashMap<>()).put(f.id, entry);
             return;
         }
@@ -382,11 +382,11 @@ final class StudioInbox {
                 break;
             case "attachment":
                 if (f.file == null || (download == null && original == null)) return false;
-                if (room == null && f.replyTo != null) return false;
+                if (room == null && !f.standaloneShare()) return false;
                 room = d.room(f.session);
-                Turn parent = f.replyTo == null ? new Turn(null) : room.find(f.replyTo);
+                Turn parent = f.standaloneShare() ? new Turn(null) : room.find(f.replyTo);
                 if (parent == null) return false;
-                if (f.replyTo == null) room.turns.add(parent);
+                if (f.standaloneShare()) room.turns.add(parent);
                 Shared shared = new Shared(f, download);
                 shared.created = created;
                 shared.local = original;
