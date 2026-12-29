@@ -15,6 +15,7 @@ final class StudioCommentary {
     static final class Tool {
         final String name, phase;
         final boolean command;
+        final StudioFileChange file;
         final Integer exitCode;
         final Double duration;
         Tool(JSONObject value) throws IOException {
@@ -22,7 +23,11 @@ final class StudioCommentary {
             if (!StudioFrame.validId(original)) throw new IOException("无效的工具类型");
             // A friendly Shell alias does not grant access to command details.
             command = "commandExecution".equals(original);
-            name = ConversationToolStatus.displayName(original);
+            if (value.has("file") && (!"fileChange".equals(original)
+                    || !StudioFrame.string(value,"id").matches("[0-9a-f]{64}")
+                    || Piece.number(value,"created",0,0)!=0)) throw new IOException("无效的文件步骤");
+            file = value.has("file") ? new StudioFileChange(value.optJSONObject("file")) : null;
+            name = file == null ? ConversationToolStatus.displayName(original) : file.name();
             switch (StudioFrame.string(value, "state")) {
                 case "completed": case "declined": case "canceled": case "error": case "unknown": break;
                 default: throw new IOException("无效的工具状态");
@@ -37,7 +42,8 @@ final class StudioCommentary {
             phase = ConversationToolStatus.phase(value);
         }
         boolean same(Tool other) {
-            return other != null && command == other.command && name.equals(other.name) && phase.equals(other.phase)
+            return other != null && command == other.command && (file == null ? other.file == null : file.same(other.file))
+                && name.equals(other.name) && phase.equals(other.phase)
                 && java.util.Objects.equals(exitCode, other.exitCode) && java.util.Objects.equals(duration, other.duration);
         }
     }
@@ -95,6 +101,7 @@ final class StudioCommentary {
         final String[] chunks;
         // Filled only after checking all five identifiers of the private response.
         StudioToolDetail.Result received;
+        boolean reading;
         // Only the fragment completing the paragraph establishes its public time.
         long completedAt;
         int filled;
@@ -131,7 +138,8 @@ final class StudioCommentary {
     }
     // Missing ordinals may still become text, so never collapse across a gap.
     static boolean adjacentTools(Paragraph previous, Paragraph next) {
-        return previous != null && previous.tool != null && next.tool != null && previous.seq + 1 == next.seq;
+        return previous != null && previous.tool != null && next.tool != null && previous.tool.file == null
+            && next.tool.file == null && previous.seq + 1 == next.seq;
     }
 
     List<Paragraph> complete() {

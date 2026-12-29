@@ -359,6 +359,11 @@ final class StudioDialog extends Dialog {
                     break;
                 case STEP:
                     if (rows.getChildCount() > 0) separator(rows);
+                    StudioCommentary.Paragraph step = row.steps.get(0);
+                    if (step.tool != null && step.tool.file != null) {
+                        fileChange(turn, step);
+                        break;
+                    }
                     StudioMessages actions = new StudioMessages(this, room, turn.input.id, null, playback);
                     rows.addView(actions.renderSteps(device, row), -1, -2);
                     break;
@@ -384,6 +389,32 @@ final class StudioDialog extends Dialog {
         else if (!device.sessions.containsKey(room.id)) note(device.listing != null ? "正在加载会话…"
             : device.error != null ? device.error : "当前目录未包含此会话，请返回刷新。");
         if (follow) bottom();
+    }
+
+    // Keep disclosure in the authorized room, independently of list rebuilds
+    // and the separate single-command overlay. Never resolve a path locally.
+    private void fileChange(StudioInbox.Turn turn, StudioCommentary.Paragraph step) {
+        StudioInbox.Room target = room;
+        String key = turn.turnId()+"/"+step.key;
+        boolean expanded = target.openFiles.contains(key);
+        boolean readable = live(target) && StudioToolDetail.allowed(device,step);
+        rows.addView(new StudioFileCard(host, step, expanded, readable, () -> {
+            if (!readableRoom(target)) return;
+            if (!target.openFiles.remove(key)) {
+                target.openFiles.add(key);
+                if (readable && !step.reading && step.received == null) {
+                    step.reading = true;
+                    StudioToolDetail request = new StudioToolDetail(device,target,turn,step,key);
+                    channel.detail(request, result -> {
+                        step.reading = false;
+                        if (!live(target) || device != request.device) return;
+                        if (result.available()) step.received = result;
+                        refreshView();
+                    });
+                }
+            }
+            refreshView();
+        }), -1, -2);
     }
 
     private void submit() {

@@ -82,6 +82,11 @@ final class StudioFrame {
     }
 
     // Construct display data only. Never enqueue a restored turn for delivery.
+    boolean desktopFile() {
+        return commentary != null && commentary.tool != null && commentary.tool.file != null
+            && StudioFileChange.desktop(replyTo);
+    }
+
     static StudioFrame history(JSONObject row) throws Exception {
         boolean input = "input".equals(row.opt("kind"));
         String turn = string(row,"turnId");

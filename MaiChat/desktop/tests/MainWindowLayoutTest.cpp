@@ -355,6 +355,7 @@ private slots:
     void remoteImExternalToolsPreserveShellCount();
     void remoteImToolCommandsGroupAndCollapseByDefault();
     void remoteImSingleToolSummaryAndThreeDetailFields();
+    void studioFileCards();
     void editedFilesUseOneReadOnlyProjection();
     void remoteImToolGroupRetainsDisclosureAcrossIncrementalUpdates();
     void remoteImToolGroupsRespectTextTurnAndPeerBoundaries();
@@ -10451,6 +10452,69 @@ bool captureImToolGroupFixture(QWidget& window, const QString& name) {
 }  // namespace
 
 // 普通 IM 的同轮命令默认只露出一个汇总；收起不删除原消息行或卡片，展开仍显示同一批对象。
+void MainWindowLayoutTest::studioFileCards() {
+    QWidget page;
+    auto* layout=new QVBoxLayout(&page);
+    const auto add=[&](QString action,QString path,QString content,QString phase="completed") {
+        const auto id=QString::number(layout->count()+1).rightJustified(64,'0');
+        QJsonObject file{{"action",action},{"path",path},{"additions",2},{"deletions",1}};
+        if (action=="rename") file["oldPath"]="App/Old.swift";
+        QJsonObject item{{"file",file},{"content",content},{"truncated",action=="delete"}};
+        const QJsonObject data{{"scopeKey","[\"studio\",\"p\",\"s\"]"},{"item",item},
+                               {"toolType","fileChange"},{"itemId",id},{"phase",phase}};
+        auto* card=new RemoteIMToolCardWidget(id,&page);
+        card->setPreparedCard(prepareRemoteIMToolCardPresentation(
+            QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact))));
+        layout->addWidget(card);
+        return card;
+    };
+    auto* update=add("update","App/Login.swift","--- a\n+++ b\n@@ -3,2 +3,3 @@\n context\n-old\n+first\n+second");
+    auto* added=add("add","App/Foo.cpp","+++ literal\n@@ -1 +1 @@\n"+QString(300,'a'));
+    auto* removed=add("delete","App/Removed.cpp","old body");
+    auto* renamed=add("rename","App/New.swift","");
+    auto* denied=add("delete","App/Kept.swift","private","declined");
+    layout->addStretch();
+    page.resize(550,700);
+    page.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&page));
+    QVERIFY(!update->isExpanded() && !added->isExpanded());
+    QVERIFY(!page.findChild<QPlainTextEdit*>());
+    const auto click=[](RemoteIMToolCardWidget* card) {
+        auto* b=card->disclosureButton();
+        QTest::mouseClick(b,Qt::LeftButton,Qt::NoModifier,QPoint(b->width()-5,b->height()/2));
+    };
+    click(update);
+    click(added);
+    auto* diff=update->findChild<QPlainTextEdit*>();
+    auto* raw=added->findChild<QPlainTextEdit*>();
+    QVERIFY(diff && raw && raw->isReadOnly() && update->isExpanded());
+    QCOMPARE(diff->toPlainText().count("4 - old"),1);
+    QVERIFY(diff->toPlainText().contains("5 + second"));
+    QVERIFY(raw->toPlainText().contains("1   +++ literal"));
+    QVERIFY(raw->extraSelections().isEmpty());
+    QTRY_VERIFY(raw->horizontalScrollBar()->maximum()>0);
+    click(removed);
+    click(renamed);
+    click(denied);
+    QVERIFY(!denied->findChild<QPlainTextEdit*>());
+    QVERIFY(removed->findChild<QPlainTextEdit*>()->toPlainText().contains("old body"));
+    auto labels=[](QWidget* w) {
+        QStringList text;
+        for (auto* label:w->findChildren<QLabel*>()) text.append(label->text());
+        return text;
+    };
+    QVERIFY(labels(renamed).contains("App/Old.swift → App/New.swift"));
+    QVERIFY(labels(denied).contains("已拒绝") && !labels(denied).contains("已删除"));
+    QVERIFY(labels(removed).contains("内容已截断"));
+    auto* next=add("update","App/Another.swift","");
+    QVERIFY(update->isExpanded() && !next->isExpanded());
+    const auto capture=qEnvironmentVariable("MAICHAT_STUDIO_CAPTURE");
+    QTest::qWait(80);
+    if (!capture.isEmpty()) QVERIFY(page.grab().save(capture+"/files.png"));
+    click(added);
+    QVERIFY(!added->isExpanded() && update->isExpanded());
+}
+
 void MainWindowLayoutTest::editedFilesUseOneReadOnlyProjection() {
     const QString changes = R"([{"path":"src/File.cpp","kind":{"type":"update"},"diff":"@@ -3,2 +3,2 @@\n-old\n+new\n kept"},{"path":"test.txt","kind":{"type":"add"},"diff":"line"}])";
     RemoteIMToolCardWidget card("owned-files");

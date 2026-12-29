@@ -153,7 +153,7 @@ final class StudioStore implements AutoCloseable {
         db.update("events", values, MATCH, keys(scope, frame, true));
     }
 
-    // A command belongs to the original received item. It expires and is
+    // A command or file detail belongs to the original received item. It expires and is
     // purged with its event, never with a guessed current session.
     void saveCommand(String scope, String session, String turn, String item, String value) {
         ContentValues fields = new ContentValues();

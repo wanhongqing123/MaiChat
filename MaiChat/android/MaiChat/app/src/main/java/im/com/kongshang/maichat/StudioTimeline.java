@@ -30,8 +30,8 @@ final class StudioTimeline {
         for (StudioInbox.Turn turn : room.displayTurns()) {
             if (turn.input != null) {
                 events.add(new Row(turn, Kind.INPUT, turn.created, null));
-                appendSteps(events, turn);
             }
+            if (turn.turnId() != null) appendSteps(events, turn);
             for (StudioInbox.Shared file : turn.files)
                 events.add(new Row(turn, Kind.FILE, file.created, file));
             if (turn.response != null) events.add(new Row(turn, Kind.RESPONSE, turn.answered, null));

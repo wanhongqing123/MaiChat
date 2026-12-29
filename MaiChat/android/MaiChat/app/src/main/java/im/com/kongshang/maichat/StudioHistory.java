@@ -54,6 +54,17 @@ final class StudioHistory {
         return device != null && sources.get(device.id) == device && persistent.contains(device.id) ? device.grant : null;
     }
 
+    // Hold fetched details only for the lifetime of the corresponding history row.
+    void remember(StudioToolDetail request, StudioToolDetail.Result result) {
+        JSONObject row = rows.get(request.device.id+"/"+request.device.grant+"/"+request.room.id+"/"
+            +request.turn.turnId()+"/"+request.step.key);
+        if (row == null || !matches(request.device,row)) return;
+        try {
+            row.put("detail",request.request().put("ok",true).put("content",result.content)
+                .put("truncated",result.truncated));
+        } catch (Exception ignored) { /* A later disclosure may retry. */ }
+    }
+
     private void detach() {
         for (StudioInbox.Device d : sources.values())
             for (StudioInbox.Room room : d.rooms.values()) room.history.clear();
@@ -128,11 +139,18 @@ final class StudioHistory {
             String turn = row.optString("turnId"), item = row.optString("itemId");
             if (!matches(devices.get(id),row) || row.optLong("expires") <= now
                 || !StudioFrame.validId(session) || "catalog".equals(session) || !StudioFrame.validId(item)
-                || turn.startsWith("desktop-") == row.has("kind") || !StudioFrame.validId(turn)
+                || (turn.startsWith("desktop-") == row.has("kind")
+                    && !(StudioFileChange.desktop(turn) && "tool".equals(row.opt("kind")))) || !StudioFrame.validId(turn)
                 || !(row.opt("text") instanceof String) || (row.optString("text").isEmpty() &&
                     !("input".equals(row.opt("kind")) && row.has("attachment") && row.has("fileId")))) continue;
             String key = id+"/"+devices.get(id).grant+"/"+session+"/"+turn+"/"+item;
-            dirty |= rows.putIfAbsent(key,row) == null;
+            JSONObject prior = rows.putIfAbsent(key,row);
+            if (prior == null) dirty = true;
+            else if (!prior.has("detail") && prior.optString("text").equals(row.opt("text"))
+                    && row.optJSONObject("detail") != null) {
+                prior.put("detail",row.getJSONObject("detail"));
+                dirty = true;
+            }
         }
         cursor = next;
         if (!dirty) return false;
@@ -181,8 +199,25 @@ final class StudioHistory {
                 turn.created = row.getLong("created");
                 room.history.add(turn);
             }
-            if (turn == null) continue;
             String item = row.getString("itemId");
+            StudioCommentary.Piece piece = null;
+            if ("tool".equals(kind)) {
+                // A bad tool must not hide subsequent messages on the same page.
+                try { piece = StudioCommentary.Piece.parse(row.optString("text"),room.id,id); }
+                catch (IOException invalid) { continue; }
+                if (piece == null || !item.equals(piece.item)) continue;
+            }
+            if (StudioFileChange.desktop(id) && "tool".equals(kind)) {
+                if (piece.tool == null || piece.tool.file == null) continue;
+                if (turn == null) {
+                    turn = new StudioInbox.Turn(null);
+                    turn.desktopId = id;
+                    turn.created = row.getLong("created");
+                    grouped.put(group,turn);
+                    room.history.add(turn);
+                }
+            }
+            if (turn == null) continue;
             if ("result".equals(kind) || "error".equals(kind)) {
                 turn.responseId=item;
                 turn.response=row.getString("text");
@@ -199,14 +234,14 @@ final class StudioHistory {
                     text=new JSONObject().put("messageVersion",1).put("sessionId",room.id).put("turnId",id)
                         .put("id",item).put("seq",row.getLong("seq")).put("active",false).put("role","assistant")
                         .put("parts",new JSONArray().put(part)).toString();
+                    piece=StudioCommentary.Piece.parse(text,room.id,id);
                 }
-                StudioCommentary.Piece piece=StudioCommentary.Piece.parse(text,room.id,id);
                 if (piece==null || !piece.item.equals(item) || !turn.commentary.add(piece,row.getLong("created"))) continue;
-                if (device.active() && row.has("detail")) for (StudioCommentary.Paragraph step:turn.commentary.complete()) {
+                if (device.active() && row.optJSONObject("detail") != null) for (StudioCommentary.Paragraph step:turn.commentary.complete()) {
                     if (!item.equals(step.key) || !StudioToolDetail.allowed(device,step)) continue;
                     StudioToolDetail.Result detail=new StudioToolDetail(device,room,turn,step,"").parse(
                         new StudioPhone.Reply(200,row.getJSONObject("detail")));
-                    if (!detail.retry) step.received=detail;
+                    if (detail.available()) step.received=detail;
                 }
             }
         }

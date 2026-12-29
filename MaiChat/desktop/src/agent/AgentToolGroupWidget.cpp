@@ -153,7 +153,7 @@ AgentToolDisclosure::AgentToolDisclosure(QWidget* parent) : QPushButton(parent) 
 }
 
 void AgentToolDisclosure::present(const QString& title, bool expanded) {
-    setText(QStringLiteral("⌘  %1").arg(title));
+    setText(property("publishedFile").toBool() ? QString() : QStringLiteral("⌘  %1").arg(title));
     arrow_->setExpanded(expanded);
 }
 

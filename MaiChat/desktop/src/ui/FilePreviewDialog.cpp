@@ -1,13 +1,8 @@
 #include "ui/UiPalette.h"
 #include "ui/MessageContextMenu.h"
 // 文件作用：桌面端共用界面；FilePreviewDialog 负责对话框呈现、确认交互和结果回传，本文件给出其实现。
-// 主要入口：normalizeGitDiffHtmlForQt、buildUi、applyStyle、contentAwareInitialSize。
+// 主要入口：buildUi、applyStyle、contentAwareInitialSize。
 // 直接依赖：markdown/MarkdownDocument.h、markdown/MarkdownLayout.h、markdown/MarkdownView.h、ui/UiZoom.h；实现与这些接口协作。
-#include <QHash>
-#include <QHeaderView>
-#include <QSplitter>
-#include <QTreeWidget>
-#include <QTreeWidgetItem>
 #include <QAbstractItemView>
 
 #include "ui/FilePreviewDialog.h"
@@ -25,7 +20,6 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
-#include <QRegularExpression>
 #include <QScreen>
 #include <QSizeGrip>
 #include <QTextBrowser>
@@ -116,44 +110,6 @@ protected:
 
 }  // namespace
 
-QString FilePreviewDialog::normalizeGitDiffHtmlForQt(QString html) {
-    // QTextDocument 不执行媒体查询，会把桌面 split 与手机 unified 两份都画出来。
-    // HTML 中的显式边界只用于选择表现形式，不执行脚本；Qt 固定保留左右对比。
-    //
-    // 必须是**非贪婪**（.*?）：多文件 Diff 每个文件各有一对 START/END 标记，
-    // 贪婪的 .* 会从第一个 START 一路吃到最后一个 END，把中间所有文件的 split
-    // 表格连同它们的锚点一起删掉——21 个文件的报告实测被吞掉 97.2% 的内容，
-    // 桌面端只剩第一个文件可看，且不报错、不空白，看起来就像「这次只改了一个文件」。
-    const QRegularExpression unifiedBlock(
-        QStringLiteral("<!-- MAICHAT_UNIFIED_START -->.*?<!-- MAICHAT_UNIFIED_END -->"),
-        QRegularExpression::DotMatchesEverythingOption);
-    html.remove(unifiedBlock);
-
-    // 浏览器用 CSS gap 分隔 pill；Qt 的富文本引擎会把 gap、圆角和背景静默丢掉。
-    // 生成器放入了真实文本分隔符，浏览器隐藏、Qt 则在这里解除隐藏。
-    html.replace(QStringLiteral(".qt-separator{display:none}"),
-                 QStringLiteral(".qt-separator{}"));
-
-    // QTextDocument 不支持 CSS 自定义属性。统一展开成浅色字面值，确保边框、次要文字
-    // 和增删背景不会静默退回平台默认色；预览面板本身也是浅色主题。
-    const QList<QPair<QString, QString>> colors = {
-        {QStringLiteral("var(--bg)"), QStringLiteral("#fafafa")},
-        {QStringLiteral("var(--panel)"), QStringLiteral("#ffffff")},
-        {QStringLiteral("var(--border)"), QStringLiteral("#d4d4d4")},
-        {QStringLiteral("var(--text)"), QStringLiteral("#262626")},
-        {QStringLiteral("var(--muted)"), QStringLiteral("#737373")},
-        {QStringLiteral("var(--add)"), QStringLiteral("#f0f0f0")},
-        {QStringLiteral("var(--del)"), QStringLiteral("#fff1f1")},
-        {QStringLiteral("var(--hunk)"), QStringLiteral("#f0f0f0")},
-        {QStringLiteral("var(--add-strong)"), QStringLiteral("#dedede")},
-        {QStringLiteral("var(--del-strong)"), QStringLiteral("#f1b3b3")},
-    };
-    for (const auto& color : colors) {
-        html.replace(color.first, color.second);
-    }
-    return html;
-}
-
 FilePreviewDialog::FilePreviewDialog(const QString& displayName, const QString& content,
                                      QWidget* parent, ContentFormat format)
     : QDialog(parent) {
@@ -238,31 +194,11 @@ void FilePreviewDialog::buildUi(const QString& displayName, const QString& conte
         content_->setOpenExternalLinks(true);
         content_->setReadOnly(true);
         content_->setFrameShape(QFrame::NoFrame);
-        // HTML/Diff 仍使用 Qt 富文本，默认字体跟随应用以保持平台一致。
+        // HTML 仍使用 Qt 富文本，默认字体跟随应用以保持平台一致。
         content_->document()->setDefaultFont(QApplication::font());
-        // 多文件 Diff 用「左目录 / 右正文」两栏，索引常驻方便跳转。
-        const QList<FileIndexEntry> entries = parseFileIndex(content);
-        if (entries.size() >= 2) {
-            auto* splitter = new QSplitter(Qt::Horizontal, panel);
-            splitter->setObjectName(QStringLiteral("filePreviewSplitter"));
-            splitter->setChildrenCollapsible(false);
-            fileList_ = qobject_cast<QTreeWidget*>(buildFileListPane(entries, splitter));
-            splitter->addWidget(fileList_);
-            splitter->addWidget(content_);
-            splitter->setStretchFactor(0, 0);
-            splitter->setStretchFactor(1, 1);
-            splitter->setSizes({UiZoom::s(340), UiZoom::s(900)});
-            layout->addWidget(splitter, 1);
-            static const QRegularExpression indexBlock(
-                QStringLiteral("<div class=\"file-index\">.*?</ul></div>"),
-                QRegularExpression::DotMatchesEverythingOption);
-            QString withoutIndex = content;
-            withoutIndex.remove(indexBlock);
-            content_->setHtml(withoutIndex);
-        } else {
-            content_->setHtml(content);
-            layout->addWidget(content_, 1);
-        }
+        // All HTML attachments share the ordinary read-only preview.
+        content_->setHtml(content);
+        layout->addWidget(content_, 1);
     }
 
     auto* footerRow = new QHBoxLayout();
@@ -308,7 +244,7 @@ void FilePreviewDialog::applyStyle() {
             font-size: @body;
             font-weight: 700;
         }
-        /* HTML/Diff 正文字号由文档自身负责。 */
+        /* HTML 正文字号由文档自身负责。 */
         #filePreviewContent {
             background: #ffffff;
             border: 1px solid #ededed;
@@ -320,28 +256,6 @@ void FilePreviewDialog::applyStyle() {
             background: #ffffff;
             border: 1px solid #ededed;
             border-radius: 12px;
-        }
-        #filePreviewFileList {
-            background: #ffffff;
-            border: 1px solid #ededed;
-            border-radius: 12px;
-            color: #171717;
-            font-size: @metadata;
-        }
-        #filePreviewFileList::item {
-            padding: 3px 2px;
-        }
-        #filePreviewFileList QHeaderView::section {
-            background: #f0f0f0;
-            border: 0;
-            border-bottom: 1px solid #ededed;
-            color: #525252;
-            font-weight: 700;
-            padding: 6px 8px;
-        }
-        #filePreviewSplitter::handle {
-            background: transparent;
-            width: 10px;
         }
         #filePreviewClose {
             background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
@@ -361,8 +275,7 @@ void FilePreviewDialog::applyStyle() {
 
 // 作用：按预览内容的实际尺寸计算初始窗口大小。
 QSize FilePreviewDialog::contentAwareInitialSize() {
-    // 初始尺寸由内容与当前屏幕共同决定：短文档不应占满父窗口，长 Diff 则要保留
-    // 足够的左右对比宽度，但无论内容多大都不能越过工作区，超出的部分交给滚动条。
+    // 按正文与可用工作区计算初始尺寸，超出部分由预览控件滚动。
     ensurePolished();
     if (layout()) layout()->activate();
 
@@ -380,17 +293,8 @@ QSize FilePreviewDialog::contentAwareInitialSize() {
     const int minimumHeight = qMin(UiZoom::s(360), maximumHeight);
     setMinimumSize(minimumWidth, minimumHeight);
 
-    const bool isGitDiff = fullTitle_.startsWith(QStringLiteral("remote-im-diff-"),
-                                                  Qt::CaseInsensitive)
-        && fullTitle_.endsWith(QStringLiteral(".html"), Qt::CaseInsensitive);
     int preferredWidth = UiZoom::s(620);
-    if (isGitDiff) {
-        const int parentBasedWidth = parentWidget()
-            ? parentWidget()->width() * 2 / 3
-            : UiZoom::s(1000);
-        const int readableDiffWidth = qMin(UiZoom::s(900), maximumWidth);
-        preferredWidth = qBound(readableDiffWidth, parentBasedWidth, maximumWidth);
-    } else if (content_) {
+    if (content_) {
         const QFontMetrics metrics(content_->document()->defaultFont());
         int longestLineWidth = 0;
         const QStringList lines = content_->toPlainText().split(QLatin1Char('\n'));
@@ -466,125 +370,6 @@ Qt::CursorShape cursorForEdges(Qt::Edges edges) {
 }
 
 }  // namespace
-
-namespace {
-
-bool isDirectoryRow(const QTreeWidgetItem* item) {
-    // 叶子行才带锚点；目录行没有可跳转的目标。
-    return item->data(0, Qt::UserRole).toString().isEmpty();
-}
-
-// 把「只有一个子目录」的目录节点与那个子节点并成一行：
-// electron/ > remote-im/ 各占一行、每层只有一个孩子，纯粹是缩进噪声，
-// 合成 electron/remote-im/ 一行既短又不丢信息。
-void collapseSingleChildDirectories(QTreeWidgetItem* item) {
-    while (isDirectoryRow(item) && item->childCount() == 1 && isDirectoryRow(item->child(0))) {
-        QTreeWidgetItem* only = item->takeChild(0);
-        item->setText(0, item->text(0) + only->text(0));
-        item->addChildren(only->takeChildren());
-        delete only;
-    }
-    for (int i = 0; i < item->childCount(); ++i) {
-        collapseSingleChildDirectories(item->child(i));
-    }
-}
-
-}  // namespace
-
-QList<FilePreviewDialog::FileIndexEntry> FilePreviewDialog::parseFileIndex(const QString& html) {
-    // 直接读生成器写出的那段索引标记，而不是自己再解析一遍 diff：
-    // 索引与正文锚点由同一处编号产出，跟着它走就不会与正文对不上。
-    static const QRegularExpression row(
-        QStringLiteral("<li><a href=\"#(f\\d+)\">(.*?)</a>"
-                       ".*?<span class=\"idx-add\">\\+(\\d+)</span>"
-                       ".*?<span class=\"idx-del\">-(\\d+)</span>"),
-        QRegularExpression::DotMatchesEverythingOption);
-
-    QList<FileIndexEntry> entries;
-    QRegularExpressionMatchIterator it = row.globalMatch(html);
-    while (it.hasNext()) {
-        const QRegularExpressionMatch match = it.next();
-        FileIndexEntry entry;
-        entry.anchor = match.captured(1);
-        // 生成器对路径做过 HTML 转义，这里还原回来再显示。
-        entry.label = match.captured(2)
-                          .replace(QStringLiteral("&amp;"), QStringLiteral("&"))
-                          .replace(QStringLiteral("&lt;"), QStringLiteral("<"))
-                          .replace(QStringLiteral("&gt;"), QStringLiteral(">"))
-                          .replace(QStringLiteral("&quot;"), QStringLiteral("\""))
-                          .replace(QStringLiteral("&#39;"), QStringLiteral("'"));
-        entry.additions = match.captured(3).toInt();
-        entry.deletions = match.captured(4).toInt();
-        entries.append(entry);
-    }
-    return entries;
-}
-
-QWidget* FilePreviewDialog::buildFileListPane(const QList<FileIndexEntry>& entries,
-                                              QWidget* parent) {
-    auto* tree = new QTreeWidget(parent);
-    tree->setObjectName(QStringLiteral("filePreviewFileList"));
-    tree->setColumnCount(2);
-    tree->setHeaderLabels({QStringLiteral("变更文件（%1）").arg(entries.size()),
-                           QStringLiteral("")});
-    tree->setRootIsDecorated(true);
-    tree->setUniformRowHeights(true);
-    tree->setAlternatingRowColors(false);
-    tree->setSelectionMode(QAbstractItemView::SingleSelection);
-    tree->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    // 叶子只放文件名，短，右侧省略即可。
-    tree->setTextElideMode(Qt::ElideRight);
-    // 默认缩进按一层 20px 算，java 包名那种深目录到第四层就把文件名挤没了。
-    // 这里的层级已经被折叠压过一轮，缩进再给小一点即可读。
-    tree->setIndentation(UiZoom::s(12));
-
-    // 按目录建树，而不是平铺整条路径：仓库根下的完整路径动辄七八层，
-    // 平铺时每行都在重复同样的前缀，真正要看的文件名反而被挤没了。
-    QHash<QString, QTreeWidgetItem*> directories;
-    for (const FileIndexEntry& entry : entries) {
-        const QStringList parts = entry.label.split(QLatin1Char('/'), Qt::SkipEmptyParts);
-        QTreeWidgetItem* parent = nullptr;
-        QString path;
-        for (int i = 0; i + 1 < parts.size(); ++i) {
-            path += (path.isEmpty() ? QString() : QStringLiteral("/")) + parts.at(i);
-            QTreeWidgetItem*& directory = directories[path];
-            if (!directory) {
-                directory = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(tree);
-                directory->setText(0, parts.at(i) + QLatin1Char('/'));
-                // 目录行没有增删数，让名字占满两列，省得右边空一格。
-                directory->setFirstColumnSpanned(true);
-            }
-            parent = directory;
-        }
-        auto* leaf = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(tree);
-        leaf->setText(0, parts.isEmpty() ? entry.label : parts.last());
-        // 完整路径进 tooltip：树里看到的是文件名，偶尔仍需要确认它在哪。
-        leaf->setToolTip(0, entry.label);
-        leaf->setText(1, QStringLiteral("+%1 -%2").arg(entry.additions).arg(entry.deletions));
-        leaf->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
-        leaf->setData(0, Qt::UserRole, entry.anchor);
-    }
-    for (int i = 0; i < tree->topLevelItemCount(); ++i) {
-        collapseSingleChildDirectories(tree->topLevelItem(i));
-    }
-    tree->expandAll();
-    tree->header()->setStretchLastSection(false);
-    tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-    tree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-
-    const auto jump = [this](QTreeWidgetItem* item) {
-        if (!item || !content_) return;
-        const QString anchor = item->data(0, Qt::UserRole).toString();
-        if (anchor.isEmpty()) return;
-        content_->scrollToAnchor(anchor);
-    };
-    // 单击就跳：这是一个导航列表，不是需要「确认」的选择器。
-    connect(tree, &QTreeWidget::itemClicked, this,
-            [jump](QTreeWidgetItem* item, int) { jump(item); });
-    connect(tree, &QTreeWidget::currentItemChanged, this,
-            [jump](QTreeWidgetItem* current, QTreeWidgetItem*) { jump(current); });
-    return tree;
-}
 
 Qt::Edges FilePreviewDialog::resizeEdgesAt(const QPoint& pos) const {
     if (!rect().contains(pos)) return {};
