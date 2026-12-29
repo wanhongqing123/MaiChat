@@ -334,6 +334,7 @@ private slots:
     void studioDirectoryFromServer();
     void studioDirectoryHeaderShowsDeviceAndSyncState();
     void studioPublicHistory();
+    void studioLargeHistory();
     void studioChatHistory();
     void studioInterleavesTurnsByMessageTime();
     void studioMaiIMUsesInstalledRouteAndAck();
@@ -937,6 +938,64 @@ void MainWindowLayoutTest::studioInterleavesTurnsByMessageTime() {
     QCOMPARE(recent.preview,QStringLiteral("latest reply"));
     QCOMPARE(studio.entries().first().detail,recent.preview);
     QVERIFY(!studio.activity().active);
+}
+
+// The directory and historical messages describe the same room. Opening
+// it from Recents must preserve every row without rebuilding a second store.
+void MainWindowLayoutTest::studioLargeHistory() {
+    StudioFixture client;
+    StudioSessions studio(client);
+    const auto owner=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QJsonObject source{{"deviceId","pc"},{"imUserId","ms_host"},{"grantId","original"},
+                       {"deviceName","Offline"},{"platform","mac"}};
+    QJsonArray rows;
+    for (int i=0;i<3000;++i) {
+        auto r=source;
+        r["session"]="room";
+        r["turnId"]="desktop-"+QString::number(i);
+        r["position"]=i+1;
+        r["seq"]=1;
+        r["itemId"]=QString::number(i);
+        r["text"]="line "+QString::number(i);
+        r["expires"]=200;
+        r["created"]=i+1;
+        rows.append(r);
+    }
+    bool ready=false;
+    studio.setRelay([&](QString path,QJsonObject,auto done) {
+        if (path!="history") { done(404,{}); return; }
+        done(200,{{"ownerId",owner},{"human","phone"},{"now",100},{"next",rows.size()},
+                  {"sources",QJsonArray{source}},{"rows",rows}});
+        ready=true;
+    });
+    studio.configure(owner,"phone",{});
+    auto directory=source;
+    directory["revision"]=1;
+    directory["titles"]=QJsonObject{{"room","Project"}};
+    studio.acceptDirectory(owner,directory);
+    QElapsedTimer timer;
+    timer.start();
+    QTRY_VERIFY(ready);
+    const auto load=timer.restart();
+    const auto recent=studio.recent();
+    QCOMPARE(recent.size(),1);
+    QCOMPARE(recent.first().preview,QString("line 2999"));
+    const auto list=timer.restart();
+    QVERIFY(studio.select(recent.first().key,recent.first().device));
+    const auto messages=studio.messages();
+    QCOMPARE(messages.size(),rows.size());
+    QCOMPARE(messages.first().text,QString("line 0"));
+    const auto open=timer.restart();
+    for (int n=0;n<3;++n) {
+        QCOMPARE(studio.recent().first().preview,messages.last().text);
+        const auto refresh=studio.messages();
+        QCOMPARE(refresh.last().id,messages.last().id);
+        QVERIFY(refresh.isSharedWith(messages));
+    }
+    qInfo()<<"Studio 3000 ms load/list/open/repeat"<<load<<list<<open<<timer.elapsed()/3.0;
+    studio.configure({}, {}, {});
+    QVERIFY(studio.recent().isEmpty());
+    QVERIFY(studio.messages().isEmpty());
 }
 
 void MainWindowLayoutTest::studioPublicHistory() {
