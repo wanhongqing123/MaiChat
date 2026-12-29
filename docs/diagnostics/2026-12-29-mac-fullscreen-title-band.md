@@ -14,3 +14,11 @@
 
 - 复用 `.cache/mac-local-history-20261209/build/bin` 重编 main_window_layout_test 和 maichat。Cocoa 原生窗口 10/10，offscreen 150% 10/10、100% 6/6，含重复用例及初始化清理。覆盖全屏切换、顶部三点取色、两页布局、导航、联系人、工作站、共享提示。查看 3024 × 1898 全屏原生窗口截图，确认浅灰带横贯页面，消息和通讯录内容下移，退出全屏恢复。使用隔离主目录及模拟联系人，已向用户回传两张截图。
 - 开发程序 `MaiChat.app/Contents/MacOS/MaiChat` SHA-256 为 `6cbb15eaba4fc780f7d4f07dfeb0657e2acff70d0cee65b7d371d8afd25b9679`。MaiIM 和腾讯 IM 配置分别运行 --smoke 均成功。现装 `/Applications/MaiChat.app` 保持 7.1.21，PID 67687 于 16:08:20 启动。未替换安装或发布。本次未在 Windows 实机运行。
+
+## Windows 标题栏回归补测
+
+2026-12-29 20:15–20:16，Windows 11 x64 Qt 6.12 Release 协作者回报。原始 `7dca91917` 和旧版 `0d66aefee` 在进入创作中心后均无法定位更多按钮。CreatorSurface 创建时使用 `agentMoreActions`，ConversationSourceView 随即将按钮命名为 `conversationSourceMore`。原测试在检查按钮位置前就已失败。
+
+- `f9bf8e7a9` 仅更正 MainWindowLayoutTest 中这一处查找名。已逐字节核对，从 `7dca91917` 只替换该字符串即可得到当前测试文件，产品源码无差异。
+- Windows 端用单字符串修正副本链接原产品库，100% 和 150% 的标题区及页面按钮测试各 4/4。原始构建的原生窗口操作测试各 3/3，覆盖最大化、拖动、缩放及客户区。统计含初始化和清理。已发送正式增量供 Windows 核对。
+- Mac 重编 main_window_layout_test 与 conversation_source_view_test。Cocoa 主窗口全屏用例通过，Windows 专属标题控件用例按平台跳过。Cocoa 更多按钮用例通过，offscreen 会话视图全套 59/59。未安装或发布。
