@@ -946,7 +946,11 @@ final class MySettingsUITests: XCTestCase {
             capture(app, studio ? "studio-progress" : "ordinary-progress")
             let frames = [title.frame,message.frame,progress.frame]
             if !studio { reference = frames; continue }
-            for (actual, expected) in zip(frames, reference) {
+            // The directory may still show its fallback title. Compare the
+            // centered header independently of the width of its text.
+            XCTAssertEqual(title.frame.midX, reference[0].midX, accuracy: 2)
+            XCTAssertEqual(title.frame.midY, reference[0].midY, accuracy: 2)
+            for (actual, expected) in zip(frames.dropFirst(), reference.dropFirst()) {
                 XCTAssertEqual(actual.minX, expected.minX, accuracy: 2)
                 XCTAssertEqual(actual.midY, expected.midY, accuracy: 2)
             }

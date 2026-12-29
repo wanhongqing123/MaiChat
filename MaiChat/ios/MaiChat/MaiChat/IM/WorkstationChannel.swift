@@ -3,15 +3,6 @@ import Foundation
 import UIKit
 import OSLog
 
-// Match the SDK/server tags for opaque receipts and reply groups. Never pass
-// an error description, a conversation identity or payload to unified logging.
-let studioLog = Logger(subsystem: "life.ichat.maiim", category: "workstation")
-func studioTag(_ id: String) -> String {
-    guard id.utf8.count <= 96 else { return "invalid" }
-    let value = id.utf8.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 }
-    return String(format: "%016llx", value)
-}
-
 struct WorkstationAccount: Equatable {
     let owner: String
     let login: String

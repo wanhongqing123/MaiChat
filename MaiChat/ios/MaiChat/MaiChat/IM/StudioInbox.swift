@@ -5,6 +5,17 @@ import OSLog
 import CryptoKit
 import Combine
 
+// Keep the shared diagnostics in the Foundation-only inbox so the
+// standalone inbox checks use the same code without the UIKit channel.
+// Match the SDK/server tags for opaque receipts and reply groups. Never pass
+// an error description, a conversation identity or payload to unified logging.
+let studioLog = Logger(subsystem: "life.ichat.maiim", category: "workstation")
+func studioTag(_ id: String) -> String {
+    guard id.utf8.count <= 96 else { return "invalid" }
+    let value = id.utf8.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 }
+    return String(format: "%016llx", value)
+}
+
 struct StudioRoster: Decodable, Sendable {
     struct Device: Codable, Identifiable, Equatable, Sendable {
         let deviceId: String
