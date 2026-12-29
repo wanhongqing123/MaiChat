@@ -31,7 +31,7 @@
 - Windows 11 x64，Qt 6.12.0。100% 和 150% 各通过 10 项，文件预览通过 20 项，含初始化及清理。studioAttachmentsStaySeparateFromChanges 从约定格式的缓存卡片起步，投递附件走客户端接收、下载和重投流程。Android 离线测试通过 48 项，跳过原有的 1 项名册测试。公共层、跨端在线和实机验收边界同上。
 - 更新后的本地验收包 `MaiChat-win64-v7.1.21-20261230-6b47f45e0.zip`，SHA-256 为 `3c9227123b4e1417e2bbc67ea3dab8df3bf5bf54bbe9c99638e032775c2d3da3`。主程序 SHA-256 为 `ae6e067c0b18a6f613f277aef5abcc0b6fc94121071ea6f7a3a882e6e04291d0`。打包目录和解压目录的 134 个文件一致，验证了 46 个连接器文件。系统 PATH 下两次启动的进程 8932 和 38788 均加载各自的 WebRTC 并返回 0。复测记录位于本机 `.cache/fc1-1230/run6` 和 `verification2.json`。
 
-## 实包历史回放
+## 实包历史回放（公共层合入前）
 
 2026-12-30 01:52 至 02:01（北京时间）。客户端提交 `6b47f45e0`，回放测试提交 `e648c53a7`。客户端和本机合并候选 `79e33ebc5` 使用的公共层仍与 `origin/main` 的 `957351781` 相同。本轮只补充测试和记录。
 
@@ -39,3 +39,12 @@
 2. Android 运行 `:app:testDebugUnitTest --tests "*StudioChannelTest.replayFileChangeHistory"`。测试用本地有效授权回放原始页面，检查 1 条输入和 4 条独立步骤、顺序和正文，逐张点击标题并验证其他卡片未收起。JBR 17、Robolectric API 34 通过，详情补查与发送都是 0 次。含此次回放的 Studio 和旧附件筛选用例共通过 49 项，另跳过 1 项名册测试。未装机。
 3. Windows 11 Qt 6.12.0 MSVC Release 运行 `main_window_layout_test studioFileArchive`。presentation 用归档字段按已约定的工具卡结构渲染，四张卡片均可展开。history 用相同页面经 StudioSessions 和公共解析器处理，期望 5 行，实得 1 行，仅有输入。两项可分别执行。截图已核对，位于本机 `.cache/fc1-1230/mobile/file-history.png` 和 `.cache/fc1-1230/real1/fc1-presentation.png`。
 4. 单独编译公共层调用 mai_studio_merge，四条原始工具步骤全部被拒绝。只在内存中移除各自的 parts[0].file，四条均被接受。MaiConversationWire.cpp 的 decode 尚未读取该字段，project 与原消息不相等时拒绝解析。另需公共层在 mai_studio_command_card 中支持文件正文及已发布的桌面回合。客户端保持原授权校验，没有过滤字段或使用备用解析器。合入公共层后用同一份原始页面复测 history，要求 5 行、详情匹配且可展开。
+
+## 合入公共层后复测
+
+2026-12-30 02:02 起（北京时间），本机候选版本 `233754420eb07d9e621db78b69d193e2ec33e8fa` 已同步 Mac 的 `a9ddfb7d3`。上节的 Qt 历史解析问题在该候选版中已解决。仅测试目标使用本客户端的 `e648c53a7` 和 `01dd61fb8` 回放用例，产品源码与候选版一致。
+
+- 在 Windows 11 上重跑未修改的测试账号归档。Qt 完整历史路径返回 5 行，保留输入和新增、修改、改名、删除四张卡片，各行身份、文件摘要、正文和截断位匹配。四卡展开截图与展示层对照逐字节相同，见本机 `.cache/fc1-1230/real3/fc1-wire.png`。
+- 在内存中仅移除第一份详情再回放。未展开时无请求，首次查询返回 404，重试命中真实详情，下一次读取命中缓存，总共只发起两次详情查询。独立调用公共层时四份原始详情均可读取，逐个改动 device、grant、session、turn、item 的 20 份错误回包均被拒绝。
+- Qt 工作站回归在 100% 和 150% 下各通过 10 项，文件预览通过 20 项。对照与历史回放合计通过 4 项，包含初始化和清理。Android 产品源码与此前回放版本一致。原始样本来自真实工作站，读取响应由本地测试提供，未进行两台实机之间的在线收发或 macOS 验收。
+- Windows 验收包 `MaiChat-win64-v7.1.21-20261230-233754420.zip` 的 SHA-256 为 `246cc0828e22c42217e9d4e9e69c9753f37931938cc7e2fdafbc1426253c771d`。主程序 SHA-256 为 `3b230a85889de4598d5b0c094fb099b8b45c1517aa5b2df86e43ff8c08912eab`。打包目录和解压目录的 134 个文件一致，核验 46 个连接器文件。进程 5592 和 55224 均从各自目录加载 WebRTC，限系统 PATH 启动检查返回 0。未安装或发布。
