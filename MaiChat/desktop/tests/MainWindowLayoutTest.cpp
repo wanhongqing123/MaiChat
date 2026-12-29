@@ -3402,7 +3402,7 @@ void MainWindowLayoutTest::windowsCaptionStaysInTitleBarAbovePageActions() {
 
     window.findChild<QPushButton*>(QStringLiteral("agentNavButton"))->click();
     auto* title = window.findChild<QWidget*>(QStringLiteral("agentContextSummary"));
-    auto* more = window.findChild<QPushButton*>(QStringLiteral("agentMoreActions"));
+    auto* more = window.findChild<QPushButton*>(QStringLiteral("conversationSourceMore"));
     QVERIFY(title && more);
     QTRY_VERIFY(title->isVisible());
     QTRY_COMPARE(mapped(controls), originalCaption);
