@@ -607,8 +607,35 @@ enum StudioContactUITest {
 
     static func prepare(_ inbox: StudioInbox) {
         guard inbox.devices.isEmpty else { return }
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        if ProcessInfo.processInfo.arguments.contains("--studio-directory-badges") {
+            // A real directory snapshot and history projection, without login or network access.
+            let device = StudioRoster.Device(deviceId: "fixture-win", deviceName: "WIN-DESKTOP-EXAMPLE",
+                platform: "windows", imUserId: "ms_win", expires: now + 600000, transport: "maiim", grantId: "grant-a")
+            let titles = ["a":"workspace-client-customer-issue-triage", "b":"workspace-desktop",
+                          "c":"产品设计", "d":"自动化测试", "e":"发布计划"]
+            try? inbox.install(.init(appId: "maistudio", ownerId: "tester", human: "human",
+                devices: [device], mock: nil), owner: "tester", login: "human")
+            inbox.applyDirectory(.init(deviceId: device.id, imUserId: device.imUserId, deviceName: device.deviceName,
+                platform: device.platform, revision: 1, titles: titles), owner: "tester")
+            let source = StudioHistory.Source(deviceId: device.id, imUserId: device.imUserId, grantId: "grant-a",
+                deviceName: device.deviceName, platform: device.platform, persistent: true)
+            var rows: [StudioHistory.Row] = []
+            for (session, count) in [("a", 1), ("b", 9), ("d", 100)] {
+                for _ in 0..<count {
+                    let index = Int64(rows.count + 1)
+                    rows.append(.init(deviceId: device.id, imUserId: device.imUserId, grantId: "grant-a",
+                        session: session, turnId: "desktop-" + UUID().uuidString, itemId: UUID().uuidString,
+                        text: "工作站回复", position: index, seq: 1, created: now, expires: now + 600000))
+                }
+            }
+            try? inbox.acceptHistory(.init(ownerId: "tester", human: "human", sources: [source], rows: rows,
+                next: Int64(rows.count), now: now, more: false), after: 0)
+            inbox.revokeLogin = { _ in throw StudioSessionFrame.InvalidFrame() }
+            return
+        }
         let device = StudioRoster.Device(deviceId: "fixture-mac", deviceName: "Mac",
-            platform: "mac", imUserId: "ms_fixture", expires: Int64(Date().timeIntervalSince1970 * 1000) + 600000,
+            platform: "mac", imUserId: "ms_fixture", expires: now + 600000,
             transport: "maiim", grantId: "grant-a")
         if ProcessInfo.processInfo.arguments.contains("--compare-im-progress") {
             try? inbox.install(.init(appId: "maistudio", ownerId: "tester", human: "human",

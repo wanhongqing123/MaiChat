@@ -911,10 +911,10 @@ final class StudioInbox: ObservableObject {
 
     func loading(_ device: String) -> Bool { catalogs[device] != nil }
 
-    func list(_ device: String, force: Bool = false) {
-        // Once subscribed, opening the list uses the latest pushed snapshot.
-        // A manual refresh still works independently of the socket.
-        if !force && hasServerDirectory(device) { return }
+    func list(_ device: String) {
+        // Pushed snapshots include empty directories. Opening one must not
+        // issue a second list request or disturb the cached row positions.
+        if hasServerDirectory(device) { return }
         guard !loading(device), let peer = devices.first(where: { $0.id == device }) else { return }
         if !peer.active {
             guard let refreshDirectory else { return }
@@ -935,7 +935,7 @@ final class StudioInbox: ObservableObject {
             } catch { /* 发送异常与超时都允许重新请求。 */ }
             guard catalogs[device]?.id == frame.id else { return }
             catalogs[device] = nil
-            errors[device] = "未收到会话列表，请确认电脑在线后刷新。"
+            errors[device] = "未收到会话列表，请确认电脑在线后重新进入。"
         }
     }
 

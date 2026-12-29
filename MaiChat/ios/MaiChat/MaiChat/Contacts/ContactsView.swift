@@ -740,6 +740,7 @@ struct ContactRow: View {
     let selected: Bool
     let presenceStatus: RemoteIMPresenceStatus
     var studioAvatar: StudioDeviceAvatar? = nil
+    var unreadCount: Int = 0
 
     var body: some View {
         HStack(spacing: 12) {
@@ -762,7 +763,11 @@ struct ContactRow: View {
                 .truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            VStack(alignment: .trailing, spacing: 6) {
+            // The workstation total belongs inside the row, before the
+            // navigation accessory, just like a single session's badge.
+            if unreadCount > 0 {
+                RemoteIMUnreadBadge(count: unreadCount).fixedSize()
+            } else {
                 RemoteIMPresenceBadge(status: presenceStatus)
             }
         }

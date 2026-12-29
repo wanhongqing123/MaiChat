@@ -83,9 +83,8 @@ struct StudioFriendRows: View {
                 ContactRow(contact: RemoteIMContact(userID: device.imUserId, displayName: inbox.friendName(device, nickname: nickname)),
                            selected: false, presenceStatus: .unknown,
                            studioAvatar: StudioDeviceAvatar(platform: device.avatarPlatform,
-                                                            number: friend.number))
+                                                            number: friend.number), unreadCount: count)
             }
-            .badge(count)
             .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
             .listRowSeparator(.hidden)
             .accessibilityIdentifier("studio-friend-" + device.id)
@@ -206,7 +205,6 @@ private struct StudioSessionsView: View {
     let nickname: String
     @ObservedObject var inbox: StudioInbox
     let device: StudioRoster.Device
-    @State private var manualRefresh = false
     @State private var confirmLogout: StudioHistory.Source?
     @State private var revoking = false
     @State private var revokeError = false
@@ -239,6 +237,7 @@ private struct StudioSessionsView: View {
             }
             ForEach(inbox.displaySessions(device.id).keys.sorted(), id: \.self) { key in
                 let address = StudioSessionFrame.Address(device: device.id, session: key)
+                let count = inbox.unread[address] ?? 0
                 Button {
                     visit = UUID()
                     selected = key
@@ -248,19 +247,34 @@ private struct StudioSessionsView: View {
                         Text(verbatim: inbox.displayTitle(address))
                             .font(AppTypography.body)
                             .lineLimit(2)
-                        Spacer()
-                        Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                            .truncationMode(.middle)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        // The system list badge sits outside the chevron. Keep
+                        // our IM badge inside the row so all arrows align.
+                        if count > 0 { RemoteIMUnreadBadge(count: count).fixedSize() }
+                        Image(systemName: "chevron.right")
+                            .font(AppTypography.metadata.weight(.semibold))
+                            .foregroundStyle(AppAppearance.secondary)
+                            .accessibilityHidden(true)
                     }
                     .contentShape(Rectangle())
                     .foregroundStyle(.primary)
                     .padding(.vertical, 4)
-                    .badge(inbox.unread[address] ?? 0)
-                }.accessibilityIdentifier("studio-session-" + key)
+                }
+                .accessibilityIdentifier("studio-session-" + key)
             }
             if let source = inbox.sources[device.id], source.imUserId == device.imUserId,
                source.persistent, inbox.revokeLogin != nil {
-                Button("退出这台电脑的 MaiStudio", role: .destructive) { confirmLogout = source }
+                // Keep session navigation separate from account revocation.
+                Section {
+                    Button(role: .destructive) { confirmLogout = source } label: {
+                        Text("退出这台电脑的 MaiStudio")
+                            .foregroundStyle(AppAppearance.danger)
+                            .frame(maxWidth: .infinity)
+                    }
                     .disabled(revoking)
+                }
             }
         }
         .alert("退出这台电脑的 MaiStudio？", isPresented: Binding(
@@ -275,7 +289,7 @@ private struct StudioSessionsView: View {
             }
             Button("取消", role: .cancel) {}
         } message: { _ in Text("电脑需重新扫码登录。此授权下的云端回复将不再显示。") }
-        .alert("退出失败，请刷新后重试", isPresented: $revokeError) { Button("好") {} }
+        .alert("退出失败，请稍后重试", isPresented: $revokeError) { Button("好") {} }
     }
 
     var body: some View {
@@ -289,21 +303,8 @@ private struct StudioSessionsView: View {
         }
         .navigationTitle(inbox.friendName(device, nickname: nickname))
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            Button {
-                manualRefresh = true
-                inbox.list(device.id, force: true)
-            } label: {
-                if manualRefresh && inbox.loading(device.id) {
-                    ProgressView().accessibilityLabel("正在刷新会话")
-                } else { Label("刷新会话", systemImage: "arrow.clockwise") }
-            }
-            .disabled(inbox.loading(device.id))
-        }
-        // A return to the directory refreshes in place. A cached list,
-        // including an empty one, keeps the same row positions.
-        .onChange(of: inbox.loading(device.id)) { if !$0 { manualRefresh = false } }
-        .onAppear { manualRefresh = false; inbox.list(device.id) }
+        // Live snapshots update in place. Only request a missing directory on entry.
+        .onAppear { inbox.list(device.id) }
     }
 }
 

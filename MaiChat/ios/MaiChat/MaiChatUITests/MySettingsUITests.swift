@@ -868,6 +868,41 @@ final class MySettingsUITests: XCTestCase {
     }
     #endif
 
+    @MainActor func testStudioDirectoryUnreadBadges() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test", "--owned-studio-contacts",
+                               "--studio-directory-badges", "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        for key in ["好友列表", "studio-friend-fixture-win"] {
+            let row = app.descendants(matching: .any)[key].firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 8))
+            if key == "studio-friend-fixture-win" {
+                capture(app, "studio-directory-friend")
+                XCTAssertTrue(row.label.contains("110 条未读消息"))
+            }
+            row.tap()
+        }
+        func session(_ id: String) -> XCUIElement {
+            app.descendants(matching: .any)["studio-session-" + id].firstMatch
+        }
+        XCTAssertTrue(session("a").waitForExistence(timeout: 6))
+        capture(app, "studio-directory-unread")
+        XCTAssertFalse(app.buttons["刷新会话"].exists)
+        XCTAssertTrue(session("a").label.contains("1 条未读消息"))
+        XCTAssertTrue(session("b").label.contains("9 条未读消息"))
+        XCTAssertFalse(session("c").label.contains("未读"))
+        XCTAssertTrue(session("d").label.contains("100 条未读消息"))
+        session("a").tap()
+        XCTAssertTrue(app.textViews["studio-input"].waitForExistence(timeout: 6))
+        app.buttons["返回会话列表"].tap()
+        XCTAssertTrue(session("a").waitForExistence(timeout: 6))
+        XCTAssertFalse(session("a").label.contains("未读"))
+        XCTAssertTrue(session("b").label.contains("9 条未读消息"))
+        capture(app, "studio-directory-read")
+    }
+
     @MainActor func testOfflineStudioDirectoryAndDeferredReply() {
         continueAfterFailure = false
         let app = XCUIApplication()
