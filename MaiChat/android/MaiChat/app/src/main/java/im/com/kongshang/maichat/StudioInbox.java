@@ -71,6 +71,15 @@ final class StudioInbox {
             // The live row and the history copy share a turn id. Keep both
             // journals independent and display a single complete turn.
             for (Turn saved:history) {
+                // Old live shares have no input. Match the immutable file
+                // message instead, without modifying either journal.
+                if (saved.input==null && !saved.files.isEmpty()) {
+                    String id = saved.files.get(0).frame.id;
+                    boolean liveShare = false;
+                    for (Turn t : turns) if (t.input==null && !t.files.isEmpty() &&
+                            t.files.get(0).frame.id.equals(id)) { liveShare=true; break; }
+                    if (liveShare) continue;
+                }
                 Turn live=saved.input==null ? null : find(saved.input.id);
                 if (live==null) visible.add(saved);
                 else if ((live.response==null && saved.response!=null) ||

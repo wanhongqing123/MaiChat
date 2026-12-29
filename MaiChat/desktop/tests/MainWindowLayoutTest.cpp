@@ -868,9 +868,27 @@ void MainWindowLayoutTest::studioChatHistory() {
         QVERIFY(client.last.isEmpty());
     }
     if (!file.fileName().isEmpty()) QCOMPARE(downloads,2);
-    page["sources"]=QJsonArray{};
+    // A fresh device receives the image without a phone request or task.
+    auto picture=row(1000002,"attachment","image");
+    picture["itemId"]="standalone";
+    picture["turnId"]="standalone";
+    picture["fileId"]="object";
+    picture["attachment"]=QJsonObject{{"kind","image"},{"name","design.png"},{"size",23}};
+    page["sources"]=QJsonArray{source};
+    page["rows"]=QJsonArray{picture,picture};
+    page["now"]=100;
     studio.configure(owner,human,{});
     QTRY_COMPARE(reads,3);
+    QCOMPARE(studio.recent().size(),1);
+    const auto recent=studio.recent().first();
+    QVERIFY(studio.select(recent.key,recent.device));
+    QCOMPARE(studio.messages().size(),1);
+    QCOMPARE(studio.messages().first().direction,RemoteIMMessageDirection::Incoming);
+    QVERIFY(studio.messages().first().text.contains("design.png"));
+    QVERIFY(client.last.isEmpty());
+    page["sources"]=QJsonArray{};
+    studio.configure(owner,human,{});
+    QTRY_COMPARE(reads,4);
     QVERIFY(studio.recent().isEmpty());
 }
 

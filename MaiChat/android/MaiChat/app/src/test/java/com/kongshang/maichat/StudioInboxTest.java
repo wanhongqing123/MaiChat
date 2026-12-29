@@ -179,6 +179,31 @@ public class StudioInboxTest {
         assertEquals(StudioTimeline.Kind.STEP,rows.get(3).kind);
     }
 
+    @Test public void standaloneHistoryImageSurvivesWithoutAnInputAndMergesWithLive() throws Exception {
+        JSONObject source = new JSONObject().put("deviceId","pc").put("imUserId","ms_host")
+            .put("deviceName","Offline").put("grantId","original").put("platform","mac");
+        JSONObject info = new JSONObject().put("kind","image").put("name","design.png").put("size",23);
+        JSONObject row = new JSONObject(source.toString()).put("session","room1").put("position",1)
+            .put("turnId","pic").put("itemId","pic").put("kind","attachment").put("fileId","file")
+            .put("text","image").put("attachment",info).put("seq",1000002).put("expires",200).put("created",10);
+        JSONObject page = new JSONObject().put("sources",new JSONArray().put(source))
+            .put("ownerId","account").put("human","phone").put("next",1).put("more",false).put("now",100)
+            .put("rows",new JSONArray().put(row));
+        StudioHistory history = new StudioHistory();
+        assertTrue(history.accept(page,"account","phone",inbox.devices));
+        StudioInbox.Room room=history.sources.get("pc").room("room1");
+        assertEquals(1,room.displayTurns().size());
+        assertNull(room.find("pic"));
+        StudioInbox.Shared image = room.history.get(0).files.get(0);
+        assertEquals("pic",image.frame.id);
+        assertTrue(history.missing().containsKey("file"));
+        StudioInbox.Turn live = new StudioInbox.Turn(null);
+        live.files.add(new StudioInbox.Shared(image.frame,null));
+        room.turns.add(live);
+        assertEquals(1,room.displayTurns().size());
+        assertSame(live,room.displayTurns().get(0));
+    }
+
     @Test public void lateLoginChatHistoryNeverCreatesAnExecutableInput() throws Exception {
         JSONObject source = new JSONObject().put("deviceId","pc").put("imUserId","ms_host")
             .put("deviceName","Offline").put("grantId","original").put("platform","mac");

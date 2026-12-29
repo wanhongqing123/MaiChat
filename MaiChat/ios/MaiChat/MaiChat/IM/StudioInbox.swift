@@ -80,6 +80,10 @@ struct StudioHistory: Decodable, Sendable {
         var attachment: StudioAttachment?
         var fileId: String?
         var detail: StudioCommandDetail?
+        // A desktop image is a display-only row with no parent request.
+        var standaloneImage: Bool {
+            kind == "attachment" && turnId == itemId && attachment?.kind == "image" && fileId != nil
+        }
     }
     let ownerId, human: String
     let sources: [Source]
@@ -177,6 +181,14 @@ final class StudioInbox: ObservableObject {
         var upload: StudioFile?
         var attachments: [SharedFile] = []
         var standalone = false
+        // Older live shares used random turn IDs. Their attachment ID is
+        // stable across ACK, relaunch and history arriving before live data.
+        func matchesHistory(_ row: StudioHistory.Row) -> Bool {
+            if row.standaloneImage {
+                return standalone && attachments.contains { $0.id == row.itemId }
+            }
+            return id == row.turnId
+        }
         // 旧授权的正文可读，但新授权的回执、附件不能关联旧输入。
         var archived: Bool?
         // 只有明确由服务端接收的离线输入可以等待下一次授权。
@@ -256,7 +268,7 @@ final class StudioInbox: ObservableObject {
             // An outgoing copy is not an alert. The live journal already
             // accounts for delivery when the two paths overlap.
             if row.kind == "input" { continue }
-            if address == visible || (row.kind != nil && turns[address]?.contains(where: { $0.id == row.turnId }) == true) {
+            if address == visible || (row.kind != nil && turns[address]?.contains(where: { $0.matchesHistory(row) }) == true) {
                 readHistory[id] = row.expires
                 changed = true
             } else {
@@ -359,7 +371,7 @@ final class StudioInbox: ObservableObject {
         historyRows.values.compactMap { row,_ in
             guard let id = row.fileId, let info = row.attachment, historyFiles[id] == nil else { return nil }
             let address = Address(device:row.deviceId, session:row.session)
-            if let turn = turns[address]?.first(where: { $0.id == row.turnId }) {
+            if let turn = turns[address]?.first(where: { $0.matchesHistory(row) }) {
                 if row.kind == "input" && turn.upload != nil { return nil }
                 if turn.attachments.contains(where: { $0.id == row.itemId && $0.file != nil }) { return nil }
             }
@@ -383,10 +395,13 @@ final class StudioInbox: ObservableObject {
             let address = Address(device: row.deviceId, session: row.session)
             let date = Date(timeIntervalSince1970: Double(row.created)/1000)
             let file = row.fileId.flatMap { historyFiles[$0] }
-            let index = result[address]?.lastIndex { $0.id == row.turnId }
+            let index = result[address]?.lastIndex { $0.matchesHistory(row) }
             var turn: Turn
             if let index { turn = result[address]![index] }
-            else if row.kind == nil || row.kind == "input" {
+            else if row.standaloneImage {
+                turn = Turn(localID:uuid, date:date, id:row.turnId, input:"", status:"电脑分享",
+                            standalone:true, archived:true)
+            } else if row.kind == nil || row.kind == "input" {
                 let input: String
                 if row.kind == nil { input = "" }
                 else if let info = row.attachment, file == nil { input = "[附件] " + info.name }
@@ -399,7 +414,12 @@ final class StudioInbox: ObservableObject {
             case "input":
                 if turn.upload == nil { turn.upload = file }
             case "attachment":
-                if let info = row.attachment, !turn.attachments.contains(where: { $0.id == row.itemId }) {
+                if let index = turn.attachments.firstIndex(where: { $0.id == row.itemId }) {
+                    if turn.attachments[index].file == nil, let file, turn.attachments[index].info == file.info {
+                        turn.attachments[index].file = file
+                        turn.attachments[index].error = nil
+                    }
+                } else if let info = row.attachment {
                     turn.attachments.append(SharedFile(localID:uuid, date:date, id:row.itemId, text:row.text, info:info, file:file))
                 }
             case "result", "error":

@@ -2,7 +2,7 @@
 // data comes from the account service, never from caller-supplied addresses.
 'use strict';
 const logs=require('./maiim-diagnostics');
-const {randomUUID}=require('node:crypto');
+const {randomUUID,createHash}=require('node:crypto');
 const {paragraph,publicHistory}=require('./studio-public');
 const {matchesStudio}=require('./maiim-conversation');
 const {installDelivery,deliveryQueue}=require('./maiim-delivery');
@@ -123,6 +123,19 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory,diagnostic
   });
   const sweep=()=>{history.cleanup();return expiredFiles.run(now());};
   let nextSweep=0;
+  // ACKs and queue expiry must not turn a retry into a new upload. Check
+  // the same canonical payload used by the history writer, including grant.
+  function imageRetry(who,body,upload) {
+    const {frame,attachment}=body;
+    if (!who.grant_id || frame.kind!=='attachment') return;
+    const prior=history.priorImage(who,frame.id);
+    if (!prior) return;
+    const encoded=JSON.stringify({sender:who.sender,frame,attachment,
+      file_id:upload?prior.file_id:body.file_id,source_grant:who.grant_id},wireOrder);
+    if (body.target_grant!==undefined || createHash('sha256').update(encoded).digest('hex')!==prior.digest)
+      return conflict();
+    return ok(upload?{accepted_id:prior.receipt}:{id:prior.receipt});
+  }
   function deliver(who,frame,body,event) {
     const reject=(reason,result)=>{ event.reason=reason;return result; };
     const {account:owner,device,sender}=who;
@@ -150,6 +163,8 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory,diagnostic
     }
     if (prior) return JSON.stringify(JSON.parse(prior.payload),wireOrder)===payload ?
       ok({id:prior.receipt}):reject('pending_id_conflict',conflict());
+    const accepted=imageRetry(who,body,false);
+    if (accepted) return accepted;
     // Retrying after the execution queue expired must not run a saved turn twice.
     const old=history.priorInput(owner,frame,payload);
     if (old) return old.match ? ok({id:old.receipt}) : reject('input_id_conflict',conflict());
@@ -280,6 +295,8 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory,diagnostic
               JSON.stringify([sent.frame,sent.attachment],wireOrder)) return conflict();
           return ok({accepted_id:prior.receipt});
         }
+        const accepted=imageRetry(who,b,true);
+        if (accepted) return accepted;
         if (frame.to.device!=='owner') {
           const target=destination(who,frame.to.device);
           if (!target) return forbidden();

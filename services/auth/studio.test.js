@@ -568,8 +568,8 @@ test('persistent Studio grant rotation and owner revoke leave older clients shor
 
 // Use the actual two-store boundary and clock. Optional integration samples
 // contain only synthetic public output and are never printed or committed.
-async function publicFixture(t) {
-  const f=fixture(t);
+async function publicFixture(t,options={}) {
+  const f=fixture(t,options);
   const api=(token,action,body={})=>f.call('studio/maiim/'+action,body,token);
   const phone=await f.login();
   async function pair(token=phone,device='fixture-host') {
@@ -970,4 +970,73 @@ test('desktop history keeps each reply time across delayed reads, fragmented tex
   assert.deepEqual((await read(phone,initial.next)).rows,page.rows.slice(1));
   advance(3600000);
   assert.deepEqual((await read(await login())).rows,page.rows);
+});
+
+test('standalone workstation images survive ACK as one non-executable seven-day history item',async t=>{
+  let puts=0;
+  const storage={upload:()=>{ ++puts;return {}; },verify:()=>true,read:()=> 'fixture'};
+  const {api,frame,advance,phone,pc,login,authorize}=await deliveryFixture(t,{storage});
+  const input=frame('image-alone');
+  const attachment={name:'design.png',kind:'image',size:123};
+  const image={...input,from:input.to,to:input.from,kind:'attachment',text:'来自 MaiStudio'};
+  const begin={frame:image,attachment};
+  const file_id=(await api(pc.token,'upload',begin)).body.file_id;
+  const send={...begin,file_id};
+  const first=await api(pc.token,'send',send);
+  assert.equal(first.statusCode,200);
+  const id=first.body.id;
+  const history=async token=>(await api(token,'history',{chat_version:1})).body.rows;
+  assert.equal((await api(phone,'poll')).body.messages.filter(m=>m.file_id===file_id).length,1);
+  await api(phone,'ack',{ids:[id]});
+  const rows=await history(phone);
+  assert.equal(rows.length,1);
+  assert.deepEqual([rows[0].kind,rows[0].turnId,rows[0].itemId,rows[0].fileId,rows[0].attachment],
+    ['attachment',image.id,image.id,file_id,attachment]);
+  assert.equal(rows[0].expires-rows[0].created,7*86400000);
+  assert.deepEqual((await api(phone,'history')).body.rows,[]);
+  assert.deepEqual((await api(pc.token,'upload',begin)).body,{ok:true,accepted_id:id});
+  assert.equal(puts,1);
+  assert.equal((await api(pc.token,'send',send)).body.id,id);
+  assert.equal((await api(pc.token,'upload',{...begin,frame:{...image,text:'changed'}})).statusCode,409);
+  assert.equal((await api(phone,'poll')).body.messages.length,0);
+  assert.equal((await api(pc.token,'poll')).body.messages.length,0);
+  advance(3600001);
+  const fresh=await login();
+  const reader=(await authorize(fresh,'new-reader','desktop')).access_token;
+  const other=await login('13900000002');
+  assert.deepEqual(await history(reader),rows);
+  assert.equal((await api(reader,'download',{file_id,history:true})).statusCode,200);
+  assert.deepEqual(await history(other),[]);
+  assert.equal((await api(other,'download',{file_id,history:true})).statusCode,403);
+  advance(7*86400000-3600001);
+  const later=await login();
+  assert.deepEqual(await history(later),[]);
+  assert.equal((await api(later,'download',{file_id,history:true})).statusCode,403);
+});
+
+
+test('an acknowledged standalone image retry after queue expiry reuses the receipt until revocation',async t=>{
+  let puts=0;
+  const storage={upload:()=>{ ++puts;return {}; },verify:()=>true,read:()=> 'fixture'};
+  const {api,host,binding,advance,phone,login,call}=await publicFixture(t,{storage});
+  const frame={ns:'maistudio.session',v:1,kind:'attachment',id:randomUUID(),text:'来自 MaiStudio',
+    from:{device:host.device_id,session:'room'},to:{device:'owner',session:'inbox'}};
+  const begin={frame,attachment:{kind:'image',name:'image.png',size:100}};
+  const file_id=(await api(host.im.token,'upload',begin)).body.file_id;
+  const sent=await api(host.im.token,'send',{...begin,file_id});
+  assert.equal(sent.statusCode,200);
+  await api(phone,'ack',{ids:[sent.body.id]});
+  advance(3601000);
+  const fresh=await login();
+  const grant=(await call('studio/renew',binding,host.refresh_token)).body.im;
+  const retry=await api(grant.token,'upload',begin);
+  assert.deepEqual(retry.body,{ok:true,accepted_id:sent.body.id});
+  assert.equal(puts,1);
+  assert.deepEqual((await api(grant.token,'send',{...begin,file_id})).body,sent.body);
+  assert.equal((await api(grant.token,'upload',{...begin,frame:{...frame,text:'changed'}})).statusCode,409);
+  assert.deepEqual((await api(fresh,'poll')).body.messages,[]);
+  assert.equal((await api(fresh,'history',{chat_version:1})).body.rows.length,1);
+  assert.equal((await call('studio/revoke',binding,fresh)).statusCode,200);
+  assert.deepEqual((await api(fresh,'history',{chat_version:1})).body.rows,[]);
+  assert.equal((await api(fresh,'download',{file_id,history:true})).statusCode,403);
 });

@@ -24,8 +24,8 @@ final class StudioHistory {
         files.put(id,file);
         for (StudioInbox.Device device:sources.values()) for (StudioInbox.Room room:device.rooms.values())
             for (StudioInbox.Turn turn:room.history) {
-                if (turn.input == null || !turn.input.id.equals(row.optString("turnId")) ||
-                    !room.id.equals(row.opt("session")) || !matches(device,row)) continue;
+                if (!room.id.equals(row.opt("session")) || !matches(device,row)) continue;
+                if (turn.input == null ? !standaloneImage(row) : !turn.input.id.equals(row.optString("turnId"))) continue;
                 if ("input".equals(row.opt("kind"))) turn.upload=file;
                 else for (StudioInbox.Shared f:turn.files) if (f.frame.id.equals(row.opt("itemId"))) f.local=file;
             }
@@ -68,6 +68,14 @@ final class StudioHistory {
         files.values().forEach(StudioFiles::remove);
         files.clear();
         pending.clear();
+    }
+
+    // A desktop-only image carries its own message ID in both fields.
+    // Never synthesize an input or make the history entry addressable as a task.
+    private static boolean standaloneImage(JSONObject row) {
+        JSONObject info = row.optJSONObject("attachment");
+        return "attachment".equals(row.opt("kind")) && info != null && "image".equals(info.opt("kind"))
+            && StudioFrame.validId(row.optString("fileId")) && row.optString("turnId").equals(row.opt("itemId"));
     }
 
     private static boolean matches(StudioInbox.Device d, JSONObject row) {
@@ -168,6 +176,11 @@ final class StudioHistory {
                 continue;
             }
             StudioInbox.Turn turn = grouped.get(group);
+            if (standaloneImage(row)) {
+                turn = new StudioInbox.Turn(null);
+                turn.created = row.getLong("created");
+                room.history.add(turn);
+            }
             if (turn == null) continue;
             String item = row.getString("itemId");
             if ("result".equals(kind) || "error".equals(kind)) {

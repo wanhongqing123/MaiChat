@@ -120,17 +120,30 @@ function publicHistory(db,now) {
     return who.device==='owner' && who.history_sources?.some(d=>d.expires>0 && d.grant_id===r.grant_id &&
       d.im_user_id===r.im && d.device_id===r.device);
   }
+  // A desktop image has no phone input. Its own operation ID is both
+  // turn and item, so it cannot become a command or attach to a nearby task.
+  // Keep the original receipt beyond the lifetime of the live queue.
+  const sentImage=db.prepare("SELECT receipt,digest,file_id FROM studio_public WHERE account_id=? AND device=? "+
+    "AND grant_id=? AND message=? AND kind='attachment' AND turn=item AND expires>?");
+  function priorImage(who,id) {
+    if (!who.grant_id) return;
+    return sentImage.get(who.account,who.device,who.grant_id,id,now());
+  }
   const attachmentCount=db.prepare("SELECT count(*) FROM studio_public WHERE "+scope+" AND kind='attachment'").pluck();
   function record(account,target,envelope,encoded,receipt,key) {
     const {frame:f,file_id:fileId}=envelope;
     const isInput=f.kind==='input';
-    if (!target?.grant_id || !target.im_user_id || (!isInput && !f.replyTo)) return;
+    const image=f.kind==='attachment' && !f.replyTo && f.to.device==='owner' &&
+      f.to.session==='inbox' && envelope.attachment?.kind==='image' && key(fileId) &&
+      envelope.source_grant===target?.grant_id && envelope.sender===target?.im_user_id &&
+      f.from.device===target?.device_id;
+    if (!target?.grant_id || !target.im_user_id || (!isInput && !image && !f.replyTo)) return;
     const device=target.device_id, session=(isInput?f.to:f.from).session;
-    const turn=isInput?f.id:f.replyTo;
+    const turn=isInput||image?f.id:f.replyTo;
     if (session==='catalog'||turn.startsWith('desktop-')) return;
     const route=[account,device,target.grant_id,session,turn];
-    const root=isInput?null:input.get(...route,now());
-    if (!isInput && root?.im!==target.im_user_id) return;
+    const root=isInput||image?null:input.get(...route,now());
+    if (!isInput && !image && root?.im!==target.im_user_id) return;
     let p={index:1,count:1,item:f.id,text:f.text,kind:f.kind,fileId};
     if (isInput) p.seq=0;
     else if (f.kind==='attachment') {
@@ -201,6 +214,6 @@ function publicHistory(db,now) {
     }
     return {ownerId:who.account,human:who.human,sources,rows,next,more:pending.length>0 && next<pending.at(-1).n,now:time};
   }
-  return {append,read,record,file,readable,priorInput,command,takeDesktopFinal,cleanup:()=>sweep.run(now())};
+  return {append,read,record,file,readable,priorInput,priorImage,command,takeDesktopFinal,cleanup:()=>sweep.run(now())};
 }
 module.exports={paragraph,publicHistory};

@@ -193,7 +193,46 @@ struct StudioInboxTest {
         catch is StudioSessionFrame.InvalidFrame {}
     }
 
+    static func standaloneImageHistory() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let data = try require(Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        let file = try StudioFile(.init(kind:"image",name:"design.png",size:data.count))
+        try data.write(to:file.url)
+        try file.verify()
+        let source = StudioHistory.Source(deviceId:"pc", imUserId:"ms_host", grantId:"original",
+            deviceName:"Mac", platform:"mac", persistent:true)
+        let row = StudioHistory.Row(deviceId:"pc",imUserId:"ms_host",grantId:"original",session:"room",
+            turnId:"share1",itemId:"share1",text:"来自 MaiStudio",position:1,seq:1000002,created:1,
+            expires:200,kind:"attachment",attachment:file.info,fileId:"file1")
+        let page = StudioHistory(ownerId:"account",human:"phone",sources:[source],rows:[row],next:1,now:100,more:false)
+        let address = StudioInbox.Address(device:"pc", session:"room")
+        let device = StudioRoster.Device(deviceId:"pc",deviceName:"test",platform:"mac",
+            imUserId:"ms_host",expires:4_000_000_000_000,transport:"maiim",grantId:"original")
+        let roster = StudioRoster(appId:"maistudio",ownerId:"account",human:"phone",devices:[device],mock:nil)
+        let envelope = StudioFileEnvelope(namespace:"multi-ai-code",version:2,origin:"machine",attachment:file.info,
+            studio:.init(ns:StudioSessionFrame.namespace,v:1,id:"share1",kind:"attachment",from:address,
+                         to:StudioSessionFrame.phone,text:row.text,replyTo:nil))
+        for liveFirst in [false,true] {
+            let inbox = StudioInbox(storageRoot:folder.appendingPathComponent(UUID().uuidString))
+            try inbox.install(roster,owner:"account",login:"phone")
+            inbox.openHistory(owner:"account",login:"phone")
+            func live() { inbox.receiveFile(login:"phone",sender:"ms_host",envelope:envelope,cached:file) }
+            if liveFirst { live() }
+            try inbox.acceptHistory(page,after:0)
+            try inbox.acceptHistory(page,after:1)
+            precondition(inbox.missingHistoryFiles().count == (liveFirst ? 0 : 1))
+            inbox.acceptHistoryFile(file,id:"file1")
+            let restored = try require(inbox.displayTurns[address]?.first)
+            precondition(restored.standalone && restored.input.isEmpty && restored.attachments.first?.file != nil)
+            if !liveFirst { live() }
+            precondition(inbox.displayTurns[address]?.count == 1 && inbox.unread[address] == 1)
+            precondition(StudioInbox.pendingTurns(in:inbox.displayTurns[address] ?? []).isEmpty)
+        }
+    }
+
     static func main() async throws {
+        try standaloneImageHistory()
         try joinedActivity()
         try publicHistory()
         try chatHistory()

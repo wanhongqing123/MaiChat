@@ -468,6 +468,11 @@ void StudioSessions::projectHistory() {
             row["id"]=turn;
             row["out"]=true;
             row["status"]="sent";
+        } else if (kind=="attachment" && turn==item && validId(r["fileId"].toString()) &&
+                   r["attachment"].toObject()["kind"]=="image") {
+            // A standalone image has no input. Match its live message ID
+            // when merging history, without creating a second task.
+            row["id"]=item;
         } else if (!kind.isEmpty()) {
             const int index=requestRow(rows,turn);
             if (index<0) continue;
