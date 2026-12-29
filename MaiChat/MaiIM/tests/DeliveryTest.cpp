@@ -1,6 +1,7 @@
-// Synthetic transport only. Build with the same single source as the Node,
-// Swift and Qt adapters. No account database or Tencent SDK is involved.
+// Synthetic transport only. Exercise the native request encoder and the
+// delivery API shared by Node, Swift and Qt without a live account.
 #include "../MaiIM.h"
+#include "../SessionRequests.h"
 #include "../../../MaiAgent/third_party/nlohmann/json.hpp"
 #include <cassert>
 #include <iostream>
@@ -8,7 +9,52 @@
 using J = nlohmann::json;
 using MaiIM::Client;
 static J parse(const MaiIM::Step& step) { return J::parse(step.json); }
+
+// FC1 uses a public tool summary, not an attachment. Test the same workstation
+// send, native session envelope and owner poll used for both kinds of turn.
+// Conversation owns the inner schema; MaiIM must preserve it byte-for-byte.
+static void checkChangeSummary(const std::string& turn, const J& file) {
+    Client station(R"({"device":"pc","self":"im-pc","human":"user","grant_id":"g","expires":4102444800000})");
+    Client phone(R"({"device":"owner","self":"user","human":"user","expires":4102444800000,
+                    "peers":{"pc":"im-pc"},"grants":{"pc":"g"}})");
+    const std::string item(64,'a');
+    J part={{"kind","tool"},{"id",item},{"created",0},{"tool","fileChange"},{"state","completed"}};
+    if (!file.is_null()) part["file"]=file;
+    const J step={{"messageVersion",1},{"sessionId","work"},{"turnId",turn},{"id",item},{"seq",2},
+                  {"role","assistant"},{"created",0},{"completed",0},{"active",false},{"parts",J::array({part})}};
+    const J header={{"ns","mai.conversation"},{"v",1},{"kind","tool"},{"sessionId","work"},
+                    {"turnId",turn},{"id",item},{"state","completed"},{"seq",2}};
+    const J frame={{"ns","maistudio.session"},{"v",1},{"kind","progress"},{"id","reply"},{"replyTo",turn},
+                   {"from",{{"device","pc"},{"session","work"}}},{"to",{{"device","owner"},{"session","inbox"}}},
+                   {"conversation",header},{"text",step.dump()}};
+    const auto request=parse(station.SendMessage(station.CreateCustomMessage(frame.dump())));
+    assert(request.at("request").at("path")=="send");
+    const auto wire=MaiIM::session::encode("req","studio.send",request.at("request").at("body").dump());
+    assert(wire.frames.size()==1);
+    const auto sent=J::parse(wire.frames.front()).at("body");
+    assert(sent.at("frame")==frame && !sent.contains("attachment"));
+    assert(parse(station.Complete(request.at("ticket"),200,R"({"ok":true,"id":"accepted"})")).at("ok"));
+    J row={{"id","delivery"},{"sender","im-pc"},{"source_grant","g"},{"frame",sent.at("frame")}};
+    const auto poll=[&] {
+        const auto ticket=parse(phone.Poll()).at("ticket");
+        const J page={{"messages",J::array({row})},{"more",false},{"delivery_version",2}};
+        return parse(phone.Complete(ticket,200,page.dump())).at("result");
+    };
+    const auto body=poll();
+    assert(body.at("messages").size()==1 && body.at("messages").at(0).at("frame")==frame);
+    row["id"]="other-delivery";
+    row["source_grant"]="expired";
+    assert(poll().at("messages").empty());
+}
+
 int main() {
+    checkChangeSummary("phone-input",{{"path","App/Login.swift"},{"action","update"},{"additions",3},{"deletions",1}});
+    checkChangeSummary("new-file",{{"path","App/New.swift"},{"action","add"},{"additions",7},{"deletions",0}});
+    checkChangeSummary("removed",{{"path","App/Old.swift"},{"action","delete"},{"additions",0},{"deletions",1}});
+    checkChangeSummary("desktop-12345678-9abc-4321-8123-456789abcdef",
+                       {{"path","App/Login.swift"},{"action","rename"},{"oldPath","App/SignIn.swift"},
+                        {"additions",0},{"deletions",0}});
+    checkChangeSummary("older-input",nullptr);
     const J owner = {{"device","owner"},{"session","inbox"}};
     const J machine = {{"device","computer"},{"session","work"}};
     const J config = {{"device","owner"},{"self","human"},{"human","human"},{"expires",4102444800000LL},
