@@ -178,6 +178,9 @@ struct ChatLandscapeUITestRoot: View {
                         searchFocus,
                       !installedLargeHistory else { return }
                 installedLargeHistory = true
+                if StudioContactUITest.diskHistory {
+                    StudioContactUITest.prepare(appState.studioInbox)
+                }
                 if ProcessInfo.processInfo.environment["MAICHAT_IM_HISTORY_PROFILE"] == "1" {
                     // A profiler attaches only to this owned simulator process.
                     try? String(ProcessInfo.processInfo.processIdentifier).write(
@@ -499,7 +502,7 @@ private struct OwnedPanLabel: View {
 enum VoiceHoldFixture {
     static var enabled: Bool {
         let args = ProcessInfo.processInfo.arguments
-        return args.contains("--im-voice-hold-ui-test") || args.contains("--owned-voice-connector")
+        return args.contains("--im-voice-hold-ui-test") || args.contains("--owned-voice-connector") || args.contains("--studio-disk-history")
     }
     static let levels: [CGFloat] = [0.14, 0.26, 0.38, 0.86, 0.52, 0.21, 0.12, 0.69, 0.55, 0.24]
     // Test a full minute without a real login, cloud transfer or microphone.
@@ -606,6 +609,7 @@ struct VoiceHoldUITestRoot: View {
 // Only the workstation's responses are provided by the fixture.
 @MainActor
 enum StudioContactUITest {
+    static var diskHistory: Bool { ProcessInfo.processInfo.arguments.contains("--studio-disk-history") }
     static var enabled: Bool { ProcessInfo.processInfo.arguments.contains("--owned-studio-contacts") }
 
     static func prepare(_ inbox: StudioInbox) {
@@ -684,6 +688,30 @@ enum StudioContactUITest {
             inbox.openHistory(owner:"tester",login:"human")
             inbox.applyDirectory(.init(deviceId:device.id,imUserId:device.imUserId,deviceName:"Mac",
                 platform:"mac",revision:1,titles:["owned":"大历史"]),owner:"tester")
+            if diskHistory {
+                // Keep a multi-megabyte journal in a different room on this device.
+                // Typing and holding to speak in "owned" must not rewrite it on the UI thread.
+                let other = StudioSessionFrame.input(device: device.id, session: "other0", text: "fixture")
+                _ = inbox.mirror(other, file: nil)
+                inbox.receive(login:"human",sender:device.imUserId,frame:.init(ns:StudioSessionFrame.namespace,
+                    v:1,id:"fixture-result",kind:"result",from:other.to,to:StudioSessionFrame.phone,
+                    text:String(repeating:"history ",count:400000),replyTo:other.id))
+                let request = StudioSessionFrame.input(device: device.id, session: "other0", text: "busy")
+                _ = inbox.mirror(request, file: nil)
+                // Keep mail arriving even while the tester is typing in a normal IM chat.
+                Task { @MainActor [weak inbox] in
+                    for i in 0..<180 {
+                        try? await Task.sleep(for: .milliseconds(200))
+                        guard let inbox else { return }
+                        _ = await inbox.storeDelivery(for: device) {
+                            inbox.receive(login:"human",sender:device.imUserId,frame:.init(ns:StudioSessionFrame.namespace,
+                                v:1,id:"step-\(i)",kind:"progress",from:request.to,to:StudioSessionFrame.phone,
+                                text:#"{"state":"running","turnId":"job"}"#,replyTo:request.id))
+                            return true
+                        }
+                    }
+                }
+            }
             let source = StudioHistory.Source(deviceId:device.id,imUserId:device.imUserId,grantId:"grant-a",
                 deviceName:"Mac",platform:"mac",persistent:true)
             var rows: [StudioHistory.Row] = []

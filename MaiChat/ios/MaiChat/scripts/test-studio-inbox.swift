@@ -392,6 +392,9 @@ struct StudioInboxTest {
         print("studio 6000 first_ms=\(first.timeIntervalSince(start)*1000) repeat_avg_ms=\(Date().timeIntervalSince(first)*200)")
         let lines = inbox.lines(at:address)
         precondition(lines.count == 3000 && lines.last?.preview == "text2999")
+        let other = StudioInbox.Address(device:"pc", session:"other2")
+        let untouched = inbox.lines(at: other)
+        precondition(!untouched.isEmpty)
         let next = StudioHistory.Row(deviceId:"pc",imUserId:"im",grantId:"g",session:"room",
             turnId:"desktop-new",itemId:"new",text:"latest",position:6001,seq:1,
             created:6001,expires:4_000_000_000_000)
@@ -399,13 +402,56 @@ struct StudioInboxTest {
             try inbox.acceptHistory(.init(ownerId:"owner",human:"phone",sources:[source],rows:[next],
                 next:6001,now:101,more:false),after:cursor)
             let updated = inbox.lines(at:address)
+            precondition(inbox.lines(at: other).isTriviallyIdentical(to: untouched))
             precondition(updated.count == 3001 && updated.last?.preview == "latest" && updated.first?.id == lines.first?.id)
         }
         inbox.clearPublicHistory()
         precondition(inbox.lines(at:address).isEmpty && inbox.displaySessions("pc").isEmpty)
     }
 
+    // Failed media/journal writes must not produce ACKs, even after in-memory
+    // deduplication. Editing, receiving and reopening use the same real files.
+    static func durableDelivery() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let peer = StudioRoster.Device(deviceId:"desk",deviceName:"pc",platform:"mac",imUserId:"host",
+            expires:4_000_000_000_000,transport:"maiim",grantId:"g")
+        let roster = StudioRoster(appId:"maistudio", ownerId:"test", human:"human", devices:[peer], mock:nil)
+        let box = StudioInbox(storageRoot: root)
+        try box.install(roster, owner:"test", login:"human")
+        let input = StudioSessionFrame.input(device:"desk", session:"room", text:"query")
+        let sent = await box.storeDelivery(for:peer) { box.mirror(input,file:nil) }
+        precondition(sent)
+        let dir = try require(FileManager.default.contentsOfDirectory(at:root,
+            includingPropertiesForKeys:nil).first(where: { $0.hasDirectoryPath }))
+        let file = dir.appendingPathComponent("inbox.json")
+        let original = try Data(contentsOf:file)
+        for n in 0..<20 { box.setDraft("draft \(n)", file:nil, at:input.to, editing:true) }
+        let before = try Data(contentsOf:file)
+        precondition(before == original && box.draft(input.to).text == "draft 19")
+        try FileManager.default.removeItem(at:file)
+        try FileManager.default.createDirectory(at:file, withIntermediateDirectories:false)
+        let response = StudioSessionFrame(ns:StudioSessionFrame.namespace,v:1,id:"step",kind:"result",
+            from:input.to,to:StudioSessionFrame.phone,text:"done",replyTo:input.id)
+        func receive() async -> Bool {
+            await box.storeDelivery(for:peer) {
+                box.receive(login:"human",sender:"host",frame:response)
+                return box.acceptedProgress(response)
+            }
+        }
+        let failed = await receive()
+        precondition(!failed && box.storageError != nil)
+        try FileManager.default.removeItem(at:file)
+        let replay = await receive()
+        precondition(replay && box.storageError == nil)
+        let restored = StudioInbox(storageRoot:root)
+        try restored.install(roster,owner:"test",login:"human")
+        precondition(restored.turns[input.to]?.first?.response == "done" && restored.unread[input.to] == 1)
+        precondition(restored.draft(input.to).text == "draft 19")
+    }
+
     static func main() async throws {
+        try await durableDelivery()
         try largeHistory()
         if ProcessInfo.processInfo.environment["STUDIO_PERF"] != nil { return }
         try recentDesktopReplay()

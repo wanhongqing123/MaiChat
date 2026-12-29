@@ -204,7 +204,12 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     private let workstation: any WorkstationChannel
     let studioInbox: StudioInbox = {
         #if DEBUG && targetEnvironment(simulator)
-        if StudioContactUITest.enabled { return StudioInbox() }
+        if StudioContactUITest.enabled {
+            // Exercise the real journal without reading a signed-in user's data.
+            let root = StudioContactUITest.diskHistory ? FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString, isDirectory: true) : nil
+            return StudioInbox(storageRoot: root)
+        }
         #endif
         return StudioInbox(storageRoot: StudioInbox.localStorage)
     }()

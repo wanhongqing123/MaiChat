@@ -833,13 +833,15 @@ final class MySettingsUITests: XCTestCase {
     }
 
     #if targetEnvironment(simulator)
-    // Run with simctl push. A deliberately invalid launch key enables only
-    // the two fake rooms, leaving navigation to the actual system tap.
-    @MainActor func testStudioLargeHistoryScroll() {
+    @MainActor func testStudioLargeHistoryScroll() { checkStudioHistory(disk: false) }
+    @MainActor func testStudioVoiceAndDraftWithHistory() { checkStudioHistory(disk: true) }
+
+    @MainActor private func checkStudioHistory(disk: Bool) {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["--ai-ui-test","--my-settings-ui-test","--owned-studio-contacts",
                                "--studio-large-history","-maichat.notification-preprompt-dismissed","YES"]
+        if disk { app.launchArguments.append("--studio-disk-history") }
         app.launch()
         defer { app.terminate() }
         let contacts = app.descendants(matching:.any)["好友列表"].firstMatch
@@ -862,6 +864,21 @@ final class MySettingsUITests: XCTestCase {
         }
         XCTAssertTrue(row(2999).waitForExistence(timeout:10))
         capture(app,"studio-large-latest")
+        if disk {
+            let input = app.textViews["studio-input"].firstMatch
+            input.tap()
+            input.typeText("Keep my draft")
+            app.buttons["切换到语音"].firstMatch.tap()
+            let hold = app.staticTexts["im-voice-hold"].firstMatch
+            XCTAssertTrue(hold.waitForExistence(timeout: 4))
+            let origin = hold.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let cancel = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.80))
+            origin.press(forDuration: 1.2, thenDragTo: cancel, withVelocity: .slow, thenHoldForDuration: 0.4)
+            XCTAssertFalse(app.buttons["播放音频"].exists)
+            app.buttons["切换到键盘"].firstMatch.tap()
+            XCTAssertEqual(input.value as? String, "Keep my draft")
+            app.buttons["切换到语音"].firstMatch.tap()
+        }
         let timeline = app.descendants(matching:.any)["im-message-timeline"].firstMatch
         XCTAssertTrue(timeline.exists)
         for _ in 0..<6 {

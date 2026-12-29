@@ -251,6 +251,23 @@ final class StudioInbox: ObservableObject {
         var card: String?
     }
     private var historyRows: [String:HistoryEntry] = [:]
+    // Empty polls and a live progress tick must not rescan every archived room.
+    private var historyKeys: [Address: [String]] = [:]
+    private var fileKeys = Set<String>()
+    private var earliestExpiry = Int64.max
+
+    private func indexHistory(_ key: String, _ row: StudioHistory.Row) {
+        historyKeys[Address(device: row.deviceId, session: row.session), default: []].append(key)
+        if row.fileId != nil { fileKeys.insert(key) }
+        earliestExpiry = min(earliestExpiry, row.expires)
+    }
+
+    private func rebuildHistoryIndex() {
+        historyKeys.removeAll()
+        fileKeys.removeAll()
+        earliestExpiry = .max
+        for (key, entry) in historyRows { indexHistory(key, entry.row) }
+    }
     // Store only the hashed item identity and its original expiry. Receipts
     // may arrive out of order, so a global read cursor would lose late replies.
     private var readHistory: [String:Int64] = [:]
@@ -260,10 +277,11 @@ final class StudioInbox: ObservableObject {
     }
     private func saveReadHistory() {
         guard let file = readHistoryURL else { return }
-        do {
+        let snapshot = readHistory
+        schedule(file, failure: "工作站已读状态未保存。") {
             try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
-            try JSONEncoder().encode(readHistory).write(to:file,options:.atomic)
-        } catch { storageError = "工作站已读状态未保存。" }
+            try JSONEncoder().encode(snapshot).write(to:file,options:.atomic)
+        }
     }
 
     // The live journal, unread reconciliation and attachment lookup use the
@@ -342,6 +360,7 @@ final class StudioInbox: ObservableObject {
 
     func clearPublicHistory() {
         historyRows = [:]
+        rebuildHistoryIndex()
         historyFiles = [:]
         historyUnread = [:]
         publishUnread()
@@ -375,11 +394,15 @@ final class StudioInbox: ObservableObject {
             fresh[source.deviceId] = source
         }
         let before = historyRows.count
-        var inserted = false
-        historyRows = historyRows.filter { _, pair in
-            let r = pair.row
-            return r.expires > page.now && fresh[r.deviceId]?.grantId == r.grantId &&
-                fresh[r.deviceId]?.imUserId == r.imUserId
+        var changed = Set<Address>()
+        let pruning = sources != fresh || earliestExpiry <= page.now
+        if pruning {
+            historyRows = historyRows.filter { _, pair in
+                let r = pair.row
+                return r.expires > page.now && fresh[r.deviceId]?.grantId == r.grantId &&
+                    fresh[r.deviceId]?.imUserId == r.imUserId
+            }
+            rebuildHistoryIndex()
         }
         // Count rows excluded by validation separately from idempotent replays.
         var accepted = 0
@@ -404,26 +427,38 @@ final class StudioInbox: ObservableObject {
                 // the published summary or changing its disclosure identity.
                 if let card, old.card == nil, old.tool?.toolCard == tool?.toolCard {
                     historyRows[id]?.card = card
-                    inserted = true
+                    changed.insert(Address(device: row.deviceId, session: row.session))
                 }
             } else {
                 var summary = row
                 summary.detail = nil
                 historyRows[id] = HistoryEntry(row:summary,tool:tool,card:card)
-                inserted = true
+                indexHistory(id, summary)
+                changed.insert(Address(device: row.deviceId, session: row.session))
                 studioLog.notice("history_insert group=\(studioTag(row.turnId), privacy: .public) seq=\(row.seq)")
             }
         }
-        let retained = Set(historyRows.values.compactMap { $0.row.fileId })
-        if !historyFiles.keys.allSatisfy(retained.contains) { historyFiles = historyFiles.filter { retained.contains($0.key) } }
+        if pruning && !historyFiles.isEmpty {
+            let retained = Set(fileKeys.compactMap { historyRows[$0]?.row.fileId })
+            if !historyFiles.keys.allSatisfy(retained.contains) {
+                historyFiles = historyFiles.filter { retained.contains($0.key) }
+            }
+        }
         if accepted < page.rows.count {
             studioLog.notice("history_filtered count=\(page.rows.count - accepted)")
         }
         historyCursor = page.next
         // A preview page can repeat already received rows. Do not make the
         // timeline rebuild when neither the records nor authorization changed.
-        if before != historyRows.count || sources != fresh || inserted || after == 0 {
-            invalidateProjection()
+        if before != historyRows.count || sources != fresh || !changed.isEmpty || after == 0 {
+            if pruning {
+                invalidateProjection()
+            } else {
+                for room in changed {
+                    invalidateRoom(room)
+                    projectedSessions[room.device] = nil
+                }
+            }
             sources = fresh
             updateHistoryUnread(now:page.now)
         }
@@ -443,8 +478,8 @@ final class StudioInbox: ObservableObject {
 
     // A failed object must not block text, later pages or source revocation.
     func missingHistoryFiles() -> [(String,StudioAttachment)] {
-        historyRows.values.compactMap { entry in
-            let row = entry.row
+        fileKeys.compactMap { key in
+            guard let row = historyRows[key]?.row else { return nil }
             guard let id = row.fileId, let info = row.attachment, historyFiles[id] == nil else { return nil }
             let address = Address(device:row.deviceId, session:row.session)
             if let offset = indexedTurns().offset(row, at:address), let turn = turns[address]?[offset] {
@@ -464,12 +499,19 @@ final class StudioInbox: ObservableObject {
     // scrolling and badge updates never need to merge the journal again.
     // Check time-based grant expiry even if no roster notification arrives.
     private var projectedTurns: [Address:[Turn]]?
+    private var changedRooms = Set<Address>()
+    private func invalidateRoom(_ room: Address) {
+        changedRooms.insert(room)
+        projectedLines[room] = nil
+        projectedPending[room] = nil
+    }
     private var projectedSessions: [String:[String:String]] = [:]
     private var projectedLines: [Address:[Line]] = [:]
     private var projectedPending: [Address:[Turn]] = [:]
     private var activeDevices = Set<String>()
     private func invalidateProjection() {
         projectedTurns = nil
+        changedRooms.removeAll()
         projectedSessions.removeAll()
         projectedLines.removeAll()
         projectedPending.removeAll()
@@ -484,11 +526,15 @@ final class StudioInbox: ObservableObject {
 
     var displayTurns: [Address:[Turn]] {
         checkExpiry()
-        if let projectedTurns { return projectedTurns }
-        var result = turns
-        // Add historical rows only to the local copy of the live index.
+        if changedRooms.isEmpty, let projectedTurns { return projectedTurns }
+        let rooms = projectedTurns == nil ? Set(turns.keys).union(historyKeys.keys) : changedRooms
+        changedRooms.removeAll()
+        var result = turns.filter { rooms.contains($0.key) }
+        // Keep archived additions out of the live index; unchanged rooms retain
+        // their sorted arrays and row IDs through progress in other sessions.
         var indexByTurn = indexedTurns()
-        let sorted = historyRows.values.sorted { left, right in
+        let records = rooms.flatMap { historyKeys[$0] ?? [] }.compactMap { historyRows[$0] }
+        let sorted = records.sorted { left, right in
             (left.row.position,left.row.seq) < (right.row.position,right.row.seq)
         }
         for record in sorted {
@@ -594,8 +640,9 @@ final class StudioInbox: ObservableObject {
             }
             return ordered
         }
-        projectedTurns = projection
-        return projection
+        if projectedTurns == nil { projectedTurns = projection }
+        else { for room in rooms { projectedTurns?[room] = projection[room] } }
+        return projectedTurns ?? [:]
     }
 
     // Keep file references and canonical tool JSON lazy. The list needs
@@ -668,7 +715,13 @@ final class StudioInbox: ObservableObject {
         var entries: [String: String] = [:]
     }
     @Published private(set) var devices: [StudioRoster.Device] = [] {
-        didSet { if devices != oldValue { invalidateProjection() } }
+        // Renewing an unchanged grant updates its lease but not any history.
+        // checkExpiry separately handles transitions between active and offline.
+        didSet {
+            if !devices.elementsEqual(oldValue, by: { $0.sameAuthorization($1) }) {
+                invalidateProjection()
+            }
+        }
     }
     @Published private(set) var sessions: [String: [String: String]] = [:] {
         didSet { projectedSessions.removeAll() }
@@ -676,7 +729,12 @@ final class StudioInbox: ObservableObject {
     @Published private(set) var turns: [Address: [Turn]] = [:] {
         didSet {
             liveIndex = nil
-            invalidateProjection()
+            // A shared array buffer proves that no turn in this room changed.
+            // A different buffer is a conservative cache miss, never a deep comparison.
+            for (room, rows) in turns where oldValue[room]?.isTriviallyIdentical(to: rows) != true {
+                invalidateRoom(room)
+            }
+            for room in oldValue.keys where turns[room] == nil { invalidateRoom(room) }
         }
     }
     @Published private(set) var unread: [Address: Int] = [:]
@@ -701,7 +759,7 @@ final class StudioInbox: ObservableObject {
         var text = ""
         var file: StudioFile?
     }
-    private struct Saved: Codable {
+    private struct Saved: Codable, Sendable {
         var authorization: String?
         var titles: [String:String]
         var directoryCount: Int?
@@ -750,6 +808,8 @@ final class StudioInbox: ObservableObject {
         reset()
         self.owner = owner
         human = login
+        // Only account restoration needs to observe all previously queued writes.
+        if storageRoot != nil { Self.disk.sync {} }
         if let file = readHistoryURL, let data = try? Data(contentsOf:file) {
             readHistory = (try? JSONDecoder().decode([String:Int64].self,from:data)) ?? [:]
         }
@@ -801,40 +861,115 @@ final class StudioInbox: ObservableObject {
         for (addr, value) in saved.seen where addr.device == peer.id { seen[addr] = value }
     }
 
-    @discardableResult private func save(_ id: String) -> Bool {
-        guard let peer = devices.first(where: { $0.id == id }), var root = directory(peer) else {
-            return storageRoot == nil
+    // File encoding can also copy attachments. Serialize snapshots in submission
+    // order across login changes, including the final write before a server ACK.
+    private static let disk = DispatchQueue(label: "MaiChat.Studio.archive", qos: .utility)
+    private var queued: [URL: DispatchWorkItem] = [:]
+    private var latestWrite: [URL: UUID] = [:]
+    private var writeErrors: [URL: String] = [:]
+    private var stagingDelivery = false
+    private var draftWrites: [String: Task<Void, Never>] = [:]
+
+    private func schedule(_ url: URL, failure: String,
+                          completion: (@MainActor @Sendable (Bool) -> Void)? = nil,
+                          write: @escaping @Sendable () throws -> Void) {
+        let epoch = generation, revision = UUID()
+        latestWrite[url] = revision
+        // Only replace an unstarted, unacknowledged snapshot. Required commits
+        // and their continuations must always run, even during logout.
+        queued.removeValue(forKey: url)?.cancel()
+        let job = DispatchWorkItem { @Sendable [weak self] in
+            let success = (try? write()) != nil
+            Task { @MainActor [weak self] in
+                guard let self, generation == epoch else { completion?(false); return }
+                if latestWrite[url] == revision {
+                    queued[url] = nil
+                    latestWrite[url] = nil
+                    let prior = writeErrors[url]
+                    writeErrors[url] = success ? nil : failure
+                    if let error = writeErrors.values.first {
+                        if storageError != error { storageError = error }
+                    } else if let prior, storageError == prior {
+                        storageError = nil
+                    }
+                }
+                completion?(success)
+            }
         }
-        do {
+        if completion == nil { queued[url] = job }
+        Self.disk.async(execute: job)
+    }
+
+    private func save(_ id: String, completion: (@MainActor @Sendable (Bool) -> Void)? = nil) {
+        if stagingDelivery && completion == nil { return }
+        draftWrites.removeValue(forKey: id)?.cancel()
+        guard let peer = devices.first(where: { $0.id == id }), let directory = directory(peer) else {
+            completion?(storageRoot == nil)
+            return
+        }
+        let state = Saved(authorization: authorizations[id], titles: sessions[id] ?? [:],
+                          directoryCount: directoryCounts[id], turns: turns.filter { $0.key.device == id },
+                          unread: mailUnread.filter { $0.key.device == id }, seen: seen.filter { $0.key.device == id },
+                          drafts: drafts.filter { $0.key.device == id })
+        let url = directory.appendingPathComponent("inbox.json", isDirectory: false)
+        schedule(url, failure: "本地会话未保存，请检查可用空间。", completion: completion) {
+            var root = directory
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try root.setResourceValues(values)
-            let state = Saved(authorization: authorizations[id], titles: sessions[id] ?? [:],
-                              directoryCount: directoryCounts[id], turns: turns.filter { $0.key.device == id },
-                              unread: mailUnread.filter { $0.key.device == id }, seen: seen.filter { $0.key.device == id },
-                              drafts: drafts.filter { $0.key.device == id })
             let encoder = JSONEncoder()
             encoder.userInfo[StudioFile.storageKey] = root
-            try encoder.encode(state).write(to: root.appendingPathComponent("inbox.json"), options: .atomic)
-            storageError = nil
-            return true
-        } catch {
-            storageError = "本地会话未保存，请检查可用空间。"
-            return false
+            try encoder.encode(state).write(to: url, options: .atomic)
         }
     }
 
+    // Apply one validated mail item synchronously. A replay also needs a disk
+    // commit if the previous attempt failed after updating the in-memory set.
+    func storeDelivery(for peer: StudioRoster.Device, apply: () -> Bool) async -> Bool {
+        stagingDelivery = true
+        let accepted = apply()
+        stagingDelivery = false
+        guard accepted else { return false }
+        return await commit(peer)
+    }
+
+    private func commit(_ peer: StudioRoster.Device) async -> Bool {
+        let stored: Bool = await withCheckedContinuation { continuation in
+            save(peer.id) { continuation.resume(returning: $0) }
+        }
+        return stored && devices.contains(where: { $0.sameAuthorization(peer) })
+    }
+
     func draft(_ address: Address) -> Draft { drafts[address] ?? Draft() }
-    func setDraft(_ text: String, file: StudioFile?, at address: Address) {
-        guard devices.contains(where: { $0.id == address.device }) else { return }
+    func setDraft(_ text: String, file: StudioFile?, at address: Address, editing: Bool = false) {
+        let id = address.device
+        guard devices.contains(where: { $0.id == id }) else { return }
+        let current = draft(address)
+        if current.text == text && current.file?.id == file?.id {
+            if !editing && draftWrites[id] != nil { save(id) }
+            return
+        }
         if text.isEmpty && file == nil { drafts[address] = nil }
         else { drafts[address] = Draft(text: text, file: file) }
-        save(address.device)
+        // Keep the editor's state immediately. Coalesce rapid typing, but flush
+        // on navigation, backgrounding, attachment changes or any other save.
+        guard editing, current.file?.id == file?.id else { save(id); return }
+        draftWrites[id]?.cancel()
+        draftWrites[id] = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.save(id)
+        }
     }
 
     func reset() {
+        for id in Array(draftWrites.keys) { save(id) }
         generation = UUID()
+        // Old writes still drain to their account-specific URLs.
+        queued.removeAll()
+        latestWrite.removeAll()
+        writeErrors.removeAll()
         for task in commandReads.values { task.cancel() }
         commandReads.removeAll()
         clearPublicHistory()
@@ -920,8 +1055,9 @@ final class StudioInbox: ObservableObject {
         let offline = previous.filter { old in
             !current.contains { $0.id == old.id || $0.imUserId == old.imUserId } && sessions[old.id] != nil
         }.map(\.offline)
-        devices = current + offline
-        if devices != previous {
+        let updated = current + offline
+        if updated != previous {
+            devices = updated
             updateHistoryUnread()
             saveDeviceIndex()
         }
@@ -983,7 +1119,10 @@ final class StudioInbox: ObservableObject {
             devices.append(offline)
             saveDeviceIndex()
         }
+        let known = directoryVersions[id] != nil
         directoryVersions[id] = entry.revision
+        if known, sessions[id] == entry.titles, directoryCounts[id] == entry.titles.count, errors[id] == nil,
+           !mailUnread.keys.contains(where: { $0.device == id && entry.titles[$0.session] == nil }) { return }
         mailUnread = mailUnread.filter { $0.key.device != id || entry.titles[$0.key.session] != nil }
         directoryCounts[id] = entry.titles.count
         sessions[id] = entry.titles
@@ -1071,7 +1210,7 @@ final class StudioInbox: ObservableObject {
             case .history(let id):
                 self.objectWillChange.send()
                 self.historyRows[id]?.card = card
-                self.invalidateProjection()
+                self.invalidateRoom(address)
             }
             return result
         }
@@ -1100,8 +1239,10 @@ final class StudioInbox: ObservableObject {
     func reading(_ address: Address?) {
         visible = address
         if let address {
-            updateHistoryUnread()
-            if mailUnread.removeValue(forKey:address) != nil { save(address.device) }
+            if mailUnread[address] != nil {
+                mailUnread[address] = nil
+                save(address.device)
+            } else { updateHistoryUnread() }
         }
     }
 
@@ -1170,11 +1311,18 @@ final class StudioInbox: ObservableObject {
         let frame = envelope?.studio ?? StudioSessionFrame.input(device: address.device, session: address.session, text: text)
         let bytes = try envelope?.encoded() ?? frame.encoded()
         turns[address, default: []].append(Turn(id: frame.id, input: frame.text, upload: file))
-        guard save(address.device) else {
-            turns[address]?.removeLast()
+        let epoch = generation
+        guard await commit(peer) else {
+            // Another input may have arrived during the write.
+            if epoch == generation {
+                turns[address]?.removeAll { $0.id == frame.id }
+                save(address.device)
+            }
             throw CocoaError(.fileWriteUnknown)
         }
-        let epoch = generation
+        guard epoch == generation, sessions[address.device]?[address.session] != nil,
+              deferDelivery || devices.contains(where: { $0.sameAuthorization(peer) && $0.active })
+        else { throw CancellationError() }
         defer { if generation == epoch { save(address.device) } }
         do {
             if deferDelivery {
@@ -1241,7 +1389,8 @@ final class StudioInbox: ObservableObject {
             turns[address, default: []].append(Turn(id: frame.id, input: frame.text,
                 status: "已发送，等待回执", upload: file))
         }
-        return save(address.device)
+        save(address.device)
+        return true
     }
 
     func canAssociate(_ frame: StudioSessionFrame) -> Bool {
@@ -1249,15 +1398,11 @@ final class StudioInbox: ObservableObject {
         return indexOf(request,frame.from) != nil
     }
 
-    func storedProgress(_ frame: StudioSessionFrame) -> Bool {
+    func acceptedProgress(_ frame: StudioSessionFrame) -> Bool {
         guard frame.kind == "progress", let data = try? JSONSerialization.jsonObject(with: Data(frame.text.utf8)) as? [String:Any],
               data["messageVersion"] != nil else { return true }
-        // A failed write is retried for this exact device before acknowledging.
-        return seen[frame.from]?.contains(frame.id) == true && save(frame.from.device)
-    }
-
-    func confirmStored(_ address: Address) -> Bool {
-        storageError == nil || save(address.device)
+        // Durability is checked once by storeDelivery, including duplicate frames.
+        return seen[frame.from]?.contains(frame.id) == true
     }
 
     func fetch(_ a: Address, id: String) {
@@ -1355,7 +1500,13 @@ final class StudioInbox: ObservableObject {
                       let status = ["running":"执行中", "item":"执行中", "approval":"请在电脑上审批",
                                     "question":"请在电脑上回答"][p.state] else { return }
                 let tool = p.state == "item" && ["command", "diff", "tool"].contains(p.kind ?? "")
-                turns[a]?[index].activity(status, tool: tool, execution: p.turnId)
+                // An identical heartbeat still needs its durable receipt, but
+                // publishing it again would rebuild the conversation behind IM.
+                if let previous = turns[a]?[index],
+                   previous.status != status || previous.usingTool != tool || previous.phaseStarted == nil ||
+                   (p.turnId != nil && p.turnId != previous.executionID) {
+                    turns[a]?[index].activity(status, tool: tool, execution: p.turnId)
+                }
             case "result", "error":
                 turns[a]?[index].replyDate = Date()
                 let long = frame.kind == "result" && frame.id.range(of: "^end-final-[0-9a-f]{64}$", options: .regularExpression) != nil &&

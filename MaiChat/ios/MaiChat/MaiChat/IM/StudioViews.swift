@@ -332,9 +332,9 @@ private struct StudioConversationView: View {
 
     private var canSend: Bool { inbox.sessions[address.device]?[address.session] != nil && (online || inbox.hasServerDirectory(address.device)) }
 
-    private func saveDraft() {
+    private func saveDraft(editing: Bool = false) {
         guard loaded else { return }
-        inbox.setDraft(input.text, file: attachment, at: address)
+        inbox.setDraft(input.text, file: attachment, at: address, editing: editing)
     }
 
     private func send() {
@@ -483,7 +483,7 @@ private struct StudioConversationView: View {
                        },
                        deliveredAt: deliveredAt, activity: activity(for: active), draft: input, panel: $showingPanel,
                        actions: StudioComposerActions(
-                        voice: sendVoice, submit: send, changed: saveDraft,
+                        voice: sendVoice, submit: send, changed: { saveDraft(editing: true) },
                         pickedMedia: sendPickedMedia, mediaDevice: inbox.devices.first { $0.id == address.device },
                         file: { choosingFile = true },
                         busy: sending || preparing || !canSend, hasAttachment: attachment != nil, capture: sendCapture)) {

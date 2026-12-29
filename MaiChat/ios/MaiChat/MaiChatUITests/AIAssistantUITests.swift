@@ -6887,6 +6887,27 @@ final class AIAssistantUITests: XCTestCase {
         add(detail)
     }
 
+    @MainActor func testIMTypingWithStudioDelivery() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--im-large-history-ui-test", "--owned-studio-contacts",
+                               "--studio-large-history", "--studio-disk-history"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["im-recent-studio/fixture-mac/owned"].waitForExistence(timeout: 12))
+        let chat = app.buttons["im-conversation-im-test-peer"]
+        XCTAssertTrue(chat.waitForExistence(timeout: 10))
+        chat.tap()
+        let editor = app.textViews["message-composer-text-view"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 6))
+        editor.tap()
+        editor.typeText("Keep typing while Studio syncs")
+        XCTAssertEqual(editor.value as? String, "Keep typing while Studio syncs")
+        app.buttons["返回会话列表"].firstMatch.tap()
+        XCTAssertTrue(chat.waitForExistence(timeout: 6))
+    }
+
     func testLargeIMConversationShowsOnlyRenderedRecentPage() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
