@@ -1373,12 +1373,27 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         };
         publishCatalog(query,"产品设计");
         QCOMPARE(list->count(),6);
+        // Compare text and badge pixels at a common origin, independent of
+        // viewport scrolling, selection, and the two different avatar types.
+        auto paintRow = [](QListWidget* view, const QModelIndex& index, int width) {
+            QStyleOptionViewItem option;
+            option.initFrom(view);
+            option.state = QStyle::State_Enabled;
+            option.rect = QRect(0, 0, UiZoom::s(width), UiZoom::s(72));
+            QImage pixels(option.rect.size(), QImage::Format_ARGB32_Premultiplied);
+            pixels.fill(Qt::transparent);
+            QPainter painter(&pixels);
+            view->itemDelegate()->paint(&painter, option, index);
+            painter.end();
+            return pixels;
+        };
         auto avatars=[&] {
             QMap<QString,QImage> result;
             for (int n=0;n<list->count();++n) {
                 auto* row=list->item(n);
-                auto* icon=list->itemWidget(row)->findChild<QWidget*>("studioSessionIcon");
-                if (icon) result.insert(row->data(Qt::UserRole).toString(),icon->grab().toImage());
+                const auto pixels = paintRow(list, list->model()->index(n, 0), 320);
+                const QRect avatar(UiZoom::s(12), 2 + UiZoom::s(10), UiZoom::s(40), UiZoom::s(40));
+                result.insert(row->data(Qt::UserRole).toString(), pixels.copy(avatar));
             }
             return result;
         };
@@ -1663,13 +1678,33 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         fixture->receive("progress","fixture",R"({"state":"running"})",id);
         QCOMPARE(studio->unread(),1);
         shot("studio-unread");
-        // A two-line session must not stretch the count to the row height.
-        auto* badge = list->findChild<QLabel*>("studioUnreadBadge");
-        QVERIFY(badge && badge->isVisible());
-        QCOMPARE(badge->text(), QStringLiteral("1"));
-        QCOMPARE(badge->height(), UiZoom::s(18));
-        QVERIFY(badge->width() >= badge->height());
-        QVERIFY(qAbs(badge->geometry().center().y() - badge->parentWidget()->rect().center().y()) <= 1);
+        auto* imList = window.findChild<QListWidget*>("conversationList");
+        QVERIFY(imList);
+        QCOMPARE(list->sizeHintForRow(0), imList->itemDelegate()->sizeHint(
+            QStyleOptionViewItem{}, imList->model()->index(0,0)).height());
+        QListWidget reference;
+        auto* expected = new QListWidgetItem(&reference);
+        expected->setData(Qt::UserRole + 12, true); // Group icon needs no avatar download.
+        bool checkedUnread = false;
+        const auto entries = studio->entries();
+        for (int i=0; i<entries.size(); ++i) {
+            const auto& entry = entries[i];
+            if (!entry.unread) continue;
+            QVERIFY(!list->itemWidget(list->item(i)));
+            QCOMPARE(entry.unread, 1);
+            QVERIFY(!entry.detail.isEmpty());
+            expected->setData(Qt::UserRole + 1, entry.title);
+            expected->setData(Qt::UserRole + 2, entry.detail);
+            expected->setData(Qt::UserRole + 4, entry.unread);
+            for (int width : {220, 420}) {
+                const auto actual = paintRow(list, list->model()->index(i, 0), width);
+                const auto wanted = paintRow(imList, reference.model()->index(0, 0), width);
+                const auto textArea = actual.rect().adjusted(UiZoom::s(60), 0, 0, 0);
+                QCOMPARE(actual.copy(textArea), wanted.copy(textArea));
+            }
+            checkedUnread = true;
+        }
+        QVERIFY(checkedUnread);
         QVERIFY(studio->messages().isEmpty());
         choose("fixture");
         QCOMPARE(studio->unread(),0);
