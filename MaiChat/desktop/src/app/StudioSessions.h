@@ -47,8 +47,14 @@ class StudioSessions final : public QObject {
     QList<Recent> recent() const;
     int unread() const;
     QString notice() const { return notice_; }
-    // Derive presentation from authorization, independently of transient errors.
-    bool showingOfflineDirectory() const { return listed(device_) && !active(device_); }
+    // All three surfaces use the same device, even for a cached read-only room.
+    // Keep presence separate from active(), which authorizes offline delivery.
+    bool online(const QString& id) const { return active(id) && devices_.value(id).online; }
+    QString currentPlatform() const {
+        const auto platform = devices_.value(device_).platform.toLower();
+        return platform.isEmpty() ? QStringLiteral("desktop") : platform;
+    }
+    bool showingOfflineDirectory() const { return listed(device_) && !online(device_); }
     struct Friend {
         QString device, im, name, platform;
         int unread = 0;
