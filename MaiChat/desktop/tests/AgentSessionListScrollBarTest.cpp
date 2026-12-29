@@ -253,7 +253,9 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&sidebar));
         auto* list = sidebar.findChild<QListWidget*>("agentSessionEntries");
         QVERIFY(list);
-        list->verticalScrollBar()->setValue(15);
+        // Cocoa scrolls by pixel, other styles can scroll by row. Place the
+        // target in view without assuming either unit, then test scroll stability.
+        list->scrollToItem(list->item(17), QAbstractItemView::PositionAtCenter);
         const int scroll = list->verticalScrollBar()->value();
         QVERIFY(scroll > 0);
         const auto rect = list->visualItemRect(list->item(17));
@@ -346,7 +348,12 @@ private slots:
         QVERIFY(list);
         auto* bar = list->verticalScrollBar();
         QTRY_VERIFY(bar->isVisible() && bar->maximum() > 0);
-        QTest::mouseMove(list->viewport(), list->viewport()->rect().center());
+        // Deliver movement via the test window. Moving the system cursor can
+        // miss enter events on Cocoa and at fractional desktop scale factors.
+        const auto moveTo = [&](QWidget* target, QPoint point) {
+            QTest::mouseMove(fixture.sidebar.windowHandle(), target->mapTo(&fixture.sidebar, point));
+        };
+        moveTo(list->viewport(), list->viewport()->rect().center());
         QCoreApplication::processEvents();
         qInfo() << "[owned-sidebar]" << QTest::currentDataTag() << "width" << bar->width()
                 << "add-line" << subcontrol(bar, QStyle::SC_ScrollBarAddLine)
@@ -363,7 +370,7 @@ private slots:
         QVERIFY(renderedColor(bar, handle.topLeft()) != QColor(QStringLiteral("#dedede")));
         const QPoint track(bar->width() / 2, handle.bottom() + UiZoom::s(12));
         QCOMPARE(renderedColor(bar, track).alpha(), 0);
-        QTest::mouseMove(bar, handle.center());
+        moveTo(bar, handle.center());
         QTRY_COMPARE(renderedColor(bar, handle.center()), QColor(QStringLiteral("#b3b3b3")));
         QVERIFY(capture(fixture.sidebar, QString::fromLatin1(QTest::currentDataTag()) + QStringLiteral("-hover")));
 
