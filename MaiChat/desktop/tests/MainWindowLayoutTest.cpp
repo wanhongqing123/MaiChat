@@ -1261,6 +1261,47 @@ void MainWindowLayoutTest::studioFileArchive() {
     const auto dir=qEnvironmentVariable("MAICHAT_STUDIO_CAPTURE");
     QTest::qWait(80);
     if (!dir.isEmpty()) QVERIFY(page.grab().save(dir+(fromWire?"/fc1-wire.png":"/fc1-presentation.png")));
+    if (!fromWire) return;
+
+    // A fresh client can arrive before the archive body. Replay the same
+    // summary, then a miss, then the real response and a cached second read.
+    auto partial=archive;
+    auto pending=rows;
+    auto summary=first;
+    const auto reply=summary.take("detail").toObject();
+    pending[0]=summary;
+    partial["rows"]=pending;
+    int reads=0;
+    studio.setRelay([&](QString operation,QJsonObject body,auto done) {
+        if (operation=="history") return done(200,partial);
+        if (operation!="detail") return done(404,{});
+        QCOMPARE(body.size(),5);
+        for (auto field:{"device","grant","session","turn","item"})
+            QVERIFY(body[field]==reply[field]);
+        if (++reads==1) done(404,{});
+        else done(200,reply);
+    });
+    studio.configure(archive["ownerId"].toString(),archive["human"].toString(),{});
+    studio.refresh();
+    QTRY_COMPARE(studio.recent().size(),1);
+    const auto recent=studio.recent().first();
+    QVERIFY(studio.select(recent.key,recent.device));
+    QCOMPARE(reads,0);
+    for (int i=0;i<3;++i) {
+        const auto current=studio.messages();
+        QCOMPARE(current.size(),5);
+        QVERIFY(current.first().toolCardPresentation);
+        const auto card=current.first().toolCardPresentation->card;
+        QCOMPARE(card["item"].toObject()["content"].isString(),i==2);
+        bool returned=false;
+        studio.readCommand(card,[&](QJsonObject result,QString error) {
+            returned=true;
+            QCOMPARE(error.isEmpty(),i>0);
+            if (i>0) QVERIFY(result["content"]==reply["content"] && result["truncated"]==reply["truncated"]);
+        });
+        QVERIFY(returned);
+        QCOMPARE(reads,i==0?1:2);
+    }
 }
 
 void MainWindowLayoutTest::studioAttachmentsStaySeparateFromChanges() {
