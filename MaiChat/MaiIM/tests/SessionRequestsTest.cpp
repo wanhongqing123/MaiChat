@@ -46,6 +46,15 @@ int main() {
         auto decoded=Json::parse(data.frames.front());
         assert(decoded["op"]==op && decoded["body"]["request_id"]=="stable");
     }
+    // File details use the existing request correlation, but the payload is
+    // a snapshot, never command/output. Preserve raw file text and diff lines.
+    for (const auto& content : {"line one\nline two\n", "@@ -1 +1 @@\n-before\n+after\n", ""}) {
+        const Json reply={{"requestId","12345678-9abc-4321-8123-456789abcdef"},
+                          {"detail",{{"content",content},{"truncated",false}}}};
+        const auto wire=encode("detail","studio.detail-reply",reply.dump());
+        assert(wire.status==Status::Queued && wire.frames.size()==1);
+        assert(Json::parse(wire.frames.front()).at("body")==reply);
+    }
     const auto blob=Json{{"result",std::string(100000,'x')}}.dump();
     assert(encode("a","session.invoke",blob).status==Status::TooLarge);
     assert(encode("a","session.resolve",blob).status==Status::Queued);
