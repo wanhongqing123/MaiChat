@@ -121,7 +121,7 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory,diagnostic
           JSON.stringify(JSON.parse(row.payload),wireOrder),row.created,row.receipt)) moved.run(row.receipt);
     }
   });
-  const sweep=()=>{history.cleanup();return expiredFiles.run(now());};
+  const sweep=()=>{channel.expirePolls();history.cleanup();return expiredFiles.run(now());};
   let nextSweep=0;
   function deliver(who,frame,body,event) {
     const reject=(reason,result)=>{ event.reason=reason;return result; };
@@ -237,13 +237,18 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory,diagnostic
     }
     if (op==='roster') {
       const others=devices.filter(d=>d.device_id!==device && d.transport==='maiim');
+      // Publish only to the owner. Keep legacy transports without presence
+      // data distinct from a known disconnected MaiIM installation.
+      const roster=device==='owner' ? devices.map(d=>d.transport==='maiim'
+        ? {...d,online:channel.online(account,d.grant_id)} : d) : devices;
       return json(200,{...(mock && device==='owner'?{mock:true}:{}),app_id:'maistudio',owner_id:account,...(device==='owner'?{history_version:1}:{}),self:who.sender,human:who.human,nickname:who.nickname||'',
-        expires:who.expires,delivery_version:2,grant_id:who.grant_id,grants:Object.fromEntries(others.map(d=>[d.device_id,d.grant_id])),devices,peers:Object.fromEntries(others
+        expires:who.expires,delivery_version:2,grant_id:who.grant_id,grants:Object.fromEntries(others.map(d=>[d.device_id,d.grant_id])),devices:roster,peers:Object.fromEntries(others
           .map(d=>[d.device_id,d.im_user_id]))});
     }
     if (op==='poll') {
       if (b.after!==undefined && !key(b.after)) return invalid();
       const {rows,more,next}=queue.page(address,{after:b.after,limit:32,copies:device==='owner' && b.sync_inputs===true});
+      if (!connection && device!=='owner') channel.polled(account,who.grant_id);
       const query=device!=='owner' && b.detail_version===1 ? details.next(who) : null;
       return json(200,{...(query?{detail_request:query}:{}),messages:rows.flatMap(row=>{
         const item={id:row.receipt,...JSON.parse(row.payload)};
