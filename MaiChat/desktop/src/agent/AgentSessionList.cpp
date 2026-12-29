@@ -34,33 +34,24 @@ const char* const kLine = "#dedede";
 const char* const kAccent = "#171717";
 const char* const kAccentWash = "#f5f5f5";
 
-// 复用连接器命令按钮的终端图标。远端目录只有在线信息，不能借用本机任务的运行或完成标记。
+// 与消息导航共用轮廓和实心气泡。填充只表示选中，远端目录不提供本机任务的执行状态。
 const QIcon& remoteConnectorIcon() {
     static const QIcon icon = [] {
-        const auto glyph = QIcon(QStringLiteral(":/maichat/icons/terminal-2.svg")).pixmap(QSize(64, 64), 1.0);
+        const QIcon outline(QStringLiteral(":/maichat/icons/message-circle.svg"));
+        const QIcon filled(QStringLiteral(":/maichat/icons/message-circle-filled.svg"));
         QIcon result;
-        if (glyph.isNull()) return result;
-        const auto add = [&](QIcon::Mode mode, QColor ink, QColor background) {
-            QPixmap mask = glyph;
-            QPainter tint(&mask);
-            tint.setCompositionMode(QPainter::CompositionMode_SourceIn);
-            tint.fillRect(mask.rect(), ink);
-            tint.end();
-
-            QPixmap tile(80, 80);
-            tile.fill(Qt::transparent);
-            QPainter painter(&tile);
-            painter.setRenderHint(QPainter::Antialiasing);
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(background);
-            painter.drawRoundedRect(tile.rect(), 21, 21);
-            painter.drawPixmap(8, 8, mask);
+        const auto add = [&](QIcon::Mode mode, const QIcon& source, QColor ink) {
+            QPixmap glyph = source.pixmap(QSize(80, 80), 1.0);
+            if (glyph.isNull()) return;
+            QPainter painter(&glyph);
+            painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+            painter.fillRect(glyph.rect(), ink);
             painter.end();
-            result.addPixmap(tile, mode);
+            result.addPixmap(glyph, mode);
         };
-        add(QIcon::Normal, QColor("#176fc1"), QColor("#e1efff"));
-        add(QIcon::Selected, Qt::white, QColor("#0878da"));
-        add(QIcon::Disabled, QColor("#828992"), QColor("#e9ebee"));
+        add(QIcon::Normal, outline, QColor("#72899e"));
+        add(QIcon::Selected, filled, QColor("#0984e3"));
+        add(QIcon::Disabled, outline, QColor("#adb3bb"));
         return result;
     }();
     return icon;
@@ -190,7 +181,7 @@ public:
                                  !index.data(Qt::UserRole).toString().isEmpty() ||
                                  index.data(Qt::UserRole + 1).toBool());
             QRect title = row.adjusted(UiZoom::s(11), 0, -UiZoom::s(hasMenu ? 39 : 9), 0);
-            // 共用本机状态图标的中心和文字起点，底色向两侧扩展，不挤占标题或未读数。
+            // 气泡的 SVG 自带留白，向外扩展绘制区域，中心和标题起点仍与本机状态图标对齐。
             if (!icon.isNull()) {
                 const int size = UiZoom::s(16);
                 const int pad = remoteIcon ? UiZoom::s(2) : 0;
