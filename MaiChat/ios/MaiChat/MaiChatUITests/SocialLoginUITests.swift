@@ -160,7 +160,7 @@ final class SocialLoginUITests: XCTestCase {
         #endif
     }
 
-    /// 正常登录页只接本机假短信，验证输入验证码与切换号码不会绕过或误用短信冷却。
+    /// 两个输入框首屏同时可用。短信冷却只影响框内发码按钮，不能替代登录校验。
     @MainActor func testNormalPhoneLoginRetainsSmsCooldownAfterChangingPhone() async throws {
         #if DEBUG && targetEnvironment(simulator)
         continueAfterFailure = false
@@ -176,18 +176,33 @@ final class SocialLoginUITests: XCTestCase {
         defer { app.terminate() }
         let phone = app.textFields["account-phone"]
         XCTAssertTrue(phone.waitForExistence(timeout: 20))
+        let code = app.textFields["account-code"]
+        let resend = app.buttons["account-resend"]
+        let submit = app.buttons["account-submit"]
+        XCTAssertTrue(code.exists)
+        XCTAssertEqual(resend.label, "获取验证码")
+        XCTAssertLessThanOrEqual(code.frame.maxX, resend.frame.minX)
+        XCTAssertEqual(code.frame.midY, resend.frame.midY, accuracy: 2)
+        XCTAssertFalse(resend.isEnabled)
+        XCTAssertEqual(submit.label, "登录")
+        XCTAssertFalse(submit.isEnabled)
+        let initial = XCTAttachment(screenshot: app.screenshot())
+        initial.name = "phone-login-inline-code"
+        initial.lifetime = .keepAlways
+        add(initial)
         phone.tap()
         phone.typeText("13900000881")
         app.swipeUp()
         app.buttons["account-minimum-age"].tap()
-        app.buttons["account-agreement"].tap()
-        let submit = app.buttons["account-submit"]
-        submit.tap()
-        let code = app.textFields["account-code"]
-        XCTAssertTrue(code.waitForExistence(timeout: 15))
-        let resend = app.buttons["account-resend"]
-        XCTAssertTrue(resend.label.contains("秒后重试"))
         XCTAssertFalse(resend.isEnabled)
+        app.buttons["account-agreement"].tap()
+        XCTAssertTrue(resend.isEnabled)
+        XCTAssertFalse(submit.isEnabled)
+        resend.tap()
+        let countdown = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "秒后重试"), object: resend)
+        await fulfillment(of: [countdown], timeout: 15)
+        XCTAssertFalse(resend.isEnabled)
+        XCTAssertFalse(submit.isEnabled)
         code.tap()
         code.typeText("123456")
         app.swipeUp()
@@ -201,10 +216,20 @@ final class SocialLoginUITests: XCTestCase {
             phone.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 11))
             phone.typeText(value)
             app.swipeUp()
-            XCTAssertFalse(app.textFields["account-code"].exists)
-            XCTAssertEqual(submit.isEnabled, value == "13900000882")
+            XCTAssertTrue(code.exists)
+            XCTAssertNotEqual(code.value as? String, "123456")
+            XCTAssertFalse(submit.isEnabled)
+            XCTAssertEqual(resend.isEnabled, value == "13900000882")
         }
-        XCTAssertTrue(submit.label.contains("秒后重试"))
+        XCTAssertTrue(resend.label.contains("秒后重试"))
+        XCTAssertEqual(submit.label, "登录")
+        app.buttons["密码登录"].tap()
+        XCTAssertFalse(code.exists)
+        XCTAssertFalse(resend.exists)
+        XCTAssertTrue(app.secureTextFields["输入登录密码"].exists)
+        app.buttons["验证码登录"].tap()
+        XCTAssertTrue(code.exists)
+        XCTAssertTrue(resend.label.contains("秒后重试"))
         let returned = XCTAttachment(screenshot: app.screenshot())
         returned.name = "phone-login-original-number-cooldown-preserved"
         returned.lifetime = .keepAlways

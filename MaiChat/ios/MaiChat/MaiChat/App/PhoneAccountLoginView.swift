@@ -15,7 +15,9 @@ struct PhoneAccountLoginView: View {
     @State private var usesPassword = false
     @State private var acceptedAgreement = false
     @State private var confirmedMinimumAge = false
-    @State private var isBusy = false
+    @State private var isSendingCode = false
+    @State private var isLoggingIn = false
+    @FocusState private var codeFocused: Bool
     @State private var errorMessage: String?
     @State private var information: String?
     @State private var socialBinding: MaiChatSocialBindingIntent?
@@ -66,17 +68,14 @@ struct PhoneAccountLoginView: View {
                 ScrollView {
                 VStack(spacing: 0) {
                     HStack {
-                        if challengeId != nil || usesPassword {
-                            Button {
-                                challengeId = nil
-                                usesPassword = false
-                                errorMessage = nil
-                            } label: {
+                        if usesPassword {
+                            Button(action: switchLoginMode) {
                                 Image(systemName: "chevron.left")
                                     .font(AppTypography.symbol(size: 22, weight: .medium))
                                     .frame(width: 44, height: 44)
                             }
                             .accessibilityLabel("返回手机号登录")
+                            .disabled(isBusy)
                         }
                         Spacer()
                     }
@@ -126,7 +125,7 @@ struct PhoneAccountLoginView: View {
                                 Text("+86")
                                     .font(AppTypography.heading.weight(.semibold))
                                     .foregroundStyle(AppAppearance.secondary)
-                                Rectangle().fill(Color.black.opacity(0.08))
+                                Rectangle().fill(AppAppearance.border)
                                     .frame(width: 1, height: 24)
                             }
                             TextField(usesPassword ? "\(AppVersion.displayName)账号或手机号" : "输入手机号", text: $phone)
@@ -137,39 +136,22 @@ struct PhoneAccountLoginView: View {
                         .padding(.horizontal, 18)
                         .frame(height: 58)
                         .background(AppAppearance.accentSoft, in: Capsule())
-                        if challengeId != nil && !usesPassword {
-                            TextField("输入验证码", text: $code)
-                                .keyboardType(.numberPad)
-                                .textContentType(.oneTimeCode)
-                                .accessibilityIdentifier("account-code")
-                                .padding(.horizontal, 18)
-                                .frame(height: 58)
-                                .background(AppAppearance.accentSoft, in: Capsule())
-                        }
                         if usesPassword {
                             SecureField("输入登录密码", text: $password)
                                 .textContentType(.password)
                                 .padding(.horizontal, 18)
                                 .frame(height: 58)
                                 .background(AppAppearance.accentSoft, in: Capsule())
+                        } else {
+                            codeField
                         }
                         HStack {
                             Text(usesPassword ? "测试账号可不绑定手机号" : "目前仅支持中国大陆地区号码")
                                 .foregroundStyle(AppAppearance.secondary)
                             Spacer()
-                            if challengeId != nil && !usesPassword {
-                                Button(resendTitle) { Task { await sendCode() } }
-                                    .disabled(!canRequestCode)
-                                    .foregroundStyle(accent)
-                                    .accessibilityIdentifier("account-resend")
-                            } else {
-                                Button(usesPassword ? "验证码登录" : "密码登录") {
-                                    usesPassword.toggle()
-                                    challengeId = nil
-                                    errorMessage = nil
-                                }
+                            Button(usesPassword ? "验证码登录" : "密码登录", action: switchLoginMode)
                                 .foregroundStyle(accent)
-                            }
+                                .disabled(isBusy)
                         }
                         .font(AppTypography.detail)
                         if let information {
@@ -182,10 +164,10 @@ struct PhoneAccountLoginView: View {
                         if let errorMessage {
                             Text(errorMessage).font(AppTypography.detail).foregroundStyle(AppAppearance.danger)
                         }
-                        Button { Task { await submit() } } label: {
+                        Button { Task { await login() } } label: {
                             HStack(spacing: 8) {
-                                if isBusy { ProgressView().tint(AppAppearance.onAccent) }
-                                Text(buttonTitle).font(AppTypography.heading.weight(.semibold))
+                                if isLoggingIn { ProgressView().tint(AppAppearance.onAccent) }
+                                Text("登录").font(AppTypography.heading.weight(.semibold))
                             }
                             .frame(maxWidth: .infinity)
                             .frame(height: 56)
@@ -264,43 +246,71 @@ struct PhoneAccountLoginView: View {
         catch { errorMessage = error.localizedDescription }
     }
 
+    // 验证码输入框始终在场。仅右侧按钮发短信，倒计时不影响提交已收到的验证码。
+    private var codeField: some View {
+        HStack(spacing: 12) {
+            TextField("输入验证码", text: $code)
+                .keyboardType(.numberPad)
+                .textContentType(.oneTimeCode)
+                .focused($codeFocused)
+                .accessibilityIdentifier("account-code")
+            Rectangle().fill(AppAppearance.border).frame(width: 1, height: 24)
+            Button { Task { await sendCode() } } label: {
+                Text(resendTitle)
+                    .font(AppTypography.detail.weight(.semibold))
+                    .lineLimit(1)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(canRequestCode ? accent : AppAppearance.secondary)
+            .disabled(!canRequestCode)
+            .accessibilityIdentifier("account-resend")
+        }
+        .padding(.horizontal, 18)
+        .frame(height: 58)
+        .background(AppAppearance.accentSoft, in: Capsule())
+    }
+
+    private func switchLoginMode() {
+        // 同一号码切回短信登录仍可使用已发的验证码，改号则由 onChange 作废。
+        usesPassword.toggle()
+        codeFocused = false
+        password = ""
+        code = ""
+        information = nil
+        errorMessage = nil
+    }
+
+    private var isBusy: Bool { isSendingCode || isLoggingIn }
+
     private var canSubmit: Bool {
-        (usesPassword ? !phone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty :
-            phone.filter(\.isNumber).count == 11) &&
-            acceptedAgreement && confirmedMinimumAge && !isBusy &&
-            (!usesPassword || !password.isEmpty) &&
-            (challengeId == nil || usesPassword || code.count == 6) &&
-            (usesPassword || challengeId != nil || canRequestCode)
+        guard acceptedAgreement, confirmedMinimumAge, !isBusy else { return false }
+        if usesPassword {
+            return !phone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !password.isEmpty
+        }
+        return challengeId != nil && code.count == 6 && code.allSatisfy(\.isNumber)
     }
 
     private var resendSeconds: Int { appState.accountCodeRetryAfter(phone: phone, at: now) }
 
     private var resendTitle: String {
-        resendSeconds == 0 ? "重新获取" : "\(resendSeconds) 秒后重试"
+        if isSendingCode { return "发送中…" }
+        if resendSeconds > 0 { return "\(resendSeconds) 秒后重试" }
+        return challengeId == nil ? "获取验证码" : "重新获取"
     }
 
     private var canRequestCode: Bool {
-        phone.filter(\.isNumber).count == 11 && acceptedAgreement &&
+        !usesPassword && phone.filter(\.isNumber).count == 11 && acceptedAgreement &&
             confirmedMinimumAge && !isBusy && !appState.isRequestingAccountCode(phone: phone) &&
             resendSeconds == 0
-    }
-
-    private var buttonTitle: String {
-        if isBusy { return "请稍候…" }
-        if challengeId == nil && !usesPassword && resendSeconds > 0 { return resendTitle }
-        return challengeId == nil && !usesPassword ? "获取验证码" : "登录"
-    }
-
-    private func submit() async {
-        if challengeId == nil && !usesPassword { await sendCode() }
-        else { await login() }
     }
 
     private func sendCode() async {
         guard canRequestCode else { return }
         let requestedPhone = phone
-        isBusy = true
-        defer { isBusy = false }
+        isSendingCode = true
+        defer { isSendingCode = false }
         appState.errorMessage = nil
         errorMessage = nil
         information = nil
@@ -312,6 +322,7 @@ struct PhoneAccountLoginView: View {
             guard phone == requestedPhone, !usesPassword else { return }
             challengeId = challenge.challengeId
             code = ""
+            codeFocused = true
             now = Date()
             information = "验证码已发送，5 分钟内有效"
         } catch {
@@ -320,9 +331,9 @@ struct PhoneAccountLoginView: View {
     }
 
     private func login() async {
-        guard confirmedMinimumAge, acceptedAgreement else { return }
-        isBusy = true
-        defer { isBusy = false }
+        guard canSubmit else { return }
+        isLoggingIn = true
+        defer { isLoggingIn = false }
         appState.errorMessage = nil
         errorMessage = nil
         do {
