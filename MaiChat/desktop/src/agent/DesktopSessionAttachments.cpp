@@ -13,6 +13,7 @@
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QResource>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QSaveFile>
 #include <QMutex>
@@ -521,7 +522,7 @@ DesktopSessionAttachmentResult DesktopSessionAttachments::importedImage(const QS
 
 QPair<QJsonArray, QString> DesktopSessionAttachments::resolve(const DesktopVideoCircleAccess& access,
     const DesktopSessionRoom& room, const QString& workspace, const QJsonArray& references,
-    const QString& retryNamespace, std::vector<std::string>* inlineImages) {
+    const QString& retryNamespace, std::vector<std::string>* inlineMedia) {
     QJsonArray resolved;
     if (references.isEmpty() || references.size() > 10) return {{}, QStringLiteral("会话附件数量无效")};
     const auto root = QFileInfo(workspace).canonicalFilePath();
@@ -530,9 +531,16 @@ QPair<QJsonArray, QString> DesktopSessionAttachments::resolve(const DesktopVideo
         const QString id = value.toObject().value(QStringLiteral("attachment_id")).toString();
         const auto downloaded = DesktopSessionAttachments::download(access, room, id);
         if (!downloaded.ok()) return QPair<QJsonArray, QString>{{}, downloaded.error};
-        // The connector consumes images directly. Only non-image files need
-        // a writable owner workspace; a viewer never supplies that path.
-        if (inlineImages && downloaded.metadata["media_type"] == "image") {
+        // The connector consumes verified image and recorded voice bytes.
+        // Never give the CLI a viewer-supplied local path or a signed OSS URL.
+        // Ordinary imported audio documents keep their workspace semantics.
+        static const QRegularExpression recordingName(QStringLiteral(
+            "^[a-f0-9]{8}-codex-voice-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}[.]m4a$"),
+            QRegularExpression::CaseInsensitiveOption);
+        const bool voice = downloaded.metadata["media_type"] == "audio" &&
+            downloaded.metadata["content_type"] == "audio/mp4" &&
+            recordingName.match(downloaded.metadata["name"].toString()).hasMatch();
+        if (inlineMedia && (voice || downloaded.metadata["media_type"] == "image")) {
             auto mime = downloaded.metadata["content_type"].toString();
             QFile file(downloaded.path);
             QByteArray bytes;
@@ -541,15 +549,21 @@ QPair<QJsonArray, QString> DesktopSessionAttachments::resolve(const DesktopVideo
                 if (!output.open(QIODevice::WriteOnly) ||
                     !desktopReadRasterFile(downloaded.path).image.save(&output, "PNG")) bytes.clear();
                 mime = "image/png";
-            } else if (file.open(QIODevice::ReadOnly)) bytes = file.readAll();
+            } else if (file.open(QIODevice::ReadOnly)) {
+                // Keep the base64 voice input below the connector's 16 MiB frame
+                // budget. A normal document can be much larger and stays on disk.
+                if (!voice || file.size() <= 8 * 1024 * 1024) bytes = file.readAll();
+            }
             file.close();
             file.remove();
+            if (voice && (bytes.size() < 12 || bytes.mid(4, 4) != "ftyp"))
+                return {{}, QStringLiteral("语音格式无效或超过 8 MB，请转文字后重试")};
             if (bytes.isEmpty()) return {{}, QStringLiteral("无法读取会话图片")};
             // Keep the original room reference for display. Only the model
             // input uses the transient data URL (possibly transcoded).
-            resolved.append(QJsonObject{{"attachment_id", id}, {"kind", "image"},
+            resolved.append(QJsonObject{{"attachment_id", id}, {"kind", downloaded.metadata["media_type"]},
                 {"name", downloaded.metadata["name"]}, {"content_type", downloaded.metadata["content_type"]}});
-            inlineImages->push_back("data:" + mime.toStdString() + ";base64," + bytes.toBase64().toStdString());
+            inlineMedia->push_back("data:" + mime.toStdString() + ";base64," + bytes.toBase64().toStdString());
             continue;
         }
         if (directory.isEmpty() && !root.isEmpty() && !QDir(root).isRoot()) directory = attachmentDirectory(workspace);

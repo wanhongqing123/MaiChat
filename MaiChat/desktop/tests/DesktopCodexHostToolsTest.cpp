@@ -181,13 +181,16 @@ void sharedConnectorOverWss() {
     auto local = session->port(MaiConversationSession::Access::Local);
     MaiConversationBinding binding;
     int inputs = 0, answers = 0, finished = 0, remoteReplies = 0;
-    bool localImage = false, liveImage = false;
+    const bool voice = config["voice"].toBool();
+    const auto mediaKind = voice ? QStringLiteral("audio") : QStringLiteral("image");
+    bool localMedia = false, liveMedia = false;
     bool premature = false;
     local->open(binding.activate(session->identity()), [&](const MaiConversationEvent& event) {
         if (auto* message = std::get_if<MaiConversationMessage>(&event.body)) {
             if (message->role == MaiConversationRole::User) {
                 const auto& image = message->parts.back();
-                localImage = image.kind == MaiConversationPartKind::Image && !image.attachmentId.empty() &&
+                localMedia = voice ? image.text == QStringLiteral("[语音]").toStdString() :
+                             image.kind == MaiConversationPartKind::Image && !image.attachmentId.empty() &&
                              image.attachmentId.find("data:") == std::string::npos;
             }
             inputs += message->role == MaiConversationRole::User;
@@ -245,7 +248,7 @@ void sharedConnectorOverWss() {
             const auto row = message.toObject();
             if (row["role"] == "user")
                 for (const auto& part : row["parts"].toArray())
-                    liveImage |= part.toObject()["kind"] == "image" &&
+                    liveMedia |= part.toObject()["kind"] == mediaKind &&
                                  part.toObject()["attachment_id"] == config["attachment"];
             if (row["role"] != "assistant") continue;
             for (auto part : row["parts"].toArray()) {
@@ -256,9 +259,17 @@ void sharedConnectorOverWss() {
             }
         }
     });
+    // Two separate installations must not race on a shared session-local.sqlite.
+    // Each channel resolves its AppLocalDataLocation while connecting.
+    const auto application = QCoreApplication::applicationName();
+    const auto restore = qScopeGuard([&] { QCoreApplication::setApplicationName(application); });
+    QCoreApplication::setApplicationName(application + "-host");
     owner.start();
+    QTRY_VERIFY_WITH_TIMEOUT(connected, 10000);
+    QCoreApplication::setApplicationName(application + "-phone");
     phone.start();
     QTRY_VERIFY_WITH_TIMEOUT(connected && registered, 10000);
+    QCoreApplication::setApplicationName(application);
     const auto id = sync.shareConversation(session, "Owned");
     QVERIFY(!id.isEmpty());
     QTRY_VERIFY_WITH_TIMEOUT(!sync.remoteDevices().isEmpty() && viewer.remoteSessions().size() == 1, 10000);
@@ -343,10 +354,14 @@ void sharedConnectorOverWss() {
     QVERIFY(!premature);
     viewer.sendRemoteCommand(room, {{"action", "permission"}, {"requestId", approvalId},
                                     {"id", ticket}, {"decision", "approved"}}, accepted);
-    QTRY_VERIFY_WITH_TIMEOUT(results[approvalId].toObject()["ok"].toBool() && published && finished == 1, 10000);
+    // Report which boundary is missing (transport ACK, local turn or remote publication).
+    QTRY_VERIFY_WITH_TIMEOUT(results[approvalId].toObject()["ok"].toBool(), 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(finished, 1, 10000);
+    QTRY_VERIFY2_WITH_TIMEOUT(published, qPrintable(QString("chunks=%1 replies=%2 premature=%3")
+        .arg(chunks).arg(remoteReplies).arg(premature)), 10000);
     QCOMPARE(inputs, 1);
-    QVERIFY(liveImage);
-    QVERIFY(localImage);
+    QVERIFY(liveMedia);
+    QVERIFY(localMedia);
     QCOMPARE(answers, 1);
     QCOMPARE(remoteReplies, 1);
     if (config["doc"].isString()) QVERIFY(chunks > 1);
@@ -366,11 +381,11 @@ void sharedConnectorOverWss() {
             const bool document = config["doc"].isString();
             original = parts.size() == index + 1 + int(document) &&
                        (imageOnly || parts.first().toObject()["text"] == "test input") &&
-                       parts.at(index).toObject()["kind"] == "image" &&
+                       parts.at(index).toObject()["kind"] == mediaKind &&
                        parts.at(index).toObject()["attachment_id"] == config["attachment"] &&
                        (!document || parts.last().toObject()["attachment_id"] == config["doc"]);
         }
-        history = complete && original && error.isEmpty() && !bytes.contains("data:image") &&
+        history = complete && original && error.isEmpty() && !bytes.contains("data:image") && !bytes.contains("data:audio") &&
                   !bytes.contains(".maichat/session-attachments/") && page["messages"].toArray().size() == 2;
     });
     QTRY_VERIFY_WITH_TIMEOUT(history, 10000);

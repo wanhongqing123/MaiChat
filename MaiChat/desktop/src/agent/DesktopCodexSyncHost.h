@@ -87,7 +87,7 @@ private:
         QString preview;
         QString cursor;
         Receipt friendReceipt;
-        std::vector<std::string> connectorImages;
+        std::vector<std::string> connectorMedia;
     };
     struct Result {
         QByteArray fingerprint;

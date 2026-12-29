@@ -112,6 +112,9 @@ std::optional<MaiConversationMessage> HostCodexSource::project(const QJsonObject
                 image.createdMillis = when;
                 m.parts.push_back(std::move(image));
             }
+            // Local transcripts never persist or display inline audio bytes.
+            else if (p["type"] == "audio" || p["type"] == "localAudio")
+                part.text += bytes(tr("[语音]"));
             else part.text += "[attachment]";
         }
     } else if (kind == "agentMessage") {
@@ -851,9 +854,10 @@ void HostCodexSource::dispatch(MaiConversationCommand cmd) {
         // clipboard filename or allow an attachment to select a host file.
         QJsonArray input;
         for (const auto& url : send->attachmentIds) {
-            if (!inlineImage(url))
-                return failure(request, tr("图片格式无效"));
-            input.append(QJsonObject{{"type", "image"}, {"url", text(url)}});
+            const bool audio = url.rfind("data:audio/mp4;base64,", 0) == 0;
+            if (!audio && !inlineImage(url))
+                return failure(request, tr("媒体格式无效"));
+            input.append(QJsonObject{{"type", audio ? "audio" : "image"}, {"url", text(url)}});
         }
         if (!send->text.empty()) input.append(QJsonObject{{"type", "text"}, {"text", text(send->text)}});
         const bool steer = !turn_.isEmpty();
