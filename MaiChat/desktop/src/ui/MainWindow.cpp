@@ -653,24 +653,31 @@ static void drawUnreadBadge(QPainter *painter, const QStyleOptionViewItem &optio
   label.setRight(rect.left() - UiZoom::s(8));
 }
 
-class StudioUnreadBadge final : public QLabel {
-public:
-  StudioUnreadBadge(int count, QWidget *parent) : QLabel(parent), badge_(count, parent->font()) {
-    setObjectName("studioUnreadBadge");
-    setText(badge_.text);
-    setAccessibleName(tr("%1 条未读消息").arg(count));
-    setFixedSize(badge_.size);
-  }
-
-protected:
-  void paintEvent(QPaintEvent *) override {
-    QPainter painter(this);
-    badge_.paint(&painter, rect());
-  }
-
-private:
-  const UnreadBadge badge_;
-};
+// A directory row uses the same IM layout, with the original session ID
+// selecting the robot tint independently of the device-scoped routing key.
+constexpr int StudioSessionIdRole = Qt::UserRole + 17;
+static void drawStudioSessionIcon(QPainter& painter, const QRect& rect, const QString& sessionId) {
+  const auto colors = maiStudioSessionColors(sessionId.toUtf8().constData());
+  painter.save();
+  painter.translate(rect.topLeft());
+  painter.scale(rect.width() / 36.0, rect.height() / 36.0);
+  painter.setPen(Qt::NoPen);
+  painter.setBrush(QColor::fromRgb(colors.background));
+  painter.drawRoundedRect(QRectF(0, 0, 36, 36), 10, 10);
+  painter.translate(3, 3);
+  painter.scale(30.0 / 32, 30.0 / 32);
+  painter.setBrush(QColor::fromRgb(colors.foreground));
+  painter.drawRect(QRectF(15, 4, 2, 6));
+  painter.drawEllipse(QPointF(16, 4), 2.4, 2.4);
+  painter.drawRoundedRect(QRectF(3, 8, 26, 20), 8, 8);
+  painter.drawRoundedRect(QRectF(0, 14, 32, 8), 3, 3);
+  painter.setBrush(QColor(20, 34, 73, 158));
+  painter.drawRoundedRect(QRectF(6, 12, 20, 12), 6, 6);
+  painter.setBrush(Qt::white);
+  for (const double x : {10.75, 18.75})
+    painter.drawRoundedRect(QRectF(x, 15.35, 2.5, 5.5), 1.25, 1.25);
+  painter.restore();
+}
 
 static void drawStudioAvatar(QPainter*, const QRect&, const QString&);
 
@@ -710,7 +717,10 @@ public:
     const QRect avatarRect(rowRect.left() + UiZoom::s(12),
                            rowRect.top() + UiZoom::s(10), UiZoom::s(40),
                            UiZoom::s(40));
-    if (index.data(StudioDeviceRole).isValid()) {
+    const auto session = index.data(StudioSessionIdRole);
+    if (session.isValid()) {
+      drawStudioSessionIcon(*painter, avatarRect, session.toString());
+    } else if (index.data(StudioDeviceRole).isValid()) {
       drawStudioAvatar(painter, avatarRect, index.data(StudioPlatformRole).toString());
     } else if (index.data(IsChatGroupRole).toBool()) {
       painter->setPen(Qt::NoPen);
@@ -744,8 +754,12 @@ public:
                          UiZoom::s(18));
     const int nameRight = time.isEmpty() ? rowRect.right() - UiZoom::s(12)
                                          : timeRect.left() - UiZoom::s(10);
-    const QRect nameRect(textLeft, rowRect.top() + UiZoom::s(12),
-                         qMax(0, nameRight - textLeft), UiZoom::s(20));
+    QRect nameRect(textLeft, rowRect.top() + UiZoom::s(12),
+                   qMax(0, nameRight - textLeft), UiZoom::s(20));
+    // Empty Studio rooms have no message preview. Center their single title
+    // on the avatar while retaining the IM title font and elision rules.
+    if (session.isValid() && preview.isEmpty() && index.data(UnreadRole).toInt() == 0)
+      nameRect.moveCenter(QPoint(nameRect.center().x(), avatarRect.center().y()));
     const QRect previewRect(textLeft, rowRect.top() + UiZoom::s(41),
                             rowRect.right() - textLeft - UiZoom::s(12),
                             UiZoom::s(18));
@@ -779,43 +793,6 @@ public:
 
     painter->restore();
   }
-};
-
-// Draw the same 32-unit robot as Studio without rasterizing at a fixed DPI.
-// Only the raw Studio session ID selects a color; the local room key is scoped
-// to the receiving device and must not affect the avatar.
-class StudioSessionIcon final : public QWidget {
-public:
-  StudioSessionIcon(const QString& sessionId, QWidget* parent)
-      : QWidget(parent), colors_(maiStudioSessionColors(sessionId.toUtf8().constData())) {
-    setObjectName("studioSessionIcon");
-    setFixedSize(UiZoom::s(36), UiZoom::s(36));
-  }
-
-protected:
-  void paintEvent(QPaintEvent*) override {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(Qt::NoPen);
-    painter.scale(width() / 36.0, height() / 36.0);
-    painter.setBrush(QColor::fromRgb(colors_.background));
-    painter.drawRoundedRect(QRectF(0, 0, 36, 36), 10, 10);
-    painter.translate(3, 3);
-    painter.scale(30.0 / 32, 30.0 / 32);
-    painter.setBrush(QColor::fromRgb(colors_.foreground));
-    painter.drawRect(QRectF(15, 4, 2, 6));
-    painter.drawEllipse(QPointF(16, 4), 2.4, 2.4);
-    painter.drawRoundedRect(QRectF(3, 8, 26, 20), 8, 8);
-    painter.drawRoundedRect(QRectF(0, 14, 32, 8), 3, 3);
-    painter.setBrush(QColor(20, 34, 73, 158));
-    painter.drawRoundedRect(QRectF(6, 12, 20, 12), 6, 6);
-    painter.setBrush(Qt::white);
-    for (const double x : {10.75, 18.75})
-      painter.drawRoundedRect(QRectF(x, 15.35, 2.5, 5.5), 1.25, 1.25);
-  }
-
-private:
-  const MaiStudioSessionColors colors_;
 };
 
 // Contacts and recent rooms share one centered logo per platform. The
@@ -2338,13 +2315,15 @@ void MainWindow::buildUi() {
   // splitter, composer, timeline, bubbles and preview/save actions as IM.
   studioPanel_ = new QWidget(conversationPane);
   auto* studioLayout = new QVBoxLayout(studioPanel_);
-  studioLayout->setContentsMargins(8, 8, 8, 8);
+  studioLayout->setContentsMargins(0, 0, 0, 0);
   studioList_ = new QListWidget(studioPanel_);
   studioList_->setObjectName("studioList");
   studioList_->setFrameShape(QFrame::NoFrame);
   studioList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-  studioList_->setStyleSheet("QListWidget{background:transparent} QListWidget::item{border-radius:8px;}"
-                             " QListWidget::item:selected{background:rgba(0,124,245,38);color:palette(text)}");
+  studioList_->setStyleSheet("QListWidget{background:transparent}");
+  studioList_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+  studioList_->setUniformItemSizes(true);
+  studioList_->setItemDelegate(new ConversationListDelegate(studioList_));
   studioLayout->addWidget(studioList_, 1);
   conversationLayout->addWidget(studioPanel_, 1);
   studioPanel_->hide();
@@ -9651,32 +9630,13 @@ void MainWindow::updateStudio() {
   for (const auto& item : entries) {
     auto* row = new QListWidgetItem(studioList_);
     row->setData(Qt::UserRole,item.key);
+    row->setData(StudioSessionIdRole, item.sessionId);
+    row->setData(DisplayNameRole, item.title);
+    row->setData(PreviewRole, item.detail);
+    row->setData(UnreadRole, item.unread);
     row->setData(Qt::AccessibleTextRole, item.title + " " + item.detail);
-    row->setSizeHint(QSize(0,UiZoom::s(66)));
-    auto* content = new QWidget(studioList_);
-    content->setAttribute(Qt::WA_TransparentForMouseEvents);
-    auto* line = new QHBoxLayout(content);
-    line->setContentsMargins(12, 6, 12, 6);
-    line->setSpacing(UiZoom::s(12));
-    line->addWidget(new StudioSessionIcon(item.sessionId, content));
-    auto* labels = new QVBoxLayout;
-    labels->setSpacing(2);
-    auto addLabel = [&](const QString& value, bool secondary) {
-      auto* label = new QLabel(value,content);
-      label->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
-      label->setTextFormat(Qt::PlainText);
-      if (secondary) {
-        UiZoom::setFont(label,UiZoom::TextRole::Metadata,label->font());
-        label->setForegroundRole(QPalette::PlaceholderText);
-      }
-      labels->addWidget(label);
-    };
-    addLabel(item.title,false);
-    if (!item.detail.isEmpty()) addLabel(item.detail,true);
-    line->addLayout(labels,1);
     if (item.unread > 0)
-      line->addWidget(new StudioUnreadBadge(item.unread, content), 0, Qt::AlignVCenter);
-    studioList_->setItemWidget(row,content);
+      row->setData(Qt::AccessibleDescriptionRole, tr("%1 条未读消息").arg(item.unread));
     if (item.key==studio_->selected()) studioList_->setCurrentItem(row);
   }
   studioList_->verticalScrollBar()->setValue(scroll);
