@@ -22,3 +22,11 @@
 - 隔离剪贴板下 ConversationSourceViewTest 57/57、远端附件组 5/5、主窗口组 18/18。覆盖 `pastedReferencesKeepTheirOwnDraft`、`connectorFileTagKeepsPathOutOfEditor`、`remoteImageDraftShowsRemovableThumbnails`、`studioSessionsUseOrdinaryComposer`、`studioAttachmentOnlyInput` 等。覆盖两次贴图和文件混发、切换会话、重开后顺序与配文、第二份文件无效、延迟和重复回调。使用本地模拟通道，不操作真实好友或在线工作站。
 - 工作站授权路由、历史回放与普通聊天输入等补测 17/17。远端全套 126 通过，唯一跳过的本机 TLS 用例另用 `tests/run_session_image_local_tls.py` 运行并通过 3/3。开发应用分别使用 MaiIM、腾讯 IM 配置运行 `--smoke`，退出码均为 0。
 - Windows 已交接同源提交进行本地复验，记录时尚未收到结果。未替换安装，未发布。原始截图已回传，临时传输包、测试主目录和中间构建日志在本轮验证后清理。
+
+## Windows 字体与文件名省略回归
+
+2026-12-29 16:46–16:48。Windows 端反馈提交 `6682bc6d0` 在原生 150% 下通过 35/35，offscreen 100% 下通过 37/38。连续粘贴、混合附件、配文、切换和移除均通过。唯一失败为 `fileReferencesStayInLocalDraft`，可见文字为 `sche…s.db`，旧断言要求完整显示 `scheduled_tasks.db`。
+
+Mac 上同名文件可完整显示。复用上述 Qt 构建，在同一测试中增加更长的数据库文件名，旧断言得到 `scheduled…istory.db`，复现同类误报。标签按当前字体在 151 个经 UI 缩放的逻辑像素内居中省略，完整引用独立保存。
+
+提交 `eaa68dcb0` 仅修改测试。覆盖短名、原例及长名，分别核对可访问名称、悬停路径、标签字体的省略结果、实际内容区宽度、扩展名和第一条消息携带的完整相对路径。Mac offscreen 全套 59/59，Cocoa 定点 8/8，offscreen 额外设置 QT_SCALE_FACTOR 为 1.5 和 2 时定点各 9/9。已交接 Windows 用相同后端重跑，以上 Mac 结果不代替 Windows 复验。
