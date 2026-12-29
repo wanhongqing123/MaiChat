@@ -835,6 +835,40 @@ final class MySettingsUITests: XCTestCase {
     #if targetEnvironment(simulator)
     // Run with simctl push. A deliberately invalid launch key enables only
     // the two fake rooms, leaving navigation to the actual system tap.
+    @MainActor func testStudioFileSharesStaySeparateFromChanges() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test","--my-settings-ui-test","--owned-studio-contacts",
+                               "--studio-fc1","--studio-fc1-shares","-maichat.notification-preprompt-dismissed","YES"]
+        app.launch()
+        defer { app.terminate() }
+        for id in ["好友列表","studio-friend-fixture-mac","studio-session-owned"] {
+            let row = app.descendants(matching:.any)[id].firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout:8))
+            row.tap()
+        }
+        let update = app.buttons["studio-file-Login.swift"]
+        XCTAssertTrue(update.waitForExistence(timeout:8))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH 'studio-file-'")).count,1)
+        update.tap()
+        XCTAssertTrue(app.staticTexts["+let after = 2"].waitForExistence(timeout:5))
+        capture(app,"studio-fc1-shares")
+        for name in ["Existing.swift","Login.swift","remote-im-diff-report-"] {
+            let files = app.buttons.matching(NSPredicate(
+                format:"NOT (identifier BEGINSWITH 'studio-file-') AND label CONTAINS %@",name))
+            XCTAssertEqual(files.count,1)
+            let attachment = files.firstMatch
+            XCTAssertGreaterThan(attachment.frame.minY,update.frame.minY)
+            attachment.tap()
+            let close = app.buttons["document-file-preview-close"]
+            XCTAssertTrue(close.waitForExistence(timeout:6))
+            XCTAssertFalse(app.staticTexts["代码 Diff"].exists)
+            XCTAssertFalse(app.staticTexts["文件无法预览"].exists)
+            close.tap()
+            XCTAssertEqual(update.value as? String,"expanded")
+        }
+    }
+
     @MainActor func testStudioFileChanges() {
         continueAfterFailure = false
         let app = XCUIApplication()

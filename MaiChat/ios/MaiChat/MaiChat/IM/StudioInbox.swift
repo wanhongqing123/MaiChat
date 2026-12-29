@@ -80,9 +80,10 @@ struct StudioHistory: Decodable, Sendable {
         var attachment: StudioAttachment?
         var fileId: String?
         var detail: StudioCommandDetail?
-        // A desktop image is a display-only row with no parent request.
-        var standaloneImage: Bool {
-            kind == "attachment" && turnId == itemId && attachment?.kind == "image" && fileId != nil
+        // A standalone share can be a file or image. Its authenticated
+        // attachment identity is independent of any earlier fileChange.
+        var standaloneAttachment: Bool {
+            kind == "attachment" && turnId == itemId && attachment != nil && fileId != nil
         }
     }
     let ownerId, human: String
@@ -197,7 +198,7 @@ final class StudioInbox: ObservableObject {
         // Older live shares used random turn IDs. Their attachment ID is
         // stable across ACK, relaunch and history arriving before live data.
         func matchesHistory(_ row: StudioHistory.Row) -> Bool {
-            if row.standaloneImage {
+            if row.standaloneAttachment {
                 return standalone && attachments.contains { $0.id == row.itemId }
             }
             return id == row.turnId
@@ -329,7 +330,7 @@ final class StudioInbox: ObservableObject {
     // UUID without an input can only publish a file, never an arbitrary tool.
     private func publishedTool(_ row: StudioHistory.Row) -> Commentary? {
         var tool = Turn(id:row.turnId,input:"")
-        guard row.kind == "tool",
+        guard row.kind == "tool", row.attachment == nil, row.fileId == nil,
               tool.mergeCommentary(row.text,from:.init(device:row.deviceId,session:row.session)) == true,
               let entry = tool.commentary?.first, entry.itemId == row.itemId,
               entry.seq == row.seq, entry.toolCard != nil else { return nil }
@@ -448,7 +449,7 @@ final class StudioInbox: ObservableObject {
                 continue
             }
             var turn: Turn
-            if row.standaloneImage {
+            if row.standaloneAttachment {
                 turn = Turn(localID:uuid, date:date, id:row.turnId, input:"", status:"电脑分享",
                             standalone:true, archived:true)
             } else if row.kind == "tool" && row.turnId.hasPrefix("desktop-") {

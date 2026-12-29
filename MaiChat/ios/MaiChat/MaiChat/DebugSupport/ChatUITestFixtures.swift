@@ -691,7 +691,9 @@ enum StudioContactUITest {
                          ("Old.swift","delete","completed"),("New.swift","rename","completed"),
                          ("Denied.swift","update","declined"),("Failed.swift","update","error")]
             var rows: [StudioHistory.Row] = []
+            let shares = ProcessInfo.processInfo.arguments.contains("--studio-fc1-shares")
             for (index,file) in files.enumerated() {
+                if shares && index > 0 { break }
                 let item = String(repeating:String(index),count:64)
                 let old = index == 3 ? #","oldPath":"App/Before.swift""# : ""
                 let body = #"{"messageVersion":1,"sessionId":"owned","turnId":"\#(turn)","role":"assistant","id":"\#(item)","seq":\#(index+1),"created":0,"completed":0,"active":false,"parts":[{"kind":"tool","tool":"fileChange","state":"\#(file.2)","id":"\#(item)","created":0,"file":{"path":"App/\#(file.0)","action":"\#(file.1)","additions":2,"deletions":1\#(old)}}]}"#
@@ -701,10 +703,31 @@ enum StudioContactUITest {
                     turn:turn,item:item,content:content,truncated:index == 2)
                 rows.append(.init(deviceId:device.id,imUserId:device.imUserId,grantId:"grant-a",session:"owned",
                     turnId:turn,itemId:item,text:body,position:1,seq:Int64(index+1),created:now,expires:now+600000,
-                    kind:"tool",detail:index == 0 || index > 3 ? nil : detail))
+                    kind:"tool",detail:!shares && (index == 0 || index > 3) ? nil : detail))
             }
             try? inbox.acceptHistory(.init(ownerId:"tester",human:"human",sources:[source],rows:rows,
                 next:1,now:now,more:false),after:0)
+            if shares {
+                // Same authorized AI, three independent file sends. One has
+                // the same basename as the preceding edit, one is legacy HTML.
+                let html = Data("<html><body>Archived report</body></html>".utf8)
+                let digest = SHA256.hash(data:html).map { String(format:"%02x",$0) }.joined()
+                let samples = [("Existing.swift",Data("let existing = true".utf8)),
+                               ("Login.swift",Data("let after = 2".utf8)),
+                               ("remote-im-diff-report-\(digest).html",html)]
+                for (index,sample) in samples.enumerated() {
+                    let info = StudioAttachment(kind:"file",name:sample.0,size:sample.1.count)
+                    guard let file = try? StudioFile(info) else { return }
+                    try? sample.1.write(to:file.url)
+                    let frame = StudioSessionFrame(ns:StudioSessionFrame.namespace,v:1,id:"share-\(index)",
+                        kind:"attachment",from:.init(device:device.id,session:"owned"),to:StudioSessionFrame.phone,
+                        text:"[文件] " + sample.0,replyTo:nil)
+                    let envelope = StudioFileEnvelope(namespace:"multi-ai-code",version:2,origin:"machine",
+                        attachment:info,studio:frame)
+                    inbox.receiveFile(login:"human",sender:device.imUserId,envelope:envelope,cached:file)
+                }
+                return
+            }
             // First read misses the archive. On retry append a new message
             // while the two independent file disclosures are still open.
             var attempts = 0

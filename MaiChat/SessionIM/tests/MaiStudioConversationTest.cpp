@@ -97,6 +97,24 @@ int main() {
     detail["truncated"]=true;assert(merge(detail)["outputTruncated"]==true);
     const std::string desktop="desktop-12345678-1234-4abc-8def-123456789abc";
     Json file={{"path","App/Login.swift"},{"action","update"},{"additions",3},{"deletions",1}};
+    // A file send stays on the attachment route, even with an assistant
+    // role, a tool-shaped ID and the same filename as the edit.
+    for (const char* name:{"Existing.swift","Login.swift","remote-im-diff-archive.html"}) {
+        auto send=tool;
+        send["id"]=commandId;
+        send["seq"]=4;
+        send["parts"][0]={{"id",commandId},{"kind","file"},{"created",0},{"remotePartId",name}};
+        const auto attachment=MaiConversation::DecodeConversation("room",send.dump());
+        assert(attachment && !attachment->message.parts.front().file && !receive(send));
+        send["parts"][0]["file"]=file;
+        assert(!MaiConversation::DecodeConversation("room",send.dump()));
+    }
+    auto pretend=tool;
+    pretend["id"]=pretend["parts"][0]["id"]=commandId;
+    pretend["seq"]=4;
+    pretend["parts"][0]["tool"]="sendFile";
+    pretend["parts"][0]["file"]=file;
+    assert(!receive(pretend) && rows.size()==3 && unread==3);
     tool["id"]=tool["parts"][0]["id"]=commandId;
     tool["parts"][0]["tool"]="fileChange";
     tool["parts"][0]["file"]=file;

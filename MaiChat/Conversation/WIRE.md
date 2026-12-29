@@ -108,6 +108,7 @@ IM / Multi-AI Code / MaiStudio / Codex 连接器 / CodexAgent / MaiAgent
 {"messageVersion":1,"sessionId":"owned","turnId":"input-1","id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","role":"assistant","seq":3,"created":0,"completed":0,"active":false,"parts":[{"kind":"tool","tool":"fileChange","id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","created":0,"state":"completed","file":{"path":"App/Login.swift","action":"update","additions":3,"deletions":1,"oldPath":"App/Old.swift"}}]}
 ```
 
+- 按动作区分变更和发送。只有 AI 实际产生的 `kind: tool`、`tool: fileChange` 且携带合法 file 摘要的步骤生成 FC1 卡片。普通发送继续走附件通道，包括 AI 直接发送仓库已有文件、修改后发送同名文件和旧 HTML 报告。发送者、文件名、扩展名和说明文字都不参与判定。修改和随后发送是两条独立记录，不能按路径或文件名合并。
 - file 只含 path、action、additions、deletions 和可选 oldPath。路径用项目相对路径与正斜杠，不接受绝对路径、盘符、控制字符、空路径段、单点或双点路径段。文件名取 path 的最后一段。计数为非负安全整数。操作为 add、update、delete 或 rename。只有 completed 表示成功，拒绝、取消、失败及未知状态单独显示。
 - 手机发起的步骤绑定原输入。桌面发起的文件步骤沿用 `desktop-<uuid>`，仅允许同账号原授权内已发布的文件读取详情。历史行 kind 为 tool，text 为公开步骤 JSON。条目由 device、grant、session、turn、item 精确关联。工作站预存详情，客户端按需读取。所有路径仅用于展示，禁止据此打开磁盘、执行命令或恢复工程。
 - 详情沿用 detail 查询和 detail-reply。文件的 detail 只有 content 字符串和 truncated 布尔值，不能混入 command 或 output。查询成功响应与历史 extra.detail 均带 ok 为 true、上述五个标识和这两个字段。缺失时保留摘要并允许重试。add 为原文，delete 为旧原文，update 和 rename 使用 unified diff，改名同时展示新旧路径。

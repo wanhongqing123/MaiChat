@@ -108,8 +108,26 @@ struct StudioInboxTest {
         // A valid read on an actual mirrored input must persist its card.
         _ = try await inbox.commandDetail(message:stamp,turn:input.id,card:summary)
         precondition(inbox.turns[input.to]?.last?.toolCards[stamp]?.contains("let x = 42") == true)
+        // An AI sending the modified file in the same turn produces a
+        // second, ordinary attachment, even if its caption looks like a tool.
+        let bytes = Data("let x = 42".utf8)
+        let sent = try StudioFile(.init(kind:"file",name:"a.swift",size:bytes.count))
+        try bytes.write(to:sent.url)
+        let share = StudioFileEnvelope(namespace:"multi-ai-code",version:2,origin:"machine",attachment:sent.info,
+            studio:.init(ns:StudioSessionFrame.namespace,v:1,id:"send-existing",kind:"attachment",
+                         from:input.to,to:StudioSessionFrame.phone,text:"fileChange",replyTo:input.id))
+        inbox.receiveFile(login:"human",sender:peer.imUserId,envelope:try .decode(share.encoded()),cached:sent)
+        let replay = StudioHistory.Row(deviceId:"desk",imUserId:"ms_host",grantId:"original",session:"room",
+            turnId:input.id,itemId:share.studio.id,text:share.studio.text,position:4,seq:1000002,created:2,
+            expires:4_000_000_000_000,kind:"attachment",attachment:sent.info,fileId:"sent")
+        try page([live,replay],4)
+        let pair = try require(inbox.displayTurns[input.to]?.first { $0.id == input.id })
+        let attachment = try require(pair.attachments.first)
+        precondition(pair.toolCards.count == 1 && pair.toolCards[stamp]?.contains("App/a.swift") == true)
+        precondition(pair.attachments.count == 1 && attachment.localID != stamp && attachment.file?.info == sent.info)
+        precondition(inbox.commandTarget(message:attachment.localID,turn:input.id,card:summary) == nil && reads == 3)
         let pending = row("desktop-" + UUID().uuidString.lowercased())
-        try page([pending],4)
+        try page([pending],5)
         let turn = try require(inbox.displayTurns[input.to]?.first { $0.id == pending.turnId })
         let (pendingID,pendingCard) = try require(turn.toolCards.first)
         inbox.readCommand = { [weak inbox] q in
@@ -266,11 +284,17 @@ struct StudioInboxTest {
         catch is StudioSessionFrame.InvalidFrame {}
     }
 
-    static func standaloneImageHistory() throws {
+    static func standaloneAttachmentHistory() throws {
+        let png = try require(Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        try standaloneShare("image","design.png",png)
+        try standaloneShare("file","Existing.swift",Data("let existing = true".utf8))
+        try standaloneShare("file","remote-im-diff-archive.html",Data("<html></html>".utf8))
+    }
+
+    static func standaloneShare(_ kind:String, _ name:String, _ data:Data) throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:folder) }
-        let data = try require(Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
-        let file = try StudioFile(.init(kind:"image",name:"design.png",size:data.count))
+        let file = try StudioFile(.init(kind:kind,name:name,size:data.count))
         try data.write(to:file.url)
         try file.verify()
         let source = StudioHistory.Source(deviceId:"pc", imUserId:"ms_host", grantId:"original",
@@ -296,8 +320,10 @@ struct StudioInboxTest {
             try inbox.acceptHistory(page,after:1)
             precondition(inbox.missingHistoryFiles().count == (liveFirst ? 0 : 1))
             inbox.acceptHistoryFile(file,id:"file1")
+            precondition(inbox.displayTurns[address]?.count == 1, "Missing or duplicate shared attachment: \(name)")
             let restored = try require(inbox.displayTurns[address]?.first)
             precondition(restored.standalone && restored.input.isEmpty && restored.attachments.first?.file != nil)
+            precondition(restored.toolCards.isEmpty && restored.attachments.first?.info.name == name)
             if !liveFirst { live() }
             precondition(inbox.displayTurns[address]?.count == 1 && inbox.unread[address] == 1)
             precondition(StudioInbox.pendingTurns(in:inbox.displayTurns[address] ?? []).isEmpty)
@@ -341,7 +367,7 @@ struct StudioInboxTest {
 
     static func main() async throws {
         try recentDesktopReplay()
-        try standaloneImageHistory()
+        try standaloneAttachmentHistory()
         try joinedActivity()
         try publicHistory()
         try chatHistory()
