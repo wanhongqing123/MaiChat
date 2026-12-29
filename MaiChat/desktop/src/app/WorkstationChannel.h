@@ -13,6 +13,9 @@ public:
         QString name, im, platform;
         qint64 expires = 0;
         QString grant;
+        // Display hint only. Older rosters omit presence and retain the
+        // existing grant-based appearance. An offline inbox can still accept mail.
+        bool online = true;
     };
     using Roster = QMap<QString, Device>;
     using Reply = std::function<void(QJsonObject, QString)>;

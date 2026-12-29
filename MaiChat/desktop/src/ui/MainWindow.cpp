@@ -221,6 +221,8 @@ constexpr int IsChatGroupRole = Qt::UserRole + 12;
 // Studio devices appear in both contacts and recent conversations. Match by device, never by name.
 constexpr int StudioDeviceRole = Qt::UserRole + 13;
 constexpr int StudioPlatformRole = Qt::UserRole + 14;
+// +15 was the retired device number. Keep it empty for existing delegates.
+constexpr int StudioOnlineRole = Qt::UserRole + 16;
 // 结果太多时列表本身就没用了，截断并提示收窄关键词。
 constexpr int MaxGlobalSearchResults = 60;
 // 导航栏与会话栏头部的图标统一用这个尺寸：混用会让一列图标看起来大小不一。
@@ -679,7 +681,7 @@ static void drawStudioSessionIcon(QPainter& painter, const QRect& rect, const QS
   painter.restore();
 }
 
-static void drawStudioAvatar(QPainter*, const QRect&, const QString&);
+static void drawStudioAvatar(QPainter*, const QRect&, const QString&, bool);
 
 class ConversationListDelegate final : public QStyledItemDelegate {
 public:
@@ -721,7 +723,8 @@ public:
     if (session.isValid()) {
       drawStudioSessionIcon(*painter, avatarRect, session.toString());
     } else if (index.data(StudioDeviceRole).isValid()) {
-      drawStudioAvatar(painter, avatarRect, index.data(StudioPlatformRole).toString());
+      drawStudioAvatar(painter, avatarRect, index.data(StudioPlatformRole).toString(),
+                       index.data(StudioOnlineRole).toBool());
     } else if (index.data(IsChatGroupRole).toBool()) {
       painter->setPen(Qt::NoPen);
       painter->setBrush(UiPalette::resolveColor(QColor(QStringLiteral("#f0f0f0"))));
@@ -795,14 +798,16 @@ public:
   }
 };
 
-// Contacts and recent rooms share one centered logo per platform. The
-// device name distinguishes installations and unread counts have their own badge.
-static void drawStudioAvatar(QPainter *painter, const QRect &rect, const QString &platform) {
+// Contacts and recent rooms use the same device tile. Only its background
+// reflects connectivity. The platform mark stays white and unread counts
+// keep the IM badge color even while a device is offline.
+static void drawStudioAvatar(QPainter *painter, const QRect &rect, const QString &platform, bool online) {
   const bool mac = platform == "mac" || platform == "macos";
   const bool windows = platform == "windows";
-  const QColor light(mac ? "#666e82" : windows ? "#17abff" : "#1aae96");
-  const QColor dark(mac ? "#1a1f2b" : windows ? "#054fdb" : "#055959");
+  const QColor light(!online ? "#bdbdbd" : mac ? "#666e82" : windows ? "#17abff" : "#1aae96");
+  const QColor dark(!online ? "#898989" : mac ? "#1a1f2b" : windows ? "#054fdb" : "#055959");
   painter->save();
+  painter->setRenderHint(QPainter::Antialiasing);
   painter->translate(rect.topLeft());
   painter->scale(rect.width() / 40.0, rect.height() / 40.0);
   painter->setPen(Qt::NoPen);
@@ -844,6 +849,25 @@ static void drawStudioAvatar(QPainter *painter, const QRect &rect, const QString
   painter->restore();
 }
 
+// The directory may remain visible while the same device disconnects.
+// Paint from the roster on every refresh, including zoom and DPI changes.
+class StudioDirectoryIcon final : public QLabel {
+public:
+  StudioDirectoryIcon(StudioSessions* studio, QWidget* parent) : QLabel(parent), studio_(studio) {
+    connect(studio, &StudioSessions::changed, this, [this] { update(); });
+  }
+
+protected:
+  void paintEvent(QPaintEvent*) override {
+    if (!studio_ || studio_->currentDevice().isEmpty()) return;
+    QPainter painter(this);
+    drawStudioAvatar(&painter, rect(), studio_->currentPlatform(), studio_->online(studio_->currentDevice()));
+  }
+
+private:
+  QPointer<StudioSessions> studio_;
+};
+
 class ContactListDelegate final : public QStyledItemDelegate {
 public:
   explicit ContactListDelegate(QObject *parent = nullptr)
@@ -876,7 +900,8 @@ public:
                            rowRect.top() + UiZoom::s(7), UiZoom::s(36),
                            UiZoom::s(36));
     if (index.data(StudioDeviceRole).isValid()) {
-      drawStudioAvatar(painter, avatarRect, index.data(StudioPlatformRole).toString());
+      drawStudioAvatar(painter, avatarRect, index.data(StudioPlatformRole).toString(),
+                       index.data(StudioOnlineRole).toBool());
     } else if (!drawRemoteAvatar(painter, avatarRect, avatarUrl, UiZoom::s(8),
                                  const_cast<QWidget *>(option.widget))) {
       const qreal dpr =
@@ -1215,13 +1240,40 @@ public:
     setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   }
 
+  void setStudioDevice(const QString& platform, bool online) {
+    if (platform_ == platform && online_ == online) return;
+    platform_ = platform;
+    online_ = online;
+    update();
+  }
+
 protected:
   void paintEvent(QPaintEvent *) override {
     QPainter painter(this);
     painter.setPen(palette().color(QPalette::WindowText));
-    painter.drawText(contentsRect(), int(alignment()) | Qt::TextSingleLine,
-                     fontMetrics().elidedText(text(), Qt::ElideRight, contentsRect().width()));
+    auto area = contentsRect();
+    // Center the logo and visible title together. Reserve icon space before
+    // eliding the text so long room names never overlap the toolbar buttons.
+    const int side = qMin(UiZoom::s(20), area.height());
+    const int gap = UiZoom::s(6);
+    const auto fm = fontMetrics();
+    if (!platform_.isEmpty() && side > 0 && area.width() >= side + gap + fm.horizontalAdvance(QChar(0x2026))) {
+      const auto label = fm.elidedText(text(), Qt::ElideRight, area.width() - side - gap);
+      const int width = fm.horizontalAdvance(label);
+      const int x = area.x() + (area.width() - width - side - gap) / 2;
+      drawStudioAvatar(&painter, QRect(x, area.y() + (area.height() - side) / 2, side, side), platform_, online_);
+      area.setLeft(x + side + gap);
+      area.setWidth(width);
+      painter.drawText(area, Qt::AlignCenter | Qt::TextSingleLine, label);
+      return;
+    }
+    painter.drawText(area, int(alignment()) | Qt::TextSingleLine,
+                     fm.elidedText(text(), Qt::ElideRight, area.width()));
   }
+
+private:
+  QString platform_;
+  bool online_ = false;
 };
 
 // 两侧为两个远程按钮预留相同宽度，返回按钮显隐时标题仍对齐整个聊天区。
@@ -1254,8 +1306,6 @@ void sizeStudioHeader(QWidget* header, QLabel* monitor, bool hasStatus) {
   header->layout()->setContentsMargins(UiZoom::s(20), inset, UiZoom::s(20), inset);
   header->layout()->setSpacing(UiZoom::s(12));
   monitor->setFixedSize(UiZoom::s(36), UiZoom::s(36));
-  const auto icon = makeLineIcon(LineIconKind::Screen, UiPalette::resolveColor(QColor("#1677d2")));
-  monitor->setPixmap(icon.pixmap(QSize(UiZoom::s(29), UiZoom::s(29)), monitor->devicePixelRatioF()));
 }
 
 // 附件右键菜单统一图标色（与聊天头部图标一致）。
@@ -2283,9 +2333,8 @@ void MainWindow::buildUi() {
   studioHeader_ = new QWidget(conversationPane);
   studioHeader_->setObjectName("studioDirectoryHeader");
   auto* identity = new QHBoxLayout(studioHeader_);
-  studioMonitor_ = new QLabel(studioHeader_);
+  studioMonitor_ = new StudioDirectoryIcon(studio_, studioHeader_);
   studioMonitor_->setObjectName("studioDirectoryIcon");
-  studioMonitor_->setAlignment(Qt::AlignCenter);
   identity->addWidget(studioMonitor_);
   auto* labels = new QVBoxLayout;
   labels->setContentsMargins(0, 0, 0, 0);
@@ -3446,7 +3495,6 @@ void MainWindow::applyStyle() {
         #conversationToolbar {background:#f5f5f5;}
         #conversationHeaderDivider {background:#dedede;border:0;}
         #studioDirectoryHeader { background: #fafafa; }
-        #studioDirectoryIcon { background: #e4f0ff; border-radius: 10px; }
         #studioDirectoryTitle { color: #171717; font-size: @body; font-weight: 600; }
         #studioDirectoryStatus { color: #737373; font-size: @metadata; }
         #friendRequestsButton {
@@ -4552,6 +4600,7 @@ void MainWindow::refreshContacts() {
     if (!row.device.isEmpty()) {
       item->setData(StudioDeviceRole, row.device);
       item->setData(StudioPlatformRole, row.platform);
+      item->setData(StudioOnlineRole, studio_->online(row.device));
       item->setData(Qt::AccessibleTextRole, row.title + " " + row.preview);
       if (studioMode_ && studioFromRecent_ && row.id == studio_->selected()) selectedItem = item;
     } else if (!studioMode_ && (row.group ? row.id == activeGroupId_ :
@@ -4840,6 +4889,7 @@ void MainWindow::refreshContactDirectory() {
     auto* item = makeContactItem(RemoteIMContact{friendRow.im, friendRow.name});
     item->setData(StudioDeviceRole, friendRow.device);
     item->setData(StudioPlatformRole, friendRow.platform);
+    item->setData(StudioOnlineRole, studio_->online(friendRow.device));
     item->setData(UnreadRole, friendRow.unread);
     item->setData(Qt::AccessibleTextRole, friendRow.name);
     contactsList_->addItem(item);
@@ -6248,6 +6298,9 @@ void MainWindow::refreshMessages() {
   RemoteDiagnostics::PerformanceSpan performance("message-refresh");
   const QString selectedPeer = displayedPeer();
   syncComposerPeer(selectedPeer);
+  const bool studioRoom = studioMode_ && !selectedPeer.isEmpty();
+  static_cast<ChatTitleLabel*>(titleLabel_)->setStudioDevice(
+      studioRoom ? studio_->currentPlatform() : QString(), studioRoom && studio_->online(studio_->currentDevice()));
   titleLabel_->setText(selectedPeer.isEmpty() ? QStringLiteral("请选择会话")
                                               : studioMode_ ? studio_->title() : contactName(selectedPeer));
   updateConnectionIndicator();

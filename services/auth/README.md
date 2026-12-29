@@ -970,6 +970,7 @@ node --test account-model-keys.test.js service.test.js server.test.js
 
 #### Studio 通过 MaiIM 收发
 
+- 主账号的 `roster` 在 MaiIM 设备上返回布尔字段 `online`，供工作站图标使用。当前授权有有效长连接时为在线。仅用 HTTP 收件的安装在最近 30 秒内成功轮询过也视为在线。断开长连接后不沿用此前的轮询记录。旧服务或其他通道可能省略该字段，客户端保留原有授权状态显示。此字段不改变授权、离线投递、收件或历史访问权限。
 - 新版工作站在 request 增加数值 `maiim_version: 1`，不支持旧通道时同时发 `maiim_required: true`。手机批准时也发 `maiim_version: 1`。双方协商成功后，claim 的 im 返回 transport=maiim、token、self、human、peers、expires 和 nickname。独立安装令牌只用于 Studio 消息接口，服务端只保存摘要。重新签发覆盖该安装上一次授权，不占用 MaiChat 登录槽。旧手机批准必需新版的工作站时，claim 返回 409 和 `studio_maiim_required`，不导入腾讯身份。未声明必需时仍允许旧版握手。
 - 现有 HTTP 客户端通过 `POST /v1/auth/studio/maiim/<action>`，传 JSON 和 Bearer。主账号用原有登录，工作站用 claim 给出的短期 token。roster 返回当前设备、通道和同通道 peers，旧 devices 只列腾讯设备。send 接收原 `maistudio.session` v1 的 frame 和可选的 attachment、file_id。poll 最多 32 条，ack 使用该端已接收的投递 ID。未确认投递保留至授权到期，最长一小时。服务重启后从 SQLite 继续处理。过期、替换令牌或跨账号均不能领取原授权。
 - upload 仅提交附件元数据，返回 file_id、upload_url 和 upload_headers。客户端直传，发送前服务端核对对象长度和类型。download 校验实时投递资格或同账号的历史来源后签发短期 read_url。单文件上限 20 MiB。生产入口使用私有云盘签名服务，独立前缀 `studio-mail/<account>/`，需要为该前缀配置私有访问，清理期限应覆盖上传到授权投递的等待期和后续七天，不能按旧的一小时清理。正式启用前需同步更新签名服务和反向代理的请求体、频率限制。
