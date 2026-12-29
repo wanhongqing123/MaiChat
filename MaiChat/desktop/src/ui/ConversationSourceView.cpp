@@ -291,6 +291,7 @@ struct ConversationSourceView::State {
     std::function<bool(const QString&)> canSendImages;
     std::function<QString()> workspace;
     bool inlineImages = false;
+    std::function<QString(const std::string&)> inlineImagePath;
     int loadingFiles = 0;
     quint64 composerGeneration = 0;
     quint64 attachmentRevision = 0, submittedRevision = 0;
@@ -946,7 +947,9 @@ void ConversationSourceView::enableFileReferences(std::function<bool(const QStri
 }
 
 // External Codex accepts an image data URL, not a local workspace path.
-void ConversationSourceView::enableInlineImages(std::function<QString()> workspace) {
+void ConversationSourceView::enableInlineImages(std::function<QString()> workspace,
+                                                 std::function<QString(const std::string&)> imagePath) {
+    state_->inlineImagePath = std::move(imagePath);
     state_->workspace = std::move(workspace);
     state_->inlineImages = true;
     state_->attach->setText(state_->workspace ? tr("选择图片或引用本地文件") : tr("选择图片"));
@@ -1649,8 +1652,8 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
         RemoteIMMessage media;
         if (part.kind == MaiConversationPartKind::Image) {
             const auto* provider = dynamic_cast<const ConversationImageInput*>(state_->source.get());
-            if (!provider) continue;
-            media.image.localPath = provider->preparedImagePath(part.attachmentId);
+            if (provider) media.image.localPath = provider->preparedImagePath(part.attachmentId);
+            else if (state_->inlineImagePath) media.image.localPath = state_->inlineImagePath(part.attachmentId);
             if (media.image.localPath.isEmpty()) continue;
             media.hasImage = true;
         } else if (part.kind != MaiConversationPartKind::Text && part.kind != MaiConversationPartKind::Tool) continue;

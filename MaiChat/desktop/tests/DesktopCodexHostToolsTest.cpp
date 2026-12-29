@@ -14,6 +14,8 @@
 #include "ui/ConversationSourceView.h"
 #include "ui/ConversationMessageView.h"
 #include <QPushButton>
+#include <QLabel>
+#include "ui/ComposerTextEdit.h"
 #include <QListWidget>
 #include <QDialog>
 #include <QProcess>
@@ -178,9 +180,15 @@ void sharedConnectorOverWss() {
     auto local = session->port(MaiConversationSession::Access::Local);
     MaiConversationBinding binding;
     int inputs = 0, answers = 0, finished = 0, remoteReplies = 0;
+    bool localImage = false, liveImage = false;
     bool premature = false;
     local->open(binding.activate(session->identity()), [&](const MaiConversationEvent& event) {
         if (auto* message = std::get_if<MaiConversationMessage>(&event.body)) {
+            if (message->role == MaiConversationRole::User) {
+                const auto& image = message->parts.back();
+                localImage = image.kind == MaiConversationPartKind::Image && !image.attachmentId.empty() &&
+                             image.attachmentId.find("data:") == std::string::npos;
+            }
             inputs += message->role == MaiConversationRole::User;
             if (message->role == MaiConversationRole::Assistant && !message->parts.empty() &&
                 message->parts.front().kind == MaiConversationPartKind::Text) {
@@ -234,6 +242,10 @@ void sharedConnectorOverWss() {
         if (!permissions.isEmpty()) ticket = permissions.first().toObject()["id"].toString();
         for (auto message : packet["messages"].toArray()) {
             const auto row = message.toObject();
+            if (row["role"] == "user")
+                for (const auto& part : row["parts"].toArray())
+                    liveImage |= part.toObject()["kind"] == "image" &&
+                                 part.toObject()["attachment_id"] == config["attachment"];
             if (row["role"] != "assistant") continue;
             for (auto part : row["parts"].toArray()) {
                 if (part.toObject()["kind"] != "text") continue;
@@ -332,6 +344,8 @@ void sharedConnectorOverWss() {
                                     {"id", ticket}, {"decision", "approved"}}, accepted);
     QTRY_VERIFY_WITH_TIMEOUT(results[approvalId].toObject()["ok"].toBool() && published && finished == 1, 10000);
     QCOMPARE(inputs, 1);
+    QVERIFY(liveImage);
+    QVERIFY(localImage);
     QCOMPARE(answers, 1);
     QCOMPARE(remoteReplies, 1);
     if (config["doc"].isString()) QVERIFY(chunks > 1);
@@ -339,15 +353,24 @@ void sharedConnectorOverWss() {
     QVERIFY(!premature);
     viewer.requestRemoteHistory(room, {}, 8, [&](const auto& page, const QString& error) {
         const auto bytes = QJsonDocument(page).toJson(QJsonDocument::Compact);
-        bool complete = false;
+        bool complete = false, original = false;
         for (const auto& message : page["messages"].toArray()) {
             const auto row = message.toObject();
-            if (row["role"] == "assistant" && row["parts"].toArray().size() == 1)
-                complete = row["parts"].toArray().first().toObject()["text"] == expected;
+            const auto parts = row["parts"].toArray();
+            if (row["role"] == "assistant" && parts.size() == 1)
+                complete = parts.first().toObject()["text"] == expected;
+            // Compare fields, not substrings of file MIME types or encoded JSON.
+            if (row["role"] != "user" || row["id"] != receipt.toObject()["user_message_id"]) continue;
+            const int index = imageOnly ? 0 : 1;
+            const bool document = config["doc"].isString();
+            original = parts.size() == index + 1 + int(document) &&
+                       (imageOnly || parts.first().toObject()["text"] == "test input") &&
+                       parts.at(index).toObject()["kind"] == "image" &&
+                       parts.at(index).toObject()["attachment_id"] == config["attachment"] &&
+                       (!document || parts.last().toObject()["attachment_id"] == config["doc"]);
         }
-        history = complete && error.isEmpty() && bytes.contains("[图片]") && (imageOnly || bytes.contains("test input")) &&
-                  bytes.contains("A finished") && !bytes.contains("saved answer") &&
-                  !bytes.contains("stream") && page["messages"].toArray().size() == 2;
+        history = complete && original && error.isEmpty() && !bytes.contains("data:image") &&
+                  !bytes.contains(".maichat/session-attachments/") && page["messages"].toArray().size() == 2;
     });
     QTRY_VERIFY_WITH_TIMEOUT(history, 10000);
     sync.unshareConversation(id);
@@ -429,6 +452,7 @@ private slots:
     void initTestCase() {
         QStandardPaths::setTestModeEnabled(true);
     }
+    void connectorImageEcho();
     void connectorPhaseOne();
     void sharedDirectoryAndAdmission();
     void queuedWriteChecksCancellationOnApplicationThread_data();
@@ -507,6 +531,61 @@ void DesktopCodexHostToolsTest::queuedWriteChecksCancellationOnApplicationThread
 
 // Run only under run_connector_host_tools.py. The supplier and IM transport
 // are owned fakes; the app-server, message service and scheduler are real.
+// Use the actual connector session port. Unlike a direct image input
+// provider it must resolve opaque IDs through the bound host source.
+void DesktopCodexHostToolsTest::connectorImageEcho() {
+    HostCodexConnection host("owner");
+    QSignalSpy catalog(&host, &HostCodexConnection::catalogPage);
+    host.connectHost(QCoreApplication::applicationDirPath() + "/host_codex_connector_test"
+#ifdef Q_OS_WIN
+        ".exe"
+#endif
+        , false);
+    QTRY_VERIFY(!catalog.empty());
+    host.selectThread("host-thread");
+    QTRY_VERIFY(host.session("host-thread"));
+    const auto session = host.session("host-thread");
+    const auto source = host.source("host-thread");
+    QTemporaryDir dir;
+    const auto path = dir.filePath("sample.png");
+    QImage sample(320, 180, QImage::Format_RGB32);
+    sample.fill(QColor("#3899aa"));
+    QVERIFY(sample.save(path));
+    for (const bool reopen : {false, true}) {
+        ConversationSourceView view;
+        view.resize(820, 600);
+        view.enableInlineImages({}, [source](const auto& key) { return source->preparedImagePath(key); });
+        view.setSource(session->port(MaiConversationSession::Access::Local), session->identity());
+        view.show();
+        if (!reopen) {
+            auto* editor = view.findChild<ComposerTextEdit*>("conversationSourceComposer");
+            auto* send = view.findChild<QPushButton*>("conversationSourceSend");
+            QVERIFY(editor && send);
+            view.appendFiles({path, path});
+            QTRY_COMPARE(view.findChildren<QLabel*>("draftImageThumbnail").size(), 2);
+            editor->setPlainText("image-echo-fixture");
+            QTRY_VERIFY(send->isEnabled());
+            send->click();
+        }
+        const auto confirmed = [&] {
+            int images = 0;
+            bool answer = false;
+            for (auto* widget : view.findChildren<QWidget*>()) {
+                auto* row = dynamic_cast<ConversationMessageView*>(widget);
+                if (!row) continue;
+                if (row->logicalMessageId() == "real-turn/assistant") answer = true;
+                if (row->logicalMessageId() != "real-turn/user") continue;
+                auto* label = row->findChild<QLabel*>("messageImageLabel");
+                if (label && !label->pixmap().isNull()) ++images;
+            }
+            return images == 2 && answer;
+        };
+        QTRY_VERIFY(confirmed());
+        const auto capture = qEnvironmentVariable("MAICHAT_CAPTURE_CONNECTOR");
+        if (!capture.isEmpty()) QVERIFY(view.grab().save(capture + (reopen ? "/history.png" : "/reply.png")));
+    }
+}
+
 void DesktopCodexHostToolsTest::connectorPhaseOne() {
     const auto program = qEnvironmentVariable("MAICHAT_ISOLATED_HOST_CLI");
     if (program.isEmpty()) QSKIP("Use the isolated connector tools harness");

@@ -201,6 +201,15 @@ int fixture() {
             notify("item/started", {{"item", ai}});
             notify("item/agentMessage/delta", {{"itemId", "assistant"}, {"delta", other ? "stream B" : "stream"}});
             const auto prompt = p["input"].toArray().at(0).toObject()["text"].toString();
+            if (p["input"].toArray().last().toObject()["text"] == "image-echo-fixture") {
+                const QJsonObject replyItem{{"type","agentMessage"},{"id","assistant"},{"text","Image received"}};
+                notify("item/completed", {{"item", replyItem}});
+                snapshot = running;
+                snapshot["status"] = "completed";
+                snapshot["items"] = QJsonArray{user, replyItem};
+                notify("turn/completed", {{"turn", snapshot}});
+                continue;
+            }
             if (prompt == "search-fixture") {
                 QJsonObject search{{"type", "webSearch"}, {"id", "web"}, {"query", "Codex Automations"}};
                 notify("item/started", {{"item", search}});

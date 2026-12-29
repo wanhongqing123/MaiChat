@@ -545,6 +545,10 @@ QPair<QJsonArray, QString> DesktopSessionAttachments::resolve(const DesktopVideo
             file.close();
             file.remove();
             if (bytes.isEmpty()) return {{}, QStringLiteral("无法读取会话图片")};
+            // Keep the original room reference for display. Only the model
+            // input uses the transient data URL (possibly transcoded).
+            resolved.append(QJsonObject{{"attachment_id", id}, {"kind", "image"},
+                {"name", downloaded.metadata["name"]}, {"content_type", downloaded.metadata["content_type"]}});
             inlineImages->push_back("data:" + mime.toStdString() + ";base64," + bytes.toBase64().toStdString());
             continue;
         }

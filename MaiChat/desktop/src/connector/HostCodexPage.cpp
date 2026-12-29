@@ -775,9 +775,14 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
             view->setSource(session->port(MaiConversationSession::Access::Local), session->identity());
             view->setTitle(QStringLiteral("Codex"));
             // This local connector can refer to readable paths just like Creator.
-            view->enableInlineImages([source = std::weak_ptr<HostCodexSource>(src)] {
+            // The shared session port hides the native source from the view.
+            const std::weak_ptr<HostCodexSource> source = src;
+            view->enableInlineImages([source] {
                 const auto active = source.lock();
                 return active ? active->workspace() : QString();
+            }, [source](const std::string& key) {
+                const auto active = source.lock();
+                return active ? active->preparedImagePath(key) : QString();
             });
             view->enableConnectorCommands([this, id](QString name, QString argument, auto reply) {
                 runCommand(id, name, argument, std::move(reply));

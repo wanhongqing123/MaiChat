@@ -49,10 +49,39 @@ QString searchPreview(const QJsonObject& item) {
     return (single.isEmpty() ? value(item, "query").simplified() : single).left(512);
 }
 
+bool inlineImage(const std::string& url) {
+    return url.rfind("data:image/png;base64,", 0) == 0 || url.rfind("data:image/jpeg;base64,", 0) == 0 ||
+           url.rfind("data:image/webp;base64,", 0) == 0 || url.rfind("data:image/gif;base64,", 0) == 0;
+}
+} // namespace
+
+QString HostCodexSource::preparedImagePath(const std::string& id) const {
+    const auto* file = images_.object(text(id));
+    return file ? file->fileName() : QString();
+}
+
+QString HostCodexSource::prepareImage(const QString& url) {
+    // Only inline pixels are eligible. A host path or network URL is never
+    // opened. Repeated events and history resolve to the same opaque ID.
+    if (url.size() > 48 * 1024 * 1024 || !inlineImage(bytes(url.left(32)))) return {};
+    const auto data = QByteArray::fromBase64Encoding(url.mid(url.indexOf(',') + 1).toLatin1(),
+                                                     QByteArray::AbortOnBase64DecodingErrors);
+    if (!data || data.decoded.isEmpty()) return {};
+    const auto id = "connector-image-" + QString::fromLatin1(
+        QCryptographicHash::hash(data.decoded, QCryptographicHash::Sha256).toHex());
+    if (images_.contains(id)) return id;
+    auto file = std::make_unique<QTemporaryFile>(QDir::tempPath() + "/maichat-XXXXXX." +
+                                                url.section('/', 1, 1).section(';', 0, 0));
+    if (!file->open() || file->write(data.decoded) != data.decoded.size() || !file->flush()) return {};
+    file->close();
+    images_.insert(id, file.release(), qMax<qsizetype>(4096, data.decoded.size()));
+    return id;
+}
+
 // Display only. Raw RPC payloads, reasoning, tool arguments, file contents
 // and provider error bodies are not conversation messages.
-std::optional<MaiConversationMessage> project(const QJsonObject& item, const QString& turn, qint64 when, bool done,
-                                              qint64 end = 0) {
+std::optional<MaiConversationMessage> HostCodexSource::project(const QJsonObject& item, const QString& turn, qint64 when, bool done,
+                                              qint64 end) {
     const auto id = value(item, "id"), kind = value(item, "type");
     if (id.isEmpty() || turn.isEmpty()) return {};
     MaiConversationMessage m;
@@ -70,7 +99,19 @@ std::optional<MaiConversationMessage> project(const QJsonObject& item, const QSt
         for (const auto& v : item["content"].toArray()) {
             auto p = v.toObject();
             if (p["type"] == "text") part.text += bytes(value(p, "text"));
-            else if (p["type"] == "image" || p["type"] == "localImage") part.text += bytes(QObject::tr("[图片]"));
+            else if (p["type"] == "image" || p["type"] == "localImage") {
+                const auto key = prepareImage(value(p, "url"));
+                if (key.isEmpty()) {
+                    part.text += bytes(tr("图片不可用"));
+                    continue;
+                }
+                MaiConversationPart image;
+                image.id = part.id + "_image_" + std::to_string(m.parts.size());
+                image.kind = MaiConversationPartKind::Image;
+                image.attachmentId = bytes(key);
+                image.createdMillis = when;
+                m.parts.push_back(std::move(image));
+            }
             else part.text += "[attachment]";
         }
     } else if (kind == "agentMessage") {
@@ -97,9 +138,10 @@ std::optional<MaiConversationMessage> project(const QJsonObject& item, const QSt
         maiConversationSetTool(part, name, bytes(status), exit, duration);
     } else
         return {};
-    m.parts.push_back(std::move(part));
+    if (m.parts.empty() || !part.text.empty()) m.parts.insert(m.parts.begin(), std::move(part));
     return m;
 }
+namespace {
 // An assistant item, not a turn, is the boundary between two runs of tools.
 // Never promote an unfinished text snapshot to a committed answer. Completed
 // commentary can survive a later cancellation or an in-progress history read.
@@ -809,8 +851,7 @@ void HostCodexSource::dispatch(MaiConversationCommand cmd) {
         // clipboard filename or allow an attachment to select a host file.
         QJsonArray input;
         for (const auto& url : send->attachmentIds) {
-            if (url.rfind("data:image/png;base64,", 0) != 0 && url.rfind("data:image/jpeg;base64,", 0) != 0 &&
-                url.rfind("data:image/webp;base64,", 0) != 0 && url.rfind("data:image/gif;base64,", 0) != 0)
+            if (!inlineImage(url))
                 return failure(request, tr("图片格式无效"));
             input.append(QJsonObject{{"type", "image"}, {"url", text(url)}});
         }

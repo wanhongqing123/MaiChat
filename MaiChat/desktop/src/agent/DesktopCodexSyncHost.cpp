@@ -87,7 +87,8 @@ QJsonObject messageJson(const QString& thread, const MaiConversationMessage& mes
     int images = 0;
     for (auto part : message.parts) {
         if (part.modelDraft) continue;
-        if (part.kind == MaiConversationPartKind::Image && part.attachmentId.rfind("local-image-", 0) == 0)
+        if (part.kind == MaiConversationPartKind::Image &&
+            (part.attachmentId.rfind("local-image-", 0) == 0 || part.attachmentId.rfind("connector-image-", 0) == 0))
             ++images;
         if (part.kind != MaiConversationPartKind::Text && part.kind != MaiConversationPartKind::Tool) continue;
         part.createdMillis = message.createdMillis;
@@ -357,6 +358,7 @@ void DesktopCodexSyncHost::relayCommand(const QString& id) {
         channel->inputs.insert(request, id);
         QString prompt = op["text"].toString();
         for (const auto& value : pending.attachments) {
+            if (value.toObject()["kind"] == "image") continue;
             const auto name = QFileInfo(value.toObject()["path"].toString()).fileName();
             prompt += "\n[" + tr("附件") + "] .maichat/session-attachments/" + name;
         }
@@ -389,6 +391,29 @@ void DesktopCodexSyncHost::relayCommand(const QString& id) {
     } else
         return finish(id, failure(tr("不支持此会话操作")));
     channel->port->dispatch({channel->scope, request.toStdString(), std::move(body)});
+}
+
+// Both embedded and connector sessions confirm by message ID. The user
+// row can already be queued when its receipt binds it to the original files.
+void DesktopCodexSyncHost::rememberInput(const Command& command, const QString& key) {
+    if (command.attachments.isEmpty() && command.quote.isEmpty()) return;
+    QJsonArray parts;
+    if (!command.quote.isEmpty())
+        parts.append(QJsonObject{{"id", key + "_quote"}, {"kind", "quote"},
+            {"messageId", command.quote}, {"preview", command.preview}});
+    const auto prompt = command.operation.value("text").toString();
+    if (!prompt.isEmpty()) parts.append(QJsonObject{{"id", key}, {"kind", "text"}, {"text", prompt}});
+    for (const auto& file : command.attachments) {
+        const auto ref = file.toObject();
+        parts.append(QJsonObject{{"id", key + "_" + QString::number(parts.size())},
+            {"kind", ref.value("kind")}, {"attachment_id", ref.value("attachment_id")},
+            {"filename", ref.value("name")}, {"name", ref.value("name")},
+            {"mimeType", ref.value("content_type")}});
+    }
+    inputParts_.insert(command.room + ":" + key, new QJsonArray(parts),
+                       int(QJsonDocument(parts).toJson(QJsonDocument::Compact).size()) + 128);
+    auto room = rooms_.find(command.room);
+    if (room != rooms_.end() && room->dirty.contains(key)) room->dirty[key].insert("parts", parts);
 }
 
 void DesktopCodexSyncHost::relayEvent(const QString& room, MaiConversationEvent event) {
@@ -451,6 +476,8 @@ void DesktopCodexSyncHost::relayEvent(const QString& room, MaiConversationEvent 
         const auto ticket = channel->inputs.value(text(receipt->requestId));
         if (ticket.isEmpty()) return;
         const auto* result = channel->receipts.object(text(receipt->messageId));
+        if (result && pending_.contains(ticket))
+            rememberInput(pending_[ticket], result->value("user_message_id").toString());
         return finish(ticket, result ? *result : failure(tr("未找到输入回执，请查看会话")));
     }
     // Live updates share the same bounded projection and publication queues
@@ -1183,24 +1210,7 @@ void DesktopCodexSyncHost::observe(const QString& thread, const QString& kind, c
                 const auto* message = std::get_if<MaiConversationMessage>(&sibling.body);
                 if (message && message->id == receipt->messageId) {
                     const auto& command = pending_[id];
-                    if (!command.attachments.isEmpty() || !command.quote.isEmpty()) {
-                        const auto key = displayId(*message);
-                        QJsonArray parts;
-                        if (!command.quote.isEmpty())
-                            parts.append(QJsonObject{{"id", key + "_quote"}, {"kind", "quote"},
-                                {"messageId", command.quote}, {"preview", command.preview}});
-                        const auto prompt = command.operation.value("text").toString();
-                        if (!prompt.isEmpty()) parts.append(QJsonObject{{"id", key}, {"kind", "text"}, {"text", prompt}});
-                        for (const auto& file : command.attachments) {
-                            const auto ref = file.toObject();
-                            parts.append(QJsonObject{{"id", key + "_" + QString::number(parts.size())},
-                                {"kind", ref.value("kind")}, {"attachment_id", ref.value("attachment_id")},
-                                {"filename", ref.value("name")}, {"name", ref.value("name")},
-                                {"mimeType", ref.value("content_type")}});
-                        }
-                        inputParts_.insert(thread + ":" + key, new QJsonArray(parts),
-                                           int(QJsonDocument(parts).toJson(QJsonDocument::Compact).size()) + 128);
-                    }
+                    rememberInput(command, displayId(*message));
                     finish(id, {{"ok", true}, {"accepted", true}, {"user_message_id", displayId(*message)},
                                 {"turnId", text(message->turnId)}});
                     break;

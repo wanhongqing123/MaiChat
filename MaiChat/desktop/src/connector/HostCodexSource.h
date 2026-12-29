@@ -7,6 +7,7 @@
 #include <QPointer>
 #include <QSet>
 #include <QUrl>
+#include <QTemporaryFile>
 #include <memory>
 
 class HostCodexSource;
@@ -109,6 +110,7 @@ class HostCodexSource final : public QObject, public MaiConversationSource {
     void runCommand(const QString& name, const QString& argument, CommandReply reply,
                     Audience audience = Audience::Shared);
     QString workspace() const { return workspace_; }
+    QString preparedImagePath(const std::string& id) const;
     QString noticeText() const { return notice_; }
 
   private:
@@ -118,6 +120,11 @@ class HostCodexSource final : public QObject, public MaiConversationSource {
     QSet<QString> dispatchedTools_;
     bool interrupting_ = false;
     void cancelHostTools(const QJsonValue& request = {});
+    // Per-thread temporary files are removed on eviction or source teardown.
+    QCache<QString, QTemporaryFile> images_{128 * 1024 * 1024};
+    QString prepareImage(const QString& url);
+    std::optional<MaiConversationMessage> project(const QJsonObject& item, const QString& turn, qint64 when,
+                                                   bool done, qint64 end = 0);
     HostCodexSource(HostCodexConnection* connection, QString thread, const QJsonObject& settings, bool fresh);
     QPointer<HostCodexConnection> connection_;
     const QString thread_;

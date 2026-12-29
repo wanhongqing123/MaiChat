@@ -96,6 +96,7 @@ private:
     bool valid() const;
     bool ownerActive() const;
     bool canShare() const;
+    void rememberInput(const Command& command, const QString& key);
     void dispatchCommand(const QString& id);
     void resolveFiles(const QString& id, const QString& workspace);
     void manageTasks(const QString& id);
