@@ -14,6 +14,171 @@ public class StudioInboxTest {
     final StudioInbox inbox = new StudioInbox();
     StudioInbox.Device a, b;
 
+    static java.util.List<java.util.List<StudioCommentary.Paragraph>> stepRows(StudioInbox.Room room) {
+        java.util.List<java.util.List<StudioCommentary.Paragraph>> groups = new java.util.ArrayList<>();
+        for (StudioTimeline.Row row : StudioTimeline.rows(room))
+            if (row.kind == StudioTimeline.Kind.STEP) groups.add(row.steps);
+        return groups;
+    }
+
+    @Test public void historyOrdersRepliesAcrossFollowUpsAndKeepsTheirIds() throws Exception {
+        JSONObject source = new JSONObject().put("deviceId","pc").put("imUserId","ms_host")
+            .put("deviceName","Offline").put("grantId","original").put("platform","mac");
+        JSONArray rows = new JSONArray();
+        // Two completed steps arrive in reverse sequence, followed by a terminal
+        // answer. The in-order times straddle the next question.
+        String[] kinds = {"input","message","message","result","input","input"};
+        long[] times = {100,420,250,400,200,300};
+        for (int i=0; i<kinds.length; i++) {
+            int turn = i<4 ? 1 : i-2;
+            rows.put(new JSONObject(source.toString()).put("session","s").put("position",turn)
+                .put("turnId","turn"+turn).put("kind",kinds[i]).put("text","row"+i)
+                .put("created",times[i]).put("expires",1000).put("itemId","id"+i).put("seq",i<4?i:0));
+        }
+        JSONObject page = new JSONObject().put("sources",new JSONArray().put(source))
+            .put("ownerId","account").put("human","phone").put("next",6).put("more",false)
+            .put("now",500).put("rows",rows);
+        StudioHistory history = new StudioHistory();
+        assertTrue(history.accept(page,"account","phone",inbox.devices));
+        StudioInbox.Device device = history.sources.get("pc");
+        StudioInbox.Room room = device.room("s");
+        java.util.List<StudioTimeline.Row> visible = StudioTimeline.rows(room);
+        assertEquals(6,visible.size());
+        assertEquals("turn1",visible.get(0).turn.input.id);
+        assertEquals("turn2",visible.get(1).turn.input.id);
+        assertEquals("id1",visible.get(2).steps.get(0).key);
+        assertEquals(250,visible.get(2).time);
+        assertEquals(420,visible.get(2).steps.get(0).completedAt);
+        assertEquals("turn3",visible.get(3).turn.input.id);
+        assertEquals("id2",visible.get(4).steps.get(0).key);
+        assertEquals(400,visible.get(4).time);
+        assertEquals("id3",visible.get(5).turn.responseId);
+        assertEquals("row3",new StudioRecent(device,room).preview);
+        assertEquals(400,new StudioRecent(device,room).time);
+        assertNull(StudioMessages.activity(device,room));
+    }
+
+    private StudioInbox.Device journalDevice() {
+        StudioInbox.Device d = new StudioInbox.Device("a","im-a","maiim","grant",false);
+        d.expires = System.currentTimeMillis()+60000;
+        inbox.devices.put("a",d);
+        return d;
+    }
+
+    private void event(StudioInbox.Device device, StudioFrame input, String id, String kind,
+                       String body, long at, boolean replay) throws Exception {
+        StudioFrame frame = text(frame(device.id,input.session,id,kind,input.id,body));
+        inbox.project(device,new StudioStore.Entry(frame,false,null,"received",at),replay);
+    }
+
+    @Test public void activityBelongsToLiveInputAndPhaseChangesOnly() throws Exception {
+        StudioInbox.Device device = journalDevice();
+        StudioInbox.Room room = device.room("s");
+        StudioFrame one = StudioFrame.input("a","s","one",null);
+        StudioFrame two = StudioFrame.input("a","s","two",null);
+        event(device,one,"historic","receipt","ok",110,true);
+        inbox.project(device,new StudioStore.Entry(one,true,null,"已发送，等待回执",100),false);
+        event(device,one,"old","progress","{\"state\":\"running\"}",120,true);
+        assertNull(StudioMessages.activity(device,room));
+        event(device,one,"receipt","receipt","ok",130,false);
+        event(device,one,"running","progress","{\"state\":\"running\"}",140,false);
+        MessageActivityPresentation phase = StudioMessages.activity(device,room);
+        assertEquals(130,phase.phaseStartedAtMillis);
+        assertEquals(100,phase.taskStartedAtMillis);
+        for (String kind : new String[]{"command","diff","tool"}) {
+            event(device,one,kind,"progress","{\"state\":\"item\",\"kind\":\""+kind+"\"}",150,false);
+            assertEquals(MessageActivityPresentation.Kind.TOOL,StudioMessages.activity(device,room).kind);
+        }
+        event(device,one,"same","progress","{\"state\":\"item\",\"kind\":\"tool\"}",155,false);
+        event(device,one,"duplicate","receipt","ok",160,false);
+        assertEquals(150,StudioMessages.activity(device,room).phaseStartedAtMillis);
+        inbox.project(device,new StudioStore.Entry(two,true,null,"已发送，等待回执",170),false);
+        assertEquals(one.id,StudioMessages.activity(device,room).turnId);
+        event(device,two,"running2","progress","{\"state\":\"running\"}",175,false);
+        event(device,one,"question","progress","{\"state\":\"question\"}",180,false);
+        assertEquals(two.id,StudioMessages.activity(device,room).turnId);
+        event(device,two,"error","error","failed",190,false);
+        phase = StudioMessages.activity(device,room);
+        assertEquals(MessageActivityPresentation.Kind.WAITING_FOR_APPROVAL,phase.kind);
+        assertEquals(180,phase.phaseStartedAtMillis);
+        assertEquals(100,phase.taskStartedAtMillis);
+        assertNull(StudioMessages.activity(device,device.room("other")));
+        assertNull(StudioMessages.activity(b,room));
+        event(device,one,"result","result","done",200,false);
+        event(device,one,"late","progress","{\"state\":\"running\"}",210,false);
+        assertNull(StudioMessages.activity(device,room));
+    }
+
+    @Test public void toolGroupsCannotSpanAnInterveningInput() throws Exception {
+        StudioInbox.Device owner = journalDevice();
+        StudioInbox.Room room = owner.room("s");
+        StudioFrame first = StudioFrame.input("a","s","first",null);
+        StudioFrame second = StudioFrame.input("a","s","second",null);
+        inbox.project(owner,new StudioStore.Entry(first,true,null,"sent",100),false);
+        inbox.project(owner,new StudioStore.Entry(second,true,null,"sent",200),false);
+        for (int seq=1; seq<=2; seq++) {
+            StudioFrame frame = text(tool(first,seq,"completed",0));
+            inbox.project(owner,new StudioStore.Entry(frame,false,null,"received",seq==1?150:250),false);
+        }
+        java.util.List<StudioTimeline.Row> rows = StudioTimeline.rows(room);
+        assertEquals(4,rows.size());
+        assertEquals("tool-1",rows.get(1).steps.get(0).key);
+        assertEquals(second.id,rows.get(2).turn.input.id);
+        assertEquals("tool-2",rows.get(3).steps.get(0).key);
+        assertEquals("Shell · 已完成",new StudioRecent(owner,room).preview);
+        StudioInbox.Turn turn = room.find(first.id);
+        turn.openSteps.add("tools/tool-2");
+        turn.openSteps.add("tool-2");
+        StudioToolDetail detail = new StudioToolDetail(owner,room,turn,rows.get(3).steps.get(0),"tools/tool-2");
+        assertTrue(detail.visible(owner,room));
+    }
+
+    @Test public void offlineAndReplacedGrantsDiscardTheTail() throws Exception {
+        StudioInbox.Device device = journalDevice();
+        StudioInbox.Room room = device.room("s");
+        StudioFrame input = StudioFrame.input("a","s","original",null);
+        inbox.project(device,new StudioStore.Entry(input,true,null,"发送中",100),false);
+        event(device,input,"run","progress","{\"state\":\"running\"}",110,false);
+        assertNotNull(StudioMessages.activity(device,room));
+        device.timeout(device.list().id);
+        assertNull(StudioMessages.activity(device,room));
+        event(device,input,"again","progress","{\"state\":\"running\"}",150,false);
+        assertNotNull(StudioMessages.activity(device,room));
+        StudioInbox.Turn saved = new StudioInbox.Turn(input);
+        saved.response = "done";
+        saved.answered = 160;
+        room.history.add(saved);
+        assertNull(StudioMessages.activity(device,room));
+        inbox.install(roster(device("a","other")),"account","phone");
+        assertNull(room.find(input.id).phase);
+        assertNull(StudioMessages.activity(inbox.devices.get("a"),room));
+    }
+
+    @Test public void completedFragmentsAndFilesSortIndividually() throws Exception {
+        StudioInbox.Device d = journalDevice();
+        StudioInbox.Room room = d.room("shared");
+        StudioFrame first = StudioFrame.input("a","shared","first",null);
+        StudioFrame second = StudioFrame.input("a","shared","second",null);
+        inbox.project(d,new StudioStore.Entry(first,true,null,"sent",100),false);
+        inbox.project(d,new StudioStore.Entry(second,true,null,"sent",200),false);
+        String half = step("shared",first.id,"step",1,1,2,"first ").toString();
+        event(d,first,"fragment1","progress",half,150,false);
+        assertEquals("second",new StudioRecent(d,room).preview);
+        event(d,first,"fragment2","progress",step("shared",first.id,"step",1,2,2,"reply").toString(),300,false);
+        event(d,first,"duplicate","progress",half,500,false);
+        assertEquals("first reply",new StudioRecent(d,room).preview);
+        assertEquals(300,new StudioRecent(d,room).time);
+        StudioFrame share = StudioFrame.incoming(bytes(file("shared-file",first.id)),"图.png",42);
+        StudioInbox.Shared attachment = new StudioInbox.Shared(share,null);
+        attachment.created = 250;
+        room.find(first.id).files.add(attachment);
+        java.util.List<StudioTimeline.Row> rows = StudioTimeline.rows(room);
+        assertEquals(4,rows.size());
+        assertEquals(StudioTimeline.Kind.FILE,rows.get(2).kind);
+        assertEquals(250,rows.get(2).time);
+        assertEquals(StudioTimeline.Kind.STEP,rows.get(3).kind);
+    }
+
     @Test public void lateLoginChatHistoryNeverCreatesAnExecutableInput() throws Exception {
         JSONObject source = new JSONObject().put("deviceId","pc").put("imUserId","ms_host")
             .put("deviceName","Offline").put("grantId","original").put("platform","mac");
@@ -331,7 +496,7 @@ public class StudioInboxTest {
             .put("tool","commandExecution").put("state","completed").put("durationMs",53);
         packet.getJSONArray("parts").put(0,value);
         assertTrue(turn.commentary.add(StudioCommentary.Piece.parse(packet.toString(),"s",input.id)));
-        StudioCommentary.Paragraph step = turn.commentary.rows(null).get(0).get(0);
+        StudioCommentary.Paragraph step = stepRows(room).get(0).get(0);
         assertTrue(StudioToolDetail.allowed(device,step));
         assertFalse(StudioToolDetail.allowed(new StudioInbox.Device("a","im-a","maiim","",false),step));
         assertFalse(StudioToolDetail.allowed(new StudioInbox.Device("a","im-a","tencent","grant-a",false),step));
@@ -388,10 +553,10 @@ public class StudioInboxTest {
         packet.getJSONArray("parts").put(0,new JSONObject().put("kind","tool").put("id","single")
             .put("tool","commandExecution").put("state","completed").put("durationMs",53));
         assertTrue(turn.commentary.add(StudioCommentary.Piece.parse(packet.toString(),"s",input.id)));
-        MessagePresentation row = StudioMessages.presentation(a,room,turn,turn.commentary.rows(null).get(0));
+        MessagePresentation row = StudioMessages.presentation(a,room,turn,stepRows(room).get(0));
         assertFalse(row.metadataOwner);
         StudioInbox.Device maiim = new StudioInbox.Device("a","im-a","maiim","grant",false);
-        assertFalse(StudioToolDetail.allowed(maiim,turn.commentary.rows(null).get(0).get(0)));
+        assertFalse(StudioToolDetail.allowed(maiim,stepRows(room).get(0).get(0)));
         assertTrue(row.blocks.get(0) instanceof MessagePresentation.ToolRun);
         MessagePresentation.ToolRun run = (MessagePresentation.ToolRun)row.blocks.get(0);
         assertFalse(run.expanded);
@@ -408,10 +573,10 @@ public class StudioInboxTest {
         room.turns.add(turn);
         assertTrue(reply("im-a", tool(input,4,"completed",7)));
         assertTrue(reply("im-a", tool(input,1,"declined",0)));
-        assertEquals(2, turn.commentary.rows(null).size());
+        assertEquals(2, stepRows(room).size());
         assertTrue(reply("im-a", tool(input,2,"completed",0)));
         assertTrue(reply("im-a", comment("stage",input.id,"middle",3,1,1,"continue")));
-        java.util.List<java.util.List<StudioCommentary.Paragraph>> rows = turn.commentary.rows(null);
+        java.util.List<java.util.List<StudioCommentary.Paragraph>> rows = stepRows(room);
         assertEquals(3, rows.size());
         MessagePresentation first = StudioMessages.presentation(a, room, turn, rows.get(0));
         MessagePresentation.ToolRun run = (MessagePresentation.ToolRun) first.blocks.get(0);
@@ -437,7 +602,7 @@ public class StudioInboxTest {
         assertTrue(tail.metadata.contains("退出码 7"));
         assertEquals("Shell · 失败", new StudioRecent(a, room).preview);
         assertFalse(reply("im-a",comment("collision",input.id,"tool-1",1,1,1,"Shell · 已拒绝")));
-        assertEquals(3, turn.commentary.rows(null).size());
+        assertEquals(3, stepRows(room).size());
     }
 
     @Test public void longAnswerEndBeforePartsShowsPendingThenOnlyCompleteBody() throws Exception {

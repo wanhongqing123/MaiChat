@@ -55,13 +55,35 @@ final class StudioMessages implements MessageRowActions {
         return view;
     }
 
-    MessageRowView renderSteps(StudioInbox.Device owner, StudioInbox.Turn input,
-                               List<StudioCommentary.Paragraph> row) {
+    // Only live inputs can own the transient tail. A newer unsent or queued
+    // prompt must not reset the running request's phase or total duration.
+    static MessageActivityPresentation activity(StudioInbox.Device device, StudioInbox.Room room) {
+        if (!device.active() || device.rooms.get(room.id) != room) return null;
+        for (int i = room.turns.size()-1; i >= 0; i--) {
+            StudioInbox.Turn turn = room.turns.get(i);
+            if (turn.input == null || turn.phase == null || turn.response != null) continue;
+            if (room.history.stream().anyMatch(saved -> saved.input != null && saved.response != null
+                    && saved.input.id.equals(turn.input.id))) continue;
+            String label = turn.phase == MessageActivityPresentation.Kind.TOOL ? "正在使用工具"
+                : turn.phase == MessageActivityPresentation.Kind.WAITING_FOR_APPROVAL ? "等待确认" : "正在执行";
+            MessagePresentation.Scope scope = new MessagePresentation.Scope(device.peer, 0,
+                MessagePresentation.Channel.REMOTE_AGENT, room.id, device.id, device.grant);
+            return new MessageActivityPresentation(scope,turn.input.id,turn.input.id,turn.phaseStarted,
+                turn.phase,label,turn.phaseStarted,turn.created);
+        }
+        return null;
+    }
+
+    private long stepTime;
+    MessageRowView renderSteps(StudioInbox.Device owner, StudioTimeline.Row line) {
+        StudioInbox.Turn input = line.turn;
+        List<StudioCommentary.Paragraph> row = line.steps;
+        stepTime = line.time;
         device = owner;
         turn = input;
         steps = row;
         MessageRowView view = new MessageRowView(dialog.getContext(), this, null, null);
-        view.bind(presentation(owner, room, input, row, dialog.detail));
+        view.bind(presentation(owner, room, input, row, dialog.detail, stepTime));
         return view;
     }
 
@@ -69,11 +91,11 @@ final class StudioMessages implements MessageRowActions {
     // is overlaid from the current dialog and is never an executable action.
     static MessagePresentation presentation(StudioInbox.Device device, StudioInbox.Room room,
                                             StudioInbox.Turn turn, List<StudioCommentary.Paragraph> steps) {
-        return presentation(device, room, turn, steps, null);
+        return presentation(device, room, turn, steps, null, steps.get(0).completedAt);
     }
 
     private static MessagePresentation presentation(StudioInbox.Device device, StudioInbox.Room room,
-            StudioInbox.Turn turn, List<StudioCommentary.Paragraph> steps, StudioToolDetail detail) {
+            StudioInbox.Turn turn, List<StudioCommentary.Paragraph> steps, StudioToolDetail detail, long time) {
         MessagePresentation.Scope scope = new MessagePresentation.Scope(device.peer, 0,
             MessagePresentation.Channel.REMOTE_AGENT, room.id, device.id, device.grant);
         String input = turn.input.id;
@@ -112,9 +134,9 @@ final class StudioMessages implements MessageRowActions {
             blocks.add(new MessagePresentation.ToolRun(key, members.get(0), 0, summary.title(), "",
                 tools, members, turn.openSteps.contains(key)));
         }
-        return new MessagePresentation(scope, members.get(0), id, 0, MessagePresentation.Direction.INCOMING,
+        return new MessagePresentation(scope, members.get(0), id, time, MessagePresentation.Direction.INCOMING,
             MessagePresentation.Delivery.NONE, blocks, Collections.emptyMap(), first.tool == null ? first.body : "",
-            "", null, false);
+            "", null, first.tool == null && time > 0);
     }
 
     @Override public void lifetime(MessagePresentation.Binding binding, BooleanSupplier value) { attached = value; }
@@ -160,6 +182,6 @@ final class StudioMessages implements MessageRowActions {
                 return;
             }
         }
-        callback.accept(presentation(device, room, turn, steps, dialog.detail));
+        callback.accept(presentation(device, room, turn, steps, dialog.detail, stepTime));
     }
 }

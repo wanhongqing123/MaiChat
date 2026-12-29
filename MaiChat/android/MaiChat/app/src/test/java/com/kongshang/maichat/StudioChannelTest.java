@@ -187,7 +187,7 @@ public class StudioChannelTest {
         raw.getJSONArray("parts").put(0,new JSONObject().put("id",item).put("kind","tool")
             .put("tool","commandExecution").put("state","completed"));
         turn.commentary.add(StudioCommentary.Piece.parse(raw.toString(),"s",input.id));
-        StudioToolDetail request = new StudioToolDetail(owner,room,turn,turn.commentary.rows(null).get(0).get(0),"tools/" + item);
+        StudioToolDetail request = new StudioToolDetail(owner,room,turn,StudioInboxTest.stepRows(room).get(0).get(0),"tools/" + item);
         List<String> commands = new ArrayList<>();
         channel.detail(request,result -> assertTrue(result.command.isEmpty()));
         assertEquals(0,detailReads);
@@ -421,6 +421,80 @@ public class StudioChannelTest {
             assertTrue(image.compress(Bitmap.CompressFormat.PNG,100,out));
         } finally { image.recycle(); }
     }
+    private StudioInbox.Room openFollowUps() throws Exception {
+        dialog = new StudioDialog(activity,channel);
+        dialog.show();
+        idle();
+        click("测试电脑");
+        String list = sent.get(0).id;
+        receive("shared","session","s",list,"项目周报");
+        receive("catalog","end","e",list,"done");
+        click("项目周报");
+        device = channel.inbox.devices.get("a");
+        StudioInbox.Room room = device.room("shared");
+        channel.send(device,room,"第一条问题",null);
+        channel.send(device,room,"第二条追问",null);
+        idle();
+        return room;
+    }
+
+    private ViewGroup rows() {
+        return org.robolectric.util.ReflectionHelpers.getField(dialog,"rows");
+    }
+
+    private ActivityBubbleView activityTail() {
+        ViewGroup parent = rows();
+        for (int i=0; i<parent.getChildCount(); ++i)
+            if (parent.getChildAt(i) instanceof ActivityBubbleView) return (ActivityBubbleView)parent.getChildAt(i);
+        return null;
+    }
+
+    @Test public void lateAnswerFollowsSecondInput() throws Exception {
+        StudioInbox.Room room = openFollowUps();
+        StudioInbox.Turn first = room.turns.get(0), second = room.turns.get(1);
+        first.created = System.currentTimeMillis() - 120000;
+        second.created = first.created + 60000;
+        receive("shared","result","result-a",first.input.id,"第一条的答案");
+        snapshot("follow-up");
+        List<String> bodies = new ArrayList<>();
+        ViewGroup parent = rows();
+        for (int i=0; i<parent.getChildCount(); ++i) {
+            if (!(parent.getChildAt(i) instanceof MessageRowView)) continue;
+            MessagePresentation row = org.robolectric.util.ReflectionHelpers.getField(parent.getChildAt(i),"value");
+            bodies.add(row.copyBody);
+        }
+        assertEquals(java.util.Arrays.asList("第一条问题","第二条追问","第一条的答案"),bodies);
+        assertEquals("第一条的答案",new StudioRecent(device,room).preview);
+    }
+
+    @Test public void stepPreviewUsesCompletionTime() throws Exception {
+        StudioInbox.Room room = openFollowUps();
+        StudioInbox.Turn first = room.turns.get(0);
+        first.created = System.currentTimeMillis() - 120000;
+        room.turns.get(1).created = first.created + 60000;
+        receive("shared","progress","step-a",first.input.id,
+            StudioInboxTest.step("shared",first.input.id,"part",1,1,1,"第一轮进度").toString());
+        assertEquals("第一轮进度",new StudioRecent(device,room).preview);
+    }
+
+    @Test public void receiptShowsActivityUntilResult() throws Exception {
+        StudioInbox.Room room = openFollowUps();
+        String key = room.turns.get(0).input.id;
+        assertNull(activityTail());
+        receive("shared","receipt","accepted",key,"ok");
+        snapshot("working");
+        assertNotNull(activityTail());
+        assertTrue(activityTail().getContentDescription().toString().startsWith("正在执行"));
+        assertEquals(key, StudioMessages.activity(device,room).turnId);
+        receive("shared","progress","command",key,"{\"state\":\"item\",\"kind\":\"command\"}");
+        snapshot("using-tool");
+        assertTrue(activityTail().getContentDescription().toString().startsWith("正在使用工具"));
+        receive("shared","progress","check",key,"{\"state\":\"approval\"}");
+        assertTrue(activityTail().getContentDescription().toString().startsWith("等待确认"));
+        receive("shared","result","done",key,"完成了");
+        assertNull(activityTail());
+    }
+
     private void receive(String session, String kind, String id, String key, String text) throws Exception {
         byte[] body=StudioInboxTest.frame("a",session,id,kind,key,text).toString().getBytes(StandardCharsets.UTF_8);
         channel.receive("phone","im-a",StudioFrame.incoming(body,null,0),null);

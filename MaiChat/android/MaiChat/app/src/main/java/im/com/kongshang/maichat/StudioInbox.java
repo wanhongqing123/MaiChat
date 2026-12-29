@@ -39,6 +39,14 @@ final class StudioInbox {
         String status, response;
         long created = System.currentTimeMillis(), answered;
         String responseId;
+        // This clock is live only. Replaying the journal must not start a task.
+        MessageActivityPresentation.Kind phase;
+        long phaseStarted;
+        void phase(MessageActivityPresentation.Kind next, long time) {
+            if (phase == next) return;
+            phase = next;
+            phaseStarted = next == null ? 0 : time;
+        }
         String longItem;
         String visibleResponse() {
             if (longItem == null) return response;
@@ -66,7 +74,8 @@ final class StudioInbox {
                 Turn live=saved.input==null ? null : find(saved.input.id);
                 if (live==null) visible.add(saved);
                 else if ((live.response==null && saved.response!=null) ||
-                         saved.commentary.complete().size()>live.commentary.complete().size())
+                         ((live.response==null || saved.response!=null)
+                             && saved.commentary.complete().size()>live.commentary.complete().size()))
                     visible.set(visible.indexOf(live),saved);
             }
             visible.sort(java.util.Comparator.comparingLong(t -> t.created));
@@ -82,6 +91,9 @@ final class StudioInbox {
         StudioFiles attachment;
         int unread;
         Room(String id) { this.id = id; }
+        void clearActivity() {
+            for (Turn turn : turns) turn.phase(null, 0);
+        }
         Turn find(String id) {
             for (Turn turn : turns) if (turn.input != null && turn.input.id.equals(id)) return turn;
             return null;
@@ -168,10 +180,15 @@ final class StudioInbox {
             return frame;
         }
 
+        void clearActivity() {
+            for (Room room : rooms.values()) room.clearActivity();
+        }
+
         void timeout(String id) {
             if (!id.equals(listing)) return;
             listing = null;
             pending.clear();
+            clearActivity();
             error = "未收到会话列表，请确认电脑在线后刷新。";
         }
     }
@@ -184,6 +201,7 @@ final class StudioInbox {
 
     void reset() {
         history.clear();
+        for (Device d : devices.values()) d.clearActivity();
         devices.clear();
         visible = null;
         mock = false;
@@ -237,6 +255,8 @@ final class StudioInbox {
                     throw new IOException("MaiStudio 设备信息无效");
                 fresh.put(id, device);
             }
+            for (Device d : devices.values())
+                if (fresh.get(d.id) != d) d.clearActivity();
             devices.clear();
             devices.putAll(fresh);
         } catch (Exception failure) {
@@ -283,6 +303,12 @@ final class StudioInbox {
             return;
         }
         if (room.seen.contains(f.id)) return;
+        // Discard transient replay even when the corresponding input has not
+        // arrived. Queued replay must never be reclassified as live progress.
+        if (replay && ("receipt".equals(f.kind) || ("progress".equals(f.kind) && f.commentary == null))) {
+            room.seen.add(f.id);
+            return;
+        }
         if (f.replyTo != null && room.find(f.replyTo) == null) {
             room.waiting.computeIfAbsent(f.replyTo, k -> new LinkedHashMap<>()).put(f.id, entry);
             return;
@@ -349,27 +375,42 @@ final class StudioInbox {
                 // Progress can be delivered after the terminal result. Insert
                 // the complete paragraph before that result without reopening it.
                 if (f.commentary != null) {
-                    if (!turn.commentary.add(f.commentary)) return false;
+                    if (!turn.commentary.add(f.commentary,created)) return false;
                     break;
                 }
                 if (turn.response != null) return false;
                 switch (f.kind) {
                     case "receipt":
                         if (turn.status.equals("发送中") || turn.status.equals("已发送，等待回执")
-                            || turn.status.equals("未确认送达")) turn.status = "已接收";
+                            || turn.status.equals("未确认送达")) {
+                            turn.status = "已接收";
+                            turn.phase(MessageActivityPresentation.Kind.WORKING,created);
+                        }
                         break;
                     case "progress":
                         try {
-                            switch (new JSONObject(f.text).getString("state")) {
-                                case "running": case "item": turn.status = "执行中"; break;
-                                case "question": turn.status = "请在电脑上回答"; break;
-                                case "approval": turn.status = "请在电脑上审批"; break;
+                            JSONObject progress = new JSONObject(f.text);
+                            String state = progress.getString("state");
+                            switch (state) {
+                                case "running": case "item":
+                                    String kind = progress.optString("kind");
+                                    boolean tool = "item".equals(state) && ("command".equals(kind)
+                                        || "diff".equals(kind) || "tool".equals(kind));
+                                    turn.status = "执行中";
+                                    turn.phase(tool ? MessageActivityPresentation.Kind.TOOL
+                                        : MessageActivityPresentation.Kind.WORKING, created);
+                                    break;
+                                case "question": case "approval":
+                                    turn.status = "question".equals(state) ? "请在电脑上回答" : "请在电脑上审批";
+                                    turn.phase(MessageActivityPresentation.Kind.WAITING_FOR_APPROVAL,created);
+                                    break;
                                 default: return false;
                             }
                         } catch (Exception invalid) { return false; }
                         break;
                     case "result": case "error":
                         turn.status = "result".equals(f.kind) ? "已完成" : "失败";
+                        turn.phase(null, 0);
                         turn.response = f.text;
                         turn.responseId = f.id;
                         // Only an exact result marker refers to a separate final

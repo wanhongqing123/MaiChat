@@ -32,8 +32,8 @@ final class StudioToolDetail {
             && owner.id.equals(turn.input.device) && room.id.equals(turn.input.session)
             && owner.rooms.get(room.id) == room && room.find(turn.input.id) == turn
             && turn.openSteps.contains(group) && turn.openSteps.contains(step.key)
-            && turn.commentary.rows(turn.longItem).stream().anyMatch(row ->
-                ("tools/" + row.get(0).key).equals(group) && row.contains(step));
+            && StudioTimeline.rows(room).stream().anyMatch(row -> row.turn == turn && row.steps.contains(step)
+                && ("tools/" + row.steps.get(0).key).equals(group));
     }
 
     static boolean allowed(StudioInbox.Device device, StudioCommentary.Paragraph step) {

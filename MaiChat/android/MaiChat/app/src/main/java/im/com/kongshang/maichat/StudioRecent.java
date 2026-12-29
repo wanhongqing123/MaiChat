@@ -42,13 +42,13 @@ final class StudioRecent {
         this.device = device;
         this.room = room;
         title = device.conversationTitle(room.id);
-        for (StudioInbox.Turn turn : room.displayTurns()) {
-            if (turn.input != null) consider(turn.created, summary(turn.input));
-            // A late progress packet cannot displace the final answer.
-            if (turn.response == null)
-                for (StudioCommentary.Paragraph step : turn.commentary.complete()) consider(turn.created, step.body);
-            consider(turn.answered, turn.visibleResponse());
-            for (StudioInbox.Shared shared : turn.files) consider(shared.created, summary(shared.frame));
+        for (StudioTimeline.Row row : StudioTimeline.rows(room)) {
+            switch (row.kind) {
+                case INPUT: consider(row.time, summary(row.turn.input)); break;
+                case STEP: consider(row.time, row.steps.get(row.steps.size()-1).body); break;
+                case RESPONSE: consider(row.time, row.turn.visibleResponse()); break;
+                case FILE: consider(row.time, summary(row.file.frame)); break;
+            }
         }
     }
     static List<StudioRecent> list(WorkstationChannel channel, String query) {
