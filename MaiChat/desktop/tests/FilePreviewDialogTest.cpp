@@ -31,10 +31,8 @@ private slots:
     void markdownUsesSharedViewAndKeepsWideTablesInside();
     void longMarkdownScrollsWithinTheDialog();
     void rendersSideBySideDiffTable();
-    void normalizesGitDiffHtmlForQt();
-    void keepsEveryFileWhenTheDiffHasManyFiles();
     void longFileNameIsElidedInsteadOfWideningWindow();
-    void initialSizeTracksContentAndKeepsDiffReadable();
+    void initialSizeTracksContentRegardlessOfName();
     void closeButtonsAccept();
     void escapeStillCloses();
     void stillResizableWithoutSystemFrame();
@@ -43,9 +41,6 @@ private slots:
     void draggingVisiblePanelEdgeResizesTheMarkdownPreview();
     void resizeIsClampedToTheMinimumSize();
     void pressInTheMiddleDoesNotResize();
-    void multiFileDiffPutsTheFileListOnTheLeft();
-    void clickingAFileInTheListJumpsToItsDiff();
-    void fileTreeCollapsesSingleChildDirectories();
     void plainDocumentHasNoFileList();
     void panelActuallyPaintsItsBackground();
     void contentFontFollowsApplicationFont();
@@ -126,72 +121,6 @@ void FilePreviewDialogTest::rendersSideBySideDiffTable() {
     QCOMPARE(before.currentTable()->columns(), 4);
 }
 
-void FilePreviewDialogTest::normalizesGitDiffHtmlForQt() {
-    const QString source = QStringLiteral(
-        "<style>body{background:var(--bg);color:var(--text)}"
-        ".pill{border:1px solid var(--border);color:var(--muted)}"
-        ".qt-separator{display:none}.add{background:var(--add)}"
-        ".palette{background:var(--panel);border-color:var(--del);color:var(--hunk);"
-        "outline-color:var(--add-strong);text-decoration-color:var(--del-strong)}</style>"
-        "<div class='title'><span class='pill'>提交 abc</span>"
-        "<span class='qt-separator'> · </span><span class='pill'>1 files</span>"
-        "<span class='qt-separator'> · </span><span class='pill'>+3 / -1</span></div>"
-        "<!-- MAICHAT_SPLIT_START --><div>split-only</div><!-- MAICHAT_SPLIT_END -->"
-        "<!-- MAICHAT_UNIFIED_START --><div>mobile-only</div><!-- MAICHAT_UNIFIED_END -->");
-
-    const QString normalized = FilePreviewDialog::normalizeGitDiffHtmlForQt(source);
-    QVERIFY(normalized.contains(QStringLiteral("split-only")));
-    QVERIFY(!normalized.contains(QStringLiteral("mobile-only")));
-    QVERIFY(!normalized.contains(QStringLiteral("MAICHAT_UNIFIED_START")));
-    QVERIFY2(!normalized.contains(QStringLiteral("var(--")),
-             "Qt 不支持的 CSS 自定义属性仍残留在预览 HTML 中");
-    QVERIFY(normalized.contains(QStringLiteral("#d4d4d4")));
-    QVERIFY(normalized.contains(QStringLiteral("#737373")));
-    QVERIFY(normalized.contains(QStringLiteral("#f0f0f0")));
-    QVERIFY2(!normalized.contains(QStringLiteral(".qt-separator{display:none}")),
-             "Qt 真实文本分隔符仍被隐藏");
-
-    FilePreviewDialog dialog(QStringLiteral("remote-im-diff-repo.html"), normalized);
-    auto* content = dialog.findChild<QTextBrowser*>(QStringLiteral("filePreviewContent"));
-    QVERIFY(content != nullptr);
-    QString rendered = content->toPlainText();
-    rendered.replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" "));
-    QVERIFY2(rendered.contains(QStringLiteral("提交 abc · 1 files · +3 / -1")),
-             qPrintable(QStringLiteral("Qt 中的 Diff 摘要仍粘连：%1").arg(rendered)));
-}
-
-// 多文件 Diff 必须每个文件都留下来。
-//
-// 剥离 unified 块的正则原来是贪婪的 `.*`，而每个文件各有一对 START/END 标记：
-// 它会从第一个 START 一路吃到最后一个 END，把中间所有文件连同它们的 split 表格
-// 一起删掉。21 个文件的真实报告实测被吞掉 97.2%，桌面端只剩第一个文件可看，
-// 而且不报错、不空白——看起来就像「这次只改了一个文件」。
-//
-// 原来的用例只有一个文件，贪婪与非贪婪表现完全一致，所以这个 bug 一直没被发现。
-// 这条用例的关键就是**至少三个文件**。
-void FilePreviewDialogTest::keepsEveryFileWhenTheDiffHasManyFiles() {
-    QString source;
-    for (int i = 0; i < 3; ++i) {
-        source += QStringLiteral(
-                      "<div class='file'><a name='f%1'></a>"
-                      "<!-- MAICHAT_SPLIT_START --><div>split-%1</div><!-- MAICHAT_SPLIT_END -->"
-                      "<!-- MAICHAT_UNIFIED_START --><div>mobile-%1</div><!-- MAICHAT_UNIFIED_END -->"
-                      "</div>")
-                      .arg(i);
-    }
-
-    const QString normalized = FilePreviewDialog::normalizeGitDiffHtmlForQt(source);
-
-    for (int i = 0; i < 3; ++i) {
-        QVERIFY2(normalized.contains(QStringLiteral("split-%1").arg(i)),
-                 qPrintable(QStringLiteral("第 %1 个文件的对比表格被剥离步骤吃掉了").arg(i)));
-        QVERIFY2(normalized.contains(QStringLiteral("<a name='f%1'></a>").arg(i)),
-                 qPrintable(QStringLiteral("第 %1 个文件的锚点丢了，索引跳不过去").arg(i)));
-        QVERIFY(!normalized.contains(QStringLiteral("mobile-%1").arg(i)));
-    }
-    QVERIFY(!normalized.contains(QStringLiteral("MAICHAT_UNIFIED_START")));
-}
-
 void FilePreviewDialogTest::longFileNameIsElidedInsteadOfWideningWindow() {
     const QString longName =
         QStringLiteral("webrtc_qos_v1_delay_based_congestion_detection_and_trendline_filter_notes.md");
@@ -209,7 +138,7 @@ void FilePreviewDialogTest::longFileNameIsElidedInsteadOfWideningWindow() {
     QVERIFY2(title->text().endsWith(QStringLiteral(".md")), "省略方式吃掉了扩展名");
 }
 
-void FilePreviewDialogTest::initialSizeTracksContentAndKeepsDiffReadable() {
+void FilePreviewDialogTest::initialSizeTracksContentRegardlessOfName() {
     QWidget parent;
     parent.resize(1200, 820);
 
@@ -232,8 +161,8 @@ void FilePreviewDialogTest::initialSizeTracksContentAndKeepsDiffReadable() {
 
     QVERIFY2(shortDocument.height() < longDocument.height(),
              "短文档与长文档仍使用同一个固定初始高度");
-    QVERIFY2(diffDocument.width() > shortDocument.width(),
-             "Diff 没有获得左右对比所需的可读初始宽度");
+    FilePreviewDialog ordinary(QStringLiteral("other.html"), diffHtml, &parent);
+    QCOMPARE(diffDocument.size(), ordinary.size());
 
     longDocument.show();
     QVERIFY(QTest::qWaitForWindowExposed(&longDocument));
@@ -307,155 +236,12 @@ void dragEdge(QWidget* widget, const QPoint& grabLocal, const QPoint& delta) {
 
 }  // namespace
 
-namespace {
-
-// 按生成器真实写出的结构造报告：索引行的标记必须和 gitDiffReport.ts 一致，
-// 自己另编一套等于把解析器对着自己的想象测。
-QString diffReportHtmlFor(const QStringList& labels, int bodyLines) {
-    const int fileCount = labels.size();
-    QString index = QStringLiteral(
-        "<div class=\"file-index\"><div class=\"file-index-title\">变更文件（%1）</div><ul>")
-        .arg(fileCount);
-    QString body;
-    for (int i = 0; i < fileCount; ++i) {
-        index += QStringLiteral(
-                     "<li><a href=\"#f%1\">%4</a>"
-                     "<span class=\"idx-stat\"> &nbsp;&nbsp;"
-                     "<span class=\"idx-add\">+%2</span> "
-                     "<span class=\"idx-del\">-%3</span></span></li>")
-                     .arg(i)
-                     .arg(10 + i)
-                     .arg(i)
-                     .arg(labels.at(i));
-        body += QStringLiteral("<div class=\"file\" id=\"f%1\"><a name=\"f%1\"></a>"
-                               "<div class=\"file-title\">%2</div>")
-                    .arg(i)
-                    .arg(labels.at(i));
-        for (int line = 0; line < bodyLines; ++line) {
-            body += QStringLiteral("<p>file %1 line %2</p>").arg(i).arg(line);
-        }
-        body += QStringLiteral("</div>");
-    }
-    index += QStringLiteral("</ul></div>");
-    return index + body;
-}
-
-QString diffReportHtml(int fileCount, int bodyLines) {
-    QStringList labels;
-    for (int i = 0; i < fileCount; ++i) {
-        labels << QStringLiteral("pkg/module%1/source%1.ts").arg(i);
-    }
-    return diffReportHtmlFor(labels, bodyLines);
-}
-
-// 树里叶子的位置随目录折叠而变，按锚点找才不会写死结构。
-QTreeWidgetItem* leafForAnchor(QTreeWidget* tree, const QString& anchor) {
-    QTreeWidgetItemIterator it(tree);
-    while (*it) {
-        if ((*it)->data(0, Qt::UserRole).toString() == anchor) return *it;
-        ++it;
-    }
-    return nullptr;
-}
-
-}  // namespace
-
-void FilePreviewDialogTest::multiFileDiffPutsTheFileListOnTheLeft() {
-    FilePreviewDialog dialog(QStringLiteral("remote-im-diff-demo.html"), diffReportHtml(3, 4));
-
-    auto* splitter = dialog.findChild<QSplitter*>(QStringLiteral("filePreviewSplitter"));
-    QVERIFY2(splitter != nullptr, "多文件 Diff 应当是左右两栏");
-    auto* list = dialog.findChild<QTreeWidget*>(QStringLiteral("filePreviewFileList"));
-    QVERIFY2(list != nullptr, "左栏没有文件列表");
-    auto* content = dialog.findChild<QTextBrowser*>(QStringLiteral("filePreviewContent"));
-    QVERIFY(content != nullptr);
-
-    // 顺序不能反：目录在左、正文在右。
-    QCOMPARE(splitter->indexOf(list), 0);
-    QCOMPARE(splitter->indexOf(content), 1);
-    QCOMPARE(splitter->orientation(), Qt::Horizontal);
-    // 任一栏被拖没就没有恢复入口了。
-    QVERIFY(!splitter->childrenCollapsible());
-
-    // 目录成树，不是把整条路径平铺：根下只有 pkg/ 一个节点。
-    QCOMPARE(list->topLevelItemCount(), 1);
-    QCOMPARE(list->topLevelItem(0)->text(0), QStringLiteral("pkg/"));
-    QCOMPARE(list->topLevelItem(0)->childCount(), 3);
-
-    QTreeWidgetItem* first = leafForAnchor(list, QStringLiteral("f0"));
-    QVERIFY(first != nullptr);
-    // 叶子只显示文件名；完整路径退到 tooltip，不占那一行的宽度。
-    QCOMPARE(first->text(0), QStringLiteral("source0.ts"));
-    QCOMPARE(first->toolTip(0), QStringLiteral("pkg/module0/source0.ts"));
-    // 增删行数要跟着，否则这个列表只是个文件名清单。
-    QCOMPARE(leafForAnchor(list, QStringLiteral("f2"))->text(1), QStringLiteral("+12 -2"));
-
-    // 左栏顶替了文档顶部那份索引：两份并排会让人怀疑哪份是准的。
-    QVERIFY2(!content->toPlainText().contains(QStringLiteral("变更文件（3）")),
-             "文档里那份索引没被剥掉，和左栏重复了");
-    // 但正文本身一个文件都不能少。
-    for (int i = 0; i < 3; ++i) {
-        QVERIFY2(content->toPlainText().contains(QStringLiteral("pkg/module%1/source%1.ts").arg(i)),
-                 qPrintable(QStringLiteral("剥索引把第 %1 个文件也带走了").arg(i)));
-    }
-}
-
-void FilePreviewDialogTest::clickingAFileInTheListJumpsToItsDiff() {
-    // 正文要足够长，短文档根本滚不动，断言就恒真了。
-    FilePreviewDialog dialog(QStringLiteral("remote-im-diff-demo.html"), diffReportHtml(4, 120));
-    dialog.resize(900, 500);
-    dialog.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
-
-    auto* list = dialog.findChild<QTreeWidget*>(QStringLiteral("filePreviewFileList"));
-    auto* content = dialog.findChild<QTextBrowser*>(QStringLiteral("filePreviewContent"));
-    QVERIFY(list != nullptr && content != nullptr);
-    QVERIFY2(content->verticalScrollBar()->maximum() > 0, "正文没到能滚动的长度，用例证明不了跳转");
-    QCOMPARE(content->verticalScrollBar()->value(), 0);
-
-    list->setCurrentItem(leafForAnchor(list, QStringLiteral("f3")));
-    const int atLast = content->verticalScrollBar()->value();
-    QVERIFY2(atLast > 0, "点了左栏最后一个文件，右侧正文没动");
-
-    // 再点回第一个必须往回走，不然只能证明「往下滚过一次」，证明不了是在按文件定位。
-    list->setCurrentItem(leafForAnchor(list, QStringLiteral("f0")));
-    QVERIFY2(content->verticalScrollBar()->value() < atLast,
-             "点回第一个文件没有往回滚，说明跳转不是按文件定位的");
-}
-
-void FilePreviewDialogTest::fileTreeCollapsesSingleChildDirectories() {
-    FilePreviewDialog dialog(
-        QStringLiteral("remote-im-diff-demo.html"),
-        diffReportHtmlFor({QStringLiteral("electron/remote-im/router.ts"),
-                           QStringLiteral("electron/remote-im/replyProtocol.ts"),
-                           QStringLiteral("package.json")},
-                          4));
-
-    auto* list = dialog.findChild<QTreeWidget*>(QStringLiteral("filePreviewFileList"));
-    QVERIFY(list != nullptr);
-
-    // electron/ 下只有 remote-im/ 一个孩子，两层各占一行纯粹是缩进噪声，
-    // 必须并成 electron/remote-im/ 一行。
-    QCOMPARE(list->topLevelItemCount(), 2);
-    QCOMPARE(list->topLevelItem(0)->text(0), QStringLiteral("electron/remote-im/"));
-    QCOMPARE(list->topLevelItem(0)->childCount(), 2);
-    // 仓库根下的文件不该被硬塞进某个目录节点。
-    QCOMPARE(list->topLevelItem(1)->text(0), QStringLiteral("package.json"));
-    QCOMPARE(list->topLevelItem(1)->data(0, Qt::UserRole).toString(), QStringLiteral("f2"));
-
-    QCOMPARE(leafForAnchor(list, QStringLiteral("f0"))->text(0), QStringLiteral("router.ts"));
-    QVERIFY2(list->topLevelItem(0)->isExpanded(), "树默认要展开，否则还得一层层点开");
-}
-
 void FilePreviewDialogTest::plainDocumentHasNoFileList() {
-    // 普通 Markdown/HTML 附件没有文件索引，左栏纯占地方。
-    FilePreviewDialog dialog(QStringLiteral("report.md"), QStringLiteral("<p>hi</p>"));
-    QVERIFY(dialog.findChild<QTreeWidget*>(QStringLiteral("filePreviewFileList")) == nullptr);
-    QVERIFY(dialog.findChild<QSplitter*>(QStringLiteral("filePreviewSplitter")) == nullptr);
-
-    // 只有一个文件时也不给左栏：列表里只有一行，点它等于原地不动。
-    FilePreviewDialog single(QStringLiteral("remote-im-diff-demo.html"), diffReportHtml(1, 4));
-    QVERIFY(single.findChild<QTreeWidget*>(QStringLiteral("filePreviewFileList")) == nullptr);
+    const QString html = QStringLiteral("<div class=\"file-index\"><ul><li><a href=\"#f0\">first</a></li>"
+                                        "<li><a href=\"#f1\">second</a></li></ul></div><p>body</p>");
+    FilePreviewDialog dialog(QStringLiteral("remote-im-diff-demo.html"), html);
+    QVERIFY(!dialog.findChild<QSplitter*>());
+    QVERIFY(dialog.findChild<QTextBrowser*>()->toPlainText().contains("first"));
 }
 
 void FilePreviewDialogTest::draggingAnyEdgeResizesTheWindow() {

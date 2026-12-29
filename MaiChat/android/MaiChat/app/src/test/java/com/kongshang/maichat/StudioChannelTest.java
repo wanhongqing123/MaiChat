@@ -64,6 +64,9 @@ public class StudioChannelTest {
             }
             if ("detail".equals(operation)) {
                 detailReads++;
+                if ("f".repeat(64).equals(body.opt("item")))
+                    return new StudioPhone.Reply(200,body.put("ok",true)
+                        .put("content","@@ -3 +3 @@\n context\n-old\n+new\n+second\n").put("truncated",true));
                 return new StudioPhone.Reply(200,body.put("ok",true).put("command","echo local")
                     .put("output","local").put("truncated",false));
             }
@@ -131,6 +134,56 @@ public class StudioChannelTest {
         idle();
         assertNotNull(find(dialog.getWindow().getDecorView(),"退出这台电脑的 MaiStudio"));
         assertTrue(sent.isEmpty());
+    }
+
+    @Test public void fileReceipt() throws Exception {
+        channel.refresh(); idle();
+        StudioInbox.Device owner=new StudioInbox.Device("a","im-a","maiim","grant",false);
+        owner.expires=System.currentTimeMillis()+60000;
+        channel.inbox.devices.put("a",owner);
+        String turn="desktop-12345678-1234-4abc-8def-123456789abc", id="f".repeat(64);
+        JSONObject packet=StudioInboxTest.fileStep(turn,id,1,"App/Login.swift");
+        JSONObject data=StudioInboxTest.frame("a","s","step","progress",turn,packet.toString());
+        StudioStore.Entry entry=new StudioStore.Entry(StudioFrame.decode(data,null,false),false,null,"received");
+        String scope=StudioStore.scope("account",owner,"test");
+        try (StudioStore store=new StudioStore(activity.getCacheDir(),"phone")) {
+            store.open();
+            store.save(scope,owner.expires,data,entry);
+        }
+        channel.committed(owner,entry);
+        idle();
+        assertEquals(0,detailReads);
+        StudioInbox.Room active=owner.room("s");
+        StudioInbox.Turn published=active.fileTurn(turn);
+        active.openFiles.add(turn+"/"+id);
+        StudioToolDetail read=new StudioToolDetail(owner,active,published,published.commentary.complete().get(0),turn+"/"+id);
+        channel.detail(read,result -> assertTrue(result.available()));
+        idle();
+        assertEquals(1,detailReads);
+        assertTrue(sent.isEmpty());
+        owner.rooms.clear();
+        try (StudioStore store=new StudioStore(activity.getCacheDir(),"phone")) {
+            store.open();
+            channel.restore(owner,store.history(scope));
+        }
+        StudioInbox.Room room=owner.room("s");
+        assertEquals(1,StudioTimeline.rows(room).size());
+        assertNull(room.find(turn));
+        StudioCommentary.Paragraph step=StudioTimeline.rows(room).get(0).steps.get(0);
+        assertTrue(step.received.content.contains("+new"));
+        assertTrue(step.received.truncated);
+        assertEquals(1,detailReads);
+        int[] taps={0};
+        StudioFileCard closed=new StudioFileCard(activity,step,false,true,()->taps[0]++);
+        assertEquals(1,closed.getChildCount());
+        assertTrue(closed.getChildAt(0).performClick());
+        StudioFileCard card=new StudioFileCard(activity,step,true,true,()->taps[0]++);
+        assertTrue(card.getChildAt(0).performClick());
+        assertEquals(2,taps[0]);
+        assertNotNull(find(card,"App/Login.swift"));
+        assertNotNull(find(card,"内容已截断"));
+        card.setBackgroundColor(0xffffffff);
+        snapshot(card,"file-card",360,800,View.MeasureSpec.AT_MOST,System.getenv("MAICHAT_STUDIO_CAPTURE"));
     }
 
     @Test public void commandSavedBeforeDisclosureCanBeRestoredOnlyInTheSameGrant() throws Exception {

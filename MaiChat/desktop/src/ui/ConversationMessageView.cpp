@@ -103,10 +103,7 @@ QString fileAttachmentText(const RemoteIMFileAttachment& attachment) {
         attachment.fileName.isEmpty() ? QFileInfo(attachment.localPath).fileName() : attachment.fileName;
     QString subtitle;
     QString icon = QStringLiteral("📄");
-    if (isGitDiffFile(attachment)) {
-        icon = QStringLiteral("Δ");
-        subtitle = QStringLiteral("代码 Diff · 点击查看");
-    } else if (isHtmlFile(attachment)) {
+    if (isHtmlFile(attachment)) {
         subtitle = QStringLiteral("HTML 文件，点击预览");
     } else if (isMarkdownFile(attachment)) {
         subtitle = QStringLiteral("Markdown 文件，点击预览");

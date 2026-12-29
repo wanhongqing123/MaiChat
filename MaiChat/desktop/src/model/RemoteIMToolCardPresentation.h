@@ -20,6 +20,18 @@ struct RemoteIMToolCardPresentation {
     QHash<QString, QString> fields;
 };
 
+// Only the authenticated workstation projection owns FC1 file details.
+// Ordinary IM and historical unstructured fileChange tools keep their renderer.
+inline bool studioFileCard(const QJsonObject& card) {
+    return card.value("toolType") == "fileChange" && card.value("item").toObject().value("file").isObject()
+        && card.value("scopeKey").toString().startsWith(QStringLiteral("[\"studio\","));
+}
+
+inline bool studioFileCompleted(const QJsonObject& card) {
+    return studioFileCard(card) && card.value("phase") == "completed" && !card.value("failed").toBool()
+        && card.value("item").toObject().value("exitCode").toInt() == 0;
+}
+
 // Missing facts stay absent. A zero duration or a successful exit is real
 // data, so use the same optional-aware formatting for all Creator sources.
 inline QString conversationExecutionSummary(std::optional<double> millis, std::optional<int> exitCode) {

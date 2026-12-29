@@ -1,7 +1,7 @@
 // 文件作用：桌面端共用界面；FilePreviewDialog 负责对话框呈现、确认交互和结果回传，本文件给出其声明。
 // 类型关系：FilePreviewDialog final : public QDialog；审阅时可据此追踪父类、接口或回调契约。
 // 对外边界：本文件给出 FilePreviewDialog 的类型和函数声明；参数、返回值和对象生命周期以此为准。
-// 公开入口：normalizeGitDiffHtmlForQt、parseFileIndex。
+// 公开入口：FilePreviewDialog。
 #pragma once
 
 #include <QDialog>
@@ -14,7 +14,6 @@
 class QFrame;
 class QLabel;
 class QTextBrowser;
-class QTreeWidget;
 class MarkdownView;
 
 // Markdown / HTML 附件的预览窗。
@@ -33,23 +32,7 @@ class FilePreviewDialog final : public QDialog {
 
 public:
     enum class ContentFormat { Html, Markdown };
-    // Git Diff 报告同时服务浏览器与 Qt 富文本。Qt 不支持媒体查询、CSS 自定义属性，
-    // 也会忽略部分现代布局属性；在进入 QTextDocument 前集中做一次兼容化，避免调用方
-    // 各自维护容易分家的替换规则。
-    static QString normalizeGitDiffHtmlForQt(QString html);
-
-    // Diff 报告顶部那份「变更文件」索引里的一行。
-    struct FileIndexEntry {
-        QString label;       // 仓库内相对路径（多仓库时带 <子模块>/ 前缀）
-        QString anchor;      // 文档内锚点 id，形如 f0
-        int additions = 0;
-        int deletions = 0;
-    };
-
-    // 从报告 HTML 里读出文件索引。不是 Diff 报告、或索引不存在时返回空列表。
-    static QList<FileIndexEntry> parseFileIndex(const QString& html);
-
-    // Markdown 保留原文交给共用 MarkdownView；HTML/Diff 保留富文本预览。
+    // Markdown 保留原文交给共用 MarkdownView；HTML 保留富文本预览。
     FilePreviewDialog(const QString& displayName, const QString& content, QWidget* parent = nullptr,
                       ContentFormat format = ContentFormat::Html);
 
@@ -71,15 +54,11 @@ private:
     void updateResize(const QPoint& globalPos);
     void applyResizeCursor(const QPoint& localPos);
     bool handlePanelMouseEvent(QEvent* event);
-    // 多文件 Diff 才建左栏：只有一个文件时列表是纯占地方。
-    QWidget* buildFileListPane(const QList<FileIndexEntry>& entries, QWidget* parent);
-
     QFrame* panel_ = nullptr;
     QWidget* header_ = nullptr;
     QLabel* title_ = nullptr;
     QTextBrowser* content_ = nullptr;
     MarkdownView* markdownView_ = nullptr;
-    QTreeWidget* fileList_ = nullptr;
     QString fullTitle_;
     QString markdownSource_;
     QPoint dragOffset_;
