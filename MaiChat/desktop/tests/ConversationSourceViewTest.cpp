@@ -135,6 +135,7 @@ private slots:
     void goalCommandsAreScopedToTheActiveThread();
     void localFileDrop_data();
     void localFileDrop();
+    void fileReferencesStayInLocalDraft_data();
     void fileReferencesStayInLocalDraft();
     void connectorFileTagKeepsPathOutOfEditor();
     void pastedReferencesKeepTheirOwnDraft();
@@ -1777,9 +1778,17 @@ void ConversationSourceViewTest::pastedReferencesKeepTheirOwnDraft() {
     QCOMPARE(editor->toPlainText(), QString("新草稿"));
 }
 
+void ConversationSourceViewTest::fileReferencesStayInLocalDraft_data() {
+    QTest::addColumn<QString>("name");
+    QTest::newRow("short") << QStringLiteral("a.db");
+    QTest::newRow("platform-font") << QStringLiteral("scheduled_tasks.db");
+    QTest::newRow("long") << QStringLiteral("scheduled_tasks_backup_2026_12_29_with_full_history.db");
+}
+
 void ConversationSourceViewTest::fileReferencesStayInLocalDraft() {
+    QFETCH(QString, name);
     QTemporaryDir folder;
-    QFile file(folder.filePath("scheduled_tasks.db"));
+    QFile file(folder.filePath(name));
     QVERIFY(file.open(QIODevice::WriteOnly));
     file.close();
     ConversationSourceView view;
@@ -1793,7 +1802,14 @@ void ConversationSourceViewTest::fileReferencesStayInLocalDraft() {
     QVERIFY(editor->toPlainText().isEmpty());
     auto* fileTag = view.findChild<QLabel*>("draftFileThumbnail");
     QVERIFY(fileTag && fileTag->isVisible());
-    QCOMPARE(fileTag->text(), QString("scheduled_tasks.db"));
+    // Only the painted label is width-limited. The same name can fit on
+    // Cocoa and be elided with the Windows offscreen font.
+    QCOMPARE(fileTag->accessibleName(), name);
+    QCOMPARE(fileTag->toolTip(), QDir::toNativeSeparators(QFileInfo(file).canonicalFilePath()).toHtmlEscaped());
+    const auto metrics = fileTag->fontMetrics();
+    QCOMPARE(fileTag->text(), metrics.elidedText(name, Qt::ElideMiddle, UiZoom::s(151)));
+    QVERIFY(fileTag->text().endsWith(".db"));
+    QVERIFY(metrics.horizontalAdvance(fileTag->text()) <= fileTag->contentsRect().width());
     auto* remove = fileTag->findChild<QPushButton*>("removeDraftFile");
     QVERIFY(remove);
     remove->click();
@@ -1823,7 +1839,7 @@ void ConversationSourceViewTest::fileReferencesStayInLocalDraft() {
     source->emitEvent(model);
     QTRY_COMPARE(source->commands.size(),1u);
     QCOMPARE(QString::fromStdString(std::get<MaiConversationSend>(source->commands.front().body).text),
-             QStringLiteral("工作区附件：scheduled_tasks.db"));
+             QStringLiteral("工作区附件：") + name);
 }
 
 void ConversationSourceViewTest::fileSelectionRejectsInvalidInput() {
