@@ -36,6 +36,20 @@ bool token(std::string_view value) {
     });
 }
 
+// Slash-separated project paths only. Never normalize an absolute or
+// traversing path into a plausible relative display label.
+bool relativePath(std::string_view path) {
+    if (path.empty() || path.front() == '/' || path.find_first_of(":\\") != path.npos ||
+        std::any_of(path.begin(),path.end(),[](unsigned char c){ return c < 32 || c == 127; })) return false;
+    for (;;) {
+        const auto end = path.find('/');
+        const auto component = path.substr(0,end);
+        if (component.empty() || component == "." || component == "..") return false;
+        if (end == path.npos) return true;
+        path.remove_prefix(end+1);
+    }
+}
+
 // Validate the common public subset once for both read and write. Rich tool
 // details, local files and provider-specific continuation data stay with owners.
 Json project(const std::string& session, const ConversationSnapshot& snapshot) {
@@ -65,6 +79,19 @@ Json project(const std::string& session, const ConversationSnapshot& snapshot) {
         if (!token(p.id) || !ids.insert(p.id).second || unsigned(p.kind) >= std::size(kinds) ||
             std::uint64_t(p.createdMillis) > maxInteger) return {};
         Json part = {{"id",p.id},{"kind",kinds[unsigned(p.kind)]},{"created",p.createdMillis}};
+        if (p.file) {
+            const auto& f = *p.file;
+            if (p.kind != Kind::Tool || p.toolName != "fileChange" || p.id.size() != 64 ||
+                p.id.find_first_not_of("0123456789abcdef") != std::string::npos || p.id != m.id ||
+                m.parts.size()!=1 || m.role!=Role::Assistant || m.turnId.empty() || m.quote ||
+                !snapshot.seq || snapshot.seq>1000000 || snapshot.active ||
+                p.toolState==State::Running || p.toolState==State::Pending ||
+                (f.action!="add" && f.action!="update" && f.action!="delete" && f.action!="rename") ||
+                !relativePath(f.path) || (f.oldPath && !relativePath(*f.oldPath)) ||
+                f.additions>maxInteger || f.deletions>maxInteger) return {};
+            part["file"]={{"path",f.path},{"action",f.action},{"additions",f.additions},{"deletions",f.deletions}};
+            if (f.oldPath) part["file"]["oldPath"]=*f.oldPath;
+        }
         if (p.kind == Kind::Text) {
             if (p.text.find('\0') != std::string::npos) return {};
             part["text"] = p.text;
@@ -141,6 +168,16 @@ std::optional<ConversationSnapshot> decode(const std::string& session, const Jso
         else if (p.kind == Kind::Tool) {
             value.at("tool").get_to(p.toolName);
             p.toolState = lookup<State>(states,value.at("state"));
+            if (value.contains("file")) {
+                const auto& f=value.at("file");
+                if (!f.at("additions").is_number_unsigned() || !f.at("deletions").is_number_unsigned()) return {};
+                auto& file=p.file.emplace();
+                f.at("path").get_to(file.path);
+                f.at("action").get_to(file.action);
+                f.at("additions").get_to(file.additions);
+                f.at("deletions").get_to(file.deletions);
+                if (f.contains("oldPath")) file.oldPath=f.at("oldPath").get<std::string>();
+            }
             if (value.contains("exitCode")) {
                 if (!value.at("exitCode").is_number_integer()) return {};
                 p.exitCode = value.at("exitCode").get<int>();

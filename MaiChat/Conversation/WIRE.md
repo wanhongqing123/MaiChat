@@ -74,7 +74,7 @@ IM / Multi-AI Code / MaiStudio / Codex 连接器 / CodexAgent / MaiAgent
 
 命令的公开类型统一为 commandExecution，来源在本地保留原工具名和详情读取键。declined 表示审批被拒绝，例如用户拒绝执行命令。canceled 表示取消或中断。error 表示失败，包括执行结束且退出码非零。审批拒绝和取消优先于附带的非零退出码。只凭状态未知、已投递或一轮空闲都不能推断执行成功。
 
-正文片段 kind 为 text，包含 text。工具片段 kind 为 tool，包含 tool、state 和可选的 durationMs、exitCode。state 使用 pending、running、completed、error、declined、canceled、unknown。时长为有限非负数，退出码为有符号 32 位整数。缺失的时长和退出码不能补零。image、audio、video、file 使用 remotePartId 和可选 durationMs。附件引用由宿主按当前授权解析，不能拿来直接打开文件或访问网络。
+正文片段 kind 为 text，包含 text。工具片段 kind 为 tool，包含 tool、state 和可选的 durationMs、exitCode。工作站单文件摘要另见 FC1。state 使用 pending、running、completed、error、declined、canceled、unknown。时长为有限非负数，退出码为有符号 32 位整数。缺失的时长和退出码不能补零。image、audio、video、file 使用 remotePartId 和可选 durationMs。附件引用由宿主按当前授权解析，不能拿来直接打开文件或访问网络。
 
 只接收 UTF-8 JSON 对象。上限为 8 MiB，各载体可以更小。ID 和工具名由 1 至 256 个 ASCII 字母、数字或 `_ - . : @` 组成，排除单独的点与双点。不能转发 local-image- 开头的附件引用。序号和时间戳不得超过 9007199254740991。字符串不含 NUL。拒绝重复键、未知字段、未知枚举、跨会话快照和不支持的版本。编码前过滤模型草稿、思考内容、原始工具参数与输出、本机路径以及导入记录。公开正文由来源明确指定，编码器不能识别正文中用户自行写入的敏感内容。
 
@@ -99,6 +99,19 @@ IM / Multi-AI Code / MaiStudio / Codex 连接器 / CodexAgent / MaiAgent
 工作站适配器将公开工具摘要交给现有只读工具卡。工作站新消息只接受上述 v1 展示步骤。发送端与接收端一起升级，不协商旧版，不发送第二份正文。多片文本的快照增加 `"fragment":{"index":1,"count":2}`，从 1 起编号，最多 256 片，同一步的 id 和 seq 不变。单片不带 fragment。旧的 state=commentary 格式退出收发路径。每个输入最多缓存 512 步，片段和已完成内容一起落盘，完整步骤只计一次未读。已存的聊天记录不删除。
 
 短 result、error、回执、审批通知、附件继续使用各自的工作站信封。它们有不同的业务语义。长答复以 final- 开头的稳定 ID 发送文本步骤，再由 end-final- 标记结束。收到结束标记后继续等待迟到正文。普通状态不渲染成正文。禁止把执行参数、命令原文、审批凭据或工具输出放入工作站公开步骤。
+
+### FC1 工作站单文件变更
+
+沿用 `maistudio.session` v1 的 progress 与 `messageVersion: 1`。一个已结束的助手步骤只对应一个文件，消息和片段共用 64 位小写十六进制 ID。同轮多文件分别分配稳定的 ID 和 seq。无 file 的旧工具按原规则读取。
+
+```json
+{"messageVersion":1,"sessionId":"owned","turnId":"input-1","id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","role":"assistant","seq":3,"created":0,"completed":0,"active":false,"parts":[{"kind":"tool","tool":"fileChange","id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","created":0,"state":"completed","file":{"path":"App/Login.swift","action":"update","additions":3,"deletions":1,"oldPath":"App/Old.swift"}}]}
+```
+
+- file 只含 path、action、additions、deletions 和可选 oldPath。路径用项目相对路径与正斜杠，不接受绝对路径、盘符、控制字符、空路径段、单点或双点路径段。文件名取 path 的最后一段。计数为非负安全整数。操作为 add、update、delete 或 rename。只有 completed 表示成功，拒绝、取消、失败及未知状态单独显示。
+- 手机发起的步骤绑定原输入。桌面发起的文件步骤沿用 `desktop-<uuid>`，仅允许同账号原授权内已发布的文件读取详情。历史行 kind 为 tool，text 为公开步骤 JSON。条目由 device、grant、session、turn、item 精确关联。工作站预存详情，客户端按需读取。所有路径仅用于展示，禁止据此打开磁盘、执行命令或恢复工程。
+- 详情沿用 detail 查询和 detail-reply。文件的 detail 只有 content 字符串和 truncated 布尔值，不能混入 command 或 output。查询成功响应与历史 extra.detail 均带 ok 为 true、上述五个标识和这两个字段。缺失时保留摘要并允许重试。add 为原文，delete 为旧原文，update 和 rename 使用 unified diff，改名同时展示新旧路径。
+- `mai_studio_merge` 生成 toolCard.item.file。沿用 `mai_studio_command_card` 验证并填入 item.content 和 item.truncated，保留公开摘要、状态及身份。折叠状态按消息独立管理。旧 `remote-im-diff-*.html` 作为普通附件展示，继续验证已有完整性信息。
 
 ## 各端如何接入
 
