@@ -6338,6 +6338,8 @@ void MainWindow::refreshMessages() {
     return;
   }
   applyIncrementalMessageUpdate(messages);
+  // A Studio receipt or progress hint can change without adding a message.
+  if (studioMode_) updateActivityBubble();
 }
 
 MainWindow::ApprovalDisplayState
@@ -6394,7 +6396,7 @@ void MainWindow::rebuildMessageList(const QString &peerId,
   renderedStatusById_.clear();
   renderedApprovalStateById_.clear();
   activityBubble_ = nullptr;
-  const RemoteIMActivitySignal activity = app_.activityForPeer(peerId);
+  const auto activity = studioMode_ ? studio_->activity() : app_.activityForPeer(peerId);
   renderedEmptyView_ = messages.isEmpty() && activity.activityId.isEmpty();
   // A short conversation still ends at the composer. Keep spare viewport
   // above its rows; the neutral empty-page illustration retains its own layout.
@@ -7202,15 +7204,25 @@ void MainWindow::continueEarlierMessages(const QString& peer, quint64 generation
 
 void MainWindow::updateActivityBubble() {
   const QString peerId = displayedPeer();
-  const RemoteIMActivitySignal activity = app_.activityForPeer(peerId);
+  const auto activity = studioMode_ ? studio_->activity() : app_.activityForPeer(peerId);
   const bool hasActivity = !activity.activityId.isEmpty();
   if (renderedEmptyView_) {
     if (hasActivity)
       rebuildMessageList(peerId, displayedMessages(peerId));
     return;
   }
+  // A Studio activity always belongs to an input row. Without either
+  // indicator there is no reason to project the entire timeline again.
+  if (studioMode_ && !hasActivity && !activityBubble_) return;
+  // Keep the same animation across unrelated Studio directory or message updates.
+  if (activityBubble_ && hasActivity && renderedActivity_.activityId == activity.activityId &&
+      renderedActivity_.kind == activity.kind && renderedActivity_.startedAtMs == activity.startedAtMs &&
+      renderedActivity_.taskStartedAtMs == activity.taskStartedAtMs)
+    return;
+  renderedActivity_ = activity;
   if (activityBubble_) {
     messageLayout_->removeWidget(activityBubble_);
+    activityBubble_->hide();
     activityBubble_->deleteLater();
     activityBubble_ = nullptr;
   }

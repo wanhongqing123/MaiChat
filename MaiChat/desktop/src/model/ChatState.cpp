@@ -4,6 +4,7 @@
 #include "model/ChatState.h"
 
 #include "model/ContactGroups.h"
+#include "model/MessageOrder.h"
 
 #include <QFileInfo>
 #include <QStringList>
@@ -652,15 +653,11 @@ bool ChatState::messageComesBefore(const QString& leftId, const QString& rightId
     const int leftIndex = messageIndexById_.value(leftId, -1);
     const int rightIndex = messageIndexById_.value(rightId, -1);
     if (leftIndex < 0 || rightIndex < 0) return leftIndex < rightIndex;
-    const RemoteIMMessage& left = messages_.at(leftIndex);
-    const RemoteIMMessage& right = messages_.at(rightIndex);
-    if (left.createdAtMillis != right.createdAtMillis) return left.createdAtMillis < right.createdAtMillis;
-    const bool leftHistory = databaseHistoryMessageIds_.contains(leftId);
-    const bool rightHistory = databaseHistoryMessageIds_.contains(rightId);
-    // A category before its local key keeps this comparator transitive when
-    // late pages and newly received live messages share the same timestamp.
-    if (leftHistory != rightHistory) return leftHistory;
-    return leftHistory ? leftId < rightId : leftIndex < rightIndex;
+    const auto order = [this](const QString& id, int index) {
+        return MessageOrder{messages_.at(index).createdAtMillis, index,
+                            databaseHistoryMessageIds_.contains(id) ? QStringView(id) : QStringView{}};
+    };
+    return order(leftId, leftIndex) < order(rightId, rightIndex);
 }
 
 void ChatState::rebuildMessageIndexes() {

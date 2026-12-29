@@ -574,6 +574,7 @@ private:
     int textWindowHeight_ = 0;
     QVBoxLayout* messageLayout_ = nullptr;
     QWidget* activityBubble_ = nullptr;
+    RemoteIMActivitySignal renderedActivity_;
     // 跟随最新期间覆盖分批排版的所有范围变化；用户离开底部即停止。
     QMetaObject::Connection messageScrollToBottomConn_;
     bool followingMessageBottom_ = false;

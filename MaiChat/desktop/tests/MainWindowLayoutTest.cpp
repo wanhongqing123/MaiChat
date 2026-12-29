@@ -334,6 +334,7 @@ private slots:
     void studioDirectoryHeaderShowsDeviceAndSyncState();
     void studioPublicHistory();
     void studioChatHistory();
+    void studioInterleavesTurnsByMessageTime();
     void studioMaiIMUsesInstalledRouteAndAck();
     void ordinaryImDividersUseTheCommonRowPolicy();
     void imAttachmentDividerSpacing_data();
@@ -740,6 +741,31 @@ void MainWindowLayoutTest::studioMaiIMUsesInstalledRouteAndAck() {
     QCOMPARE(studio.selected(),beforeKey);
     QCOMPARE(studio.title(),QStringLiteral("New project"));
     QCOMPARE(studio.messages().size(),1);
+    QVERIFY(!studio.activity().active);
+    // Exercise the real MaiIM listener with a phone projection, including
+    // the conversation header that MaiStudio attaches to each activity.
+    const auto deliver = [&](QString eventId, QString kind, QString text, QString state) {
+        QJsonObject header{{"ns","mai.conversation"},{"v",1},{"kind",kind=="progress"?"activity":kind},
+                           {"id",eventId},{"turnId","early"},{"sessionId",roomID},{"state",state}};
+        QJsonObject packet{{"ns","maistudio.session"},{"v",1},{"id",eventId},{"kind",kind},
+                           {"from",newRoom},{"to",ownerAddress},{"replyTo","early"},
+                           {"text",text},{"conversation",header}};
+        return QJsonObject{{"id",eventId},{"sender","ms_owned"},{"source_grant","v1"},{"frame",packet}};
+    };
+    incoming={deliver("live","progress",R"({"state":"running"})","running")};
+    QTRY_COMPARE_WITH_TIMEOUT(acked,17,8000);
+    QCOMPARE(studio.activity().kind,RemoteIMActivityKind::MachineWorking);
+    QCOMPARE(studio.activity().activityId,QStringLiteral("early"));
+    QCOMPARE(studio.activity().taskStartedAtMs,studio.messages().first().createdAtMillis);
+    const auto started=studio.activity().startedAtMs;
+    incoming={deliver("repeat","progress",R"({"state":"running"})","running")};
+    QTRY_COMPARE_WITH_TIMEOUT(acked,18,8000);
+    QCOMPARE(studio.activity().startedAtMs,started);
+    incoming={deliver("failed","error","failed","error"),
+              deliver("late","progress",R"({"state":"running"})","running")};
+    QTRY_COMPARE_WITH_TIMEOUT(acked,20,8000);
+    QVERIFY(!studio.activity().active);
+    QCOMPARE(studio.messages().size(),2);
     QVERIFY(legacy.last.isEmpty());
 }
 
@@ -845,6 +871,51 @@ void MainWindowLayoutTest::studioChatHistory() {
     studio.configure(owner,human,{});
     QTRY_COMPARE(reads,3);
     QVERIFY(studio.recent().isEmpty());
+}
+
+void MainWindowLayoutTest::studioInterleavesTurnsByMessageTime() {
+    // The user sent follow-ups at 12:19, 12:20 and 12:22 while an older
+    // turn was still running. Server history is grouped by turn and sequence.
+    StudioFixture client;
+    StudioSessions studio(client);
+    const QJsonObject source{{"deviceId","pc"},{"imUserId","ms_host"},{"grantId","current"},
+                             {"deviceName","Office"},{"platform","mac"}};
+    QJsonArray rows;
+    const auto add = [&](QString turn, int position, int seq, int minute, QString text) {
+        auto row=source;
+        row["session"]="room";
+        row["turnId"]=turn;
+        row["position"]=position;
+        row["seq"]=seq;
+        row["itemId"]=turn+"-"+QString::number(seq);
+        row["kind"]=seq ? "message" : "input";
+        row["text"]=text;
+        row["expires"]=2000000;
+        row["created"]=minute*60000;
+        rows.append(row);
+    };
+    add("first",1,0,18,"original");
+    add("first",1,2,25,"latest reply");
+    add("first",1,1,24,"earlier reply");
+    add("second",2,0,19,"follow-up 1");
+    add("third",3,0,20,"follow-up 2");
+    add("fourth",4,0,22,"follow-up 3");
+    studio.setRelay([&](QString path,QJsonObject,auto done) {
+        if (path!="history") return;
+        done(200,{{"ownerId","fixture"},{"human","phone"},{"sources",QJsonArray{source}},
+                  {"rows",rows},{"now",1600000},{"next",6}});
+    });
+    studio.configure("fixture","phone",{});
+    QTRY_COMPARE(studio.recent().size(),1);
+    const auto recent=studio.recent().first();
+    QVERIFY(studio.select(recent.key,recent.device));
+    QStringList texts;
+    for (const auto& message : studio.messages()) texts.append(message.text);
+    QCOMPARE(texts,QStringList({"original","follow-up 1","follow-up 2","follow-up 3","earlier reply","latest reply"}));
+    QCOMPARE(recent.time,25*60000);
+    QCOMPARE(recent.preview,QStringLiteral("latest reply"));
+    QCOMPARE(studio.entries().first().detail,recent.preview);
+    QVERIFY(!studio.activity().active);
 }
 
 void MainWindowLayoutTest::studioPublicHistory() {
@@ -1324,6 +1395,8 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
             publicText("two",3,"存。",2);
             progress(R"({"state":"item","kind":"command","text":"hidden"})");
             QCOMPARE(studio->messages().size(),2);
+            // Keep the independent recording strictly earlier than this reply.
+            QTRY_VERIFY(QDateTime::currentMSecsSinceEpoch() > audio.createdAtMillis);
             fixture->receive("result","fixture","处理结果",request,"ms_win","win1");
             publicText("two",3,"检查缓",1);
             publicText("one",1,"只读检查。");
@@ -1335,16 +1408,17 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
             progress(tool);
             const auto projected=studio->messages();
             QCOMPARE(projected.size(),6);
-            QCOMPARE(projected[1].text,QStringLiteral("只读检查。"));
-            QVERIFY(projected[2].hasToolCard);
-            QCOMPARE(projected[2].toolCardPresentation->toolName,QStringLiteral("Shell"));
-            QCOMPARE(projected[3].text,QStringLiteral("检查缓存。"));
+            QVERIFY(projected[1].hasVoice);
+            QCOMPARE(projected[2].text,QStringLiteral("只读检查。"));
+            QVERIFY(projected[3].hasToolCard);
+            QCOMPARE(projected[3].toolCardPresentation->toolName,QStringLiteral("Shell"));
+            QCOMPARE(projected[4].text,QStringLiteral("检查缓存。"));
             QCOMPARE(projected.last().text,QStringLiteral("处理结果"));
             QTest::qWait(150);
             if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/commentary.png"));
             // Duration is metadata, not a shell command. A single identified
             // step still uses the same collapsed run and detail row as IM.
-            const auto prepared=projected[2].toolCardPresentation;
+            const auto prepared=projected[3].toolCardPresentation;
             QVERIFY(prepared->fields.value("input").isEmpty());
             QCOMPARE(prepared->detailSummary,QStringLiteral("0.05 秒"));
             auto* summary=window.findChild<QPushButton*>("remoteImToolGroupSummary");
@@ -1433,6 +1507,25 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
             send->click();
             QCOMPARE(fixture->last["text"].toString(),original);
             QCOMPARE(studio->messages().last().text,original);
+            // A live step for an older request must not jump over a follow-up.
+            const auto first = fixture->last["id"].toString();
+            editor->setPlainText("补充要求");
+            send->click();
+            const auto followUp = studio->messages().last();
+            QTRY_VERIFY(QDateTime::currentMSecsSinceEpoch() > followUp.createdAtMillis);
+            MaiConversationMessage late;
+            late.id="interleaved";
+            late.turnId=first.toStdString();
+            late.parts.push_back({late.id,MaiConversationPartKind::Text,"补充要求后的进度"});
+            const auto step=QString::fromStdString(MaiConversation::EncodeConversation("fixture",{late,false,1}));
+            fixture->receive("progress","fixture",step,first,"ms_win","win1");
+            const auto live = studio->messages();
+            QCOMPARE(live.at(live.size()-2).id,followUp.id);
+            QCOMPARE(live.last().text,QStringLiteral("补充要求后的进度"));
+            if (!capture.isEmpty()) {
+                QTest::qWait(250);
+                QVERIFY(window.grab().save(capture+"/studio-interleaved.png"));
+            }
             click("messagesNavButton");
             QCOMPARE(menu->actions().size(), definitions.size());
             status->trigger();
@@ -1446,10 +1539,22 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         QCOMPARE(fixture->last["from"].toObject().value("session").toString(),QStringLiteral("inbox"));
         const auto id=fixture->last["id"].toString();
         QCOMPARE(fixture->last["text"].toString(),QStringLiteral("整理本周进度，列出两个重点。"));
+        // Studio progress must update the ordinary trailing IM indicator even
+        // when no message was appended. A submission alone is not a receipt.
+        const auto activity = [&]() -> QLabel* {
+            for (auto* label : window.findChildren<QLabel*>("remoteImActivityBubble"))
+                if (label->isVisible()) return label;
+            return nullptr;
+        };
+        QVERIFY(!activity());
         fixture->receive("receipt","fixture","已收到",id);
+        shot("studio-receipt");
+        QVERIFY(activity() && activity()->text().startsWith("正在执行"));
+        QVERIFY(activity()->text().contains("任务总耗时"));
         // These are display hints, never part of the user's Markdown or copy text.
         fixture->receive("progress","fixture",R"({"state":"approval"})",id);
         shot("approval");
+        QVERIFY(activity() && activity()->text().startsWith("等待确认"));
         QCOMPARE(studio->messages().first().text, QStringLiteral("整理本周进度，列出两个重点。"));
         auto* sentBody=window.findChild<MarkdownLabel*>("messageMarkdownView");
         QVERIFY(sentBody);
@@ -1457,6 +1562,16 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         fixture->receive("progress","fixture",R"({"state":"question"})",id);
         QCOMPARE(studio->messages().first().text,fixture->last["text"].toString());
         fixture->receive("progress","fixture",R"({"state":"running"})",id);
+        QTRY_VERIFY(activity() && activity()->text().startsWith("正在执行"));
+        QTest::qWait(1100);
+        fixture->receive("progress","fixture",R"({"state":"item","kind":"tool"})",id);
+        shot("studio-tool");
+        QVERIFY(activity() && activity()->text().startsWith("正在使用工具"));
+        QVERIFY(!activity()->text().endsWith("任务总耗时0秒"));
+        fixture->receive("progress","fixture",R"({"state":"running"})",id);
+        shot("studio-running");
+        QVERIFY(activity() && activity()->text().startsWith("正在执行"));
+        QVERIFY(!activity()->text().endsWith("任务总耗时0秒"));
         QCOMPARE(studio->messages().first().text, QStringLiteral("整理本周进度，列出两个重点。"));
         fixture->receive("result","fixture","手机回包","phone-only");
         fixture->receive("result","fixture","冒用身份",id,"untrusted");
@@ -1464,6 +1579,10 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         fixture->receive("result","fixture","串设备",id,"ms_win","win1");
         QCOMPARE(studio->messages().size(),1);
         editor->setPlainText("A 草稿");
+        choose("other");
+        QTRY_VERIFY(!activity());
+        choose("fixture");
+        QTRY_VERIFY(activity() && activity()->text().startsWith("正在执行"));
         choose("other");
         QVERIFY(editor->toPlainText().isEmpty());
         editor->setPlainText("B 草稿");
@@ -1476,6 +1595,7 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         QCOMPARE(editor->toPlainText(),"A 草稿");
         QCOMPARE(studio->messages().first().text, QStringLiteral("整理本周进度，列出两个重点。"));
         shot("chat");
+        QVERIFY(!activity());
         fixture->receive("attachment","fixture","产品示意图",id,"ms_mac","mac1",imagePath,"image");
         fixture->receive("attachment","fixture","本周交付文件",{},"ms_mac","mac1",path);
         QCOMPARE(studio->messages().size(),4);

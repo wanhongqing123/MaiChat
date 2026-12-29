@@ -2,6 +2,7 @@
 #include "../../../SessionIM/MaiStudioConversation.h"
 #include "../../../Conversation/MaiRemoteEvent.h"
 #include "app/StudioSessions.h"
+#include "model/MessageOrder.h"
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
@@ -19,6 +20,7 @@
 #include "im/RemoteChatMedia.h"
 #include <QUuid>
 #include <algorithm>
+#include <limits>
 #include <utility>
 
 namespace {
@@ -39,13 +41,64 @@ int voiceDuration(const QJsonObject& file) {
 }
 
 QString previewText(const QJsonObject& row) {
-    if (!row["commentaryPreview"].toString().isEmpty())
-        return row["commentaryPreview"].toString().simplified().left(160);
     const auto file = row["attachment"].toObject();
     if (voiceDuration(file)) return QObject::tr("[语音]");
     if (file["kind"] == "image") return QObject::tr("[图片]");
     if (!file.isEmpty()) return QObject::tr("[文件] ") + file["name"].toString();
     return row["text"].toString().left(160).simplified();
+}
+
+// Input IDs bind steps to their request for storage and deduplication.
+// Once projected, each completed step has its own position in the IM timeline.
+struct StudioLine {
+    MessageOrder order;
+    QJsonObject row;
+    QJsonObject step;
+
+    bool operator<(const StudioLine& other) const { return order < other.order; }
+    QString preview() const {
+        return step.isEmpty() ? previewText(row) : step["text"].toString().simplified().left(160);
+    }
+};
+
+QList<StudioLine> timeline(const QJsonArray& rows) {
+    QHash<QString, qint64> ends;
+    for (const auto& value : rows) {
+        const auto row = value.toObject();
+        if (row.contains("replyTo") && !row.contains("attachment"))
+            ends.insert(row["replyTo"].toString(), row["time"].toInteger());
+    }
+    QList<StudioLine> lines;
+    lines.reserve(rows.size());
+    for (const auto& value : rows) {
+        const auto row = value.toObject();
+        const auto start = row["time"].toInteger();
+        lines.append({{start, lines.size()}, row, {}});
+        if (!row["out"].toBool()) continue;
+        const auto end = ends.value(row["id"].toString(), std::numeric_limits<qint64>::max());
+        // Match StudioInbox on iOS. Keep protocol sequence within a turn
+        // even if a missing fragment arrived after its final answer.
+        const auto first = lines.size();
+        QList<qint64> times;
+        for (const auto& part : row["commentary"].toArray()) {
+            const auto step = part.toObject();
+            if (!step["text"].isString()) continue;
+            times.append(qMax(start, qMin(end, step["time"].toInteger(start))));
+            lines.append({{start, lines.size()}, row, step});
+        }
+        std::sort(times.begin(), times.end());
+        for (qsizetype i = 0; i < times.size(); ++i) lines[first + i].order.time = times.at(i);
+        if (row["waitingForLongResult"].toBool()) {
+            const auto time = row["resultTime"].toInteger(times.isEmpty() ? start : times.last());
+            lines.append({{time, lines.size()}, row, {{"text",QObject::tr("正在接收长答复…")}}});
+        }
+    }
+    return lines;
+}
+
+StudioLine latestLine(const QJsonArray& rows) {
+    const auto lines = timeline(rows);
+    return *std::max_element(lines.cbegin(), lines.cend());
 }
 
 QString digest(const QString& text) {
@@ -114,6 +167,7 @@ void StudioSessions::configure(QString owner, QString human, Loader loader) {
     titleRefreshQueued_ = false;
     devices_.clear();
     rooms_.clear();
+    activities_.clear();
     downloading_.clear();
     device_.clear();
     selected_.clear();
@@ -151,6 +205,7 @@ bool StudioSessions::applyTitles(const QString& dev, const QMap<QString,QString>
     for (auto it = rooms_.begin(); it != rooms_.end(); ++it) {
         if (it.value()["device"] == dev && !entries.contains(it.value()["session"].toString())) {
             if (it.value()["archived"].toBool()) continue;
+            activities_.remove(it.key());
             it.value()["archived"] = true;
             it.value()["unread"] = 0;
             if (!persist(it.key())) saved = false;
@@ -438,7 +493,6 @@ void StudioSessions::projectHistory() {
                 entry["time"]=r["created"];
                 entries.append(entry);
                 input["commentary"]=entries;
-                input["commentaryPreview"]=entry["text"];
                 rows[index]=input;
                 room["rows"]=rows;
                 continue;
@@ -446,6 +500,8 @@ void StudioSessions::projectHistory() {
             if (kind!="result" && kind!="error" && kind!="attachment") continue;
             row["id"]=item;
             row["replyTo"]=turn;
+            // History can recover a missed final, but never starts a spinner.
+            if (kind=="result" || kind=="error") row["terminal"]=true;
         }
         if (r.contains("attachment")) {
             if (r.contains("path")) {
@@ -566,6 +622,8 @@ void StudioSessions::updateRoster(const WorkstationChannel::Roster& fresh, const
     for (const auto& id : pending_.keys())
         if (retired(id)) pending_.remove(id);
     legacyCatalogs_.removeIf(retired);
+    for (const auto& room : activities_.keys())
+        if (retired(rooms_.value(room)["device"].toString())) activities_.remove(room);
     const auto previous = devices_;
     devices_ = error.isEmpty() ? fresh : WorkstationChannel::Roster{};
     for (const auto& id : snapshots_.keys()) {
@@ -734,7 +792,7 @@ QList<StudioSessions::Item> StudioSessions::entries() const {
                              : !r["draft"].toObject().isEmpty() ? tr("[草稿]")
                              : rows.isEmpty()
                                  ? QString()
-                                 : previewText(rows.last().toObject()).left(54);
+                                 : latestLine(rows).preview().left(54);
         result.append({it.key(), r["session"].toString(), displayTitle(r), preview, r["unread"].toInt()});
     }
     std::sort(result.begin(), result.end(),
@@ -753,11 +811,11 @@ QList<StudioSessions::Recent> StudioSessions::recent() const {
         const auto rows = room["rows"].toArray();
         if (!available.contains(id) || rows.isEmpty() || room["archived"].toBool()) continue;
         const auto& device = available[id];
-        const auto last = rows.last().toObject();
+        const auto last = latestLine(rows);
         const auto name = devices_.value(id).name;
         result.append({id, it.key(), displayTitle(room) + " · " + (name.isEmpty() ? device.platform : name),
-                       previewText(last), device.platform, device.avatarNumber, room["unread"].toInt(),
-                       last["time"].toInteger()});
+                       last.preview(), device.platform, device.avatarNumber, room["unread"].toInt(),
+                       last.order.time});
     }
     return result;
 }
@@ -903,14 +961,40 @@ void StudioSessions::completed(const QString& k, const QString& id, Submission s
     commitRows(k, rows, false);
 }
 
+RemoteIMActivitySignal StudioSessions::activity() const {
+    const auto room = rooms_.value(selected_);
+    if (room["archived"].toBool() || !active(room["device"].toString())) return {};
+    const auto live = activities_.value(selected_);
+    if (live.isEmpty()) return {};
+    // Prefer the latest active input, even when another turn reports a late
+    // step. An attachment or a public commentary does not finish its turn.
+    QSet<QString> finished;
+    for (const auto& entry : publicRooms_.value(selected_)["rows"].toArray()) {
+        const auto row = entry.toObject();
+        if (row["terminal"].toBool()) finished.insert(row["replyTo"].toString());
+    }
+    const auto rows = room["rows"].toArray();
+    for (auto i = rows.size(); i > 0; --i) {
+        const auto row = rows.at(i - 1).toObject();
+        if (!row["out"].toBool()) continue;
+        const auto it = live.constFind(row["id"].toString());
+        if (it != live.cend() && !finished.contains(it.key())) return it.value();
+    }
+    return {};
+}
+
 QList<RemoteIMMessage> StudioSessions::messages() const {
     QList<RemoteIMMessage> result;
     // Receipts and progress belong to the turn, never to the user's body.
     // Carry delivery state separately for the shared IM renderer.
-    for (const auto& entry : displayRooms().value(selected_)["rows"].toArray()) {
-        const auto r = entry.toObject();
+    auto lines = timeline(displayRooms().value(selected_)["rows"].toArray());
+    std::sort(lines.begin(), lines.end());
+    result.reserve(lines.size());
+    for (const auto& line : std::as_const(lines)) {
+        const auto& r = line.row;
+        const auto& step = line.step;
         RemoteIMMessage m;
-        const bool out = r["out"].toBool();
+        const bool out = step.isEmpty() && r["out"].toBool();
         m.id = "studio/" + selected_ + (out ? "/out/" : "/in/") + r["id"].toString();
         m.fromUserId = out ? human_ : selected_;
         m.toUserId = out ? selected_ : human_;
@@ -920,8 +1004,28 @@ QList<RemoteIMMessage> StudioSessions::messages() const {
                    : r["status"] == "unknown" ? RemoteIMMessageStatus::Pending
                                              : RemoteIMMessageStatus::Sent;
         m.origin = out ? RemoteIMMessageOrigin::Human : RemoteIMMessageOrigin::Machine;
+        m.createdAtMillis = line.order.time;
+        if (!step.isEmpty()) {
+            const auto itemId = step["itemId"].toString();
+            m.id = "studio/" + selected_ + "/out/" + r["id"].toString() +
+                   (itemId.isEmpty() ? "/pending" : "/commentary/" + itemId);
+            m.text = step["text"].toString();
+            m.toolCardJson = r["receivedCards"].toObject()[itemId].toString(step["toolCard"].toString());
+            if (!m.toolCardJson.isEmpty()) {
+                m.toolCardPresentation = prepareRemoteIMToolCardPresentation(m.toolCardJson);
+                m.hasToolCard = bool(m.toolCardPresentation);
+                if (m.hasToolCard) {
+                    // Preserve the canonical identity of restored IM tool cards.
+                    const auto card = m.toolCardPresentation->card;
+                    if (card["peerId"] == selected_ && card["itemId"] == itemId &&
+                        !card["cardKey"].toString().isEmpty())
+                        m.id = card["cardKey"].toString();
+                }
+            }
+            result.append(m);
+            continue;
+        }
         m.text = r["text"].toString();
-        m.createdAtMillis = r["time"].toInteger();
         const auto file = r["attachment"].toObject();
         const auto path = r["path"].toString();
         if (const int seconds = voiceDuration(file)) {
@@ -939,51 +1043,7 @@ QList<RemoteIMMessage> StudioSessions::messages() const {
                       file["size"].toInteger()};
         }
         result.append(m);
-        if (out) {
-            // Commentary is not a terminal reply. Order by the sender's
-            // sequence even if parts arrived after the final answer.
-            for (const auto& value:r["commentary"].toArray()) {
-                const auto item=value.toObject();
-                if (!item["text"].isString()) continue;
-                RemoteIMMessage partial;
-                partial.id=m.id+"/commentary/"+item["itemId"].toString();
-                partial.fromUserId=selected_;
-                partial.toUserId=human_;
-                partial.direction=RemoteIMMessageDirection::Incoming;
-                partial.status=RemoteIMMessageStatus::Received;
-                partial.origin=RemoteIMMessageOrigin::Machine;
-                partial.createdAtMillis=item["time"].toInteger(m.createdAtMillis);
-                partial.text=item["text"].toString();
-                // Only validated public summaries use the ordinary IM tool renderer.
-                partial.toolCardJson=r["receivedCards"].toObject()[item["itemId"].toString()]
-                    .toString(item["toolCard"].toString());
-                if (!partial.toolCardJson.isEmpty()) {
-                    partial.toolCardPresentation=prepareRemoteIMToolCardPresentation(partial.toolCardJson);
-                    partial.hasToolCard=bool(partial.toolCardPresentation);
-                    // Use the canonical card key for the IM identity check, including
-                    // restored rows whose old local display ID was a commentary key.
-                    if (partial.hasToolCard) {
-                        const auto card = partial.toolCardPresentation->card;
-                        if (card["peerId"] == selected_ && card["itemId"] == item["itemId"] &&
-                            !card["cardKey"].toString().isEmpty())
-                            partial.id = card["cardKey"].toString();
-                    }
-                }
-                result.append(partial);
-            }
-            if (r["waitingForLongResult"].toBool()) {
-                RemoteIMMessage pending;
-                pending.id=m.id+"/pending";
-                pending.fromUserId=selected_;
-                pending.toUserId=human_;
-                pending.direction=RemoteIMMessageDirection::Incoming;
-                pending.status=RemoteIMMessageStatus::Received;
-                pending.origin=RemoteIMMessageOrigin::Machine;
-                pending.createdAtMillis=m.createdAtMillis;
-                pending.text=tr("正在接收长答复…");
-                result.append(pending);
-            }
-        }
+
     }
     return result;
 }
@@ -1136,7 +1196,6 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
         mai_studio_merge_free(raw);
         auto entries=step["entries"].toArray();
         const auto complete=step["completed"].toString();
-        QString preview;
         QJsonObject command;
         for (int n=0;n<entries.size();++n) {
             auto entry=entries.at(n).toObject();
@@ -1146,10 +1205,8 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
                 entries[n]=entry;
                 if (request["longResultId"]==complete) request["waitingForLongResult"]=false;
             }
-            if (entry["text"].isString()) preview=entry["text"].toString();
         }
         request["commentary"]=entries;
-        request["commentaryPreview"]=preview;
         rows[index]=request;
         if (!commitRows(k,rows,!complete.isEmpty())) return Outcome::Retry;
         if (command["toolType"]=="commandExecution")
@@ -1162,11 +1219,16 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
     const bool terminal = kind == "result" || kind == "error";
     if (terminal) {
         request["status"] = kind;
+        if (auto it = activities_.find(k); it != activities_.end()) {
+            it->remove(reply);
+            if (it->isEmpty()) activities_.erase(it);
+        }
         static const QRegularExpression marker(R"(^end-final-[0-9a-f]{64}\z)");
         if (kind=="result" && marker.match(id).hasMatch() && text=="已完成（长答复见分段消息）") {
             const auto longId=id.mid(4);
             request["longResultId"]=longId;
             request["waitingForLongResult"]=true;
+            request["resultTime"]=incoming["time"];
             for (const auto& part:request["commentary"].toArray()) {
                 const auto entry=part.toObject();
                 if (entry["itemId"]==longId && entry["text"].isString()) request["waitingForLongResult"]=false;
@@ -1181,12 +1243,29 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
             return Outcome::Stored;
         request["status"] = kind;
     } else if (kind == "progress") {
-        const auto state = QJsonDocument::fromJson(text.toUtf8()).object()["state"].toString();
+        const auto state = progress["state"].toString();
         if (!QStringList{"running", "item", "approval", "question"}.contains(state))
             return Outcome::Stored;
         request["status"] = state;
     } else
         return Outcome::Stored;
+    if (!terminal) {
+        // The Studio protocol sends transitions, not recurring IM heartbeats.
+        // Repeated hints keep both clocks. Only the phase changes on tool use.
+        const auto state = request["status"].toString();
+        auto phase = RemoteIMActivityKind::MachineWorking;
+        if (state == "approval" || state == "question")
+            phase = RemoteIMActivityKind::MachineWaiting;
+        else if (state == "item" && QStringList{"command", "diff", "tool"}.contains(progress["kind"].toString()))
+            phase = RemoteIMActivityKind::MachineTool;
+        auto& signal = activities_[k][reply];
+        if (!signal.active || signal.kind != phase || previous != state)
+            signal.startedAtMs = now();
+        signal.activityId = reply;
+        signal.kind = phase;
+        signal.active = true;
+        signal.taskStartedAtMs = request["time"].toInteger();
+    }
     request["lastEvent"] = id;
     rows[index] = request;
     return commitRows(k, rows, terminal) ? Outcome::Stored : Outcome::Retry;

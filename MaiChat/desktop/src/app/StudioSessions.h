@@ -1,12 +1,11 @@
 #pragma once
 #include "app/WorkstationChannel.h"
+#include "im/RemoteIMClient.h"
 #include "model/RemoteIMMessage.h"
 #include <QJsonObject>
 #include <QMap>
 #include <QSet>
 #include <memory>
-
-class RemoteIMClient;
 
 // Each authorized installation is a managed friend. Its conversations keep
 // separate identities and must not enter the ordinary one-to-one IM store.
@@ -33,6 +32,7 @@ class StudioSessions final : public QObject {
     QString currentDevice() const { return device_; }
     QString title() const;
     QList<RemoteIMMessage> messages() const;
+    RemoteIMActivitySignal activity() const;
     struct Item {
         QString key, sessionId, title, detail;
         int unread = 0;
@@ -103,6 +103,9 @@ class StudioSessions final : public QObject {
     // Legacy list/end replies are reusable until a change or grant rotation.
     QSet<QString> legacyCatalogs_;
     QMap<QString, QJsonObject> rooms_;
+    // Only live acknowledgements drive the spinner. History and restored
+    // rows may contain old progress but cannot establish a running task.
+    QMap<QString, QMap<QString, RemoteIMActivitySignal>> activities_;
     QSet<QString> downloading_;
     quint64 generation_ = 0;
     bool reading_ = false;
