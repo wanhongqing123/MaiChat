@@ -356,6 +356,8 @@ private slots:
     void remoteImToolCommandsGroupAndCollapseByDefault();
     void remoteImSingleToolSummaryAndThreeDetailFields();
     void studioFileCards();
+    void studioFileArchive_data();
+    void studioFileArchive();
     void studioAttachmentsStaySeparateFromChanges();
     void editedFilesUseOneReadOnlyProjection();
     void remoteImToolGroupRetainsDisclosureAcrossIncrementalUpdates();
@@ -1158,7 +1160,8 @@ namespace {
         void subscribe(Changed r, Receiver cb) override { roster = r; receive = cb; }
         void setRelay(Relay) override {}
         void configure(QString, QString, Loader) override {}
-        void refresh() override { roster({{"pc", {"PC", "im-pc", "windows", 4102444800000LL, "grant"}}}, {}); }
+        Roster devices{{"pc", {"PC", "im-pc", "windows", 4102444800000LL, "grant"}}};
+        void refresh() override { roster(devices, {}); }
         QJsonObject sent;
         bool defer = false;
         int sentCount = 0;
@@ -1170,6 +1173,135 @@ namespace {
             else done(Submission::Accepted);
         }
     };
+}
+
+void MainWindowLayoutTest::studioFileArchive_data() {
+    QTest::addColumn<bool>("fromWire");
+    QTest::newRow("presentation") << false;
+    QTest::newRow("history") << true;
+}
+
+// A test-account capture is supplied externally. Keep the presentation
+// contract separate from the real history and shared protocol acceptance.
+void MainWindowLayoutTest::studioFileArchive() {
+    QFETCH(bool,fromWire);
+    QFile capture(qEnvironmentVariable("MAICHAT_FC1_HISTORY"));
+    if (capture.fileName().isEmpty()) QSKIP("Optional FC1 archive");
+    QVERIFY(capture.open(QIODevice::ReadOnly));
+    const auto archive=QJsonDocument::fromJson(capture.readAll()).object();
+    const auto rows=archive["rows"].toArray();
+    QCOMPARE(rows.size(),5);
+    const auto first=rows.first().toObject();
+    auto channel=std::make_unique<AttachmentTestChannel>();
+    channel->devices={{first["deviceId"].toString(),{"PC",first["imUserId"].toString(),"windows",
+                       4102444800000LL,first["grantId"].toString()}}};
+    StudioSessions studio(std::move(channel));
+    QList<RemoteIMMessage> messages;
+    if (fromWire) {
+        studio.setRelay([&](QString operation,QJsonObject,auto done) {
+            if (operation=="history") done(200,archive);
+            else done(404,{});
+        });
+        studio.configure(archive["ownerId"].toString(),archive["human"].toString(),{});
+        studio.refresh();
+        QTRY_COMPARE(studio.recent().size(),1);
+        auto recent=studio.recent().first();
+        QVERIFY(studio.select(recent.key,recent.device));
+        messages=studio.messages();
+        QCOMPARE(messages.size(),rows.size());
+    }
+    QWidget page;
+    auto* layout=new QVBoxLayout(&page);
+    QList<RemoteIMToolCardWidget*> cards;
+    QSet<QString> actions;
+    for (int i=0;i<rows.size();++i) {
+        const auto row=rows.at(i).toObject();
+        if (row["kind"]=="input") {
+            if (fromWire) QVERIFY(!messages.at(i).hasToolCard && messages.at(i).direction==RemoteIMMessageDirection::Outgoing);
+            continue;
+        }
+        const auto parts=QJsonDocument::fromJson(row["text"].toString().toUtf8()).object()["parts"].toArray();
+        QCOMPARE(parts.size(),1);
+        const auto part=parts.first().toObject(), file=part["file"].toObject(), detail=row["detail"].toObject();
+        QVERIFY(part["tool"]=="fileChange" && part["state"]=="completed");
+        const auto id=row["itemId"].toString();
+        QJsonObject item{{"file",file},{"content",detail["content"]},{"truncated",detail["truncated"]}};
+        QJsonObject card{{"scopeKey","[\"studio\",\"pc\",\"room\"]"},{"toolType","fileChange"},
+                         {"phase","completed"},{"itemId",id},{"item",item}};
+        if (fromWire) {
+            QVERIFY(messages.at(i).hasToolCard);
+            card=messages.at(i).toolCardPresentation->card;
+            const auto received=card["item"].toObject();
+            QVERIFY(card["itemId"]==id && card["turnId"]==row["turnId"]);
+            QVERIFY(received["file"]==file && received["content"]==detail["content"]
+                    && received["truncated"]==detail["truncated"]);
+        }
+        QVERIFY(studioFileCompleted(card));
+        actions.insert(file["action"].toString());
+        auto* widget=new RemoteIMToolCardWidget(id,&page);
+        widget->setPreparedCard(prepareRemoteIMToolCardPresentation(
+            QString::fromUtf8(QJsonDocument(card).toJson(QJsonDocument::Compact))));
+        layout->addWidget(widget);
+        cards.append(widget);
+    }
+    QCOMPARE(actions,QSet<QString>({"add","update","rename","delete"}));
+    layout->addStretch();
+    page.resize(520,760);
+    page.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&page));
+    for (auto* widget:cards) {
+        QVERIFY(!widget->isExpanded());
+        QTest::mouseClick(widget->disclosureButton(),Qt::LeftButton);
+    }
+    for (auto* widget:cards) {
+        QVERIFY(widget->isExpanded());
+        auto* code=widget->findChild<QPlainTextEdit*>();
+        QVERIFY(code && code->isReadOnly() && !code->toPlainText().isEmpty());
+    }
+    const auto dir=qEnvironmentVariable("MAICHAT_STUDIO_CAPTURE");
+    QTest::qWait(80);
+    if (!dir.isEmpty()) QVERIFY(page.grab().save(dir+(fromWire?"/fc1-wire.png":"/fc1-presentation.png")));
+    if (!fromWire) return;
+
+    // A fresh client can arrive before the archive body. Replay the same
+    // summary, then a miss, then the real response and a cached second read.
+    auto partial=archive;
+    auto pending=rows;
+    auto summary=first;
+    const auto reply=summary.take("detail").toObject();
+    pending[0]=summary;
+    partial["rows"]=pending;
+    int reads=0;
+    studio.setRelay([&](QString operation,QJsonObject body,auto done) {
+        if (operation=="history") return done(200,partial);
+        if (operation!="detail") return done(404,{});
+        QCOMPARE(body.size(),5);
+        for (auto field:{"device","grant","session","turn","item"})
+            QVERIFY(body[field]==reply[field]);
+        if (++reads==1) done(404,{});
+        else done(200,reply);
+    });
+    studio.configure(archive["ownerId"].toString(),archive["human"].toString(),{});
+    studio.refresh();
+    QTRY_COMPARE(studio.recent().size(),1);
+    const auto recent=studio.recent().first();
+    QVERIFY(studio.select(recent.key,recent.device));
+    QCOMPARE(reads,0);
+    for (int i=0;i<3;++i) {
+        const auto current=studio.messages();
+        QCOMPARE(current.size(),5);
+        QVERIFY(current.first().toolCardPresentation);
+        const auto card=current.first().toolCardPresentation->card;
+        QCOMPARE(card["item"].toObject()["content"].isString(),i==2);
+        bool returned=false;
+        studio.readCommand(card,[&](QJsonObject result,QString error) {
+            returned=true;
+            QCOMPARE(error.isEmpty(),i>0);
+            if (i>0) QVERIFY(result["content"]==reply["content"] && result["truncated"]==reply["truncated"]);
+        });
+        QVERIFY(returned);
+        QCOMPARE(reads,i==0?1:2);
+    }
 }
 
 void MainWindowLayoutTest::studioAttachmentsStaySeparateFromChanges() {

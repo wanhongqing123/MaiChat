@@ -30,3 +30,12 @@
 - 客户端只把结构化 fileChange 步骤展示为文件变更。桌面发布的附件按独立消息处理，允许在同一个 desktop-UUID 下发送。历史恢复同时接收普通文件和图片。Android 在合并显示时按回合和步骤 ID 保留变更，按附件消息 ID 保留发送。原有授权、文件元数据和完整性检查继续生效。
 - Windows 11 x64，Qt 6.12.0。100% 和 150% 各通过 10 项，文件预览通过 20 项，含初始化及清理。studioAttachmentsStaySeparateFromChanges 从约定格式的缓存卡片起步，投递附件走客户端接收、下载和重投流程。Android 离线测试通过 48 项，跳过原有的 1 项名册测试。公共层、跨端在线和实机验收边界同上。
 - 更新后的本地验收包 `MaiChat-win64-v7.1.21-20261230-6b47f45e0.zip`，SHA-256 为 `3c9227123b4e1417e2bbc67ea3dab8df3bf5bf54bbe9c99638e032775c2d3da3`。主程序 SHA-256 为 `ae6e067c0b18a6f613f277aef5abcc0b6fc94121071ea6f7a3a882e6e04291d0`。打包目录和解压目录的 134 个文件一致，验证了 46 个连接器文件。系统 PATH 下两次启动的进程 8932 和 38788 均加载各自的 WebRTC 并返回 0。复测记录位于本机 `.cache/fc1-1230/run6` 和 `verification2.json`。
+
+## 实包历史回放
+
+2026-12-30 01:52 至 02:01（北京时间）。客户端提交 `6b47f45e0`，回放测试提交 `e648c53a7`。客户端和本机合并候选 `79e33ebc5` 使用的公共层仍与 `origin/main` 的 `957351781` 相同。本轮只补充测试和记录。
+
+1. 用测试账号从本地 WSS 留存一页包含新增、输入、修改、改名和删除的历史。将环境变量 `MAICHAT_FC1_HISTORY` 指向归档 JSON 的绝对路径。样本来自 Windows 候选实包的 Codex 操作，SHA-256 为 `f3629880cf3a3f66cea66f3d511d8d18fa04c957cb8b0e5cc7bd26c043962644`。样本及账号字段不进仓库。
+2. Android 运行 `:app:testDebugUnitTest --tests "*StudioChannelTest.replayFileChangeHistory"`。测试用本地有效授权回放原始页面，检查 1 条输入和 4 条独立步骤、顺序和正文，逐张点击标题并验证其他卡片未收起。JBR 17、Robolectric API 34 通过，详情补查与发送都是 0 次。含此次回放的 Studio 和旧附件筛选用例共通过 49 项，另跳过 1 项名册测试。未装机。
+3. Windows 11 Qt 6.12.0 MSVC Release 运行 `main_window_layout_test studioFileArchive`。presentation 用归档字段按已约定的工具卡结构渲染，四张卡片均可展开。history 用相同页面经 StudioSessions 和公共解析器处理，期望 5 行，实得 1 行，仅有输入。两项可分别执行。截图已核对，位于本机 `.cache/fc1-1230/mobile/file-history.png` 和 `.cache/fc1-1230/real1/fc1-presentation.png`。
+4. 单独编译公共层调用 mai_studio_merge，四条原始工具步骤全部被拒绝。只在内存中移除各自的 parts[0].file，四条均被接受。MaiConversationWire.cpp 的 decode 尚未读取该字段，project 与原消息不相等时拒绝解析。另需公共层在 mai_studio_command_card 中支持文件正文及已发布的桌面回合。客户端保持原授权校验，没有过滤字段或使用备用解析器。合入公共层后用同一份原始页面复测 history，要求 5 行、详情匹配且可展开。
