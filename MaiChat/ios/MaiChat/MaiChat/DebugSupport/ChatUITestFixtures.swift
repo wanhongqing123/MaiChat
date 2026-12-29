@@ -678,6 +678,49 @@ enum StudioContactUITest {
             }
             return
         }
+        if ProcessInfo.processInfo.arguments.contains("--studio-fc1") {
+            try? inbox.install(.init(appId:"maistudio",ownerId:"tester",human:"human",
+                devices:[device],mock:nil),owner:"tester",login:"human")
+            inbox.openHistory(owner:"tester",login:"human")
+            inbox.applyDirectory(.init(deviceId:device.id,imUserId:device.imUserId,deviceName:"Mac",
+                platform:"mac",revision:1,titles:["owned":"FC1"]),owner:"tester")
+            let source = StudioHistory.Source(deviceId:device.id,imUserId:device.imUserId,grantId:"grant-a",
+                deviceName:"Mac",platform:"mac",persistent:true)
+            let turn = "desktop-" + UUID().uuidString.lowercased()
+            let files = [("Login.swift","update","completed"),("Note.swift","add","completed"),
+                         ("Old.swift","delete","completed"),("New.swift","rename","completed"),
+                         ("Denied.swift","update","declined"),("Failed.swift","update","error")]
+            var rows: [StudioHistory.Row] = []
+            for (index,file) in files.enumerated() {
+                let item = String(repeating:String(index),count:64)
+                let old = index == 3 ? #","oldPath":"App/Before.swift""# : ""
+                let body = #"{"messageVersion":1,"sessionId":"owned","turnId":"\#(turn)","role":"assistant","id":"\#(item)","seq":\#(index+1),"created":0,"completed":0,"active":false,"parts":[{"kind":"tool","tool":"fileChange","state":"\#(file.2)","id":"\#(item)","created":0,"file":{"path":"App/\#(file.0)","action":"\#(file.1)","additions":2,"deletions":1\#(old)}}]}"#
+                let content = index == 1 ? "struct Note {\n    let text: String\n}" :
+                    index == 2 ? "let previous = true" : "@@ -1 +1,2 @@\n-let before = 1\n+let after = 2\n+let next = 3"
+                let detail = StudioCommandDetail(ok:true,device:device.id,grant:"grant-a",session:"owned",
+                    turn:turn,item:item,content:content,truncated:index == 2)
+                rows.append(.init(deviceId:device.id,imUserId:device.imUserId,grantId:"grant-a",session:"owned",
+                    turnId:turn,itemId:item,text:body,position:1,seq:Int64(index+1),created:now,expires:now+600000,
+                    kind:"tool",detail:index == 0 || index > 3 ? nil : detail))
+            }
+            try? inbox.acceptHistory(.init(ownerId:"tester",human:"human",sources:[source],rows:rows,
+                next:1,now:now,more:false),after:0)
+            // First read misses the archive. On retry append a new message
+            // while the two independent file disclosures are still open.
+            var attempts = 0
+            inbox.readCommand = { [weak inbox] target in
+                attempts += 1
+                guard attempts == 2 else { throw StudioFileError.invalid }
+                let later = StudioHistory.Row(deviceId:device.id,imUserId:device.imUserId,grantId:"grant-a",
+                    session:"owned",turnId:"desktop-"+UUID().uuidString.lowercased(),itemId:"more",
+                    text:"已收到新消息",position:2,seq:1,created:now+100,expires:now+600000)
+                try inbox?.acceptHistory(.init(ownerId:"tester",human:"human",sources:[source],rows:[later],
+                    next:2,now:now,more:false),after:1)
+                return .init(ok:true,device:target.device,grant:target.grant,session:target.session,turn:target.turn,
+                    item:target.item,content:"@@ -8,2 +8,3 @@\n struct Login {\n-    var ready = false\n+    var ready = true\n+    let title = \"Welcome to the workstation session\"",truncated:false)
+            }
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("--studio-directory-test") {
             inbox.openHistory(owner: "tester", login: "human")
             inbox.applyDirectory(.init(deviceId: device.id, imUserId: device.imUserId, deviceName: "Mac",

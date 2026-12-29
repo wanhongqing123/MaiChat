@@ -113,8 +113,7 @@ private enum DocumentThumbnail {
         let data = try handle.read(upToCount: limit) ?? Data()
         guard Int64(data.count) == info.st_size, isCurrent(request, version: version) else { throw Failure.unavailable }
         let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        if RemoteIMGitDiffDisplayPolicy.isGitDiff(request.attachment),
-           let expected = RemoteIMGitDiffDisplayPolicy.expectedSHA256(fileName: request.attachment.fileName),
+        if let expected = RemoteIMAttachmentIntegrity.expectedSHA256(fileName: request.attachment.fileName),
            digest != expected { throw Failure.unavailable }
         return Source(kind: kind, data: data, version: version,
             key: request.identity + "|" + request.attachment.localFilePath + "|" + kind.rawValue + "|" + version + "|" + digest)

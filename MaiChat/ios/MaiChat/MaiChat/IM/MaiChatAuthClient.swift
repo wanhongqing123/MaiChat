@@ -757,7 +757,8 @@ actor MaiChatAuthClient {
         let (data, _) = try await requestData("auth/studio/maiim/detail", method: "POST",
             body: ["device":target.device,"grant":target.grant,"session":target.session,
                    "turn":target.turn,"item":target.item], bearer: token)
-        guard version == sessionVersion, data.count <= 32768 else { throw CancellationError() }
+        // FC1 can carry source text. The shared adapter keeps the smaller command limit.
+        guard version == sessionVersion, data.count <= 1024 * 1024 else { throw CancellationError() }
         return try JSONDecoder().decode(StudioCommandDetail.self, from: data)
     }
 

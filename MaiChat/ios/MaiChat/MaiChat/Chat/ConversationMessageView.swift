@@ -49,6 +49,7 @@ struct ConversationMessageView: View {
     @Binding var toolState: ConversationToolCardState
     // 纯文本来源保留系统选择能力，不把用户输入解释为 Markdown。
     var literalText = false
+    var fileChange: RemoteIMFileChange? = nil
     var document: DocumentFileCardRequest? = nil
     var mediaRevision: UInt64 = 0
     var activeImagePreviewSourceID: UUID? = nil
@@ -223,7 +224,10 @@ struct ConversationMessageView: View {
                     .foregroundStyle(RemoteIMStyle.textPrimary)
             }
         case .media(let media): mediaView(media)
-        case .tool(let tool): toolView(tool)
+        case .tool(let tool):
+            if let fileChange {
+                FileChangeCard(change:fileChange,tool:tool,state:$toolState,isCurrent:actions.isCurrent)
+            } else { toolView(tool) }
         case .permission(let permission):
             VStack(alignment: .leading, spacing: 10) {
                 if !value.text.isEmpty {
@@ -297,7 +301,7 @@ struct ConversationMessageView: View {
         let shell = ["Shell","shell","exec_command","commandExecution"].contains(tool.name)
         let edit = ["fileChange","apply_patch"].contains(tool.name)
         let command = tool.command
-        let title = edit ? "已编辑的文件" : shell && command != nil
+        let title = edit ? (tool.completed && !tool.failed && tool.status == "已完成" ? "已编辑的文件" : "文件变更") : shell && command != nil
             ? (tool.completed ? "已运行 " : tool.running ? "正在运行 " : "Shell · ") + String((command ?? "").prefix(140).prefix { !$0.isNewline })
             : shell ? "Shell" : tool.name
         return VStack(alignment: .leading, spacing: 10) {
@@ -661,5 +665,114 @@ private struct ConversationPatch: View {
             prepared = edits
             collapsed = []
         }
+    }
+}
+
+// A published file owns the same per-message disclosure as other tools.
+// The view never resolves a path, reads a workspace or interprets HTML.
+private struct FileChangeCard: View {
+    // The general success color follows a neutral theme. Diff additions
+    // need a distinct, readable green in both appearances.
+    static let addition = AppAppearance.color(0x116c36,0x68db91)
+    let change: RemoteIMFileChange
+    let tool: ConversationMessagePresentation.Tool
+    @Binding var state: ConversationToolCardState
+    let isCurrent: @MainActor () -> Bool
+
+    private var label: String {
+        guard change.succeeded else { return tool.status }
+        switch change.file.action {
+        case .add: return "新增"
+        case .delete: return "已删除"
+        case .rename: return "改名"
+        case .update: return "修改"
+        }
+    }
+    var body: some View {
+        let file = change.file
+        let name = file.path.split(separator:"/").last.map(String.init) ?? file.path
+        let counts = change.succeeded && (file.action == .update || file.action == .rename)
+        VStack(alignment:.leading,spacing:6) {
+            Button {
+                if isCurrent() { state.showsDetails.toggle() }
+            } label: {
+                HStack(spacing:7) {
+                    Image(systemName:"doc.text").foregroundStyle(AppAppearance.secondary)
+                    Text(verbatim:name).lineLimit(1).truncationMode(.middle).font(AppTypography.detail)
+                    Spacer(minLength:0)
+                    Text(label).foregroundStyle(change.succeeded ? AppAppearance.secondary : AppAppearance.danger)
+                    if counts {
+                        Text(verbatim:"+\(file.additions)").foregroundStyle(Self.addition)
+                        Text(verbatim:"−\(file.deletions)").foregroundStyle(AppAppearance.danger)
+                    }
+                    ToolDisclosureIndicator(expanded:state.showsDetails,identifier:"file-chevron-" + tool.partID)
+                }
+                .font(AppTypography.metadata).frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityIdentifier("studio-file-" + name)
+            .accessibilityLabel(name + "，" + label + (counts ? "，+\(file.additions) −\(file.deletions)" : ""))
+            .accessibilityValue(state.showsDetails ? "expanded" : "collapsed")
+            if state.showsDetails {
+                Text(verbatim:(file.oldPath.map { $0 + " → " } ?? "") + file.path)
+                    .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
+                    .fixedSize(horizontal:false,vertical:true)
+                if change.succeeded {
+                    if change.content != nil {
+                        if change.content?.isEmpty == true {
+                            Text(file.action == .rename ? "内容未变" : "内容为空").font(AppTypography.metadata)
+                        } else { FileChangeSource(change:change) }
+                        if change.truncated { Text("内容已截断").font(AppTypography.metadata) }
+                    } else if let error = tool.fields[.input]?.error {
+                        Text(error).font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
+                    } else { ProgressView("正在读取详情") }
+                }
+            }
+        }
+    }
+}
+
+private struct FileChangeSource: View {
+    let change: RemoteIMFileChange
+    @State private var rows: [RemoteIMFileChange.Line] = []
+    @State private var page = 0
+    // Bound the number of SwiftUI rows even for a very large archived file.
+    private let size = 120
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:4) {
+            ScrollView(.horizontal) {
+                VStack(alignment:.leading,spacing:0) {
+                    ForEach(rows.indices.dropFirst(page * size).prefix(size),id:\.self) { index in
+                        line(rows[index])
+                    }
+                }
+                .fixedSize(horizontal:true,vertical:true)
+            }
+            .accessibilityIdentifier("studio-file-source-" + change.file.path)
+            .background(AppAppearance.codeBackground,in:RoundedRectangle(cornerRadius:6))
+            if rows.count > size {
+                HStack {
+                    Button("上一页") { page -= 1 }.disabled(page == 0)
+                    Text("\(page + 1) / \((rows.count + size - 1) / size)")
+                    Button("下一页") { page += 1 }.disabled((page + 1) * size >= rows.count)
+                }.font(AppTypography.metadata)
+            }
+        }
+        .task(id:change) {
+            let result = try? await RemoteIMBackgroundWork.parse { change.lines() }
+            if !Task.isCancelled, let result { page = 0; rows = result }
+        }
+    }
+
+    private func line(_ row: RemoteIMFileChange.Line) -> some View {
+        let tint = row.kind == .addition ? FileChangeCard.addition : row.kind == .deletion ? AppAppearance.danger : Color.clear
+        return HStack(spacing:10) {
+            Text(verbatim:row.number.map(String.init) ?? "").foregroundStyle(AppAppearance.secondary)
+                .frame(minWidth:36,alignment:.trailing)
+            Text(verbatim:String(row.text)).foregroundStyle(row.kind == .header ? AppAppearance.secondary :
+                row.kind == .neutral ? RemoteIMStyle.textPrimary : tint)
+        }
+        .font(AppTypography.detailMonospaced).padding(.vertical,2).padding(.horizontal,6)
+        .frame(maxWidth:.infinity,alignment:.leading).background(tint.opacity(0.11))
     }
 }

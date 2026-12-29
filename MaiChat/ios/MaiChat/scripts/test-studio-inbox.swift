@@ -52,6 +52,79 @@ struct StudioInboxTest {
         precondition(active(restored).isEmpty)
     }
 
+    static func fileHistory() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let peer = StudioRoster.Device(deviceId:"desk",deviceName:"test",platform:"mac",imUserId:"ms_host",
+            expires:4_000_000_000_000,transport:"maiim",grantId:"original")
+        let source = StudioHistory.Source(deviceId:"desk",imUserId:"ms_host",grantId:"original",
+            deviceName:"test",platform:"mac",persistent:true)
+        let inbox = StudioInbox(storageRoot:root)
+        var roster = StudioRoster(appId:"maistudio",ownerId:"owner1",human:"human",devices:[peer],mock:nil)
+        try inbox.install(roster,owner:"owner1",login:"human")
+        inbox.openHistory(owner:"owner1",login:"human")
+        let input = StudioSessionFrame.input(device:"desk",session:"room",text:"query")
+        let item = String(repeating:"a",count:64)
+        func row(_ turn:String) -> StudioHistory.Row {
+            let body = #"{"messageVersion":1,"sessionId":"room","turnId":"\#(turn)","role":"assistant","id":"\#(item)","seq":1,"created":0,"completed":0,"active":false,"parts":[{"kind":"tool","tool":"fileChange","state":"completed","id":"\#(item)","created":0,"file":{"path":"App/a.swift","action":"add","additions":1,"deletions":0}}]}"#
+            return .init(deviceId:"desk",imUserId:"ms_host",grantId:"original",session:"room",turnId:turn,
+                itemId:item,text:body,position:1,seq:1,created:1,expires:4_000_000_000_000,kind:"tool")
+        }
+        func page(_ rows:[StudioHistory.Row],_ cursor:Int64) throws {
+            try inbox.acceptHistory(.init(ownerId:"owner1",human:"human",sources:[source],rows:rows,
+                next:cursor+1,now:100,more:false),after:cursor)
+        }
+        var reads = 0
+        inbox.readCommand = { q in
+            reads += 1
+            return .init(ok:true,device:q.device,grant:reads == 1 ? "wrong" : q.grant,session:q.session,
+                turn:q.turn,item:q.item,content:"let x = 42",truncated:true)
+        }
+        inbox.reading(input.to)
+        let desktop = row("desktop-" + UUID().uuidString.lowercased())
+        try page([desktop,row("desktop-invalid")],0)
+        precondition(inbox.displayTurns[input.to]?.count == 1)
+        let (uuid,card) = try require(inbox.displayTurns[input.to]?.first?.toolCards.first)
+        precondition(inbox.commandTarget(message:UUID(),turn:desktop.turnId,card:card) == nil)
+        let bad = try? await inbox.commandDetail(message:uuid,turn:desktop.turnId,card:card)
+        precondition(bad == nil && reads == 1)
+        _ = try await inbox.commandDetail(message:uuid,turn:desktop.turnId,card:card)
+        try page([desktop],1)
+        precondition(inbox.displayTurns[input.to]?.first?.toolCards[uuid]?.contains("let x = 42") == true)
+        precondition(inbox.mirror(input,file:nil))
+        var live = row(input.id)
+        inbox.receive(login:"human",sender:peer.imUserId,frame:.init(ns:StudioSessionFrame.namespace,v:1,
+            id:UUID().uuidString,kind:"progress",from:input.to,to:.init(device:"owner",session:"inbox"),
+            text:live.text,replyTo:input.id))
+        let (stamp,summary) = try require(inbox.turns[input.to]?.last?.toolCards.first)
+        try page([live],2)
+        await Task.yield()
+        precondition(reads == 2 && !summary.contains("content"))
+        live.detail = .init(ok:true,device:"desk",grant:"original",session:"room",turn:input.id,item:item,
+                            content:"history detail",truncated:false)
+        try page([live],3)
+        let merged = try require(inbox.displayTurns[input.to]?.last?.toolCards)
+        precondition(merged.count == 1 && merged[stamp]?.contains("history detail") == true)
+        // A valid read on an actual mirrored input must persist its card.
+        _ = try await inbox.commandDetail(message:stamp,turn:input.id,card:summary)
+        precondition(inbox.turns[input.to]?.last?.toolCards[stamp]?.contains("let x = 42") == true)
+        let pending = row("desktop-" + UUID().uuidString.lowercased())
+        try page([pending],4)
+        let turn = try require(inbox.displayTurns[input.to]?.first { $0.id == pending.turnId })
+        let (pendingID,pendingCard) = try require(turn.toolCards.first)
+        inbox.readCommand = { [weak inbox] q in
+            // Revoke while the transport is returning its previous response.
+            inbox?.clearPublicHistory()
+            return .init(ok:true,device:q.device,grant:q.grant,session:q.session,turn:q.turn,item:q.item,
+                         content:"revoked",truncated:false)
+        }
+        let rejected = try? await inbox.commandDetail(message:pendingID,turn:pending.turnId,card:pendingCard)
+        precondition(rejected == nil && inbox.displayTurns[input.to]?.count == 1)
+        roster.devices[0].grantId = "new"
+        try inbox.install(roster,owner:"owner1",login:"human")
+        precondition(inbox.commandTarget(message:uuid,turn:desktop.turnId,card:card) == nil)
+    }
+
     static func commandHistory() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
@@ -273,6 +346,7 @@ struct StudioInboxTest {
         try publicHistory()
         try chatHistory()
         try await commandHistory()
+        try await fileHistory()
         typealias Frame = StudioSessionFrame
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

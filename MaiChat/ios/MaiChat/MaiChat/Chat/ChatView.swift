@@ -3695,7 +3695,9 @@ private struct MessageBubbleView: View {
         commandRead = nil
         commandDetails = nil
         commandUnavailable = false
-        guard open, let card = message.toolCard, card.toolType == "commandExecution", card.command == nil,
+        guard open, let card = message.toolCard,
+              (card.toolType == "commandExecution" && card.command == nil) ||
+                (card.fileChange?.succeeded == true && card.fileChange?.content == nil),
               sourceBindingID.hasPrefix("studio/"), sourceIsCurrent() else { return }
         let inbox = appState.studioInbox
         let revision = UUID()
@@ -3706,7 +3708,8 @@ private struct MessageBubbleView: View {
             commandRead = nil
             guard toolPresentation.showsDetails, sourceIsCurrent(),
                   identity == appState.remoteDiagnosticsIdentity else { return }
-            commandDetails = result
+            // Render FC1 only from the validated inbox projection.
+            commandDetails = card.fileChange == nil ? result : nil
             commandUnavailable = result == nil
         }
     }
@@ -3718,6 +3721,7 @@ private struct MessageBubbleView: View {
     private var toolRevision: String {
         guard let card = message.toolCard else { return "" }
         return card.cardKey + ":" + String(card.lastSequence) + (card.command == nil ? "" : ":command")
+            + (card.fileChange?.content == nil ? "" : ":file")
     }
 
     private var presentation: ConversationMessagePresentation {
@@ -3747,7 +3751,7 @@ private struct MessageBubbleView: View {
             let phase = card.phase.lowercased()
             let status = card.failed ? "失败" : card.running ? "运行中" : phase == "pending" ? "等待授权"
                 : phase == "declined" ? "已拒绝"
-                : ["cancelled", "canceled", "interrupted"].contains(phase) ? "已中止" : card.completed ? "已完成" : "状态未知"
+                : ["cancelled", "canceled", "interrupted"].contains(phase) ? "已中止" : phase == "unknown" ? "状态未知" : card.completed ? "已完成" : "状态未知"
             let ready = preparedToolRevision == toolRevision
             let detail = card.command == nil ? commandDetails : nil
             let command = detail?.command ?? card.command
@@ -3756,10 +3760,10 @@ private struct MessageBubbleView: View {
                 incomplete: card.incomplete, truncated: card.outputTruncated || detail?.truncated == true,
                 metadata: card.displayFields.metadata,
                 fields: [.input: .init(text: command ?? card.displayFields.parameters, loading: commandRead != nil,
-                                      loaded: commandRead == nil && !commandUnavailable, error: commandUnavailable ? "命令详情暂不可用，重新展开可重试" : nil),
+                                      loaded: commandRead == nil && !commandUnavailable, error: commandUnavailable ? "详情暂不可用，重新展开可重试" : nil),
                          .workingDirectory: .init(text: card.displayFields.workingDirectory ?? ""),
                          .output: .init(loading: !ready, loaded: ready), .error: .init(text: card.displayFields.error)],
-                capturedOutputPages: detail.map { ConversationCapturedOutput.pages($0.output) } ?? (ready ? preparedPages : []),
+                capturedOutputPages: detail?.output.map { ConversationCapturedOutput.pages($0) } ?? (ready ? preparedPages : []),
                 sourceRevision: toolRevision, command: detail?.truncated == true || card.outputTruncated ? nil : command))
         }
         if message.imageAttachment != nil || message.videoAttachment != nil || message.voiceAttachment != nil || message.fileAttachment != nil {
@@ -3799,11 +3803,14 @@ private struct MessageBubbleView: View {
             DocumentFileCardRequest(attachment: $0, owner: appState.chatState.ownerUserID, messageID: message.id)
         }
         return ConversationMessageView(value: presentation, actions: actions, toolState: $toolPresentation,
-            document: request, mediaRevision: appState.mediaFileRevision &+ previewRevision,
+            fileChange: message.toolCard?.fileChange, document: request, mediaRevision: appState.mediaFileRevision &+ previewRevision,
             selectingText: isSelectingText, finishSelecting: finishSelectingText)
+        .onAppear {
+            if toolPresentation.showsDetails, message.toolCard?.fileChange != nil { toggleCommandDetails(true) }
+        }
         .onChange(of: toolPresentation.showsDetails) { toggleCommandDetails($0) }
         .onChange(of: toolRevision) { _ in
-            if message.toolCard?.command != nil { toggleCommandDetails(false) }
+            if message.toolCard?.command != nil || message.toolCard?.fileChange?.content != nil { toggleCommandDetails(false) }
         }
         .onDisappear { toggleCommandDetails(false) }
         .task(id: toolRevision) {
@@ -4357,7 +4364,7 @@ struct FullScreenFilePreviewView: View {
                         Image(systemName: "exclamationmark.shield")
                             .font(AppTypography.symbol(size: 34, weight: .semibold))
                             .foregroundStyle(AppAppearance.danger)
-                        Text(isGitDiff ? "Diff 校验失败" : "文件无法预览")
+                        Text("文件无法预览")
                             .font(AppTypography.heading)
                         Text(integrityError)
                             .font(AppTypography.detail)
@@ -4372,7 +4379,7 @@ struct FullScreenFilePreviewView: View {
                     RemoteIMQuickLookPreview(filePath: item.attachment.localFilePath)
                 }
             }
-            .appNavigationTitle(isGitDiff ? "代码 Diff" : item.attachment.fileName)
+            .appNavigationTitle(item.attachment.fileName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -4390,10 +4397,6 @@ struct FullScreenFilePreviewView: View {
         .task(id: item.attachment.localFilePath) { await loadPreview() }
     }
 
-    private var isGitDiff: Bool {
-        isHTML && RemoteIMGitDiffDisplayPolicy.expectedSHA256(fileName: item.attachment.fileName) != nil
-    }
-
     private var documentMIME: String {
         item.attachment.mimeType.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
     }
@@ -4407,7 +4410,7 @@ struct FullScreenFilePreviewView: View {
     private func loadPreview() async {
         loaded = false
         let path = item.attachment.localFilePath
-        let expected = isGitDiff ? RemoteIMGitDiffDisplayPolicy.expectedSHA256(fileName: item.attachment.fileName) : nil
+        let expected = RemoteIMAttachmentIntegrity.expectedSHA256(fileName: item.attachment.fileName)
         let readsText = isHTML || isMarkdown
         let preparesMarkdown = isMarkdown && !isHTML
         do {
@@ -4823,8 +4826,7 @@ struct FileBubbleContent: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(
-                systemName: isGitDiff
-                    ? "arrow.left.arrow.right.square" : attachment.mimeType == "text/html" ? "safari" : "doc.text"
+                systemName: attachment.mimeType == "text/html" ? "safari" : "doc.text"
             ).font(AppTypography.symbol(size: 20, weight: .semibold))
                 .foregroundStyle(AppAppearance.accent)
                 .frame(width: 38, height: 38)
@@ -4845,14 +4847,9 @@ struct FileBubbleContent: View {
         .contentShape(Rectangle())
     }
 
-    private var isGitDiff: Bool {
-        RemoteIMGitDiffDisplayPolicy.isGitDiff(attachment)
-    }
-
     private var detail: String {
         let kind: String
-        if isGitDiff { kind = "代码 Diff" }
-        else if attachment.mimeType == "text/html" { kind = "HTML 文件" }
+        if attachment.mimeType == "text/html" { kind = "HTML 文件" }
         else if attachment.mimeType == "text/markdown" { kind = "Markdown 文件" }
         else {
             let ext = (attachment.fileName as NSString).pathExtension.uppercased()

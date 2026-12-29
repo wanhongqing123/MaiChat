@@ -172,12 +172,15 @@ final class AccountToolsUITests: XCTestCase {
         if app.buttons["稍后"].waitForExistence(timeout: 3) { app.buttons["稍后"].tap() }
         let peer = app.buttons["im-conversation-owned-document-peer"]
         XCTAssertTrue(peer.waitForExistence(timeout: 20)); peer.tap()
-        let unavailable = app.images.matching(NSPredicate(format: "identifier BEGINSWITH %@", "im-document-thumbnail-unavailable-html-")).firstMatch
-        XCTAssertTrue(unavailable.waitForExistence(timeout: 10))
-        XCTAssertFalse(app.images.matching(NSPredicate(format: "identifier BEGINSWITH %@", "im-document-thumbnail-html-")).firstMatch.exists)
-        let card = app.buttons.containing(.image, identifier: unavailable.identifier).firstMatch
+        let card = app.buttons.matching(NSPredicate(format:"label CONTAINS 'remote-im-diff-'")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout:10))
+        let unavailable = NSPredicate(format:"label CONTAINS '文档预览不可用'")
+        XCTAssertTrue(app.buttons.matching(unavailable).firstMatch.waitForExistence(timeout:8))
+        XCTAssertTrue(card.label.contains("HTML 文件"))
+        XCTAssertFalse(card.label.contains("代码 Diff"))
         card.tap()
-        XCTAssertTrue(app.staticTexts["Diff 校验失败"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["文件无法预览"].waitForExistence(timeout:10))
+        XCTAssertTrue(app.staticTexts["文件内容与发送方提供的 SHA256 不一致，已停止渲染。"].exists)
         app.buttons["document-file-preview-close"].tap()
     }
 

@@ -1189,12 +1189,9 @@ public struct RemoteIMFileAttachment: Codable, Equatable, Sendable {
     }
 }
 
-public enum RemoteIMGitDiffDisplayPolicy {
-    public static func isGitDiff(_ attachment: RemoteIMFileAttachment) -> Bool {
-        attachment.mimeType.lowercased().contains("html") &&
-            expectedSHA256(fileName: attachment.fileName) != nil
-    }
-
+/// Older HTML attachments embed their digest in the filename. This is
+/// integrity metadata only and never selects a renderer or a detail route.
+public enum RemoteIMAttachmentIntegrity {
     public static func expectedSHA256(fileName: String) -> String? {
         let lower = fileName.lowercased()
         guard lower.hasPrefix("remote-im-diff-"), lower.hasSuffix(".html") else { return nil }
@@ -1285,6 +1282,69 @@ public struct ToolCallDisplayFields: Equatable, Sendable {
     }
 }
 
+/// A projection of the native FC1 card. Paths are labels, never file URLs.
+public struct RemoteIMFileChange: Equatable, Sendable {
+    public struct File: Decodable, Equatable, Sendable {
+        public enum Action: String, Decodable, Sendable { case add, update, delete, rename }
+        public let path: String
+        public let action: Action
+        public let additions, deletions: Int
+        public let oldPath: String?
+    }
+    public let file: File
+    public let content: String?
+    public let truncated: Bool
+    public let succeeded: Bool
+
+    public struct Line: Sendable {
+        public enum Kind: Sendable { case neutral, addition, deletion, header }
+        public let number: Int?
+        public let text: Substring
+        public let kind: Kind
+    }
+
+    // Only interpret +/- inside a hunk. Raw new and deleted files may
+    // themselves contain patch syntax, tabs, blank lines or Markdown.
+    public func lines() -> [Line] {
+        guard let content, !content.isEmpty else { return [] }
+        var rows = content.split(omittingEmptySubsequences:false,whereSeparator:{ $0.isNewline })
+        if rows.last?.isEmpty == true { rows.removeLast() }
+        if file.action == .add || file.action == .delete {
+            return rows.enumerated().map { Line(number:$0.offset+1,text:$0.element,kind:.neutral) }
+        }
+        var old = 0, new = 0, inHunk = false
+        func start(_ token: Substring, sign: Character) -> Int? {
+            guard token.first == sign, let value = Int(token.dropFirst().prefix { $0 != "," }),
+                  value >= 0, value <= Int.max - rows.count else { return nil }
+            return value
+        }
+        return rows.map { row in
+            if row.hasPrefix("@@ ") {
+                let fields = row.split(separator:" ",maxSplits:3)
+                inHunk = false
+                if fields.count == 4, fields[3].hasPrefix("@@"),
+                   let a = start(fields[1],sign:"-"), let b = start(fields[2],sign:"+") {
+                    old = a; new = b; inHunk = true
+                }
+                return Line(number:nil,text:row,kind:.header)
+            }
+            guard inHunk else { return Line(number:nil,text:row,kind:.header) }
+            switch row.first {
+            case "-":
+                defer { old += 1 }
+                return Line(number:old,text:row,kind:.deletion)
+            case "+":
+                defer { new += 1 }
+                return Line(number:new,text:row,kind:.addition)
+            case " ":
+                defer { old += 1; new += 1 }
+                return Line(number:new,text:row,kind:.neutral)
+            default: return Line(number:nil,text:row,kind:.header)
+            }
+        }
+    }
+}
+
 public struct RemoteIMToolCard: Equatable, Sendable {
     public let canonicalJSON: String
     public let cardKey: String
@@ -1302,6 +1362,7 @@ public struct RemoteIMToolCard: Equatable, Sendable {
     public let phase: String
     public let output: String
     public let command: String?
+    public let fileChange: RemoteIMFileChange?
     public let displayFields: ToolCallDisplayFields
     public let running: Bool
     public let failed: Bool
@@ -1334,6 +1395,10 @@ public struct RemoteIMToolCard: Equatable, Sendable {
         phase = value.phase
         output = value.output
         command = value.item?.command
+        if value.toolType == "fileChange", let item = value.item, let file = item.file {
+            fileChange = RemoteIMFileChange(file:file,content:item.content,truncated:item.truncated == true,
+                succeeded:value.phase == "completed" && value.completed && !value.failed)
+        } else { fileChange = nil }
         displayFields = ToolCallDisplayFields(canonicalCardJSON: canonicalJSON)
         running = value.running
         failed = value.failed
@@ -1368,11 +1433,17 @@ public struct RemoteIMToolCard: Equatable, Sendable {
         struct Item: Decodable {
             let command: String?
             let tool: String?
-            private enum CodingKeys: String, CodingKey { case command, tool }
+            let file: RemoteIMFileChange.File?
+            let content: String?
+            let truncated: Bool?
+            private enum CodingKeys: String, CodingKey { case command, tool, file, content, truncated }
             init(from decoder: Decoder) throws {
                 let container = try decoder.container(keyedBy: CodingKeys.self)
                 command = try? container.decode(String.self, forKey: .command)
                 tool = try? container.decode(String.self, forKey: .tool)
+                file = try? container.decode(RemoteIMFileChange.File.self, forKey: .file)
+                content = try? container.decode(String.self, forKey: .content)
+                truncated = try? container.decode(Bool.self, forKey: .truncated)
             }
         }
     }
@@ -1475,7 +1546,7 @@ public enum RemoteIMToolTimelineProjection {
     }
 
     private static func groupingIdentity(_ message: RemoteIMMessage) -> [String?]? {
-        guard let card = message.toolCard, message.groupID == nil,
+        guard let card = message.toolCard, card.fileChange == nil, message.groupID == nil,
               message.voiceAttachment == nil, message.imageAttachment == nil,
               message.fileAttachment == nil, message.videoAttachment == nil,
               message.approvalRequest == nil, message.approvalDecision == nil,

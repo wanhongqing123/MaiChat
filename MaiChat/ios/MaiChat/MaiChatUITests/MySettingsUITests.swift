@@ -835,6 +835,52 @@ final class MySettingsUITests: XCTestCase {
     #if targetEnvironment(simulator)
     // Run with simctl push. A deliberately invalid launch key enables only
     // the two fake rooms, leaving navigation to the actual system tap.
+    @MainActor func testStudioFileChanges() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test", "--owned-studio-contacts",
+                               "--studio-fc1", "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        for id in ["好友列表", "studio-friend-fixture-mac", "studio-session-owned"] {
+            let row = app.descendants(matching:.any)[id].firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout:8))
+            row.tap()
+        }
+        let update = app.buttons["studio-file-Login.swift"]
+        let add = app.buttons["studio-file-Note.swift"]
+        let delete = app.buttons["studio-file-Old.swift"]
+        let rename = app.buttons["studio-file-New.swift"]
+        XCTAssertTrue(update.waitForExistence(timeout:8))
+        XCTAssertEqual(update.value as? String,"collapsed")
+        XCTAssertTrue(update.label.contains("+2 −1"))
+        XCTAssertTrue(app.buttons["studio-file-Denied.swift"].label.contains("已拒绝"))
+        XCTAssertTrue(app.buttons["studio-file-Failed.swift"].label.contains("失败"))
+        capture(app,"studio-fc1-collapsed")
+        add.tap()
+        XCTAssertTrue(app.staticTexts["struct Note {"].waitForExistence(timeout:4))
+        update.tap()
+        XCTAssertTrue(app.staticTexts["详情暂不可用，重新展开可重试"].waitForExistence(timeout:4))
+        update.tap()
+        update.tap()
+        XCTAssertTrue(app.staticTexts["+    var ready = true"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS '已收到新消息'")).firstMatch.waitForExistence(timeout:5))
+        XCTAssertEqual(add.value as? String,"expanded")
+        XCTAssertEqual(update.value as? String,"expanded")
+        capture(app,"studio-fc1-expanded")
+        let source = app.scrollViews["studio-file-source-App/Login.swift"]
+        source.swipeLeft()
+        capture(app,"studio-fc1-scroll")
+        update.tap()
+        add.tap()
+        delete.tap()
+        XCTAssertTrue(app.staticTexts["let previous = true"].waitForExistence(timeout:4))
+        XCTAssertTrue(app.staticTexts["内容已截断"].exists)
+        rename.tap()
+        XCTAssertTrue(app.staticTexts["App/Before.swift → App/New.swift"].waitForExistence(timeout:4))
+        capture(app,"studio-fc1-rename")
+    }
+
     @MainActor func testStudioSystemBanner() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["MAICHAT_STUDIO_PUSH_TEST"] == "1",
                           "需要从宿主机使用 simctl push 注入测试通知")
