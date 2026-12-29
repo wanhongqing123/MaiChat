@@ -179,7 +179,10 @@ cmake -S MaiChat/desktop -B MaiChat/desktop/build \
 cmake --build MaiChat/desktop/build --target maichat --config Release
 ```
 
-DMG 的 Finder 布局通过纯 Python `ds_store` 写入，并在写入后重新读取核对。
+DMG 的 Finder 布局通过 Python `ds_store` 写入。打包时从应用内复制
+`AppIcon.icns` 到磁盘根目录的 `.VolumeIcon.icns`，通过 Xcode 命令行工具
+`SetFile` 设置自定义卷图标，并用 `GetFileInfo` 和文件内容比对验证。
+挂载后可运行 `create-dmg-layout.py <挂载目录> --verify-only` 只读核对布局和图标。
 在打包机准备 Python 3.10+ 的独立环境（依赖只用于打包，不随 App 分发）：
 
 ```bash

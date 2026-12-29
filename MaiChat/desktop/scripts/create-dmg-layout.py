@@ -3,6 +3,7 @@
 
 import argparse
 from pathlib import Path
+import subprocess
 
 from ds_store import DSStore
 
@@ -41,6 +42,22 @@ APP_NAME = "MaiChat.app"
 POSITIONS = {APP_NAME: (150, 165), "Applications": (430, 165)}
 
 
+def volume_icon(volume: Path, *, verify_only: bool) -> None:
+    # Finder uses the volume root's custom-icon flag and .VolumeIcon.icns
+    # independently of the signed app and the .DS_Store window layout.
+    icon = (volume / APP_NAME / "Contents/Resources/AppIcon.icns").read_bytes()
+    target = volume / ".VolumeIcon.icns"
+    if not icon.startswith(b"icns") or target.is_symlink():
+        raise ValueError("Invalid app icon or volume icon path")
+    if not verify_only:
+        target.write_bytes(icon)
+        target.chmod(0o644)
+        subprocess.run(["xcrun", "SetFile", "-a", "C", volume], check=True)
+    flags = subprocess.check_output(["xcrun", "GetFileInfo", "-a", volume], text=True)
+    if "C" not in flags or not target.is_file() or target.read_bytes() != icon:
+        raise ValueError("Mounted volume must use the packaged MaiChat icon")
+
+
 def verify(path: Path) -> None:
     # Close before reopening: DSStore buffers writes until flush/close. Verification
     # also catches incomplete metadata before hdiutil turns the image read-only.
@@ -65,6 +82,7 @@ def main() -> None:
     applications = volume / "Applications"
     if not applications.is_symlink() or applications.readlink() != Path("/Applications"):
         parser.error("volume must contain an Applications symlink to /Applications")
+    volume_icon(volume, verify_only=arguments.verify_only)
     path = volume / ".DS_Store"
     if not arguments.verify_only:
         with DSStore.open(str(path), "w+") as store:
@@ -75,7 +93,7 @@ def main() -> None:
             for name, position in POSITIONS.items():
                 store[name]["Iloc"] = position
     verify(path)
-    print("MaiChat Finder layout verified: 580x380, app -> Applications")
+    print("MaiChat Finder layout and volume icon verified: 580x380, app -> Applications")
 
 
 if __name__ == "__main__":
