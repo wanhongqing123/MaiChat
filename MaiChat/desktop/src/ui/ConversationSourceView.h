@@ -65,7 +65,7 @@ private:
     void clearInputPreview(const std::string& confirmedId = {}, bool failed = false);
     void removePreviewRows(const QStringList& keys);
     void appendImage(const QImage& image);
-    void refreshImages();
+    void refreshAttachments();
     void inputNotice(const QString& message);
     std::string dispatch(MaiConversationCommandBody body);
     void upsert(const MaiConversationMessage& message, bool fromHistory = false, bool deferTool = false);

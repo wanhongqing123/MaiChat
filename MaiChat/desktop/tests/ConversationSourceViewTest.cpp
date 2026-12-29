@@ -136,6 +136,8 @@ private slots:
     void localFileDrop_data();
     void localFileDrop();
     void fileReferencesStayInLocalDraft();
+    void connectorFileTagKeepsPathOutOfEditor();
+    void pastedReferencesKeepTheirOwnDraft();
     void fileSelectionRejectsInvalidInput();
     void multipleQuestionsKeepOrderAndSecretsPrivate();
     void toolActivityEndsOnlyAfterTheLastRunningItem();
@@ -1659,7 +1661,11 @@ void ConversationSourceViewTest::localFileDrop() {
     QVERIFY2(notice->isHidden() || notice->text().isEmpty(), qPrintable(notice->text()));
     const auto draft = editor->toPlainText();
     QVERIFY(draft.startsWith("keep this draft"));
-    QVERIFY(draft.contains(QFileInfo(file).fileName()));
+    QCOMPARE(draft, QString("keep this draft"));
+    auto* tag = view.findChild<QLabel*>("draftFileThumbnail");
+    QVERIFY(tag && tag->isVisible());
+    QCOMPARE(tag->accessibleName(), QFileInfo(file).fileName());
+    QCOMPARE(view.findChildren<QLabel*>("draftImageThumbnail").size(), withImage ? 1 : 0);
     QVERIFY(!draft.contains("private-fixture-content"));
     QVERIFY(!draft.contains("file://"));
     QVERIFY(!draft.contains("sample.png"));
@@ -1670,8 +1676,105 @@ void ConversationSourceViewTest::localFileDrop() {
     QCOMPARE(source->commands.size(), 1u);
     QCOMPARE(source->submittedImages.size(), withImage ? 1 : 0);
     const auto& sent = std::get<MaiConversationSend>(source->commands.front().body);
-    QVERIFY(QString::fromStdString(sent.text).contains(draft));
+    QCOMPARE(QString::fromStdString(sent.text), draft + "\n本地路径：" +
+             QDir::toNativeSeparators(QFileInfo(file).canonicalFilePath()));
     QVERIFY(sent.attachmentIds.empty());
+}
+
+void ConversationSourceViewTest::connectorFileTagKeepsPathOutOfEditor() {
+    QTemporaryDir folder, workspace;
+    QVERIFY(folder.isValid() && workspace.isValid());
+    QFile file(folder.filePath("时光胶囊-mac-multi-ai-code-20261228-201720.md"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("private fixture");
+    file.close();
+    auto source = std::make_shared<OwnedSource>();
+    ConversationSourceView view;
+    view.resize(860, 610);
+    view.enableInlineImages([&] { return workspace.path(); });
+    view.setSource(source, {"host-codex", "account", "session"});
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    auto* editor = view.findChild<ComposerTextEdit*>();
+    auto* send = view.findChild<QPushButton*>("conversationSourceSend");
+    auto* attach = view.findChild<QAction*>("conversationSourceAttach");
+    QVERIFY(editor && send && attach);
+    view.appendFiles({file.fileName()});
+    QTRY_VERIFY(attach->isEnabled() && send->isEnabled());
+    const auto capture = qEnvironmentVariable("MAICHAT_FILE_TAGS");
+    if (!capture.isEmpty()) QVERIFY(view.grab().save(capture + "/connector.png"));
+    QVERIFY(editor->toPlainText().isEmpty());
+    auto* tag = view.findChild<QLabel*>("draftFileThumbnail");
+    const auto path = QFileInfo(file).canonicalFilePath();
+    QVERIFY(tag && tag->isVisible());
+    QCOMPARE(tag->accessibleName(), QFileInfo(file).fileName());
+    QVERIFY(tag->text().endsWith(".md"));
+    QVERIFY(tag->toolTip().contains(QDir::toNativeSeparators(path)));
+    QVERIFY(view.hasDraftText());
+    QTest::keyClick(editor, Qt::Key_Return);
+    QCOMPARE(source->commands.size(), 1u);
+    const auto wire = QStringLiteral("本地路径：") + QDir::toNativeSeparators(path);
+    QCOMPARE(QString::fromStdString(std::get<MaiConversationSend>(source->commands.front().body).text), wire);
+    auto* strip = view.findChild<QScrollArea*>("creatorImageStrip");
+    QVERIFY(strip && !strip->isVisible());
+    source->emitEvent(MaiConversationFailure{source->commands.front().requestId,"send_failed",{}});
+    QTRY_VERIFY(strip->isVisible() && send->isEnabled());
+    QVERIFY(editor->toPlainText().isEmpty());
+    editor->setPlainText("请检查");
+    QTest::keyClick(editor, Qt::Key_Return);
+    QCOMPARE(source->commands.size(), 2u);
+    QCOMPARE(QString::fromStdString(std::get<MaiConversationSend>(source->commands.back().body).text),
+             QStringLiteral("请检查\n") + wire);
+    editor->setPlainText("下一条");
+    source->emitEvent(MaiConversationInputReceipt{source->commands.back().requestId,"accepted"});
+    QTRY_COMPARE(editor->toPlainText(), QString("下一条"));
+    QVERIFY(!strip->isVisible());
+}
+
+void ConversationSourceViewTest::pastedReferencesKeepTheirOwnDraft() {
+    if (QGuiApplication::platformName() != "offscreen") QSKIP("Requires isolated clipboard");
+    QTemporaryDir workspace;
+    QVERIFY(workspace.isValid());
+    auto source = std::make_shared<OwnedSource>();
+    ConversationSourceView view;
+    view.enableInlineImages([&]{ return workspace.path(); });
+    view.setSource(source, {"maiagent","account","first"});
+    view.show();
+    auto* editor = view.findChild<ComposerTextEdit*>();
+    auto* send = view.findChild<QPushButton*>("conversationSourceSend");
+    auto* strip = view.findChild<QScrollArea*>("creatorImageStrip");
+    QVERIFY(editor && send && strip);
+    auto* mime = new QMimeData;
+    QList<QUrl> urls;
+    for (const auto& name : {QString("first.txt"), QString("second.md")}) {
+        QFile file(workspace.filePath(name));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        urls.append(QUrl::fromLocalFile(file.fileName()));
+    }
+    mime->setUrls(urls);
+    QApplication::clipboard()->setMimeData(mime);
+    editor->setPlainText("原始配文");
+    editor->paste();
+    QTRY_COMPARE(strip->findChildren<QLabel*>("draftFileThumbnail").size(), 2);
+    QCOMPARE(editor->toPlainText(), QString("原始配文"));
+    auto* remove = strip->findChild<QPushButton*>("removeDraftFile");
+    QVERIFY(remove);
+    remove->click();
+    QTRY_COMPARE(strip->findChildren<QLabel*>("draftFileThumbnail").size(), 1);
+    view.setSource(std::make_shared<OwnedSource>(), {"maiagent","account","second"});
+    QVERIFY(!view.hasDraftText() && !strip->isVisible());
+    view.setSource(source, {"maiagent","account","first"});
+    QTRY_VERIFY(strip->isVisible() && send->isEnabled());
+    QCOMPARE(editor->toPlainText(), QString("原始配文"));
+    send->click();
+    QCOMPARE(source->commands.size(), 1u);
+    QCOMPARE(QString::fromStdString(std::get<MaiConversationSend>(source->commands.back().body).text),
+             QString("原始配文\n工作区附件：second.md"));
+    editor->setPlainText("新草稿");
+    source->emitEvent(MaiConversationFailure{source->commands.front().requestId,"send_failed",{}});
+    QTRY_VERIFY(send->isEnabled());
+    QVERIFY(!strip->isVisible());
+    QCOMPARE(editor->toPlainText(), QString("新草稿"));
 }
 
 void ConversationSourceViewTest::fileReferencesStayInLocalDraft() {
@@ -1687,7 +1790,16 @@ void ConversationSourceViewTest::fileReferencesStayInLocalDraft() {
     auto* attach = view.findChild<QAction*>("conversationSourceAttach");
     view.appendFiles({file.fileName()});
     QTRY_VERIFY(attach->isEnabled());
-    QCOMPARE(editor->toPlainText(), QStringLiteral("工作区附件：scheduled_tasks.db"));
+    QVERIFY(editor->toPlainText().isEmpty());
+    auto* fileTag = view.findChild<QLabel*>("draftFileThumbnail");
+    QVERIFY(fileTag && fileTag->isVisible());
+    QCOMPARE(fileTag->text(), QString("scheduled_tasks.db"));
+    auto* remove = fileTag->findChild<QPushButton*>("removeDraftFile");
+    QVERIFY(remove);
+    remove->click();
+    QVERIFY(!view.hasDraftText() && file.exists());
+    view.appendFiles({file.fileName()});
+    QTRY_VERIFY(attach->isEnabled() && view.hasDraftText());
 
     // Switch before the queued completion can insert anything into the next thread.
     view.appendFiles({folder.path()});
@@ -1698,6 +1810,20 @@ void ConversationSourceViewTest::fileReferencesStayInLocalDraft() {
     QTRY_VERIFY(guard.isNull());
     QVERIFY(editor->toPlainText().isEmpty());
     QVERIFY(attach->isEnabled());
+    QVERIFY(!view.hasDraftText());
+    MaiConversationModelState model{"","owned-one","high",{{"owned-one",{"low","high"}}}};
+    view.beginDraft({"codex","account",{}},model);
+    QVERIFY(view.hasDraftText() && editor->toPlainText().isEmpty());
+    QSignalSpy requested(&view,&ConversationSourceView::draftRequested);
+    view.findChild<QPushButton*>("conversationSourceSend")->click();
+    QCOMPARE(requested.size(),1);
+    auto source = std::make_shared<OwnedSource>();
+    source->models = true;
+    view.acceptDraft(source,{"codex","account","created"},"owned-one",requested.first()[1].toString());
+    source->emitEvent(model);
+    QTRY_COMPARE(source->commands.size(),1u);
+    QCOMPARE(QString::fromStdString(std::get<MaiConversationSend>(source->commands.front().body).text),
+             QStringLiteral("工作区附件：scheduled_tasks.db"));
 }
 
 void ConversationSourceViewTest::fileSelectionRejectsInvalidInput() {

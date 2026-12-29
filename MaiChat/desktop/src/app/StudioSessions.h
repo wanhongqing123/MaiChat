@@ -2,6 +2,7 @@
 #include "app/WorkstationChannel.h"
 #include "im/RemoteIMClient.h"
 #include "model/RemoteIMMessage.h"
+#include "model/ComposerAttachment.h"
 #include <QJsonObject>
 #include <QMap>
 #include <QSet>
@@ -26,7 +27,8 @@ class StudioSessions final : public QObject {
     bool select(const QString& key, const QString& recentDevice = {});
     void leave();
     QString send(QString text, const QString& path, bool image);
-    void saveDraft(const QString& text, const QString& path, bool image, int position);
+    QString send(QString text, const QList<ComposerAttachment>& files);
+    void saveDraft(const QString& text, const QList<ComposerAttachment>& files);
     QJsonObject draft() const;
     QString selected() const { return selected_; }
     QString currentDevice() const { return device_; }
@@ -92,6 +94,13 @@ class StudioSessions final : public QObject {
     bool persist(const QString& key);
     void updateRoster(const WorkstationChannel::Roster& devices, const QString& error);
     Outcome receive(const WorkstationChannel::Delivery& delivery);
+    struct Outgoing {
+        QString id, path, name;
+        QByteArray data;
+    };
+    // Each room has one in-flight packet at the head of its own queue.
+    QMap<QString, QList<Outgoing>> outgoing_;
+    void dispatchNext(const QString& key);
     void completed(const QString& key, const QString& id, Submission status);
     void load(const QString& key);
     bool commitRows(const QString& key, QJsonArray rows, bool incoming);

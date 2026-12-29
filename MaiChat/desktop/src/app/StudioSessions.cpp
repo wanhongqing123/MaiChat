@@ -12,6 +12,7 @@
 #include <QPointer>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QTemporaryDir>
@@ -152,6 +153,7 @@ StudioSessions::StudioSessions(std::unique_ptr<WorkstationChannel> channel, QObj
 
 void StudioSessions::configure(QString owner, QString human, Loader loader) {
     ++generation_;
+    outgoing_.clear();
     pendingCommands_.clear();
     commandQueue_.clear();
     owner_ = owner;
@@ -857,12 +859,17 @@ void StudioSessions::setReading(bool reading) {
     }
 }
 
-void StudioSessions::saveDraft(const QString& text, const QString& path, bool image, int position) {
+void StudioSessions::saveDraft(const QString& text, const QList<ComposerAttachment>& files) {
     if (!rooms_.contains(selected_))
         return;
+    QJsonArray attachments;
+    for (const auto& file : files) {
+        attachments.append(QJsonObject{{"path", file.path}, {"image", file.kind == ComposerAttachment::Kind::Image},
+                                       {"video", file.kind == ComposerAttachment::Kind::Video}, {"position", file.position}});
+    }
     QJsonObject draft;
-    if (!text.isEmpty() || !path.isEmpty())
-        draft = {{"text", text}, {"path", path}, {"image", image}, {"position", position}};
+    if (!text.isEmpty() || !attachments.isEmpty())
+        draft = {{"text", text}, {"attachments", attachments}};
     if (draft == this->draft())
         return;
     rooms_[selected_]["draft"] = draft;
@@ -885,64 +892,117 @@ bool StudioSessions::commitRows(const QString& id, QJsonArray rows, bool incomin
 }
 
 QString StudioSessions::send(QString text, const QString& path, bool image) {
+    QList<ComposerAttachment> files;
+    if (!path.isEmpty())
+        files.append({image ? ComposerAttachment::Kind::Image : ComposerAttachment::Kind::File, path});
+    return send(std::move(text), files);
+}
+
+QString StudioSessions::send(QString text, const QList<ComposerAttachment>& files) {
     if (!active(device_) || !rooms_.contains(selected_) || rooms_[selected_]["archived"].toBool())
         return tr("会话或授权已失效，请从通讯录重新选择");
     const auto k = selected_, session = rooms_[k]["session"].toString();
     // A verified original can be the whole input. Do not invent an instruction
     // or trim the user's actual caption when serializing it and saving the row.
     if (blankInput(text)) {
-        if (path.isEmpty()) return tr("请输入消息");
+        if (files.isEmpty()) return tr("请输入消息");
         text = QStringLiteral("");
     }
-    auto input = frame(device_, session, "input", text);
-    const auto id = input["id"].toString();
-    // One logical input owns the remote turn until the sender closes it.
-    const auto event = MaiConversation::remoteHeader({"input",session.toStdString(),id.toStdString(),id.toStdString()});
-    input["conversation"] = QJsonDocument::fromJson(QByteArray::fromStdString(event.dump())).object();
-    auto data = encode(input);
-    QJsonObject row{{"id", id}, {"text", text}, {"out", true}, {"time", now()}, {"status", "sending"}};
-    QString owned, name;
-    if (!path.isEmpty()) {
-        const QFileInfo src(path);
-        name = src.fileName();
-        const auto size = src.size();
-        const QString kind = image ? "image" : "file";
-        if (!src.isFile() || !validFile(name, size, kind) || (image && !imageMatches(path, name)))
-            return tr("请检查附件名称和格式，文件须非空且不超过 20 MiB");
-        const QJsonObject info{{"kind", kind}, {"name", name}, {"size", size}};
-        data = encode({{"namespace", "multi-ai-code"},
-                       {"version", 2},
-                       {"origin", "human"},
-                       {"attachment", info},
-                       {"studio", input}});
-        if (data.size() > 1000)
-            return tr("附件信息超过 1000 字节，请缩短说明或文件名");
-        owned = root_ + "/" + k + "/" + id + "/" + name;
-        if (!QDir().mkpath(QFileInfo(owned).absolutePath()) || !QFile::copy(path, owned) ||
-            QFileInfo(owned).size() != size)
-            return tr("无法读取附件，请重新选择");
-        row["path"] = owned;
-        row["attachment"] = info;
-    } else if (text.toUtf8().size() > 8000 || data.size() > 10000)
-        return tr("消息过长，请缩短后发送");
-    auto rows = rooms_[k]["rows"].toArray();
-    rows.append(row);
+    // The wire envelope carries one original. Stage the entire selection
+    // before submitting anything so an invalid later file leaves the draft intact.
+    QList<Outgoing> packets;
+    QStringList copies;
+    auto cleanup = qScopeGuard([&] {
+        for (const auto& path : copies) {
+            QFile::remove(path);
+            QDir().rmdir(QFileInfo(path).absolutePath());
+        }
+    });
+    const auto previous = rooms_.value(k);
+    auto rows = previous["rows"].toArray();
+    for (qsizetype i = 0; i == 0 || i < files.size(); ++i) {
+        const auto path = files.isEmpty() ? QString() : files.at(i).path;
+        const bool image = !files.isEmpty() && files.at(i).kind == ComposerAttachment::Kind::Image;
+        if (!files.isEmpty() && path.isEmpty()) return tr("请重新选择附件");
+        auto input = frame(device_, session, "input", text);
+        const auto id = input["id"].toString();
+        // One logical input owns the remote turn until the sender closes it.
+        const auto event = MaiConversation::remoteHeader({"input",session.toStdString(),id.toStdString(),id.toStdString()});
+        input["conversation"] = QJsonDocument::fromJson(QByteArray::fromStdString(event.dump())).object();
+        auto data = encode(input);
+        QJsonObject row{{"id", id}, {"text", text}, {"out", true}, {"time", now()}, {"status", "sending"}};
+        QString owned, name;
+        if (!path.isEmpty()) {
+            const QFileInfo src(path);
+            name = src.fileName();
+            const auto size = src.size();
+            const QString kind = image ? "image" : "file";
+            if (!src.isFile() || !validFile(name, size, kind) || (image && !imageMatches(path, name)))
+                return tr("请检查附件名称和格式，文件须非空且不超过 20 MiB");
+            const QJsonObject info{{"kind", kind}, {"name", name}, {"size", size}};
+            data = encode({{"namespace", "multi-ai-code"},
+                           {"version", 2},
+                           {"origin", "human"},
+                           {"attachment", info},
+                           {"studio", input}});
+            if (data.size() > 1000)
+                return tr("附件信息超过 1000 字节，请缩短说明或文件名");
+            owned = root_ + "/" + k + "/" + id + "/" + name;
+            if (!QDir().mkpath(QFileInfo(owned).absolutePath()) || !QFile::copy(path, owned))
+                return tr("无法读取附件，请重新选择");
+            copies.append(owned);
+            if (QFileInfo(owned).size() != size)
+                return tr("无法读取附件，请重新选择");
+            row["path"] = owned;
+            row["attachment"] = info;
+        } else if (text.toUtf8().size() > 8000 || data.size() > 10000)
+            return tr("消息过长，请缩短后发送");
+        rows.append(row);
+        packets.append({id, owned, name, data});
+        text.clear(); // Only the first packet carries the user's caption.
+    }
     rooms_[k]["rows"] = rows;
+    rooms_[k].remove("draft");
     if (!persist(k)) {
-        rows.removeLast();
-        rooms_[k]["rows"] = rows;
-        if (!owned.isEmpty())
-            QFile::remove(owned);
+        rooms_[k] = previous;
         return tr("发送前无法保存会话");
     }
-    channel_->send(
-        device_, data, owned, name,
-        [self = QPointer<StudioSessions>(this), g = generation_, k, id](Submission status) {
-            if (self && self->generation_ == g)
-                self->completed(k, id, status);
-        });
+    cleanup.dismiss();
+    const bool idle = !outgoing_.contains(k);
+    outgoing_[k].append(packets);
+    if (idle) dispatchNext(k);
     emit changed();
     return {};
+}
+
+void StudioSessions::dispatchNext(const QString& k) {
+    // The user can navigate away or change account while uploads run.
+    // Resolve against the original room and grant, never the current selection.
+    const auto queue = outgoing_.constFind(k);
+    if (queue == outgoing_.cend()) return;
+    const auto packet = queue->first();
+    const auto room = rooms_.value(k);
+    const auto device = room["device"].toString();
+    auto done = [self = QPointer<StudioSessions>(this), g = generation_, k, id = packet.id](Submission status) {
+        if (!self || self->generation_ != g) return;
+        auto it = self->outgoing_.find(k);
+        if (it == self->outgoing_.end() || it->first().id != id) return;
+        it->removeFirst();
+        if (it->isEmpty()) {
+            self->outgoing_.erase(it);
+        } else {
+            // Some channels complete synchronously. Bound the call stack.
+            QTimer::singleShot(0, self, [self, g, k] {
+                if (self && self->generation_ == g) self->dispatchNext(k);
+            });
+        }
+        self->completed(k, id, status);
+    };
+    if (!active(device) || room["archived"].toBool() || key(device, room["session"].toString()) != k) {
+        done(Submission::Failed);
+        return;
+    }
+    channel_->send(device, packet.data, packet.path, packet.name, std::move(done));
 }
 
 void StudioSessions::completed(const QString& k, const QString& id, Submission status) {

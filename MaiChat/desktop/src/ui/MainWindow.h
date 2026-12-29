@@ -50,6 +50,7 @@ class DesktopCodexBackend;
 class HostCodexPage;
 class MaiSharedToolService;
 class ConversationSourceView;
+class DraftAttachmentStrip;
 class DesktopSessionSyncCoordinator;
 class DesktopScreenCaptureControl;
 class RemoteAgentPanel;
@@ -272,42 +273,19 @@ private:
     QWidget* createGroupMessageRow(const RemoteIMGroupMessage& message);
     void requestEarlierGroupMessages();
     void cancelEarlierGroupMessages();
-    // 处理消息框里的 Ctrl+V：把剪贴板里的图片/文件作为内联对象插入到输入框中（不立即发送），
-    // 返回 true 表示已消费；否则返回 false 交给 QTextEdit 默认粘贴文本。
+    // Paste and drop feed the same strip above the IM and Studio editor.
+    // Keep paths out of the text document and retain original send types.
     bool handleComposerPaste();
-    // 粘贴与拖拽共用的 mime 路由：本地文件 URL → 内联附件，图像数据 → 内联图片。
-    // 返回 true 表示已消费；false 交给 QTextEdit 默认处理（插入文本）。
-    // 拖拽必须走这里：QTextEdit 默认会把 file:/// URL 当成纯文本插进输入框，
-    // 于是「拖一个文件进来」变成发出一行路径字符串，附件根本没产生。
     bool insertComposerMimeData(const QMimeData* mime);
-    void insertComposerImage(const QImage& image);
-    // 本地图片文件：按原文件路径内联，发送时直接发原图，不做 PNG 重编码。
-    void insertComposerImageFile(const QString& localPath);
-    void insertComposerFile(const QString& localPath);
-    void insertComposerVideo(const QString& localPath);
-    // 文件/视频在输入框里都用一枚「卡片」缩略图表示。两者只差图标和资源名前缀，
-    // 画法共用这一处。
-    void insertComposerChip(const QString& localPath, const QString& icon, const QString& resourcePrefix);
-    // 输入框里一枚内联附件：kind 决定发送时走哪条 IM 通道，path 为本地原文件路径。
-    struct ComposerAttachment {
-        enum class Kind { Image, File, Video };
-        Kind kind;
-        QString path;
-        // 附件在输入框文档里的位置。发送时要靠它判断配文排在附件上面还是下面
-        // ——用户在输入框里怎么排的，发出去就该是什么样。
-        int position = 0;
-    };
-    // 按文档顺序取出输入框里内联的图片/文件附件（发送时用于与配文合并）。
-    QList<ComposerAttachment> collectComposerAttachments() const;
-    // 第一个附件之前是否已经有非空白文字。空白不算——只敲了个回车再插图，
-    // 用户的意思仍然是「图在上面」。
+    DraftAttachmentStrip* composerStrip_ = nullptr;
+    QList<ComposerAttachment> composerAttachments_;
+    void refreshComposerAttachments();
     bool composerTextPrecedesFirstAttachment(int firstAttachmentPosition) const;
-    // 输入框里是否有内联的图片/文件附件。
-    bool composerHasAttachments() const;
     RemoteIMQuote pendingQuote_;
     bool hasPendingQuote_ = false;
     struct ComposerDraft {
         QTextDocumentFragment content;
+        QList<ComposerAttachment> attachments;
         RemoteIMQuote quote;
         bool hasQuote = false;
     };

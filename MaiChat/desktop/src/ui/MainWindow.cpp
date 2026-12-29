@@ -100,7 +100,6 @@
 #include <QStandardPaths>
 #include <QStyle>
 #include <QStyledItemDelegate>
-#include <QTextBlock>
 #include <QTextBrowser>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -143,6 +142,7 @@
 #include "ui/BroadcastDialog.h"
 #include "ui/ComposerResizeSplitter.h"
 #include "ui/ComposerTextEdit.h"
+#include "ui/DraftAttachmentStrip.h"
 #include "ui/FilePreviewDialog.h"
 #include "ui/ImagePreviewDialog.h"
 #include "ui/PdfPreviewDialog.h"
@@ -1365,12 +1365,6 @@ QString messageTimeText(const RemoteIMMessage &message) {
 
 using namespace ConversationMessageFile;
 
-// 输入框里内联附件的资源名前缀：QTextEdit
-// 只认得住一个「资源名」，把类型编码进去 是这里区分图片 / 文件 /
-// 视频的唯一手段（图片没有前缀，资源名就是原路径）。
-const QString kComposerFilePrefix = QStringLiteral("pending-file://");
-const QString kComposerVideoPrefix = QStringLiteral("pending-video://");
-
 bool hasValidGitDiffIntegrity(const RemoteIMFileAttachment &attachment) {
   const QRegularExpression pattern(QStringLiteral("-([0-9a-f]{64})\\.html$"));
   const QRegularExpressionMatch match =
@@ -2014,7 +2008,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
       sendCurrentText();
       return true;
     }
-    // Ctrl+V：剪贴板里有图片/文件则直接发送（消费按键）；否则交给默认粘贴文本。
+    // Ctrl+V：剪贴板里有图片/文件则加入附件栏（消费按键）；否则交给默认粘贴文本。
     if (keyEvent->key() == Qt::Key_V &&
         (keyEvent->modifiers() & Qt::ControlModifier) &&
         !(keyEvent->modifiers() & (Qt::ShiftModifier | Qt::AltModifier))) {
@@ -2443,7 +2437,7 @@ void MainWindow::buildUi() {
 
   auto *composer = new QWidget(chatContentPane);
   composer->setObjectName(QStringLiteral("composerPanel"));
-  composer->setMinimumHeight(UiZoom::s(96));
+  composer->setMinimumHeight(UiZoom::s(112));
   auto *composerLayout = new QVBoxLayout(composer);
   composerLayout->setContentsMargins(12, 2, 12, 8);
   composerLayout->setSpacing(6);
@@ -2454,7 +2448,7 @@ void MainWindow::buildUi() {
   // 输入框保持干净；隐藏内部滚动条仍保留光标导航、滚轮及多行编辑。
   messageEditor_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   messageEditor_->setAcceptRichText(false);
-  messageEditor_->setMinimumHeight(UiZoom::s(64));
+  messageEditor_->setMinimumHeight(UiZoom::s(96));
   messageEditor_->installEventFilter(this);
   // 拖进来的文件走和 Ctrl+V 完全相同的路由，不再被当成 file:/// 文本插入。
   static_cast<ComposerTextEdit *>(messageEditor_)
@@ -2552,7 +2546,8 @@ void MainWindow::buildUi() {
     )"));
   pendingReplyBar_->hide();
   composerLayout->addWidget(pendingReplyBar_);
-
+  composerStrip_ = new DraftAttachmentStrip(composer);
+  composerLayout->addWidget(composerStrip_);
   composerLayout->addWidget(messageEditor_, 1);
 
   auto *messageComposerSplitter = new ComposerResizeSplitter(chatContentPane);
@@ -3738,7 +3733,8 @@ void MainWindow::applyStyle() {
             border-radius: 14px;
             background: #ffffff;
             color: #171717;
-            padding: 10px 52px 46px 13px;
+            /* ComposerTextEdit already reserves the action row in its viewport. */
+            padding: 10px 52px 6px 13px;
             font-size: @body;
         }
         #messageEditor:focus {
@@ -6225,26 +6221,32 @@ void MainWindow::syncComposerPeer(const QString &peerId) {
     ComposerDraft draft;
     if (!messageEditor_->document()->isEmpty())
       draft.content = QTextDocumentFragment(messageEditor_->document());
+    draft.attachments = composerAttachments_;
     draft.quote = pendingQuote_;
     draft.hasQuote = hasPendingQuote_;
-    if (!draft.content.isEmpty() || draft.hasQuote)
+    if (!draft.content.isEmpty() || !draft.attachments.isEmpty() || draft.hasQuote)
       composerDrafts_.insert(composerPeerId_, std::move(draft));
     else
       composerDrafts_.remove(composerPeerId_);
   }
 
   composerPeerId_ = peerId;
+  composerAttachments_.clear();
   messageEditor_->clear();
   cancelPendingReply();
   if (studioMode_) {
     const auto saved = studio_->draft();
     messageEditor_->setPlainText(saved["text"].toString());
-    const auto path = saved["path"].toString();
-    if (!path.isEmpty() && QFileInfo(path).isFile()) {
-      auto cursor = messageEditor_->textCursor();
-      cursor.setPosition(qBound(0,saved["position"].toInt(),messageEditor_->document()->characterCount()-1));
-      messageEditor_->setTextCursor(cursor);
-      if (saved["image"].toBool()) insertComposerImageFile(path); else insertComposerFile(path);
+    auto files = saved["attachments"].toArray();
+    // Single-file drafts written by previous installations had no array.
+    if (files.isEmpty() && saved.contains("path")) files.append(saved);
+    for (const auto& entry : files) {
+      const auto file = entry.toObject();
+      const auto path = file["path"].toString();
+      if (path.isEmpty()) continue;
+      using Kind = ComposerAttachment::Kind;
+      const auto kind = file["image"].toBool() ? Kind::Image : file["video"].toBool() ? Kind::Video : Kind::File;
+      composerAttachments_.append({kind, path, file["position"].toInt()});
     }
     messageEditor_->moveCursor(QTextCursor::End);
   } else if (composerDrafts_.contains(peerId)) {
@@ -6255,11 +6257,12 @@ void MainWindow::syncComposerPeer(const QString &peerId) {
       cursor.movePosition(QTextCursor::End);
       messageEditor_->setTextCursor(cursor);
     }
+    composerAttachments_ = draft.attachments;
     pendingQuote_ = draft.quote;
     hasPendingQuote_ = draft.hasQuote;
     refreshPendingReplyBar();
   }
-  updateComposerState();
+  refreshComposerAttachments();
 }
 
 void MainWindow::refreshMessages() {
@@ -7490,208 +7493,58 @@ bool MainWindow::handleComposerPaste() {
   return insertComposerMimeData(QApplication::clipboard()->mimeData());
 }
 
-bool MainWindow::insertComposerMimeData(const QMimeData *mime) {
-  if (displayedPeer().isEmpty())
-    return false;
-  if (!mime)
-    return false;
-
-  // 1) 本地文件（资源管理器复制或直接拖进来的）：内联插入到输入框。
-  if (mime->hasUrls()) {
-    QStringList files;
-    for (const QUrl &url : mime->urls()) {
-      if (!url.isLocalFile())
-        continue;
-      const QString path = url.toLocalFile();
-      if (QFileInfo(path).isFile())
-        files << path;
-    }
-    if (!files.isEmpty()) {
-      for (const QString &path : files) {
-        // 视频仍优先；普通图片识别按内容、尺寸和预算检查，实际显示再由
-        // 同一核心完整解码。其余附件保留为文件卡，不以首帧可解码代替图片类型。
-        if (isSupportedVideoFile(path)) {
-          insertComposerVideo(path);
-        } else if (desktopInspectRasterFile(path).error_code == 0) {
-          insertComposerImageFile(path);
-        } else {
-          insertComposerFile(path);
-        }
-      }
-      return true;
-    }
+bool MainWindow::insertComposerMimeData(const QMimeData* mime) {
+  if (!mime || displayedPeer().isEmpty()) return false;
+  QStringList paths;
+  for (const auto& url : mime->urls()) {
+    if (url.isLocalFile() && QFileInfo(url.toLocalFile()).isFile())
+      paths.append(url.toLocalFile());
   }
-
-  // 2) 图像数据（截图工具、复制的图片，没有对应磁盘文件）：内联插入到输入框。
-  if (mime->hasImage()) {
+  // Prefer the original files over any clipboard preview of the same selection.
+  if (paths.isEmpty() && !mime->hasImage()) return false;
+  if (paths.isEmpty()) {
     const QImage image = qvariant_cast<QImage>(mime->imageData());
-    if (!image.isNull()) {
-      insertComposerImage(image);
+    if (image.isNull()) return false;
+    const auto dir = QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
+                         .filePath(QStringLiteral("maichat-paste"));
+    const auto path = QDir(dir).filePath("paste-" + QUuid::createUuid().toString(QUuid::Id128) + ".png");
+    if (!QDir().mkpath(dir) || !image.save(path, "PNG")) {
+      showToast(tr("无法保存粘贴的图片"), 14, 2500);
       return true;
     }
+    paths.append(path);
   }
-  return false; // 交给 QTextEdit 默认处理（插入文本）
+  using Kind = ComposerAttachment::Kind;
+  const int position = messageEditor_->textCursor().position();
+  for (const auto& path : paths) {
+    const auto kind = isSupportedVideoFile(path) ? Kind::Video
+                      : desktopInspectRasterFile(path).error_code == 0 ? Kind::Image : Kind::File;
+    composerAttachments_.append({kind, path, position});
+  }
+  refreshComposerAttachments();
+  messageEditor_->setFocus();
+  return true;
 }
 
-void MainWindow::insertComposerImage(const QImage &image) {
-  // 原图存临时 PNG（发送用原图）；内联显示时按最大宽度缩放，资源名即文件路径，
-  // Composer 资源加载器从磁盘解码，发送时仍从此路径取原图。
-  const QString dir =
-      QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
-          .filePath(QStringLiteral("maichat-paste"));
-  QDir().mkpath(dir);
-  const QString path = QDir(dir).filePath(
-      QStringLiteral("paste-%1.png").arg(QDateTime::currentMSecsSinceEpoch()));
-  if (!image.save(path, "PNG"))
-    return;
-
-  QTextImageFormat fmt;
-  fmt.setName(path);
-  int w = image.width();
-  int h = image.height();
-  constexpr int kMaxWidth = 240;
-  if (w > kMaxWidth && w > 0) {
-    h = h * kMaxWidth / w;
-    w = kMaxWidth;
+void MainWindow::refreshComposerAttachments() {
+  composerStrip_->clearItems();
+  for (qsizetype i = 0; i < composerAttachments_.size(); ++i) {
+    const auto& file = composerAttachments_.at(i);
+    // The strip rejects stale clicks after any rebuild or peer change.
+    composerStrip_->addPath(file.path, file.kind == ComposerAttachment::Kind::Image, [this, i] {
+      composerAttachments_.removeAt(i);
+      refreshComposerAttachments();
+    });
   }
-  fmt.setWidth(w);
-  fmt.setHeight(h);
-  QTextCursor cursor = messageEditor_->textCursor();
-  cursor.insertImage(fmt);
-  messageEditor_->setTextCursor(cursor);
-  messageEditor_->setFocus();
+  const bool visible = !composerAttachments_.isEmpty();
+  composerStrip_->setVisible(visible);
+  composerStrip_->parentWidget()->setMinimumHeight(UiZoom::s(visible ? 204 : 112));
+  saveStudioDraft();
   updateComposerState();
 }
 
-void MainWindow::insertComposerImageFile(const QString &localPath) {
-  // 原路径保持附件身份；ComposerTextEdit 的资源加载器统一解出 RGBA，
-  // 草稿恢复同样经过该入口，不让 QTextDocument 按路径再次隐式调用 Qt 解码。
-  const MaiImageInfo info = desktopInspectRasterFile(localPath);
-  const QSize size(info.display_width, info.display_height);
-  if (info.error_code != 0 || size.isEmpty()) {
-    insertComposerFile(localPath);
-    return;
-  }
-
-  QTextImageFormat fmt;
-  fmt.setName(localPath);
-  int w = size.width();
-  int h = size.height();
-  constexpr int kMaxWidth = 240;
-  if (w > kMaxWidth && w > 0) {
-    h = h * kMaxWidth / w;
-    w = kMaxWidth;
-  }
-  fmt.setWidth(w);
-  fmt.setHeight(h);
-  QTextCursor cursor = messageEditor_->textCursor();
-  cursor.insertImage(fmt);
-  messageEditor_->setTextCursor(cursor);
-  messageEditor_->setFocus();
-  updateComposerState();
-}
-
-void MainWindow::insertComposerFile(const QString &localPath) {
-  // 文件在输入框里用一枚「文件卡」缩略图表示（📄 文件名），资源名带
-  // pending-file:// 前缀， 发送时据此识别为文件（区别于图片路径）。
-  insertComposerChip(localPath, QStringLiteral("📄"), kComposerFilePrefix);
-}
-
-void MainWindow::insertComposerVideo(const QString &localPath) {
-  // 视频同理，只是前缀换成 pending-video://，发送时走 IM
-  // 的视频消息而不是文件消息。
-  insertComposerChip(localPath, QStringLiteral("🎬"), kComposerVideoPrefix);
-}
-
-void MainWindow::insertComposerChip(const QString &localPath,
-                                    const QString &icon,
-                                    const QString &resourcePrefix) {
-  QString shown = QFileInfo(localPath).fileName();
-  if (shown.size() > 22)
-    shown = shown.left(19) + QStringLiteral("…");
-  const QString label = icon + QStringLiteral(" ") + shown;
-
-  const QFontMetrics fm(messageEditor_->font());
-  const int chipW = fm.horizontalAdvance(label) + 22;
-  const int chipH = 28;
-  const qreal chipDpr = messageEditor_->devicePixelRatioF();
-  QPixmap chip((QSizeF(chipW, chipH) * chipDpr).toSize());
-  chip.setDevicePixelRatio(chipDpr);
-  chip.fill(Qt::transparent);
-  {
-    QPainter p(&chip);
-    p.setRenderHint(QPainter::Antialiasing, true);
-    p.setFont(messageEditor_->font());
-    p.setPen(QPen(UiPalette::resolveColor(QColor(QStringLiteral("#dedede")))));
-    p.setBrush(UiPalette::resolveColor(QColor(QStringLiteral("#f5f5f5"))));
-    p.drawRoundedRect(QRectF(0.5, 0.5, chipW - 1.0, chipH - 1.0), 6, 6);
-    p.setPen(UiPalette::resolveColor(QColor(QStringLiteral("#171717"))));
-    p.drawText(QRectF(11, 0, chipW - 14.0, chipH),
-               Qt::AlignVCenter | Qt::AlignLeft, label);
-  }
-
-  const QString resourceName = resourcePrefix + localPath;
-  messageEditor_->document()->addResource(QTextDocument::ImageResource,
-                                          QUrl(resourceName), chip);
-  QTextImageFormat fmt;
-  fmt.setName(resourceName);
-  fmt.setWidth(chipW);
-  fmt.setHeight(chipH);
-  QTextCursor cursor = messageEditor_->textCursor();
-  cursor.insertImage(fmt);
-  messageEditor_->setTextCursor(cursor);
-  messageEditor_->setFocus();
-  updateComposerState();
-}
-
-bool MainWindow::composerHasAttachments() const {
-  // 内联的图片/文件在纯文本里表现为对象替换符（U+FFFC）。
-  return messageEditor_ &&
-         messageEditor_->toPlainText().contains(QChar(0xFFFC));
-}
-
-QList<MainWindow::ComposerAttachment>
-MainWindow::collectComposerAttachments() const {
-  QList<ComposerAttachment> attachments;
-  if (!messageEditor_)
-    return attachments;
-  const QTextDocument *doc = messageEditor_->document();
-  // 按文档顺序取出所有内联对象（图片/文件）。
-  for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
-    for (QTextBlock::iterator it = block.begin(); !it.atEnd(); ++it) {
-      const QTextFragment frag = it.fragment();
-      // Qt can keep the preceding chip's format after clearing the document.
-      // Only an actual inline object represents a pending attachment.
-      if (!frag.isValid() || !frag.charFormat().isImageFormat() || !frag.text().contains(QChar(0xfffc)))
-        continue;
-      const QString name = frag.charFormat().toImageFormat().name();
-      const int position = frag.position();
-      if (name.startsWith(kComposerFilePrefix)) {
-        attachments.append(
-            ComposerAttachment{ComposerAttachment::Kind::File,
-                               name.mid(kComposerFilePrefix.size()), position});
-      } else if (name.startsWith(kComposerVideoPrefix)) {
-        attachments.append(ComposerAttachment{
-            ComposerAttachment::Kind::Video,
-            name.mid(kComposerVideoPrefix.size()), position});
-      } else {
-        attachments.append(ComposerAttachment{ComposerAttachment::Kind::Image,
-                                              name, position});
-      }
-    }
-  }
-  return attachments;
-}
-
-bool MainWindow::composerTextPrecedesFirstAttachment(
-    int firstAttachmentPosition) const {
-  if (!messageEditor_ || firstAttachmentPosition <= 0)
-    return false;
-  QString before =
-      messageEditor_->document()->toPlainText().left(firstAttachmentPosition);
-  // 内联附件本身在纯文本里是一个对象替换符，不能算作「文字」。
-  before.remove(QChar(0xFFFC));
-  return !before.trimmed().isEmpty();
+bool MainWindow::composerTextPrecedesFirstAttachment(int position) const {
+  return position > 0 && !messageEditor_->toPlainText().left(position).trimmed().isEmpty();
 }
 
 bool MainWindow::openVideoWindow(const QString& path, const QStringList& playlist,
@@ -8460,19 +8313,20 @@ void MainWindow::sendCurrentText() {
   if (peerId.isEmpty())
     return;
   QString text = messageEditor_->toPlainText();
-  const QList<ComposerAttachment> attachments = collectComposerAttachments();
+  // Snapshot the selection before dispatch can change the current conversation.
+  const auto attachments = composerAttachments_;
   // Keep the user's Studio whitespace, including indentation and blank lines.
-  if (!studioMode_ || !attachments.isEmpty()) text.remove(QChar(0xFFFC));
   if (!studioMode_) text = text.trimmed();
   if (text.trimmed().isEmpty() && attachments.isEmpty())
     return;
 
   if (studioMode_) {
-    if (attachments.size() > 1) { showToast(tr("每次只能发送一个附件"),14,2500); return; }
-    const auto error = studio_->send(text, attachments.isEmpty() ? QString() : attachments.first().path,
-        !attachments.isEmpty() && attachments.first().kind == ComposerAttachment::Kind::Image);
+    const auto error = studio_->send(text, attachments);
     if (!error.isEmpty()) { showToast(error,14,3400); return; }
+    if (composerPeerId_ != peerId) return;
+    composerAttachments_.clear();
     messageEditor_->clear();
+    refreshComposerAttachments();
     messageEditor_->setCurrentCharFormat(QTextCharFormat());
     cancelPendingReply();
     return;
@@ -8483,18 +8337,17 @@ void MainWindow::sendCurrentText() {
   const bool hasQuote = hasPendingQuote_;
   // 发送会同步通知界面刷新，刷新过程可能切换联系人并保存当前草稿。
   // 先消费这一条的输入，避免已发出的附件又作为未发送草稿恢复出来。
+  composerAttachments_.clear();
   messageEditor_->clear();
   cancelPendingReply();
-  updateComposerState();
+  refreshComposerAttachments();
 
   if (attachments.isEmpty()) {
     app_.sendTextTo(peerId, text, quote, hasQuote);
   } else {
     // 文字并入「第一个」附件，合并成一条消息发送；其余附件各自单独发。
     //
-    // 配文排在附件上面还是下面，取决于用户在输入框里怎么排的：第一个附件之前
-    // 只要有非空白文字，就是「文字在上」。以前这里写死成图上文下，
-    // 用户明明是文字在上打的字，发出去却被翻过来。
+    // 顶部预览不影响发送顺序。按加入第一个附件时的光标位置判断配文是否在前。
     for (int i = 0; i < attachments.size(); ++i) {
       const QString caption = (i == 0) ? text : QString();
       switch (attachments.at(i).kind) {
@@ -8514,10 +8367,8 @@ void MainWindow::sendCurrentText() {
 
 void MainWindow::updateComposerState() {
   const bool hasPeer = !displayedPeer().isEmpty();
-  QString plain = messageEditor_ ? messageEditor_->toPlainText() : QString();
-  plain.remove(QChar(0xFFFC));
-  const bool hasText = !plain.trimmed().isEmpty();
-  const bool hasAttachments = composerHasAttachments();
+  const bool hasText = messageEditor_ && !messageEditor_->toPlainText().trimmed().isEmpty();
+  const bool hasAttachments = !composerAttachments_.isEmpty();
   messageEditor_->setEnabled(hasPeer);
   if (commandButton_)
     commandButton_->setEnabled(hasPeer);
@@ -8670,7 +8521,7 @@ void MainWindow::applyScaledFixedGeometry() {
     pane->setMinimumWidth(UiZoom::s(520));
   }
   if (auto *pane = findChild<QWidget *>(QStringLiteral("composerPanel"))) {
-    pane->setMinimumHeight(UiZoom::s(96));
+    pane->setMinimumHeight(UiZoom::s(composerAttachments_.isEmpty() ? 112 : 204));
   }
   if (auto *pane =
           findChild<QWidget *>(QStringLiteral("contactsDirectoryPane"))) {
@@ -8679,7 +8530,7 @@ void MainWindow::applyScaledFixedGeometry() {
     pane->layout()->setContentsMargins(0, UiZoom::s(4), 0, 18);
   }
   if (messageEditor_)
-    messageEditor_->setMinimumHeight(UiZoom::s(64));
+    messageEditor_->setMinimumHeight(UiZoom::s(96));
   if (commandButton_) {
     commandButton_->setFixedSize(UiZoom::s(30), UiZoom::s(30));
     commandButton_->setIconSize(QSize(UiZoom::s(18), UiZoom::s(18)));
@@ -9704,12 +9555,7 @@ void MainWindow::setStudioDevicesProvider(StudioSessions::Loader loader) {
 }
 void MainWindow::saveStudioDraft() {
   if (!studioMode_ || restoringComposer_ || studio_->selected().isEmpty() || composerPeerId_ != displayedPeer()) return;
-  const auto files = collectComposerAttachments();
-  auto text = messageEditor_->toPlainText();
-  text.remove(QChar(0xfffc));
-  studio_->saveDraft(text, files.isEmpty() ? QString() : files.first().path,
-      !files.isEmpty() && files.first().kind == ComposerAttachment::Kind::Image,
-      files.isEmpty() ? 0 : files.first().position);
+  studio_->saveDraft(messageEditor_->toPlainText(), composerAttachments_);
 }
 void MainWindow::setStudioDirectoryVisible(bool visible) {
   conversationList_->setVisible(!visible);

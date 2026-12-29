@@ -533,9 +533,11 @@ class StudioFixture final : public FakeRemoteIMClient {
 public:
     QJsonObject last;
     QString lastPeer, file;
+    QList<QJsonObject> sentAttachments;
     void sendStudio(const QString& peer, const QByteArray& bytes, const QString& path,
                     const QString&, RemoteIMCompletion done) override {
         last = QJsonDocument::fromJson(bytes).object();
+        if (!path.isEmpty()) sentAttachments.append(last);
         lastPeer = peer;
         file = path;
         done(true,{});
@@ -1139,9 +1141,14 @@ void MainWindowLayoutTest::studioAttachmentOnlyInput() {
         void configure(QString, QString, Loader) override {}
         void refresh() override { roster({{"pc", {"PC", "im-pc", "windows", 4102444800000LL, "grant"}}}, {}); }
         QJsonObject sent;
+        bool defer = false;
+        int sentCount = 0;
+        Submitted pending;
         void send(const QString&, const QByteArray& data, const QString&, const QString&, Submitted done) override {
+            ++sentCount;
             sent = QJsonDocument::fromJson(data).object()["studio"].toObject();
-            done(Submission::Accepted);
+            if (defer) pending = std::move(done);
+            else done(Submission::Accepted);
         }
     };
     auto channel = std::make_unique<Channel>();
@@ -1209,6 +1216,36 @@ void MainWindowLayoutTest::studioAttachmentOnlyInput() {
     QVERIFY(studio.send(literal, doc.fileName(), false).isEmpty());
     QCOMPARE(fixture->sent["text"].toString(), literal);
     QCOMPARE(studio.messages().last().text, literal);
+
+    // Staging a bad second file cannot send the first or consume the draft.
+    using Kind = ComposerAttachment::Kind;
+    QList<ComposerAttachment> files{{Kind::File, doc.fileName()}, {Kind::File, tmp.filePath("missing.txt")}};
+    studio.saveDraft(literal, files);
+    const auto draft = studio.draft();
+    const auto before = fixture->sentCount;
+    const auto rowCount = studio.messages().size();
+    QVERIFY(!studio.send(literal, files).isEmpty());
+    QCOMPARE(fixture->sentCount, before);
+    QCOMPARE(studio.messages().size(), rowCount);
+    QCOMPARE(studio.draft(), draft);
+
+    // Leaving the room during an upload must not redirect the second original.
+    files.last().path = doc.fileName();
+    fixture->defer = true;
+    QVERIFY(studio.send(literal, files).isEmpty());
+    QCOMPARE(fixture->sentCount, before + 1);
+    QCOMPARE(fixture->sent["text"].toString(), literal);
+    QVERIFY(studio.draft().isEmpty());
+    studio.leave();
+    const auto firstDone = fixture->pending;
+    firstDone(WorkstationChannel::Submission::Unknown);
+    QTRY_COMPARE(fixture->sentCount, before + 2);
+    QCOMPARE(fixture->sent["to"].toObject()["session"].toString(), "room");
+    QVERIFY(fixture->sent["text"].toString().isEmpty());
+    firstDone(WorkstationChannel::Submission::Accepted);
+    fixture->pending(WorkstationChannel::Submission::Accepted);
+    QCOMPARE(fixture->sentCount, before + 2);
+
 }
 
 void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
@@ -1366,10 +1403,13 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         choose("fixture");
         QVERIFY(editor->isVisible());
         if (pass) {
-            QCOMPARE(studio->messages().size(),6);
+            QCOMPARE(studio->messages().size(), 9);
             const auto restored = studio->messages();
             QVERIFY(restored.at(4).hasImage && restored.at(4).text.isEmpty());
             QVERIFY(restored.at(5).hasFile && restored.at(5).text.isEmpty());
+            QVERIFY(restored.at(6).hasImage && restored.at(7).hasFile && restored.at(8).hasImage);
+            QCOMPARE(restored.at(6).text, "一起看这两张图和文件");
+            QVERIFY(restored.at(7).text.isEmpty() && restored.at(8).text.isEmpty());
             QCOMPARE(editor->toPlainText(),"A 草稿");
             choose("other");
             QCOMPARE(editor->toPlainText(),"B 草稿");
@@ -1648,8 +1688,20 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
             QMimeData data;
             data.setUrls({QUrl::fromLocalFile(source)});
             dropOnComposer(editor,&data);
-            QVERIFY(editor->toPlainText().contains(QChar(0xfffc)));
+            auto* strip = editor->parentWidget()->findChild<QScrollArea*>("creatorImageStrip");
+            QVERIFY(strip && strip->isVisible() && editor->toPlainText().isEmpty());
+            QVERIFY(strip->mapTo(&window,QPoint()).y() < editor->mapTo(&window,QPoint()).y());
+            const auto type = source == path ? "draftFileThumbnail" : "draftImageThumbnail";
+            QTRY_VERIFY(strip->findChild<QLabel*>(type) && strip->findChild<QLabel*>(type)->isVisible());
+            if (source == path) {
+                shot("studio-file-draft");
+                choose("other");
+                QVERIFY(!strip->isVisible());
+                choose("fixture");
+                QTRY_VERIFY(strip->isVisible() && send->isEnabled());
+            }
             send->click();
+            QVERIFY(!strip->isVisible());
             const auto envelope=fixture->last;
             QCOMPARE(envelope["namespace"].toString(),"multi-ai-code");
             QCOMPARE(envelope["version"].toInt(),2);
@@ -1663,6 +1715,66 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
             QVERIFY(sent.open(QIODevice::ReadOnly) && original.open(QIODevice::ReadOnly));
             QCOMPARE(sent.readAll(),original.readAll());
         }
+        // Exercise repeated screenshot paste only with a private clipboard.
+        // Native windows exercise multi-selection without replacing user data.
+        if (QGuiApplication::platformName() == "offscreen") {
+            auto* clipboard = QApplication::clipboard();
+            const QImage first(imagePath);
+            clipboard->setImage(first);
+            editor->paste();
+            QMimeData file;
+            file.setUrls({QUrl::fromLocalFile(path)});
+            dropOnComposer(editor, &file);
+            clipboard->setImage(first.scaledToWidth(160));
+            editor->paste();
+            clipboard->clear();
+        } else {
+            QMimeData pair, extra;
+            pair.setUrls({QUrl::fromLocalFile(imagePath), QUrl::fromLocalFile(path)});
+            extra.setUrls({QUrl::fromLocalFile(imagePath)});
+            dropOnComposer(editor, &pair);
+            dropOnComposer(editor, &extra);
+        }
+        auto* strip = editor->parentWidget()->findChild<QScrollArea*>("creatorImageStrip");
+        QVERIFY(strip);
+        QTRY_COMPARE(strip->findChildren<QLabel*>("draftImageThumbnail").size(), 2);
+        QTRY_COMPARE(strip->findChildren<QLabel*>("draftFileThumbnail").size(), 1);
+        editor->setPlainText("一起看这两张图和文件");
+        choose("other");
+        QVERIFY(!strip->isVisible());
+        choose("fixture");
+        QTRY_COMPARE(strip->findChildren<QLabel*>("draftImageThumbnail").size(), 2);
+        QTRY_COMPARE(strip->findChildren<QLabel*>("draftFileThumbnail").size(), 1);
+        QCOMPARE(editor->toPlainText(), "一起看这两张图和文件");
+        // Even at the minimum splitter height the caption needs one full line
+        // between the strip and the bottom command/send buttons.
+        QTRY_VERIFY(editor->viewport()->height() >= editor->fontMetrics().height());
+        QVERIFY(editor->viewport()->rect().intersects(editor->cursorRect()));
+        // Only these two temporary clipboard originals belong to this test.
+        const auto chosen = studio->draft()["attachments"].toArray();
+        QCOMPARE(chosen.size(), 3);
+        shot("studio-mixed-draft");
+        fixture->sentAttachments.clear();
+        send->click();
+        QTRY_COMPARE(fixture->sentAttachments.size(), 3);
+        QSet<QString> ids;
+        for (int i = 0; i < 3; ++i) {
+            const auto packet = fixture->sentAttachments.at(i);
+            const auto input = packet["studio"].toObject();
+            ids.insert(input["id"].toString());
+            QCOMPARE(input["to"].toObject()["session"].toString(), "fixture");
+            QCOMPARE(input["text"].toString(), i == 0 ? "一起看这两张图和文件" : "");
+            QCOMPARE(packet["attachment"].toObject()["kind"].toString(), i == 1 ? "file" : "image");
+        }
+        if (QGuiApplication::platformName() == "offscreen") {
+            for (const int index : {0, 2}) {
+                const auto original = chosen.at(index).toObject()["path"].toString();
+                QVERIFY(QFileInfo(original).fileName().startsWith("paste-"));
+                QVERIFY(QFile::remove(original));
+            }
+        }
+        QCOMPARE(ids.size(), 3);
+        QVERIFY(!strip->isVisible() && editor->toPlainText().isEmpty() && studio->draft().isEmpty());
         editor->setPlainText("A 草稿");
         // Older workstations send an invalidation instead of a full snapshot.
         fixture->receive("changed","catalog","sessions",{});
@@ -1677,7 +1789,7 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         QVERIFY(app.chatState().messagesWith("friend").isEmpty());
         fixture->emitIncomingText("friend","只属于普通聊天");
         QTRY_COMPARE(app.chatState().unreadCount("friend"),1);
-        QCOMPARE(studio->messages().size(),6);
+        QCOMPARE(studio->messages().size(), 9);
         QCOMPARE(editor->toPlainText(),"A 草稿");
         click("messagesNavButton");
         QCOMPARE(app.chatState().unreadCount("friend"),0);
@@ -1701,7 +1813,7 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         QTest::mouseClick(conversations->viewport(), Qt::LeftButton, Qt::NoModifier,
                           conversations->visualItemRect(shortcut).center());
         QTRY_COMPARE(studio->selected(), recent.first().key);
-        QCOMPARE(studio->messages().size(), 6);
+        QCOMPARE(studio->messages().size(), 9);
         QVERIFY(studio->notice().isEmpty());
         QCOMPARE(editor->toPlainText(),"A 草稿");
         shot("recent-open");
@@ -2823,11 +2935,21 @@ void MainWindowLayoutTest::droppingFilesIntoComposerAttachesThemInsteadOfPasting
     mime.setUrls({QUrl::fromLocalFile(docPath)});
     dropOnComposer(editor, &mime);
 
-    // 输入框里不能出现路径文本，只能有一枚内联对象（U+FFFC）。
-    QVERIFY(!editor->toPlainText().contains(QStringLiteral("file://")));
-    QVERIFY(!editor->toPlainText().contains(QStringLiteral("report.txt")));
-    QVERIFY(editor->toPlainText().contains(QChar(0xFFFC)));
+    auto* strip = editor->parentWidget()->findChild<QScrollArea*>("creatorImageStrip");
+    QVERIFY(strip && strip->isVisible() && editor->toPlainText().isEmpty());
+    QVERIFY(strip->mapTo(&window,QPoint()).y() < editor->mapTo(&window,QPoint()).y());
+    auto* tag = strip->findChild<QLabel*>("draftFileThumbnail");
+    QVERIFY(tag && tag->text()=="report.txt" && tag->isVisible());
+    auto* size = tag->findChild<QLabel*>("draftFileSize");
+    QVERIFY(size && size->text().contains("5"));
+    auto* remove = tag->findChild<QPushButton*>("removeDraftFile");
+    QVERIFY(remove);
+    remove->click();
+    QVERIFY(!strip->isVisible() && !sendButton->isEnabled() && doc.exists());
+    dropOnComposer(editor,&mime);
     QVERIFY(sendButton->isEnabled());
+    if (const auto path = qEnvironmentVariable("MAICHAT_FILE_TAGS"); !path.isEmpty())
+        QVERIFY(window.grab().save(path+"/im-file.png"));
 
     sendButton->click();
     QCOMPARE(fakeClient->lastFilePeerId(), QStringLiteral("phone-user"));
@@ -2899,11 +3021,9 @@ void MainWindowLayoutTest::droppingVideoIntoComposerUsesCopyAndSendsTheOriginalV
     mime.setUrls({QUrl::fromLocalFile(sourcePath)});
     QWidget* target = editorFrame ? static_cast<QWidget*>(editor) : editor->viewport();
     const QPoint point = editorFrame ? QPoint(1, 1) : target->rect().center();
-#ifdef Q_OS_MACOS
-    const auto modifiers = Qt::ControlModifier;
-#else
-    const auto modifiers = Qt::ShiftModifier;
-#endif
+    // Qt chooses the proposed move modifier through the platform plugin.
+    // Offscreen on Mac uses the generic implementation, not Cocoa's.
+    const auto modifiers = QGuiApplication::platformName() == "cocoa" ? Qt::ControlModifier : Qt::ShiftModifier;
     const Qt::DropActions actions = Qt::MoveAction | Qt::CopyAction;
     QDragEnterEvent enter(point, actions, &mime, Qt::LeftButton, modifiers);
     QCOMPARE(enter.proposedAction(), Qt::MoveAction);
@@ -2918,9 +3038,10 @@ void MainWindowLayoutTest::droppingVideoIntoComposerUsesCopyAndSendsTheOriginalV
     QCOMPARE(move.dropAction(), Qt::CopyAction);
     QCOMPARE(drop.dropAction(), Qt::CopyAction);
     const QString draft = editor->toPlainText();
-    QCOMPARE(draft.count(QChar(0xFFFC)), 1);
-    QVERIFY(!draft.contains(QStringLiteral("file://")) && !draft.contains(sourcePath));
-    QCOMPARE(QString(draft).remove(QChar(0xFFFC)).trimmed(), caption);
+    QCOMPARE(draft, caption);
+    auto* tag = editor->parentWidget()->findChild<QLabel*>("draftFileThumbnail");
+    QVERIFY(tag && tag->isVisible());
+    QCOMPARE(tag->accessibleName(), QFileInfo(sourcePath).fileName());
     QVERIFY(send->isEnabled());
     const QString captureDirectory = qEnvironmentVariable("MAICHAT_VIDEO_DROP_CAPTURE_DIR");
     if (!captureDirectory.isEmpty()) {
@@ -2969,7 +3090,10 @@ void MainWindowLayoutTest::droppingAnImageFileSendsTheOriginalFileAsAnImage() {
     mime.setUrls({QUrl::fromLocalFile(imagePath)});
     dropOnComposer(editor, &mime);
 
-    QVERIFY(editor->toPlainText().contains(QChar(0xFFFC)));
+    QVERIFY(editor->toPlainText().isEmpty());
+    auto* thumb = editor->parentWidget()->findChild<QLabel*>("draftImageThumbnail");
+    QVERIFY(thumb && thumb->isVisible());
+    QTRY_VERIFY(!thumb->pixmap().isNull());
     sendButton->click();
 
     QCOMPARE(fakeClient->lastImagePeerId(), QStringLiteral("phone-user"));
@@ -6481,20 +6605,19 @@ void MainWindowLayoutTest::inlineImageTypingReusesDecodedResource() {
     QMimeData mime;
     mime.setUrls({QUrl::fromLocalFile(path)});
     dropOnComposer(editor, &mime);
-    QVERIFY(editor->toPlainText().contains(QChar(0xFFFC)));
-    const QUrl resourceName(path);
-    const QImage first = qvariant_cast<QImage>(editor->document()->resource(
-        QTextDocument::ImageResource, resourceName));
-    QVERIFY(!first.isNull());
+    QVERIFY(editor->toPlainText().isEmpty());
+    auto* thumb = editor->parentWidget()->findChild<QLabel*>("draftImageThumbnail");
+    QVERIFY(thumb && thumb->isVisible());
+    QTRY_VERIFY(!thumb->pixmap().isNull());
+    const QPixmap first = thumb->pixmap();
     const auto attached = typeSample();
-    const QImage reused = qvariant_cast<QImage>(editor->document()->resource(
-        QTextDocument::ImageResource, resourceName));
+    const QPixmap reused = thumb->pixmap();
     qInfo() << "owned-composer-30-keys ns: plain key/paint" << plain
             << "3840x2160 key/paint" << attached
             << "resource-reused" << (first.cacheKey() == reused.cacheKey());
     const QByteArray capture = qgetenv("MAICHAT_CAPTURE_INLINE_TYPING");
     if (!capture.isEmpty()) QVERIFY(editor->grab().save(QString::fromUtf8(capture)));
-    // A document image must retain one decoded surface during ordinary typing.
+    // Typing must not trigger another decode or replace the attachment preview.
     // This identity check is deterministic; elapsed times are evidence, not a flaky gate.
     QCOMPARE(reused.cacheKey(), first.cacheKey());
     QCOMPARE(editor->toPlainText().count(QLatin1Char('a')), 30);
@@ -6525,13 +6648,15 @@ void MainWindowLayoutTest::attachmentDraftStaysWithItsContact() {
     QMimeData mime;
     mime.setUrls({QUrl::fromLocalFile(imagePath)});
     dropOnComposer(editor, &mime);
-    QVERIFY(editor->toPlainText().contains(QChar(0xFFFC)));
+    auto* strip = editor->parentWidget()->findChild<QScrollArea*>("creatorImageStrip");
+    QVERIFY(strip && strip->isVisible() && editor->toPlainText().isEmpty());
 
     app.selectPeer(QStringLiteral("peer-b"));
+    QVERIFY(!strip->isVisible());
     QCOMPARE(editor->toPlainText(), QString());
     editor->setPlainText(QStringLiteral("B text"));
     app.selectPeer(QStringLiteral("peer-a"));
-    QVERIFY(editor->toPlainText().contains(QChar(0xFFFC)));
+    QVERIFY(strip->isVisible() && editor->toPlainText().isEmpty());
     send->click();
     QCOMPARE(fakeClient->lastImagePeerId(), QStringLiteral("peer-a"));
     QCOMPARE(fakeClient->lastImagePath(), imagePath);
@@ -6576,7 +6701,7 @@ void MainWindowLayoutTest::sentImageDoesNotReturnAsDraftDuringConversationChange
     send->click();
     QVERIFY(switched);
     app.selectPeer(QStringLiteral("peer-a"));
-    QVERIFY(!editor->toPlainText().contains(QChar(0xFFFC)));
+    QVERIFY(!editor->parentWidget()->findChild<QScrollArea*>("creatorImageStrip")->isVisible());
     editor->insertPlainText(QStringLiteral("Second text only"));
     send->click();
     QCOMPARE(fakeClient->lastText(), QStringLiteral("Second text only"));

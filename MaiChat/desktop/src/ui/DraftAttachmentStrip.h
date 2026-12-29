@@ -1,6 +1,13 @@
 #pragma once
 
 #include "ui/UiZoom.h"
+#include "ui/UiPalette.h"
+#include "ui/MessageImageLoader.h"
+#include <QDir>
+#include <QFileInfo>
+#include <QLocale>
+#include <QPainter>
+#include <QPainterPath>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
@@ -8,7 +15,7 @@
 #include <functional>
 #include <utility>
 
-// One presentation for native image pixels and remote upload drafts. The
+// One strip for local references, image pixels and uploads. The
 // composer owns the draft and decides which attachment a removal affects.
 class DraftAttachmentStrip final : public QScrollArea {
 public:
@@ -39,11 +46,66 @@ public:
         }
     }
 
+    // Local references and transfers share only their presentation. The
+    // caller retains the original path, type and send policy.
+    void addPath(const QString& path, bool image, std::function<void()> removeItem) {
+        if (!image) {
+            addFile(path, std::move(removeItem));
+            return;
+        }
+        auto* preview = addItem(tr("图片"), std::move(removeItem));
+        preview->setText(tr("加载中…"));
+        MessageImageLoader::instance().load(path, preview->size() * 2, preview,
+            [preview](const QPixmap& pixmap) { showImage(preview, pixmap.toImage()); },
+            [preview] { preview->setText(tr("预览失败")); });
+    }
+
+    void addFile(const QString& path, std::function<void()> removeItem) {
+        const QFileInfo file(path);
+        const auto full = QDir::toNativeSeparators(path);
+        const auto name = file.fileName().isEmpty() ? full : file.fileName();
+        auto* preview = addItem(name, std::move(removeItem), false);
+        preview->setToolTip(full.toHtmlEscaped());
+        preview->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        preview->setContentsMargins(UiZoom::s(39), 0, UiZoom::s(22), UiZoom::s(18));
+        auto font = preview->font();
+        font.setWeight(QFont::DemiBold);
+        UiZoom::setFont(preview, UiZoom::TextRole::Detail, font);
+        UiZoom::setStyle(preview, "QLabel#draftFileThumbnail{border:1px solid #d7dce5;border-radius:10px;background:#fafafa;}");
+        preview->setText(preview->fontMetrics().elidedText(name, Qt::ElideMiddle, UiZoom::s(151)));
+
+        auto* size = new QLabel(preview);
+        size->setObjectName("draftFileSize");
+        size->setGeometry(UiZoom::s(39), UiZoom::s(32), UiZoom::s(156), UiZoom::s(22));
+        UiZoom::setFont(size, UiZoom::TextRole::Metadata, font);
+        UiZoom::setStyle(size, "color:#737b89;background:transparent;border:none;");
+        size->setText(file.isDir() ? tr("文件夹") : QLocale().formattedDataSize(file.size(), 1, QLocale::DataSizeSIFormat));
+        preview->setAccessibleDescription(size->text());
+
+        // Draw an outline at the same scale on Windows and macOS.
+        auto* icon = new QLabel(preview);
+        icon->setGeometry(UiZoom::s(10), UiZoom::s(19), UiZoom::s(22), UiZoom::s(26));
+        QPixmap pixels(icon->size() * 2);
+        pixels.setDevicePixelRatio(2);
+        pixels.fill(Qt::transparent);
+        QPainter painter(&pixels);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.scale(icon->width()/22., icon->height()/26.);
+        painter.setPen(QPen(UiPalette::resolveColor(QColor("#576a87")), 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        QPainterPath outline;
+        outline.moveTo(4, 4); outline.lineTo(13, 4); outline.lineTo(18, 9);
+        outline.lineTo(18, 22); outline.lineTo(4, 22); outline.closeSubpath();
+        outline.moveTo(13, 4); outline.lineTo(13, 9); outline.lineTo(18, 9);
+        painter.drawPath(outline);
+        painter.end();
+        icon->setPixmap(pixels);
+    }
+
     QLabel* addItem(const QString& label, std::function<void()> removeItem, bool image = true) {
         auto* preview = new QLabel(widget());
         preview->setTextFormat(Qt::PlainText);
         preview->setObjectName(image ? "draftImageThumbnail" : "draftFileThumbnail");
-        preview->setFixedSize(UiZoom::s(image ? 76 : 156), UiZoom::s(64));
+        preview->setFixedSize(UiZoom::s(image ? 76 : 216), UiZoom::s(64));
         preview->setAlignment(Qt::AlignCenter);
         preview->setAccessibleName(label);
         auto* remove = new QPushButton(QStringLiteral("×"), preview);

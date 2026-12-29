@@ -249,7 +249,7 @@ struct ConversationSourceView::State {
     std::vector<MaiConversationMessage> remainder;
     QString pendingDraft;
     QStringList inputPreviewKeys, failedPreviewKeys, retryPreviewKeys;
-    quint64 retryImageRevision = 0;
+    quint64 retryAttachmentRevision = 0;
     // A receipt can unlock the next send before the matching message is rendered.
     // Keep these rows scoped to the open page, outside history and sync.
     QHash<QString, QStringList> receivedPreviews;
@@ -261,22 +261,40 @@ struct ConversationSourceView::State {
     // Command admission and Core events arrive independently. These IDs belong
     // only to the single outstanding submission, never to another retained page.
     std::string pendingInputTurn, terminalBeforeBinding;
+    struct FileReference {
+        QString path;
+        QString reference;
+    };
+    // Keep references and pixels with their original draft. Only the send
+    // boundary serializes a path for a local source. The editor owns text.
+    struct Attachments {
+        QList<QImage> images;
+        QList<FileReference> files;
+        bool isEmpty() const { return images.isEmpty() && files.isEmpty(); }
+        QString withFiles(QString body, bool preview = false) const {
+            for (const auto& file : files) {
+                if (!body.isEmpty()) body += QLatin1Char('\n');
+                body += preview ? QFileInfo(file.path).fileName() : file.reference;
+            }
+            return body;
+        }
+    };
     struct Draft {
         QString text;
-        QList<QImage> images;
+        Attachments attachments;
     };
     std::map<PageKey, Draft> drafts;
-    QList<QImage> images;
+    Attachments attachments;
     ConnectorCommandButton* commands = nullptr;
     ConnectorCommandButton::Handler agentCommands;
-    DraftAttachmentStrip* imageStrip = nullptr;
+    DraftAttachmentStrip* attachmentStrip = nullptr;
     std::function<bool(const QString&)> canSendImages;
     std::function<QString()> workspace;
     bool inlineImages = false;
     int loadingFiles = 0;
     quint64 composerGeneration = 0;
-    quint64 imageRevision = 0, submittedRevision = 0;
-    QList<QImage> sentImages;
+    quint64 attachmentRevision = 0, submittedRevision = 0;
+    Attachments sentAttachments;
     bool firstSubmission = false;
 };
 ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent), state_(std::make_unique<State>()) {
@@ -578,8 +596,8 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
     auto* composer = new QWidget(this);
     auto* composerLayout = new QVBoxLayout(composer);
     composerLayout->setContentsMargins(UiZoom::s(12), UiZoom::s(2), UiZoom::s(12), UiZoom::s(8));
-    state_->imageStrip = new DraftAttachmentStrip(composer);
-    composerLayout->addWidget(state_->imageStrip);
+    state_->attachmentStrip = new DraftAttachmentStrip(composer);
+    composerLayout->addWidget(state_->attachmentStrip);
     state_->editor = new ComposerTextEdit(composer);
     state_->editor->setObjectName("conversationSourceComposer");
     state_->editor->installEventFilter(this);
@@ -716,17 +734,17 @@ void ConversationSourceView::refreshComposer() {
         ? state_->source && state_->capabilities.questions && state_->pendingAnswer.empty() && hasText
         : (state_->draftMode || state_->source) && state_->capabilities.send && state_->pendingInput.empty() &&
           state_->pendingModel.empty() && state_->pendingPolicy.empty() && !state_->loadingFiles &&
-          (!state_->images.isEmpty() || hasText));
+          (!state_->attachments.isEmpty() || hasText));
     const bool connector = state_->scope.identity.backendId == "host-codex";
     const bool cornerStop = connector && state_->stop->isEnabled() && !(answering && canSend);
     CreatorSurface::setCornerStop(state_->send, cornerStop);
     state_->send->setEnabled(cornerStop || canSend);
     if (state_->commands) state_->commands->setEnabled(state_->prompts.isEmpty() && !clearing);
     state_->attach->setEnabled(state_->prompts.isEmpty() && !state_->loadingFiles);
-    const bool imagesVisible = !state_->images.isEmpty() && state_->prompts.isEmpty();
-    state_->imageStrip->setVisible(imagesVisible);
+    const bool attachmentsVisible = !state_->attachments.isEmpty() && state_->prompts.isEmpty();
+    state_->attachmentStrip->setVisible(attachmentsVisible);
     // Reserve the editor and its action bar even at the lowest splitter position.
-    state_->imageStrip->parentWidget()->setMinimumHeight(UiZoom::s(imagesVisible ? 204 : 112));
+    state_->attachmentStrip->parentWidget()->setMinimumHeight(UiZoom::s(attachmentsVisible ? 204 : 112));
     const bool idle = !clearing && (state_->draftMode || state_->source) && state_->capabilities.send && !state_->running &&
                       state_->pendingInput.empty() && state_->pendingModel.empty() && state_->pendingPolicy.empty();
     const bool models = idle && state_->capabilities.modelSelection;
@@ -943,11 +961,11 @@ void ConversationSourceView::inputNotice(const QString& message) {
 void ConversationSourceView::appendImage(const QImage& image) {
     if (image.isNull()) return inputNotice(tr("无法读取这张图片"));
     // The native Send command accepts at most ten local images.
-    if (state_->images.size() >= 10) return inputNotice(tr("每次最多发送 10 张图片"));
-    state_->images.append(image);
-    ++state_->imageRevision;
+    if (state_->attachments.images.size() >= 10) return inputNotice(tr("每次最多发送 10 张图片"));
+    state_->attachments.images.append(image);
+    ++state_->attachmentRevision;
     inputNotice({});
-    refreshImages();
+    refreshAttachments();
     state_->editor->setFocus();
 }
 
@@ -956,7 +974,7 @@ void ConversationSourceView::appendFiles(const QStringList& paths) {
     if (paths.size() + state_->loadingFiles > 10) return inputNotice(tr("每次最多选择 10 个文件"));
     struct Selection {
         QList<QImage> images;
-        QStringList references;
+        QList<State::FileReference> references;
         QString error;
     };
     const bool imagesOnly = state_->inlineImages && !state_->workspace;
@@ -978,11 +996,14 @@ void ConversationSourceView::appendFiles(const QStringList& paths) {
         refreshComposer();
         if (!state_->prompts.isEmpty()) return inputNotice(tr("请先用文字回答当前问题"));
         if (!selection.error.isEmpty()) return inputNotice(selection.error);
-        if (state_->images.size() + selection.images.size() > 10)
+        if (state_->attachments.images.size() + selection.images.size() > 10)
             return inputNotice(tr("每次最多发送 10 张图片"));
         inputNotice({});
-        if (!selection.references.isEmpty()) appendDraft(selection.references.join('\n'));
-        for (const auto& image : selection.images) appendImage(image);
+        state_->attachments.files.append(selection.references);
+        state_->attachments.images.append(selection.images);
+        ++state_->attachmentRevision;
+        refreshAttachments();
+        state_->editor->setFocus();
     });
     watcher->setFuture(QtConcurrent::run([paths, workspace, imagesOnly] {
         Selection result;
@@ -1010,7 +1031,7 @@ void ConversationSourceView::appendFiles(const QStringList& paths) {
                 result.error = tr("此会话仅支持添加图片");
                 break;
             }
-            // Only an editable path enters the local draft. No copy, upload or
+            // Keep the canonical path separate from the transmitted reference. No upload or
             // permission grant is implied by dropping a file outside the workspace.
             const auto absolute = file.canonicalFilePath();
             if (absolute.isEmpty() || absolute.contains('\n') || absolute.contains('\r')) {
@@ -1019,23 +1040,30 @@ void ConversationSourceView::appendFiles(const QStringList& paths) {
             }
             const auto relative = root.isEmpty() ? absolute : QDir(root).relativeFilePath(absolute);
             if (QDir::isRelativePath(relative) && relative != ".." && !relative.startsWith("../"))
-                result.references.append(tr("工作区附件：") + relative);
+                result.references.append({absolute, tr("工作区附件：") + relative});
             else
-                result.references.append(tr("本地路径：") + QDir::toNativeSeparators(absolute));
+                result.references.append({absolute, tr("本地路径：") + QDir::toNativeSeparators(absolute)});
         }
         return result;
     }));
 }
 
-void ConversationSourceView::refreshImages() {
-    state_->imageStrip->clearItems();
-    for (qsizetype i = 0; i < state_->images.size(); ++i) {
-        auto* preview = state_->imageStrip->addItem(tr("第 %1 张图片").arg(i + 1), [this, i] {
-            state_->images.removeAt(i);
-            ++state_->imageRevision;
-            refreshImages();
+void ConversationSourceView::refreshAttachments() {
+    state_->attachmentStrip->clearItems();
+    for (qsizetype i = 0; i < state_->attachments.files.size(); ++i) {
+        state_->attachmentStrip->addFile(state_->attachments.files.at(i).path, [this, i] {
+            state_->attachments.files.removeAt(i);
+            ++state_->attachmentRevision;
+            refreshAttachments();
         });
-        DraftAttachmentStrip::showImage(preview, state_->images.at(i));
+    }
+    for (qsizetype i = 0; i < state_->attachments.images.size(); ++i) {
+        auto* preview = state_->attachmentStrip->addItem(tr("第 %1 张图片").arg(i + 1), [this, i] {
+            state_->attachments.images.removeAt(i);
+            ++state_->attachmentRevision;
+            refreshAttachments();
+        });
+        DraftAttachmentStrip::showImage(preview, state_->attachments.images.at(i));
     }
     refreshComposer();
 }
@@ -1071,25 +1099,25 @@ void ConversationSourceView::beginDraft(MaiConversationIdentity owner, const Mai
     state_->editor->setFocus();
 }
 bool ConversationSourceView::isDraft() const { return state_->draftMode; }
-bool ConversationSourceView::hasDraftText() const { return !state_->editor->document()->isEmpty() || !state_->images.isEmpty() || state_->loadingFiles; }
+bool ConversationSourceView::hasDraftText() const { return !state_->editor->document()->isEmpty() || !state_->attachments.isEmpty() || state_->loadingFiles; }
 void ConversationSourceView::acceptDraft(std::shared_ptr<MaiConversationSource> source,
                                          MaiConversationIdentity identity, const QString& requestedModel,
                                          const QString& submittedText) {
     if (!state_->draftMode || identity.accountId != state_->scope.identity.accountId ||
         identity.conversationId.empty() || !source) return;
     const auto draft = state_->editor->toPlainText();
-    const auto images = state_->images;
-    const bool unchanged = state_->imageRevision == state_->submittedRevision && !state_->loadingFiles;
+    const auto attachments = state_->attachments;
+    const bool unchanged = state_->attachmentRevision == state_->submittedRevision && !state_->loadingFiles;
     state_->draftMode = false; // move, do not duplicate this blank-page draft
     state_->drafts.erase({state_->scope.identity.backendId, state_->scope.identity.accountId, {}});
     setSource(std::move(source), std::move(identity));
     state_->editor->setPlainText(draft);
-    state_->images = images;
-    refreshImages();
-    if ((!submittedText.isEmpty() || (!submittedText.isNull() && !images.isEmpty())) &&
+    state_->attachments = attachments;
+    refreshAttachments();
+    if ((!submittedText.isEmpty() || (!submittedText.isNull() && !attachments.isEmpty())) &&
         draft == submittedText && unchanged) {
         state_->firstSubmission = true;
-        state_->submittedRevision = state_->imageRevision;
+        state_->submittedRevision = state_->attachmentRevision;
         state_->firstText = submittedText;
         state_->firstModel = requestedModel;
     }
@@ -1129,7 +1157,7 @@ void ConversationSourceView::closeBinding() {
     state_->editor->setPlaceholderText(state_->placeholder);
     if (state_->draftMode) {
         const auto& id = state_->scope.identity;
-        state_->drafts[{id.backendId, id.accountId, {}}] = {state_->editor->toPlainText(),state_->images};
+        state_->drafts[{id.backendId, id.accountId, {}}] = {state_->editor->toPlainText(), state_->attachments};
     }
     state_->draftMode = false;
     state_->firstText.clear();
@@ -1146,20 +1174,20 @@ void ConversationSourceView::closeBinding() {
     if (state_->source) {
         const auto& identity = state_->scope.identity;
         state_->drafts[{identity.backendId, identity.accountId, identity.conversationId}] =
-            {state_->editor->toPlainText(),state_->images};
+            {state_->editor->toPlainText(), state_->attachments};
         while (state_->drafts.size() > 8) state_->drafts.erase(state_->drafts.begin());
     }
     if (state_->turnNotice) {
         state_->timeline->removeItem("creator-turn-notice");
         state_->turnNotice = nullptr;
     }
-    ++state_->imageRevision;
-    state_->submittedRevision = state_->imageRevision;
-    state_->sentImages.clear();
+    ++state_->attachmentRevision;
+    state_->submittedRevision = state_->attachmentRevision;
+    state_->sentAttachments = {};
     state_->firstSubmission = false;
     state_->loadingFiles = 0;
-    state_->images.clear();
-    refreshImages();
+    state_->attachments = {};
+    refreshAttachments();
     state_->historyTrigger->reset();
     state_->history.reset();
     state_->binding.invalidate();
@@ -1355,8 +1383,8 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
     }
     const auto draft = state_->drafts[{selected.backendId, selected.accountId, selected.conversationId}];
     state_->editor->setPlainText(draft.text);
-    state_->images = draft.images;
-    refreshImages();
+    state_->attachments = draft.attachments;
+    refreshAttachments();
     if (!state_->source) return;
     state_->restoringHistory = false;
     state_->restoredKeys.clear();
@@ -1426,10 +1454,10 @@ std::string ConversationSourceView::dispatch(MaiConversationCommandBody body) {
 // session synchronizer or other viewers. Only the host owns message identity.
 void ConversationSourceView::showInputPreview() {
     const auto& backend = state_->scope.identity.backendId;
-    if (state_->sentImages.isEmpty() && backend != "codex" && backend != "host-codex") return;
-    // Only a retry of the restored image selection replaces the failed rows.
+    if (state_->sentAttachments.isEmpty() && backend != "codex" && backend != "host-codex") return;
+    // Only a retry of the restored attachment selection replaces the failed rows.
     // A fresh paste or an unrelated draft must not adopt the previous request.
-    if (!state_->retryPreviewKeys.isEmpty() && state_->retryImageRevision == state_->imageRevision) {
+    if (!state_->retryPreviewKeys.isEmpty() && state_->retryAttachmentRevision == state_->attachmentRevision) {
         removePreviewRows(state_->retryPreviewKeys);
         for (const auto& key : std::as_const(state_->retryPreviewKeys)) state_->failedPreviewKeys.removeAll(key);
     }
@@ -1454,20 +1482,21 @@ void ConversationSourceView::showInputPreview() {
         state_->timeline->addWidget(key, row);
         if (state_->turnNotice) state_->timeline->moveItemBefore(key, "creator-turn-notice");
     };
-    if (!state_->pendingDraft.trimmed().isEmpty())
-        append({"preview", MaiConversationPartKind::Text, bytes(state_->pendingDraft)}, {}, state_->sentImages.isEmpty());
-    for (qsizetype i = 0; i < state_->sentImages.size(); ++i)
-        append({"image-" + std::to_string(i), MaiConversationPartKind::Image, {}}, state_->sentImages.at(i),
-               i + 1 == state_->sentImages.size());
+    const auto previewText = state_->sentAttachments.withFiles(state_->pendingDraft, true);
+    if (!previewText.trimmed().isEmpty())
+        append({"preview", MaiConversationPartKind::Text, bytes(previewText)}, {}, state_->sentAttachments.images.isEmpty());
+    for (qsizetype i = 0; i < state_->sentAttachments.images.size(); ++i)
+        append({"image-" + std::to_string(i), MaiConversationPartKind::Image, {}}, state_->sentAttachments.images.at(i),
+               i + 1 == state_->sentAttachments.images.size());
     state_->timeline->scrollToBottom();
     state_->editor->clear();
-    if (!state_->sentImages.isEmpty()) refreshImages();
+    if (!state_->sentAttachments.isEmpty()) refreshAttachments();
 }
 
 void ConversationSourceView::clearInputPreview(const std::string& confirmedId, bool failed) {
     if (state_->inputPreviewKeys.isEmpty()) return;
     const auto keys = std::exchange(state_->inputPreviewKeys, {});
-    auto images = std::exchange(state_->sentImages, {});
+    auto attachments = std::exchange(state_->sentAttachments, {});
     if (!confirmedId.empty()) {
         // Receipts and bodies can arrive in either order. Match only the
         // backend message ID, never a caption or the currently running turn.
@@ -1478,28 +1507,30 @@ void ConversationSourceView::clearInputPreview(const std::string& confirmedId, b
             return;
         }
     } else {
-        const bool canRestore = state_->images.isEmpty() && !state_->loadingFiles &&
+        const bool canRestore = state_->attachments.isEmpty() && !state_->loadingFiles &&
             (state_->prompts.isEmpty() ? state_->editor->toPlainText().isEmpty() : state_->savedDraft.isEmpty());
-        if (canRestore || images.isEmpty()) {
+        if (canRestore || attachments.isEmpty()) {
             if (state_->prompts.isEmpty()) {
                 if (state_->editor->toPlainText().isEmpty()) state_->editor->setPlainText(state_->pendingDraft);
             } else if (state_->savedDraft.isEmpty()) state_->savedDraft = state_->pendingDraft;
         }
-        if (!images.isEmpty()) {
+        if (!attachments.isEmpty()) {
             if (failed) {
-                // Mark each failed image on its existing row, never the caption.
-                for (qsizetype i = keys.size() - images.size(); i < keys.size(); ++i)
+                // Image batches mark the images. File-only requests have one
+                // provisional text row containing their display names.
+                const auto count = qMax<qsizetype>(1, attachments.images.size());
+                for (qsizetype i = keys.size() - count; i < keys.size(); ++i)
                     if (auto row = state_->rows.value(keys.at(i))) row->markDeliveryFailed();
                 state_->failedPreviewKeys.append(keys);
             }
             if (canRestore) {
-                state_->images = std::move(images);
-                ++state_->imageRevision;
+                state_->attachments = std::move(attachments);
+                ++state_->attachmentRevision;
                 if (failed) {
                     state_->retryPreviewKeys = keys;
-                    state_->retryImageRevision = state_->imageRevision;
+                    state_->retryAttachmentRevision = state_->attachmentRevision;
                 }
-                refreshImages();
+                refreshAttachments();
             }
             if (failed) return;
         }
@@ -1522,13 +1553,13 @@ void ConversationSourceView::sendText() {
     if (state_->loadingFiles) return;
     state_->firstSubmission = false;
     const auto model = text(state_->modelState.modelId);
-    if (!state_->images.isEmpty() && state_->canSendImages && !state_->canSendImages(model))
+    if (!state_->attachments.images.isEmpty() && state_->canSendImages && !state_->canSendImages(model))
         return inputNotice(tr("当前模型仅支持文字，请切换到支持图片的模型"));
     if (state_->draftMode) {
         auto draft = state_->editor->toPlainText();
         if (draft.isNull()) draft = QStringLiteral("");
-        state_->submittedRevision = state_->imageRevision;
-        if (!draft.trimmed().isEmpty() || !state_->images.isEmpty()) emit draftRequested(model, draft);
+        state_->submittedRevision = state_->attachmentRevision;
+        if (!draft.trimmed().isEmpty() || !state_->attachments.isEmpty()) emit draftRequested(model, draft);
         return;
     }
     state_->firstText.clear();
@@ -1542,10 +1573,10 @@ void ConversationSourceView::sendText() {
             inputNotice(tr("本条消息暂未提交，草稿已保留，请稍后再发。"));
         return;
     }
-    if (value.trimmed().isEmpty() && state_->images.isEmpty()) return;
+    if (value.trimmed().isEmpty() && state_->attachments.isEmpty()) return;
     auto* receiver = dynamic_cast<ConversationImageInput*>(state_->source.get());
-    if (!state_->images.isEmpty() && !receiver && !state_->inlineImages) return inputNotice(tr("此会话暂不支持图片"));
-    state_->submittedRevision = state_->imageRevision;
+    if (!state_->attachments.images.isEmpty() && !receiver && !state_->inlineImages) return inputNotice(tr("此会话暂不支持图片"));
+    state_->submittedRevision = state_->attachmentRevision;
     // Steering an existing turn must not hide its current activity.
     state_->awaitingPromptRow = !state_->running;
     state_->promptRowId.clear();
@@ -1555,7 +1586,7 @@ void ConversationSourceView::sendText() {
     state_->pendingDraft = value;
     // Transfer this selection once. A later paste belongs to the next input,
     // even when it has identical pixels and the same QImage cache key.
-    state_->sentImages = std::exchange(state_->images, {});
+    state_->sentAttachments = std::exchange(state_->attachments, {});
     if (!state_->running) {
         state_->taskStarted = QDateTime::currentMSecsSinceEpoch();
     }
@@ -1568,11 +1599,12 @@ void ConversationSourceView::sendText() {
     showInputPreview();
     refreshComposer();
     updateTurnNotice();
-    // Images travel separately. Neither the model nor persisted user text
-    // should receive a UI-generated image count or a private filename.
-    MaiConversationCommand command{state_->scope,state_->pendingInput,MaiConversationSend{bytes(value),{}, {}}};
-    if (state_->sentImages.isEmpty()) state_->source->dispatch(std::move(command));
-    else if (receiver) receiver->dispatchImages(std::move(command),state_->sentImages);
+    // Reuse the local reference protocol. Images still travel separately
+    // and never contribute their private filename to the message body.
+    const auto body = state_->sentAttachments.withFiles(value);
+    MaiConversationCommand command{state_->scope,state_->pendingInput,MaiConversationSend{bytes(body),{}, {}}};
+    if (state_->sentAttachments.images.isEmpty()) state_->source->dispatch(std::move(command));
+    else if (receiver) receiver->dispatchImages(std::move(command),state_->sentAttachments.images);
     else {
         // Encode an immutable copy off the UI thread. A late result cannot
         // consume the next draft or reach a different conversation.
@@ -1594,7 +1626,7 @@ void ConversationSourceView::sendText() {
             std::get<MaiConversationSend>(command.body).attachmentIds = std::move(images);
             state_->source->dispatch(std::move(command));
         });
-        watcher->setFuture(QtConcurrent::run([images = state_->sentImages] {
+        watcher->setFuture(QtConcurrent::run([images = state_->sentAttachments.images] {
             Images urls;
             for (const auto& image : images) {
                 QBuffer buffer;
@@ -2434,7 +2466,7 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         // Only an unchanged, explicitly submitted draft can cross the asynchronous
         // create boundary, and only after its original model has been confirmed.
         if (std::exchange(state_->firstSubmission,false)) {
-            const bool submit = state_->submittedRevision == state_->imageRevision && state_->firstText == state_->editor->toPlainText() &&
+            const bool submit = state_->submittedRevision == state_->attachmentRevision && state_->firstText == state_->editor->toPlainText() &&
                 state_->firstModel == text(model->modelId) && state_->capabilities.send && !state_->running;
             state_->firstText.clear();
             if (submit) sendText();

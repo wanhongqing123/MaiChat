@@ -4928,6 +4928,9 @@ void DesktopSessionSyncHostTest::remoteImageDraftShowsRemovableThumbnails() {
     edit->paste();
     auto* card = strip->findChild<QLabel*>("draftFileThumbnail");
     QVERIFY(card && card->isVisible() && card->text() == "notes.pdf");
+    QVERIFY(card->findChild<QLabel*>("draftFileSize"));
+    QVERIFY(edit->toPlainText().isEmpty());
+    if (!path.isEmpty()) QVERIFY(panel.grab().save(path + ".file.png"));
     auto* removeFile = card->findChild<QPushButton*>("removeDraftFile");
     QVERIFY(removeFile);
     removeFile->click();

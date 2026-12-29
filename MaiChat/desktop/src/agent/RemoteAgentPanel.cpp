@@ -2212,7 +2212,7 @@ void RemoteAgentPanel::refreshAttachments() {
         MaiCloudDriveMediaInfo media{};
         const bool image = mai_session_attachment_media_info(name.toUtf8().constData(), &media) &&
                            QByteArray(media.media_type_utf8) == "image";
-        auto* preview = strip->addItem(image ? tr("图片") : name, [this, owner, path] {
+        strip->addPath(path, image, [this, owner, path] {
             // Drop only the draft reference. A queued upload can still own
             // the same file, and user-selected originals are never deleted.
             if (owner != sessionKey(runtime_->session) || !runtime_->attachments.removeOne(path)) return;
@@ -2220,19 +2220,7 @@ void RemoteAgentPanel::refreshAttachments() {
             if (!persistOutbox()) showStatus(tr("附件草稿无法保存，请重试"), true);
             refreshAttachments();
             updateControls();
-        }, image);
-        if (image) {
-            // Decoding is asynchronous. The image loader binds each reply to
-            // its own preview widget so a late reply cannot cross sessions.
-            preview->setText(tr("加载中…"));
-            MessageImageLoader::instance().load(path, preview->size() * 2, preview,
-                [preview](const QPixmap& pixmap) { DraftAttachmentStrip::showImage(preview, pixmap.toImage()); },
-                [preview] { preview->setText(tr("预览失败")); });
-        } else {
-            preview->setToolTip(name.toHtmlEscaped());
-            preview->setText(preview->fontMetrics().elidedText(name, Qt::ElideMiddle,
-                                                               preview->width() - UiZoom::s(24)));
-        }
+        });
     }
     strip->setVisible(!runtime_->attachments.isEmpty());
 }
