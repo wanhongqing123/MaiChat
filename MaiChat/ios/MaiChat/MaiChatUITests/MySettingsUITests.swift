@@ -835,6 +835,86 @@ final class MySettingsUITests: XCTestCase {
     #if targetEnvironment(simulator)
     // Run with simctl push. A deliberately invalid launch key enables only
     // the two fake rooms, leaving navigation to the actual system tap.
+    @MainActor func testStudioFileSharesStaySeparateFromChanges() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test","--my-settings-ui-test","--owned-studio-contacts",
+                               "--studio-fc1","--studio-fc1-shares","-maichat.notification-preprompt-dismissed","YES"]
+        app.launch()
+        defer { app.terminate() }
+        for id in ["好友列表","studio-friend-fixture-mac","studio-session-owned"] {
+            let row = app.descendants(matching:.any)[id].firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout:8))
+            row.tap()
+        }
+        let update = app.buttons["studio-file-Login.swift"]
+        XCTAssertTrue(update.waitForExistence(timeout:8))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH 'studio-file-'")).count,1)
+        update.tap()
+        XCTAssertTrue(app.staticTexts["+let after = 2"].waitForExistence(timeout:5))
+        capture(app,"studio-fc1-shares")
+        for name in ["Existing.swift","Login.swift","remote-im-diff-report-"] {
+            let files = app.buttons.matching(NSPredicate(
+                format:"NOT (identifier BEGINSWITH 'studio-file-') AND label CONTAINS %@",name))
+            XCTAssertEqual(files.count,1)
+            let attachment = files.firstMatch
+            XCTAssertGreaterThan(attachment.frame.minY,update.frame.minY)
+            attachment.tap()
+            let close = app.buttons["document-file-preview-close"]
+            XCTAssertTrue(close.waitForExistence(timeout:6))
+            XCTAssertFalse(app.staticTexts["代码 Diff"].exists)
+            XCTAssertFalse(app.staticTexts["文件无法预览"].exists)
+            close.tap()
+            XCTAssertEqual(update.value as? String,"expanded")
+        }
+    }
+
+    @MainActor func testStudioFileChanges() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test", "--owned-studio-contacts",
+                               "--studio-fc1", "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        for id in ["好友列表", "studio-friend-fixture-mac", "studio-session-owned"] {
+            let row = app.descendants(matching:.any)[id].firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout:8))
+            row.tap()
+        }
+        let update = app.buttons["studio-file-Login.swift"]
+        let add = app.buttons["studio-file-Note.swift"]
+        let delete = app.buttons["studio-file-Old.swift"]
+        let rename = app.buttons["studio-file-New.swift"]
+        XCTAssertTrue(update.waitForExistence(timeout:8))
+        XCTAssertEqual(update.value as? String,"collapsed")
+        XCTAssertTrue(update.label.contains("+2 −1"))
+        XCTAssertTrue(app.buttons["studio-file-Denied.swift"].label.contains("已拒绝"))
+        XCTAssertTrue(app.buttons["studio-file-Failed.swift"].label.contains("失败"))
+        capture(app,"studio-fc1-collapsed")
+        add.tap()
+        XCTAssertTrue(app.staticTexts["struct Note {"].waitForExistence(timeout:4))
+        update.tap()
+        XCTAssertTrue(app.staticTexts["详情暂不可用，重新展开可重试"].waitForExistence(timeout:4))
+        update.tap()
+        update.tap()
+        XCTAssertTrue(app.staticTexts["+    var ready = true"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS '已收到新消息'")).firstMatch.waitForExistence(timeout:5))
+        XCTAssertEqual(add.value as? String,"expanded")
+        XCTAssertEqual(update.value as? String,"expanded")
+        capture(app,"studio-fc1-expanded")
+        let source = app.scrollViews["studio-file-source-App/Login.swift"]
+        source.swipeLeft()
+        capture(app,"studio-fc1-scroll")
+        update.tap()
+        add.tap()
+        delete.tap()
+        XCTAssertTrue(app.staticTexts["let previous = true"].waitForExistence(timeout:4))
+        XCTAssertTrue(app.staticTexts["内容已截断"].exists)
+        rename.tap()
+        XCTAssertTrue(app.staticTexts["App/Before.swift → App/New.swift"].waitForExistence(timeout:4))
+        capture(app,"studio-fc1-rename")
+    }
+
     @MainActor func testStudioSystemBanner() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["MAICHAT_STUDIO_PUSH_TEST"] == "1",
                           "需要从宿主机使用 simctl push 注入测试通知")
@@ -881,6 +961,7 @@ final class MySettingsUITests: XCTestCase {
             if key == "studio-friend-fixture-win" {
                 capture(app, "studio-directory-friend")
                 XCTAssertTrue(row.label.contains("110 条未读消息"))
+                XCTAssertTrue(row.label.contains("5 个会话"), row.label)
             }
             row.tap()
         }
@@ -896,12 +977,63 @@ final class MySettingsUITests: XCTestCase {
         XCTAssertTrue(session("d").label.contains("100 条未读消息"))
         session("a").tap()
         XCTAssertTrue(app.textViews["studio-input"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.images["studio-title-icon"].exists)
+        capture(app, "studio-title")
         app.buttons["返回会话列表"].tap()
         XCTAssertTrue(session("a").waitForExistence(timeout: 6))
         XCTAssertFalse(session("a").label.contains("未读"))
         XCTAssertTrue(session("b").label.contains("9 条未读消息"))
         capture(app, "studio-directory-read")
     }
+
+    #if targetEnvironment(simulator)
+    @MainActor func testStudioAlbumSendsWithoutSecondConfirmation() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test", "--owned-studio-contacts",
+                               "--studio-directory-test", "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        for id in ["好友列表", "studio-friend-fixture-mac", "studio-session-owned"] {
+            let row = app.descendants(matching: .any)[id].firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 8))
+            row.tap()
+        }
+        let input = app.textViews["studio-input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 6))
+        input.tap()
+        input.typeText("keep-draft")
+        app.buttons["展开更多功能"].tap()
+        app.buttons["相册"].firstMatch.tap()
+        let photos = app.images.matching(NSPredicate(format: "label CONTAINS '照片' OR label CONTAINS 'Photo'"))
+        XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: 8))
+        capture(app, "studio-picker")
+        let cancel = app.buttons.matching(NSPredicate(format: "label IN %@", ["取消","关闭","Cancel","Close"])).firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 3))
+        cancel.tap()
+        XCTAssertTrue(app.buttons["展开更多功能"].waitForExistence(timeout: 4))
+        XCTAssertEqual(input.value as? String, "keep-draft")
+        XCTAssertFalse(app.buttons["studio-send"].exists)
+        app.buttons["展开更多功能"].tap()
+        app.buttons["相册"].firstMatch.tap()
+        XCTAssertTrue(photos.element(boundBy: 1).waitForExistence(timeout: 8))
+        // PHPicker exposes the image inside a remote cell as non-hittable.
+        for index in 0..<2 {
+            let frame = photos.element(boundBy: index).frame
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: frame.midY)).tap()
+        }
+        capture(app, "studio-selected")
+        let add = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '添加' OR label BEGINSWITH 'Add' OR label BEGINSWITH '完成' OR label BEGINSWITH 'Done'")).firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 3))
+        add.tap()
+        let queued = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '消息已排队'")).firstMatch
+        let delivered = queued.waitForExistence(timeout: 4)
+        capture(app, "studio-after-picker")
+        XCTAssertFalse(app.buttons["studio-send"].exists)
+        XCTAssertTrue(delivered)
+        XCTAssertEqual(input.value as? String, "keep-draft")
+    }
+    #endif
 
     @MainActor func testOfflineStudioDirectoryAndDeferredReply() {
         continueAfterFailure = false
@@ -980,10 +1112,18 @@ final class MySettingsUITests: XCTestCase {
             let title = app.staticTexts["im-conversation-title"].firstMatch
             capture(app, studio ? "studio-progress" : "ordinary-progress")
             let frames = [title.frame,message.frame,progress.frame]
-            if !studio { reference = frames; continue }
-            // The directory may still show its fallback title. Compare the
-            // centered header independently of the width of its text.
-            XCTAssertEqual(title.frame.midX, reference[0].midX, accuracy: 2)
+            let mark = app.images["studio-title-icon"]
+            if !studio {
+                XCTAssertFalse(mark.exists)
+                reference = frames
+                continue
+            }
+            // The workstation title now includes a leading robot. Its full
+            // footprint, including the six-point gap, stays centered like IM.
+            XCTAssertTrue(mark.exists)
+            XCTAssertEqual(title.frame.minX - mark.frame.maxX, 6, accuracy: 1)
+            XCTAssertEqual(mark.frame.midY, title.frame.midY, accuracy: 2)
+            XCTAssertEqual(title.frame.union(mark.frame).midX, reference[0].midX, accuracy: 2)
             XCTAssertEqual(title.frame.midY, reference[0].midY, accuracy: 2)
             for (actual, expected) in zip(frames.dropFirst(), reference.dropFirst()) {
                 XCTAssertEqual(actual.minX, expected.minX, accuracy: 2)
@@ -1126,6 +1266,7 @@ final class MySettingsUITests: XCTestCase {
         let recent = app.buttons["im-recent-studio/fixture-mac/owned"]
         XCTAssertTrue(recent.waitForExistence(timeout: 5))
         XCTAssertTrue(recent.label.contains("收到 hello"), recent.label)
+        XCTAssertTrue(recent.label.contains("2 个会话"), recent.label)
         XCTAssertFalse(app.buttons["im-recent-studio/fixture-mac/unused"].exists)
         capture(app, "studio-recent-in-messages")
         recent.tap()

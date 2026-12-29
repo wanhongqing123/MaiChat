@@ -61,4 +61,30 @@ int main(int argc, char** argv) {
     m.parts[5].attachmentId = "asset1";
     m.imported = true;
     CHECK(EncodeConversation(room,*step).empty());
+    // FC1 is one immutable file per public step. Content belongs to detail.
+    const std::string id(64,'a');
+    J change={{"path","src/Login.swift"},{"action","update"},{"additions",3},{"deletions",1},
+              {"oldPath","src/Old.swift"}};
+    J part={{"kind","tool"},{"tool","fileChange"},{"id",id},{"created",0},{"state","completed"},{"file",change}};
+    J file={{"messageVersion",1},{"sessionId",room},{"turnId","input"},{"role","assistant"},{"seq",1},
+            {"created",0},{"completed",0},{"id",id},{"active",false},{"parts",J::array({part})}};
+    for (const auto action:{"add","delete","update","rename"}) {
+        file["parts"][0]["file"]["action"]=action;
+        auto snapshot=DecodeConversation(room,file.dump());
+        CHECK(snapshot && J::parse(EncodeConversation(room,*snapshot))==file);
+    }
+    for (const auto& patch:{J{{"path","../secret"}},J{{"path","a/../b"}},J{{"path","/src/App"}},
+            J{{"path","C:/src/a"}},J{{"oldPath","a\\b"}},J{{"action","replace"}},J{{"additions",1.5}},
+            J{{"deletions",-1}},J{{"deletions",false}},J{{"content","not public"}}}) {
+        auto bad=file;
+        bad["parts"][0]["file"].update(patch);
+        CHECK(!DecodeConversation(room,bad.dump()));
+    }
+    for (const auto& patch:{J{{"tool","commandExecution"}},J{{"id","short"}},J{{"state","running"}}}) {
+        auto bad=file;
+        bad["parts"][0].update(patch);
+        CHECK(!DecodeConversation(room,bad.dump()));
+    }
+    file["parts"].push_back(part);
+    CHECK(!DecodeConversation(room,file.dump()));
 }

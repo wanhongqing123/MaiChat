@@ -52,6 +52,97 @@ struct StudioInboxTest {
         precondition(active(restored).isEmpty)
     }
 
+    static func fileHistory() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let peer = StudioRoster.Device(deviceId:"desk",deviceName:"test",platform:"mac",imUserId:"ms_host",
+            expires:4_000_000_000_000,transport:"maiim",grantId:"original")
+        let source = StudioHistory.Source(deviceId:"desk",imUserId:"ms_host",grantId:"original",
+            deviceName:"test",platform:"mac",persistent:true)
+        let inbox = StudioInbox(storageRoot:root)
+        var roster = StudioRoster(appId:"maistudio",ownerId:"owner1",human:"human",devices:[peer],mock:nil)
+        try inbox.install(roster,owner:"owner1",login:"human")
+        inbox.openHistory(owner:"owner1",login:"human")
+        let input = StudioSessionFrame.input(device:"desk",session:"room",text:"query")
+        let item = String(repeating:"a",count:64)
+        func row(_ turn:String) -> StudioHistory.Row {
+            let body = #"{"messageVersion":1,"sessionId":"room","turnId":"\#(turn)","role":"assistant","id":"\#(item)","seq":1,"created":0,"completed":0,"active":false,"parts":[{"kind":"tool","tool":"fileChange","state":"completed","id":"\#(item)","created":0,"file":{"path":"App/a.swift","action":"add","additions":1,"deletions":0}}]}"#
+            return .init(deviceId:"desk",imUserId:"ms_host",grantId:"original",session:"room",turnId:turn,
+                itemId:item,text:body,position:1,seq:1,created:1,expires:4_000_000_000_000,kind:"tool")
+        }
+        func page(_ rows:[StudioHistory.Row],_ cursor:Int64) throws {
+            try inbox.acceptHistory(.init(ownerId:"owner1",human:"human",sources:[source],rows:rows,
+                next:cursor+1,now:100,more:false),after:cursor)
+        }
+        var reads = 0
+        inbox.readCommand = { q in
+            reads += 1
+            return .init(ok:true,device:q.device,grant:reads == 1 ? "wrong" : q.grant,session:q.session,
+                turn:q.turn,item:q.item,content:"let x = 42",truncated:true)
+        }
+        inbox.reading(input.to)
+        let desktop = row("desktop-" + UUID().uuidString.lowercased())
+        try page([desktop,row("desktop-invalid")],0)
+        precondition(inbox.displayTurns[input.to]?.count == 1)
+        let (uuid,card) = try require(inbox.displayTurns[input.to]?.first?.toolCards.first)
+        precondition(inbox.commandTarget(message:UUID(),turn:desktop.turnId,card:card) == nil)
+        let bad = try? await inbox.commandDetail(message:uuid,turn:desktop.turnId,card:card)
+        precondition(bad == nil && reads == 1)
+        _ = try await inbox.commandDetail(message:uuid,turn:desktop.turnId,card:card)
+        try page([desktop],1)
+        precondition(inbox.displayTurns[input.to]?.first?.toolCards[uuid]?.contains("let x = 42") == true)
+        precondition(inbox.mirror(input,file:nil))
+        var live = row(input.id)
+        inbox.receive(login:"human",sender:peer.imUserId,frame:.init(ns:StudioSessionFrame.namespace,v:1,
+            id:UUID().uuidString,kind:"progress",from:input.to,to:.init(device:"owner",session:"inbox"),
+            text:live.text,replyTo:input.id))
+        let (stamp,summary) = try require(inbox.turns[input.to]?.last?.toolCards.first)
+        try page([live],2)
+        await Task.yield()
+        precondition(reads == 2 && !summary.contains("content"))
+        live.detail = .init(ok:true,device:"desk",grant:"original",session:"room",turn:input.id,item:item,
+                            content:"history detail",truncated:false)
+        try page([live],3)
+        let merged = try require(inbox.displayTurns[input.to]?.last?.toolCards)
+        precondition(merged.count == 1 && merged[stamp]?.contains("history detail") == true)
+        // A valid read on an actual mirrored input must persist its card.
+        _ = try await inbox.commandDetail(message:stamp,turn:input.id,card:summary)
+        precondition(inbox.turns[input.to]?.last?.toolCards[stamp]?.contains("let x = 42") == true)
+        // An AI sending the modified file in the same turn produces a
+        // second, ordinary attachment, even if its caption looks like a tool.
+        let bytes = Data("let x = 42".utf8)
+        let sent = try StudioFile(.init(kind:"file",name:"a.swift",size:bytes.count))
+        try bytes.write(to:sent.url)
+        let share = StudioFileEnvelope(namespace:"multi-ai-code",version:2,origin:"machine",attachment:sent.info,
+            studio:.init(ns:StudioSessionFrame.namespace,v:1,id:"send-existing",kind:"attachment",
+                         from:input.to,to:StudioSessionFrame.phone,text:"fileChange",replyTo:input.id))
+        inbox.receiveFile(login:"human",sender:peer.imUserId,envelope:try .decode(share.encoded()),cached:sent)
+        let replay = StudioHistory.Row(deviceId:"desk",imUserId:"ms_host",grantId:"original",session:"room",
+            turnId:input.id,itemId:share.studio.id,text:share.studio.text,position:4,seq:1000002,created:2,
+            expires:4_000_000_000_000,kind:"attachment",attachment:sent.info,fileId:"sent")
+        try page([live,replay],4)
+        let pair = try require(inbox.displayTurns[input.to]?.first { $0.id == input.id })
+        let attachment = try require(pair.attachments.first)
+        precondition(pair.toolCards.count == 1 && pair.toolCards[stamp]?.contains("App/a.swift") == true)
+        precondition(pair.attachments.count == 1 && attachment.localID != stamp && attachment.file?.info == sent.info)
+        precondition(inbox.commandTarget(message:attachment.localID,turn:input.id,card:summary) == nil && reads == 3)
+        let pending = row("desktop-" + UUID().uuidString.lowercased())
+        try page([pending],5)
+        let turn = try require(inbox.displayTurns[input.to]?.first { $0.id == pending.turnId })
+        let (pendingID,pendingCard) = try require(turn.toolCards.first)
+        inbox.readCommand = { [weak inbox] q in
+            // Revoke while the transport is returning its previous response.
+            inbox?.clearPublicHistory()
+            return .init(ok:true,device:q.device,grant:q.grant,session:q.session,turn:q.turn,item:q.item,
+                         content:"revoked",truncated:false)
+        }
+        let rejected = try? await inbox.commandDetail(message:pendingID,turn:pending.turnId,card:pendingCard)
+        precondition(rejected == nil && inbox.displayTurns[input.to]?.count == 1)
+        roster.devices[0].grantId = "new"
+        try inbox.install(roster,owner:"owner1",login:"human")
+        precondition(inbox.commandTarget(message:uuid,turn:desktop.turnId,card:card) == nil)
+    }
+
     static func commandHistory() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
@@ -193,11 +284,17 @@ struct StudioInboxTest {
         catch is StudioSessionFrame.InvalidFrame {}
     }
 
-    static func standaloneImageHistory() throws {
+    static func standaloneAttachmentHistory() throws {
+        let png = try require(Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        try standaloneShare("image","design.png",png)
+        try standaloneShare("file","Existing.swift",Data("let existing = true".utf8))
+        try standaloneShare("file","remote-im-diff-archive.html",Data("<html></html>".utf8))
+    }
+
+    static func standaloneShare(_ kind:String, _ name:String, _ data:Data) throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:folder) }
-        let data = try require(Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
-        let file = try StudioFile(.init(kind:"image",name:"design.png",size:data.count))
+        let file = try StudioFile(.init(kind:kind,name:name,size:data.count))
         try data.write(to:file.url)
         try file.verify()
         let source = StudioHistory.Source(deviceId:"pc", imUserId:"ms_host", grantId:"original",
@@ -223,20 +320,59 @@ struct StudioInboxTest {
             try inbox.acceptHistory(page,after:1)
             precondition(inbox.missingHistoryFiles().count == (liveFirst ? 0 : 1))
             inbox.acceptHistoryFile(file,id:"file1")
+            precondition(inbox.displayTurns[address]?.count == 1, "Missing or duplicate shared attachment: \(name)")
             let restored = try require(inbox.displayTurns[address]?.first)
             precondition(restored.standalone && restored.input.isEmpty && restored.attachments.first?.file != nil)
+            precondition(restored.toolCards.isEmpty && restored.attachments.first?.info.name == name)
             if !liveFirst { live() }
             precondition(inbox.displayTurns[address]?.count == 1 && inbox.unread[address] == 1)
             precondition(StudioInbox.pendingTurns(in:inbox.displayTurns[address] ?? []).isEmpty)
         }
     }
 
+    // An early desktop reply is a view of a future row, never a second
+    // execution or a reason to advance past the middle of the history.
+    static func recentDesktopReplay() throws {
+        let inbox = StudioInbox()
+        let source = StudioHistory.Source(deviceId:"pc", imUserId:"ms_host", grantId:"original",
+            deviceName:"Mac", platform:"mac", persistent:true)
+        func page(_ numbers: [Int], next: Int64, more: Bool) -> StudioHistory {
+            let rows = numbers.map { i in
+                StudioHistory.Row(deviceId:"pc", imUserId:"ms_host", grantId:"original", session:"room",
+                    turnId:"desktop-" + String(i), itemId:String(i), text:String(i), position:Int64(i+1),
+                    seq:1000001, created:Int64(i+1)*1000, expires:90000)
+            }
+            return .init(ownerId:"account", human:"phone", sources:[source], rows:rows, next:next, now:50000, more:more)
+        }
+        var pages = [page(Array(0..<20) + Array(33..<45), next:20, more:true),
+                     page(Array(20..<45), next:45, more:false)]
+        if let file = ProcessInfo.processInfo.environment["STUDIO_PREVIEW_SAMPLE"] {
+            pages = try JSONDecoder().decode([StudioHistory].self,from:Data(contentsOf:URL(fileURLWithPath:file)))
+        }
+        let first = pages[0]
+        inbox.openHistory(owner:first.ownerId,login:first.human)
+        try inbox.acceptHistory(first, after:0)
+        let address = try require(inbox.displayTurns.keys.first)
+        func replies() -> [(UUID,String,Date)] { (inbox.displayTurns[address] ?? []).flatMap { $0.publicReplies } }
+        let early = try require(replies().first { $0.1 == "44" })
+        precondition(inbox.historyCursor == first.next && inbox.unread[address] == 32)
+        inbox.reading(address)
+        inbox.reading(nil)
+        try inbox.acceptHistory(pages[1], after:first.next)
+        let all = replies()
+        precondition(all.count == 45 && Set(all.map { $0.1 }) == Set((0..<45).map(String.init)))
+        precondition(all.first { $0.1 == "44" }?.0 == early.0 && inbox.unread[address] == 13)
+        precondition(inbox.turns.isEmpty && inbox.friends.first?.sessionCount == 0)
+    }
+
     static func main() async throws {
-        try standaloneImageHistory()
+        try recentDesktopReplay()
+        try standaloneAttachmentHistory()
         try joinedActivity()
         try publicHistory()
         try chatHistory()
         try await commandHistory()
+        try await fileHistory()
         typealias Frame = StudioSessionFrame
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -257,13 +393,13 @@ struct StudioInboxTest {
         try inbox.install(StudioRoster(appId: "maistudio", ownerId: "account", human: "phone",
             devices: Array(peers.reversed()), mock: nil), owner: "account", login: "phone")
         precondition(peers.map { inbox.friendName($0, nickname: "小麦") } == names)
-        precondition(inbox.friends.map(\.number) == [1, 2])
+        precondition(inbox.friends.allSatisfy { $0.sessionCount == 0 })
         let pc = StudioRoster.Device(deviceId: "00", deviceName: "测试设备", platform: "windows",
                                     imUserId: "im-pc", expires: peers[0].expires)
         try inbox.install(.init(appId: "maistudio", ownerId: "account", human: "phone",
                                 devices: [pc] + peers, mock: nil), owner: "account", login: "phone")
         precondition(inbox.friends.map(\.id) == ["a", "b", "00"])
-        precondition(inbox.friends.map(\.number) == [1, 2, nil])
+        precondition(inbox.friends.allSatisfy { $0.sessionCount == 0 })
         try inbox.install(roster, owner: "account", login: "phone")
         var outgoing: [Frame] = []
         inbox.send = { login, peer, bytes in
@@ -287,7 +423,9 @@ struct StudioInboxTest {
             try reply(request, "session", "旧目录", "stale", key: "unrelated")
             try reply(request, "session", "测试", "s1")
             precondition(inbox.sessions[device.id] == nil)
+            precondition(inbox.friends.first { $0.id == device.id }?.sessionCount == 0)
             try reply(request, "end", "sessions", "catalog")
+            precondition(inbox.friends.first { $0.id == device.id }?.sessionCount == 1)
             precondition(inbox.sessions[device.id] == ["s1":"测试"])
         }
         let text = "第一行\n第二行 🇨🇳\n\n原样保留"
@@ -497,6 +635,7 @@ struct StudioInboxTest {
         directory.applyDirectory(entry, owner: "other")
         precondition(directory.devices.isEmpty)
         directory.applyDirectory(entry, owner: "fresh")
+        precondition(directory.friends.first?.sessionCount == 1)
         directory.applyDirectory(.init(deviceId: "a", imUserId: "im-a", deviceName: "Desk",
             platform: "mac", revision: 1, titles: ["s1":"stale"]), owner: "fresh")
         precondition(directory.sessions["a"]?["s1"] == "latest" && directory.devices.first?.active == false)
@@ -511,6 +650,7 @@ struct StudioInboxTest {
         let again = StudioInbox(storageRoot: root)
         again.openHistory(owner: "fresh", login: "phone")
         precondition(again.turns[a]?.first?.queuedUntil != nil)
+        precondition(again.friends.first?.sessionCount == 1)
         try again.install(.init(appId: "maistudio", ownerId: "fresh", human: "phone",
             devices: [viewerRoster.devices[0]], mock: nil), owner: "fresh", login: "phone")
         let delivered = Frame(ns: Frame.namespace,v: 1,id: "final",kind: "result",from:a,to:Frame.phone,
@@ -523,10 +663,16 @@ struct StudioInboxTest {
         let early = Frame.input(device: "a", session: roomId, text: "first")
         precondition(again.mirror(early, file: nil))
         precondition(again.displayTitle(early.to) == "工作站会话")
+        precondition(again.friends.first?.sessionCount == 1)
         again.applyDirectory(.init(deviceId: "a", imUserId: "im-a", deviceName: "Desk", platform: "mac",
             revision: 3, titles: [roomId:"New project"]), owner: "fresh")
         precondition(again.displayTitle(early.to) == "New project")
         precondition(again.turns[early.to]?.first?.id == early.id)
+        for (revision, titles) in [(4, ["s1":"", "s2":"new"]), (5, [:])] {
+            again.applyDirectory(.init(deviceId: "a", imUserId: "im-a", deviceName: "Desk", platform: "mac",
+                revision: Int64(revision), titles: titles), owner: "fresh")
+            precondition(again.friends.first { $0.id == "a" }?.sessionCount == titles.count)
+        }
         print("Studio inbox routing and wire checks passed")
     }
     static func require<T>(_ value: T?) throws -> T {

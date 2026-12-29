@@ -99,6 +99,10 @@ function publicHistory(db,now) {
     body,message,digest,receipt,created,expires,position,kind,file_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
   const sweep=db.prepare('DELETE FROM studio_public WHERE expires<=?');
   const page=db.prepare('SELECT * FROM studio_public WHERE account_id=? AND n>? AND expires>? ORDER BY n LIMIT 33');
+  // The ordinary cursor still visits every position. A cold phone can display
+  // recent desktop text while thousands of older tool steps are in flight.
+  db.exec('CREATE INDEX IF NOT EXISTS studio_recent_desktop ON studio_public(account_id,n) WHERE kind IS NULL');
+  const recent=db.prepare('SELECT * FROM studio_public WHERE account_id=? AND n>? AND expires>? AND kind IS NULL ORDER BY n DESC LIMIT 12');
   const parts=db.prepare('SELECT body FROM studio_public WHERE '+scope+' AND seq=? AND n<=? AND expires>? ORDER BY part');
   function append(who,f,p,encoded,received=now(),ticket=randomUUID(),event={}) {
     // Preserve the original null contract while distinguishing a changed
@@ -224,7 +228,7 @@ function publicHistory(db,now) {
     }
     if (claimed.run(end.n).changes) return end.receipt;
   }
-  function read(who,after,chat=false) {
+  function read(who,after,chat=false,recentDesktop=false) {
     const time=now();
     // No substitution by device ID. The original IM identity and the
     // original generation must still be attested by the account process.
@@ -232,17 +236,14 @@ function publicHistory(db,now) {
       .map(d=>({deviceId:d.device_id,imUserId:d.im_user_id,grantId:d.grant_id,deviceName:d.device_name,platform:d.platform,persistent:d.persistent===1}));
     const pending=page.all(who.account,after,time),rows=[];
     let next=after,bytes=0;
-    for (const r of pending.slice(0,32)) {
-      if (bytes>=192*1024) break;
-      next=r.n;
+    function project(r) {
       const source=sources.find(d=>d.deviceId===r.device && d.grantId===r.grant_id && d.imUserId===r.im);
-      if (!source || (!r.body && !(r.kind==='input' && r.file_id)) || (r.kind && !chat)) continue;
+      if (!source || (!r.body && !(r.kind==='input' && r.file_id)) || (r.kind && !chat)) return;
       // Only the final arriving piece yields a row, even across page
       // boundaries. Never send incomplete text or raw workstation payloads.
       const pieces=parts.all(who.account,r.device,r.grant_id,r.session,r.turn,r.seq,r.n,time);
-      if (pieces.length!==r.total) continue;
+      if (pieces.length!==r.total) return;
       const text=pieces.map(p=>p.body).join('');
-      bytes+=Buffer.byteLength(text);
       const extra=r.kind?{kind:r.kind}:{};
       if (r.file_id) {
         const info=metadata.get(who.account,r.file_id,time);
@@ -251,10 +252,34 @@ function publicHistory(db,now) {
       if (r.detail && who.devices.some(d=>d.device_id===r.device && d.grant_id===r.grant_id &&
           d.im_user_id===r.im && d.expires>time)) {
         extra.detail={ok:true,device:r.device,grant:r.grant_id,session:r.session,turn:r.turn,item:r.item,...JSON.parse(r.detail)};
-        bytes+=Buffer.byteLength(r.detail);
       }
-      rows.push({...extra,deviceId:r.device,imUserId:r.im,grantId:r.grant_id,session:r.session,turnId:r.turn,
-        itemId:r.item,seq:r.seq,text,created:r.created,expires:r.expires,position:r.position||r.n});
+      return {...extra,deviceId:r.device,imUserId:r.im,grantId:r.grant_id,session:r.session,turnId:r.turn,
+        itemId:r.item,seq:r.seq,text,created:r.created,expires:r.expires,position:r.position||r.n};
+    }
+    // Reserve a bounded part of a full page only on explicit request.
+    // Preview rows use identical source/expiry/fragment checks and never
+    // advance next. The normal replay is deduplicated by immutable item ID.
+    const preview=recentDesktop && chat && pending.length>32;
+    for (const r of pending.slice(0,preview?20:32)) {
+      if (bytes>=192*1024) break;
+      next=r.n;
+      const row=project(r);
+      if (!row) continue;
+      bytes+=Buffer.byteLength(row.text)+(row.detail?Buffer.byteLength(r.detail):0);
+      rows.push(row);
+    }
+    if (preview) {
+      let remaining=64*1024;
+      const extra=[];
+      for (const r of recent.all(who.account,next,time)) {
+        const row=project(r);
+        if (!row) continue;
+        const size=Buffer.byteLength(JSON.stringify(row));
+        if (size>remaining) continue;
+        remaining-=size;
+        extra.push(row);
+      }
+      rows.push(...extra.reverse());
     }
     return {ownerId:who.account,human:who.human,sources,rows,next,more:pending.length>0 && next<pending.at(-1).n,now:time};
   }

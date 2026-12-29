@@ -757,6 +757,34 @@ test('desktop public history requires positive expiry evidence, rejects extra da
   assert.equal((await call('studio/logout',binding,host.refresh_token)).statusCode,200);
 });
 
+test('recent desktop replies bypass a backlog without advancing past unvisited history',async t=>{
+  const {api,host,phone,call,binding}=await publicFixture(t);
+  const short=publicFrames().packets.at(-1);
+  const ids=[];
+  for (let i=0;i<45;i++) {
+    const id=randomUUID();
+    ids.push(id);
+    const frame={...short,conversation:undefined,id,replyTo:'desktop-'+randomUUID(),text:String(i)};
+    assert.equal((await api(host.im.token,'send',{frame})).statusCode,200);
+  }
+  const read=async body=>(await api(phone,'history',{chat_version:1,...body})).body;
+  const plain=await read({});
+  assert.equal(plain.rows.length,32);
+  assert.equal(plain.rows.at(-1).text,'31');
+  const first=await read({recent_desktop:true});
+  assert.ok(first.more && first.rows.length<=32);
+  assert.ok(first.rows.some(row=>row.text==='44'));
+  assert.equal(new Set(first.rows.map(row=>row.itemId)).size,first.rows.length);
+  const rest=await read({after:first.next});
+  if (process.env.STUDIO_PREVIEW_SAMPLE)
+    require('node:fs').writeFileSync(process.env.STUDIO_PREVIEW_SAMPLE,JSON.stringify([first,rest]));
+  assert.equal(rest.more,false);
+  assert.deepEqual([...new Set([...first.rows,...rest.rows].map(row=>row.itemId))].sort(),ids.sort());
+  assert.equal((await api(host.im.token,'history',{recent_desktop:true})).statusCode,403);
+  assert.equal((await call('studio/revoke',binding,phone)).statusCode,200);
+  assert.deepEqual((await read({recent_desktop:true})).rows,[]);
+});
+
 test('public history paginates through split text and is withdrawn after explicit offline revocation',async t=>{
   const {api,host,phone,advance,login,call,binding}=await publicFixture(t);
   const [a,b,,,,,short]=publicFrames().packets;

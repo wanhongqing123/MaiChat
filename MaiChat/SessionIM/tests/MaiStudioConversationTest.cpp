@@ -95,4 +95,56 @@ int main() {
         auto invalid=detail;invalid[key]="different";assert(merge(invalid).is_null());
     }
     detail["truncated"]=true;assert(merge(detail)["outputTruncated"]==true);
+    const std::string desktop="desktop-12345678-1234-4abc-8def-123456789abc";
+    Json file={{"path","App/Login.swift"},{"action","update"},{"additions",3},{"deletions",1}};
+    // A file send stays on the attachment route, even with an assistant
+    // role, a tool-shaped ID and the same filename as the edit.
+    for (const char* name:{"Existing.swift","Login.swift","remote-im-diff-archive.html"}) {
+        auto send=tool;
+        send["id"]=commandId;
+        send["seq"]=4;
+        send["parts"][0]={{"id",commandId},{"kind","file"},{"created",0},{"remotePartId",name}};
+        const auto attachment=MaiConversation::DecodeConversation("room",send.dump());
+        assert(attachment && !attachment->message.parts.front().file && !receive(send));
+        send["parts"][0]["file"]=file;
+        assert(!MaiConversation::DecodeConversation("room",send.dump()));
+    }
+    auto pretend=tool;
+    pretend["id"]=pretend["parts"][0]["id"]=commandId;
+    pretend["seq"]=4;
+    pretend["parts"][0]["tool"]="sendFile";
+    pretend["parts"][0]["file"]=file;
+    assert(!receive(pretend) && rows.size()==3 && unread==3);
+    tool["id"]=tool["parts"][0]["id"]=commandId;
+    tool["parts"][0]["tool"]="fileChange";
+    tool["parts"][0]["file"]=file;
+    for (const std::string& turn:{std::string("input"),desktop}) {
+        tool["turnId"]=turn;
+        for (const char* state:{"completed","error","declined","canceled"}) {
+            tool["parts"][0]["state"]=state;
+            std::unique_ptr<char,decltype(&mai_studio_merge_free)> raw(
+                mai_studio_merge("workstation","room",turn.c_str(),"[]",tool.dump().c_str()),mai_studio_merge_free);
+            assert(raw);
+            const auto entry=Json::parse(raw.get()).at("entries")[0];
+            const auto fc=Json::parse(entry["toolCard"].get<std::string>());
+            assert(fc["item"]["file"]==file && !fc["item"].contains("content"));
+            assert(fc["phase"]==(std::string(state)=="error"?"failed":state));
+            const auto attach=[&](Json d) {
+                std::unique_ptr<char,decltype(&mai_studio_merge_free)> enriched(
+                    mai_studio_command_card(fc.dump().c_str(),"mac","generation","room",turn.c_str(),
+                                            commandId.c_str(),d.dump().c_str()),mai_studio_merge_free);
+                return enriched?Json::parse(enriched.get()):Json();
+            };
+            Json reply={{"ok",true},{"device","mac"},{"grant","generation"},{"session","room"},{"turn",turn},
+                {"item",commandId},{"content","@@ -1 +1 @@\n-old\n+new"},{"truncated",true}};
+            auto result=attach(reply);
+            assert(result["item"]["content"]==reply["content"] && result["item"]["truncated"]==true);
+            assert(result["phase"]==fc["phase"] && result["cardKey"]==fc["cardKey"]);
+            for (const char* key:{"device","grant","session","turn","item","content","truncated","ok"}) {
+                auto invalid=reply;invalid[key]=nullptr;assert(attach(invalid).is_null());
+            }
+            reply["command"]="not a command";assert(attach(reply).is_null());
+            if (turn=="input") { summary=fc;assert(merge(detail).is_null()); }
+        }
+    }
 }

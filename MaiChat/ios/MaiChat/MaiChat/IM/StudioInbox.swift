@@ -67,7 +67,7 @@ struct StudioDirectory: Decodable, Sendable {
 }
 
 // Account-only history. These projections never enter Saved, the task index,
-// the live grant roster or command detail lookup. Read markers are separate.
+// or the live roster. Only published tools can bind a read under a current grant.
 struct StudioHistory: Decodable, Sendable {
     struct Source: Decodable, Equatable, Sendable {
         let deviceId, imUserId, grantId, deviceName, platform: String
@@ -80,9 +80,10 @@ struct StudioHistory: Decodable, Sendable {
         var attachment: StudioAttachment?
         var fileId: String?
         var detail: StudioCommandDetail?
-        // A desktop image is a display-only row with no parent request.
-        var standaloneImage: Bool {
-            kind == "attachment" && turnId == itemId && attachment?.kind == "image" && fileId != nil
+        // A standalone share can be a file or image. Its authenticated
+        // attachment identity is independent of any earlier fileChange.
+        var standaloneAttachment: Bool {
+            kind == "attachment" && turnId == itemId && attachment != nil && fileId != nil
         }
     }
     let ownerId, human: String
@@ -99,8 +100,21 @@ struct StudioCommandTarget: Hashable, Sendable {
 }
 struct StudioCommandDetail: Codable, Sendable {
     let ok: Bool
-    let device, grant, session, turn, item, command, output: String
+    let device, grant, session, turn, item: String
+    // The adapter enforces mutually exclusive file and command payloads.
+    var command: String?
+    var output: String?
+    var content: String?
     let truncated: Bool
+    func card(_ summary: String, for key: StudioCommandTarget) -> String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        guard ok, target == key, let data = try? encoder.encode(self),
+              let raw = mai_studio_command_card(summary,key.device,key.grant,key.session,key.turn,key.item,
+                                                String(decoding:data,as:UTF8.self)) else { return nil }
+        defer { mai_studio_merge_free(raw) }
+        return String(cString:raw)
+    }
     var target: StudioCommandTarget {
         .init(device: device, grant: grant, session: session, turn: turn, item: item)
     }
@@ -184,7 +198,7 @@ final class StudioInbox: ObservableObject {
         // Older live shares used random turn IDs. Their attachment ID is
         // stable across ACK, relaunch and history arriving before live data.
         func matchesHistory(_ row: StudioHistory.Row) -> Bool {
-            if row.standaloneImage {
+            if row.standaloneAttachment {
                 return standalone && attachments.contains { $0.id == row.itemId }
             }
             return id == row.turnId
@@ -234,7 +248,15 @@ final class StudioInbox: ObservableObject {
     // This cache belongs to the login's read-only projection, never the
     // live inbox. StudioFile deletes its temporary folder on release.
     @Published private var historyFiles: [String:StudioFile] = [:]
-    private var historyRows: [String:(StudioHistory.Row,UUID)] = [:]
+    // Validate once at receipt. Rebuilding a SwiftUI timeline must not
+    // repeatedly encode and parse every archived source file on the main actor.
+    private struct HistoryEntry {
+        let row: StudioHistory.Row
+        let uuid = UUID()
+        let tool: Commentary?
+        var card: String?
+    }
+    private var historyRows: [String:HistoryEntry] = [:]
     // Store only the hashed item identity and its original expiry. Receipts
     // may arrive out of order, so a global read cursor would lose late replies.
     private var readHistory: [String:Int64] = [:]
@@ -261,7 +283,7 @@ final class StudioInbox: ObservableObject {
         }
         var pending = [Address:Set<String>]()
         for (id,pair) in historyRows where readHistory[id] == nil {
-            let row = pair.0
+            let row = pair.row
             if let peer = devices.first(where: { $0.id == row.deviceId }),
                peer.imUserId != row.imUserId || (peer.active && peer.grantId != row.grantId) { continue }
             let address = Address(device:row.deviceId,session:row.session)
@@ -304,6 +326,17 @@ final class StudioInbox: ObservableObject {
         sources = [:]
     }
 
+    // History and live receipts share the native step validator. A desktop
+    // UUID without an input can only publish a file, never an arbitrary tool.
+    private func publishedTool(_ row: StudioHistory.Row) -> Commentary? {
+        var tool = Turn(id:row.turnId,input:"")
+        guard row.kind == "tool", row.attachment == nil, row.fileId == nil,
+              tool.mergeCommentary(row.text,from:.init(device:row.deviceId,session:row.session)) == true,
+              let entry = tool.commentary?.first, entry.itemId == row.itemId,
+              entry.seq == row.seq, entry.toolCard != nil else { return nil }
+        return entry
+    }
+
     // Only a current owner response can retain a source after normal expiry.
     // Grant rotation invalidates even rows from the same physical computer.
     func acceptHistory(_ page: StudioHistory, after: Int64) throws {
@@ -320,7 +353,7 @@ final class StudioInbox: ObservableObject {
         }
         let before = historyRows.count
         historyRows = historyRows.filter { _, pair in
-            let r = pair.0
+            let r = pair.row
             return r.expires > page.now && fresh[r.deviceId]?.grantId == r.grantId &&
                 fresh[r.deviceId]?.imUserId == r.imUserId
         }
@@ -328,21 +361,34 @@ final class StudioInbox: ObservableObject {
         var accepted = 0
         for row in page.rows where row.expires > page.now && StudioSessionFrame.validID(row.turnId) &&
             StudioSessionFrame.validID(row.itemId) && (row.kind == nil ? row.turnId.hasPrefix("desktop-") :
-                (!row.turnId.hasPrefix("desktop-") && ["input","message","result","error","tool","attachment"].contains(row.kind ?? ""))) &&
+                (row.kind == "tool" || (!row.turnId.hasPrefix("desktop-") && ["input","message","result","error","attachment"].contains(row.kind ?? "")))) &&
             StudioSessionFrame.validID(row.session) && row.session != "catalog" && (!row.text.isEmpty || (row.kind == "input" && row.attachment != nil && row.fileId != nil)) &&
             fresh[row.deviceId]?.grantId == row.grantId && fresh[row.deviceId]?.imUserId == row.imUserId {
             if let attachment = row.attachment {
                 guard let file = row.fileId, StudioSessionFrame.validID(file),
                       (try? attachment.validate()) != nil else { continue }
             }
-            let id = key([row.deviceId,row.grantId,row.session,row.turnId,row.itemId])
+            let tool = publishedTool(row)
+            if row.kind == "tool" && tool == nil { continue }
             accepted += 1
-            if historyRows[id] == nil {
-                historyRows[id] = (row, UUID())
+            let id = key([row.deviceId,row.grantId,row.session,row.turnId,row.itemId])
+            let target = StudioCommandTarget(device:row.deviceId,grant:row.grantId,session:row.session,
+                                             turn:row.turnId,item:row.itemId)
+            let card = tool?.toolCard.flatMap { row.detail?.card($0,for:target) }
+            if let old = historyRows[id] {
+                // A later page may fill a missing detail without replacing
+                // the published summary or changing its disclosure identity.
+                if let card, old.card == nil, old.tool?.toolCard == tool?.toolCard {
+                    historyRows[id]?.card = card
+                }
+            } else {
+                var summary = row
+                summary.detail = nil
+                historyRows[id] = HistoryEntry(row:summary,tool:tool,card:card)
                 studioLog.notice("history_insert group=\(studioTag(row.turnId), privacy: .public) seq=\(row.seq)")
             }
         }
-        let retained = Set(historyRows.values.compactMap { $0.0.fileId })
+        let retained = Set(historyRows.values.compactMap { $0.row.fileId })
         if !historyFiles.keys.allSatisfy(retained.contains) { historyFiles = historyFiles.filter { retained.contains($0.key) } }
         if accepted < page.rows.count {
             studioLog.notice("history_filtered count=\(page.rows.count - accepted)")
@@ -359,7 +405,7 @@ final class StudioInbox: ObservableObject {
     var displayDevices: [StudioRoster.Device] {
         devices + sources.values.compactMap { source in
             guard !devices.contains(where: { $0.id == source.deviceId || $0.imUserId == source.imUserId }),
-                  source.persistent || historyRows.values.contains(where: { $0.0.deviceId == source.deviceId })
+                  source.persistent || historyRows.values.contains(where: { $0.row.deviceId == source.deviceId })
             else { return nil }
             return StudioRoster.Device(deviceId: source.deviceId, deviceName: source.deviceName,
                 platform: source.platform, imUserId: source.imUserId, expires: 0)
@@ -368,7 +414,8 @@ final class StudioInbox: ObservableObject {
 
     // A failed object must not block text, later pages or source revocation.
     func missingHistoryFiles() -> [(String,StudioAttachment)] {
-        historyRows.values.compactMap { row,_ in
+        historyRows.values.compactMap { entry in
+            let row = entry.row
             guard let id = row.fileId, let info = row.attachment, historyFiles[id] == nil else { return nil }
             let address = Address(device:row.deviceId, session:row.session)
             if let turn = turns[address]?.first(where: { $0.matchesHistory(row) }) {
@@ -380,27 +427,33 @@ final class StudioInbox: ObservableObject {
     }
 
     func acceptHistoryFile(_ file: StudioFile, id: String) {
-        guard historyRows.values.contains(where: { $0.0.fileId == id && $0.0.attachment == file.info }) else { return }
+        guard historyRows.values.contains(where: { $0.row.fileId == id && $0.row.attachment == file.info }) else { return }
         historyFiles[id] = file
     }
 
     var displayTurns: [Address:[Turn]] {
         var result = turns
         let sorted = historyRows.values.sorted { left, right in
-            (left.0.position,left.0.seq) < (right.0.position,right.0.seq)
+            (left.row.position,left.row.seq) < (right.row.position,right.row.seq)
         }
-        for (row,uuid) in sorted {
+        for record in sorted {
+            let (row,uuid) = (record.row,record.uuid)
             let device = devices.first { $0.id == row.deviceId }
             if let device, device.imUserId != row.imUserId || (device.active && device.grantId != row.grantId) { continue }
             let address = Address(device: row.deviceId, session: row.session)
             let date = Date(timeIntervalSince1970: Double(row.created)/1000)
             let file = row.fileId.flatMap { historyFiles[$0] }
             let index = result[address]?.lastIndex { $0.matchesHistory(row) }
+            if let index {
+                merge(&result[address]![index], record, device, date, file)
+                continue
+            }
             var turn: Turn
-            if let index { turn = result[address]![index] }
-            else if row.standaloneImage {
+            if row.standaloneAttachment {
                 turn = Turn(localID:uuid, date:date, id:row.turnId, input:"", status:"电脑分享",
                             standalone:true, archived:true)
+            } else if row.kind == "tool" && row.turnId.hasPrefix("desktop-") {
+                turn = Turn(localID:uuid,date:date,id:row.turnId,input:"",status:"",standalone:true,archived:true)
             } else if row.kind == nil || row.kind == "input" {
                 let input: String
                 if row.kind == nil { input = "" }
@@ -409,7 +462,15 @@ final class StudioInbox: ObservableObject {
                 turn = Turn(localID:uuid, date:date, id:row.turnId, input:input, status:"",
                             upload:file, standalone:row.kind == nil, archived:true)
             } else { continue }
-            // Merge by stable turn and step IDs only in the displayed copy.
+            merge(&turn, record, device, date, file)
+            result[address,default:[]].append(turn)
+        }
+
+        // A long tool run can span hundreds of pages. Mutate the displayed
+        // copy in place and order its steps once, never the live inbox.
+        func merge(_ turn: inout Turn, _ record: HistoryEntry,
+                   _ device: StudioRoster.Device?, _ date: Date, _ file: StudioFile?) {
+            let (row,uuid) = (record.row,record.uuid)
             switch row.kind {
             case "input":
                 if turn.upload == nil { turn.upload = file }
@@ -429,30 +490,32 @@ final class StudioInbox: ObservableObject {
                     turn.replyDate = max(turn.date,date)
                 }
             default:
-                if turn.stamps?[row.itemId] != nil { continue }
+                let stamped = turn.stamps?[row.itemId] != nil
                 if row.kind == "tool" {
-                    var tool = Turn(id:row.turnId,input:"")
-                    guard tool.mergeCommentary(row.text,from:address) == true,
-                          let entry = tool.commentary?.first, let summary = entry.toolCard else { continue }
-                    turn.commentary = (turn.commentary ?? []) + [entry]
-                    if let detail = row.detail, detail.ok, device?.active == true, device?.grantId == row.grantId,
-                       let data = try? JSONEncoder().encode(detail),
-                       let raw = mai_studio_command_card(summary,row.deviceId,row.grantId,row.session,row.turnId,
-                                                         row.itemId,String(decoding:data,as:UTF8.self)) {
-                        defer { mai_studio_merge_free(raw) }
-                        if turn.receivedCards == nil { turn.receivedCards = [:] }
-                        turn.receivedCards?[row.itemId] = String(cString:raw)
+                    guard let entry = record.tool, let summary = entry.toolCard else { return }
+                    if stamped {
+                        guard turn.commentary?.contains(where: { $0.itemId == row.itemId && $0.toolCard == summary }) == true,
+                              turn.receivedCards?[row.itemId] == nil else { return }
+                    } else {
+                        if turn.commentary == nil { turn.commentary = [] }
+                        turn.commentary?.append(entry)
                     }
+                    if device?.active == true, device?.grantId == row.grantId, let card = record.card {
+                        if turn.receivedCards == nil { turn.receivedCards = [:] }
+                        turn.receivedCards?[row.itemId] = card
+                    }
+                    if stamped { return }
                 } else {
-                    turn.commentary = (turn.commentary ?? []).filter { $0.itemId != row.itemId } +
-                        [Commentary(itemId:row.itemId,seq:Int(row.seq),pieces:nil,text:row.text,toolCard:nil)]
+                    if stamped { return }
+                    if turn.commentary == nil { turn.commentary = [] }
+                    if turn.commentary?.contains(where: { $0.itemId == row.itemId }) == true {
+                        turn.commentary?.removeAll { $0.itemId == row.itemId }
+                    }
+                    turn.commentary?.append(Commentary(itemId:row.itemId,seq:Int(row.seq),pieces:nil,text:row.text,toolCard:nil))
                 }
-                turn.commentary?.sort { $0.seq < $1.seq }
                 if turn.stamps == nil { turn.stamps = [:] }
                 turn.stamps?[row.itemId] = Stamp(id:uuid,date:max(date,turn.date))
             }
-            if let index { result[address]?[index] = turn }
-            else { result[address,default:[]].append(turn) }
         }
         return result.mapValues { rows in
             // History dates have millisecond precision while local taps are
@@ -461,6 +524,7 @@ final class StudioInbox: ObservableObject {
             var ordered = rows.sorted { $0.date < $1.date }
             var lastInput: [String: Date] = [:]
             for index in ordered.indices.reversed() {
+                ordered[index].commentary?.sort { $0.seq < $1.seq }
                 let turn = ordered[index]
                 guard !turn.standalone, turn.archived != true, let job = turn.executionID else { continue }
                 if let last = lastInput[job], let date = turn.replyDate, date < last {
@@ -476,7 +540,7 @@ final class StudioInbox: ObservableObject {
     func displaySessions(_ device: String) -> [String:String] {
         var titles = sessions[device] ?? [:]
         let peer = devices.first { $0.id == device }
-        for (row,_) in historyRows.values where row.deviceId == device && titles[row.session] == nil {
+        for row in historyRows.values.lazy.map(\.row) where row.deviceId == device && titles[row.session] == nil {
             if let peer, peer.imUserId != row.imUserId || (peer.active && peer.grantId != row.grantId) { continue }
             titles[row.session] = ""
         }
@@ -499,6 +563,9 @@ final class StudioInbox: ObservableObject {
     private var human = ""
     var send: (@MainActor (String, String, Data) async throws -> Void)?
 
+    // prepareRoom may create provisional titles before the next full snapshot.
+    // Only a committed directory (including empty rooms) changes the avatar.
+    private var directoryCounts: [String:Int] = [:]
     private var directoryVersions: [String:Int64] = [:]
     private var titleRefresh: Task<Void,Never>?
     var enqueue: (@MainActor (String, String, StudioSessionFrame, StudioFile?) async throws -> Int64)?
@@ -512,6 +579,7 @@ final class StudioInbox: ObservableObject {
     private struct Saved: Codable {
         var authorization: String?
         var titles: [String:String]
+        var directoryCount: Int?
         var turns: [Address:[Turn]]
         var unread: [Address:Int]
         var seen: [Address:Set<String>]
@@ -587,6 +655,7 @@ final class StudioInbox: ObservableObject {
         decoder.userInfo[StudioFile.storageKey] = root
         let saved = try decoder.decode(Saved.self, from: Data(contentsOf: url))
         authorizations[peer.id] = saved.authorization ?? authorizations[peer.id]
+        directoryCounts[peer.id] = saved.directoryCount
         sessions[peer.id] = saved.titles
         for (addr, rows) in saved.turns where addr.device == peer.id {
             turns[addr] = rows.map { original in
@@ -616,7 +685,8 @@ final class StudioInbox: ObservableObject {
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try root.setResourceValues(values)
-            let state = Saved(authorization: authorizations[id], titles: sessions[id] ?? [:], turns: turns.filter { $0.key.device == id },
+            let state = Saved(authorization: authorizations[id], titles: sessions[id] ?? [:],
+                              directoryCount: directoryCounts[id], turns: turns.filter { $0.key.device == id },
                               unread: mailUnread.filter { $0.key.device == id }, seen: seen.filter { $0.key.device == id },
                               drafts: drafts.filter { $0.key.device == id })
             let encoder = JSONEncoder()
@@ -650,6 +720,7 @@ final class StudioInbox: ObservableObject {
         titleRefresh?.cancel()
         titleRefresh = nil
         directoryVersions = [:]
+        directoryCounts = [:]
         authorizations = [:]
         drafts = [:]
         devices = []
@@ -682,6 +753,7 @@ final class StudioInbox: ObservableObject {
             sessions[old.id] = nil
             authorizations[old.id] = nil
             directoryVersions[old.id] = nil
+            directoryCounts[old.id] = nil
             turns = turns.filter { $0.key.device != old.id }
             drafts = drafts.filter { $0.key.device != old.id }
             seen = seen.filter { $0.key.device != old.id }
@@ -788,6 +860,7 @@ final class StudioInbox: ObservableObject {
         }
         directoryVersions[id] = entry.revision
         mailUnread = mailUnread.filter { $0.key.device != id || entry.titles[$0.key.session] != nil }
+        directoryCounts[id] = entry.titles.count
         sessions[id] = entry.titles
         errors[id] = nil
         save(id)
@@ -804,7 +877,7 @@ final class StudioInbox: ObservableObject {
                 return Address(device: peer.id, session: session)
             }
         }
-        for (row,_) in historyRows.values {
+        for row in historyRows.values.lazy.map(\.row) {
             if let live = devices.first(where: { $0.id == row.deviceId && $0.active }),
                live.imUserId != row.imUserId || live.grantId != row.grantId { continue }
             if key(["studio-v1",owner,row.deviceId,row.grantId,row.session]) == route {
@@ -816,15 +889,29 @@ final class StudioInbox: ObservableObject {
 
     var readCommand: (@MainActor (StudioCommandTarget) async throws -> StudioCommandDetail)?
 
+    private enum DetailBinding { case live(Int), history(String) }
+
+    // Bind to the authenticated published summary, never to a display path.
+    // The same check runs before and after awaiting the account client.
+    private func detailBinding(_ target: StudioCommandTarget, summary: String, message: UUID? = nil) -> DetailBinding? {
+        let address = Address(device:target.device,session:target.session)
+        guard let peer = devices.first(where: { $0.id == target.device && $0.active &&
+            $0.transport == "maiim" && $0.grantId == target.grant }) else { return nil }
+        if let index = indexOf(target.turn,address), let row = turns[address]?[index],
+           row.commentary?.contains(where: { $0.itemId == target.item && $0.toolCard == summary }) == true,
+           message == nil || row.stamps?[target.item]?.id == message { return .live(index) }
+        let id = key([target.device,target.grant,target.session,target.turn,target.item])
+        guard let record = historyRows[id], record.row.imUserId == peer.imUserId,
+              message == nil || message == record.uuid, record.tool?.toolCard == summary else { return nil }
+        return .history(id)
+    }
+
     func commandTarget(message: UUID, turn: String, card: String) -> StudioCommandTarget? {
-        guard let address = visible, sessions[address.device]?[address.session] != nil,
-              let peer = devices.first(where: { $0.id == address.device && $0.transport == "maiim" && $0.active }),
-              let grant = peer.grantId, let index = indexOf(turn, address),
-              let row = turns[address]?[index],
-              let item = row.commentary?.first(where: {
-                  $0.toolCard == card && row.stamps?[$0.itemId]?.id == message
-              }), item.itemId.utf8.count == 64 else { return nil }
-        return .init(device: address.device, grant: grant, session: address.session, turn: turn, item: item.itemId)
+        guard let address = visible, let grant = devices.first(where: { $0.id == address.device })?.grantId,
+              let body = try? JSONSerialization.jsonObject(with:Data(card.utf8)) as? [String:Any],
+              let item = body["itemId"] as? String, item.utf8.count == 64 else { return nil }
+        let target = StudioCommandTarget(device:address.device,grant:grant,session:address.session,turn:turn,item:item)
+        return detailBinding(target,summary:card,message:message) == nil ? nil : target
     }
 
     private var commandReads: [StudioCommandTarget:Task<StudioCommandDetail,Error>] = [:]
@@ -840,32 +927,26 @@ final class StudioInbox: ObservableObject {
             while self.activeReads >= 2 { try await Task.sleep(for:.milliseconds(100)) }
             try Task.checkCancellation()
             let address = Address(device:target.device,session:target.session)
-            @MainActor func bound() -> Int? {
-                guard self.generation == epoch,
-                      self.devices.contains(where: { $0.id == target.device && $0.active &&
-                          $0.transport == "maiim" && $0.grantId == target.grant }),
-                      let index = self.indexOf(target.turn,address),
-                      self.turns[address]?[index].commentary?.contains(where: {
-                          $0.itemId == target.item && $0.toolCard == summary
-                      }) == true else { return nil }
-                return index
+            @MainActor func bound() -> DetailBinding? {
+                self.generation == epoch ? self.detailBinding(target,summary:summary) : nil
             }
             guard bound() != nil else { throw CancellationError() }
             self.activeReads += 1
             defer { self.activeReads -= 1 }
             let result = try await read(target)
             try Task.checkCancellation()
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = .withoutEscapingSlashes
-            guard result.ok, result.target == target, let index = bound(),
-                  let raw = mai_studio_command_card(summary,target.device,target.grant,target.session,target.turn,
-                      target.item,String(decoding:try encoder.encode(result),as:UTF8.self)) else { throw CancellationError() }
-            defer { mai_studio_merge_free(raw) }
-            var turn = self.turns[address]![index]
-            if turn.receivedCards == nil { turn.receivedCards = [:] }
-            turn.receivedCards?[target.item] = String(cString:raw)
-            self.turns[address]?[index] = turn
-            self.save(target.device)
+            guard let binding = bound(), let card = result.card(summary,for:target) else { throw CancellationError() }
+            switch binding {
+            case .live(let index):
+                var turn = self.turns[address]![index]
+                if turn.receivedCards == nil { turn.receivedCards = [:] }
+                turn.receivedCards?[target.item] = card
+                self.turns[address]?[index] = turn
+                self.save(target.device)
+            case .history(let id):
+                self.objectWillChange.send()
+                self.historyRows[id]?.card = card
+            }
             return result
         }
         commandReads[target] = task
@@ -900,20 +981,14 @@ final class StudioInbox: ObservableObject {
 
     struct Friend: Identifiable {
         let device: StudioRoster.Device
-        let number: Int?
+        let sessionCount: Int
         var id: String { device.id }
     }
 
-    // Match Qt: group known computers by OS, then enumerate installation IDs.
-    // Editing a label or reordering the roster never changes the numbering.
+    // Match desktop ordering without deriving a badge from an installation's rank.
     var friends: [Friend] {
-        let groups = Dictionary(grouping: displayDevices, by: \.avatarPlatform)
-        return groups.keys.sorted().flatMap { key -> [Friend] in
-            let members = (groups[key] ?? []).sorted { $0.id < $1.id }
-            return members.enumerated().map { index, device in
-                Friend(device: device, number: members.count > 1 ? index + 1 : nil)
-            }
-        }
+        displayDevices.sorted { ($0.avatarPlatform, $0.id) < ($1.avatarPlatform, $1.id) }
+            .map { Friend(device: $0, sessionCount: directoryCounts[$0.id] ?? 0) }
     }
 
     // One authorized installation represents one managed friend. Names are
@@ -1120,6 +1195,7 @@ final class StudioInbox: ObservableObject {
             if frame.kind == "end" {
                 // 只有当前请求的完整目录可以撤下已删除会话和对应未读。
                 mailUnread = mailUnread.filter { $0.key.device != a.device || catalog.entries[$0.key.session] != nil }
+                directoryCounts[a.device] = catalog.entries.count
                 sessions[a.device] = catalog.entries
                 catalogs[a.device] = nil
             } else {

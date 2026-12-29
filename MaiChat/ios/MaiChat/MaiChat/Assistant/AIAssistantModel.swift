@@ -6774,28 +6774,45 @@ final class AIAssistantModel: ObservableObject {
         }
     }
 
-    // The screenshot is a separate send. A switch during import must not
-    // redirect it, or consume the text, quote or attachments in either draft.
-    func sendScreenshot(_ screenshot: RemoteIMImageFile, owner: String) async -> Bool {
-        guard pageActive, messagePresentationBindingID == owner, ready, pendingRemoteSelection == nil else { return false }
+    // Quick screenshots and original voice are standalone messages. The
+    // presentation lease, including login and selection generation, must
+    // survive the asynchronous import before either can enter the outbox.
+    private func sendStandaloneMedia(owner: String, importing: () async -> AIImportedFile?) async -> Bool {
+        guard pageActive, messagePresentationBindingID == owner, ready,
+              pendingRemoteSelection == nil, questions.isEmpty else { return false }
         let target = importTarget()
-        let file = selectedRemote == nil ? await importFile(screenshot.fileURL) : await importSessionFile(screenshot.fileURL)
-        guard let file else { return false }
-        guard pageActive, messagePresentationBindingID == owner, importTarget() == target,
-              pendingRemoteSelection == nil, !Task.isCancelled else {
+        guard let file = await importing() else { return false }
+        guard pageActive, ready, messagePresentationBindingID == owner, importTarget() == target,
+              pendingRemoteSelection == nil, questions.isEmpty, !Task.isCancelled else {
             discardImportedFile(file)
             return false
         }
-        let accepted = await enqueueMessage("", expectedSession: selected, standaloneImage: file).value
+        let accepted = await enqueueMessage("", expectedSession: selected, standaloneAttachment: file).value
         if !accepted { discardImportedFile(file) }
         return accepted
     }
 
+    func sendScreenshot(_ screenshot: RemoteIMImageFile, owner: String) async -> Bool {
+        await sendStandaloneMedia(owner: owner) {
+            selectedRemote == nil ? await importFile(screenshot.fileURL) : await importSessionFile(screenshot.fileURL)
+        }
+    }
+
+    func sendConnectorVoice(_ recording: RemoteIMVoiceRecording, owner: String) async -> Bool {
+        guard selectedRemote?.isConnector == true else { return false }
+        return await sendStandaloneMedia(owner: owner) {
+            // The desktop can distinguish a voice hold from an ordinary M4A document
+            // without trusting a phone path or putting audio in the command text.
+            try? await backend.importSessionFile(recording.fileURL,
+                displayName: "codex-voice-\(UUID().uuidString).m4a")
+        }
+    }
+
     /// 在点击的 MainActor 调用栈中捕获目标和顺序；收据只确认本地已持久入队，不冒充模型接收。
     func enqueueMessage(_ text: String, expectedSession: String? = nil,
-                        standaloneImage: AIImportedFile? = nil) -> Task<Bool, Never> {
+                        standaloneAttachment: AIImportedFile? = nil) -> Task<Bool, Never> {
         let session = selected
-        let draftFiles = standaloneImage.map { [$0] } ?? pendingAttachments[selectedRemote.map(remoteDraftKey) ?? session] ?? []
+        let draftFiles = standaloneAttachment.map { [$0] } ?? pendingAttachments[selectedRemote.map(remoteDraftKey) ?? session] ?? []
         guard !outgoingPermanentlyInvalidated, ready, expectedSession == nil || expectedSession == session,
               !screenFrameCurrentAccountID.isEmpty, !workspacePath.isEmpty,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftFiles.isEmpty else {
@@ -6830,7 +6847,7 @@ final class AIAssistantModel: ObservableObject {
         for file in files { outgoingIntakeProtection[file.relativePath, default: 0] += 1 }
         outgoingIntakes.append(OutgoingIntake(id: intakeID, account: screenFrameCurrentAccountID,
             workspace: workspacePath, session: session, remote: selectedRemote, emptyToken: emptyDraftToken,
-            text: text, quote: question == nil && standaloneImage == nil ? quotedMessage?.id ?? "" : "", files: files,
+            text: text, quote: question == nil && standaloneAttachment == nil ? quotedMessage?.id ?? "" : "", files: files,
             questionID: question?.id, question: question, result: answer))
         if outgoingIntakeTask == nil {
             outgoingIntakeTask = Task { @MainActor [weak self] in await self?.receiveOutgoingIntakes() }

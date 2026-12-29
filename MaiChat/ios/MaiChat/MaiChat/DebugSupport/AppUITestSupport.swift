@@ -1146,7 +1146,7 @@ private struct MaiChatSimulatorUITestEntry: View {
                 OwnedLocalHistoryNavigationUITestRoot()
             } else if ProcessInfo.processInfo.arguments.contains("--im-approval-layout-ui-test") {
                 ApprovalLayoutUITestRoot()
-            } else if VoiceHoldFixture.enabled {
+            } else if ProcessInfo.processInfo.arguments.contains("--im-voice-hold-ui-test") {
                 VoiceHoldUITestRoot()
             } else if ProcessInfo.processInfo.arguments.contains("--common-message-audio-ui-test") {
                 ConversationAudioUITestRoot()

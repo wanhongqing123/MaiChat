@@ -135,16 +135,28 @@ final class InstalledWorkstationChannel: WorkstationChannel {
         guard pin != "tencent" else { return }
         historyTask = Task { @MainActor [weak self] in
             var retryAfter = [String:Date]()
+            var failures = 0
+            var nextPreview = Date.distantPast
             while !Task.isCancelled {
                 var delay = 5
                 if let self, self.identity() == context, UIApplication.shared.applicationState == .active {
                     var stage = "history_fetch"
                     do {
                         let after = self.studioInbox.historyCursor
-                        let page = try await self.accountAuth.studioHistory(after: after)
+                        // While catching up, periodically include desktop-only replies
+                        // that have no live mailbox copy. Always drain the original cursor.
+                        let started = Date()
+                        let preview = started >= nextPreview
+                        let page = try await self.accountAuth.studioHistory(after: after, recentDesktop: preview)
                         guard !Task.isCancelled, self.identity() == context else { return }
                         stage = "history_validate"
                         try self.studioInbox.acceptHistory(page, after: after)
+                        failures = 0
+                        if preview { nextPreview = started.addingTimeInterval(15) }
+                        if page.more || !page.rows.isEmpty {
+                            let elapsed = Int(Date().timeIntervalSince(started) * 1000)
+                            studioLog.notice("history_page rows=\(page.rows.count) more=\(page.more) preview_requested=\(preview) ms=\(elapsed)")
+                        }
                         if page.more { continue }
                         // Limit downloads per refresh. Each completion is checked against
                         // the current account and retained history metadata before display.
@@ -164,8 +176,12 @@ final class InstalledWorkstationChannel: WorkstationChannel {
                         if page.sources.isEmpty { delay = 30 }
                     } catch {
                         if Task.isCancelled { return }
-                        studioLog.error("\(stage, privacy: .public) failed retry_s=30 code=\((error as NSError).code)")
-                        delay = 30
+                        // Keep the last validated page on a transient read failure.
+                        // Bound retries even on a persistent transport or schema error.
+                        let backoff = [2, 5, 10, 30]
+                        delay = backoff[min(failures, backoff.count - 1)]
+                        failures += 1
+                        studioLog.error("\(stage, privacy: .public) failed retry_s=\(delay) code=\((error as NSError).code)")
                     }
                 }
                 try? await Task.sleep(for: .seconds(delay))

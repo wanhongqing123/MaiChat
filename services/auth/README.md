@@ -995,6 +995,7 @@ node --test account-model-keys.test.js service.test.js server.test.js
 - 新版工作站在 request 增加数值 `maiim_version: 1`，不支持旧通道时同时发 `maiim_required: true`。手机批准时也发 `maiim_version: 1`。双方协商成功后，claim 的 im 返回 transport=maiim、token、self、human、peers、expires 和 nickname。独立安装令牌只用于 Studio 消息接口，服务端只保存摘要。重新签发覆盖该安装上一次授权，不占用 MaiChat 登录槽。旧手机批准必需新版的工作站时，claim 返回 409 和 `studio_maiim_required`，不导入腾讯身份。未声明必需时仍允许旧版握手。
 - 现有 HTTP 客户端通过 `POST /v1/auth/studio/maiim/<action>`，传 JSON 和 Bearer。主账号用原有登录，工作站用 claim 给出的短期 token。roster 返回当前设备、通道和同通道 peers，旧 devices 只列腾讯设备。send 接收原 `maistudio.session` v1 的 frame 和可选的 attachment、file_id。poll 最多 32 条，ack 使用该端已接收的投递 ID。未确认投递保留至授权到期，最长一小时。服务重启后从 SQLite 继续处理。过期、替换令牌或跨账号均不能领取原授权。
 - upload 仅提交附件元数据，返回 file_id、upload_url 和 upload_headers。客户端直传，发送前服务端核对对象长度和类型。download 校验实时投递资格或同账号的历史来源后签发短期 read_url。单文件上限 20 MiB。生产入口使用私有云盘签名服务，独立前缀 `studio-mail/<account>/`，需要为该前缀配置私有访问和七天清理，详见[聊天原件的七天清理](#聊天原件的七天清理)。正式启用前需同步更新签名服务和反向代理的请求体、频率限制。
+- 工作站历史积压时，主账号可在 `history` 的 `chat_version: 1` 请求中加 `recent_desktop: true`。超过一页时预留最多 12 条、64 KiB 给近期桌面公开回复，仍按原授权及分片规则读取。仅正向扫描推进 `next`，必须按 `more` 继续翻页，并按原设备、授权、会话、轮次和条目标识去重。未请求预览的客户端保持原顺序。
 - 工作站发给本人、没有 `replyTo` 的独立图片，原件校验通过后同时投递并保存七天历史。历史页用 `chat_version: 1` 读取，`kind` 为 `attachment`，`turnId` 和 `itemId` 均为原消息编号，不创建用户输入。原任务的回复图片继续使用原输入编号作为 `turnId`。实时 ACK 不删除历史，接收端用 `file_id` 和 `history: true` 重新申请短期下载地址。同一授权下重投原图返回原收据，撤销或到期后不能重新签发。
 - 本地入口仍为 `node services/auth/studio-local.js 19111`。仅绑定回环，使用内存账号和模拟对象存储。测试令牌只保存在内存。SDK 和宿主接入说明见 [MaiIM SDK](../../MaiChat/MaiIM/README.md)。
 

@@ -315,6 +315,7 @@ struct AIAssistantView: View {
                             connectorLogin: model.selectedRemote.flatMap {
                                 $0.isConnector || ["mac","windows"].contains($0.deviceSlot) ? $0.loginSessionID : nil
                             },
+                            connectorVoice: model.selectedRemote?.isConnector == true,
                             answeringQuestion: !model.questions.isEmpty,
                             quotedMessage: model.quotedMessage,
                             attachmentPanelPresented: isAttachmentPanelPresented,
@@ -2716,6 +2717,7 @@ private struct AIComposerSnapshot: Equatable {
     let selected: String
     let viewportHeight: CGFloat
     let connectorLogin: String?
+    let connectorVoice: Bool
     let answeringQuestion: Bool
     let quotedMessage: AIMessage?
     let attachmentPanelPresented: Bool
@@ -2760,7 +2762,6 @@ private struct AIComposer: View, Equatable {
     let transcriptionPresentation: VoiceTranscriptionPresentation
     @EnvironmentObject private var appState: RemoteIMAppState
     @Binding var isAttachmentPanelPresented: Bool
-    @StateObject private var speechRecognizer = RealtimeSpeechRecognizer()
     @State private var draft = ""
     @State private var importing = false
     @ObservedObject private var music = MaiLocalMusicPlayer.shared
@@ -2800,12 +2801,7 @@ private struct AIComposer: View, Equatable {
     @State private var destructiveCommand: (text: String, binding: String, name: String)?
     @State private var draftImportTarget: AIAttachmentImportTarget?
     @State private var isVoiceMode = false
-    @State private var isPressingVoice = false
     @State private var composerFocusRequestGeneration = 0
-    @State private var composerEditingController = ComposerTextEditingController()
-    @State private var composerEditMenuState: ComposerEditMenuState?
-    @State private var voiceBaseDraft = ""
-    @State private var voiceStartTask: Task<Bool, Never>?
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.model === rhs.model && lhs.snapshot == rhs.snapshot &&
             lhs.focusController === rhs.focusController &&
@@ -2814,12 +2810,6 @@ private struct AIComposer: View, Equatable {
     // 输入栏上方只显示当前会话的待发媒体；横向托盘不挤压消息区和键盘上方输入区域。
     var body: some View {
         VStack(spacing: 0) {
-            if !commandSuggestions.isEmpty {
-                RemoteIMSlashCommandBar(commands: commandSuggestions, visibleHeight: snapshot.viewportHeight) { command in
-                    draft = command.command
-                }
-                .padding(.horizontal, 16)
-            }
             if !snapshot.uploadStatus.isEmpty {
                 Label(snapshot.uploadStatus, systemImage: "icloud.and.arrow.up")
                     .font(AppTypography.detail)
@@ -2828,30 +2818,6 @@ private struct AIComposer: View, Equatable {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 7)
                     .background(AppAppearance.accentSoft)
-            }
-            if let quoted = snapshot.quotedMessage {
-                HStack(spacing: 10) {
-                    Image(systemName: "arrowshape.turn.up.left")
-                        .foregroundStyle(AppAppearance.accent)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(quoted.role == "user" ? "引用你的消息" : "引用 AI 消息")
-                            .font(AppTypography.metadata.weight(.semibold))
-                        Text(quoted.quotePreview)
-                            .font(AppTypography.metadata)
-                            .foregroundStyle(AppAppearance.secondary)
-                            .lineLimit(2)
-                    }
-                    Spacer(minLength: 4)
-                    Button { model.quotedMessage = nil } label: {
-                        Image(systemName: "xmark.circle.fill")
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("取消引用")
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 9)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AppAppearance.panel)
             }
             if !snapshot.attachments.isEmpty || isImportingCurrentSession {
                 VStack(alignment: .leading, spacing: 6) {
@@ -2933,147 +2899,29 @@ private struct AIComposer: View, Equatable {
                 }
             }
             #endif
-            HStack(alignment: .bottom, spacing: 8) {
-                Button {
-                    composerEditMenuState = nil
-                    isAttachmentPanelPresented = false
-                    focusController.dismiss()
-                    withAnimation(.easeOut(duration: 0.16)) { isVoiceMode.toggle() }
-                } label: {
-                    Image(systemName: isVoiceMode ? "keyboard" : "speaker.wave.2")
-                        .font(AppTypography.symbol(size: 18, weight: .bold))
-                        .frame(width: 44, height: 44)
-                        .background(AppAppearance.accentSoft, in: Circle())
-                        .overlay(Circle().stroke(RemoteIMStyle.border, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(AppAppearance.accent)
-                .accessibilityLabel(isVoiceMode ? "切换到键盘输入" : "切换到按住转文字")
-
-                if isVoiceMode {
-                    AITranscriptionButton(
-                        isPressing: isPressingVoice,
-                        isCancelling: transcriptionPresentation.target == .cancel,
-                        isEnabled: canStartVoiceTranscription,
-                        onChanged: { translation in
-                            handleVoiceGestureChanged(translation: translation, location: nil)
-                        },
-                        onEnded: { translation in
-                            Task {
-                                await finishVoiceGesture(translation: translation, location: nil)
-                            }
-                        }
-                    )
-                } else {
-                    ComposerTextView(
-                            text: $draft,
-                            onSubmit: { submitDraft() },
-                            focusRequestGeneration: composerFocusRequestGeneration,
-                            editingController: composerEditingController,
-                            onEditMenuRequested: { state in
-                                let next = state.hasActions ? state : nil
-                                guard composerEditMenuState != next else { return }
-                                withAnimation(.easeOut(duration: 0.1)) {
-                                    composerEditMenuState = next
-                                }
-                            },
-                            onEditMenuDismissed: {
-                                guard composerEditMenuState != nil else { return }
-                                withAnimation(.easeOut(duration: 0.08)) {
-                                    composerEditMenuState = nil
-                                }
-                            },
-                            onTypingActivityChanged: { active in
-                                model.setComposerTyping(active)
-                            },
-                            voiceTranscriptionEnabled: canStartVoiceTranscription,
-                            onVoiceLongPressChanged: { translation, location in
-                                handleVoiceGestureChanged(
-                                    translation: translation,
-                                    location: location
-                                )
-                            },
-                            onVoiceLongPressEnded: { translation, location in
-                                Task {
-                                    await finishVoiceGesture(
-                                        translation: translation,
-                                        location: location
-                                    )
-                                }
-                            },
-                            onVoiceLongPressCancelled: {
-                                cancelVoiceTranscription(restoresDraft: true)
-                            },
-                            allowsEmptySubmit: !snapshot.attachments.isEmpty,
-                            registerTextView: { focusController.textView = $0 },
-                            accessibilityIdentifier: "ai-composer",
-                            accessibilityLabel: "创作中心输入框，可按住转文字"
-                        )
-                    // 占位文字用 overlay 覆盖，不参与布局：它比 44pt 输入框略高，
-                    // 之前放在 ZStack 里会让输入框在有/无文字之间忽高忽低，带动消息列表跳动。
-                    .overlay(alignment: .topLeading) {
-                        if draft.isEmpty {
-                            Text(composerPrompt)
-                                .foregroundStyle(AppAppearance.secondary)
-                                .font(ChatTypography.body.weight(isPressingVoice ? .semibold : .regular))
-                                .padding(.horizontal, 13)
-                                .padding(.vertical, 13)
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
-                        }
+            MessageComposer(text: $draft, isVoiceMode: $isVoiceMode,
+                isAttachmentPanelPresented: $isAttachmentPanelPresented,
+                composerFocusRequestGeneration: $composerFocusRequestGeneration,
+                transcriptionPresentation: transcriptionPresentation,
+                peerUserID: snapshot.screenFrameOwnerID, currentOwner: { model.messagePresentationBindingID },
+                editorID: "ai-composer", placeholder: composerPrompt, ready: snapshot.ready,
+                canRecordVoice: snapshot.ready && !isImportingCurrentSession &&
+                    (draft.isEmpty || (snapshot.connectorVoice && !snapshot.answeringQuestion)),
+                sendsAudio: snapshot.connectorVoice && !snapshot.answeringQuestion,
+                allowsEmptySubmit: !snapshot.attachments.isEmpty, commandSuggestions: commandSuggestions,
+                keyboardVisibleHeight: snapshot.viewportHeight,
+                quote: snapshot.quotedMessage.map { ($0.role == "user" ? "引用你的消息 " : "引用 AI 消息 ") + $0.quotePreview },
+                cancelQuote: { model.quotedMessage = nil }, submitDraft: { submitDraft() },
+                sendRecording: { recording, owner in
+                    let accepted = await model.sendConnectorVoice(recording, owner: owner)
+                    if !accepted && owner == model.messagePresentationBindingID {
+                        model.showTransientError("语音未发送，请重试")
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(AppAppearance.panel,
-                                in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(snapshot.ready ? AppAppearance.accent : RemoteIMStyle.border,
-                                    lineWidth: snapshot.ready ? 1.5 : 1)
-                    )
-                    .overlay(alignment: .topLeading) {
-                        if let state = composerEditMenuState {
-                            ComposerEditActionBar(
-                                state: state,
-                                pasteTarget: composerEditingController.textView,
-                                perform: performComposerEditAction
-                            )
-                            .offset(x: 4, y: -50)
-                            .transition(.opacity)
-                            .zIndex(20)
-                        }
-                    }
-                    .zIndex(composerEditMenuState == nil ? 0 : 20)
-                }
-
-                // 右侧只保留附件加号；发送统一走编辑框的键盘发送动作，不另画发送或停止按钮。
-                // 前一条模型/上传/回执等待不阻止继续添加附件，新消息由同一队列接收。
-                Button {
-                    composerEditMenuState = nil
-                    if isAttachmentPanelPresented {
-                        isAttachmentPanelPresented = false
-                    } else {
-                        focusController.dismiss()
-                        isAttachmentPanelPresented = true
-                    }
-                } label: {
-                    Image(systemName: "plus")
-                        .font(AppTypography.symbol(size: 20, weight: .semibold))
-                        .foregroundStyle(AppAppearance.text)
-                        .frame(width: 44, height: 44)
-                        .background(AppAppearance.panel, in: Circle())
-                        .overlay(Circle().stroke(RemoteIMStyle.border, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .disabled(!snapshot.ready)
-                .accessibilityLabel(isAttachmentPanelPresented ? "收起更多功能" : "展开更多功能")
-
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 10)
-
-            if isAttachmentPanelPresented {
-                Divider().background(RemoteIMStyle.border)
+                }, sendTranscript: { text in
+                    _ = await model.sendMessage(text, expectedSession: snapshot.selected)
+                }, typing: { model.setComposerTyping($0) },
+                registerTextView: { focusController.textView = $0 },
+                canOpenAttachmentPanel: snapshot.ready, attachmentPanel:
                 ComposerAttachmentPanel(
                     canSendImage: true,
                     canSendVideo: true,
@@ -3104,11 +2952,8 @@ private struct AIComposer: View, Equatable {
                     showsVoiceInput: false,
                     // Use IM's tile surface while keeping AI actions and capabilities.
                     usesWhiteIconTiles: true
-                )
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
+                ))
         }
-            .animation(.easeOut(duration: 0.18), value: isAttachmentPanelPresented)
             .photosPicker(
                 isPresented: $isPhotoPickerPresented,
                 selection: $selectedMediaItems,
@@ -3403,32 +3248,9 @@ private struct AIComposer: View, Equatable {
                 draftSession = snapshot.selected
                 draftImportTarget = draftSession.isEmpty ? model.importTarget() : nil
                 draft = model.drafts[draftSession] ?? ""
-                transcriptionPresentation.onCancel = {
-                    cancelVoiceTranscription(restoresDraft: true)
-                }
-                transcriptionPresentation.onEdit = {
-                    Task {
-                        await finishVoiceGesture(
-                            translation: .zero,
-                            location: nil,
-                            explicitTarget: .edit
-                        )
-                    }
-                }
-                speechRecognizer.onLiveTextUpdate = { text, sessionID in
-                    guard isPressingVoice else { return }
-                    transcriptionPresentation.updateLiveText(text, sessionID: sessionID)
-                }
-                speechRecognizer.onFailure = { error, _ in
-                    // 服务端可在松手前报错，立即恢复输入栏，不把中间态当作消息提交。
-                    isPressingVoice = false
-                    transcriptionPresentation.reset()
-                    model.error = "语音转文字失败：\(error.localizedDescription)"
-                }
             }
             .onChange(of: appState.remoteDiagnosticsIdentity) { _ in
                 // 当前页面即使复用相同 Session，也不能沿用上一轮账号认证的识别会话。
-                cancelVoiceTranscription(restoresDraft: true)
                 localMediaRequests.invalidateManualPhoto()
                 cameraFrameSelection = nil
                 if let id = toolCameraRequestID {
@@ -3447,20 +3269,10 @@ private struct AIComposer: View, Equatable {
                     localMediaRequests.deactivate()
                 }
                 if let session = draftStorageSession { model.drafts[session] = draft }
-                voiceStartTask?.cancel()
-                voiceStartTask = nil
-                speechRecognizer.onLiveTextUpdate = nil
-                speechRecognizer.onFailure = nil
-                transcriptionPresentation.onCancel = nil
-                transcriptionPresentation.onEdit = nil
-                transcriptionPresentation.reset()
-                speechRecognizer.cancel()
                 isAttachmentPanelPresented = false
-                composerEditMenuState = nil
                 selectedMediaItems = []
             }
             .onChange(of: snapshot.selected) { selected in
-                cancelVoiceTranscription(restoresDraft: true)
                 localMediaRequests.invalidateManualPhoto()
                 if let id = toolCameraRequestID {
                     Task { await finishToolCamera(reason: "interrupted", requestID: id) }
@@ -4128,12 +3940,6 @@ private struct AIComposer: View, Equatable {
         snapshot.ready && !isImportingCurrentSession && hasDraftContent
     }
 
-    private var canStartVoiceTranscription: Bool {
-        isPressingVoice || (
-            snapshot.ready && draft.isEmpty
-        )
-    }
-
     private var commandSuggestions: [RemoteIMSlashCommand] {
         guard snapshot.connectorLogin != nil, !isVoiceMode, !snapshot.answeringQuestion,
               snapshot.quotedMessage == nil, snapshot.attachments.isEmpty else { return [] }
@@ -4186,209 +3992,6 @@ private struct AIComposer: View, Equatable {
         }
     }
 
-    private func performComposerEditAction(_ action: ComposerEditAction) {
-        composerEditingController.perform(action)
-        switch action {
-        case .select, .selectAll:
-            let next = composerEditingController.menuState()
-            composerEditMenuState = next.hasActions ? next : nil
-        case .paste, .cut, .copy, .readAloud, .newLine:
-            composerEditMenuState = nil
-        }
-    }
-
-    private func handleVoiceGestureChanged(translation: CGSize, location: CGPoint?) {
-        guard canStartVoiceTranscription else { return }
-        if !isPressingVoice { beginVoiceTranscription(at: location) }
-        guard isPressingVoice else { return }
-        let target = transcriptionTarget(for: translation, location: location)
-        if transcriptionPresentation.target != target {
-            transcriptionPresentation.target = target
-        }
-    }
-
-    private func beginVoiceTranscription(at gestureOrigin: CGPoint?) {
-        guard !isPressingVoice else { return }
-        guard draft.isEmpty else { return }
-        focusController.dismiss()
-        isPressingVoice = true
-        voiceBaseDraft = draft
-        transcriptionPresentation.prepareForNewSession(
-            account: "ai-assistant",
-            peer: model.selected,
-            gestureOrigin: gestureOrigin
-        )
-        transcriptionPresentation.target = .send
-        AppDiagnosticLog.shared.record(
-            level: .info,
-            category: "asr",
-            event: "gesture-started",
-            fields: ["mode": "ai-assistant-transcription"]
-                .merging(transcriptionPresentation.diagnosticFields) { _, context in context }
-        )
-        voiceStartTask = Task { @MainActor in
-            do {
-                try await speechRecognizer.start(
-                    diagnosticFields: transcriptionPresentation.diagnosticFields,
-                    tencentCredentialProvider: { try await appState.asrCredential() },
-                    aliyunCredentialProvider: { try await appState.aliyunASRCredential() }
-                )
-                return true
-            } catch is CancellationError {
-                return false
-            } catch {
-                // 已取消的领取任务可能稍后才收到网络错误，不覆盖下一轮长按的界面状态。
-                guard !Task.isCancelled else { return false }
-                isPressingVoice = false
-                transcriptionPresentation.reset()
-                model.error = "语音转文字失败：\(error.localizedDescription)"
-                return false
-            }
-        }
-    }
-
-    /// 收起语音悬浮层并按“发送／编辑／取消”处理转写结果。
-    /// 悬浮层先结束显示，文本成功后才交给模型；识别失败保留当前消息列表。
-    private func finishVoiceGesture(
-        translation: CGSize,
-        location: CGPoint?,
-        explicitTarget: VoiceTranscriptionTarget? = nil
-    ) async {
-        guard isPressingVoice else { return }
-        isPressingVoice = false
-        let target = explicitTarget ?? transcriptionTarget(
-            for: translation,
-            location: location
-        )
-        let diagnosticFields = transcriptionPresentation.diagnosticFields
-        if target == .cancel {
-            AppDiagnosticLog.shared.record(
-                level: .info,
-                category: "asr",
-                event: "gesture-ended",
-                fields: ["action": "cancel"]
-                    .merging(diagnosticFields) { _, context in context }
-            )
-            cancelVoiceTranscription(restoresDraft: true)
-            return
-        }
-
-        let shouldEdit = target == .edit
-        transcriptionPresentation.target = shouldEdit ? .finishingEdit : .finishingSend
-        AppDiagnosticLog.shared.record(
-            level: .info,
-            category: "asr",
-            event: "gesture-ended",
-            fields: ["action": shouldEdit ? "edit" : "send"]
-                .merging(diagnosticFields) { _, context in context }
-        )
-        let startTask = voiceStartTask
-        voiceStartTask = nil
-        let didStart = await startTask?.value ?? speechRecognizer.isRecognizing
-        guard didStart, speechRecognizer.isRecognizing else {
-            transcriptionPresentation.reset()
-            return
-        }
-        do {
-            let text = try await speechRecognizer.stop()
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty {
-                transcriptionPresentation.showFinalTranscript(text)
-                try? await Task.sleep(for: .milliseconds(240))
-            }
-            transcriptionPresentation.reset()
-            guard !text.isEmpty else {
-                model.showTransientError("没有识别到文字")
-                return
-            }
-            if shouldEdit {
-                draft = voiceText(base: voiceBaseDraft, transcript: text)
-                focusController.focus()
-            } else {
-                _ = await model.sendMessage(text)
-            }
-        } catch is CancellationError {
-            transcriptionPresentation.reset()
-        } catch {
-            transcriptionPresentation.reset()
-            model.error = "语音转文字失败：\(error.localizedDescription)"
-        }
-    }
-
-    private func cancelVoiceTranscription(restoresDraft: Bool) {
-        let hadActiveTranscription = isPressingVoice || speechRecognizer.isRecognizing || voiceStartTask != nil
-        voiceStartTask?.cancel()
-        voiceStartTask = nil
-        speechRecognizer.cancel()
-        isPressingVoice = false
-        transcriptionPresentation.reset()
-        if restoresDraft, hadActiveTranscription { draft = voiceBaseDraft }
-    }
-
-    private func transcriptionTarget(
-        for translation: CGSize,
-        location: CGPoint?
-    ) -> VoiceTranscriptionTarget {
-        VoiceTranscriptionHitTest.target(
-            translation: translation,
-            location: location,
-            cancelFrame: transcriptionPresentation.actionFrames[.cancel],
-            editFrame: transcriptionPresentation.actionFrames[.edit],
-            cancelDragDistance: 120
-        )
-    }
-
-    private func voiceText(base: String, transcript: String) -> String {
-        let cleaned = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !base.isEmpty, !cleaned.isEmpty else { return base.isEmpty ? cleaned : base }
-        let separator = base.last?.isWhitespace == true ? "" : " "
-        return base + separator + cleaned
-    }
-}
-
-private struct AITranscriptionButton: View {
-    let isPressing: Bool
-    let isCancelling: Bool
-    let isEnabled: Bool
-    let onChanged: (CGSize) -> Void
-    let onEnded: (CGSize) -> Void
-
-    var body: some View {
-        Text(title)
-            .font(AppTypography.detail.weight(.semibold))
-            .foregroundStyle(isEnabled ? AppAppearance.text : AppAppearance.secondary)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background(backgroundColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(borderColor, lineWidth: isPressing ? 1.5 : 1)
-            )
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { onChanged($0.translation) }
-                    .onEnded { onEnded($0.translation) }
-            )
-            .allowsHitTesting(isEnabled)
-            .accessibilityLabel("按住转文字")
-    }
-
-    private var title: String {
-        if !isEnabled { return "清空文字后可按住转文字" }
-        if isCancelling { return "松开取消" }
-        return isPressing ? "松开处理" : "按住 转文字"
-    }
-
-    private var backgroundColor: Color {
-        if !isEnabled { return AppAppearance.panel }
-        if isCancelling { return AppAppearance.danger.opacity(0.08) }
-        return isPressing ? AppAppearance.accent.opacity(0.16) : AppAppearance.panel
-    }
-
-    private var borderColor: Color {
-        if isCancelling { return AppAppearance.danger }
-        return isPressing ? AppAppearance.accent : RemoteIMStyle.border
-    }
 }
 
 private struct AICreatorPermissionProjection {

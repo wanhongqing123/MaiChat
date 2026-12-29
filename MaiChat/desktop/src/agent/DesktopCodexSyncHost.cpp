@@ -365,11 +365,13 @@ void DesktopCodexSyncHost::relayCommand(const QString& id) {
         channel->inputs.insert(request, id);
         QString prompt = op["text"].toString();
         for (const auto& value : pending.attachments) {
-            if (value.toObject()["kind"] == "image") continue;
+            // Native media has no workspace path. The original attachment
+            // reference is still used by the receipt and remote history.
+            if (value.toObject()["path"].toString().isEmpty()) continue;
             const auto name = QFileInfo(value.toObject()["path"].toString()).fileName();
             prompt += "\n[" + tr("附件") + "] .maichat/session-attachments/" + name;
         }
-        body = MaiConversationSend{prompt.toStdString(), pending.connectorImages, {}};
+        body = MaiConversationSend{prompt.toStdString(), pending.connectorMedia, {}};
     } else if (kind == "interrupt") {
         body = MaiConversationInterrupt{op["expected_turn_id"].toString().toStdString()};
     } else if (kind == "decide_approval") {
@@ -1310,19 +1312,19 @@ void DesktopCodexSyncHost::dispatchCommand(const QString& id) {
         return finish(id, failure(tr("设备连接已变化")));
     if (thread.startsWith("hcx_")) {
         const auto refs = command.envelope["payload"].toObject()["attachments"].toArray();
-        if (command.operation["command"] != "send" || refs.isEmpty() || !command.connectorImages.empty() || !command.attachments.isEmpty())
+        if (command.operation["command"] != "send" || refs.isEmpty() || !command.connectorMedia.empty() || !command.attachments.isEmpty())
             return relayCommand(id);
         // The viewer can only submit references to this room. Read verified
         // attachments off-thread and recheck login and grant before dispatch.
         const auto access = sync_.conversationAttachmentAccess();
         if (!access.isValid())
-            return finish(id, failure(tr("无法读取会话图片")));
+            return finish(id, failure(tr("无法读取会话附件")));
         const auto currentWorkspace = [this, thread] {
             const auto channel = shared_.value(thread);
             return channel && sync_.connectorWorkspace_ ? sync_.connectorWorkspace_(channel->threadId) : QString();
         };
         const auto workspace = command.friendReceipt ? QString() : currentWorkspace();
-        struct Files { std::vector<std::string> images; QPair<QJsonArray, QString> files; };
+        struct Files { std::vector<std::string> media; QPair<QJsonArray, QString> files; };
         auto* watcher = new QFutureWatcher<Files>(this);
         connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, id, thread, account = access.accountId,
                                                               workspace, currentWorkspace] {
@@ -1333,13 +1335,13 @@ void DesktopCodexSyncHost::dispatchCommand(const QString& id) {
                 (!workspace.isEmpty() && currentWorkspace() != workspace))
                 return finish(id, failure(tr("账号、共享会话或工作目录已变化")));
             if (!result.files.second.isEmpty()) return finish(id, failure(result.files.second));
-            pending_[id].connectorImages = std::move(result.images);
+            pending_[id].connectorMedia = std::move(result.media);
             pending_[id].attachments = std::move(result.files.first);
             dispatchCommand(id);
         });
         watcher->setFuture(QtConcurrent::run([access, room = sync_.localRoom(thread), refs, workspace, key = command.key] {
             Files result;
-            result.files = DesktopSessionAttachments::resolve(access, room, workspace, refs, key, &result.images);
+            result.files = DesktopSessionAttachments::resolve(access, room, workspace, refs, key, &result.media);
             return result;
         }));
         return;
