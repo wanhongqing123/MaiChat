@@ -10,6 +10,8 @@
 #include <QSignalSpy>
 #include <QStyleOptionSlider>
 #include <QTemporaryDir>
+#include <QTimer>
+#include <QToolButton>
 #include <QWheelEvent>
 #include <QtTest>
 
@@ -83,6 +85,96 @@ bool capture(AgentSessionList& sidebar, const QString& name) {
 class AgentSessionListScrollBarTest final : public QObject {
     Q_OBJECT
 private slots:
+    void initTestCase() {
+        // This standalone sidebar test has no MainWindow to register the shared icon resources.
+        Q_INIT_RESOURCE(resources);
+    }
+
+    void remoteConnectorIconsFollowDeviceAvailability() {
+        AgentSessionList sidebar;
+        sidebar.setConnectorReady(true);
+        sidebar.resize(360, 532);
+        sidebar.show();
+        sidebar.setCodexSessions({{"local", "本地项目", "model"}});
+        const QJsonObject pc{{"device_slot", "windows"}, {"device_id", "pc"},
+                             {"device_name", "WIN-TEST"}, {"online", true}};
+        const QJsonObject mac{{"device_slot", "mac"}, {"device_id", "mac"},
+                              {"device_name", "MacBook"}, {"online", false}};
+        QJsonArray sessions;
+        const auto append = [&](QJsonObject device, const QString& id, const QString& title, int unread) {
+            device["id"] = id;
+            device["title"] = title;
+            device["unread_count"] = unread;
+            sessions.append(device);
+        };
+        append(pc, "hcx_1", "player-trial", 4);
+        append(pc, "hcx_2", "桌面端播放器", 0);
+        append(pc, "hcx_3", "player-pcwebtest-customer-issue-regression", 105);
+        append(pc, "hcx_4", "player-codeclean", 0);
+        append(pc, "hcx_5", "播放器崩溃排查", 1);
+        append(pc, "hcx_6", "desktop-flutter", 0);
+        append(mac, "hcx_1", "player-trial", 2);
+        sidebar.setRemoteDevices({pc, mac});
+        sidebar.setRemoteSessions(sessions);
+        sidebar.setCurrentRemote(sessions.at(1).toObject());
+        auto* list = sidebar.findChild<QListWidget*>("agentSessionEntries");
+        QVERIFY(list);
+        QVERIFY(QTest::qWaitForWindowExposed(&sidebar));
+        QVERIFY(capture(sidebar, QStringLiteral("connector-remote")));
+        QCOMPARE(list->count(), 11);
+        QCOMPARE(list->currentRow(), 4);
+        QVERIFY(list->item(1)->icon().isNull());
+        const auto* selected = list->item(4);
+        QVERIFY(!selected->icon().isNull());
+        QCOMPARE(selected->text(), QStringLiteral("桌面端播放器"));
+        QVERIFY(list->item(5)->toolTip().contains(list->item(5)->text()));
+        QCOMPARE(list->item(5)->data(Qt::UserRole + 2).toJsonObject()["unread_count"].toInt(), 105);
+        const auto* offline = list->item(10);
+        QVERIFY(!offline->icon().isNull());
+        QVERIFY(offline->data(Qt::UserRole + 12).toBool());
+        QVERIFY(offline->data(Qt::AccessibleDescriptionRole).toString().contains(QStringLiteral("离线")));
+
+        // The icon shares the row's click target, including when two devices use the same thread ID.
+        QSignalSpy opened(&sidebar, &AgentSessionList::remoteSelected);
+        const QRect row = list->visualItemRect(list->item(3));
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier,
+                          QPoint(row.left() + UiZoom::s(48), row.center().y()));
+        QCOMPARE(opened.size(), 1);
+        QCOMPARE(opened.first().first().toJsonObject(), sessions.first().toObject());
+
+        // The ellipsis next to 99+ must still act on the original, unelided title.
+        QSignalSpy renamed(&sidebar, &AgentSessionList::connectorRenameRequested);
+        QTimer::singleShot(30, &sidebar, [] {
+            for (auto* popup : QApplication::topLevelWidgets()) {
+                if (!popup->isVisible() || popup->objectName() != "messageActionPopup") continue;
+                if (auto* action = popup->findChild<QToolButton*>("messageActionPopupItem"))
+                    action->click();
+                else
+                    popup->close();
+                return;
+            }
+        });
+        const QRect longRow = list->visualItemRect(list->item(5));
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier,
+                          QPoint(longRow.right() - UiZoom::s(25), longRow.center().y()));
+        QCOMPARE(renamed.size(), 1);
+        QCOMPARE(renamed.first().at(1).toJsonObject(), sessions.at(2).toObject());
+        QCOMPARE(opened.size(), 1);
+
+        // A presence refresh restores actions without replacing the local task indicator.
+        QJsonObject reconnected = sessions.last().toObject();
+        reconnected["online"] = true;
+        sessions.replace(sessions.size() - 1, reconnected);
+        const QIcon running = sidebar.style()->standardIcon(QStyle::SP_MediaPlay);
+        sidebar.setCodexSessions({{"local", "本地项目", "model"}}, false, {{"local", {running, "正在执行"}}});
+        sidebar.setRemoteSessions(sessions);
+        QVERIFY(!list->item(10)->data(Qt::UserRole + 12).toBool());
+        QVERIFY(list->item(10)->data(Qt::AccessibleDescriptionRole).toString().contains(QStringLiteral("在线")));
+        QCOMPARE(list->item(1)->icon().cacheKey(), running.cacheKey());
+        QCOMPARE(list->item(1)->data(Qt::AccessibleDescriptionRole).toString(), QStringLiteral("正在执行"));
+        QVERIFY(capture(sidebar, QStringLiteral("connector-reconnected")));
+    }
+
     void selectionKeepsCatalogOrder_data() {
         QTest::addColumn<bool>("connector");
         QTest::newRow("creator") << false;
@@ -116,6 +208,7 @@ private slots:
             QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier,
                               list->visualItemRect(list->item(row)).center());
         };
+        QCOMPARE(list->item(4)->icon().isNull(), !connector);
         click(2);
         QCOMPARE(list->currentRow(), 2);
         // A focus/receipt refresh may list the selected thread first.

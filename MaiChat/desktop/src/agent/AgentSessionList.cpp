@@ -34,6 +34,38 @@ const char* const kLine = "#dedede";
 const char* const kAccent = "#171717";
 const char* const kAccentWash = "#f5f5f5";
 
+// 复用连接器命令按钮的终端图标。远端目录只有在线信息，不能借用本机任务的运行或完成标记。
+const QIcon& remoteConnectorIcon() {
+    static const QIcon icon = [] {
+        const auto glyph = QIcon(QStringLiteral(":/maichat/icons/terminal-2.svg")).pixmap(QSize(64, 64), 1.0);
+        QIcon result;
+        if (glyph.isNull()) return result;
+        const auto add = [&](QIcon::Mode mode, QColor ink, QColor background) {
+            QPixmap mask = glyph;
+            QPainter tint(&mask);
+            tint.setCompositionMode(QPainter::CompositionMode_SourceIn);
+            tint.fillRect(mask.rect(), ink);
+            tint.end();
+
+            QPixmap tile(80, 80);
+            tile.fill(Qt::transparent);
+            QPainter painter(&tile);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(background);
+            painter.drawRoundedRect(tile.rect(), 21, 21);
+            painter.drawPixmap(8, 8, mask);
+            painter.end();
+            result.addPixmap(tile, mode);
+        };
+        add(QIcon::Normal, QColor("#176fc1"), QColor("#e1efff"));
+        add(QIcon::Selected, Qt::white, QColor("#0878da"));
+        add(QIcon::Disabled, QColor("#828992"), QColor("#e9ebee"));
+        return result;
+    }();
+    return icon;
+}
+
 QRect sessionMenuRect(const QRect& itemRect) {
     const QRect row = itemRect.adjusted(UiZoom::s(30), UiZoom::s(2),
                                        -UiZoom::s(7), -UiZoom::s(2));
@@ -131,12 +163,16 @@ public:
         } else {
             const bool selected = option.state & QStyle::State_Selected;
             const bool hovered = option.state & QStyle::State_MouseOver;
+            const auto icon = qvariant_cast<QIcon>(index.data(Qt::DecorationRole));
+            const bool remoteIcon = index.data(Qt::UserRole + 1).toBool() && !icon.isNull();
+            const bool offline = index.data(Qt::UserRole + 12).toBool();
             const QRect row = option.rect.adjusted(UiZoom::s(30), UiZoom::s(2),
                                                    -UiZoom::s(7), -UiZoom::s(2));
             painter->setPen(Qt::NoPen);
             if (selected || hovered) {
-                painter->setBrush(QColor(selected ? QStringLiteral("#ededed") :
-                                             QStringLiteral("#f5f5f5")));
+                painter->setBrush(remoteIcon && !offline
+                    ? UiPalette::resolveColor(QColor(selected ? "#e4f1ff" : "#eff6ff"))
+                    : QColor(selected ? "#ededed" : "#f5f5f5"));
                 painter->drawRoundedRect(row, UiZoom::s(7), UiZoom::s(7));
             }
             painter->setPen(QPen(UiPalette::resolveColor(QColor(QStringLiteral("#dedede"))), UiZoom::s(1)));
@@ -148,18 +184,20 @@ public:
             font.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Body));
             font.setBold(selected);
             painter->setFont(font);
-            painter->setPen(QColor(selected ? QStringLiteral("#171717") :
-                                       QStringLiteral("#171717")));
-            const bool hasMenu = !index.data(Qt::UserRole + 12).toBool() &&
+            painter->setPen(offline ? UiPalette::resolveColor(QColor("#737373")) : QColor("#171717"));
+            const bool hasMenu = !offline &&
                                  (!index.data(Qt::UserRole + 10).toString().isEmpty() ||
                                  !index.data(Qt::UserRole).toString().isEmpty() ||
                                  index.data(Qt::UserRole + 1).toBool());
             QRect title = row.adjusted(UiZoom::s(11), 0, -UiZoom::s(hasMenu ? 39 : 9), 0);
-            // Status belongs to the row, never to the editable title.
-            const auto icon = qvariant_cast<QIcon>(index.data(Qt::DecorationRole));
+            // 共用本机状态图标的中心和文字起点，底色向两侧扩展，不挤占标题或未读数。
             if (!icon.isNull()) {
                 const int size = UiZoom::s(16);
-                icon.paint(painter, QRect(title.left(), title.center().y() - size / 2, size, size));
+                const int pad = remoteIcon ? UiZoom::s(2) : 0;
+                const QRect slot(title.left(), title.center().y() - size / 2, size, size);
+                const auto mode = offline ? QIcon::Disabled :
+                                  remoteIcon && selected ? QIcon::Selected : QIcon::Normal;
+                icon.paint(painter, slot.adjusted(-pad, -pad, pad, pad), Qt::AlignCenter, mode);
                 title.setLeft(title.left() + size + UiZoom::s(7));
             }
             // Keep the actual title unchanged for rename and selection.
@@ -704,9 +742,17 @@ void AgentSessionList::refresh() {
             auto* item = new QListWidgetItem(title);
             item->setData(Qt::UserRole + 1, true);
             item->setData(Qt::UserRole + 2, session);
-            // Offline connector rooms have no available actions.
-            item->setData(Qt::UserRole + 12, runtime_->connector && !session["online"].toBool());
-            item->setToolTip(label);
+            // 离线行的菜单和图标使用同一份可用状态，标题仍保留可编辑原文。
+            const bool offline = runtime_->connector && !session["online"].toBool();
+            item->setData(Qt::UserRole + 12, offline);
+            if (runtime_->connector) {
+                item->setIcon(remoteConnectorIcon());
+                item->setData(Qt::AccessibleDescriptionRole,
+                              offline ? tr("远端 Codex 会话，设备离线") : tr("远端 Codex 会话，设备在线"));
+            }
+            item->setToolTip(runtime_->connector
+                ? QStringLiteral("<qt>%1<br>%2</qt>").arg(title.toHtmlEscaped(), label.toHtmlEscaped())
+                : label);
             item->setSizeHint(QSize(0, UiZoom::s(42)));
             runtime_->list->addItem(item);
             if (remoteKey(session) == runtime_->currentRemote) runtime_->list->setCurrentItem(item);
