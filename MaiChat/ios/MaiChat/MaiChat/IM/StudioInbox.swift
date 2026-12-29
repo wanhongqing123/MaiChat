@@ -1,6 +1,7 @@
 // 按手机账号、Studio 设备与会话隔离。目录只在对应 end 到达后整体替换，
 // 多行正文不经过普通聊天、好友历史或工具执行通道。
 import Foundation
+import OSLog
 import CryptoKit
 import Combine
 
@@ -283,6 +284,8 @@ final class StudioInbox: ObservableObject {
             return r.expires > page.now && fresh[r.deviceId]?.grantId == r.grantId &&
                 fresh[r.deviceId]?.imUserId == r.imUserId
         }
+        // Count rows excluded by validation separately from idempotent replays.
+        var accepted = 0
         for row in page.rows where row.expires > page.now && StudioSessionFrame.validID(row.turnId) &&
             StudioSessionFrame.validID(row.itemId) && (row.kind == nil ? row.turnId.hasPrefix("desktop-") :
                 (!row.turnId.hasPrefix("desktop-") && ["input","message","result","error","tool","attachment"].contains(row.kind ?? ""))) &&
@@ -293,10 +296,17 @@ final class StudioInbox: ObservableObject {
                       (try? attachment.validate()) != nil else { continue }
             }
             let id = key([row.deviceId,row.grantId,row.session,row.turnId,row.itemId])
-            if historyRows[id] == nil { historyRows[id] = (row, UUID()) }
+            accepted += 1
+            if historyRows[id] == nil {
+                historyRows[id] = (row, UUID())
+                studioLog.notice("history_insert group=\(studioTag(row.turnId), privacy: .public) seq=\(row.seq)")
+            }
         }
         let retained = Set(historyRows.values.compactMap { $0.0.fileId })
         if !historyFiles.keys.allSatisfy(retained.contains) { historyFiles = historyFiles.filter { retained.contains($0.key) } }
+        if accepted < page.rows.count {
+            studioLog.notice("history_filtered count=\(page.rows.count - accepted)")
+        }
         historyCursor = page.next
         if before != historyRows.count || sources != fresh || !page.rows.isEmpty || after == 0 {
             sources = fresh

@@ -5,13 +5,13 @@ const {openSessionSyncStore} = require('./session-sync-store');
 const {createSessionSyncService} = require('./session-sync-service');
 const {chatDirectory} = require('./maiim-chat');
 
-function fixture(t) {
+function fixture(t,diagnostic) {
   const db = openSessionSyncStore(':memory:');
   t.after(()=>db.close());
   let time = 100000;
   const props = {db,now:()=>time,authorize:async h=>h.login && {accountId:h.user,
     imUserId:h.user,loginSessionId:h.login,slot:'mac'}};
-  const chat = {friendAccess:async(h,b)=>h.user==='A' && b.peer_im_id==='B',
+  const chat = {diagnostic,friendAccess:async(h,b)=>h.user==='A' && b.peer_im_id==='B',
     groupMembers:chatDirectory({team:['A','B','C']})};
   const service = createSessionSyncService({...props,chat});
   const call = (user,op,body={},login=user) => service.handle({method:'POST',
@@ -71,4 +71,24 @@ test('custom C2C stays opaque, deferred requests cannot block the next page',asy
   assert.equal((await call('B','poll')).body.messages.length,32);
   advance(7*86400000);
   assert.equal((await call('B','poll')).body.messages.length,0);
+});
+
+test('ordinary IM separates authorization, retry and conflict without exposing the operation',async t=>{
+  const events=[];
+  const {call}=fixture(t,event=>events.push(event));
+  const message={...direct,operation:'message',content:'private-sample'};
+  await call('A','send',message,null);
+  await call('A','send',message);
+  await call('A','send',message);
+  await call('A','send',{...message,content:'different'});
+  assert.deepEqual(events.map(e=>e.reason),['authorization_required','ok','replay','operation_conflict']);
+  assert.ok(events.every(e=>e.frame==='546401b5d2a8d2a4' && e.lane==='chat'));
+  const {messages}=(await call('B','poll')).body;
+  const ids=messages.map(m=>m.delivery_id);
+  await call('B','ack',{ids});
+  await call('B','ack',{ids});
+  assert.deepEqual(events.slice(-2).map(e=>e.applied),[1,0]);
+  assert.deepEqual(events.at(-3).items,events.at(-1).items);
+  assert.deepEqual(events.at(-3).frames,[events[1].frame]);
+  assert.doesNotMatch(JSON.stringify(events),/private-sample|"message"|different/);
 });

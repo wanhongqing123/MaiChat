@@ -120,6 +120,9 @@ test('disabling a Studio registration drops its backlog without consuming delaye
 
 
 test('desktop public finals alert once, even when the terminal precedes fragments, with no owner mail',async t=>{
+  // Capture the real JSON sink to verify the notice-to-provider join.
+  const events=[];
+  t.mock.method(console,'error',line=>events.push(JSON.parse(line)));
   const f=setup(t);
   f.bind();
   const turn='desktop-12345678-1234-4abc-8def-123456789abc',id='final-'+'a'.repeat(64);
@@ -140,5 +143,9 @@ test('desktop public finals alert once, even when the terminal precedes fragment
   await f.publish(short);await f.tick();await f.publish(short);await f.tick();
   assert.equal(f.sends.length,2);
   assert.ok(!JSON.stringify(f.sends).includes('private'));
+  const notices=events.filter(e=>e.notice).map(e=>e.notice);
+  assert.equal(notices.length,2);
+  assert.deepEqual(events.filter(e=>e.reason==='provider_accepted').flatMap(e=>e.items),notices);
+  assert.doesNotMatch(JSON.stringify(events),/private|fixture-mac|12345678-/);
   assert.deepEqual((await f.poll()).body.messages,[]);
 });

@@ -2,6 +2,7 @@
 // HTTP description; the host supplies authenticated HTTP or a raw object I/O
 // completion. Neither a bearer nor a file path is part of the wire payload.
 #include "MaiIM.h"
+#include "Diagnostics.h"
 #include "../../MaiAgent/third_party/nlohmann/json.hpp"
 #include <algorithm>
 #include <chrono>
@@ -123,10 +124,35 @@ bool validMessage(const J& m) {
 }
 J failure(const char* reason) { return {{"ok",false},{"error",reason}}; }
 J success(const J& value) { return {{"ok",true},{"result",value}}; }
+// FNV-1a is a correlation hint for opaque wire IDs only, never an identity.
+// Match the server and Studio without adding fields to signed wire objects.
+std::string tag(const std::string& id) {
+    if (id.size()>96 || !key(id)) return {};
+    uint64_t value=14695981039346656037ULL;
+    for (unsigned char c:id) value=(value^c)*1099511628211ULL;
+    std::string out(16,'0');
+    for (int i=15;i>=0;--i,value>>=4) out[i]="0123456789abcdef"[value&15];
+    return out;
+}
+void traceMessage(J& event,const J& message) {
+    if (message.contains("frame")) {
+        const auto& frame=message.at("frame");
+        event["frame"]=tag(str(frame,"id"));
+        if (frame.contains("replyTo")) event["group"]=tag(str(frame,"replyTo"));
+    }
+    if (message.contains("ids") && message.at("ids").is_array()) {
+        auto items=J::array();
+        for (const auto& id:message.at("ids")) {
+            if (items.size()>=32) break;
+            if (id.is_string()) items.push_back(tag(id.get<std::string>()));
+        }
+        event["items"]=std::move(items);
+    }
+}
 struct Pending {
     std::string stage;
     J message;
-    Clock::time_point deadline;
+    Clock::time_point start;
     Id sequence;
 };
 }
@@ -177,7 +203,15 @@ struct MaiIMClient {
     J next(const std::string& stage,const J& value,J request) {
         if (tickets.size()>=128) return failure("busy");
         const auto id=std::to_string(++serial);
-        tickets.emplace(id,Pending{stage,value,Clock::now()+std::chrono::minutes(15),serial});
+        // A final submit only needs its opaque IDs after dispatch. Do not
+        // retain the text or attachment just to correlate a lost reply.
+        J context;
+        if (stage=="send") {
+            const auto& frame=request.at("body").at("frame");
+            context["frame"]["id"]=frame.at("id");
+            if (frame.contains("replyTo")) context["frame"]["replyTo"]=frame.at("replyTo");
+        } else context=value;
+        tickets.emplace(id,Pending{stage,std::move(context),Clock::now(),serial});
         return {{"ok",true},{"ticket",id},{"request",std::move(request)}};
     }
     J post(const std::string& path,const J& body,const J& context=J::object()) {
@@ -317,7 +351,15 @@ struct MaiIMClient {
     J call(const J& in) {
         if (now()>=expires) return failure("expired");
         for(auto it=tickets.begin();it!=tickets.end();)
-            if (it->second.deadline<Clock::now()) it=tickets.erase(it); else ++it;
+            if (it->second.start+std::chrono::minutes(15)<Clock::now()) {
+                try {
+                    J event={{"op",it->second.stage},{"reason","ticket_expired"},{"ticket",it->second.sequence},
+                             {"ms",MaiIM::Diagnostics::elapsed(it->second.start)}};
+                    traceMessage(event,it->second.message);
+                    MaiIM::Diagnostics::record(std::move(event),true);
+                } catch (...) {}
+                it=tickets.erase(it);
+            } else ++it;
         const auto op=str(in,"op");
         if(op=="complete") return complete(in);
         if(op=="create" && in.contains("sessionRoute")) return createInput(in);
@@ -375,7 +417,57 @@ namespace {
 J run(MaiIMClient* c,const J& call) {
     if (!c) return failure("invalid_client");
     std::unique_lock<std::mutex> lock(c->mutex);
-    auto out=c->call(call);
+    // Capture attribution before complete() consumes its one-shot ticket.
+    // Only the internal failure() result supplies a reason, never server text.
+    J event;
+    try {
+        const auto op=str(call,"op");
+        static const std::set<std::string> known={"complete","create","send","download","poll","roster","ack","defer"};
+        event={{"op",known.count(op)?op:"unknown"},{"role",c->device=="owner"?"owner":"studio"}};
+        if (op=="complete") {
+            const auto it=c->tickets.find(str(call,"ticket"));
+            if (it!=c->tickets.end()) {
+                const auto& pending=it->second;
+                event["op"]=pending.stage;
+                event["ticket"]=pending.sequence;
+                event["ms"]=MaiIM::Diagnostics::elapsed(pending.start);
+                traceMessage(event,pending.message);
+            }
+            event["status"]=call.value("status",0);
+        } else traceMessage(event,call.contains("message")?call.at("message"):call);
+    } catch (...) {}
+    J out;
+    try { out=c->call(call); }
+    catch (...) {
+        try { event["reason"]="malformed_step";MaiIM::Diagnostics::record(std::move(event),true); } catch (...) {}
+        throw;
+    }
+    try {
+        const bool failed=!out.at("ok").get<bool>();
+        event["pending"]=c->tickets.size();
+        event["unacked"]=c->delivered.size();
+        if (failed) {
+            event["reason"]=str(out,"error");
+            event["outcome_unknown"]=out.value("outcome_unknown",false);
+        } else if (out.contains("ticket")) {
+            event["next"]=c->tickets.at(str(out,"ticket")).stage;
+            event["next_ticket"]=c->serial;
+        }
+        bool quiet=!failed && (event["op"]=="create" || event["op"]=="roster" || event["op"]=="poll");
+        if (!failed && out.contains("result")) {
+            const auto& result=out.at("result");
+            if (event["op"]=="poll") {
+                const auto& messages=result.at("messages");
+                event["refresh"]=result.value("needs_roster",false);
+                event["received"]=call.at("body").at("messages").size();
+                auto items=J::array();
+                for (const auto& m:messages) items.push_back(tag(str(m,"id")));
+                event["items"]=std::move(items);
+                quiet=event["received"]==0 && !result.value("more",false);
+            } else if (event["op"]=="send") event["receipt"]=tag(str(result,"id"));
+        }
+        if (!quiet) MaiIM::Diagnostics::record(std::move(event),failed);
+    } catch (...) { /* Never change an accepted send on a logging failure. */ }
     if (out.contains("result") && out["result"].contains("messages") && !c->listeners.empty()) {
         const auto listeners=c->listeners;
         lock.unlock();
@@ -391,12 +483,35 @@ char* copyString(const std::string& s) {
 }
 }
 extern "C" MaiIMClient* maiim_create(const char* config) {
-    try { return config?new MaiIMClient(J::parse(config)):nullptr; } catch(...) { return nullptr; }
+    try { return config?new MaiIMClient(J::parse(config)):nullptr; }
+    catch(...) {
+        try { MaiIM::Diagnostics::record({{"op","create_client"},{"reason","invalid_config"}},true); } catch (...) {}
+        return nullptr;
+    }
 }
 extern "C" void maiim_destroy(MaiIMClient* client) { delete client; }
 extern "C" char* maiim_call(MaiIMClient* client,const char* request) {
-    try { return copyString(run(client,J::parse(request?request:"")).dump()); }
+    try {
+        const auto call=J::parse(request?request:"",nullptr,false);
+        if (call.is_discarded()) {
+            MaiIM::Diagnostics::record({{"op","call"},{"reason","invalid_json"}},true);
+            return copyString(failure("invalid_json").dump());
+        }
+        return copyString(run(client,call).dump());
+    }
     catch(...) { return copyString(R"({"ok":false,"error":"invalid_json"})"); }
+}
+extern "C" char* maiim_diagnostics(void) {
+    try {
+        auto& data=MaiIM::Diagnostics::recent();
+        std::lock_guard<std::mutex> guard(data.mutex);
+        std::string out="[";
+        for (const auto& line:data.lines) {
+            if (out.size()>1) out+=',';
+            out+=line;
+        }
+        return copyString(out+"]");
+    } catch (...) { return nullptr; }
 }
 extern "C" void maiim_free(char* result) { delete[] result; }
 
@@ -537,8 +652,32 @@ J chatStep(const J& step) {
     return {{"action",put?"PUT":"GET"},{"url",url},{"size",size},{"sha256",info.at("sha256")},{"body",m}};
 }
 
+// Ordinary IM uses the same operation fingerprint across direct and group
+// retries. The reply, content, quote and any signed media URL stay private.
+void traceChat(const std::string& action,const J& message,const char* reason,
+               int status=-1,long long ms=-1,const J* result=nullptr) noexcept {
+    try {
+        static const std::set<std::string> stages={"start","send","upload","download","PUT","GET"};
+        J event={{"lane","chat"},{"op",stages.count(action)?action:"unknown"},
+                 {"frame",tag(str(message,"operation"))},{"reason",reason}};
+        if (message.contains("file_id")) event["file"]=tag(str(message,"file_id"));
+        if (status>=0) event["status"]=status;
+        if (ms>=0) event["ms"]=ms;
+        if (result && result->contains("action")) {
+            event["next"]=str(*result,"action");
+            if (event["next"]=="accepted") event["receipt"]=tag(str(*result,"id"));
+        }
+        MaiIM::Diagnostics::record(std::move(event),std::string_view(reason)!="ok");
+    } catch (...) {}
+}
 J stepOrError(const J& step) {
-    try { return chatStep(step); } catch (...) { return failure("invalid_response"); }
+    J result;
+    try { result=chatStep(step); } catch (...) { result=failure("invalid_response"); }
+    try {
+        traceChat(str(step,"action"),step.at("message"),
+                  result.contains("error")?str(result,"error").c_str():"ok",-1,-1,&result);
+    } catch (...) {}
+    return result;
 }
 
 // One callback per stage, including the case where a late uploader completion
@@ -557,14 +696,21 @@ void dispatchChat(MaiIM::ChatPost post,MaiIM::ChatTransfer transfer,const std::s
         if (done.OnProgress) done.OnProgress(0);
         return transfer("PUT",str(step,"url"),path,step.at("size"),str(step,"sha256"),
             onceChat([=](bool ok){
-                if (!ok) return done.OnError(Error::Unavailable,"upload_failed");
+                if (!ok) {
+                    traceChat("PUT",step.at("body"),"upload_failed");
+                    return done.OnError(Error::Unavailable,"upload_failed");
+                }
                 if (done.OnProgress) done.OnProgress(100);
                 dispatchChat(post,transfer,path,{{"action","send"},{"body",step["body"]}},done);
             }));
     }
     if (action!="upload" && action!="send") return done.OnError(Error::InvalidArgument,"invalid_message");
     if (action=="upload" && !transfer) return done.OnError(Error::Unsupported,"unsupported");
+    const auto started=Clock::now();
     post(action,step.at("body").dump(),onceChat([=](int status,const std::string& json) {
+        traceChat(action,step.at("body"),status==200?"ok":
+            status>=400 && status<500 && status!=408?"rejected":
+            action=="send"?"outcome_unknown":"upload_failed",status,MaiIM::Diagnostics::elapsed(started));
         if (status>=400 && status<500 && status!=408) return done.OnError(Error::Rejected,"message_rejected");
         const auto reply=J::parse(json,nullptr,false);
         const auto next=stepOrError({{"action",action},{"message",step["body"]},{"reply",reply}});
@@ -615,10 +761,15 @@ void MaiIM::DownloadFile(ChatPost post,ChatTransfer transfer,const std::string& 
                          const std::string& path,std::function<void(bool)> done) {
     const auto message=J::parse(json,nullptr,false);
     if (!post || !transfer || !key(str(message,"file_id")) || path.empty()) return done(false);
+    const auto started=Clock::now();
     post("download",J{{"file_id",message["file_id"]}}.dump(),onceChat([=](int status,const std::string& data) {
+        traceChat("download",message,status==200?"ok":"download_failed",status,MaiIM::Diagnostics::elapsed(started));
         const auto step=stepOrError({{"action","download"},{"message",message},{"reply",J::parse(data,nullptr,false)}});
         if (status!=200 || str(step,"action")!="GET") return done(false);
-        transfer("GET",str(step,"url"),path,step.at("size"),str(step,"sha256"),onceChat(done));
+        transfer("GET",str(step,"url"),path,step.at("size"),str(step,"sha256"),onceChat([=](bool ok) {
+            traceChat("GET",message,ok?"ok":"download_failed");
+            done(ok);
+        }));
     }));
 }
 

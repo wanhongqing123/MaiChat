@@ -52,3 +52,7 @@ printf '%s' '{"aps":{"alert":{"title":"MaiStudio","body":"工作站会话有新�
 手机只有在已取得服务器目录并且工作站授权不可用时才调用 auth/studio/maiim/enqueue。文字最多保留 24 小时，附件受现有私有对象 1 小时有效期限制，最多 128 条待发。不得把普通已发送的旧授权请求重绑到新授权。新授权完整列出原房间后，服务端只把显式待发的消息一次性绑定给同账号、同安装、同 IM 身份的该会话。已删除或不匹配的目标不执行。补发仍走原有持久化和收据，排队成功不等于执行完成。
 
 单机部署同步更新 studio-directory.js、studio-maiim.js、session-sync-service.js、session-sync-server.js、purge-session-sync-account.js。旧服务回退前需要检查待发消息，保留现有数据库，避免已经投递的任务重复执行。旧版清理程序没有覆盖新增表，删除账号时须使用新版工具。
+
+## MaiIM 通信排障
+
+部署消息服务时须同时带上 `maiim-diagnostics.js`。保留服务进程的标准错误输出并在部署端设置轮换。按 `component=maiim.server` 过滤单行 JSON，时间为 Unix 毫秒。成功的快速空轮询默认省略。通过 `frame` 关联相同操作，通过 `request` 区分原生工作站的每次请求。排查推送时用 `notice` 查 APNs 的 `items`。详见[排障记录](../../../docs/diagnostics/2026-12-29-maiim-delivery-logs.md)。

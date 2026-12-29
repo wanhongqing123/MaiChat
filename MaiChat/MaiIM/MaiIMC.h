@@ -20,6 +20,9 @@ MaiIMRoute maiim_resolve_route(const char* scope, const char* transport, const c
 typedef struct MaiIMClient MaiIMClient;
 MaiIMClient* maiim_create(const char* config_json);
 char* maiim_call(MaiIMClient* client, const char* request_json);
+// Process-wide snapshot of up to 256 recent redacted delivery and transport
+// events as a JSON array. Free with maiim_free. No host I/O or callbacks.
+char* maiim_diagnostics(void);
 // Encode an ordinary MaiIM send for the account HTTP adapter. A null return
 // is invalid or unsupported. The caller owns the body until maiim_free.
 char* maiim_chat_create(const char* operation, const char* receiver, const char* group_id,

@@ -27,6 +27,27 @@ int main() {
         assert(!error["ok"].get<bool>());
         assert(error.value("outcome_unknown", false) == (status != 403));
     }
+    // A rejected send and a lost reply need different evidence. This fixture
+    // fingerprint is shared with the relay and the Electron business log.
+    const auto snapshot=[] {
+        char* raw=maiim_diagnostics();
+        assert(raw);
+        auto events=J::parse(raw);
+        maiim_free(raw);
+        return events;
+    };
+    for (int status:{409,0}) {
+        const auto probe=parse(c.SendMessage(text));
+        parse(c.Complete(probe["ticket"],status,R"({"error":"private-text"})"));
+        const auto events=snapshot();
+        const auto& event=events.back();
+        assert(event["op"]=="send" && event["frame"]=="546401b5d2a8d2a4");
+        assert(event["status"]==status && event["outcome_unknown"]==(status==0));
+        assert(event["reason"]==(status?"conflict":"transport"));
+        assert(event["ticket"]==events[events.size()-2]["next_ticket"]);
+        assert(events.dump().find("private-text")==std::string::npos);
+        assert(events.dump().find("hello")==std::string::npos);
+    }
     auto poll = parse(c.Poll());
     int events = 0;
     auto listener = c.AddAdvancedMsgListener([&](const MaiIM::Message& m) {
@@ -91,6 +112,9 @@ int main() {
         return result;
     };
     assert(download(0)["error"]=="invalid_url");
+    assert(snapshot().back()["reason"]=="invalid_url");
+    assert(snapshot().dump().find("127.0.0.1")==std::string::npos);
+    assert(snapshot().dump().find("test.png")==std::string::npos);
     assert(download(19001)["error"]=="invalid_url");
     assert(download(19000)["action"]=="GET");
     J plan={{"ok",true},{"upload_url",url},{"file_id","owned-file"},
@@ -217,5 +241,9 @@ int main() {
     page["messages"]=J::array({projection});
     siblingPoll=parse(sibling.Poll());
     assert(parse(sibling.Complete(siblingPoll["ticket"],200,page.dump()))["result"]["needs_roster"]==true);
+    for (int i=0;i<260;++i) parse(c.Ack({"invalid-private-id"}));
+    const auto retainedEvents=snapshot();
+    assert(retainedEvents.size()==256 && retainedEvents.back()["reason"]=="invalid_ack");
+    assert(retainedEvents.dump().find("invalid-private-id")==std::string::npos);
     std::cout<<"MaiIM native delivery checks passed\n";
 }

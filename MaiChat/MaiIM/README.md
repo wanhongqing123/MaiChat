@@ -136,3 +136,9 @@ node services/auth/bench/maiim-transport.js "$OUT/maiim-quic-client-test" "$OUT/
 - GroupManager 支持 InviteGroupMember、MuteGroupMember 和 DismissGroup。MessageManager 支持 RevokeMessage。收到 recalled 后用原 ID 替换本地记录，再确认新的投递票据。
 - ConversationManager 的 SetPreferences 支持单独更新置顶或免打扰，GetPreferences 读取账号设置。
 - 工作站公开步骤的解析、分片归并与展示由应用层 SessionIM/MaiStudioConversation 负责。SDK 只投递消息。
+
+## 通信排障
+
+调用 `maiim_diagnostics()` 获取本进程最近 256 条结构化事件组成的 JSON 数组，空指针表示快照失败，用 `maiim_free()` 释放。环形记录跨客户端实例共享，进程退出即清空。Apple 平台也写入统一日志子系统 `life.ichat.maiim` 的 `delivery` 分类。宿主仅在本机排障时读取，勿上传完整日志。
+
+用 `frame` 查同一消息的各次投递，用 `group` 查桌面回复的分段，用 `receipt` 关联确认。状态 0 表示宿主没有提供有效响应，`outcome_unknown` 表示服务端可能已接受提交。详见[通信排障验收和取证说明](../../docs/diagnostics/2026-12-29-maiim-delivery-logs.md)。

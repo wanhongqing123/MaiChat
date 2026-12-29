@@ -77,7 +77,11 @@ function deliveryQueue(db,now,{fanout=false,includeOwnRecalls=false}={}) {
   const confirm=db.transaction((address,ids,delay=0)=>{
     const at=now();
     if (delay && !fanout) throw Error('Temporary deferral requires a receiver');
-    for (const receipt of ids) settle.run({...address,receipt,now:at,retry:delay?at+delay:null});
+    // A successful idempotent request may affect zero rows (already ACKed,
+    // expired, or outside this receiver). Never expose row counts on the wire.
+    let applied=0;
+    for (const receipt of ids) applied+=settle.run({...address,receipt,now:at,retry:delay?at+delay:null}).changes;
+    return applied;
   });
   return {publish,page,confirm,cleanup:()=>expire.run(now())};
 }

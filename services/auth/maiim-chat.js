@@ -74,15 +74,15 @@ function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),stor
   const receipt = row => reply(200,{ok:true,id:row.message,created:row.created});
   const conflict=()=>reply(409,{error:'Operation conflicts'});
   const deliverTo=db.prepare('INSERT INTO maiim_copies(receipt,receiver) VALUES(?,?)');
-  const publish = db.transaction((record,targets,digest,principal) => {
+  const publish = db.transaction((record,targets,digest,principal,reject) => {
     const {sender,operation,group_id:group,receiver} = record;
     const prior = find.get(sender,operation);
     if (prior) return prior.digest===digest ? receipt(prior) : reply(409,{error:'Operation conflicts'});
-    if (!group && blocked.get(receiver,sender)) return denied();
-    if (group && !groups.canPost(group,sender)) return denied();
+    if (!group && blocked.get(receiver,sender)) return reject('blocked',denied());
+    if (group && !groups.canPost(group,sender)) return reject('group_post_denied',denied());
     const message = 'mi_' + randomUUID(), created = now();
     const payload = JSON.stringify({...record,id:message,created});
-    if (record.file_id && !media.bind(record.file_id,digest,message,created+lifetime)) return conflict();
+    if (record.file_id && !media.bind(record.file_id,digest,message,created+lifetime)) return reject('attachment_binding',conflict());
     // Session protocol packets have an explicit recipient login. Keep them
     // out of ordinary conversation previews, history and unread accounting.
     if (record.kind==='custom') {
@@ -108,7 +108,10 @@ function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),stor
     }
     return receipt({message,created});
   });
-  return async function handle(action,body,principal,headers) {
+  return async function handle(action,body,principal,headers,event={}) {
+    // Keep access-control decisions out of error responses. Only the
+    // internal event distinguishes a stale membership from a blocked DM.
+    const reject=(reason,result)=>{event.reason=reason;return result;};
     const sender = principal.imUserId;
     if (!valid(sender)) return denied();
     if (!body || typeof body !== 'object' || Array.isArray(body)) return bad();
@@ -152,10 +155,10 @@ function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),stor
       let targets;
       if (group) {
         const members = await groupMembers(group);
-        if (!members?.includes(sender)) return denied();
+        if (!members?.includes(sender)) return reject('group_membership',denied());
         targets = members.filter(id=>id!==sender);
       } else {
-        if (!await friendAccess(headers,{action:'chat',peer_im_id:receiver})) return denied();
+        if (!await friendAccess(headers,{action:'chat',peer_im_id:receiver})) return reject('friend_access',denied());
         targets = [receiver];
       }
       if (action==='set-preferences')
@@ -186,11 +189,12 @@ function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),stor
       const digest=createHash('sha256').update(JSON.stringify(record)).digest('hex');
       const prior=find.get(sender,operation);
       if (prior) {
-        if (prior.digest!==digest) return conflict();
+        if (prior.digest!==digest) return reject('operation_conflict',conflict());
+        event.reason='replay';
         return action==='upload'?reply(200,{accepted_id:prior.message,created:prior.created}):receipt(prior);
       }
-      if (!group && blocked.get(receiver,sender)) return denied();
-      if (group && !groups.canPost(group,sender)) return denied();
+      if (!group && blocked.get(receiver,sender)) return reject('blocked',denied());
+      if (group && !groups.canPost(group,sender)) return reject('group_post_denied',denied());
       // A retry of a committed operation still succeeds if the quoted
       // original has since expired. New group quotes require a visible row.
       if (group && quote && !history.matchesQuote(address.account,'group:'+group,quote)) return bad();
@@ -202,11 +206,11 @@ function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),stor
         // Verification can suspend across a membership change.
         if (group) {
           const members=await groupMembers(group);
-          if (!members?.includes(sender)) return denied();
+          if (!members?.includes(sender)) return reject('group_membership',denied());
           targets=members.filter(id=>id!==sender);
         }
       }
-      return publish.immediate(record,targets,digest,principal);
+      return publish.immediate(record,targets,digest,principal,reject);
     }
     if (action==='poll') {
       if (body.after!==undefined && !valid(body.after)) return bad();
@@ -216,6 +220,7 @@ function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),stor
       for (const row of page.rows) {
         const item = JSON.parse(row.payload);
         if (item.group_id && !(await groupMembers(item.group_id))?.includes(sender)) {
+          event.filtered=(event.filtered||0)+1;
           queue.confirm(address,[row.receipt]);
           continue;
         }
@@ -226,7 +231,7 @@ function createChat({db,now,friendAccess,groupMembers:trial=chatDirectory(),stor
     }
     if (action==='ack' || action==='defer') {
       if (!Array.isArray(body.ids) || !body.ids.length || body.ids.length>32 || !body.ids.every(valid)) return bad();
-      queue.confirm(address,body.ids,action==='ack'?0:3000);
+      event.applied=queue.confirm(address,body.ids,action==='ack'?0:3000);
       return reply(200,{ok:true});
     }
     return reply(404,{error:'Unknown IM operation'});

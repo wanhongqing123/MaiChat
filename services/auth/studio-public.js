@@ -73,15 +73,19 @@ function publicHistory(db,now) {
   const sweep=db.prepare('DELETE FROM studio_public WHERE expires<=?');
   const page=db.prepare('SELECT * FROM studio_public WHERE account_id=? AND n>? AND expires>? ORDER BY n LIMIT 33');
   const parts=db.prepare('SELECT body FROM studio_public WHERE '+scope+' AND seq=? AND n<=? AND expires>? ORDER BY part');
-  function append(who,f,p,encoded,received=now(),ticket=randomUUID()) {
+  function append(who,f,p,encoded,received=now(),ticket=randomUUID(),event={}) {
+    // Preserve the original null contract while distinguishing a changed
+    // retry from two different terminal replies sharing the same sequence.
+    const reject=reason=>{ event.reason=reason;return null; };
     const route=[who.account,who.device,who.grant_id];
     const digest=createHash('sha256').update(encoded).digest('hex');
     const prior=previous.get(...route,f.id);
-    if (prior) return prior.digest===digest ? prior.receipt : null;
+    if (prior) return prior.digest===digest ? prior.receipt : reject('history_id_conflict');
     const group=[...route,f.from.session,f.replyTo];
     for (const old of known.all(...group,p.seq,p.item)) {
-      if (old.kind!==(p.kind??null) || old.item!==p.item || old.seq!==p.seq || old.total!==p.count) return null;
-      if (old.part===p.index) return old.body===p.text ? old.receipt : null;
+      if (old.kind!==(p.kind??null) || old.item!==p.item || old.seq!==p.seq || old.total!==p.count)
+        return reject('history_sequence_conflict');
+      if (old.part===p.index) return old.body===p.text ? old.receipt : reject('history_part_conflict');
     }
     // Only order and expiry belong to the whole turn. Keep the actual
     // acceptance time of each reply, including desktop-only paragraphs.

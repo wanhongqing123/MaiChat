@@ -1,6 +1,7 @@
 // Message-side adapter for the Studio wire format. All account and grant
 // data comes from the account service, never from caller-supplied addresses.
 'use strict';
+const logs=require('./maiim-diagnostics');
 const {randomUUID}=require('node:crypto');
 const {paragraph,publicHistory}=require('./studio-public');
 const {matchesStudio}=require('./maiim-conversation');
@@ -51,7 +52,7 @@ function validFile(a) {
     Number.isSafeInteger(a.size) && a.size>0 && a.size<=20*1024*1024;
 }
 
-function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
+function createStudioMaiIM({db,now,json,authorize,storage,onDirectory,diagnostic}) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS studio_files(
       id TEXT PRIMARY KEY, owner TEXT NOT NULL,
@@ -63,7 +64,7 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
   installDelivery(db,{fanout:true});
   const queue=deliveryQueue(db,now,{fanout:true});
   const history=publicHistory(db,now);
-  const channel=require('./studio-stream').studioStream({authorize,now,db});
+  const channel=require('./studio-stream').studioStream({authorize,now,db,diagnostic});
   const details=require('./studio-detail').studioDetails({authorize,json,now,history,wake:channel.wake});
   const catalog=require('./studio-directory').studioDirectory(db,now,queue,onDirectory,
     (account,target,row)=>history.record(account,target,JSON.parse(row.payload),row.payload,row.receipt,key));
@@ -122,7 +123,8 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
   });
   const sweep=()=>{history.cleanup();return expiredFiles.run(now());};
   let nextSweep=0;
-  function deliver(who,frame,body) {
+  function deliver(who,frame,body,event) {
+    const reject=(reason,result)=>{ event.reason=reason;return result; };
     const {account:owner,device,sender}=who;
     const {attachment,file_id:fileId,target_grant:expected}=body;
     const prior=mail.get(owner,stream(device),frame.id);
@@ -130,30 +132,31 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
     if (frame.replyTo?.startsWith('desktop-')) {
       const source=destination(who,device);
       if (!who.grant_id || source?.grant_id!==who.grant_id || source.im_user_id!==sender || who.expires<=now())
-        return forbidden();
-      if (expected!==undefined) return conflict();
+        return reject('source_grant_changed',forbidden());
+      if (expected!==undefined) return reject('unexpected_target_grant',conflict());
       if (prior) return JSON.stringify(JSON.parse(prior.payload),wireOrder)===payload ?
-        ok({id:prior.receipt}):conflict();
+        ok({id:prior.receipt}):reject('pending_id_conflict',conflict());
       const ticket=randomUUID();
-      const id=history.append(who,frame,paragraph(frame,key),payload,now(),ticket);
+      const id=history.append(who,frame,paragraph(frame,key),payload,now(),ticket,event);
       if (!id) return conflict();
+      event.reason=id===ticket?'history_saved':'history_replay';
       // A desktop reply only has an account history row. Reserve a separate
       // opaque wake-up, never a second owner delivery or executable frame.
       const ready=id===ticket && history.takeDesktopFinal(who,frame);
-      if (ready) queue.publish({account:owner,viewer:'studio-notice',room:stream(device),
+      if (ready) event.notice=logs.tag(queue.publish({account:owner,viewer:'studio-notice',room:stream(device),
         message:ready,expires:Math.min(who.expires,now()+3600000),alert:2,
-        payload:JSON.stringify({source_grant:who.grant_id,frame:{kind:'result',from:frame.from}})});
+        payload:JSON.stringify({source_grant:who.grant_id,frame:{kind:'result',from:frame.from}})}));
       return ok({id});
     }
     if (prior) return JSON.stringify(JSON.parse(prior.payload),wireOrder)===payload ?
-      ok({id:prior.receipt}):conflict();
+      ok({id:prior.receipt}):reject('pending_id_conflict',conflict());
     // Retrying after the execution queue expired must not run a saved turn twice.
     const old=history.priorInput(owner,frame,payload);
-    if (old) return old.match ? ok({id:old.receipt}) : conflict();
+    if (old) return old.match ? ok({id:old.receipt}) : reject('input_id_conflict',conflict());
     const target=frame.to.device==='owner'?{expires:who.expires}:destination(who,frame.to.device);
-    if (!target || target.expires<=now() || who.expires<=now()) return forbidden();
-    if (expected!==undefined && expected!==target.grant_id) return conflict();
-    if (fileId && (fileUse.get(fileId) || history.file(owner,fileId))) return conflict();
+    if (!target || target.expires<=now() || who.expires<=now()) return reject('destination_expired',forbidden());
+    if (expected!==undefined && expected!==target.grant_id) return reject('target_grant_changed',conflict());
+    if (fileId && (fileUse.get(fileId) || history.file(owner,fileId))) return reject('file_reused',conflict());
     const expires=Math.min(who.expires,target.expires,now()+3600000);
     catalog.observe(who,frame);
     // Catalog discovery enqueues a list request on changed and may release
@@ -178,11 +181,16 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
     return ok({id});
   }
   async function handle(op,b,headers,connection) {
+    return logs.observe(logs.request(op,b,connection),event=>dispatch(op,b,headers,connection,event),diagnostic);
+  }
+  async function dispatch(op,b,headers,connection,event) {
+    const reject=(reason,result)=>{ event.reason=reason;return result; };
     const who=await authorize(headers);
     if (!who || who.expires<=now()) return json(401,{error:'Studio authorization required'});
+    event.role=who.device==='owner'?'owner':'studio';
     if (connection && (!connection.current() || who.account!==connection.principal.accountId ||
         who.device!==connection.principal.device || who.grant_id!==connection.principal.loginSessionId))
-      return forbidden();
+      return reject('connection_replaced',forbidden());
     if (!b || typeof b!=='object'||Array.isArray(b)) return invalid();
     if (nextSweep<=now()) { queue.cleanup(); catalog.cleanup(); sweep(); nextSweep=now()+60000; }
     const {device,receiver,account,devices,mock}=who;
@@ -210,7 +218,7 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
         file=stored.get(fileId,owner,now());
         if (!storage || !file || file.source!=='owner' ||
             file.metadata!==JSON.stringify(attachment,wireOrder)) return forbidden();
-        try { if (!await storage.verify(account,file.id,file.bytes)) return conflict(); }
+        try { if (!await storage.verify(account,file.id,file.bytes)) return reject('object_unverified',conflict()); }
         catch { return unavailable(); }
         const fresh=await authorize(headers);
         if (fresh?.account!==account || fresh.receiver!==receiver || fresh.sender!==who.sender ||
@@ -239,7 +247,7 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
       const query=device!=='owner' && b.detail_version===1 ? details.next(who) : null;
       return json(200,{...(query?{detail_request:query}:{}),messages:rows.flatMap(row=>{
         const item={id:row.receipt,...JSON.parse(row.payload)};
-        if (!visible(who,row,item)) return [];
+        if (!visible(who,row,item)) { event.filtered=(event.filtered||0)+1; return []; }
         if (row.viewer!==address.viewer) {
           item.projection=true;
           item.target_grant=row.viewer.slice('studio:'.length);
@@ -252,7 +260,9 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
       if (!Array.isArray(b.ids)||b.ids.length>32||!b.ids.every(key)) return invalid();
       const delay=op==='defer'?b.delay_ms:0;
       if (op==='defer' && (!Number.isSafeInteger(delay)||delay<1000||delay>60000)) return invalid();
-      queue.confirm(address,b.ids,delay);
+      event.items=b.ids.map(logs.tag);
+      event.delay_ms=delay;
+      event.applied=queue.confirm(address,b.ids,delay);
       return ok();
     }
     if (op==='upload') {
@@ -273,7 +283,7 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
         if (frame.to.device!=='owner') {
           const target=destination(who,frame.to.device);
           if (!target) return forbidden();
-          if (b.target_grant!==undefined && b.target_grant!==target.grant_id) return conflict();
+          if (b.target_grant!==undefined && b.target_grant!==target.grant_id) return reject('target_grant_changed',conflict());
         }
       }
       if (!storage) return unavailable();
@@ -308,19 +318,20 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory}) {
     if (op!=='send') return json(404,{error:'Not found'});
     const {frame,attachment,file_id:fileId}=b;
     if (!validFrame(frame,attachment) || (attachment!==undefined)!==(fileId!==undefined)) return invalid();
-    if (frame.from.device!==device || frame.to.device===device) return forbidden();
+    if (frame.from.device!==device || frame.to.device===device) return reject('sender_mismatch',forbidden());
     if (attachment!==undefined) {
       if (!validFile(attachment)||!key(fileId)) return invalid();
       const file=stored.get(fileId,owner,now());
-      if (!file || file.source!==(who.grant_id?receiver:device) || file.metadata!==JSON.stringify(attachment,wireOrder)) return forbidden();
-      try { if (!await storage.verify(account,file.id,file.bytes)) return conflict(); }
+      if (!file || file.source!==(who.grant_id?receiver:device) || file.metadata!==JSON.stringify(attachment,wireOrder))
+        return reject('attachment_binding',forbidden());
+      try { if (!await storage.verify(account,file.id,file.bytes)) return reject('object_unverified',conflict()); }
       catch { return unavailable(); }
       const fresh=await authorize(headers);
       if (fresh?.receiver!==receiver || fresh?.account!==account || (connection && !connection.current()))
-        return forbidden();
+        return reject('grant_changed_during_verify',forbidden());
       who.devices=fresh.devices;
     }
-    return db.transaction(()=>deliver(who,frame,b)).immediate();
+    return db.transaction(()=>deliver(who,frame,b,event)).immediate();
   }
   return {handle,sweep,directory:catalog.read,stream:channel};
 }

@@ -3,6 +3,7 @@
 const { createHash, randomUUID } = require('node:crypto');
 const { matchesConversation } = require('./maiim-conversation');
 const nodePath = require('node:path');
+const logs = require('./maiim-diagnostics');
 const { sessionReceipts } = require('./maiim-session');
 
 const DEVICE_SLOTS = new Set(['ios_phone', 'android_phone', 'tablet', 'mac', 'windows']);
@@ -641,7 +642,15 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
     return reply(200, { messages });
   }
 
-  async function handle({ method, path, body = {}, headers = {} }) {
+  async function handle(request) {
+    const prefix='/v1/session-sync/im/';
+    if (request.method==='POST' && request.path.startsWith(prefix)) {
+      const op=request.path.slice(prefix.length).split('?',1)[0];
+      return logs.observe(logs.chat(op,request.body),event=>dispatch(request,event),chat?.diagnostic);
+    }
+    return dispatch(request);
+  }
+  async function dispatch({ method, path, body = {}, headers = {} },event) {
     if (method==='POST' && path.startsWith('/v1/auth/studio/maiim/')) {
       if (!workstation) return reply(404,{error:'Not found'});
       return workstation.handle(path.slice('/v1/auth/studio/maiim/'.length),body,headers);
@@ -661,7 +670,7 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
     }
     if (method === 'POST' && url.pathname.startsWith('/v1/session-sync/im/')) {
       if (!ordinary) return reply(404,{error:'IM lane unavailable'});
-      return ordinary(url.pathname.slice('/v1/session-sync/im/'.length),body,principal,headers);
+      return ordinary(url.pathname.slice('/v1/session-sync/im/'.length),body,principal,headers,event);
     }
     if (method === 'POST' && url.pathname === '/v1/session-sync/authorize-attachment') {
       if (!['create','read','cleanup-room'].includes(body.operation) || !DEVICE_SLOTS.has(body.owner_slot) ||

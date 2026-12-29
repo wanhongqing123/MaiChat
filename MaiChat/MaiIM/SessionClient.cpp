@@ -1,4 +1,5 @@
 #include "SessionClient.h"
+#include "Diagnostics.h"
 #include "SessionRequests.h"
 #include "MaiSessionReplica.h"
 
@@ -232,7 +233,7 @@ struct MaiIM::SessionClient::Runtime {
     // Retain the same replica state across a transport change. Never copy
     // unconfirmed wire writes to a new connection or race two active logins.
     template<class Channel>
-    bool tryDirect(const Configuration& settings,const std::string& ip,const std::string& port,std::pair<std::string,std::string>& selection,
+    bool tryDirect(const char* route,const Configuration& settings,const std::string& ip,const std::string& port,std::pair<std::string,std::string>& selection,
                    const std::shared_ptr<MaiSessionActions>& actions,maisession::RecentPaths& recent) {
         auto io=std::make_shared<asio::io_context>();
         {
@@ -240,6 +241,8 @@ struct MaiIM::SessionClient::Runtime {
             if (stopped) return false;
             directWorker=io;
         }
+        const auto start=Diagnostics::Clock::now();
+        Diagnostics::transport(route,"dial",start);
         bool opened=false;
         maisession::Clock::time_point openedAt;
         try {
@@ -259,6 +262,7 @@ struct MaiIM::SessionClient::Runtime {
                     connected=opened=true;
                     openedAt=maisession::Clock::now();
                 }
+                Diagnostics::transport(route,"connected",start);
                 notify(Event::Connected);
             },[this](const std::string& bytes,bool binary) {
                 if (!replica) return false;
@@ -277,6 +281,7 @@ struct MaiIM::SessionClient::Runtime {
             directWorker.reset();
             if (stopped) return false;
         }
+        Diagnostics::transport(route,opened?"disconnected":"failed",start);
         recent.record(ip,opened);
         if (opened) notify(Event::Disconnected);
         return opened && maisession::Clock::now()-openedAt>std::chrono::seconds(5);
@@ -363,7 +368,7 @@ struct MaiIM::SessionClient::Runtime {
                 for (const auto& route:routes) {
                     auto key=settings.url+"#"+route.ip;
                     if (!route.quic || !udpCooldown.ready(key)) continue;
-                    resample=tryDirect<maiquic::ClientChannel>(settings,route.ip,std::to_string(route.quic),
+                    resample=tryDirect<maiquic::ClientChannel>("quic",settings,route.ip,std::to_string(route.quic),
                         selection,actions,recent) && routes.size()>1;
                     std::lock_guard<std::mutex> guard(mutex);
                     if (stopped) return;
@@ -376,7 +381,7 @@ struct MaiIM::SessionClient::Runtime {
 #endif
                 for (const auto& route:routes) {
                     if (!route.tls) continue;
-                    resample=tryDirect<maiquic::TlsChannel>(settings,route.ip,std::to_string(route.tls),
+                    resample=tryDirect<maiquic::TlsChannel>("tls",settings,route.ip,std::to_string(route.tls),
                         selection,actions,recent) && routes.size()>1;
                     std::lock_guard<std::mutex> guard(mutex);
                     if (stopped) return;
@@ -419,11 +424,14 @@ struct MaiIM::SessionClient::Runtime {
             // A blackholed IP must not consume the full connection deadline
             // while other authenticated WSS candidates are still available.
             asio::steady_timer routeTimer(endpoint->get_io_service());
+            const auto start=Diagnostics::Clock::now();
+            Diagnostics::transport("wss","dial",start);
+            int responseStatus=0;
             bool opened = false;
             std::string failure;
             bool httpRejected = false;
             bool retryableStatus = false;
-            endpoint->set_open_handler([this, &opened, &selection, &routeTimer, actions](websocketpp::connection_hdl handle) {
+            endpoint->set_open_handler([this, start, &opened, &selection, &routeTimer, actions](websocketpp::connection_hdl handle) {
                 routeTimer.cancel();
                 opened = true;
                 {
@@ -445,6 +453,7 @@ struct MaiIM::SessionClient::Runtime {
                     replica->restoreSelection(selection);
                     connected = true;
                 }
+                Diagnostics::transport("wss","connected",start);
                 notify(Event::Connected);
             });
             endpoint->set_message_handler([this](websocketpp::connection_hdl, TransportClient::message_ptr message) {
@@ -463,13 +472,14 @@ struct MaiIM::SessionClient::Runtime {
                 notify(Event::Disconnected);
             });
             endpoint->set_fail_handler(
-                [&failure, &httpRejected, &retryableStatus, &routeTimer, weak = std::weak_ptr<TransportClient>(endpoint)](websocketpp::connection_hdl handle) {
+                [&responseStatus, &failure, &httpRejected, &retryableStatus, &routeTimer, weak = std::weak_ptr<TransportClient>(endpoint)](websocketpp::connection_hdl handle) {
                     routeTimer.cancel();
                     const auto active = weak.lock();
                     if (!active) return;
                     const auto failed = active->get_con_from_hdl(handle);
                     failure = failed->get_ec().message();
                     const auto status = failed->get_response_code();
+                    responseStatus=static_cast<int>(status);
                     httpRejected = status >= 400;
                     retryableStatus = status == 502 || status == 503 || status == 504;
                 });
@@ -516,6 +526,7 @@ struct MaiIM::SessionClient::Runtime {
                     failure = "WebSocket transport failed";
                 }
             }
+            Diagnostics::transport("wss",opened?"disconnected":"failed",start,responseStatus);
             if (addressed && settings.proxyUrl.empty()) recent.record(wssAddress,opened);
             if (addressed && !opened && (!httpRejected || retryableStatus) &&
                 wssAttempt+1 < wssCandidates.size()) {

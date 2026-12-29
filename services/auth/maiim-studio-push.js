@@ -1,11 +1,12 @@
 'use strict';
 
+const logs=require('./maiim-diagnostics');
 const {createHash}=require('node:crypto');
 const hash=value=>createHash('sha256').update(value).digest('hex');
 
 // Studio has one owner mailbox for all clients. Marking the shared row as
 // notified would suppress a second phone. Track APNs separately from ACKs.
-function studioPush(db,now) {
+function studioPush(db,now,diagnostic) {
   db.exec(`CREATE TABLE IF NOT EXISTS maiim_studio_push(
     account_id TEXT, viewer TEXT, receiver TEXT NOT NULL, since INTEGER NOT NULL,
     PRIMARY KEY(account_id,viewer),
@@ -69,8 +70,17 @@ function studioPush(db,now) {
       await Promise.all([...batches.values()].map(async ({row,room,receipts})=>{
         const args=[row.account_id,row.viewer,row.token,row.login];
         if (!claim.run(deadline,...args,at).changes) return;
+        // Provider acceptance is independent of inbox ACK and user interaction.
+        const start=performance.now();
         let status;
-        try { status=await provider.send(row.token,{studio:true,room}); } catch { return; }
+        try { status=await provider.send(row.token,{studio:true,room}); }
+        catch { return; }
+        finally {
+          for (let i=0;i<receipts.length;i+=32) logs.emit({op:'apns',
+            reason:status===200?'provider_accepted':status===410?'registration_gone':'retry',
+            status:Number.isInteger(status)?status:0,ms:Math.round(performance.now()-start),
+            items:receipts.slice(i,i+32).map(logs.tag)},diagnostic);
+        }
         if (!closed() && db.open) finish(row,receipts,[...args,deadline,row.receiver],status);
       }));
     }

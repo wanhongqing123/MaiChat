@@ -8,6 +8,7 @@ const { openSessionSyncStore } = require('./session-sync-store');
 const { createSessionSyncService, DEVICE_SLOTS } = require('./session-sync-service');
 const { configured,accountReader } = require('./maiim-origin');
 
+const logs=require('./maiim-diagnostics');
 const {budget:studioBudget}=require('./studio-stream');
 const MAX_BODY_BYTES = 96 * 1024;
 // Installed shared sockets accept at most 1 MiB per complete WS message.
@@ -28,6 +29,7 @@ function createServer(service, authorize = async () => null, options = {}) {
       for await (const chunk of request) {
         bytes += chunk.length;
         if (bytes > budget) {
+          if (studio) logs.emit({op:'http',status:413,reason:'request_oversize'});
           response.writeHead(413);
           response.end(JSON.stringify({ error: 'Request is too large' }));
           return;
@@ -38,6 +40,7 @@ function createServer(service, authorize = async () => null, options = {}) {
       if (bytes) {
         try { body = JSON.parse(Buffer.concat(chunks, bytes).toString('utf8')); }
         catch {
+          if (studio) logs.emit({op:'http',status:400,reason:'invalid_json'});
           response.writeHead(400);
           response.end(JSON.stringify({ error: 'Invalid JSON' }));
           return;

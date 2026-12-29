@@ -1,6 +1,16 @@
 // 工作站和普通消息独立装配。收件箱沿用原来的目录、回执和附件持久化规则。
 import Foundation
 import UIKit
+import OSLog
+
+// Match the SDK/server tags for opaque receipts and reply groups. Never pass
+// an error description, a conversation identity or payload to unified logging.
+let studioLog = Logger(subsystem: "life.ichat.maiim", category: "workstation")
+func studioTag(_ id: String) -> String {
+    guard id.utf8.count <= 96 else { return "invalid" }
+    let value = id.utf8.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 }
+    return String(format: "%016llx", value)
+}
 
 struct WorkstationAccount: Equatable {
     let owner: String
@@ -137,10 +147,12 @@ final class InstalledWorkstationChannel: WorkstationChannel {
             while !Task.isCancelled {
                 var delay = 5
                 if let self, self.identity() == context, UIApplication.shared.applicationState == .active {
+                    var stage = "history_fetch"
                     do {
                         let after = self.studioInbox.historyCursor
                         let page = try await self.accountAuth.studioHistory(after: after)
                         guard !Task.isCancelled, self.identity() == context else { return }
+                        stage = "history_validate"
                         try self.studioInbox.acceptHistory(page, after: after)
                         if page.more { continue }
                         // Limit downloads per refresh. Each completion is checked against
@@ -153,10 +165,17 @@ final class InstalledWorkstationChannel: WorkstationChannel {
                             if let file = try? await self.accountAuth.studioHistoryFile(id,info:info),
                                !Task.isCancelled, self.identity() == context {
                                 self.studioInbox.acceptHistoryFile(file,id:id)
-                            } else { retryAfter[id] = Date().addingTimeInterval(60) }
+                            } else {
+                                studioLog.error("history_download failed retry_s=60 file=\(studioTag(id), privacy: .public)")
+                                retryAfter[id] = Date().addingTimeInterval(60)
+                            }
                         }
                         if page.sources.isEmpty { delay = 30 }
-                    } catch { delay = 30 }
+                    } catch {
+                        if Task.isCancelled { return }
+                        studioLog.error("\(stage, privacy: .public) failed retry_s=30 code=\((error as NSError).code)")
+                        delay = 30
+                    }
                 }
                 try? await Task.sleep(for: .seconds(delay))
             }
@@ -179,6 +198,7 @@ final class InstalledWorkstationChannel: WorkstationChannel {
             var refresh = Date.distantPast
             while !Task.isCancelled {
                 var delay = 2
+                var stage = "roster"
                 do {
                     guard let self, self.identity() == context else { return }
                     if Date() >= refresh {
@@ -188,15 +208,20 @@ final class InstalledWorkstationChannel: WorkstationChannel {
                     // Suspend polling on lock so the phone does not consume its own APNs alert.
                     if UIApplication.shared.applicationState == .active,
                        self.studioInbox.devices.contains(where: { $0.active && $0.transport == "maiim" }) {
-                        if try await self.receiveStudioMail(context) { delay = 0 }
+                        stage = "poll"
+                        if try await self.receiveStudioMail(context, stage: &stage) { delay = 0 }
                     } else { delay = 5 }
-                } catch { delay = 5 }
+                } catch {
+                    if Task.isCancelled { return }
+                    studioLog.error("\(stage, privacy: .public) failed retry_s=5 code=\((error as NSError).code)")
+                    delay = 5
+                }
                 try? await Task.sleep(for: .seconds(delay))
             }
         }
     }
 
-    private func receiveStudioMail(_ context: WorkstationAccount) async throws -> Bool {
+    private func receiveStudioMail(_ context: WorkstationAccount, stage: inout String) async throws -> Bool {
         let login = context.login
         let page = try await accountAuth.studioPoll()
         var received: [String] = [], retry: [String] = []
@@ -211,52 +236,69 @@ final class InstalledWorkstationChannel: WorkstationChannel {
                 // 单项下载被取消也可能只是这一台设备换了授权，仍需处理其余设备。
                 try Task.checkCancellation()
                 guard identity() == context else { throw CancellationError() }
+                studioLog.error("store_failed receipt=\(studioTag(item.id), privacy: .public) code=\((error as NSError).code)")
                 retry.append(item.id)
             }
         }
         guard identity() == context else { throw CancellationError() }
         // The app may have entered the background while a batch was in flight.
         // Replays are deduplicated by StudioInbox when the app becomes active again.
-        guard UIApplication.shared.applicationState == .active else { return false }
-        if !received.isEmpty { try await accountAuth.studioAck(received) }
+        guard UIApplication.shared.applicationState == .active else {
+            if !page.messages.isEmpty { studioLog.notice("background_unconfirmed count=\(page.messages.count)") }
+            return false
+        }
+        if !received.isEmpty {
+            stage = "ack"
+            try await accountAuth.studioAck(received)
+            studioLog.notice("ack_ok count=\(received.count)")
+        }
         // An ACK can suspend through logout. Never defer items on the next account.
         guard identity() == context else { throw CancellationError() }
-        if !retry.isEmpty && (page.deliveryVersion ?? 1) >= 2 { try await accountAuth.postponeStudio(retry) }
+        if !retry.isEmpty {
+            stage = "defer"
+            let supported = (page.deliveryVersion ?? 1) >= 2
+            studioLog.notice("retry count=\(retry.count) defer_supported=\(supported)")
+            if supported { try await accountAuth.postponeStudio(retry) }
+        }
         guard identity() == context else { throw CancellationError() }
-        if page.needsRoster { try await refresh() }
+        if page.needsRoster { stage = "roster_refresh"; try await refresh() }
         return page.more && (!received.isEmpty || (page.deliveryVersion ?? 1) >= 2)
     }
 
     // 接收端仅负责持久化。服务分页和跨设备副本由共享核心校验。
     private func storeStudioItem(_ item: MaiChatAuthClient.StudioDelivery, login: String,
                                  context: WorkstationAccount) async throws -> Bool {
+        func retry(_ reason: String) -> Bool {
+            studioLog.notice("store_retry reason=\(reason, privacy: .public) receipt=\(studioTag(item.id), privacy: .public)")
+            return false
+        }
         let frame = item.frame
         let copy = item.projection == true
         let address = copy ? frame.to : frame.from
         guard let peer = studioInbox.devices.first(where: { $0.id == address.device && $0.active && $0.transport == "maiim" }),
               copy ? (login == item.sender && peer.grantId != nil && peer.grantId == item.targetGrant)
                    : (peer.imUserId == item.sender && (item.sourceGrant == nil || peer.grantId == item.sourceGrant))
-        else { return false }
+        else { return retry("peer_grant") }
         // 旧腾讯文件信封有独立的校验规则。原生 attachment 不属于普通文字帧，
         // 已由共享 SDK 校验地址与附件，避免按文字帧拒绝工作站返回的文件。
         if item.attachment == nil || copy { _ = try frame.encoded(attachment:item.attachment) }
-        if !copy && !studioInbox.canAssociate(frame) { return false }
+        if !copy && !studioInbox.canAssociate(frame) { return retry("missing_origin") }
         var cached: StudioFile?
         if let info = item.attachment {
             cached = try await accountAuth.studioDownload(item, info: info)
             guard identity() == context,
                   studioInbox.devices.contains(where: { $0.active && $0.sameAuthorization(peer) }), peer.active else { throw CancellationError() }
         }
-        if copy { return studioInbox.mirror(frame, file: cached) }
+        if copy { return studioInbox.mirror(frame, file: cached) || retry("mirror") }
         if let info = item.attachment, let cached {
             let envelope = StudioFileEnvelope(namespace: "multi-ai-code", version: 2, origin: "machine",
                                               attachment: info, studio: frame)
             studioInbox.receiveFile(login: login, sender: item.sender, envelope: envelope, cached: cached)
         } else {
             studioInbox.receive(login: login, sender: item.sender, frame: frame)
-            guard studioInbox.storedProgress(frame) else { return false }
+            guard studioInbox.storedProgress(frame) else { return retry("progress") }
         }
-        return studioInbox.confirmStored(address)
+        return studioInbox.confirmStored(address) || retry("persistence")
     }
 
     private func refreshDirectory() async throws {
