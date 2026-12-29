@@ -1614,6 +1614,32 @@ final class AIAssistantUITests: XCTestCase {
         return app
     }
 
+    @MainActor func testLocalAndRemoteCreatorUseSameHistoryWindow() {
+        for local in [false, true] {
+            let app = XCUIApplication()
+            app.launchArguments = ["--ai-ui-test", "--ai-remote-tool-details-ui-test", "--native-tool-run-test",
+                                   "--creator-page-window"] + (local ? ["--creator-local-window"] : [])
+            app.launch()
+            defer { app.terminate() }
+            let visible = app.staticTexts["creator-visible-window"].firstMatch
+            XCTAssertTrue(visible.waitForExistence(timeout: 12))
+            func waitForWindow(_ value: String) -> Bool {
+                let match = XCTNSPredicateExpectation(predicate: NSPredicate(format:"label == %@", value), object:visible)
+                return XCTWaiter.wait(for:[match], timeout:5) == .completed
+            }
+            guard waitForWindow("20 cx_28 cx_47") else {
+                XCTFail("local=\(local) initial window \(visible.label)")
+                continue
+            }
+            let timeline = app.scrollViews["ai-message-timeline"].firstMatch
+            for _ in 0..<5 {
+                timeline.swipeDown(velocity:.slow)
+                if visible.label != "20 cx_28 cx_47" { break }
+            }
+            XCTAssertTrue(waitForWindow("40 cx_08 cx_47"), "local=\(local) older window \(visible.label)")
+        }
+    }
+
     @MainActor func testRemoteCreatorFillsFoldedHistoryWithoutGesture() {
         let app = XCUIApplication()
         app.launchArguments = ["--ai-ui-test", "--ai-remote-tool-details-ui-test", "--native-tool-run-test",

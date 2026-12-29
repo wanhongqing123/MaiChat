@@ -153,6 +153,23 @@ final class MasterChatStateTests: XCTestCase {
         }
     }
 
+    func testVisiblePageProjectsOnlyRecentRowsAndAnEntireBoundaryRun() throws {
+        let group = try (0..<4).map { ownedToolMessage(try ownedToolCard(key: "tool-\($0)")) }
+        let suffix = (0..<19).map { _ in ownedToolMessage(nil) }
+        let rows = Array(repeating: ownedToolMessage(nil), count: 3000) + group + suffix
+        var reads = 0
+        let lazyRows = rows.lazy.map { message in
+            reads += 1
+            return message
+        }
+        let page = ConversationHistoryWindow().imPage(lazyRows)
+        XCTAssertEqual(page, group + suffix)
+        // One additional lookup determines that the oldest tool group ended.
+        XCTAssertEqual(reads, page.count + 1)
+        XCTAssertEqual(RemoteIMToolTimelineProjection.rowCount(page[...]), 20)
+        XCTAssertEqual(RemoteIMToolTimelineProjection.suffixSize(rows, limit: 20), page.count)
+    }
+
     func testToolTimelineGroupsTypedCardsAndKeepsOriginalIDsOrderAndSummary() throws {
         let first = ownedToolMessage(try ownedToolCard(key: "owned-a"), createdAt: 300)
         let second = ownedToolMessage(try ownedToolCard(key: "owned-b"), createdAt: 100)

@@ -2415,6 +2415,11 @@ struct StudioComposerActions {
 struct StudioIMDetail<Header: View>: View {
     let peer: String
     let messages: [RemoteIMMessage]
+    // Studio retains its own inbox but uses the IM scroll anchor and load trigger.
+    var hasEarlier = false
+    var loadEarlier: () -> Void = {}
+    var hasNewer = false
+    var showLatest: () -> Void = {}
     var deliveredAt: Date? = nil
     var activity: RemoteIMActivitySignal? = nil
     @State private var notificationTarget: UUID?
@@ -2444,7 +2449,7 @@ struct StudioIMDetail<Header: View>: View {
 
     var body: some View {
         IMConversationMessages(peerUserID: peer, messages: messages, peerRelation: .friend,
-                        studioActivity: activity, isStudio: true, searchTargetMessageID: notificationTarget, hasEarlierMessages: false, hasNewerMessages: false,
+                        studioActivity: activity, isStudio: true, searchTargetMessageID: notificationTarget, hasEarlierMessages: hasEarlier, hasNewerMessages: hasNewer,
                         selectingMessageID: selecting, finishSelectingText: { selecting = nil },
                         dismissAttachmentPanel: { panel = false },
                         presentImagePreview: { item, size, source, thumbnail in
@@ -2456,8 +2461,8 @@ struct StudioIMDetail<Header: View>: View {
                             dismissKeyboard()
                             selected = PresentedMessageActions(message: message, sourceFrame: frame)
                         },
-                        replyToMessage: quote, openQuote: { _ in }, loadEarlierMessages: {},
-                        returnToLatestMessages: {})
+                        replyToMessage: quote, openQuote: { _ in }, loadEarlierMessages: { loadEarlier() },
+                        returnToLatestMessages: showLatest)
         .id(peer)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {

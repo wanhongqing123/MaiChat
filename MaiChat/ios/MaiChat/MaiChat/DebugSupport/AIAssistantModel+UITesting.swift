@@ -101,9 +101,35 @@ extension AIAssistantModel {
                     uiTestSupport.toolDetailPolicyResult = "远端工具"
                     return
                 }
+                if ProcessInfo.processInfo.arguments.contains("--creator-page-window") {
+                    // The same transcript enters via a local buffer or the real
+                    // remote page decoder. Only the history transport is simulated.
+                    let rows = (1...47).map { n -> AIMessage in
+                        let id = String(format: "cx_%02d", n)
+                        return AIMessage(id:id, role:"assistant", created:Int64(n), completed:Int64(n), active:false,
+                                         parts:[AIPart(id:id, kind:"text", text:"工作记录 \(n)")], sessionId:peer.sessionID)
+                    }
+                    if ProcessInfo.processInfo.arguments.contains("--creator-local-window") {
+                        applyUITestMutation(.selectedHistory(peer.sessionID, rows))
+                    } else {
+                        let page: (String, Int) throws -> Data = { before, limit in
+                            guard limit == 20, let end = before.isEmpty ? rows.count :
+                                rows.firstIndex(where: { $0.id == before }) else { throw CancellationError() }
+                            let start = max(0, end - limit)
+                            let messages = try JSONSerialization.jsonObject(with: JSONEncoder().encode(Array(rows[start..<end].reversed())))
+                            return try JSONSerialization.data(withJSONObject: ["ok":true, "mode":"page",
+                                "messages":messages, "next_before":start == 0 ? "" : rows[start].id])
+                        }
+                        uiTestSupport.olderRemotePage = page
+                        applyUITestMutation(.remoteSessions([peer]))
+                        applyUITestMutation(.remoteImagePage(try page("", 20), peer))
+                    }
+                    ready = true; configured = true; historyLoaded = true
+                    return
+                }
                 if ProcessInfo.processInfo.arguments.contains("--folded-remote-history") {
-                    // The newest eight records collapse into five rows. The next eight
-                    // join the first group without adding height. Only page three has text.
+                    // Simulate an older cached eight-record first page. The
+                    // next read must use the full shared 20-row budget.
                     let rows: [[String: Any]] = (1...17).map { index in
                         let id = String(format: "cx_%02d", index)
                         var part: [String: Any] = ["id": id, "kind": "tool", "state": "completed", "tool": "exec_command"]
@@ -115,7 +141,7 @@ extension AIAssistantModel {
                             "completed": 2000 + index, "active": false, "parts": [part]]
                     }
                     let page: (String, Int) throws -> Data = { before, limit in
-                        guard limit == 8, let end = before.isEmpty ? rows.count :
+                        guard limit == (before.isEmpty ? 8 : 20), let end = before.isEmpty ? rows.count :
                             rows.firstIndex(where: { $0["id"] as? String == before }) else { throw CancellationError() }
                         let start = max(0, end - limit)
                         let cursor = start == 0 ? "" : String(format: "cx_%02d", start + 1)

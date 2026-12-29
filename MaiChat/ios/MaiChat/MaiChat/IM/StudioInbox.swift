@@ -195,14 +195,6 @@ final class StudioInbox: ObservableObject {
         var upload: StudioFile?
         var attachments: [SharedFile] = []
         var standalone = false
-        // Older live shares used random turn IDs. Their attachment ID is
-        // stable across ACK, relaunch and history arriving before live data.
-        func matchesHistory(_ row: StudioHistory.Row) -> Bool {
-            if row.standaloneAttachment {
-                return standalone && attachments.contains { $0.id == row.itemId }
-            }
-            return id == row.turnId
-        }
         // 旧授权的正文可读，但新授权的回执、附件不能关联旧输入。
         var archived: Bool?
         // 只有明确由服务端接收的离线输入可以等待下一次授权。
@@ -247,7 +239,9 @@ final class StudioInbox: ObservableObject {
     }
     // This cache belongs to the login's read-only projection, never the
     // live inbox. StudioFile deletes its temporary folder on release.
-    @Published private var historyFiles: [String:StudioFile] = [:]
+    @Published private var historyFiles: [String:StudioFile] = [:] {
+        didSet { invalidateProjection() }
+    }
     // Validate once at receipt. Rebuilding a SwiftUI timeline must not
     // repeatedly encode and parse every archived source file on the main actor.
     private struct HistoryEntry {
@@ -272,6 +266,35 @@ final class StudioInbox: ObservableObject {
         } catch { storageError = "工作站已读状态未保存。" }
     }
 
+    // The live journal, unread reconciliation and attachment lookup use the
+    // same identity. Older standalone shares only have a stable attachment ID.
+    private struct TurnIndex {
+        var turns = [Address:[String:Int]]()
+        var shares = [Address:[String:Int]]()
+
+        mutating func add(_ turn: Turn, at address: Address, offset: Int) {
+            turns[address,default:[:]][turn.id] = offset
+            if turn.standalone {
+                for file in turn.attachments { shares[address,default:[:]][file.id] = offset }
+            }
+        }
+
+        func offset(_ row: StudioHistory.Row, at address: Address) -> Int? {
+            row.standaloneAttachment ? shares[address]?[row.itemId] : turns[address]?[row.turnId]
+        }
+    }
+
+    private var liveIndex: TurnIndex?
+    private func indexedTurns() -> TurnIndex {
+        if let liveIndex { return liveIndex }
+        var index = TurnIndex()
+        for (address, rows) in turns {
+            for (offset, turn) in rows.enumerated() { index.add(turn, at:address, offset:offset) }
+        }
+        liveIndex = index
+        return index
+    }
+
     // A single answer may span multiple paragraphs. Count its turn once,
     // independently of ordinary phone inputs, and never count a replay.
     private func updateHistoryUnread(now: Int64? = nil) {
@@ -290,7 +313,7 @@ final class StudioInbox: ObservableObject {
             // An outgoing copy is not an alert. The live journal already
             // accounts for delivery when the two paths overlap.
             if row.kind == "input" { continue }
-            if address == visible || (row.kind != nil && turns[address]?.contains(where: { $0.matchesHistory(row) }) == true) {
+            if address == visible || (row.kind != nil && indexedTurns().offset(row, at:address) != nil) {
                 readHistory[id] = row.expires
                 changed = true
             } else {
@@ -352,6 +375,7 @@ final class StudioInbox: ObservableObject {
             fresh[source.deviceId] = source
         }
         let before = historyRows.count
+        var inserted = false
         historyRows = historyRows.filter { _, pair in
             let r = pair.row
             return r.expires > page.now && fresh[r.deviceId]?.grantId == r.grantId &&
@@ -380,11 +404,13 @@ final class StudioInbox: ObservableObject {
                 // the published summary or changing its disclosure identity.
                 if let card, old.card == nil, old.tool?.toolCard == tool?.toolCard {
                     historyRows[id]?.card = card
+                    inserted = true
                 }
             } else {
                 var summary = row
                 summary.detail = nil
                 historyRows[id] = HistoryEntry(row:summary,tool:tool,card:card)
+                inserted = true
                 studioLog.notice("history_insert group=\(studioTag(row.turnId), privacy: .public) seq=\(row.seq)")
             }
         }
@@ -394,7 +420,10 @@ final class StudioInbox: ObservableObject {
             studioLog.notice("history_filtered count=\(page.rows.count - accepted)")
         }
         historyCursor = page.next
-        if before != historyRows.count || sources != fresh || !page.rows.isEmpty || after == 0 {
+        // A preview page can repeat already received rows. Do not make the
+        // timeline rebuild when neither the records nor authorization changed.
+        if before != historyRows.count || sources != fresh || inserted || after == 0 {
+            invalidateProjection()
             sources = fresh
             updateHistoryUnread(now:page.now)
         }
@@ -418,7 +447,7 @@ final class StudioInbox: ObservableObject {
             let row = entry.row
             guard let id = row.fileId, let info = row.attachment, historyFiles[id] == nil else { return nil }
             let address = Address(device:row.deviceId, session:row.session)
-            if let turn = turns[address]?.first(where: { $0.matchesHistory(row) }) {
+            if let offset = indexedTurns().offset(row, at:address), let turn = turns[address]?[offset] {
                 if row.kind == "input" && turn.upload != nil { return nil }
                 if turn.attachments.contains(where: { $0.id == row.itemId && $0.file != nil }) { return nil }
             }
@@ -431,8 +460,34 @@ final class StudioInbox: ObservableObject {
         historyFiles[id] = file
     }
 
+    // One immutable presentation for each inbox revision. Draft edits,
+    // scrolling and badge updates never need to merge the journal again.
+    // Check time-based grant expiry even if no roster notification arrives.
+    private var projectedTurns: [Address:[Turn]]?
+    private var projectedSessions: [String:[String:String]] = [:]
+    private var projectedLines: [Address:[Line]] = [:]
+    private var projectedPending: [Address:[Turn]] = [:]
+    private var activeDevices = Set<String>()
+    private func invalidateProjection() {
+        projectedTurns = nil
+        projectedSessions.removeAll()
+        projectedLines.removeAll()
+        projectedPending.removeAll()
+    }
+    private func checkExpiry() {
+        let active = Set(devices.lazy.filter(\.active).map(\.id))
+        if active != activeDevices {
+            activeDevices = active
+            invalidateProjection()
+        }
+    }
+
     var displayTurns: [Address:[Turn]] {
+        checkExpiry()
+        if let projectedTurns { return projectedTurns }
         var result = turns
+        // Add historical rows only to the local copy of the live index.
+        var indexByTurn = indexedTurns()
         let sorted = historyRows.values.sorted { left, right in
             (left.row.position,left.row.seq) < (right.row.position,right.row.seq)
         }
@@ -443,7 +498,7 @@ final class StudioInbox: ObservableObject {
             let address = Address(device: row.deviceId, session: row.session)
             let date = Date(timeIntervalSince1970: Double(row.created)/1000)
             let file = row.fileId.flatMap { historyFiles[$0] }
-            let index = result[address]?.lastIndex { $0.matchesHistory(row) }
+            let index = indexByTurn.offset(row, at:address)
             if let index {
                 merge(&result[address]![index], record, device, date, file)
                 continue
@@ -463,6 +518,8 @@ final class StudioInbox: ObservableObject {
                             upload:file, standalone:row.kind == nil, archived:true)
             } else { continue }
             merge(&turn, record, device, date, file)
+            let offset = result[address]?.count ?? 0
+            indexByTurn.add(turn, at:address, offset:offset)
             result[address,default:[]].append(turn)
         }
 
@@ -508,7 +565,9 @@ final class StudioInbox: ObservableObject {
                 } else {
                     if stamped { return }
                     if turn.commentary == nil { turn.commentary = [] }
-                    if turn.commentary?.contains(where: { $0.itemId == row.itemId }) == true {
+                    // Archived steps already have unique item IDs. Only the
+                    // live journal can have an unfinished fragment to replace.
+                    if turn.archived != true && turn.commentary?.contains(where: { $0.itemId == row.itemId }) == true {
                         turn.commentary?.removeAll { $0.itemId == row.itemId }
                     }
                     turn.commentary?.append(Commentary(itemId:row.itemId,seq:Int(row.seq),pieces:nil,text:row.text,toolCard:nil))
@@ -517,7 +576,7 @@ final class StudioInbox: ObservableObject {
                 turn.stamps?[row.itemId] = Stamp(id:uuid,date:max(date,turn.date))
             }
         }
-        return result.mapValues { rows in
+        let projection = result.mapValues { rows in
             // History dates have millisecond precision while local taps are
             // submillisecond. A final cannot precede an input it resolved.
             // Apply the bound only to this projection, never to stored dates.
@@ -535,15 +594,72 @@ final class StudioInbox: ObservableObject {
             }
             return ordered
         }
+        projectedTurns = projection
+        return projection
+    }
+
+    // Keep file references and canonical tool JSON lazy. The list needs
+    // only the last label; only a visible page decodes actual tool cards.
+    struct Line {
+        let id: UUID
+        let date: Date
+        let text: String
+        var outgoing = false
+        var file: StudioFile?
+        var pending: StudioAttachment?
+        var card: String?
+        var preview: String {
+            guard let info = file?.info ?? pending else { return text }
+            if file?.voiceDuration != nil { return "[语音]" }
+            return info.kind == "image" ? "[图片]" : "[文件] " + info.name
+        }
+    }
+
+    // Draft changes can redraw the composer many times during one turn.
+    // Reconcile its progress against recovered replies once per revision.
+    func pending(at address: Address) -> [Turn] {
+        checkExpiry()
+        if let cached = projectedPending[address] { return cached }
+        let pending = Self.pendingTurns(in: displayTurns[address] ?? [])
+        projectedPending[address] = pending
+        return pending
+    }
+
+    func lines(at address: Address) -> [Line] {
+        checkExpiry()
+        if let cached = projectedLines[address] { return cached }
+        var lines = [Line]()
+        for turn in displayTurns[address] ?? [] {
+            if !turn.standalone {
+                lines.append(Line(id:turn.localID,date:turn.date,text:turn.input,outgoing:true,file:turn.upload))
+            }
+            for item in turn.attachments {
+                let suffix = item.file == nil ? "\n" + (item.error ?? "正在下载 " + item.info.name) : ""
+                lines.append(Line(id:item.localID,date:item.date,text:item.text + suffix,file:item.file,pending:item.info))
+            }
+            let cards = turn.toolCards
+            for (id,text,date) in turn.publicReplies {
+                lines.append(Line(id:id,date:date,text:text,card:cards[id]))
+            }
+            if let reply = turn.visibleResponse {
+                lines.append(Line(id:turn.replyID,date:turn.replyDate ?? turn.date,text:reply))
+            }
+        }
+        lines.sort { $0.date != $1.date ? $0.date < $1.date : $0.outgoing && !$1.outgoing }
+        projectedLines[address] = lines
+        return lines
     }
 
     func displaySessions(_ device: String) -> [String:String] {
+        checkExpiry()
+        if let cached = projectedSessions[device] { return cached }
         var titles = sessions[device] ?? [:]
         let peer = devices.first { $0.id == device }
         for row in historyRows.values.lazy.map(\.row) where row.deviceId == device && titles[row.session] == nil {
             if let peer, peer.imUserId != row.imUserId || (peer.active && peer.grantId != row.grantId) { continue }
             titles[row.session] = ""
         }
+        projectedSessions[device] = titles
         return titles
     }
 
@@ -551,9 +667,18 @@ final class StudioInbox: ObservableObject {
         let id: String
         var entries: [String: String] = [:]
     }
-    @Published private(set) var devices: [StudioRoster.Device] = []
-    @Published private(set) var sessions: [String: [String: String]] = [:]
-    @Published private(set) var turns: [Address: [Turn]] = [:]
+    @Published private(set) var devices: [StudioRoster.Device] = [] {
+        didSet { if devices != oldValue { invalidateProjection() } }
+    }
+    @Published private(set) var sessions: [String: [String: String]] = [:] {
+        didSet { projectedSessions.removeAll() }
+    }
+    @Published private(set) var turns: [Address: [Turn]] = [:] {
+        didSet {
+            liveIndex = nil
+            invalidateProjection()
+        }
+    }
     @Published private(set) var unread: [Address: Int] = [:]
     @Published private(set) var errors: [String: String] = [:]
     @Published private var catalogs: [String: Catalog] = [:]
@@ -946,6 +1071,7 @@ final class StudioInbox: ObservableObject {
             case .history(let id):
                 self.objectWillChange.send()
                 self.historyRows[id]?.card = card
+                self.invalidateProjection()
             }
             return result
         }

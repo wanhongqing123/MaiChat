@@ -835,6 +835,50 @@ final class MySettingsUITests: XCTestCase {
     #if targetEnvironment(simulator)
     // Run with simctl push. A deliberately invalid launch key enables only
     // the two fake rooms, leaving navigation to the actual system tap.
+    @MainActor func testStudioLargeHistoryScroll() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test","--my-settings-ui-test","--owned-studio-contacts",
+                               "--studio-large-history","-maichat.notification-preprompt-dismissed","YES"]
+        app.launch()
+        defer { app.terminate() }
+        let contacts = app.descendants(matching:.any)["好友列表"].firstMatch
+        XCTAssertTrue(contacts.waitForExistence(timeout:8))
+        contacts.tap()
+        XCTAssertTrue(app.descendants(matching:.any)["studio-friend-fixture-mac"].firstMatch.waitForExistence(timeout:8))
+        let messages = app.buttons["消息"].firstMatch
+        XCTAssertTrue(messages.waitForExistence(timeout:10))
+        messages.tap()
+        let recent = app.buttons["im-recent-studio/fixture-mac/owned"]
+        XCTAssertTrue(recent.waitForExistence(timeout:10))
+        capture(app,"studio-large-list")
+        app.swipeUp()
+        capture(app,"studio-large-scrolled")
+        app.swipeDown()
+        XCTAssertTrue(recent.isHittable)
+        recent.tap()
+        func row(_ index:Int) -> XCUIElement {
+            app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "工作站消息 \(index)")).firstMatch
+        }
+        XCTAssertTrue(row(2999).waitForExistence(timeout:10))
+        capture(app,"studio-large-latest")
+        let timeline = app.descendants(matching:.any)["im-message-timeline"].firstMatch
+        XCTAssertTrue(timeline.exists)
+        for _ in 0..<6 {
+            timeline.swipeDown(velocity:.slow)
+            if row(2978).exists && row(2978).isHittable { break }
+        }
+        XCTAssertTrue(row(2978).exists)
+        capture(app,"studio-large-older")
+        for _ in 0..<6 {
+            timeline.swipeUp()
+            if row(2999).exists && row(2999).isHittable { break }
+        }
+        XCTAssertTrue(row(2999).isHittable)
+        app.buttons["返回会话列表"].firstMatch.tap()
+        XCTAssertTrue(recent.waitForExistence(timeout:5))
+    }
+
     @MainActor func testStudioFileSharesStaySeparateFromChanges() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -1087,6 +1131,12 @@ final class MySettingsUITests: XCTestCase {
         let visible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: target)
         XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 5), .completed)
         capture(app, "studio-notification-earlier-reply")
+        let latest = app.buttons["回到最新消息"].firstMatch
+        XCTAssertTrue(latest.waitForExistence(timeout: 3))
+        latest.tap()
+        let last = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'newer-18'")).firstMatch
+        XCTAssertTrue(last.waitForExistence(timeout: 5))
+        XCTAssertFalse(latest.exists)
     }
 
     @MainActor func testStudioProgressFollowsMessageLikeIM() {

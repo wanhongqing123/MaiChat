@@ -1503,6 +1503,10 @@ private struct CreatorConversationMessages: View, Equatable {
                 }
             }
         )
+        .task(id: isActive && model.historyLoaded ? owner : "") {
+            guard isActive, model.historyLoaded, model.messagePresentationBindingID == owner else { return }
+            await model.fillInitialHistoryWindow()
+        }
         .onAppear {
             if !scrollIntent.userBrowsedHistory && hasBrowserEntryInCurrentSession {
                 scrollIntent.requestLatest()

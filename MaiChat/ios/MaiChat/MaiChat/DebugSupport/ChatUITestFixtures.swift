@@ -678,6 +678,26 @@ enum StudioContactUITest {
             }
             return
         }
+        if ProcessInfo.processInfo.arguments.contains("--studio-large-history") {
+            try? inbox.install(.init(appId:"maistudio",ownerId:"tester",human:"human",
+                devices:[device],mock:nil),owner:"tester",login:"human")
+            inbox.openHistory(owner:"tester",login:"human")
+            inbox.applyDirectory(.init(deviceId:device.id,imUserId:device.imUserId,deviceName:"Mac",
+                platform:"mac",revision:1,titles:["owned":"大历史"]),owner:"tester")
+            let source = StudioHistory.Source(deviceId:device.id,imUserId:device.imUserId,grantId:"grant-a",
+                deviceName:"Mac",platform:"mac",persistent:true)
+            var rows: [StudioHistory.Row] = []
+            for i in 0..<3000 {
+                let session = i < 1500 ? "other\(i%10)" : "owned"
+                let stamp = now - Int64(3000-i)*1000
+                rows.append(.init(deviceId:device.id,imUserId:device.imUserId,grantId:"grant-a",session:session,
+                    turnId:"desktop-\(i)",itemId:"reply\(i)",text:"工作站消息 \(i)",position:Int64(i+1),
+                    seq:1,created:stamp,expires:now+600000))
+            }
+            try? inbox.acceptHistory(.init(ownerId:"tester",human:"human",sources:[source],rows:rows,
+                next:3000,now:now,more:false),after:0)
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("--studio-fc1") {
             try? inbox.install(.init(appId:"maistudio",ownerId:"tester",human:"human",
                 devices:[device],mock:nil),owner:"tester",login:"human")
