@@ -126,6 +126,19 @@ private slots:
         QVERIFY(list->item(1)->icon().isNull());
         const auto* selected = list->item(4);
         QVERIFY(!selected->icon().isNull());
+        // Only the active conversation is filled. Idle and offline bubbles have no tile behind them.
+        const auto bubble = [&](QIcon::Mode mode) {
+            return selected->icon().pixmap(QSize(20, 20), 1.0, mode).toImage();
+        };
+        const auto idle = bubble(QIcon::Normal);
+        const auto active = bubble(QIcon::Selected);
+        const auto muted = bubble(QIcon::Disabled);
+        QVERIFY(!idle.isNull() && !active.isNull() && !muted.isNull());
+        QCOMPARE(idle.pixelColor(10, 10).alpha(), 0);
+        QCOMPARE(muted.pixelColor(10, 10).alpha(), 0);
+        QCOMPARE(active.pixelColor(10, 10).alpha(), 255);
+        QCOMPARE(active.pixelColor(2, 2).alpha(), 0);
+        QVERIFY(idle != muted);
         QCOMPARE(selected->text(), QStringLiteral("桌面端播放器"));
         QVERIFY(list->item(5)->toolTip().contains(list->item(5)->text()));
         QCOMPARE(list->item(5)->data(Qt::UserRole + 2).toJsonObject()["unread_count"].toInt(), 105);
