@@ -3283,6 +3283,11 @@ void MainWindowLayoutTest::exposesDesktopChatLayoutControls() {
 void MainWindowLayoutTest::mainWindowUsesRoomierIconFreeTitleArea() {
     auto client = std::make_unique<FakeRemoteIMClient>();
     RemoteIMApplication app(QStringLiteral("desktop-user"), std::move(client));
+#ifdef Q_OS_MACOS
+    app.addContact("design", QStringLiteral("产品设计"));
+    app.addContact("weekly", QStringLiteral("周报汇总"));
+    app.selectPeer("design");
+#endif
     MainWindow window(app);
 
     auto* inset = window.findChild<QWidget*>(QStringLiteral("windowTopInset"));
@@ -3315,6 +3320,50 @@ void MainWindowLayoutTest::mainWindowUsesRoomierIconFreeTitleArea() {
     QVERIFY(nativeStyle & WS_SYSMENU);
     QVERIFY(nativeStyle & WS_MINIMIZEBOX);
     QVERIFY(nativeStyle & WS_MAXIMIZEBOX);
+#elif defined(Q_OS_MACOS)
+    // Cocoa supplies a native title bar in a regular window. Only replace its
+    // space when the system hides it in full screen, above all page content.
+    auto* content = window.findChild<QWidget*>("rootContent");
+    auto* contacts = window.findChild<QPushButton*>("contactsNavButton");
+    auto* messages = window.findChild<QPushButton*>("messagesNavButton");
+    auto* header = window.findChild<QWidget*>("chatHeader");
+    auto* rail = window.findChild<QWidget*>("navRail");
+    QVERIFY(content && contacts && messages && header && rail);
+    QVERIFY(!window.windowFlags().testFlag(Qt::FramelessWindowHint));
+    const auto top = [&window](QWidget* widget) { return widget->mapTo(&window, QPoint()).y(); };
+    const auto capture = qEnvironmentVariable("MAICHAT_CAPTURE_MAC_TOP");
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    contacts->click();
+    QTRY_COMPARE(top(content), 0);
+    window.showFullScreen();
+    QTRY_VERIFY(window.isFullScreen());
+    // The offscreen screen can be smaller than the window's minimum width.
+    if (QGuiApplication::platformName() == "cocoa")
+        QTRY_COMPARE(window.width(), window.screen()->geometry().width());
+    const auto image = window.grab().toImage();
+    if (!capture.isEmpty()) QVERIFY(image.save(capture + "/contacts-full.png"));
+    const auto height = UiZoom::s(36);
+    QCOMPARE(top(content), height);
+    QVERIFY(inset && inset->isVisible());
+    QCOMPARE(inset->geometry(), QRect(0, 0, window.width(), height));
+    QCOMPARE(top(rail), height);
+    const auto gray = rail->palette().color(QPalette::Window);
+    QVERIFY(gray.red() == gray.green() && gray.green() == gray.blue() && gray.lightness() < 250);
+    for (const int x : {1, image.width() / 2, image.width() - 2})
+        QCOMPARE(image.pixelColor(x, qRound(height * image.devicePixelRatio() / 2)), gray);
+
+    messages->click();
+    QTRY_VERIFY(header->isVisible());
+    QCOMPARE(top(header), height);
+    QCOMPARE(header->height(), UiZoom::s(44));
+    if (!capture.isEmpty()) QVERIFY(window.grab().save(capture + "/messages-full.png"));
+    window.showNormal();
+    QTRY_VERIFY(!window.isFullScreen());
+    QTRY_COMPARE(top(content), 0);
+    QVERIFY(!inset->isVisible());
+    QCOMPARE(top(header), 0);
+    if (!capture.isEmpty()) QVERIFY(window.grab().save(capture + "/messages-normal.png"));
 #else
     QVERIFY(inset == nullptr);
 #endif

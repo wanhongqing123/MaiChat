@@ -412,6 +412,7 @@ private:
     QLabel* diagnosticsStatusLabel_ = nullptr;
     QPushButton* selfProfileButton_ = nullptr;
     QWidget* navRail_ = nullptr;
+    QWidget* windowTopInset_ = nullptr;
     QWidget* windowCaptionControls_ = nullptr;
     QWidget* windowBoundaryOutline_ = nullptr;
     QPushButton* windowMinimizeButton_ = nullptr;

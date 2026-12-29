@@ -1713,12 +1713,14 @@ bool MainWindow::event(QEvent *event) {
     studio_->setReading(appIsForegroundVisible());
   if (event->type() == QEvent::Move)
     QTimer::singleShot(0, this, [this] { syncVideoDock(); });
-#ifdef Q_OS_WIN
   if (event->type() == QEvent::WindowStateChange) {
     updateWindowCaptionControls();
+#ifdef Q_OS_WIN
     updateWindowBoundary();
     configureWindowsWindowShadow(this);
+#endif
   }
+#ifdef Q_OS_WIN
   if (event->type() == QEvent::WindowActivate) {
     updateWindowChromeBackground(true);
   } else if (event->type() == QEvent::WindowDeactivate) {
@@ -1735,12 +1737,19 @@ void MainWindow::toggleWindowMaximized() {
 }
 
 void MainWindow::updateWindowCaptionControls() {
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+  if (!windowTopInset_) return;
+  windowTopInset_->setFixedHeight(UiZoom::s(36));
+#endif
+#ifdef Q_OS_MACOS
+  // Cocoa hides its native title bar in full screen. Reserve the same band
+  // above every page only then, never below a visible system title bar.
+  windowTopInset_->setVisible(isFullScreen());
+#elif defined(Q_OS_WIN)
   if (!windowCaptionControls_) return;
-  QWidget* titleBar = windowCaptionControls_->parentWidget();
+  QWidget* titleBar = windowTopInset_;
   // 窗口控制始终留在独立标题栏；业务页的投屏、更多、上传等动作在下一行。
   // 不按当前页面或滚动位置移动窗口按钮，也不占用业务标题行的尾部空间。
-  titleBar->setFixedHeight(UiZoom::s(36));
   titleBar->setVisible(!isFullScreen());
   windowCaptionControls_->setVisible(!isFullScreen());
   if (isFullScreen()) {
@@ -1872,9 +1881,7 @@ void MainWindow::updateWindowChromeBackground(bool active) {
 #ifdef Q_OS_WIN
   const char *color =
       active ? kActiveWindowChromeBackground : kInactiveWindowChromeBackground;
-  if (auto *inset = findChild<QWidget *>(QStringLiteral("windowTopInset"))) {
-    setSolidWindowBackground(inset, color);
-  }
+  if (windowTopInset_) setSolidWindowBackground(windowTopInset_, color);
   if (navRail_ != nullptr)
     setSolidWindowBackground(navRail_, color);
   if (windowBoundaryOutline_)
@@ -2132,21 +2139,22 @@ void MainWindow::buildUi() {
 
   auto *root = new QWidget(this);
   root->setObjectName(QStringLiteral("root"));
-  // 纵向根布局：共享指示条常驻最顶部并横贯整宽，下方才是原有的横向主体。
-  // 指示条必须压在所有内容之上，不能被侧栏或会话区挤掉。
+  // 窗口顶栏与共享指示条横贯整宽，均在导航和各业务页面上方。
   auto *rootColumn = new QVBoxLayout(root);
   rootColumn->setContentsMargins(0, 0, 0, 0);
   rootColumn->setSpacing(0);
   setCentralWidget(root);
 
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+  windowTopInset_ = new QWidget(root);
+  windowTopInset_->setObjectName(QStringLiteral("windowTopInset"));
+  setSolidWindowBackground(windowTopInset_, kInactiveWindowChromeBackground);
+  rootColumn->addWidget(windowTopInset_);
 #ifdef Q_OS_WIN
-  // 完整标题栏横贯窗口，窗口控制属于这里，不随当前业务页面切换位置。
-  auto *windowTopInset = new QWidget(root);
-  windowTopInset->setObjectName(QStringLiteral("windowTopInset"));
-  windowTopInset->setFixedHeight(UiZoom::s(36));
-  windowTopInset->installEventFilter(this);
-  setSolidWindowBackground(windowTopInset, kInactiveWindowChromeBackground);
-  rootColumn->addWidget(windowTopInset);
+  windowTopInset_->installEventFilter(this);
+#else
+  windowTopInset_->hide();
+#endif
 #endif
 
   sharingIndicator_ = new SharingIndicatorBar(root);
@@ -3405,7 +3413,7 @@ void MainWindow::buildUi() {
   rootNavigationSplitter->setSizes(QList<int>() << UiZoom::s(64) << 1100);
   rootLayout->addWidget(rootNavigationSplitter, 1);
 #ifdef Q_OS_WIN
-  windowCaptionControls_ = new QWidget(windowTopInset);
+  windowCaptionControls_ = new QWidget(windowTopInset_);
   windowCaptionControls_->setObjectName(QStringLiteral("windowCaptionControls"));
   auto* captionRow = new QHBoxLayout(windowCaptionControls_);
   captionRow->setContentsMargins(0, 0, 0, 0);
