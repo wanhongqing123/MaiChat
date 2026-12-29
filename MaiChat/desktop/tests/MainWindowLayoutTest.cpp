@@ -1068,6 +1068,10 @@ void MainWindowLayoutTest::studioDirectoryHeaderShowsDeviceAndSyncState() {
     auto* sessions=window.findChild<QListWidget*>("studioList");
     QVERIFY(directory && sessions);
     QTRY_COMPARE(directory->count(),1);
+    // An offline, single-device snapshot has three sessions and no local
+    // messages. Neither the installation ordinal nor unread count is three.
+    QTRY_COMPARE(directory->item(0)->data(Qt::UserRole + 18).toInt(),3);
+    QVERIFY(directory->item(0)->data(Qt::AccessibleDescriptionRole).toString().contains("3"));
     QTest::mouseClick(directory->viewport(),Qt::LeftButton,Qt::NoModifier,
                       directory->visualItemRect(directory->item(0)).center());
     QTRY_VERIFY(sessions->isVisible());
@@ -1124,6 +1128,11 @@ void MainWindowLayoutTest::studioDirectoryHeaderShowsDeviceAndSyncState() {
     QCOMPARE(toolbar->height()+1,window.findChild<QWidget*>("chatHeader")->height());
     window.findChild<QPushButton*>("contactsNavButton")->click();
     QTRY_VERIFY(directory->isVisible());
+    QTRY_COMPARE(directory->item(0)->data(Qt::UserRole + 18).toInt(),2);
+    change["revision"]=3;
+    window.acceptStudioDirectory(owner,change);
+    QTRY_COMPARE(directory->item(0)->data(Qt::UserRole + 18).toInt(),0);
+    QVERIFY(directory->item(0)->data(Qt::AccessibleDescriptionRole).toString().isEmpty());
     QCOMPARE(requests,1);
     app.connectToService(123456,"local-only");
     QTRY_COMPARE(requests,2);
@@ -1441,6 +1450,12 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
             QCOMPARE(editor->toPlainText(),"B 草稿");
             QVERIFY(studio->messages().isEmpty());
             click("contactsNavButton");
+            // Legacy list/end counts every named session, including empty
+            // rooms. Other devices have no count until their own list arrives.
+            QTRY_COMPARE(directory->item(0)->data(Qt::UserRole + 18).toInt(),6);
+            QCOMPARE(directory->item(1)->data(Qt::UserRole + 18).toInt(),0);
+            QVERIFY(avatar(0) != avatar(1));
+            if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/device-count.png"));
             openFriend("ms_win");
             QCOMPARE(fixture->lastPeer, "ms_win");
             const auto other = fixture->last["id"].toString();
@@ -1605,10 +1620,12 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
                 return sample(title,icon) && sample(recentList->viewport(),avatar);
             };
             QTRY_VERIFY(tilesMatch(true));
+            QCOMPARE(recentList->currentItem()->data(Qt::UserRole + 18).toInt(),1);
             winOnline = false;
             studio->refresh();
             QTRY_VERIFY(!studio->online("win1"));
             QTRY_VERIFY(tilesMatch(false));
+            QCOMPARE(recentList->currentItem()->data(Qt::UserRole + 18).toInt(),1);
             if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/studio-device-offline.png"));
             QCOMPARE(title->text(), titleText);
             QCOMPARE(editor->toPlainText(), QStringLiteral("Windows 草稿"));
@@ -1886,6 +1903,8 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         // Retain the routing identity, with no old avatar ordinal on a recent row.
         QCOMPARE(shortcut->data(Qt::UserRole + 13).toString(), recent.first().device);
         QVERIFY(!shortcut->data(Qt::UserRole + 15).isValid());
+        QCOMPARE(shortcut->data(Qt::UserRole + 18).toInt(),6);
+        QCOMPARE(shortcut->data(Qt::UserRole + 4).toInt(),0);
         shot("recent");
         const auto beforeShortcut = fixture->last;
         QTest::mouseClick(conversations->viewport(), Qt::LeftButton, Qt::NoModifier,

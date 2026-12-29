@@ -159,7 +159,7 @@ void StudioSessions::configure(QString owner, QString human, Loader loader) {
     owner_ = owner;
     human_ = human;
     pending_.clear();
-    legacyCatalogs_.clear();
+    legacyCatalogSizes_.clear();
     snapshots_.clear();
     history_.clear();
     historyFiles_.clear();
@@ -600,7 +600,7 @@ void StudioSessions::acceptDirectory(const QString& owner, const QJsonObject& en
     }
     // A versioned server push supersedes any earlier unversioned list reply.
     pending_.remove(id);
-    legacyCatalogs_.remove(id);
+    legacyCatalogSizes_.remove(id);
     snapshots_.insert(id, entry);
     if (!devices_.contains(id)) {
         devices_.insert(id, {entry["deviceName"].toString(),im,entry["platform"].toString(),0,{}});
@@ -628,7 +628,8 @@ void StudioSessions::updateRoster(const WorkstationChannel::Roster& fresh, const
     };
     for (const auto& id : pending_.keys())
         if (retired(id)) pending_.remove(id);
-    legacyCatalogs_.removeIf(retired);
+    for (const auto& id : legacyCatalogSizes_.keys())
+        if (retired(id)) legacyCatalogSizes_.remove(id);
     for (const auto& room : activities_.keys())
         if (retired(rooms_.value(room)["device"].toString())) activities_.remove(room);
     const auto previous = devices_;
@@ -710,13 +711,21 @@ QString StudioSessions::friendName(const QString& id, const QString& nickname) c
     return matches.size() > 1 ? title + tr(" (%1)").arg(matches.indexOf(id) + 1) : title;
 }
 
+int StudioSessions::sessionCount(const QString& device) const {
+    if (!listed(device)) return 0;
+    // Names can collide. The authenticated map has one key per session, even
+    // without local messages. Archived history and drafts cannot inflate it.
+    const auto snapshot = snapshots_.constFind(device);
+    if (snapshot != snapshots_.cend()) return snapshot.value()["titles"].toObject().size();
+    return legacyCatalogSizes_.value(device);
+}
+
 QList<StudioSessions::Friend> StudioSessions::friends(const QString& nickname) const {
     QList<Friend> result;
     QMap<QString, int> counts;
     for (const auto& room : rooms_)
         counts[room["device"].toString()] += room["unread"].toInt();
-    // Keep the directory ordered by platform and installation ID. Device
-    // identity and unread counts stay with the row, never with the logo.
+    // Keep directory order independent of the session and unread counts.
     QMap<QString, QStringList> byPlatform;
     for (auto it = devices_.cbegin(); it != devices_.cend(); ++it) {
         if (!listed(it.key())) continue;
@@ -748,7 +757,7 @@ void StudioSessions::list(const QString& device) {
     device_ = device;
     // Opening a server-backed directory only selects the local snapshot.
     // Older devices lacking a snapshot still need a correlated list request.
-    if (!active(device) || snapshots_.contains(device) || legacyCatalogs_.contains(device)) {
+    if (!active(device) || snapshots_.contains(device) || legacyCatalogSizes_.contains(device)) {
         notice_.clear();
         emit changed();
         return;
@@ -1164,9 +1173,11 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
     if (!file && kind == "changed" && reply.isEmpty() && session == "catalog") {
         // An inactive legacy directory will be read on its next opening.
         // Server-backed rooms are refreshed by revisioned studio.catalog pushes.
-        legacyCatalogs_.remove(dev);
+        const bool invalidated = legacyCatalogSizes_.remove(dev) > 0;
         if (dev == device_ && !snapshots_.contains(dev) && !pending_.contains(dev))
             list(dev);
+        else if (invalidated)
+            emit changed();
         return Outcome::Stored;
     }
     if (!file && (kind == "session" || kind == "end")) {
@@ -1183,7 +1194,7 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
         const bool saved = applyTitles(dev, entries);
         if (!saved) return Outcome::Retry;
         pending_.remove(dev);
-        legacyCatalogs_.insert(dev);
+        legacyCatalogSizes_.insert(dev, entries.size());
         if (dev == device_)
             notice_ = entries.isEmpty() ? tr("电脑上暂无会话") : QString();
         emit changed();

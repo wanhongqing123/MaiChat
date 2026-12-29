@@ -52,6 +52,8 @@ class StudioSessions final : public QObject {
     // All three surfaces use the same device, even for a cached read-only room.
     // Keep presence separate from active(), which authorizes offline delivery.
     bool online(const QString& id) const { return active(id) && devices_.value(id).online; }
+    // Count the last complete device catalog, never this client's recent rows.
+    int sessionCount(const QString& device) const;
     QString currentPlatform() const {
         const auto platform = devices_.value(device_).platform.toLower();
         return platform.isEmpty() ? QStringLiteral("desktop") : platform;
@@ -114,8 +116,8 @@ class StudioSessions final : public QObject {
     QString owner_, human_, root_, device_, selected_, notice_;
     QMap<QString, Device> devices_;
     QMap<QString, Catalog> pending_;
-    // Legacy list/end replies are reusable until a change or grant rotation.
-    QSet<QString> legacyCatalogs_;
+    // Keep the count only after a matching list/end, until a change or grant rotation.
+    QMap<QString, int> legacyCatalogSizes_;
     QMap<QString, QJsonObject> rooms_;
     // Only live acknowledgements drive the spinner. History and restored
     // rows may contain old progress but cannot establish a running task.
