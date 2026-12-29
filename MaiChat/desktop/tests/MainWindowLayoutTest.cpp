@@ -1589,6 +1589,14 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         fixture->receive("result","fixture","本周进展\n\n- 完成原型评审\n- 更新交付计划",id);
         fixture->receive("progress","fixture",R"({"state":"running"})",id);
         QCOMPARE(studio->unread(),1);
+        shot("studio-unread");
+        // A two-line session must not stretch the count to the row height.
+        auto* badge = list->findChild<QLabel*>("studioUnreadBadge");
+        QVERIFY(badge && badge->isVisible());
+        QCOMPARE(badge->text(), QStringLiteral("1"));
+        QCOMPARE(badge->height(), UiZoom::s(18));
+        QVERIFY(badge->width() >= badge->height());
+        QVERIFY(qAbs(badge->geometry().center().y() - badge->parentWidget()->rect().center().y()) <= 1);
         QVERIFY(studio->messages().isEmpty());
         choose("fixture");
         QCOMPARE(studio->unread(),0);
