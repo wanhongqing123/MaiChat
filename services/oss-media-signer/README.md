@@ -67,12 +67,22 @@ Auth 忽略辅助对象后删除元数据。新增元数据列保持可读，不
 普通文件固定为 `application/octet-stream`，不开放 OSS 公共读或列桶权限。
 上线前以 `scripts/upgrade-session-attachment-ram.py` 只读核对现有 RAM 策略；
 使用 `--apply` 才会新增默认策略版本，并且脚本只接受仓库记录的旧策略原文。
-随后为 `session-attachments/` 增加未完成 Multipart Upload 8 天自动终止规则，
-可用 `node scripts/upgrade-session-attachment-lifecycle.js
---confirm-bucket=maichat-private-cloud-drive-gz-20261025-f346b709` 只读预检，
-在可信 ECS 管理员身份及临时管理员 OSS 凭据下增加 `--apply` 执行；脚本会
-保留既有规则并在规则发生变化时停止，执行后重新读取确认。
-再用隔离账号验证真实 OSS 的小文件上传、下载、删除与账号清理。
+聊天存储桶的清理策略见下节。再用隔离账号验证真实 OSS 的小文件上传、下载、删除与账号清理。
+
+### 聊天原件生命周期
+
+普通聊天、群聊与工作站共用私有的 `studio-mail/`。内部 `/cloud-drive/studio-delete` 仅接受本账号前缀下的单个原件，使用内部签名身份，删除后 HEAD 确认不存在。普通会话附件走 `session-attachments/` 原有分片清理流程。签名服务需要这两处的精确对象删除及元数据读取权限。下载和缩略图签名收到 `expires_at` 后按剩余整秒截短，剩余不足 1 秒拒绝签发。
+
+在授权的 ECS 管理环境中先核对过期范围。两个前缀中已超期的历史对象也会被删除，包括旧版本只删除了数据库索引的对象。备份的是规则，不能用来恢复已删除文件。默认只读预检，第二条命令仅在授权实际修改时运行，备份路径须为新文件。
+
+```sh
+node scripts/upgrade-chat-file-lifecycle.js --confirm-bucket=maichat-private-cloud-drive-gz-20261025-f346b709
+node scripts/upgrade-chat-file-lifecycle.js --confirm-bucket=maichat-private-cloud-drive-gz-20261025-f346b709 --apply --backup=/root/maichat-chat-lifecycle-before.json
+```
+
+规则只处理 `studio-mail/` 与 `session-attachments/`，均按 OSS 对象年龄设置 7 天过期并中止 7 天未完成的分片。允许升级旧的 `maichat-session-attachments-abort-multipart-8d` 规则，其他冲突、前缀重叠或版本控制状态不明时停止。工具与临时图片规则共用 `scripts/private-bucket-lifecycle.js`，部署工具时需一同携带。应用前备份并复核全桶规则，写入后回读比对。保留个人云盘的未完成上传策略以及 `session-temp-images/` 原有一天策略。
+
+OSS 规则异步生效，按对象年龄执行，消息到期时先由应用拒绝读取。更新服务代码本身不会启用存储桶规则。
 
 云盘只读取 `MAICHAT_CLOUD_DRIVE_OSS_BUCKET`、`MAICHAT_CLOUD_DRIVE_OSS_REGION`、
 `MAICHAT_CLOUD_DRIVE_OSS_ACCESS_KEY_ID` 和
@@ -123,7 +133,7 @@ viewer 不发送 `image_prepare`，历史回填和查看图片不会触发上传
 必须传原始 `expires_at`（Unix 毫秒整数）。缺少或非法值返回 400；剩余不足一秒返回 410 和
 `error_code:image_expired`。真实 OSS GET 签名及返回有效期均不超过
 `min(60,floor((expires_at-now)/1000))` 秒，part PUT 签名不超过
-`min(300,floor((expires_at-now)/1000))` 秒。刷新签名不会延长图片寿命；持久附件和云盘保持原有效期。
+`min(300,floor((expires_at-now)/1000))` 秒。刷新签名不会延长图片寿命。普通会话附件采用七天规则，个人云盘保持原策略。
 过期后的对象仍可通过原有 exact-key list/abort/delete/HEAD 路径清理。已完整下载的本地缓存可以继续显示；
 没有缓存的过期图片显示“图片已过期”。物理删除使用账号服务清理与 OSS 生命周期兜底，二者均不承诺在
 24 小时时刻同步完成；业务读取到期后即拒绝签名。
@@ -143,7 +153,7 @@ node scripts/upgrade-session-temp-image-lifecycle.js --confirm-bucket=maichat-pr
 生命周期工具仅为 `session-temp-images/` 增加专用规则，分别设置完成对象 `Expiration.Days:1` 与未完成
 Multipart `AbortMultipartUpload.Days:1`。它先 GET 全部规则并保存备份，再次 GET 检测漂移，PUT 完整合并列表，
 最后 GET 核对全部规则；`PutBucketLifecycle` 会替换整份列表，因此任何重叠或已有专用规则差异都会停止操作。
-原 `cloud-drive/` 与 `session-attachments/` 的持久附件保留规则不变。OSS 生命周期是异步兜底清理，
+该工具不更改 `cloud-drive/` 与 `session-attachments/` 的规则。OSS 生命周期是异步兜底清理，
 一天规则不等于首个预留时间起精确 24 小时删除。
 工具在首次读取和备份后的写入前均核对 Bucket 从未启用版本控制；Enabled、Suspended 或无法确认
 时停止，因为仅过期当前对象不足以清除历史图片版本。工具不会改变 Bucket 的版本控制配置。

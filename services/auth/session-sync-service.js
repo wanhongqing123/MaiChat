@@ -142,6 +142,9 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
     onDirectory:account=>publishCatalog(account,{studio:true})
   });
   if (!db || typeof authorize !== 'function') throw new Error('Sync service needs a store and auth');
+  // Install the retirement triggers after both optional inbox schemas exist.
+  const cleanupChatFiles = (chat || studio) && require('./chat-file-cleanup')
+    .chatFileCleanup(db,now,chat?.storage || studio?.storage);
   const waiters = new Map();
   const mailboxes = new Map();
   const catalogs = new Map();
@@ -1103,7 +1106,7 @@ function createSessionSyncService({ db, authorize, now = Date.now, shortPoll=fal
     if (saved.changes) wake(target.accountId,target.slot,target.loginSessionId);
     return true;
   }
-  return { observe, handle, cleanup, subscribe, markDisconnected, acceptPeerResult,
+  return { observe, handle, cleanup, cleanupChatFiles, subscribe, markDisconnected, acceptPeerResult,
     studioStream:workstation && {
       identify:workstation.stream.identify,
       rosterChanged:workstation.stream.rosterChanged,

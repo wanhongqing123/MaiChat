@@ -57,6 +57,7 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory,diagnostic
     CREATE TABLE IF NOT EXISTS studio_files(
       id TEXT PRIMARY KEY, owner TEXT NOT NULL,
       source TEXT NOT NULL, metadata TEXT NOT NULL, bytes INTEGER NOT NULL, expires INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS studio_files_expiry ON studio_files(expires);
     CREATE INDEX IF NOT EXISTS studio_files_owner ON studio_files(owner,expires);
   `);
   // An updated login never inherits an earlier installation's command queue.
@@ -324,18 +325,22 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory,diagnostic
         const row=history.file(owner,b.file_id);
         if (!storage || !file || !row || !history.readable(who,row)) return forbidden();
         let url;
-        try { url=await storage.read(account,file.id); } catch { return unavailable(); }
+        try { url=await storage.read(account,file.id,Math.min(file.expires,row.expires)); } catch { return unavailable(); }
         const fresh=await authorize(headers);
         if (fresh?.account!==account || fresh.receiver!==receiver || fresh.expires<=now() ||
-            row.expires<=now() || !history.readable(fresh,row)) return forbidden();
+            file.expires<=now() || row.expires<=now() || !history.readable(fresh,row)) return forbidden();
         return ok({attachment:JSON.parse(file.metadata),read_url:url});
       }
       const use=fileUse.get(b.file_id);
       if (!file || !use || use.account_id!==owner || use.expires<=now() || !visible(who,use,JSON.parse(use.payload))) return forbidden();
       if (use.viewer!==address.viewer && !db.prepare('SELECT 1 FROM maiim_copies WHERE receipt=? AND receiver=?')
           .get(use.receipt,receiver)) return forbidden();
-      try { return ok({attachment:JSON.parse(file.metadata),read_url:await storage.read(account,file.id)}); }
-      catch { return unavailable(); }
+      const deadline=Math.min(file.expires,use.expires);
+      try {
+        const url=await storage.read(account,file.id,deadline);
+        if (deadline<=now()) return forbidden();
+        return ok({attachment:JSON.parse(file.metadata),read_url:url});
+      } catch { return unavailable(); }
     }
     if (op!=='send') return json(404,{error:'Not found'});
     const {frame,attachment,file_id:fileId}=b;

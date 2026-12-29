@@ -181,15 +181,20 @@ Agent 工具为 `maichat_cloud_drive_rename_media({media_id,name})`，普通客�
 普通文件 2 GB。除原云盘图片／视频格式外，还支持 GIF、MP3、M4A、AAC、WAV、
 FLAC、OGG；其他安全后缀文件以 `application/octet-stream` 保存。
 
-跨设备同步只传持久的 `attachment_id`，签名读取 URL 按需重新签发 60 秒；
+跨设备同步只传 `attachment_id`，签名读取 URL 有效期最多 60 秒，且不超过附件剩余有效期。
 所属设备下载到自己的工作目录后由本机 Agent 处理。登录账号和会话归属均需
 核对，绝对本机路径与媒体字节不进入同步服务。删除会话后，所属设备调用
 `POST /v1/session-attachments/cleanup-room` 标记该房间的附件，后台按现有清理
 队列删除 OSS 对象。账号注销会清理两套空间，未核实附件对象消失前不能完成注销。
 
-上线顺序：先扩展云盘 RAM 策略到 `session-attachments/` 并为该前缀配置 8 天
-未完成 Multipart 自动中止，再部署素材签名服务、账号服务和 Session 同步服务；
-最后发布三端客户端。现有云盘 OSS 私有桶与模型直连路径保持原样。
+### 聊天原件的七天清理
+
+- 个人聊天、群聊和工作站的私有原件共用 `studio-mail/<账号>/<UUID>.bin`。普通消息绑定后沿用七天消息期限，工作站文件沿用所属历史的截止时间。上传后尚未绑定的预留维持一小时。下载签名受实际投递或历史授权的更早截止时间限制。
+- Sync 在删除 `maiim_chat_media` 或 `studio_files` 行的同一事务内，把账号与文件 ID 写入 `chat_object_cleanup`。启动时和每分钟处理到期文件，不依赖用户上线。每轮最多取 64 件，最多 4 个并发请求。仅在签名服务确认对象已不存在后出队，超时、拒绝、存储错误或进程重启后等待五分钟租约到期再试。不要手工清空此表。
+- 普通 `session-attachments/` 从完成上传起七天到期，旧记录无完成时间时使用创建时间。原件和缩略图到期不再签名，列表不再展示。Auth 启动及每小时复用原有中止分片、删除、HEAD 确认和配额清理流程。已有更短期限的临时图片仍为 24 小时。个人云盘、头像、视频圈及设备本地文件不参与聊天清理。
+- 上线前核对两个聊天前缀的私有读写和删除权限。先部署素材签名服务，再部署 Auth 和 Session Sync，包含 `chat-file-cleanup.js`。执行前核对历史数据影响，部署后已超期的旧附件也会进入清理。存储桶规则和历史孤儿对象见[聊天原件生命周期](../oss-media-signer/README.md#聊天原件生命周期)。物理删除是异步的，签名服务故障和任务积压会延迟完成。
+
+本机运行 `node --test chat-file-cleanup.test.js session-attachments.test.js` 可覆盖到期、重启重试、无人登录的启动补扫和个人云盘隔离。
 
 ### Remote Session 临时图片
 
@@ -222,7 +227,7 @@ Bearer，不转发公网调用者的 capability 标记。Sync 的 create 授权�
 临时对象写入独立的 `session-temp-images/<账号>/...`，首次预留起固定 24 小时到期；
 Multipart 初始化、完成和读取回执均返回完整 owner/Session/message/part 身份及原始 `expires_at`。
 数据库保留小型 `session_image_publications` 身份回执，保证重试、重启及对象清理后
-同一代际身份仍不会新建对象。普通持久会话附件的存储和七天未完成上传期限保持既有行为。
+同一代际身份仍不会新建对象。普通会话附件的已完成对象和未完成上传分别采用七天期限。
 代 0 原表与原回执不作续期更新；后续代通过增量迁移新增
 `session_image_publication_generations`，每个逻辑图片与 generation 唯一，所属登录
 作为不可变事实保留。同代初始化幂等，同代过期仍返回 410，不再创建第二个对象；
@@ -976,7 +981,7 @@ node --test account-model-keys.test.js service.test.js server.test.js
 - 主账号的 `roster` 在 MaiIM 设备上返回布尔字段 `online`，供工作站图标使用。当前授权有有效长连接时为在线。仅用 HTTP 收件的安装在最近 30 秒内成功轮询过也视为在线。断开长连接后不沿用此前的轮询记录。旧服务或其他通道可能省略该字段，客户端保留原有授权状态显示。此字段不改变授权、离线投递、收件或历史访问权限。
 - 新版工作站在 request 增加数值 `maiim_version: 1`，不支持旧通道时同时发 `maiim_required: true`。手机批准时也发 `maiim_version: 1`。双方协商成功后，claim 的 im 返回 transport=maiim、token、self、human、peers、expires 和 nickname。独立安装令牌只用于 Studio 消息接口，服务端只保存摘要。重新签发覆盖该安装上一次授权，不占用 MaiChat 登录槽。旧手机批准必需新版的工作站时，claim 返回 409 和 `studio_maiim_required`，不导入腾讯身份。未声明必需时仍允许旧版握手。
 - 现有 HTTP 客户端通过 `POST /v1/auth/studio/maiim/<action>`，传 JSON 和 Bearer。主账号用原有登录，工作站用 claim 给出的短期 token。roster 返回当前设备、通道和同通道 peers，旧 devices 只列腾讯设备。send 接收原 `maistudio.session` v1 的 frame 和可选的 attachment、file_id。poll 最多 32 条，ack 使用该端已接收的投递 ID。未确认投递保留至授权到期，最长一小时。服务重启后从 SQLite 继续处理。过期、替换令牌或跨账号均不能领取原授权。
-- upload 仅提交附件元数据，返回 file_id、upload_url 和 upload_headers。客户端直传，发送前服务端核对对象长度和类型。download 校验实时投递资格或同账号的历史来源后签发短期 read_url。单文件上限 20 MiB。生产入口使用私有云盘签名服务，独立前缀 `studio-mail/<account>/`，需要为该前缀配置私有访问，清理期限应覆盖上传到授权投递的等待期和后续七天，不能按旧的一小时清理。正式启用前需同步更新签名服务和反向代理的请求体、频率限制。
+- upload 仅提交附件元数据，返回 file_id、upload_url 和 upload_headers。客户端直传，发送前服务端核对对象长度和类型。download 校验实时投递资格或同账号的历史来源后签发短期 read_url。单文件上限 20 MiB。生产入口使用私有云盘签名服务，独立前缀 `studio-mail/<account>/`，需要为该前缀配置私有访问和七天清理，详见[聊天原件的七天清理](#聊天原件的七天清理)。正式启用前需同步更新签名服务和反向代理的请求体、频率限制。
 - 工作站发给本人、没有 `replyTo` 的独立图片，原件校验通过后同时投递并保存七天历史。历史页用 `chat_version: 1` 读取，`kind` 为 `attachment`，`turnId` 和 `itemId` 均为原消息编号，不创建用户输入。原任务的回复图片继续使用原输入编号作为 `turnId`。实时 ACK 不删除历史，接收端用 `file_id` 和 `history: true` 重新申请短期下载地址。同一授权下重投原图返回原收据，撤销或到期后不能重新签发。
 - 本地入口仍为 `node services/auth/studio-local.js 19111`。仅绑定回环，使用内存账号和模拟对象存储。测试令牌只保存在内存。SDK 和宿主接入说明见 [MaiIM SDK](../../MaiChat/MaiIM/README.md)。
 
