@@ -396,9 +396,12 @@ final class StudioInbox: ObservableObject {
             let date = Date(timeIntervalSince1970: Double(row.created)/1000)
             let file = row.fileId.flatMap { historyFiles[$0] }
             let index = result[address]?.lastIndex { $0.matchesHistory(row) }
+            if let index {
+                merge(&result[address]![index], row, uuid, address, device, date, file)
+                continue
+            }
             var turn: Turn
-            if let index { turn = result[address]![index] }
-            else if row.standaloneImage {
+            if row.standaloneImage {
                 turn = Turn(localID:uuid, date:date, id:row.turnId, input:"", status:"电脑分享",
                             standalone:true, archived:true)
             } else if row.kind == nil || row.kind == "input" {
@@ -409,7 +412,14 @@ final class StudioInbox: ObservableObject {
                 turn = Turn(localID:uuid, date:date, id:row.turnId, input:input, status:"",
                             upload:file, standalone:row.kind == nil, archived:true)
             } else { continue }
-            // Merge by stable turn and step IDs only in the displayed copy.
+            merge(&turn, row, uuid, address, device, date, file)
+            result[address,default:[]].append(turn)
+        }
+
+        // A long tool run can span hundreds of pages. Mutate the displayed
+        // copy in place and order its steps once, never the live inbox.
+        func merge(_ turn: inout Turn, _ row: StudioHistory.Row, _ uuid: UUID, _ address: Address,
+                   _ device: StudioRoster.Device?, _ date: Date, _ file: StudioFile?) {
             switch row.kind {
             case "input":
                 if turn.upload == nil { turn.upload = file }
@@ -429,12 +439,13 @@ final class StudioInbox: ObservableObject {
                     turn.replyDate = max(turn.date,date)
                 }
             default:
-                if turn.stamps?[row.itemId] != nil { continue }
+                if turn.stamps?[row.itemId] != nil { return }
                 if row.kind == "tool" {
                     var tool = Turn(id:row.turnId,input:"")
                     guard tool.mergeCommentary(row.text,from:address) == true,
-                          let entry = tool.commentary?.first, let summary = entry.toolCard else { continue }
-                    turn.commentary = (turn.commentary ?? []) + [entry]
+                          let entry = tool.commentary?.first, let summary = entry.toolCard else { return }
+                    if turn.commentary == nil { turn.commentary = [] }
+                    turn.commentary?.append(entry)
                     if let detail = row.detail, detail.ok, device?.active == true, device?.grantId == row.grantId,
                        let data = try? JSONEncoder().encode(detail),
                        let raw = mai_studio_command_card(summary,row.deviceId,row.grantId,row.session,row.turnId,
@@ -444,15 +455,15 @@ final class StudioInbox: ObservableObject {
                         turn.receivedCards?[row.itemId] = String(cString:raw)
                     }
                 } else {
-                    turn.commentary = (turn.commentary ?? []).filter { $0.itemId != row.itemId } +
-                        [Commentary(itemId:row.itemId,seq:Int(row.seq),pieces:nil,text:row.text,toolCard:nil)]
+                    if turn.commentary == nil { turn.commentary = [] }
+                    if turn.commentary?.contains(where: { $0.itemId == row.itemId }) == true {
+                        turn.commentary?.removeAll { $0.itemId == row.itemId }
+                    }
+                    turn.commentary?.append(Commentary(itemId:row.itemId,seq:Int(row.seq),pieces:nil,text:row.text,toolCard:nil))
                 }
-                turn.commentary?.sort { $0.seq < $1.seq }
                 if turn.stamps == nil { turn.stamps = [:] }
                 turn.stamps?[row.itemId] = Stamp(id:uuid,date:max(date,turn.date))
             }
-            if let index { result[address]?[index] = turn }
-            else { result[address,default:[]].append(turn) }
         }
         return result.mapValues { rows in
             // History dates have millisecond precision while local taps are
@@ -461,6 +472,7 @@ final class StudioInbox: ObservableObject {
             var ordered = rows.sorted { $0.date < $1.date }
             var lastInput: [String: Date] = [:]
             for index in ordered.indices.reversed() {
+                ordered[index].commentary?.sort { $0.seq < $1.seq }
                 let turn = ordered[index]
                 guard !turn.standalone, turn.archived != true, let job = turn.executionID else { continue }
                 if let last = lastInput[job], let date = turn.replyDate, date < last {
@@ -499,6 +511,9 @@ final class StudioInbox: ObservableObject {
     private var human = ""
     var send: (@MainActor (String, String, Data) async throws -> Void)?
 
+    // prepareRoom may create provisional titles before the next full snapshot.
+    // Only a committed directory (including empty rooms) changes the avatar.
+    private var directoryCounts: [String:Int] = [:]
     private var directoryVersions: [String:Int64] = [:]
     private var titleRefresh: Task<Void,Never>?
     var enqueue: (@MainActor (String, String, StudioSessionFrame, StudioFile?) async throws -> Int64)?
@@ -512,6 +527,7 @@ final class StudioInbox: ObservableObject {
     private struct Saved: Codable {
         var authorization: String?
         var titles: [String:String]
+        var directoryCount: Int?
         var turns: [Address:[Turn]]
         var unread: [Address:Int]
         var seen: [Address:Set<String>]
@@ -587,6 +603,7 @@ final class StudioInbox: ObservableObject {
         decoder.userInfo[StudioFile.storageKey] = root
         let saved = try decoder.decode(Saved.self, from: Data(contentsOf: url))
         authorizations[peer.id] = saved.authorization ?? authorizations[peer.id]
+        directoryCounts[peer.id] = saved.directoryCount
         sessions[peer.id] = saved.titles
         for (addr, rows) in saved.turns where addr.device == peer.id {
             turns[addr] = rows.map { original in
@@ -616,7 +633,8 @@ final class StudioInbox: ObservableObject {
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try root.setResourceValues(values)
-            let state = Saved(authorization: authorizations[id], titles: sessions[id] ?? [:], turns: turns.filter { $0.key.device == id },
+            let state = Saved(authorization: authorizations[id], titles: sessions[id] ?? [:],
+                              directoryCount: directoryCounts[id], turns: turns.filter { $0.key.device == id },
                               unread: mailUnread.filter { $0.key.device == id }, seen: seen.filter { $0.key.device == id },
                               drafts: drafts.filter { $0.key.device == id })
             let encoder = JSONEncoder()
@@ -650,6 +668,7 @@ final class StudioInbox: ObservableObject {
         titleRefresh?.cancel()
         titleRefresh = nil
         directoryVersions = [:]
+        directoryCounts = [:]
         authorizations = [:]
         drafts = [:]
         devices = []
@@ -682,6 +701,7 @@ final class StudioInbox: ObservableObject {
             sessions[old.id] = nil
             authorizations[old.id] = nil
             directoryVersions[old.id] = nil
+            directoryCounts[old.id] = nil
             turns = turns.filter { $0.key.device != old.id }
             drafts = drafts.filter { $0.key.device != old.id }
             seen = seen.filter { $0.key.device != old.id }
@@ -788,6 +808,7 @@ final class StudioInbox: ObservableObject {
         }
         directoryVersions[id] = entry.revision
         mailUnread = mailUnread.filter { $0.key.device != id || entry.titles[$0.key.session] != nil }
+        directoryCounts[id] = entry.titles.count
         sessions[id] = entry.titles
         errors[id] = nil
         save(id)
@@ -900,20 +921,14 @@ final class StudioInbox: ObservableObject {
 
     struct Friend: Identifiable {
         let device: StudioRoster.Device
-        let number: Int?
+        let sessionCount: Int
         var id: String { device.id }
     }
 
-    // Match Qt: group known computers by OS, then enumerate installation IDs.
-    // Editing a label or reordering the roster never changes the numbering.
+    // Match desktop ordering without deriving a badge from an installation's rank.
     var friends: [Friend] {
-        let groups = Dictionary(grouping: displayDevices, by: \.avatarPlatform)
-        return groups.keys.sorted().flatMap { key -> [Friend] in
-            let members = (groups[key] ?? []).sorted { $0.id < $1.id }
-            return members.enumerated().map { index, device in
-                Friend(device: device, number: members.count > 1 ? index + 1 : nil)
-            }
-        }
+        displayDevices.sorted { ($0.avatarPlatform, $0.id) < ($1.avatarPlatform, $1.id) }
+            .map { Friend(device: $0, sessionCount: directoryCounts[$0.id] ?? 0) }
     }
 
     // One authorized installation represents one managed friend. Names are
@@ -1120,6 +1135,7 @@ final class StudioInbox: ObservableObject {
             if frame.kind == "end" {
                 // 只有当前请求的完整目录可以撤下已删除会话和对应未读。
                 mailUnread = mailUnread.filter { $0.key.device != a.device || catalog.entries[$0.key.session] != nil }
+                directoryCounts[a.device] = catalog.entries.count
                 sessions[a.device] = catalog.entries
                 catalogs[a.device] = nil
             } else {

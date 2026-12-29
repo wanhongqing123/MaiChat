@@ -231,7 +231,43 @@ struct StudioInboxTest {
         }
     }
 
+    // An early desktop reply is a view of a future row, never a second
+    // execution or a reason to advance past the middle of the history.
+    static func recentDesktopReplay() throws {
+        let inbox = StudioInbox()
+        let source = StudioHistory.Source(deviceId:"pc", imUserId:"ms_host", grantId:"original",
+            deviceName:"Mac", platform:"mac", persistent:true)
+        func page(_ numbers: [Int], next: Int64, more: Bool) -> StudioHistory {
+            let rows = numbers.map { i in
+                StudioHistory.Row(deviceId:"pc", imUserId:"ms_host", grantId:"original", session:"room",
+                    turnId:"desktop-" + String(i), itemId:String(i), text:String(i), position:Int64(i+1),
+                    seq:1000001, created:Int64(i+1)*1000, expires:90000)
+            }
+            return .init(ownerId:"account", human:"phone", sources:[source], rows:rows, next:next, now:50000, more:more)
+        }
+        var pages = [page(Array(0..<20) + Array(33..<45), next:20, more:true),
+                     page(Array(20..<45), next:45, more:false)]
+        if let file = ProcessInfo.processInfo.environment["STUDIO_PREVIEW_SAMPLE"] {
+            pages = try JSONDecoder().decode([StudioHistory].self,from:Data(contentsOf:URL(fileURLWithPath:file)))
+        }
+        let first = pages[0]
+        inbox.openHistory(owner:first.ownerId,login:first.human)
+        try inbox.acceptHistory(first, after:0)
+        let address = try require(inbox.displayTurns.keys.first)
+        func replies() -> [(UUID,String,Date)] { (inbox.displayTurns[address] ?? []).flatMap { $0.publicReplies } }
+        let early = try require(replies().first { $0.1 == "44" })
+        precondition(inbox.historyCursor == first.next && inbox.unread[address] == 32)
+        inbox.reading(address)
+        inbox.reading(nil)
+        try inbox.acceptHistory(pages[1], after:first.next)
+        let all = replies()
+        precondition(all.count == 45 && Set(all.map { $0.1 }) == Set((0..<45).map(String.init)))
+        precondition(all.first { $0.1 == "44" }?.0 == early.0 && inbox.unread[address] == 13)
+        precondition(inbox.turns.isEmpty && inbox.friends.first?.sessionCount == 0)
+    }
+
     static func main() async throws {
+        try recentDesktopReplay()
         try standaloneImageHistory()
         try joinedActivity()
         try publicHistory()
@@ -257,13 +293,13 @@ struct StudioInboxTest {
         try inbox.install(StudioRoster(appId: "maistudio", ownerId: "account", human: "phone",
             devices: Array(peers.reversed()), mock: nil), owner: "account", login: "phone")
         precondition(peers.map { inbox.friendName($0, nickname: "小麦") } == names)
-        precondition(inbox.friends.map(\.number) == [1, 2])
+        precondition(inbox.friends.allSatisfy { $0.sessionCount == 0 })
         let pc = StudioRoster.Device(deviceId: "00", deviceName: "测试设备", platform: "windows",
                                     imUserId: "im-pc", expires: peers[0].expires)
         try inbox.install(.init(appId: "maistudio", ownerId: "account", human: "phone",
                                 devices: [pc] + peers, mock: nil), owner: "account", login: "phone")
         precondition(inbox.friends.map(\.id) == ["a", "b", "00"])
-        precondition(inbox.friends.map(\.number) == [1, 2, nil])
+        precondition(inbox.friends.allSatisfy { $0.sessionCount == 0 })
         try inbox.install(roster, owner: "account", login: "phone")
         var outgoing: [Frame] = []
         inbox.send = { login, peer, bytes in
@@ -287,7 +323,9 @@ struct StudioInboxTest {
             try reply(request, "session", "旧目录", "stale", key: "unrelated")
             try reply(request, "session", "测试", "s1")
             precondition(inbox.sessions[device.id] == nil)
+            precondition(inbox.friends.first { $0.id == device.id }?.sessionCount == 0)
             try reply(request, "end", "sessions", "catalog")
+            precondition(inbox.friends.first { $0.id == device.id }?.sessionCount == 1)
             precondition(inbox.sessions[device.id] == ["s1":"测试"])
         }
         let text = "第一行\n第二行 🇨🇳\n\n原样保留"
@@ -497,6 +535,7 @@ struct StudioInboxTest {
         directory.applyDirectory(entry, owner: "other")
         precondition(directory.devices.isEmpty)
         directory.applyDirectory(entry, owner: "fresh")
+        precondition(directory.friends.first?.sessionCount == 1)
         directory.applyDirectory(.init(deviceId: "a", imUserId: "im-a", deviceName: "Desk",
             platform: "mac", revision: 1, titles: ["s1":"stale"]), owner: "fresh")
         precondition(directory.sessions["a"]?["s1"] == "latest" && directory.devices.first?.active == false)
@@ -511,6 +550,7 @@ struct StudioInboxTest {
         let again = StudioInbox(storageRoot: root)
         again.openHistory(owner: "fresh", login: "phone")
         precondition(again.turns[a]?.first?.queuedUntil != nil)
+        precondition(again.friends.first?.sessionCount == 1)
         try again.install(.init(appId: "maistudio", ownerId: "fresh", human: "phone",
             devices: [viewerRoster.devices[0]], mock: nil), owner: "fresh", login: "phone")
         let delivered = Frame(ns: Frame.namespace,v: 1,id: "final",kind: "result",from:a,to:Frame.phone,
@@ -523,10 +563,16 @@ struct StudioInboxTest {
         let early = Frame.input(device: "a", session: roomId, text: "first")
         precondition(again.mirror(early, file: nil))
         precondition(again.displayTitle(early.to) == "工作站会话")
+        precondition(again.friends.first?.sessionCount == 1)
         again.applyDirectory(.init(deviceId: "a", imUserId: "im-a", deviceName: "Desk", platform: "mac",
             revision: 3, titles: [roomId:"New project"]), owner: "fresh")
         precondition(again.displayTitle(early.to) == "New project")
         precondition(again.turns[early.to]?.first?.id == early.id)
+        for (revision, titles) in [(4, ["s1":"", "s2":"new"]), (5, [:])] {
+            again.applyDirectory(.init(deviceId: "a", imUserId: "im-a", deviceName: "Desk", platform: "mac",
+                revision: Int64(revision), titles: titles), owner: "fresh")
+            precondition(again.friends.first { $0.id == "a" }?.sessionCount == titles.count)
+        }
         print("Studio inbox routing and wire checks passed")
     }
     static func require<T>(_ value: T?) throws -> T {

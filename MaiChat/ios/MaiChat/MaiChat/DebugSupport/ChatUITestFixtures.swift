@@ -580,7 +580,7 @@ struct VoiceHoldUITestRoot: View {
                 rows.append(RemoteIMMessage(fromUserID: "owner", toUserID: "peer", text: "",
                     voiceAttachment: .init(localFilePath: recording.fileURL.path, durationSeconds: recording.durationSeconds),
                     direction: .outgoing, status: .sent, createdAt: Date()))
-            }, submit: {}, changed: {}, photo: {}, file: {}, busy: false, hasAttachment: false)) { EmptyView() }
+            }, submit: {}, changed: {}, pickedMedia: { _, _ in }, file: {}, busy: false, hasAttachment: false)) { EmptyView() }
             .environmentObject(appState)
             .onAppear {
                 guard ProcessInfo.processInfo.arguments.contains("--voice-bubble-widths"), rows.count == 1 else { return }

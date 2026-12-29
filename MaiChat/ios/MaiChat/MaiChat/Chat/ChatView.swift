@@ -1308,7 +1308,7 @@ private struct ConversationListView: View {
             openStudio(item)
         } label: {
             HStack(spacing: 12) {
-                StudioDeviceAvatar(platform: item.device.avatarPlatform, number: item.number)
+                StudioDeviceAvatar(platform: item.device.avatarPlatform, sessionCount: item.sessionCount)
                     .frame(width: 42, height: 42)
                 ConversationLabels(title: item.title, date: item.date, unreadCount: item.unread) {
                     Text(verbatim: item.preview)
@@ -2404,7 +2404,8 @@ struct StudioComposerActions {
     let voice: (RemoteIMVoiceRecording) async -> Void
     let submit: () -> Void
     let changed: () -> Void
-    let photo: () -> Void
+    let pickedMedia: (PhotosPickerItem, StudioRoster.Device) async throws -> Void
+    var mediaDevice: StudioRoster.Device? = nil
     let file: () -> Void
     let busy: Bool
     let hasAttachment: Bool
@@ -2832,6 +2833,7 @@ private struct WindowFrameActionButton: UIViewRepresentable {
 // ordinary IM and in either entry to a workstation conversation.
 struct ConversationPageHeader<Trailing: View>: View {
     let title: String
+    var studioSessionID: String? = nil
     let back: () -> Void
     @ViewBuilder let trailing: Trailing
 
@@ -2845,13 +2847,24 @@ struct ConversationPageHeader<Trailing: View>: View {
             .buttonStyle(.plain)
             .foregroundStyle(AppNavigationIconStyle.gradient)
             .accessibilityLabel("返回会话列表")
-            Text(verbatim: title)
-                .font(AppTypography.body.weight(.semibold))
-                .foregroundStyle(AppAppearance.text)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .accessibilityIdentifier("im-conversation-title")
+            // Keep the session mark and truncated title centered as one unit.
+            HStack(spacing: 6) {
+                if let studioSessionID {
+                    StudioSessionIcon(sessionID: studioSessionID, size: 22)
+                        .fixedSize()
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityAddTraits(.isImage)
+                        .accessibilityLabel("MaiStudio 会话")
+                        .accessibilityIdentifier("studio-title-icon")
+                }
+                Text(verbatim: title)
+                    .font(AppTypography.body.weight(.semibold))
+                    .foregroundStyle(AppAppearance.text)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .accessibilityIdentifier("im-conversation-title")
+            }
+            .frame(maxWidth: .infinity, alignment: .center)
             trailing
         }
         .padding(.horizontal, 10)
@@ -5517,6 +5530,8 @@ private struct ComposerView: View {
     @State private var isPhotoPickerPresented = false
     @State private var isFileImporterPresented = false
     @State private var selectedMediaItems: [PhotosPickerItem] = []
+    @State private var pickerIdentity = ""
+    @State private var pickerDevice: StudioRoster.Device?
     @State private var keyboardVisibleHeight = UIScreen.main.bounds.height
 
     var body: some View {
@@ -5546,8 +5561,7 @@ private struct ComposerView: View {
                     canSendVoice: canRecordVoice,
                     openLibrary: {
                         isAttachmentPanelPresented = false
-                        if let studio { studio.photo() }
-                        else { Task { await openPhotoPicker() } }
+                        Task { await openPhotoPicker() }
                     },
                     openCamera: {
                         isAttachmentPanelPresented = false
@@ -5578,6 +5592,7 @@ private struct ComposerView: View {
             maxSelectionCount: 20,
             selectionBehavior: .ordered,
             matching: .any(of: [.images, .videos]),
+            preferredItemEncoding: studio == nil ? .automatic : .compatible,
             photoLibrary: .shared()
         )
         .fullScreenCover(isPresented: $isCameraPresented, onDismiss: dispatchCapture) {
@@ -5631,6 +5646,14 @@ private struct ComposerView: View {
     }
 
     private func openPhotoPicker() async {
+        pickerIdentity = appState.remoteDiagnosticsIdentity
+        pickerDevice = studio?.mediaDevice
+        // Studio needs only the items explicitly granted by the system picker.
+        if let studio {
+            guard !studio.busy, !studio.hasAttachment else { return }
+            isPhotoPickerPresented = true
+            return
+        }
         guard appState.canSendImage || appState.canSendVideo else { return }
         guard await requestPhotoLibraryPermission() else {
             appState.errorMessage = "没有相册权限，请在系统设置中允许访问照片"
@@ -5762,14 +5785,21 @@ private struct ComposerView: View {
     }
 
     private func sendSelectedMedia(_ items: [PhotosPickerItem]) async {
-        let identity = appState.remoteDiagnosticsIdentity
-        defer { selectedMediaItems = [] }
+        let identity = pickerIdentity
+        defer { selectedMediaItems = []; pickerDevice = nil }
+        var studioFailure: String?
         var sentCount = 0
         var failedReadCount = 0
 
         for item in items {
+            guard appState.remoteDiagnosticsIdentity == identity, !Task.isCancelled else { return }
             do {
-                if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
+                // One ordered batch, with a destination-specific importer. A failed
+                // workstation upload must never fall through to the selected IM peer.
+                if let studio {
+                    guard let device = pickerDevice else { return }
+                    try await studio.pickedMedia(item, device)
+                } else if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
                     let video = try await preparePickedVideo(item)
                     guard appState.remoteDiagnosticsIdentity == identity, !Task.isCancelled else { return }
                     await appState.sendVideoFile(video, to: peerUserID)
@@ -5786,12 +5816,20 @@ private struct ComposerView: View {
                     await appState.sendImageFile(imageFile, to: peerUserID)
                 }
                 sentCount += 1
+            } catch is CancellationError where studio != nil {
+                if appState.remoteDiagnosticsIdentity == identity, !Task.isCancelled {
+                    appState.showTransientError("工作站连接已变化，已停止发送。")
+                }
+                return
             } catch {
+                if studio != nil { studioFailure = error.localizedDescription }
                 failedReadCount += 1
             }
         }
 
-        if failedReadCount > 0 {
+        if let studioFailure {
+            appState.showTransientError("有 \(failedReadCount) 项未发送。\(studioFailure)")
+        } else if failedReadCount > 0 {
             appState.errorMessage = sentCount > 0
                 ? "已发送 \(sentCount) 项，另有 \(failedReadCount) 项读取失败"
                 : "所选照片或视频读取失败"
