@@ -1,5 +1,5 @@
 // Both kinds of owner history share one cursor and retention policy. Desktop
-// turns are text-only. Chat turns require the exact accepted owner input.
+// turns allow text and explicit FC1 cards. Chat turns require the exact accepted owner input.
 // Neither projection is an executable frame or a delivery acknowledgement.
 'use strict';
 const {createHash,randomUUID}=require('node:crypto');
@@ -7,6 +7,29 @@ const {historyLifetime}=require('./maiim-delivery');
 const {matchesStudio}=require('./maiim-conversation');
 const desktop=/^desktop-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const only=(obj,keys)=>Object.keys(obj).every(key=>keys.includes(key));
+// FC1 paths are display labels only. Never open them on the server, accept
+// absolute paths, or let an input smuggle snapshot bytes into live progress.
+function relative(path) {
+  return typeof path==='string' && path.isWellFormed() && Buffer.byteLength(path)<=1024 &&
+    !/[\\:\p{Cc}\u2028\u2029]/u.test(path) && path.split('/').every(s=>s.trim() && s!=='.' && s!=='..');
+}
+function validChange(p) {
+  const f=p.file;
+  return p.tool==='fileChange' && /^[a-f0-9]{64}$/.test(p.id) &&
+    only(p,['id','kind','tool','state','created','file']) && f &&
+    only(f,['path','action','additions','deletions','oldPath']) && relative(f.path) &&
+    (f.oldPath===undefined || relative(f.oldPath)) &&
+    ['add','update','delete','rename'].includes(f.action) &&
+    [f.additions,f.deletions].every(n=>Number.isSafeInteger(n) && n>=0);
+}
+// Even when the optional conversation header is absent, malformed FC1 must
+// not fall through to the old opaque progress forwarding path.
+function claimsChange(frame) {
+  if (frame.kind!=='progress') return false;
+  let step;
+  try { step=JSON.parse(frame.text); } catch { return false; }
+  return Array.isArray(step?.parts) && step.parts.some(p=>p?.file!==undefined);
+}
 function paragraph(frame,key,chat=false) {
   const {from,to,kind,id,replyTo,text}=frame;
   if ((!chat && !desktop.test(replyTo)) || to.device!=='owner' || to.session!=='inbox' ||
@@ -25,7 +48,9 @@ function paragraph(frame,key,chat=false) {
     ['messageVersion','id','sessionId','turnId','seq','created','completed','active','role','parts','fragment'])) return;
   const part=step.parts?.[0];
   if ([step.created,step.completed,part?.created].some(v=>v!==undefined && !Number.isSafeInteger(v))) return;
-  if (chat && part?.kind==='tool' && key(part.tool)) {
+  if (part?.kind==='tool' && key(part.tool)) {
+    const change=part.file!==undefined;
+    if (change ? !validChange(part) : !chat) return;
     const header={ns:'mai.conversation',v:1,kind:'tool',id:step.id,sessionId:from.session,
       turnId:replyTo,seq:step.seq,state:part.state};
     if (!matchesStudio({...frame,conversation:header})) return;
@@ -33,9 +58,10 @@ function paragraph(frame,key,chat=false) {
     // a separately authorized detail response, never arbitrary tool JSON.
     const {kind,id,tool,state,created,durationMs,exitCode}=part;
     const summary={kind,id,tool,state};
+    if (change) summary.file=part.file;
     for (const [name,value] of Object.entries({created,durationMs,exitCode}))
       if (Number.isFinite(value)) summary[name]=value;
-    return {item:id,seq:step.seq,index:1,count:1,kind:'tool',text:JSON.stringify({...step,parts:[summary]})};
+    return {item:id,seq:step.seq,index:1,count:1,kind:'tool',change,state,text:JSON.stringify({...step,parts:[summary]})};
   }
   if (part?.kind!=='text' || !only(part,['kind','id','text','created']) ||
       typeof part.text!=='string' || !part.text || part.text.includes('\0')) return;
@@ -104,12 +130,29 @@ function publicHistory(db,now) {
   const metadata=db.prepare('SELECT metadata FROM studio_files WHERE owner=? AND id=? AND expires>?');
   const extend=db.prepare('UPDATE studio_files SET expires=? WHERE owner=? AND id=?');
   const tool=" WHERE "+scope+" AND kind='tool' AND item=? AND expires>?";
-  const cached=db.prepare('SELECT detail FROM studio_public'+tool);
-  const cache=db.prepare("UPDATE studio_public SET detail=?"+tool+" AND detail IS NULL AND json_extract(body,'$.parts[0].tool')='commandExecution'");
-  function command(account,q,value) {
+  // A live read can race the archive request. The first verified snapshot
+  // wins, and the recorded summary fixes which reply schema can be stored.
+  const cached=db.prepare('SELECT body,detail FROM studio_public'+tool);
+  const cache=db.prepare('UPDATE studio_public SET detail=?'+tool+' AND detail IS NULL');
+  function snapshot(account,q,value) {
     const args=[account,q.device,q.grant,q.session,q.turn,q.item,now()];
-    if (value) cache.run(JSON.stringify(value),...args);
-    else return JSON.parse(cached.get(...args)?.detail||'null');
+    const row=cached.get(...args);
+    if (!row) return;
+    const part=JSON.parse(row.body).parts[0];
+    const change=part.tool==='fileChange' && !!part.file;
+    // A declined or unsuccessful card describes intent only. Keep this
+    // distinct from a missing record, which legacy command reads can have.
+    if (change && part.state!=='completed') return {denied:true};
+    if (!change && part.tool!=='commandExecution') return;
+    if (value && !row.detail && change===(value.content!==undefined)) {
+      const encoded=JSON.stringify(value);
+      if (cache.run(encoded,...args).changes) row.detail=encoded;
+    }
+    return {change,detail:row.detail && JSON.parse(row.detail)};
+  }
+  function hasInput(who,frame) {
+    const root=input.get(who.account,who.device,who.grant_id,frame.from.session,frame.replyTo,now());
+    return !!root && root.im===who.sender;
   }
   function priorInput(account,frame,payload) {
     if (frame.kind!=='input') return;
@@ -215,6 +258,6 @@ function publicHistory(db,now) {
     }
     return {ownerId:who.account,human:who.human,sources,rows,next,more:pending.length>0 && next<pending.at(-1).n,now:time};
   }
-  return {append,read,record,file,readable,priorInput,priorImage,command,takeDesktopFinal,cleanup:()=>sweep.run(now())};
+  return {append,read,record,file,readable,priorInput,priorImage,snapshot,hasInput,takeDesktopFinal,cleanup:()=>sweep.run(now())};
 }
-module.exports={paragraph,publicHistory};
+module.exports={paragraph,claimsChange,publicHistory};

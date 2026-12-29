@@ -1,11 +1,11 @@
-// Details belong only to previously accepted command summaries. A cached
-// response still requires the same live grant as a workstation request.
+// A file snapshot needs its accepted FC1 summary. Do not infer the schema
+// from client-supplied fields. Both kinds of detail require a live grant.
 'use strict';
 const {randomUUID}=require('node:crypto');
 
 function studioDetails({authorize,json,now,history,wake}) {
   const pending=new Map();
-  // Only newly accepted chat command summaries can request an archive copy.
+  // Only newly accepted command summaries and FC1 cards request an archive copy.
   // Do not backfill old tasks. This is the same bounded, read-only lookup
   // used by the phone. It never enters the execution queue.
   const captures=new Map();
@@ -27,17 +27,20 @@ function studioDetails({authorize,json,now,history,wake}) {
     const {device,grant,session,turn,item}=body;
     const query={device,grant,session,turn,item};
     if (![device,grant,session,turn,item].every(valid) || !/^[0-9a-f]{64}$/.test(item)) return fail(400);
-    // Workstation-originated public text never had a user input or tool grant.
-    if (turn.startsWith('desktop-') || !match(owner,query)) return fail(403);
-    const saved=history?.command(owner.account,query);
-    if (saved) return json(200,{ok:true,...query,...saved});
+    if (!match(owner,query)) return fail(403);
+    const saved=history.snapshot(owner.account,query);
+    const change=saved?.change===true;
+    // Desktop text and generic tools never authorize a detail request.
+    // Older live chat command lookups can still lack a history row.
+    if (saved?.denied || (turn.startsWith('desktop-') && !change)) return fail(403);
+    if (saved?.detail) return json(200,{ok:true,...query,...saved.detail});
     if (pending.size>=128 || [...pending.values()].filter(p=>p.account===owner.account).length>=6) return fail(429);
     const key=identity(owner.account,query);
     captures.delete(key);
     const requestId=randomUUID();
     const result=await new Promise(resolve=>{
       const timer=setTimeout(()=>{pending.delete(requestId);resolve(undefined);},8000);
-      pending.set(requestId,{account:owner.account,query,finish(value){
+      pending.set(requestId,{account:owner.account,query,change,finish(value){
         clearTimeout(timer);pending.delete(requestId);resolve(value);
       }});
       wake?.(owner.account,grant);
@@ -49,7 +52,11 @@ function studioDetails({authorize,json,now,history,wake}) {
     if (!match(current,query) || current.account!==owner.account || current.receiver!==owner.receiver) return fail(409);
     const reply={ok:true,...query,...result};
     if (Buffer.byteLength(JSON.stringify(reply))>32768) return fail(413);
-    history?.command(owner.account,query,result);
+    const stored=history.snapshot(owner.account,query,result);
+    if (change) {
+      if (!stored?.change || !stored.detail) return fail(409);
+      return json(200,{ok:true,...query,...stored.detail});
+    }
     return json(200,reply);
   }
   function next(machine) {
@@ -63,14 +70,19 @@ function studioDetails({authorize,json,now,history,wake}) {
       if (row.until<=now()) { captures.delete(key); continue; }
       if (!same(machine,row)) continue;
       captures.delete(key);
+      const saved=history.snapshot(row.account,row.query);
+      if (!saved || saved.denied || saved.detail) continue;
       const requestId=randomUUID();
-      const timeout=setTimeout(()=>pending.delete(requestId),8000);
+      const timeout=setTimeout(()=>{
+        pending.delete(requestId);
+        wakeNext(machine);
+      },8000);
       timeout.unref();
-      pending.set(requestId,{...row,archive:true,sent:true,finish(value) {
+      pending.set(requestId,{...row,change:saved.change,archive:true,sent:true,finish(value) {
         clearTimeout(timeout);
         pending.delete(requestId);
         if (value && Buffer.byteLength(JSON.stringify({ok:true,...row.query,...value}))<=32768)
-          history.command(row.account,row.query,value);
+          history.snapshot(row.account,row.query,value);
       }});
       return {requestId,...row.query};
     }
@@ -79,17 +91,28 @@ function studioDetails({authorize,json,now,history,wake}) {
     const row=pending.get(body.requestId);
     if (!row || !row.sent || !same(machine,row)) return fail(403);
     if (body.detail===null) row.finish(null);
-    else {
+    else if (row.change) {
+      const {content,truncated}=body.detail || {};
+      // Leave space for routing keys inside the 32 KiB detail envelope.
+      // Store the original UTF-8 text, never a command or a filesystem path.
+      if (typeof content!=='string' || !content.isWellFormed() || typeof truncated!=='boolean' ||
+          Object.keys(body.detail).length!==2) return fail(400);
+      if (Buffer.byteLength(JSON.stringify(body.detail))>30000) return fail(413);
+      row.finish({content,truncated});
+    } else {
       const {command,output,truncated}=body.detail || {};
-      if (typeof command!=='string' || !command.trim() || typeof output!=='string' ||
+      if (body.detail?.content!==undefined || typeof command!=='string' || !command.trim() || typeof output!=='string' ||
           typeof truncated!=='boolean') return fail(400);
       row.finish({command,output,truncated});
     }
-    // The last poll may have coalesced several requests. Unblock the
-    // next one without requiring a permanent HTTP timer.
+    wakeNext(machine);
+    return json(200,{ok:true});
+  }
+  function wakeNext(machine) {
+    // One poll can coalesce multiple file hints. Release the next read
+    // even if the previous archive attempt timed out without a reply.
     if ([...pending.values()].some(p=>!p.sent && same(machine,p)) ||
         [...captures.values()].some(p=>same(machine,p))) wake?.(machine.account,machine.grant_id);
-    return json(200,{ok:true});
   }
   return {read,next,reply,capture};
 }

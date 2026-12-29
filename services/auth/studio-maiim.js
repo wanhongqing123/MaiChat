@@ -3,7 +3,7 @@
 'use strict';
 const logs=require('./maiim-diagnostics');
 const {randomUUID,createHash}=require('node:crypto');
-const {paragraph,publicHistory}=require('./studio-public');
+const {paragraph,claimsChange,publicHistory}=require('./studio-public');
 const {matchesStudio}=require('./maiim-conversation');
 const {installDelivery,deliveryQueue}=require('./maiim-delivery');
 const key=value=>typeof value==='string' && /^[A-Za-z0-9_:@.-]{1,96}$/.test(value) &&
@@ -118,7 +118,7 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory,diagnostic
           !who.history_sources?.some(d=>d.device_id===device && d.grant_id===grant && d.im_user_id===sender))
         continue;
       const part=paragraph(frame,key);
-      if (part && history.append({account:who.account,device,grant_id:grant,sender},frame,part,
+      if (part && !part.change && history.append({account:who.account,device,grant_id:grant,sender},frame,part,
           JSON.stringify(JSON.parse(row.payload),wireOrder),row.created,row.receipt)) moved.run(row.receipt);
     }
   });
@@ -143,17 +143,30 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory,diagnostic
     const {attachment,file_id:fileId,target_grant:expected}=body;
     const prior=mail.get(owner,stream(device),frame.id);
     const payload=JSON.stringify({sender,frame,attachment,file_id:fileId,source_grant:who.grant_id},wireOrder);
-    if (frame.replyTo?.startsWith('desktop-')) {
+    const desktop=frame.replyTo?.startsWith('desktop-');
+    // File cards share the desktop history writer, including the no-replay
+    // receipt. Only cards attached to a real owner input also enter live mail.
+    if (desktop || claimsChange(frame)) {
+      const part=paragraph(frame,key,!desktop);
+      if (!part || (!desktop && !part.change)) return invalid();
       const source=destination(who,device);
       if (!who.grant_id || source?.grant_id!==who.grant_id || source.im_user_id!==sender || who.expires<=now())
         return reject('source_grant_changed',forbidden());
+      if (!desktop && !history.hasInput(who,frame)) return forbidden();
       if (expected!==undefined) return reject('unexpected_target_grant',conflict());
       if (prior) return JSON.stringify(JSON.parse(prior.payload),wireOrder)===payload ?
         ok({id:prior.receipt}):reject('pending_id_conflict',conflict());
       const ticket=randomUUID();
-      const id=history.append(who,frame,paragraph(frame,key),payload,now(),ticket,event);
+      const id=history.append(who,frame,part,payload,now(),ticket,event);
       if (!id) return conflict();
       event.reason=id===ticket?'history_saved':'history_replay';
+      if (part.change && id===ticket) {
+        if (!desktop) queue.publish({account:owner,viewer:'owner',room:stream(device),message:frame.id,
+          payload,receipt:ticket,expires:Math.min(who.expires,now()+3600000)});
+        if (part.state==='completed')
+          details.capture(owner,{device,grant:who.grant_id,session:frame.from.session,turn:frame.replyTo,item:part.item});
+      }
+      if (!desktop) return ok({id});
       // A desktop reply only has an account history row. Reserve a separate
       // opaque wake-up, never a second owner delivery or executable frame.
       const ready=id===ticket && history.takeDesktopFinal(who,frame);

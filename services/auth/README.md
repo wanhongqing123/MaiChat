@@ -522,6 +522,19 @@ Qt、Android 和 iOS 以 `presence.maiim_version=1` 和 `maiim_actions=1` 声明
 
 这项检查约束声明的应用事件。基础会话行没有声明事件头时仍按同账号接口的字段检查，不根据连接成功判断对端是否支持完整的公开步骤。部署 `session-sync-service.js` 和 `studio-maiim.js` 时需同时带上 `maiim-conversation.js`。在本目录执行 `node --test maiim-live.test.js studio.test.js` 可验证两条路径。
 
+### 工作站文件变更卡片（FC1）
+
+每个文件对应一个 `maistudio.session` v1 的 `progress` 步骤，使用 `messageVersion:1`，只含一个 `kind:"tool"`、`tool:"fileChange"` 的部件。步骤和部件共用 64 位小写十六进制 ID。部件的 `file` 只包含以下摘要。
+
+- `path` 和可选的 `oldPath` 是项目相对路径，以斜线分隔，单个路径最多 1024 个 UTF-8 字节。禁止空段、点段、上级目录、反斜线、冒号和控制字符。路径仅作展示，不能作为读取依据。
+- `action` 可取 `add`、`delete`、`update` 或 `rename`。`additions` 和 `deletions` 均为非负安全整数。
+
+手机任务须匹配同账号、设备、授权和会话下已接收的输入，卡片同时进入实时队列和历史。工作站直接发起的 `desktop-<uuid>` 轮次沿用桌面文字的历史通道。各端用 `history` 携带 `chat_version:1` 和 `after` 增量读取。重复发送同一帧复用收据。历史保留期限与同轮文字相同。
+
+仅 `state:"completed"` 的卡片触发预取。工作站以 `poll` 携带 `detail_version:1` 领取只读请求，以 `detail-reply` 返回 `detail:{content,truncated}`，其 JSON 编码最多 30000 个 UTF-8 字节。`content` 是新增或删除文件的原文，修改或重命名时为 unified diff。`truncated` 表示是否有截断。缺失时回复 `detail:null`，不存空值，允许重试。
+
+查询 `detail` 使用 `device/grant/session/turn/item`，服务端检查当前授权及已登记的卡片。首份有效快照写入历史行，历史中的 `detail` 与单项查询都包含 `ok:true`、五个定位字段、正文和截断标记。历史同步可能早于归档完成，展开时可按原键单独查询。命令的 `command/output`、未携带 `file` 的旧工具及普通 IM 文件维持原流程。
+
 ### 按登录设备投递消息和补收离线记录
 
 客户端通过 `presence` 协商 `maiim_sync=1` 和 `maiim_local=1`。保留目录、心跳和账号鉴权。

@@ -649,6 +649,84 @@ test('desktop public replies keep original source across expiry, renewal, replay
   assert.equal((await read(again)).rows.length,0);
 });
 
+// Exercise the same FC1 record via the owner inbox and the desktop-only route.
+// A later owner session can open the accepted snapshot without rerunning a task.
+for (const desktop of [false,true]) test('file change archive, replay and grant scope, desktop='+desktop,async t=>{
+  const {api,host,phone,pair,login,advance}=await publicFixture(t);
+  const owner={device:'owner',session:'inbox'},room={device:host.device_id,session:'room'};
+  const turn=desktop?'desktop-'+randomUUID():'phone-input';
+  const id='f'.repeat(64);
+  const file={path:'App/Login.swift',action:'update',additions:3,deletions:1};
+  const step={messageVersion:1,id,sessionId:room.session,turnId:turn,role:'assistant',seq:1,active:false,
+    created:0,completed:0,parts:[{kind:'tool',id,tool:'fileChange',state:'completed',created:0,file}]};
+  const frame={ns:'maistudio.session',v:1,id:'change',kind:'progress',replyTo:turn,
+    from:room,to:owner,text:JSON.stringify(step)};
+  const send=f=>api(host.im.token,'send',{frame:f});
+  const target={device:host.device_id,grant:host.im.grant_id,session:'room',turn,item:id};
+  const rows=async token=>(await api(token,'history',{chat_version:1})).body.rows;
+  const poll=async()=>(await api(host.im.token,'poll',{detail_version:1})).body.detail_request;
+  const reply=(req,detail)=>api(host.im.token,'detail-reply',{requestId:req.requestId,detail});
+  if (!desktop) {
+    assert.equal((await send(frame)).statusCode,403);
+    const input={ns:frame.ns,v:1,id:turn,kind:'input',text:'fix',from:owner,to:room};
+    assert.equal((await api(phone,'send',{frame:input})).statusCode,200);
+  } else {
+    assert.equal((await api(phone,'detail',target)).statusCode,403);
+  }
+  const changed=patch=>({...frame,text:JSON.stringify({...step,parts:[{...step.parts[0],...patch}]})});
+  for (const patch of [{content:'private'},{command:'private'},{tool:'commandExecution'},{state:'running'},
+    {file:{...file,other:1}},{file:{...file,additions:-1}},{file:{...file,deletions:0.5}},
+    {file:{...file,action:'other'}},{file:{...file,oldPath:'../x'}},
+    ...['','/root','../secret','C:/secret','a/./b','a\\b','a//b','a\0b','a'.repeat(1025)].map(path=>({file:{...file,path}}))])
+    assert.equal((await send(changed(patch))).statusCode,400,JSON.stringify(patch));
+  assert.equal(await poll(),undefined);
+  const accepted=await send(frame);
+  assert.equal(accepted.statusCode,200);
+  assert.equal((await send(frame)).body.id,accepted.body.id);
+  assert.equal((await send(changed({file:{...file,path:'different'}}))).statusCode,409);
+  const live=(await api(phone,'poll')).body.messages.filter(m=>m.frame.kind==='progress');
+  assert.equal(live.length,desktop?0:1);
+  if (!desktop) assert.deepEqual(JSON.parse(live[0].frame.text),step);
+  assert.deepEqual((await api(phone,'history')).body.rows,[]);
+  const card=(await rows(phone)).at(-1);
+  assert.equal(card.kind,'tool');
+  assert.deepEqual(JSON.parse(card.text),step);
+  assert.equal(card.detail,undefined);
+  const request=await poll();
+  assert.deepEqual({...request,requestId:undefined},{...target,requestId:undefined});
+  const value={content:'@@ -1 +1 @@\n-old\n+new\n',truncated:false};
+  for (const invalid of [{command:'cmd',output:'text',truncated:false},{...value,command:'cmd'},
+      {...value,truncated:0},{...value,content:'a'.repeat(32768)}])
+    assert.ok([400,413].includes((await reply(request,invalid)).statusCode));
+  assert.equal((await reply(request,value)).statusCode,200);
+  assert.equal(await poll(),undefined);
+  advance(90000);
+  const sibling=await login();
+  const expected={ok:true,...target,...value};
+  assert.deepEqual((await api(sibling,'detail',target)).body,expected);
+  assert.deepEqual((await rows(sibling)).at(-1).detail,expected);
+  // Terminal failures stay visible, but neither background capture nor a
+  // direct read may ask the workstation to disclose their contents.
+  let seq=1;
+  for (const state of ['declined','error','unknown','canceled']) {
+    const item=String(++seq).repeat(64);
+    const part={...step.parts[0],state,id:item};
+    const body={...step,id:item,seq,parts:[part]};
+    const before=(await api(sibling,'history',{chat_version:1})).body.next;
+    assert.equal((await send({...frame,id:'card'+seq,text:JSON.stringify(body)})).statusCode,200);
+    const delta=(await api(sibling,'history',{chat_version:1,after:before})).body.rows;
+    assert.equal(delta.length,1);
+    assert.deepEqual(JSON.parse(delta[0].text),body);
+    assert.equal(delta[0].detail,undefined);
+    assert.equal(await poll(),undefined);
+    assert.equal((await api(sibling,'detail',{...target,item})).statusCode,403);
+  }
+  assert.equal((await api(await login('13900000002'),'detail',target)).statusCode,403);
+  await pair(sibling);
+  assert.deepEqual(await rows(sibling),[]);
+  assert.equal((await api(sibling,'detail',target)).statusCode,403);
+});
+
 test('desktop public history requires positive expiry evidence, rejects extra data and expires in seven days',async t=>{
   const {db,api,phone,host,advance,login,call,binding}=await publicFixture(t);
   const {packets}=publicFrames();
