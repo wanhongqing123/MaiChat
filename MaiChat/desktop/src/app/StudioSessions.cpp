@@ -3,6 +3,7 @@
 #include "../../../SessionIM/MaiStudioConversation.h"
 #include "../../../Conversation/MaiRemoteEvent.h"
 #include "app/StudioSessions.h"
+#include "markdown/MarkdownDocument.h"
 #include "model/MessageOrder.h"
 #include <QCryptographicHash>
 #include <QDir>
@@ -47,7 +48,7 @@ QString previewText(const QJsonObject& row) {
     if (voiceDuration(file)) return QObject::tr("[语音]");
     if (file["kind"] == "image") return QObject::tr("[图片]");
     if (!file.isEmpty()) return QObject::tr("[文件] ") + file["name"].toString();
-    return row["text"].toString().left(160).simplified();
+    return MarkdownDocument::preview(row["text"].toString());
 }
 
 // Input IDs bind steps to their request for storage and deduplication.
@@ -59,7 +60,7 @@ struct StudioLine {
 
     bool operator<(const StudioLine& other) const { return order < other.order; }
     QString preview() const {
-        return step.isEmpty() ? previewText(row) : step["text"].toString().simplified().left(160);
+        return step.isEmpty() ? previewText(row) : MarkdownDocument::preview(step["text"].toString());
     }
 };
 

@@ -147,6 +147,8 @@ public:
     // 解析。方言和原来那条路保持一致（GFM：表格、删除线、任务列表、自动链接），
     // 否则同一段文字在 agent 和 IM 里会渲染成两样。
     static MarkdownDocument parse(const QString& markdown);
+    // Shared single-line text for conversation lists and OS notifications.
+    static QString preview(const QString& markdown, int limit = 160);
 
     // 渲染首屏的纯数据前缀：保留完整解析后的样式、引用和链接，避免截原文重解析改变语义。
     // 字符预算也计空结构节点，另封顶 512 个树节点；只改返回副本，source() 仍为原文。

@@ -1,6 +1,7 @@
 // 文件作用：桌面端界面使用的数据模型；MessageNotification 负责系统消息通知的生成与清理，本文件给出其实现。
 // 实现边界：与 MessageNotification 的公开声明配套，调用方通过相应接口进入。
 #include "model/MessageNotification.h"
+#include "markdown/MarkdownDocument.h"
 
 #include <QSettings>
 
@@ -25,12 +26,6 @@ bool looksLikePlaceholderText(const QString& text) {
         || text.startsWith(QStringLiteral("[文件消息] "))
         || text.startsWith(QStringLiteral("[视频消息] "))
         || text.startsWith(QStringLiteral("[语音消息] "));
-}
-
-QString truncated(const QString& text) {
-    const QString clean = text.simplified();
-    if (clean.size() <= kPreviewLimit) return clean;
-    return clean.left(kPreviewLimit) + QStringLiteral("…");
 }
 
 }  // namespace
@@ -86,16 +81,14 @@ QString title(const QString& displayName, const QString& peerId) {
 }
 
 QString preview(const RemoteIMMessage& message) {
-    const QString text = message.text.trimmed();
+    const QString& text = message.text;
     const QString placeholder = attachmentPlaceholder(message);
 
-    if (!placeholder.isEmpty()) {
-        // 有配文就用配文，并在前面标出附件类型——只看见一句话不知道还带了张图。
-        if (text.isEmpty() || looksLikePlaceholderText(text)) return placeholder;
-        return placeholder + QLatin1Char(' ') + truncated(text);
-    }
-    if (text.isEmpty()) return QStringLiteral("[新消息]");
-    return truncated(text);
+    // Never send an SDK attachment path to the Markdown parser or notification.
+    if (!placeholder.isEmpty() && (text.isEmpty() || looksLikePlaceholderText(text.trimmed()))) return placeholder;
+    const QString body = MarkdownDocument::preview(text, kPreviewLimit);
+    if (!placeholder.isEmpty()) return body.isEmpty() ? placeholder : placeholder + QLatin1Char(' ') + body;
+    return body.isEmpty() ? QStringLiteral("[新消息]") : body;
 }
 
 }  // namespace MessageNotification

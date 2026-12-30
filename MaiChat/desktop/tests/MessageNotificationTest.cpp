@@ -34,6 +34,7 @@ private slots:
     void previewNeverLeaksLocalFilePaths();
     void previewUsesCaptionWhenTheAttachmentHasOne();
     void previewDropsInternalPlaceholderText();
+    void markdownIsRenderedBeforeTruncation();
     void longTextIsTruncated();
     void deliveryTrackerSuppressesStartupBacklog();
     void deliveryTrackerShowsOnlyOnceUntilConversationIsViewed();
@@ -73,6 +74,17 @@ void MessageNotificationTest::previewDropsInternalPlaceholderText() {
     // 拿它当预览等于把内部实现摆到通知栏里。
     QCOMPARE(MessageNotification::preview(imageMessage(QStringLiteral("[图片消息] a.png"))),
              QStringLiteral("[图片]"));
+}
+
+void MessageNotificationTest::markdownIsRenderedBeforeTruncation() {
+    const QString source = "查完了。**没有匹配**，查看[报告](https://example.invalid/private)和 `file_name`";
+    const auto message = textMessage(source);
+    QCOMPARE(MessageNotification::preview(message), QString("查完了。没有匹配，查看报告和 file_name"));
+    QCOMPARE(message.text, source);
+    QCOMPARE(MessageNotification::preview(imageMessage("**截图** 和 `a_b`")), QString("[图片] 截图 和 a_b"));
+    const QString longText(MessageNotification::kPreviewLimit, QChar(0x6587));
+    QCOMPARE(MessageNotification::preview(textMessage("**" + longText + "结束**")), longText + "…");
+    QCOMPARE(MessageNotification::preview(textMessage("a_b_c 2 * 3")), QString("a_b_c 2 * 3"));
 }
 
 void MessageNotificationTest::longTextIsTruncated() {

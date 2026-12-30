@@ -3,6 +3,8 @@
 // 直接依赖：md4c.h；实现与这些接口协作。
 #include "markdown/MarkdownDocument.h"
 
+#include "markdown/PreviewText.h"
+#include <QCache>
 #include <QByteArray>
 #include <QRegularExpression>
 
@@ -897,6 +899,18 @@ QString markdownCalloutTitle(MarkdownCallout callout) {
             break;
     }
     return QString();
+}
+
+QString MarkdownDocument::preview(const QString& markdown, int limit) {
+    // Parse before clipping so emphasis and link destinations spanning the
+    // visible limit do not leak. Bound parsing and keep caches thread-local.
+    static thread_local QCache<QString, QString> cache(2 * 1024 * 1024);
+    QString input = markdown.left(8192);
+    if (!input.isEmpty() && QChar(input.back()).isHighSurrogate()) input.chop(1);
+    if (const auto* cached = cache.object(input)) return PreviewText::truncate(*cached, limit);
+    const QString text = parse(input).plainText().simplified();
+    cache.insert(input, new QString(text), (input.size() + text.size()) * 2 + 1);
+    return PreviewText::truncate(text, limit);
 }
 
 // 作用：按文档顺序提取可复制的纯文本内容。

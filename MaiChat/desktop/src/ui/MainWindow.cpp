@@ -132,7 +132,6 @@
 #include "markdown/MarkdownDocument.h"
 #include "markdown/MarkdownLabel.h"
 #include "markdown/MarkdownTheme.h"
-#include "markdown/PreviewText.h"
 #include "ui/AddContactDialog.h"
 #include "ui/AppMessageDialog.h"
 #include "ui/DesktopStorageDialog.h"
@@ -147,7 +146,6 @@
 #include "ui/ImagePreviewDialog.h"
 #include "ui/PdfPreviewDialog.h"
 #include <QButtonGroup>
-#include <QCache>
 #include <QCheckBox>
 #include <QLoggingCategory>
 #include <QRadioButton>
@@ -1361,24 +1359,6 @@ void applyMessageContextMenuStyle(QMenu &menu) {
 // 文本气泡右键菜单：复制（有选区复制选区，否则复制渲染后的整条消息）/
 // 复制原始数据（保留 Markdown 源语法）/ 复制链接（点在链接上时出现）/ 全选。
 // 样式与图片/文件气泡的菜单一致。
-QString conversationMarkdownPreview(const QString &source) {
-// 仅在 UI 线程、条目委托的绘制路径之外解析；限制输入和缓存开销，
-// 避免很长的 Agent 回复拖慢每次列表刷新。
-  static QCache<QString, QString> cache(2 * 1024 * 1024);
-  QString input = source.left(8192);
-  if (!input.isEmpty() && QChar(input.back()).isHighSurrogate())
-    input.chop(1);
-  if (const auto *cached = cache.object(input))
-    return *cached;
-  // 原来是「渲染成 HTML → 塞进 QTextDocument → 再把文字抠出来」，绕了一大圈，
-  // 只为了把 **粗体** 的星号去掉。块树自己就能摊平成纯文本，少一条渲染路径。
-  QString result = MarkdownDocument::parse(input).plainText().simplified();
-  result = PreviewText::truncate(result);
-  cache.insert(input, new QString(result),
-               (input.size() + result.size()) * 2 + 1);
-  return result;
-}
-
 QString latestMessageText(const RemoteIMMessage *message) {
   if (!message)
     return QStringLiteral("暂无消息");
@@ -1388,7 +1368,7 @@ QString latestMessageText(const RemoteIMMessage *message) {
     text.replace(QLatin1Char('\n'), QLatin1Char(' '));
     return text;
   }
-  const QString preview = conversationMarkdownPreview(message->text);
+  const QString preview = MarkdownDocument::preview(message->text);
   return preview.isEmpty() ? QStringLiteral("新消息") : preview;
 }
 

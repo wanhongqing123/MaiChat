@@ -351,10 +351,18 @@ endif()
 # Core 的，给它加 Widgets 会把一批无头测试也拖进去要 QApplication。
 # 反过来它又不能放进 remote_im_desktop_ui——maichat_agent 在那一层下面，也要用。
 # 所以放在最底下，谁都能依赖，它谁也不依赖。
-add_library(maichat_markdown
+# The notification policy and widget renderer share the same parser. Keeping
+# the document in a Core-only target avoids a GUI dependency for headless IM.
+add_library(maichat_markdown_document STATIC
   ../Presentation/Markdown/MaiMarkdown.c
   src/markdown/MarkdownDocument.h
   src/markdown/MarkdownDocument.cpp
+  src/markdown/PreviewText.h
+)
+target_include_directories(maichat_markdown_document PUBLIC src PRIVATE ../Presentation/Markdown)
+target_link_libraries(maichat_markdown_document PUBLIC Qt6::Core PRIVATE mai_md4c)
+
+add_library(maichat_markdown
   src/markdown/MarkdownTheme.h
   src/markdown/MarkdownTheme.cpp
   src/markdown/MarkdownLayout.h
@@ -367,7 +375,7 @@ add_library(maichat_markdown
   src/markdown/MarkdownLabel.cpp
 )
 target_include_directories(maichat_markdown PUBLIC src PRIVATE ../Presentation/Markdown)
-target_link_libraries(maichat_markdown PUBLIC Qt6::Core Qt6::Gui Qt6::Widgets PRIVATE mai_md4c)
+target_link_libraries(maichat_markdown PUBLIC maichat_markdown_document Qt6::Gui Qt6::Widgets)
 
 include(cmake/MaiPresentationFoundation.cmake)
 
@@ -482,7 +490,7 @@ add_library(remote_im_core
 target_include_directories(remote_im_core PUBLIC src)
 target_link_libraries(remote_im_core PUBLIC Qt6::Core ZLIB::ZLIB
   mai_curl_download
-  PRIVATE mai_md4c Qt6::Concurrent CURL::libcurl maichat_performance_metrics)
+  PRIVATE maichat_markdown_document mai_md4c Qt6::Concurrent CURL::libcurl maichat_performance_metrics)
 if(APPLE)
   target_link_libraries(remote_im_core PRIVATE
     "-framework ApplicationServices"
