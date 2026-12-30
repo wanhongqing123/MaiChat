@@ -5559,7 +5559,7 @@ private struct ComposerView: View {
             composerFocusRequestGeneration: $composerFocusRequestGeneration,
             transcriptionPresentation: transcriptionPresentation, peerUserID: peerUserID,
             currentOwner: { peerUserID }, editorID: studio == nil ? "message-composer-text-view" : "studio-input",
-            placeholder: "可按住 转文字", ready: appState.canSend, canRecordVoice: canRecordVoice,
+            placeholder: "可按住 转文字", canRecordVoice: canRecordVoice,
             sendsAudio: true, allowsEmptySubmit: false, commandSuggestions: commandSuggestions,
             keyboardVisibleHeight: keyboardVisibleHeight, quote: draft.quote.map(replyQuoteTitle),
             cancelQuote: { appState.cancelReply() }, submitDraft: submitDraft,

@@ -209,7 +209,6 @@ struct MessageComposer: View {
     let currentOwner: () -> String
     let editorID: String
     let placeholder: String
-    let ready: Bool
     let canRecordVoice: Bool
     let sendsAudio: Bool
     let allowsEmptySubmit: Bool
@@ -454,11 +453,10 @@ struct MessageComposer: View {
         .background(AppAppearance.panel,
                     in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
+            // Keep the editor outline independent of draft, IME and network
+            // state. The native return key reflects whether text is present.
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(
-                    ready ? AppAppearance.focus : AppAppearance.controlBorder,
-                    lineWidth: ready ? 1.5 : 1
-                )
+                .stroke(AppAppearance.controlBorder, lineWidth: 1)
         )
         .overlay(alignment: .topLeading) {
             if let state = composerEditMenuState {

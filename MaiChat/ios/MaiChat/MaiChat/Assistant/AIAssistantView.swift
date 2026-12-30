@@ -2923,7 +2923,7 @@ private struct AIComposer: View, Equatable {
                 composerFocusRequestGeneration: $composerFocusRequestGeneration,
                 transcriptionPresentation: transcriptionPresentation,
                 peerUserID: snapshot.screenFrameOwnerID, currentOwner: { model.messagePresentationBindingID },
-                editorID: "ai-composer", placeholder: composerPrompt, ready: snapshot.ready,
+                editorID: "ai-composer", placeholder: composerPrompt,
                 // Like IM, the mode switch reflects availability, not the first or last character.
                 canRecordVoice: snapshot.ready && !isImportingCurrentSession,
                 sendsAudio: snapshot.connectorVoice && !snapshot.answeringQuestion,

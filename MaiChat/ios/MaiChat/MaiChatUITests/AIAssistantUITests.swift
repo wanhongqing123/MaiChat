@@ -7837,6 +7837,29 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertTrue(voice.isEnabled)
         let start = voice.frame
         let initialHeight = editor.frame.height
+        // Compare the actual stroke at the top centre, away from the
+        // caret and prompt. Keyboard focus must not alter its contrast.
+        func border() throws -> UInt8 {
+            let frame = editor.frame
+            let image = try XCTUnwrap(app.screenshot().image.cgImage)
+            let scale = CGFloat(image.width) / app.frame.width
+            let region = CGRect(x: (frame.midX - 5) * scale, y: (frame.minY - 3) * scale,
+                                width: 10 * scale, height: 7 * scale).integral
+            let crop = try XCTUnwrap(image.cropping(to: region))
+            var gray = [UInt8](repeating: 0, count: crop.width * crop.height)
+            try gray.withUnsafeMutableBytes { bytes in
+                let context = try XCTUnwrap(CGContext(data: bytes.baseAddress, width: crop.width,
+                    height: crop.height, bitsPerComponent: 8, bytesPerRow: crop.width,
+                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+                context.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
+            }
+            return try XCTUnwrap(gray.min())
+        }
+        let emptyBorder = try? border()
+        let empty = XCTAttachment(screenshot: app.screenshot())
+        empty.name = creator ? "creator-empty-input" : "im-empty-input"
+        empty.lifetime = .keepAlways
+        add(empty)
         editor.typeText("a")
         editor.typeText(XCUIKeyboardKey.delete.rawValue)
         editor.typeText("typing nihao 123")
@@ -7847,6 +7870,9 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertTrue(voice.isEnabled)
         XCTAssertEqual(voice.frame.minX, start.minX, accuracy: 1)
         XCTAssertEqual(editor.value as? String, "typing nihao 123")
+        guard let emptyBorder, let typingBorder = try? border() else { return XCTFail("未取到边框") }
+        print("composer stroke empty=\(emptyBorder) typing=\(typingBorder)")
+        XCTAssertEqual(Int(typingBorder), Int(emptyBorder), accuracy: 3)
         // A height change must still grow the native editor without scheduling
         // a measurement on every same-line key.
         let suffix = String(repeating: "abcdefgh", count: 7)
