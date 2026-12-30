@@ -2003,7 +2003,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
         static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton) {
       QObject::disconnect(composerResizeRangeConn_);
       QScrollBar *bar = messageScroll_->verticalScrollBar();
-      composerResizePeerId_ = app_.chatState().selectedPeerId();
+      composerResizePeerId_ = displayedPeer();
       composerResizeStartedAtBottom_ =
           bar->value() >= bar->maximum() - UiZoom::s(40);
       if (composerResizeStartedAtBottom_) {
@@ -2013,7 +2013,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
                     [this, peerId](int, int) {
                       QTimer::singleShot(0, this, [this, peerId] {
                         if (messageScroll_ &&
-                            app_.chatState().selectedPeerId() == peerId)
+                            displayedPeer() == peerId)
                           messageScroll_->verticalScrollBar()->setValue(
                               messageScroll_->verticalScrollBar()->maximum());
                       });
@@ -2028,7 +2028,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
       if (composerResizeStartedAtBottom_) {
         const QString peerId = composerResizePeerId_;
         QTimer::singleShot(0, this, [this, peerId] {
-          if (messageScroll_ && app_.chatState().selectedPeerId() == peerId)
+          if (messageScroll_ && displayedPeer() == peerId)
             messageScroll_->verticalScrollBar()->setValue(
                 messageScroll_->verticalScrollBar()->maximum());
         });
@@ -2095,7 +2095,11 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
       event->type() == QEvent::Resize) {
     // 校准实际视口宽度后再让子控件绘制。延后到零时定时器会让首帧仍使用
     // 构造时的窄上限，附件即使有最小尺寸也会被气泡裁成细条。
-    updateMessageBubbleWidths();
+    // A vertical composer drag changes the visible range, not wrapping.
+    // Avoid walking every Markdown child on every mouse move.
+    const auto* resize = static_cast<QResizeEvent*>(event);
+    if (resize->oldSize().width() != resize->size().width())
+      updateMessageBubbleWidths();
     scheduleTextWindow();
   }
   return QMainWindow::eventFilter(watched, event);
@@ -2835,6 +2839,9 @@ void MainWindow::buildUi() {
   contactsList_->setItemDelegate(new ContactListDelegate(contactsList_));
   contactsDirectoryLayout->addWidget(contactsList_, 1);
   connect(studio_, &StudioSessions::changed, this, &MainWindow::updateStudio);
+  connect(studio_, &StudioSessions::activityChanged, this, [this] {
+    if (studioMode_) updateActivityBubble();
+  });
   connect(studio_, &StudioSessions::problem, this, [this](const QString& error) { showToast(error,14,3200); });
   connect(&app_, &RemoteIMApplication::connectionChanged, this, [this](bool connected) {
     // The window can install its loader after authentication but before the
@@ -7131,7 +7138,7 @@ void MainWindow::applyIncrementalMessageUpdate(
   reconcileImToolGroups(messages);
   // 活动状态不是历史消息，它永远属于当前这一轮。实时追加消息时按消息索引插入，
   // 会把既有状态行挤到新消息前面；增量更新结束后把它重新锚定到末尾弹簧之前。
-  if (activityBubble_) {
+  if (activityBubble_ && messageLayout_->indexOf(activityBubble_) != messageLayout_->count() - 2) {
     messageLayout_->removeWidget(activityBubble_);
     messageLayout_->insertWidget(qMax(0, messageLayout_->count() - 1),
                                  activityBubble_);
@@ -7306,6 +7313,33 @@ void MainWindow::updateActivityBubble() {
       renderedActivity_.taskStartedAtMs == activity.taskStartedAtMs)
     return;
   renderedActivity_ = activity;
+  QString title;
+  if (hasActivity && activity.kind != RemoteIMActivityKind::HumanTyping) {
+    switch (activity.kind) {
+    case RemoteIMActivityKind::MachineThinking:
+      title = QStringLiteral("思考中");
+      break;
+    case RemoteIMActivityKind::MachineTool:
+      title = QStringLiteral("正在使用工具");
+      break;
+    case RemoteIMActivityKind::MachineWaiting:
+      title = QStringLiteral("等待确认");
+      break;
+    case RemoteIMActivityKind::MachineWorking:
+      title = QStringLiteral("正在执行");
+      break;
+    case RemoteIMActivityKind::HumanTyping:
+      break;
+    }
+    if (activityBubble_) {
+      auto* line = dynamic_cast<ConversationActivityLine*>(
+          activityBubble_->findChild<QLabel*>(QStringLiteral("remoteImActivityBubble"), Qt::FindDirectChildrenOnly));
+      if (line) {
+        line->setPhase(title, activity.startedAtMs, activity.taskStartedAtMs);
+        return;
+      }
+    }
+  }
   if (activityBubble_) {
     messageLayout_->removeWidget(activityBubble_);
     activityBubble_->hide();
@@ -7329,23 +7363,6 @@ void MainWindow::updateActivityBubble() {
   if (activity.kind == RemoteIMActivityKind::HumanTyping) {
     layout->addWidget(new RemoteIMTypingBubble(row));
   } else {
-    QString title;
-    switch (activity.kind) {
-    case RemoteIMActivityKind::MachineThinking:
-      title = QStringLiteral("思考中");
-      break;
-    case RemoteIMActivityKind::MachineTool:
-      title = QStringLiteral("正在使用工具");
-      break;
-    case RemoteIMActivityKind::MachineWaiting:
-      title = QStringLiteral("等待确认");
-      break;
-    case RemoteIMActivityKind::MachineWorking:
-      title = QStringLiteral("正在执行");
-      break;
-    case RemoteIMActivityKind::HumanTyping:
-      break;
-    }
     auto *line = new ConversationActivityLine(activity.startedAtMs, activity.taskStartedAtMs, title, row);
     line->setObjectName(QStringLiteral("remoteImActivityBubble"));
     line->setFixedSize(UiZoom::s(300), UiZoom::s(38));

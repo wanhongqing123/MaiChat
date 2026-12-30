@@ -331,6 +331,7 @@ private slots:
     void storageSummaryProtectsWorkspace();
     void studioAttachmentOnlyInput();
     void studioSessionsUseOrdinaryComposer();
+    void studioComposerDragAndActivity();
     void studioDirectoryFromServer();
     void studioDirectoryHeaderShowsDeviceAndSyncState();
     void studioPublicHistory();
@@ -1637,6 +1638,102 @@ void MainWindowLayoutTest::studioAttachmentOnlyInput() {
     fixture->pending(WorkstationChannel::Submission::Accepted);
     QCOMPARE(fixture->sentCount, before + 2);
 
+}
+
+// Drive the same recent-room splitter as ordinary IM. Delivery hints must not
+// replace the running row, move the header, or reload the full timeline.
+void MainWindowLayoutTest::studioComposerDragAndActivity() {
+    const auto owner = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    auto client = std::make_unique<StudioFixture>();
+    auto* fixture = client.get();
+    RemoteIMApplication app("local-owner", std::move(client));
+    app.connectToService(123456, "local-only");
+    app.addContact("friend", "普通联系人");
+    app.selectPeer("friend");
+    MainWindow window(app);
+    window.resize(1120, 760);
+    window.setMaiChatAccountIdProvider([owner] { return owner; });
+    window.setStudioDevicesProvider([owner](auto reply) {
+        QJsonObject device{{"device_id","win1"},{"device_name","Windows"},{"im_user_id","ms_win"},
+                           {"online",true},{"platform","windows"},{"transport","tencent"},
+                           {"expires",QDateTime::currentMSecsSinceEpoch()+600000}};
+        reply(QJsonObject{{"app_id","maistudio"},{"owner_id",owner},{"human","local-owner"},
+                          {"devices",QJsonArray{device}}}, QString());
+    });
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* studio = window.findChild<StudioSessions*>();
+    auto* editor = window.findChild<QTextEdit*>("messageEditor");
+    auto* title = window.findChild<QLabel*>("chatTitle");
+    auto* area = window.findChild<QScrollArea*>("messageScroll");
+    auto* splitter = window.findChild<QSplitter*>("messageComposerSplitter");
+    auto* recent = window.findChild<QListWidget*>("conversationList");
+    QVERIFY(studio && editor && title && area && splitter && recent);
+    studio->refresh();
+    QTRY_VERIFY(studio->online("win1"));
+    studio->list("win1");
+    QTRY_COMPARE(fixture->last["kind"].toString(), QString("list"));
+    const auto query = fixture->last["id"].toString();
+    fixture->receive("session", "fixture", "Desktop project", query, "ms_win", "win1");
+    fixture->receive("end", "catalog", "sessions", query, "ms_win", "win1");
+    QTRY_COMPARE(studio->entries().size(), 1);
+    const auto key = studio->entries().first().key;
+    QVERIFY(studio->select(key));
+    const auto message = QStringLiteral("**进度**\n\n|序号|说明|\n|---|---|\n| 1 | 记录 |\n| 2 | 验收 |");
+    for (int i = 0; i < 8; ++i) {
+        QVERIFY(studio->send(message + QString::number(i), QList<ComposerAttachment>{}).isEmpty());
+    }
+    const auto id = fixture->last["id"].toString();
+    studio->leave();
+    QTRY_VERIFY(recent->count() >= 2);
+    for (int i = 0; i < recent->count(); ++i) {
+        if (recent->item(i)->data(Qt::UserRole).toString() != key) continue;
+        QTest::mouseClick(recent->viewport(), Qt::LeftButton, Qt::NoModifier, recent->visualItemRect(recent->item(i)).center());
+        break;
+    }
+    QTRY_COMPARE(title->text(), QString("Desktop project"));
+    auto* bar = area->verticalScrollBar();
+    QTRY_VERIFY(bar->maximum() > 100);
+    bar->setValue(bar->maximum());
+    editor->setPlainText("下一条草稿");
+    fixture->receive("receipt", "fixture", "ok", id, "ms_win", "win1");
+    QPointer<QLabel> line = window.findChild<QLabel*>("remoteImActivityBubble");
+    QTRY_VERIFY(line && line->isVisible());
+    QTRY_COMPARE(bar->value(), bar->maximum());
+    const auto header = title->geometry();
+    const auto before = studio->messages();
+    QSignalSpy refreshes(studio, &StudioSessions::changed);
+    auto* handle = splitter->handle(1);
+    const auto start = handle->mapToGlobal(handle->rect().center());
+    const int height = area->height();
+    QTest::mousePress(handle, Qt::LeftButton, Qt::NoModifier, handle->rect().center());
+    for (int i = 1; i <= 12; ++i) {
+        const QPoint target = start - QPoint(0, qMin(i, 12 - i) * 24);
+        QMouseEvent move(QEvent::MouseMove, QPointF(handle->mapFromGlobal(target)), QPointF(target),
+                         Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(handle, &move);
+        const auto progress = i % 2 ? R"({"state":"item","kind":"tool"})" : R"({"state":"running"})";
+        fixture->receive("progress", "fixture", progress, id, "ms_win", "win1");
+        QCoreApplication::processEvents();
+        QVERIFY(line && line->isVisible());
+        QVERIFY(line->text().startsWith(i % 2 ? "正在使用工具" : "正在执行"));
+        if (i == 6) QVERIFY(area->height() < height);
+        QCOMPARE(bar->value(), bar->maximum());
+        QCOMPARE(title->geometry(), header);
+    }
+    QTest::mouseRelease(handle, Qt::LeftButton, Qt::NoModifier, handle->mapFromGlobal(start));
+    QCOMPARE(refreshes.count(), 0);
+    QVERIFY(before.isSharedWith(studio->messages()));
+    QCOMPARE(editor->toPlainText(), QStringLiteral("下一条草稿"));
+    // A reader away from the bottom must not be pulled to the live activity.
+    const int reading = bar->maximum() / 2;
+    bar->setValue(reading);
+    fixture->receive("progress", "fixture", R"({"state":"approval"})", id, "ms_win", "win1");
+    QTRY_VERIFY(line && line->text().startsWith("等待确认"));
+    QCOMPARE(bar->value(), reading);
+    fixture->receive("result", "fixture", "完成", id, "ms_win", "win1");
+    QTRY_VERIFY(!line || !line->isVisible());
+    QCOMPARE(studio->messages().last().text, QStringLiteral("完成"));
 }
 
 void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {

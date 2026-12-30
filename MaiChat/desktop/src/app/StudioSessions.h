@@ -72,6 +72,8 @@ class StudioSessions final : public QObject {
     void setReading(bool reading);
   signals:
     void changed();
+    // Only the live indicator changed. No directory, preview or message row did.
+    void activityChanged();
     void problem(const QString& message);
 
   private:
@@ -143,7 +145,12 @@ class StudioSessions final : public QObject {
     QTimer draftTimer_;
     // Only live acknowledgements drive the spinner. History and restored
     // rows may contain old progress but cannot establish a running task.
-    QMap<QString, QMap<QString, RemoteIMActivitySignal>> activities_;
+    struct LiveActivity {
+        RemoteIMActivitySignal signal;
+        QString state;
+        QString event;
+    };
+    QMap<QString, QMap<QString, LiveActivity>> activities_;
     QSet<QString> downloading_;
     quint64 generation_ = 0;
     bool reading_ = false;

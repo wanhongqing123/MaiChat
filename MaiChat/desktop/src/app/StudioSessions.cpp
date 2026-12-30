@@ -1265,7 +1265,7 @@ RemoteIMActivitySignal StudioSessions::activity() const {
         const auto row = rows.at(i - 1).toObject();
         if (!row["out"].toBool()) continue;
         const auto it = live.constFind(row["id"].toString());
-        if (it != live.cend() && !finished.contains(it.key())) return it.value();
+        if (it != live.cend() && !finished.contains(it.key())) return it->signal;
     }
     return {};
 }
@@ -1431,7 +1431,7 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
         // A result can beat an input whose attachment is still downloading.
         return Outcome::Retry;
     }
-    for (auto entry : rows) {
+    for (const auto& entry : std::as_const(rows)) {
         const auto item = entry.toObject();
         if ((item["out"].toBool()==copy && item["id"]==id) || item["lastEvent"]==id) {
             return persist(k) ? Outcome::Stored : Outcome::Retry;
@@ -1480,7 +1480,7 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
         item.download(target, finished);
         return Outcome::Downloading;
     }
-    auto request = rows[index].toObject();
+    auto request = rows.at(index).toObject();
     const auto progress = kind=="progress" ? QJsonDocument::fromJson(text.toUtf8()).object() : QJsonObject{};
     if (published && !progress.contains("messageVersion")) return Outcome::Retry;
     if (progress.contains("messageVersion")) {
@@ -1560,13 +1560,35 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
             phase = RemoteIMActivityKind::MachineWaiting;
         else if (state == "item" && QStringList{"command", "diff", "tool"}.contains(progress["kind"].toString()))
             phase = RemoteIMActivityKind::MachineTool;
-        auto& signal = activities_[k][reply];
-        if (!signal.active || signal.kind != phase || previous != state)
-            signal.startedAtMs = now();
+        // The first acknowledgment changes durable delivery state. Once it
+        // is stored, phase hints only affect the live clock (never replayed
+        // from history). Do not rewrite a whole room or invalidate its rows.
+        if (!activities_.value(k).contains(reply)) {
+            const auto original = rooms_.value(k);
+            request["lastEvent"] = id;
+            rows[index] = request;
+            rooms_[k]["rows"] = rows;
+            if (!persist(k)) {
+                rooms_[k] = original;
+                return Outcome::Retry;
+            }
+        }
+        auto& live = activities_[k][reply];
+        if (live.event == id) return Outcome::Stored;
+        live.event = id;
+        auto& signal = live.signal;
+        if (signal.active && signal.kind == phase && live.state == state) return Outcome::Stored;
+        live.state = state;
+        signal.startedAtMs = now();
         signal.activityId = reply;
         signal.kind = phase;
         signal.active = true;
         signal.taskStartedAtMs = request["time"].toInteger();
+        // A late acknowledgement can also clear an actual delivery error.
+        // Otherwise neither the title nor the message list needs rebuilding.
+        if (previous == "failed" || previous == "unknown") emit changed();
+        else if (k == selected_) emit activityChanged();
+        return Outcome::Stored;
     }
     request["lastEvent"] = id;
     rows[index] = request;

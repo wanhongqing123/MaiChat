@@ -41,13 +41,19 @@ public:
         refresh();
     }
 
+    // IM and workstations supply their own phase timestamp. Reuse the
+    // animation and fixed row geometry when a tool starts or finishes.
+    void setPhase(const QString& title, qint64 started, qint64 taskStarted) {
+        title_ = title;
+        elapsed_ = -1;
+        setStart(started, taskStarted);
+    }
+
     // A tool transition starts a new phase, while total elapsed time
     // continues to use the original turn clock.
     void setActivity(const QString& title, qint64 taskStarted) {
         if (title_ != title) {
-            title_ = title;
-            elapsed_ = -1;
-            setStart(QDateTime::currentMSecsSinceEpoch(),taskStarted);
+            setPhase(title, QDateTime::currentMSecsSinceEpoch(), taskStarted);
         } else if (taskStarted > 0 && taskStarted_ != taskStarted) {
             setStart(started_,taskStarted);
         }
