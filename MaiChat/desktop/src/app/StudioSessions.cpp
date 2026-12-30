@@ -118,6 +118,15 @@ qint64 now() {
 QByteArray encode(const QJsonObject& value) {
     return QJsonDocument(value).toJson(QJsonDocument::Compact);
 }
+// Both durable message commits and background drafts keep the original
+// single-file format. Only the writer constructs and encodes the snapshot.
+bool writeRoom(const QString& path, QJsonObject room, const QJsonObject& draft) {
+    if (!draft.isEmpty()) room.insert("draft", draft);
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) return false;
+    const auto bytes = encode(room);
+    return file.write(bytes) == bytes.size() && file.commit();
+}
 bool validId(const QString& id) {
     static const QRegularExpression pattern("^[a-zA-Z0-9_:@.-]{1,96}\\z");
     return pattern.match(id).hasMatch() &&
@@ -175,11 +184,21 @@ int stepRow(const QJsonArray& rows,const QString& turn) {
 
 StudioSessions::StudioSessions(std::unique_ptr<WorkstationChannel> channel, QObject* parent)
     : QObject(parent), channel_(std::move(channel)) {
+    draftTimer_.setSingleShot(true);
+    draftTimer_.setInterval(350);
+    connect(&draftTimer_, &QTimer::timeout, this, &StudioSessions::queueDraftWrites);
     channel_->subscribe([this](const auto& devices, const auto& error) { updateRoster(devices, error); },
                         [this](const auto& item) { return receive(item); });
 }
 
+StudioSessions::~StudioSessions() {
+    flushDrafts();
+}
+
 void StudioSessions::configure(QString owner, QString human, Loader loader) {
+    flushDrafts();
+    drafts_.clear();
+    dirtyDrafts_.clear();
     ++generation_;
     outgoing_.clear();
     pendingCommands_.clear();
@@ -611,12 +630,32 @@ QMap<QString,QJsonObject> StudioSessions::displayRooms() const {
     // either map detaches its storage, including nested JSON updates.
     if (display_.live.isSharedWith(rooms_) && display_.history.isSharedWith(publicRooms_))
         return display_.merged;
-    display_ = {};
+    // One incoming event detaches the outer map. Retain merged rows, summaries
+    // and the open timeline only for rooms whose two inputs still match.
+    // Rebuild from current keys so retired grants cannot survive in the cache.
+    const auto previous = std::exchange(display_, DisplayCache{});
     display_.live = rooms_;
     display_.history = publicRooms_;
     auto& result=display_.merged;
     result=rooms_;
+    const auto reuse = [&](const QString& id) {
+        if (!previous.merged.contains(id) || previous.live.value(id) != rooms_.value(id)
+            || previous.history.value(id) != publicRooms_.value(id)) return false;
+        const auto preview = previous.previews.constFind(id);
+        if (preview != previous.previews.cend()) display_.previews.insert(id, preview.value());
+        if (previous.selected == id) {
+            display_.selected = id;
+            display_.messages = previous.messages;
+        }
+        return true;
+    };
+    for (auto it = rooms_.cbegin(); it != rooms_.cend(); ++it)
+        if (!publicRooms_.contains(it.key())) reuse(it.key());
     for (auto it=publicRooms_.cbegin();it!=publicRooms_.cend();++it) {
+        if (reuse(it.key())) {
+            result.insert(it.key(), previous.merged.value(it.key()));
+            continue;
+        }
         if (!result.contains(it.key())) {
             result.insert(it.key(),it.value());
             continue;
@@ -776,9 +815,13 @@ void StudioSessions::updateRoster(const WorkstationChannel::Roster& fresh, const
     }
     for (auto it = rooms_.begin(); it != rooms_.end();) {
         auto dev = it.value()["device"].toString();
-        if (!listed(dev) || devices_[dev].im != it.value()["im"].toString() || it.key()!=key(dev,it.value()["session"].toString()))
+        if (!listed(dev) || devices_[dev].im != it.value()["im"].toString() || it.key()!=key(dev,it.value()["session"].toString())) {
+            // Finish the old authorization's snapshot before dropping its key.
+            finishDraftWrite(it.key());
+            if (dirtyDrafts_.remove(it.key())) persist(it.key());
+            drafts_.remove(it.key());
             it = rooms_.erase(it);
-        else
+        } else
             ++it;
     }
     projectHistory();
@@ -806,18 +849,61 @@ void StudioSessions::load(const QString& id) {
     const auto dev = room["device"].toString(), session = room["session"].toString();
     if (!listed(dev) || !validId(session) || room["im"] != devices_[dev].im || key(dev, session) != id)
         return;
+    const auto draft = room.take("draft").toObject();
+    if (!draft.isEmpty()) drafts_.insert(id, draft);
     rooms_[id] = room;
 }
 
 bool StudioSessions::persist(const QString& id) {
     if (!rooms_.contains(id) || root_.isEmpty())
         return false;
-    QSaveFile file(root_ + "/" + id + ".json");
-    const auto bytes = encode(rooms_.value(id));
-    if (file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit())
+    // A send/receipt must be durable before acknowledgment. An older draft
+    // may never commit over it, even if its finished signal is still queued.
+    finishDraftWrite(id);
+    if (writeRoom(root_ + "/" + id + ".json", rooms_.value(id), drafts_.value(id))) {
+        dirtyDrafts_.remove(id);
         return true;
+    }
     emit problem(tr("无法保存 MaiStudio 本地会话，请检查磁盘空间"));
     return false;
+}
+
+void StudioSessions::queueDraftWrites() {
+    for (const auto& id : dirtyDrafts_.values()) {
+        if (draftWrites_.contains(id)) {
+            draftTimer_.start();
+            continue;
+        }
+        dirtyDrafts_.remove(id);
+        auto* watcher = new QFutureWatcher<bool>(this);
+        draftWrites_.insert(id, watcher);
+        connect(watcher, &QFutureWatcher<bool>::finished, this, [this, id, watcher] {
+            if (draftWrites_.value(id) == watcher) finishDraftWrite(id);
+        });
+        // Pass implicitly shared values only. No worker reads UI state.
+        watcher->setFuture(QtConcurrent::run(writeRoom, root_ + "/" + id + ".json",
+                                             rooms_.value(id), drafts_.value(id)));
+    }
+}
+
+void StudioSessions::finishDraftWrite(const QString& id) {
+    auto* watcher = draftWrites_.take(id);
+    if (!watcher) return;
+    watcher->waitForFinished();
+    const bool saved = watcher->result();
+    watcher->deleteLater();
+    if (!saved) {
+        dirtyDrafts_.insert(id);
+        emit problem(tr("无法保存 MaiStudio 本地会话，请检查磁盘空间"));
+    }
+}
+
+void StudioSessions::flushDrafts() {
+    // An account switch or shutdown cannot rely on another event-loop turn.
+    draftTimer_.stop();
+    for (const auto& id : draftWrites_.keys()) finishDraftWrite(id);
+    queueDraftWrites();
+    for (const auto& id : draftWrites_.keys()) finishDraftWrite(id);
 }
 
 QString StudioSessions::friendName(const QString& id, const QString& nickname) const {
@@ -923,11 +1009,12 @@ QList<StudioSessions::Item> StudioSessions::entries() const {
     const auto visible = displayRooms();
     for (auto it = visible.cbegin(); it != visible.cend(); ++it) {
         const auto& r = it.value();
-        if (r["device"] != device_ || (r["archived"].toBool() && r["rows"].toArray().isEmpty() && r["draft"].toObject().isEmpty()))
+        const bool hasDraft = drafts_.contains(it.key());
+        if (r["device"] != device_ || (r["archived"].toBool() && r["rows"].toArray().isEmpty() && !hasDraft))
             continue;
         const auto rows = r["rows"].toArray();
         const auto preview = r["archived"].toBool()             ? tr("仅本地历史")
-                             : !r["draft"].toObject().isEmpty() ? tr("[草稿]")
+                             : hasDraft ? tr("[草稿]")
                              : rows.isEmpty()
                                  ? QString()
                                  : latest(it.key(),rows).second.left(54);
@@ -986,7 +1073,7 @@ bool StudioSessions::select(const QString& k, const QString& recentDevice) {
 }
 void StudioSessions::setReading(bool reading) {
     reading_ = reading;
-    if (reading && rooms_.contains(selected_) && rooms_[selected_]["unread"].toInt()) {
+    if (reading && rooms_.value(selected_).value("unread").toInt()) {
         rooms_[selected_]["unread"] = 0;
         persist(selected_);
         emit changed();
@@ -1006,11 +1093,14 @@ void StudioSessions::saveDraft(const QString& text, const QList<ComposerAttachme
         draft = {{"text", text}, {"attachments", attachments}};
     if (draft == this->draft())
         return;
-    rooms_[selected_]["draft"] = draft;
-    persist(selected_);
+    if (draft.isEmpty()) drafts_.remove(selected_);
+    else drafts_.insert(selected_, draft);
+    dirtyDrafts_.insert(selected_);
+    // Bound the delay even during continuous typing or rapid room switches.
+    if (!draftTimer_.isActive()) draftTimer_.start();
 }
 QJsonObject StudioSessions::draft() const {
-    return rooms_.value(selected_)["draft"].toObject();
+    return drafts_.value(selected_);
 }
 
 bool StudioSessions::commitRows(const QString& id, QJsonArray rows, bool incoming) {
@@ -1096,9 +1186,10 @@ QString StudioSessions::send(QString text, const QList<ComposerAttachment>& file
         text.clear(); // Only the first packet carries the user's caption.
     }
     rooms_[k]["rows"] = rows;
-    rooms_[k].remove("draft");
+    const auto previousDraft = drafts_.take(k);
     if (!persist(k)) {
         rooms_[k] = previous;
+        if (!previousDraft.isEmpty()) drafts_.insert(k, previousDraft);
         return tr("发送前无法保存会话");
     }
     cleanup.dismiss();

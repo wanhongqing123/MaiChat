@@ -335,6 +335,7 @@ private slots:
     void studioDirectoryHeaderShowsDeviceAndSyncState();
     void studioPublicHistory();
     void studioLargeHistory();
+    void studioDraftKeepsHistory();
     void studioChatHistory();
     void studioInterleavesTurnsByMessageTime();
     void studioMaiIMUsesInstalledRouteAndAck();
@@ -1422,6 +1423,122 @@ void MainWindowLayoutTest::studioAttachmentsStaySeparateFromChanges() {
         QVERIFY(rows.last().hasFile && !rows.last().hasToolCard && rows.last().toolCardJson.isEmpty());
         QVERIFY(rows.last().id!=rows.first().id);
     }
+}
+
+void MainWindowLayoutTest::studioDraftKeepsHistory() {
+    const auto owner = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const auto hash = [](const QString& text) {
+        return QString::fromLatin1(QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha256).toHex());
+    };
+    const auto account = owner + "/local-owner";
+    const auto root = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
+                      + "/Studio/" + hash(account) + "/";
+    QVERIFY(!QDir(root).exists());
+    const auto cleanup = qScopeGuard([root] { QDir(root).removeRecursively(); });
+    const auto key = [&](const QString& room) { return hash(account + "/pc/im-pc/" + room + "/grant"); };
+    const auto read = [&](const QString& room) {
+        QFile file(root + key(room) + ".json");
+        return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject{};
+    };
+    const auto draftText = [&](const QString& room) { return read(room)["draft"].toObject()["text"].toString(); };
+    {
+        auto channel = std::make_unique<AttachmentTestChannel>();
+        auto* fixture = channel.get();
+        StudioSessions studio(std::move(channel));
+        studio.configure(owner, "local-owner", {});
+        for (const QString name : {QString("room"), QString("other")}) {
+            QJsonArray rows;
+            const int count = name == "room" ? 3000 : 1;
+            for (int i = 0; i < count; ++i)
+                rows.append(QJsonObject{{"id",QString::number(i)},{"out",true},{"time",i+1},{"text","line "+QString::number(i)}});
+            const QJsonObject room{{"im","im-pc"},{"device","pc"},{"session",name},{"rows",rows},
+                                   {"draft",QJsonObject{{"text","old"}}}};
+            QFile file(root + key(name) + ".json");
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QVERIFY(file.write(QJsonDocument(room).toJson(QJsonDocument::Compact)) > 0);
+        }
+        studio.refresh();
+        QVERIFY(studio.select(key("room"), "pc"));
+        QCOMPARE(studio.draft()["text"].toString(), QString("old"));
+        const auto messages = studio.messages();
+        QCOMPARE(messages.size(), 3000);
+        const QList<ComposerAttachment> files{{ComposerAttachment::Kind::Image,"image.png",2}};
+        QElapsedTimer timer;
+        timer.start();
+        int rebuilt = 0;
+        for (int i = 0; i < 24; ++i) {
+            studio.saveDraft(QString(i+1,'x'), files);
+            if (!studio.messages().isSharedWith(messages)) ++rebuilt;
+        }
+        qInfo() << "Studio 3000 rows, 24 edits + reads (us), rebuilds" << timer.nsecsElapsed()/1000 << rebuilt;
+        QCOMPARE(studio.draft()["text"].toString(), QString(24,'x'));
+        const auto entries = studio.entries();
+        QVERIFY(std::any_of(entries.cbegin(), entries.cend(), [&](const auto& entry) {
+            return entry.key == key("room") && entry.detail == QStringLiteral("[草稿]");
+        }));
+        // No event loop turn yet. A keystroke must never commit the room inline.
+        QCOMPARE(draftText("room"), QString("old"));
+        QCOMPARE(rebuilt, 0);
+        QVERIFY(studio.select(key("other"), "pc"));
+        studio.saveDraft("second", {});
+        QVERIFY(studio.select(key("room"), "pc"));
+        QCOMPARE(studio.draft()["text"].toString(), QString(24,'x'));
+        QTRY_COMPARE(draftText("room"), QString(24,'x'));
+        QTRY_COMPARE(draftText("other"), QString("second"));
+        QCOMPARE(read("room")["draft"].toObject()["attachments"].toArray().first().toObject()["position"].toInt(), 2);
+        QVERIFY(studio.messages().isSharedWith(messages));
+        // A live update must refresh its own preview, without rebuilding
+        // the open conversation. The same event in this room must be visible.
+        const auto project = [&](const QString& target) {
+            WorkstationChannel::Delivery delivery;
+            delivery.projection = true;
+            delivery.sender = "local-owner";
+            const QJsonObject frame{{"ns","maistudio.session"},{"v",1},{"kind","input"},{"id","new-"+target},
+                {"from",QJsonObject{{"device","owner"},{"session","inbox"}}},
+                {"to",QJsonObject{{"device","pc"},{"session",target}}},{"text","added to "+target}};
+            delivery.data = QJsonDocument(frame).toJson(QJsonDocument::Compact);
+            return fixture->receive(delivery);
+        };
+        QCOMPARE(project("other"), WorkstationChannel::Outcome::Stored);
+        const auto recent = studio.recent();
+        QVERIFY(std::any_of(recent.cbegin(), recent.cend(), [&](const auto& row) {
+            return row.key == key("other") && row.preview == "added to other";
+        }));
+        QVERIFY(studio.messages().isSharedWith(messages));
+        QCOMPARE(project("room"), WorkstationChannel::Outcome::Stored);
+        QCOMPARE(studio.messages().last().text, QString("added to room"));
+        // Block atomic replacement in this test account. Failed background
+        // and foreground writes must not discard the draft or submit a packet.
+        const QString path = root + key("room") + ".json";
+        QVERIFY(QFile::rename(path, path + ".bak"));
+        QVERIFY(QDir().mkdir(path));
+        QSignalSpy errors(&studio, &StudioSessions::problem);
+        studio.saveDraft("retry", files);
+        QTRY_COMPARE(errors.size(), 1);
+        QVERIFY(!studio.send("failed", QList<ComposerAttachment>{}).isEmpty());
+        QCOMPARE(fixture->sentCount, 0);
+        QCOMPARE(studio.draft()["text"].toString(), QString("retry"));
+        QVERIFY(QDir().rmdir(path));
+        QVERIFY(QFile::rename(path + ".bak", path));
+        studio.saveDraft({}, {});
+        QTRY_VERIFY(!read("room").contains("draft"));
+        QVERIFY(studio.draft().isEmpty());
+        studio.saveDraft("sent", {});
+        QVERIFY(studio.send("sent", QList<ComposerAttachment>{}).isEmpty());
+        QVERIFY(studio.draft().isEmpty());
+        QVERIFY(studio.select(key("other"), "pc"));
+        studio.saveDraft("switch account", {});
+        studio.configure({}, {}, {});
+        QCOMPARE(draftText("other"), QString("switch account"));
+        studio.configure(owner, "local-owner", {});
+        studio.refresh();
+        QVERIFY(studio.select(key("room"), "pc"));
+        QVERIFY(studio.draft().isEmpty());
+        QCOMPARE(studio.messages().size(), 3002);
+        studio.saveDraft("exit", {});
+    }
+    QCOMPARE(draftText("room"), QString("exit"));
+    QCOMPARE(draftText("other"), QString("switch account"));
 }
 
 void MainWindowLayoutTest::studioAttachmentOnlyInput() {

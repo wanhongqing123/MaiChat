@@ -7,6 +7,8 @@
 #include <QJsonObject>
 #include <QMap>
 #include <QSet>
+#include <QFutureWatcher>
+#include <QTimer>
 #include <memory>
 
 // Each authorized installation is a managed friend. Its conversations keep
@@ -22,6 +24,7 @@ class StudioSessions final : public QObject {
     void acceptDirectory(const QString& owner, const QJsonObject& entry);
     explicit StudioSessions(std::unique_ptr<WorkstationChannel> channel, QObject* parent = nullptr);
     explicit StudioSessions(RemoteIMClient& client, QObject* parent = nullptr);
+    ~StudioSessions() override;
     void configure(QString owner, QString human, Loader loader);
     void refresh();
     void list(const QString& device);
@@ -111,6 +114,9 @@ class StudioSessions final : public QObject {
     QMap<QString, QJsonObject> snapshots_;
     QString key(const QString& device, const QString& session) const;
     bool persist(const QString& key);
+    void queueDraftWrites();
+    void finishDraftWrite(const QString& id);
+    void flushDrafts();
     void updateRoster(const WorkstationChannel::Roster& devices, const QString& error);
     Outcome receive(const WorkstationChannel::Delivery& delivery);
     struct Outgoing {
@@ -130,6 +136,11 @@ class StudioSessions final : public QObject {
     // Keep the count only after a matching list/end, until a change or grant rotation.
     QMap<QString, int> legacyCatalogSizes_;
     QMap<QString, QJsonObject> rooms_;
+    // Drafts share the room's on-disk transaction, but never its display cache.
+    QMap<QString, QJsonObject> drafts_;
+    QSet<QString> dirtyDrafts_;
+    QMap<QString, QFutureWatcher<bool>*> draftWrites_;
+    QTimer draftTimer_;
     // Only live acknowledgements drive the spinner. History and restored
     // rows may contain old progress but cannot establish a running task.
     QMap<QString, QMap<QString, RemoteIMActivitySignal>> activities_;
