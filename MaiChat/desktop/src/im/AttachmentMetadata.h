@@ -12,7 +12,10 @@ inline bool validFile(const QString& name, qint64 size, const QString& kind) {
                                              QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression unsafe(R"([\\/:*?"<>|\x00-\x1f\x7f])");
     const auto ext = QFileInfo(name).suffix().toLower();
-    return size > 0 && size <= 20 * 1024 * 1024 && !name.isEmpty() && name == name.trimmed() && !name.endsWith('.') &&
+    // Studio recordings are file envelopes with a reserved display name.
+    static const QRegularExpression voice(R"(^studio-voice-[1-9][0-9]{0,3}s[.]m4a\z)");
+    const auto maximum = (kind == "image" || voice.match(name).hasMatch() ? 28 : 100) * 1024 * 1024;
+    return size > 0 && size <= maximum && !name.isEmpty() && name == name.trimmed() && !name.endsWith('.') &&
            !name.contains(reserved) && name.toUtf8().size() <= 180 && !name.contains(unsafe) &&
            (kind == "file" ||
             (kind == "image" && QStringList{"jpg", "jpeg", "gif", "png", "webp"}.contains(ext)));

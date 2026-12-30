@@ -274,7 +274,7 @@ function createHandler(options = {}) {
           (studio ? !(typeof key==='string' && key.startsWith('studio-mail/'+accountId+'/') &&
             /^studio-mail\/[a-z][a-z0-9_-]{2,31}\/[a-f0-9-]{36}\.bin$/.test(key)) : !validCloudKey(key,accountId)) ||
           (studio && ['/cloud-drive/studio-put','/cloud-drive/studio-verify'].includes(cloudAction) &&
-            (!Number.isSafeInteger(body.expected_bytes) || body.expected_bytes<1 || body.expected_bytes>20*1024*1024)) ||
+            (!Number.isSafeInteger(body.expected_bytes) || body.expected_bytes<1 || body.expected_bytes>100*1024*1024)) ||
           ((cloudAction === '/cloud-drive/init' ||
             cloudAction === '/cloud-drive/verify') && body.content_type !== type) ||
           (cloudAction === '/cloud-drive/verify' &&

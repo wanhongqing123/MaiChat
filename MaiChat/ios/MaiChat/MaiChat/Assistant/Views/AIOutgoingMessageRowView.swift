@@ -32,6 +32,7 @@ struct AIOutgoingMessageRowView: View {
             file.mimeType.hasPrefix("video/") ? .video : file.mimeType.hasPrefix("audio/") ? .audio : .file
         let media = ConversationMessagePresentation.Media(kind: kind, state: path == nil ? .failed : .ready,
             path: path ?? "", name: (file.path as NSString).lastPathComponent, mimeType: file.mimeType,
+            durationSeconds: kind == .audio ? file.voiceSeconds : nil,
             error: path == nil ? "附件文件已丢失" : nil)
         let ownsDelivery = index == 0 && row.payload.text.isEmpty
         var actions = ownsDelivery ? deliveryActions :

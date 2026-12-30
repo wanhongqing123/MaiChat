@@ -15,7 +15,8 @@
 // No signed URL or bearer is persisted. The uploader rechecks the digest of
 // the exact bytes submitted after the asynchronous signing request.
 namespace RemoteChatMedia {
-constexpr qint64 limit = 20 * 1024 * 1024;
+// Raw transfer ceiling. The SDK validates the typed descriptor first.
+constexpr qint64 limit = 100 * 1024 * 1024;
 
 inline QByteArray digest(const QByteArray& bytes) {
     return QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();

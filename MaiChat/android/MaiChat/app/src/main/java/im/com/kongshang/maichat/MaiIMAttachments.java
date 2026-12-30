@@ -77,6 +77,7 @@ final class MaiIMAttachments {
         if (!file.getCanonicalFile().toPath().startsWith(paths.root().getCanonicalFile().toPath()))
             throw new IOException("附件不在聊天目录中");
         String name = m.fileAttachment() == null ? file.getName() : m.fileAttachment().fileName();
+        if (file.length() > StudioFrame.limit(kind, name)) throw new IOException("超过此类型的附件大小上限");
         JSONObject descriptor = new JSONObject().put("kind", kind).put("name", name)
             .put("size", file.length()).put("sha256", digest(file));
         if (seconds >= 0) descriptor.put("duration", seconds);

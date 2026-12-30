@@ -449,7 +449,7 @@ final class MaiIMChat implements ChatTransport, ChatRooms {
                     created = step.getLong("created");
                 } catch (Exception failure) {
                     done.onError(-1, dispatched ? "MaiIM 未确认送达，未重发"
-                        : media ? "MaiIM 附件准备或上传失败，请检查文件和 20 MiB 大小限制" : "MaiIM 消息格式不受支持");
+                        : media ? "MaiIM 附件准备或上传失败，图片、语音上限 28 MB，文件、短视频上限 100 MB" : "MaiIM 消息格式不受支持");
                     return;
                 }
                 done.onSuccess(remote, created);

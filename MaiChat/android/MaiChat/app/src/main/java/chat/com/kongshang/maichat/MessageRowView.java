@@ -45,6 +45,8 @@ final class MessageRowView extends LinearLayout {
         setOrientation(VERTICAL);
     }
     MessageRowActions actions() { return actions; }
+    // Bound by the owner after bind. Never carry click handlers across rows.
+    TextView deliveryControl() { return delivery; }
     boolean matches(MessagePresentation.Scope scope, String id) {
         return value != null && value.visibleScope.equals(scope) && value.displayRowId.equals(id);
     }
@@ -105,11 +107,14 @@ final class MessageRowView extends LinearLayout {
             }
         }
         detach(delivery);
+        delivery.setOnClickListener(null);
+        delivery.setClickable(false);
         if (outgoing && next.delivery != MessagePresentation.Delivery.NONE) {
             boolean failed = next.delivery == MessagePresentation.Delivery.FAILED;
             delivery.setText(failed ? "!" : "◷"); delivery.setTextColor(failed ? MaiChatTheme.DANGER : MaiChatTheme.SECONDARY);
             delivery.setContentDescription(failed ? "发送失败" : "正在发送");
-            LayoutParams layout = new LayoutParams(dp(18), dp(24)); layout.setMargins(dp(8), 0, 0, dp(6));
+            delivery.setGravity(Gravity.CENTER);
+            LayoutParams layout = new LayoutParams(dp(failed ? 44 : 18), dp(failed ? 44 : 24)); layout.setMargins(dp(8), 0, 0, dp(6));
             outer.addView(delivery, layout);
         }
         if (menu != null) menu.dismissIfStale();

@@ -1179,3 +1179,18 @@ test('an acknowledged standalone image retry after queue expiry reuses the recei
   assert.deepEqual((await api(fresh,'history',{chat_version:1})).body.rows,[]);
   assert.equal((await api(fresh,'download',{file_id,history:true})).statusCode,403);
 });
+
+test('MaiIM and Studio enforce media limits before issuing upload tickets', () => {
+  const {validFile}=require('./studio-maiim');
+  const {attachment}=require('./maiim-chat-media');
+  for (const [kind,name,mb] of [['image','a.png',28],['voice','studio-voice-2s.m4a',28],
+                                ['file','a.bin',100],['video','a.mp4',100]]) {
+    const limit=mb*1024*1024;
+    for (const size of [0,limit-1,limit,limit+1]) {
+      const valid=size>0 && size<=limit;
+      assert.equal(!!validFile({kind:kind==='image'?'image':'file',name,size}),valid);
+      const info={kind,name:kind==='voice'?'recording.m4a':name,size,duration:2,sha256:'a'.repeat(64)};
+      assert.equal(!!attachment({kind,attachment:info}),valid);
+    }
+  }
+});

@@ -778,17 +778,14 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             return;
         JSONArray array = AIAssistantQuestionConversation.messages(state.data.optJSONArray("messages"),
             state.data.optJSONArray("questionMessages"), state.data.optJSONArray("questions"),
-            state.data.optJSONArray("questionAnswerEchoes"), state.data.optJSONArray("messageDisplayUpdates"));
+            state.data.optJSONArray("questionAnswerEchoes"), state.data.optJSONArray("messageDisplayUpdates"),
+            state.data.optJSONArray("outgoingPrompts"));
         int count = array.length();
         List<JSONObject> next = new ArrayList<>();
         for (int i = 0; i < count; i++) {
             JSONObject row = array.optJSONObject(i);
             if (row != null && !AIAssistantMessagePresentation.emptyAssistant(row)) next.add(row);
         }
-        // Show the private outbox immediately in the transcript. Keep it out
-        // of canonical messages so a remote publication cannot echo it.
-        JSONArray prompts = state.data.optJSONArray("outgoingPrompts");
-        for (int i = 0; prompts != null && i < prompts.length(); i++) next.add(prompts.optJSONObject(i));
         AIAssistantController.State snapshot = state;
         String owner = messageOwner(snapshot);
         long preparation = ++messagePreparation;
@@ -2005,6 +2002,42 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         } while (changed);
         return visible;
     }
+    // One recovery policy for timeline rows and standalone answers. Always
+    // operate on the durable original ID and never overwrite a newer draft.
+    private void bindRecovery(TextView dot, JSONObject entry) {
+        JSONObject payload = entry.optJSONObject("payload");
+        if (payload == null) return;
+        String phase = entry.optString("state");
+        if (payload.optString("operation").equals("enqueue")) {
+            dot.setContentDescription("使用原编号重试确认这条消息");
+            dot.setOnClickListener(v -> controller.retryRemoteInput(entry.optString("id")));
+        } else if (phase.equals("failed")) {
+            dot.setContentDescription("恢复未受理的内容");
+            dot.setOnClickListener(v -> {
+                if (composer.length() > 0 || !currentAttachments().isEmpty()) {
+                    Toast.makeText(activity, "请先处理当前草稿，原内容仍已保留", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                controller.restoreOutgoing(entry.optString("id"));
+            });
+        } else dot.setContentDescription("送达待确认");
+    }
+
+    private void bindOutgoingRecovery(MessageRowView row, JSONObject item) {
+        if (!item.optBoolean("outgoingPreview")) return;
+        JSONArray entries = state.data.optJSONArray("outgoing");
+        String owner = AIAssistantController.outgoingOwner(selected, state.remoteSession);
+        for (int i = 0; entries != null && i < entries.length(); i++) {
+            JSONObject entry = entries.optJSONObject(i);
+            if (entry != null && owner.equals(entry.optString("owner")) &&
+                    item.optString("id").equals(entry.optString("id")) &&
+                    ("failed".equals(entry.optString("state")) || "unknown".equals(entry.optString("state")))) {
+                bindRecovery(row.deliveryControl(), entry);
+                return;
+            }
+        }
+    }
+
     // 作用：同步创作中心待发卡片与权限批准；问题和回答只在正常消息流显示。
     // 页面状态变化和用户操作在这里衔接；退出或失败时维持已显示内容。
     private void updatePending() {
@@ -2042,19 +2075,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             if (unresolved) {
                 TextView dot = text("●", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.DANGER);
                 dot.setGravity(Gravity.CENTER);
-                if (payload.optString("operation").equals("enqueue")) {
-                    dot.setContentDescription("使用原编号重试确认这条消息");
-                    dot.setOnClickListener(v -> controller.retryRemoteInput(entry.optString("id")));
-                } else if (phase.equals("failed")) {
-                    dot.setContentDescription("恢复未受理的内容");
-                    dot.setOnClickListener(v -> {
-                        if (composer.length() > 0 || !currentAttachments().isEmpty()) {
-                            Toast.makeText(activity, "请先处理当前草稿，原内容仍已保留", Toast.LENGTH_SHORT).show();
-                            return;
-                        }
-                        controller.restoreOutgoing(entry.optString("id"));
-                    });
-                } else dot.setContentDescription("送达待确认");
+                bindRecovery(dot, entry);
                 line.addView(dot, dp(44), dp(44));
             }
             outgoingRows.addView(line, matchWrap());
@@ -3451,7 +3472,9 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                     && ((CreatorRowActions) ((MessageRowView) convert).actions()).ownerCurrent()
                     ? (MessageRowView) convert : new MessageRowView(activity, new CreatorRowActions(), messageMenu(), artifactThumbnails);
                 row.setPadding(0, position == 0 ? 0 : dp(14) * 2, 0, 0);
-                row.bind(value); return row;
+                row.bind(value);
+                bindOutgoingRecovery(row, (JSONObject) item);
+                return row;
             }
             if (activityTail != null) {
                 ActivityBubbleView row = convert instanceof ActivityBubbleView ? (ActivityBubbleView) convert : new ActivityBubbleView(activity, activityTail);

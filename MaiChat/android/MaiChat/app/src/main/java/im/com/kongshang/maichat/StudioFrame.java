@@ -11,7 +11,13 @@ import org.json.JSONObject;
 // v2 cloudCustomData, never a text prefix or a second element in the same message.
 final class StudioFrame {
     static final String NS = "maistudio.session";
-    static final int MAX_FILE = 20 * 1024 * 1024;
+    static final int MAX_FILE = 100 * 1024 * 1024;
+    static final int MAX_IMAGE_VOICE = 28 * 1024 * 1024;
+    // Studio v1 represents voice as a file. Ordinary voice has a typed kind.
+    static int limit(String kind, String name) {
+        return "image".equals(kind) || "voice".equals(kind) ||
+            name != null && name.matches("studio-voice-[1-9][0-9]{0,3}s[.]m4a") ? MAX_IMAGE_VOICE : MAX_FILE;
+    }
     private static final Pattern ID = Pattern.compile("[a-zA-Z0-9_:@.-]{1,96}");
     private static final Pattern RESERVED = Pattern.compile("(?i)(con|aux|nul|prn|com[1-9]|lpt[1-9])(\\..*)?");
     final String device, session, id, kind, text, replyTo;
@@ -22,7 +28,7 @@ final class StudioFrame {
         final String name, kind;
         final int size;
         Attachment(String name, String kind, long bytes) throws IOException {
-            if (bytes <= 0 || bytes > MAX_FILE) throw new IOException("请选择非空且不超过 20 MiB 的附件");
+            if (bytes <= 0 || bytes > limit(kind, name)) throw new IOException("附件不能为空。图片、语音上限 28 MB，文件、短视频上限 100 MB");
             if (name == null || name.isEmpty() || utf8(name) > 180 || name.endsWith(".")
                 || !name.equals(name.trim()) || Character.isSpaceChar(name.charAt(0))
                 || Character.isSpaceChar(name.charAt(name.length()-1)) || RESERVED.matcher(name).matches()

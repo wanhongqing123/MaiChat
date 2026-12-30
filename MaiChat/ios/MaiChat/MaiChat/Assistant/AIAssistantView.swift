@@ -1382,8 +1382,11 @@ private struct CreatorConversationMessages: View, Equatable {
         #endif
         // Pending/child question projections are real transcript rows even when
         // the current root history page has not arrived yet.
-        let displayedMessages = model.visibleMessages
-        let outgoing = model.visibleOutgoingRows
+        let outgoing = model.visibleOutgoingRows.sorted {
+            $0.sentMillis == $1.sentMillis ? $0.entry.sequence < $1.entry.sequence : $0.sentMillis < $1.sentMillis
+        }
+        let displayedMessages = model.visibleMessages(separatingAt: outgoing.map(\.sentMillis))
+        let transcript = AICreatorTimelineItem.merge(displayedMessages, with: outgoing)
         let turn = model.stoppableRemote?.turnId ?? model.selectedRemote?.turnId ??
             model.sessions.first { $0.id == model.selected }?.turnId
         // Use the same turn and message projection as the remote menu.
@@ -1391,7 +1394,7 @@ private struct CreatorConversationMessages: View, Equatable {
         let showWelcome = displayedMessages.isEmpty && outgoing.isEmpty && model.historyLoaded && !model.busy
         let owner = model.messagePresentationBindingID
         ConversationTimeline(
-            items: displayedMessages, identity: \.displayIdentity,
+            items: transcript,
             conversation: model.messagePresentationMediaOwnerID, accessibilityID: "ai-message-timeline",
             intent: scrollIntent,
             history: ConversationHistoryPage(
@@ -1415,7 +1418,7 @@ private struct CreatorConversationMessages: View, Equatable {
                 focusController.dismiss()
                 isAttachmentPanelPresented = false
             },
-            anchorKeys: { [$0.displayIdentity] },
+            anchorKeys: { [$0.id] },
             header: {
                 if showWelcome {
                     welcome
@@ -1425,50 +1428,49 @@ private struct CreatorConversationMessages: View, Equatable {
                     browserEntry
                 }
             },
-            row: { message in
-                let hasInlineBrowser = hasBrowserEntryInCurrentSession &&
-                    browser.sourceMessageID == message.id && !browser.sourcePartID.isEmpty
-                VStack(alignment: .leading, spacing: 16) {
-                    AIMessageRow(sourceModel: model, sourceBindingID: model.messagePresentationBindingID,
-                                 detailSnapshots: model.toolDetailSnapshotsForPresentation(message),
-                                 appState: appState, accountID: accountID, canUploadVideo: canUploadVideo,
-                                 actionsAllowed: actionsAllowed, presentMenu: presentMenu, message: message,
-                                 workspacePath: model.selectedRemote == nil ? model.workspacePath : "",
-                                 remoteImageOwner: model.remoteImageOwner,
-                                 remoteToolStates: model.remoteToolDetailStates(for: message),
-                                 questionAnswerEchoes: model.questionAnswerEchoes(for: message),
-                                 quote: {
-                                     guard message.questionProjection != true else { return }
-                                     model.quotedMessage = model.messages.first { $0.id == message.id } ?? message
-                                     focusController.focus()
-                                 },
-                                 canPublishVideo:
-                                    videoCircle.availability == .available &&
-                                    videoCircle.canPublishFromThisBuild,
-                                 imagePreviewSourceID: model.previewImage?.sourceID,
-                                 browserSessionID: hasInlineBrowser ? model.selected : nil,
-                                 browserPartID: hasInlineBrowser ? browser.sourcePartID : nil,
-                                 browserNeedsConfirmation: hasInlineBrowser &&
-                                    (!model.permissions.isEmpty || !model.questions.isEmpty),
-                                 openBrowser: openBrowser)
-                        .equatable()
-                    if hasBrowserEntryInCurrentSession && browser.sourceMessageID == message.id &&
-                        browser.sourcePartID.isEmpty && message.isLastDisplayFragment {
-                        // 普通 App 调用没有工具片段，挂在调用当时的消息之后。
-                        browserEntry
-                    }
-                }
-            },
-            footer: {
-                ForEach(outgoing) { row in
-                    let owner = model.messagePresentationBindingID
+            row: { item in
+                switch item {
+                case .outgoing(let row):
                     AIOutgoingMessageRowView(row: row, retry: { model.retryOutgoingMessage(row.id) },
                         isCurrent: { isActive && model.messagePresentationBindingID == owner },
                         previewImage: { model.previewImage = $0 },
                         previewVideo: { appState.agentVideoPresentation = MaiFfplayPresentation(path: $0) })
-                        .messageDivider(visible: !displayedMessages.isEmpty || row.id != outgoing.first?.id)
-                        .id("outgoing-" + row.entry.requestID)
+                case .message(let message):
+                    let hasInlineBrowser = hasBrowserEntryInCurrentSession &&
+                        browser.sourceMessageID == message.id && !browser.sourcePartID.isEmpty
+                    VStack(alignment: .leading, spacing: 16) {
+                        AIMessageRow(sourceModel: model, sourceBindingID: model.messagePresentationBindingID,
+                                     detailSnapshots: model.toolDetailSnapshotsForPresentation(message),
+                                     appState: appState, accountID: accountID, canUploadVideo: canUploadVideo,
+                                     actionsAllowed: actionsAllowed, presentMenu: presentMenu, message: message,
+                                     workspacePath: model.selectedRemote == nil ? model.workspacePath : "",
+                                     remoteImageOwner: model.remoteImageOwner,
+                                     remoteToolStates: model.remoteToolDetailStates(for: message),
+                                     questionAnswerEchoes: model.questionAnswerEchoes(for: message),
+                                     quote: {
+                                         guard message.questionProjection != true else { return }
+                                         model.quotedMessage = model.messages.first { $0.id == message.id } ?? message
+                                         focusController.focus()
+                                     },
+                                     canPublishVideo:
+                                        videoCircle.availability == .available &&
+                                        videoCircle.canPublishFromThisBuild,
+                                     imagePreviewSourceID: model.previewImage?.sourceID,
+                                     browserSessionID: hasInlineBrowser ? model.selected : nil,
+                                     browserPartID: hasInlineBrowser ? browser.sourcePartID : nil,
+                                     browserNeedsConfirmation: hasInlineBrowser &&
+                                        (!model.permissions.isEmpty || !model.questions.isEmpty),
+                                     openBrowser: openBrowser)
+                            .equatable()
+                        if hasBrowserEntryInCurrentSession && browser.sourceMessageID == message.id &&
+                            browser.sourcePartID.isEmpty && message.isLastDisplayFragment {
+                            // 普通 App 调用没有工具片段，挂在调用当时的消息之后。
+                            browserEntry
+                        }
+                    }
                 }
+            },
+            footer: {
                 if isActive && promptVisible && model.busy && model.modelRetry == nil &&
                     model.permissions.isEmpty && model.questions.isEmpty {
                     AICreatorExecutionLine(turn: turn, messages: displayedMessages)

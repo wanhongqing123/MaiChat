@@ -637,7 +637,7 @@ final class StudioDialog extends Dialog {
                     if (value != null) value.remove();
                     return;
                 }
-                if (!success) toast("附件处理失败，请检查格式和大小（最多 20 MiB）");
+                if (!success) toast("附件处理失败，请检查格式和大小（图片、语音上限 28 MB，文件、短视频上限 100 MB）");
                 else if (value != null) { clearFile(); room.attachment = draft = value; }
                 else toast("已保存");
                 refreshView();

@@ -12,6 +12,10 @@ final class AIAssistantQuestionConversation {
         return messages(roots, children, pending, new JSONArray());
     }
     static JSONArray messages(JSONArray roots, JSONArray children, JSONArray pending, JSONArray echoes) {
+        return timeline(roots, children, pending, echoes, null);
+    }
+
+    private static JSONArray timeline(JSONArray roots, JSONArray children, JSONArray pending, JSONArray echoes, JSONArray prompts) {
         java.util.Map<String, JSONObject> rows = new java.util.LinkedHashMap<>();
         java.util.Set<String> shown = new java.util.HashSet<>();
         for (JSONArray source : new JSONArray[] {roots, children}) {
@@ -57,6 +61,12 @@ final class AIAssistantQuestionConversation {
         java.util.List<JSONObject> ordered = new java.util.ArrayList<>(rows.values());
         ordered.sort(java.util.Comparator.comparingLong((JSONObject row) -> row.optLong("created"))
             .thenComparing(row -> row.optString("id")));
+        // Insert local captures into the time-ordered units, before grouping
+        // streaming parts. Do not let them change the server pagination cutoff.
+        for (int i = 0; prompts != null && i < prompts.length(); i++) {
+            JSONObject prompt = prompts.optJSONObject(i);
+            if (prompt != null && !rows.containsKey(prompt.optString("id"))) ordered.add(prompt);
+        }
         return reconcileQuestionAnswers(interleaveParts(ordered));
     }
 
@@ -66,7 +76,7 @@ final class AIAssistantQuestionConversation {
     private static JSONArray reconcileQuestionAnswers(JSONArray rows) {
         for (int i = 0; i + 1 < rows.length(); i++) {
             JSONObject row = rows.optJSONObject(i), next = rows.optJSONObject(i + 1);
-            if (row == null || next == null || !row.optString("role").equals("assistant")
+            if (row == null || next == null || next.optBoolean("outgoingPreview") || !row.optString("role").equals("assistant")
                 || !next.optString("role").equals("user")
                 || !row.optString("sessionId").equals(next.optString("sessionId"))) continue;
             JSONArray userParts = next.optJSONArray("parts");
@@ -105,7 +115,12 @@ final class AIAssistantQuestionConversation {
     }
 
     static JSONArray messages(JSONArray roots, JSONArray children, JSONArray pending, JSONArray echoes, JSONArray updates) {
-        if (updates == null || updates.length() == 0) return messages(roots, children, pending, echoes);
+        return messages(roots, children, pending, echoes, updates, null);
+    }
+
+    static JSONArray messages(JSONArray roots, JSONArray children, JSONArray pending, JSONArray echoes,
+                              JSONArray updates, JSONArray prompts) {
+        if (updates == null || updates.length() == 0) return timeline(roots, children, pending, echoes, prompts);
         JSONArray display = new JSONArray();
         java.util.Set<String> known = new java.util.HashSet<>(), context = new java.util.HashSet<>();
         long cutoff = Long.MAX_VALUE;
@@ -136,7 +151,7 @@ final class AIAssistantQuestionConversation {
                 display.put(new JSONObject(update.toString()).put("parts", recent).put("displayUpdate", true));
             } catch (Exception impossible) { throw new IllegalStateException("Invalid root display update", impossible); }
         }
-        return messages(display, children, pending, echoes);
+        return timeline(display, children, pending, echoes, prompts);
     }
 
     private static String orderKey(String id) {
@@ -163,7 +178,8 @@ final class AIAssistantQuestionConversation {
         final String order;
         Unit(JSONObject owner, JSONArray parts, JSONObject anchor) {
             this.owner = owner; this.parts = parts;
-            order = orderKey(anchor.optString("id"));
+            // Stable sort preserves queue order for same-millisecond sends.
+            order = owner.optBoolean("outgoingPreview") ? "\uffff" : orderKey(anchor.optString("id"));
             // 新宿主传 part.created，旧历史使用 Core 21 位标识中的时间，不假定标准 ULID 长度。
             time = anchorTime(anchor, owner.optLong("created"));
         }

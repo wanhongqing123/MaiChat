@@ -436,7 +436,8 @@ DesktopSessionAttachmentResult DesktopSessionAttachments::download(
     options.proxy_url_utf8 = access.proxyUrl.isNull() ? nullptr : call.proxy.constData();
     options.transfer_timeout_ms = 2 * 60 * 60 * 1000;
     MaiDownloadResult downloaded{};
-    mai_download_file(&options, nullptr, &downloaded);
+    // Keep voice, images and files on the same room-validated download path.
+    mai_download_session_file(&options, nullptr, &downloaded);
     if (downloaded.status != MAI_DOWNLOAD_OK || downloaded.bytes != uint64_t(bytes)) {
         QFile::remove(target);
         reply.error = QStringLiteral("会话附件下载失败，请重试");

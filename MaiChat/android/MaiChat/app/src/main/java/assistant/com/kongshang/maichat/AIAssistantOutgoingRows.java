@@ -18,8 +18,9 @@ final class AIAssistantOutgoingRows {
         JSONObject payload = entry.optJSONObject("payload");
         if (payload == null || "answer".equals(payload.optString("operation"))) return false;
         switch (entry.optString("state")) {
-            case "queued": case "preparing": case "dispatching": case "forwarded": return true;
-            default: return false; // Failed/uncertain sends keep their recovery controls.
+            case "queued": case "preparing": case "dispatching": case "forwarded":
+            case "failed": case "unknown": return true;
+            default: return false;
         }
     }
 
@@ -43,6 +44,7 @@ final class AIAssistantOutgoingRows {
         String id = entry.getString("id");
         return new JSONObject().put("id", id).put("role", "user").put("outgoingPreview", true)
             .put("created", entry.optLong("created"))
+            .put("outgoingState", entry.optString("state"))
             .put("parts", new JSONArray().put(new JSONObject().put("id", id)
                 .put("kind", "text").put("text", text.toString())));
     }

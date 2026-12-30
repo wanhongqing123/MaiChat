@@ -3951,11 +3951,12 @@ void RemoteIMApplication::applyRecall(const QString& id,const QString& group,std
 void RemoteIMApplication::sendGroupAttachment(const QString& group,const QString& path) {
     if (!nativeChat_ || !connectionReady() || group.isEmpty() || group!=selectedGroupId_) return;
     const QFileInfo file(path);
-    if (!file.isFile() || file.size()<1 || file.size()>20*1024*1024) {
-        emit errorMessage(tr("请选择不超过 20 MB 的文件"));
+    const bool image=QStringList{"jpg","jpeg","png","gif","webp"}.contains(file.suffix().toLower());
+    // Reject oversized media before hashing or opening the upload.
+    if (!file.isFile() || file.size()<1 || file.size()>(image ? 28 : 100)*1024*1024) {
+        emit errorMessage(image ? tr("请选择不超过 28 MB 的图片") : tr("请选择不超过 100 MB 的文件"));
         return;
     }
-    const bool image=QStringList{"jpg","jpeg","png","gif","webp"}.contains(file.suffix().toLower());
     auto draft=image?IM::IMessageManager::CreateImageMessage(path.toStdString()):
         IM::IMessageManager::CreateFileMessage(path.toStdString(),file.fileName().toStdString());
     draft.fileName=file.fileName().toStdString();

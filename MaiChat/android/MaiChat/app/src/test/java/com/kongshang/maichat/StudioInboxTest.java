@@ -425,7 +425,10 @@ public class StudioInboxTest {
         assertThrows(Exception.class,()->StudioFrame.input("a","shared","中".repeat(2667),null));
         assertThrows(Exception.class,()->StudioFrame.input("a","shared","\n".repeat(6000)+"x",null).encode());
         assertTrue(StudioFrame.input("a","shared","x".repeat(8000),null).encode().length<10000);
-        StudioFrame.Attachment image = new StudioFrame.Attachment("图.png","image",StudioFrame.MAX_FILE);
+        StudioFrame.Attachment image = new StudioFrame.Attachment("图.png","image",StudioFrame.MAX_IMAGE_VOICE);
+        assertThrows(IOException.class, () -> new StudioFrame.Attachment("图.png", "image", 28L*1024*1024+1));
+        assertThrows(IOException.class, () -> new StudioFrame.Attachment("studio-voice-2s.m4a", "file", 28L*1024*1024+1));
+        assertEquals(100*1024*1024, new StudioFrame.Attachment("clip.mp4", "file", 100L*1024*1024).size);
         assertThrows(Exception.class,()->StudioFrame.input("a","shared","中".repeat(300),image).encode());
         byte[] data = StudioFrame.input("a","shared","",image).encode();
         JSONObject cloud = new JSONObject(new String(data,StandardCharsets.UTF_8));
@@ -454,7 +457,7 @@ public class StudioInboxTest {
         StudioFrame voice = StudioFrame.decode(StudioFrame.input("a","shared","",audio).outgoing(),audio,true);
         assertEquals("",voice.text);
         assertEquals(12,StudioRecent.seconds(voice));
-        assertEquals(StudioFrame.MAX_FILE,cloud.getJSONObject("attachment").get("size"));
+        assertEquals(StudioFrame.MAX_IMAGE_VOICE,cloud.getJSONObject("attachment").get("size"));
         assertThrows(Exception.class,()->StudioFrame.incoming(bytes(file("f",null)),"图.png",43));
         assertThrows(Exception.class,()->StudioFrame.incoming(bytes(file("f",null)),"file.png",42));
         for (String n : new String[]{"..","../x","a\\b","NUL.txt","cOm1.jpg","x.","中文".repeat(31)})

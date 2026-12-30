@@ -3389,7 +3389,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                 });
             } catch (Exception failed) {
                 if (target != null) target.delete();
-                runOnUiThread(() -> { if (!destroyed && route == session.rooms()) toast("无法发送附件，请检查文件及 20 MiB 大小限制"); });
+                runOnUiThread(() -> { if (!destroyed && route == session.rooms()) toast("无法发送附件，图片、语音上限 28 MB，文件、短视频上限 100 MB"); });
             }
         });
     }

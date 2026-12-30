@@ -40,11 +40,15 @@ struct AIOutgoingMessagePayload: Codable, Sendable {
         let mimeType: String
         let isImage: Bool
         let archive: Archive?
+        // Optional for existing queues and audio documents. Never forwarded
+        // as a path or as metadata for a different remote attachment.
+        let voiceSeconds: Int?
 
         init(_ file: AIImportedFile) {
             path = file.relativePath
             mimeType = file.mimeType
             isImage = file.isImage
+            voiceSeconds = file.voiceSeconds
             archive = file.archiveReference.map(Archive.init)
         }
 
@@ -63,8 +67,10 @@ struct AIOutgoingMessagePayload: Codable, Sendable {
                 reference = AIMobileScreenArchiveReference(context: context, frame: frame,
                     referenceID: archive.referenceID, fileURL: source)
             } else { reference = nil }
-            return AIImportedFile(relativePath: path, mimeType: mimeType,
-                                  isImage: isImage, archiveReference: reference)
+            var file = AIImportedFile(relativePath: path, mimeType: mimeType,
+                                      isImage: isImage, archiveReference: reference)
+            file.voiceSeconds = voiceSeconds
+            return file
         }
     }
 
@@ -94,9 +100,40 @@ struct AIOutgoingMessageRow: Identifiable {
     // Only paths validated against this outbox's workspace, never peer paths.
     var localURLs: [String: URL] = [:]
     var id: UUID { entry.id }
+    var sentMillis: Int64 { Int64(entry.createdAt.timeIntervalSince1970 * 1000) }
     // Automatic retries are still active sends. Only a settled exception
     // needs a user-visible retry affordance.
     var showsDeliveryIssue: Bool {
         automaticRetryAttempt == 0 && (entry.state == .failed || entry.state == .unknown)
+    }
+}
+
+// One display sequence for the history window and all unconfirmed inputs.
+// Preserve the server order at equal times and the durable outbox sequence.
+enum AICreatorTimelineItem: Identifiable {
+    case message(AIMessage)
+    case outgoing(AIOutgoingMessageRow)
+
+    var id: String {
+        switch self {
+        case .message(let value): value.displayIdentity
+        case .outgoing(let row): "outgoing-" + row.entry.requestID
+        }
+    }
+
+    static func merge(_ history: [AIMessage], with pending: [AIOutgoingMessageRow]) -> [Self] {
+        var result = [Self]()
+        result.reserveCapacity(history.count + pending.count)
+        var cursor = 0
+        for message in history {
+            let time = message.displayTime ?? message.created
+            while cursor < pending.count && pending[cursor].sentMillis < time {
+                result.append(.outgoing(pending[cursor]))
+                cursor += 1
+            }
+            result.append(.message(message))
+        }
+        result.append(contentsOf: pending.dropFirst(cursor).map(Self.outgoing))
+        return result
     }
 }

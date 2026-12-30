@@ -8,7 +8,7 @@ function attachment(body) {
   const a=body.attachment;
   if (!a || a.kind!==body.kind || typeof a.sha256!=='string' || !/^[a-f0-9]{64}$/.test(a.sha256)) return null;
   const {kind,name,size,sha256}=a;
-  if (!validFile({kind:kind==='image'?'image':'file',name,size})) return null;
+  if (!validFile({kind:kind==='image'?'image':'file',name,size},kind)) return null;
   const info={kind,name,size,sha256};
   if (kind==='video'||kind==='voice') {
     if (!Number.isInteger(a.duration)||a.duration<0||a.duration>86400) return null;

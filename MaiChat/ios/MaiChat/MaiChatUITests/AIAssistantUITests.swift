@@ -277,7 +277,7 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertEqual(last.value as? String, "7 秒")
         XCTAssertEqual(short.frame.maxX, last.frame.maxX, accuracy: 1)
         XCTAssertGreaterThan(last.frame.width - short.frame.width, 20)
-        XCTAssertGreaterThanOrEqual(last.frame.height, 44)
+        XCTAssertEqual(last.frame.height, 44, accuracy: 1)
         // 时间统一放在收发气泡外左侧，和播放按钮垂直居中。
         let times = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH 'voice-time-'"))
         XCTAssertEqual(times.count, 3)
@@ -750,6 +750,37 @@ final class AIAssistantUITests: XCTestCase {
         done.name = "chat-captured-video-sent"; done.lifetime = .keepAlways; add(done)
     }
 
+    @MainActor func testCreatorFailedMediaStaysAtOriginalSendTime() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--ai-session-reveal-ui-test", "--ai-manual-camera-ui-test",
+                               "--owned-voice-connector", "--owned-failed-timeline",
+                               "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        let tab = app.buttons["创作中心"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 12))
+        tab.tap()
+        let clips = app.buttons.matching(NSPredicate(format:"label == %@", "播放音频"))
+        XCTAssertTrue(clips.element(boundBy:1).waitForExistence(timeout:10))
+        let first = app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "第一条回复")).firstMatch
+        let latest = app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "最新回复")).firstMatch
+        let caption = app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "图片说明")).firstMatch
+        XCTAssertTrue(latest.waitForExistence(timeout:5))
+        let retry = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH 'im-message-retry-'"))
+        XCTAssertEqual(retry.count,3)
+        let rows = app.descendants(matching:.any).matching(NSPredicate(format:"identifier BEGINSWITH 'outgoing-message-'"))
+        for i in 0...1 {
+            XCTAssertEqual(rows.element(boundBy:i).frame.height,44,accuracy:1)
+            XCTAssertLessThan(clips.element(boundBy:i).frame.maxY,first.frame.minY)
+        }
+        XCTAssertLessThan(first.frame.maxY, caption.frame.minY)
+        XCTAssertLessThan(caption.frame.maxY,latest.frame.minY)
+        let shot = XCTAttachment(screenshot:app.screenshot())
+        shot.name = "creator-failed-order"; shot.lifetime = .keepAlways; add(shot)
+    }
+
     @MainActor func testRemoteConnectorUsesIMVoiceComposer() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -783,6 +814,9 @@ final class AIAssistantUITests: XCTestCase {
         let queue = app.descendants(matching: .any).matching(NSPredicate(
             format: "identifier BEGINSWITH %@", "outgoing-message-")).firstMatch
         XCTAssertTrue(queue.exists)
+        // The button alone was already 44 pt while the gray bubble was 66.
+        // Check the entire outgoing row before its remote echo replaces it.
+        XCTAssertEqual(queue.frame.height, 44, accuracy: 1)
         XCTAssertTrue(queue.waitForNonExistence(timeout: 12))
         XCTAssertTrue(play.waitForExistence(timeout: 5))
         let shot = XCTAttachment(screenshot: app.screenshot())

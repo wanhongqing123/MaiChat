@@ -68,12 +68,18 @@ bool validAddress(const J& a) {
     return a.is_object() && a.size()==2 && key(d) && key(s) && d!="catalog" && d!="inbox" &&
            (d!="owner" || s=="inbox");
 }
-bool fileInfo(const J& a) {
+// Studio v1 represents a voice hold as a file with a reserved name.
+// Ordinary MaiIM voice has a typed descriptor; other files keep the file cap.
+bool fileInfo(const J& a, bool voice = false) {
     const auto name = str(a,"name"), kind = str(a,"kind");
+    static const std::regex recording("studio-voice-[1-9][0-9]{0,3}s[.]m4a");
+    const bool compact = voice || kind == "image" ||
+                         (kind == "file" && std::regex_match(name, recording));
+    const int maximum = (compact ? 28 : 100) * 1024 * 1024;
     static const std::regex image(".*[.](jpe?g|png|gif|webp)",std::regex::icase);
     static const std::regex reserved("(con|aux|nul|prn|com[1-9]|lpt[1-9])([.].*)?",std::regex::icase);
     if (!a.is_object() || a.size()!=3 || !a.contains("size") || !a.at("size").is_number_integer() ||
-        a.at("size")<1 || a.at("size")>20*1024*1024 || name.empty() || name.size()>180 ||
+        a.at("size")<1 || a.at("size")>maximum || name.empty() || name.size()>180 ||
         name.find_first_of("/\\:*?\"<>|")!=std::string::npos || name.back()=='.' ||
         name.front()==' ' || name.back()==' ' || std::regex_match(name,reserved)) return false;
     for (unsigned char c:name) if (c<32 || c==127) return false;
@@ -589,7 +595,7 @@ bool chatFile(const J& info) {
         info["duration"]<0 || info["duration"]>86400)) return false;
     if (!timed && kind!="image" && kind!="file") return false;
     return info.size()==(timed?5:4) && fileInfo({{"kind",timed?"file":kind},
-        {"name",str(info,"name")},{"size",info.at("size")}});
+        {"name",str(info,"name")},{"size",info.at("size")}}, kind=="voice");
 }
 
 J chatStep(const J& step) {

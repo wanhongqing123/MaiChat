@@ -1223,7 +1223,7 @@ QString StudioSessions::send(QString text, const QList<ComposerAttachment>& file
             const auto size = src.size();
             const QString kind = image ? "image" : "file";
             if (!src.isFile() || !validFile(name, size, kind) || (image && !imageMatches(path, name)))
-                return tr("请检查附件名称和格式，文件须非空且不超过 20 MiB");
+                return tr("请检查附件名称和格式。图片、语音上限 28 MB，文件上限 100 MB");
             const QJsonObject info{{"kind", kind}, {"name", name}, {"size", size}};
             data = encode({{"namespace", "multi-ai-code"},
                            {"version", 2},

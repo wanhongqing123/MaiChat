@@ -82,6 +82,13 @@ void mai_download_file(const MaiDownloadOptions* options,
                        const MaiDownloadCancel* cancel,
                        MaiDownloadResult* result);
 
+// For verified session attachment metadata only. A signed OSS GET with
+// no configured proxy may retry once with verified DoH on pre-response
+// connection failure. Same synchronous lifetime and atomic write as above.
+void mai_download_session_file(const MaiDownloadOptions* options,
+                               const MaiDownloadCancel* cancel,
+                               MaiDownloadResult* result);
+
 // Same transfer implementation, with exact-length verification before commit.
 // Publishes a new file only: an existing destination is never replaced, even
 // if it appears during the transfer. Failure removes only the private temp.

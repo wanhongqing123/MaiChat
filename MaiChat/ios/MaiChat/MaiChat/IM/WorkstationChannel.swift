@@ -29,6 +29,9 @@ final class InstalledWorkstationChannel: WorkstationChannel {
     private var connected: () -> Bool = { false }
     private var studioPollTask: Task<Void, Never>?
     private var historyTask: Task<Void,Never>?
+    // File work can span multiple native polls. The receipt stays owned
+    // through persistence and ACK, including a duplicate page after reconnect.
+    private var fileDeliveries: [String: Task<Void,Never>] = [:]
     private var refreshID: UInt64 = 0
 
     init(client: RemoteIMClient, account: MaiChatAuthClient, inbox: StudioInbox,
@@ -128,6 +131,8 @@ final class InstalledWorkstationChannel: WorkstationChannel {
         studioInbox.clearPublicHistory()
         studioPollTask?.cancel()
         studioPollTask = nil
+        for delivery in fileDeliveries.values { delivery.cancel() }
+        fileDeliveries.removeAll()
     }
 
     // Independent from the active roster: an owner may have no online hosts.
@@ -210,7 +215,7 @@ final class InstalledWorkstationChannel: WorkstationChannel {
         }
     }
 
-    // 一个账号共用一个轮询器。逐条保存，成功集合确认，暂失败集合独立延期。
+    // 一个账号只用一个轮询器。文字按页落库确认，附件独立下载和确认。
     func start() {
         guard studioPollTask == nil, let context = identity() else { return }
         studioInbox.openHistory(owner: context.owner, login: context.login)
@@ -256,6 +261,13 @@ final class InstalledWorkstationChannel: WorkstationChannel {
         for item in page.messages {
             try Task.checkCancellation()
             guard identity() == context else { throw CancellationError() }
+            if item.attachment != nil {
+                if fileDeliveries[item.id] != nil { continue }
+                if fileDeliveries.count < 4 {
+                    startFileDelivery(item, context: context, canDefer: (page.deliveryVersion ?? 1) >= 2)
+                } else { retry.append(item.id) }
+                continue
+            }
             do {
                 if try await storeStudioItem(item, login: login, context: context) {
                     received.append(item.id)
@@ -293,6 +305,30 @@ final class InstalledWorkstationChannel: WorkstationChannel {
         return page.more && (!received.isEmpty || (page.deliveryVersion ?? 1) >= 2)
     }
 
+    // Do not hold later text behind an OSS transfer. Failed local storage
+    // defers only this file. An ambiguous ACK must never become a defer.
+    private func startFileDelivery(_ item: MaiChatAuthClient.StudioDelivery,
+                                   context: WorkstationAccount, canDefer: Bool) {
+        fileDeliveries[item.id] = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                // stop() has already cleared cancelled tasks. A new login
+                // may have started another task for the same receipt.
+                if !Task.isCancelled { self.fileDeliveries[item.id] = nil }
+            }
+            guard !Task.isCancelled, self.identity() == context else { return }
+            let stored = (try? await self.storeStudioItem(item, login: context.login, context: context)) == true
+            guard !Task.isCancelled, self.identity() == context,
+                  UIApplication.shared.applicationState == .active else { return }
+            do {
+                if stored { try await self.accountAuth.studioAck([item.id]) }
+                else if canDefer { try await self.accountAuth.postponeStudio([item.id]) }
+            } catch {
+                studioLog.error("file_confirmation_failed stored=\(stored) code=\((error as NSError).code)")
+            }
+        }
+    }
+
     // 接收端仅负责持久化。服务分页和跨设备副本由共享核心校验。
     private func storeStudioItem(_ item: MaiChatAuthClient.StudioDelivery, login: String,
                                  context: WorkstationAccount) async throws -> Bool {
@@ -314,7 +350,7 @@ final class InstalledWorkstationChannel: WorkstationChannel {
         var cached: StudioFile?
         if let info = item.attachment {
             cached = try await accountAuth.studioDownload(item, info: info)
-            guard identity() == context,
+            guard !Task.isCancelled, identity() == context,
                   studioInbox.devices.contains(where: { $0.active && $0.sameAuthorization(peer) }), peer.active else { throw CancellationError() }
         }
         let stored = await studioInbox.storeDelivery(for: peer) {

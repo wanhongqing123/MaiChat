@@ -78,6 +78,9 @@ enum AICameraUITestSupport {
                         model.applyUITestMutation(.remoteSessions([owner]))
                         let page = try JSONSerialization.data(withJSONObject: ["ok": true, "messages": []])
                         model.applyUITestMutation(.remoteImagePage(page, owner))
+                        if ProcessInfo.processInfo.arguments.contains("--owned-failed-timeline") {
+                            try await model.installFailedTimelineFixture(workspace: workspace)
+                        }
                     }
                     model.ready = true
                 } catch { model.showTransientError("合成相机测试导入目录不可用") }

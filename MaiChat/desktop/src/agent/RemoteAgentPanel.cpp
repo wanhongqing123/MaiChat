@@ -215,12 +215,17 @@ double coreIdTime(const QString& id) {
     return double(value);
 }
 
-QList<QJsonObject> questionDisplayTimeline(const QMap<QString, QJsonObject>& source) {
+QList<QJsonObject> questionDisplayTimeline(const QMap<QString, QJsonObject>& source,
+                                          const QStringList& localOrder, double& latestTime) {
+    // Equal timestamps retain the local submission order across late ACKs.
+    QHash<QString, int> ordinal;
+    for (int i = 0; i < localOrder.size(); ++i) ordinal.insert(localOrder[i], i);
     struct Unit {
         QJsonObject message;
         QJsonArray parts;
         double time;
         QString order;
+        int localIndex = -1;
     };
     QVector<Unit> units;
     for (const QJsonObject& message : source) {
@@ -228,7 +233,11 @@ QList<QJsonObject> questionDisplayTimeline(const QMap<QString, QJsonObject>& sou
         const QJsonArray parts = message.value(QStringLiteral("parts")).toArray();
         double previous = message.value(QStringLiteral("created")).toDouble();
         if (message.value(QStringLiteral("role")) == QStringLiteral("user") || parts.isEmpty()) {
-            units.append({message, parts, previous, coreIdTime(id) > 0 ? id.mid(4) : id});
+            const int index = ordinal.value(id, -1);
+            // A still-unconfirmed local preview follows what was already
+            // on screen at capture, even if the owner's clock is ahead.
+            if (index >= 0) previous = qMax(previous, message.value("localDisplayFloor").toDouble());
+            units.append({message, parts, previous, coreIdTime(id) > 0 ? id.mid(4) : id, index});
             continue;
         }
         for (int index = 0; index < parts.size(); ++index) {
@@ -244,8 +253,11 @@ QList<QJsonObject> questionDisplayTimeline(const QMap<QString, QJsonObject>& sou
         }
     }
     std::stable_sort(units.begin(), units.end(), [](const Unit& a, const Unit& b) {
-        return a.time == b.time ? a.order < b.order : a.time < b.time;
+        if (a.time != b.time) return a.time < b.time;
+        if (a.localIndex != b.localIndex) return a.localIndex < b.localIndex;
+        return a.order < b.order;
     });
+    latestTime = units.isEmpty() ? 0 : units.last().time;
     QList<QJsonObject> result;
     QHash<QString, int> occurrences;
     for (const Unit& unit : units) {
@@ -539,6 +551,7 @@ struct RemoteAgentPanel::Runtime {
     // Local sends have no owner timestamp until the corresponding published
     // row arrives. Preserve submission order even if receipts arrive backwards.
     QStringList localTail;
+    double latestDisplayTime = 0;
     // Only this panel's durable draft may supply a local path. Incoming JSON
     // cannot request access to a file on the viewer's computer.
     QHash<QString, QStringList> localImages;
@@ -1908,6 +1921,7 @@ void RemoteAgentPanel::bindSession(const QJsonObject& remote, bool cleared) {
         runtime_->toolRunExpanded.clear();
         runtime_->optimisticMessages.clear();
         runtime_->localTail.clear();
+        runtime_->latestDisplayTime = 0;
         runtime_->localImages.clear();
         runtime_->uploadedImages.clear();
         runtime_->view->clear();
@@ -2285,6 +2299,10 @@ void RemoteAgentPanel::sendAction(const QJsonObject& requested, bool clearDraft,
                       {QStringLiteral("draft"), runtime_->editor->toPlainText()},
                       {QStringLiteral("created"), double(QDateTime::currentMSecsSinceEpoch())},
                       {QStringLiteral("state"), QStringLiteral("queued")}};
+    // This local display hint never enters the action sent to the owner.
+    // Failure restores the actual creation time, independent of retry time.
+    if (!isAnswer && runtime_->latestDisplayTime > entry["created"].toDouble())
+        entry.insert("localDisplayFloor", runtime_->latestDisplayTime);
     if (isAnswer) entry.insert(QStringLiteral("question"), question);
     if (!isAnswer && !runtime_->quoteMessageId.isEmpty())
         entry.insert(QStringLiteral("replyPreview"), runtime_->quotePreview);
@@ -3037,10 +3055,17 @@ void RemoteAgentPanel::renderMessages(const QString& appendedRequest) {
         for (int i = 0; i < images.size(); ++i)
             parts.append(QJsonObject{{"kind", "image"}, {"id", QString::number(i)}});
         QJsonObject message{{"id", optimistic}, {"role", "user"}, {"created", entry["created"]}, {"parts", parts}};
+        if (!failed && entry.contains("localDisplayFloor"))
+            message.insert("localDisplayFloor", entry["localDisplayFloor"]);
         runtime_->messages.insert(optimistic, message);
         runtime_->optimisticMessages.insert(optimistic);
         if (!runtime_->localTail.contains(optimistic)) runtime_->localTail.append(optimistic);
         if (!appendedRequest.isEmpty()) {
+            // A device clock can trail the latest owner event. Append only
+            // when this input really belongs after the last displayed part.
+            const auto time = qMax(entry["created"].toDouble(), message.value("localDisplayFloor").toDouble());
+            if (time < runtime_->latestDisplayTime) return renderMessages();
+            runtime_->latestDisplayTime = time;
             renderRows({message}, {}, unconfirmedImages, true);
             return;
         }
@@ -3138,15 +3163,9 @@ void RemoteAgentPanel::renderMessages(const QString& appendedRequest) {
         }
         for (const auto& key : superseded) displayed.remove(key);
     }
-    // Pending rows are scoped to this page and local clock. Never sort
-    // them into the owner's history or infer identity from the message text.
-    QList<QJsonObject> tail;
-    for (const auto& id : std::as_const(runtime_->localTail)) {
-        const auto row = displayed.take(id);
-        if (!row.isEmpty()) tail.append(row);
-    }
-    auto ordered = questionDisplayTimeline(displayed);
-    ordered.append(tail);
+    // Local rows participate in the same time ordering as owner events.
+    // Delivery and retry state never move an older item to the bottom.
+    const auto ordered = questionDisplayTimeline(displayed, runtime_->localTail, runtime_->latestDisplayTime);
     renderRows(ordered, answerEchoes, unconfirmedImages, false);
 }
 

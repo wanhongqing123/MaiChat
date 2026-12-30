@@ -89,6 +89,12 @@ int main(int argc, char** argv) {
     require(read(target) == "/ok?token=a%2Fb&scope=x%20y", "signed query was changed");
     require(result.bytes == read(target).size(), "incorrect received byte count");
 
+    // The session-specific GET must keep the same signed query, CA and
+    // atomic output semantics. A fixture is never a production OSS origin.
+    mai_download_session_file(&options, nullptr, &result);
+    require(result.status == MAI_DOWNLOAD_OK && read(target) == "/ok?token=a%2Fb&scope=x%20y",
+            "session read changed its signed path or contents");
+
     // New cloud originals must match metadata before publishing and must not
     // replace an existing workspace file, including a late publication race.
     const std::string fresh = directory + "/new-original.bin";
@@ -175,6 +181,9 @@ int main(int argc, char** argv) {
     require(result.status == MAI_DOWNLOAD_NETWORK_ERROR,
             "server certificate signed by another CA was accepted");
     require(read(target) == "old", "TLS failure changed existing file");
+    mai_download_session_file(&options, nullptr, &result);
+    require(result.status == MAI_DOWNLOAD_NETWORK_ERROR && read(target) == "old",
+            "session read must reject untrusted certificates and preserve the old file");
     options.ca_pem = certificate.data();
     options.ca_pem_length = certificate.size();
 

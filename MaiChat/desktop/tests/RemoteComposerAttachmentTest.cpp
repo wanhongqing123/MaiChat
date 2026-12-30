@@ -315,6 +315,14 @@ void RemoteComposerAttachmentTest::outgoingImageUsesLocalPreviewUntilReceipt() {
   QTRY_VERIFY(panel.findChild<QLabel *>("messageStatusLabel"));
   QCOMPARE(editor->toPlainText(), QString("New draft"));
   QVERIFY(panel.findChild<QLabel *>("messageImageLabel"));
+  // A later owner reply must not jump ahead of the older failed upload.
+  const QJsonObject later{{"id","later"}, {"created",QDateTime::currentMSecsSinceEpoch()+60000},
+      {"role","assistant"}, {"parts",QJsonArray{QJsonObject{{"kind","text"},{"text","Later reply"}}}}};
+  panel.receivePayload(owner(),"event",{{"ok",true},{"messages",QJsonArray{later}}});
+  const auto merged = panel.findChild<MarkdownView *>()->orderedWidgets();
+  QCOMPARE(merged.size(), 2);
+  QCOMPARE(merged.back()->property("sourceItemId").toString(), QString("later"));
+  QVERIFY(merged.front()->findChild<QLabel *>("messageStatusLabel"));
   if (const auto path = qEnvironmentVariable("MAICHAT_FAILED_IMAGE_SHOT"); !path.isEmpty())
     QVERIFY(panel.grab().save(path));
   editor->clear();

@@ -55,7 +55,7 @@ test('media is bound to the original operation, audience and bytes, never re-upl
 });
 test('attachment and quote validation does not allocate slots on failure',async t=>{
   const {call,uploads}=setup(t);
-  for(const change of [{name:'../x.png'},{size:0},{size:21*1024*1024},{sha256:'bad'},{kind:'file'}]){
+  for(const change of [{name:'../x.png'},{size:0},{size:28*1024*1024+1},{sha256:'bad'},{kind:'file'}]){
     assert.equal((await call('alice','upload',{...image,attachment:{...image.attachment,...change}})).statusCode,400);
   }
   assert.equal(uploads.length,0);

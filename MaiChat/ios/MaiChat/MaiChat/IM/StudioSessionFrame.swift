@@ -115,13 +115,17 @@ struct StudioSessionFrame: Codable, Equatable, Sendable {
 // IM v2 的可选附件描述。普通消息仍可没有这个字段。文件名只作显示，
 // 接收方独立分配目录，并用真实 TIMFileElem 的长度、文件名复核。
 struct StudioAttachment: Codable, Equatable, Sendable {
-    static let limit = 20 * 1024 * 1024
+    static let imageVoiceLimit = 28 * 1024 * 1024
+    static let fileLimit = 100 * 1024 * 1024
     let kind: String
     let name: String
     let size: Int
 
     func validate() throws {
-        guard (1...Self.limit).contains(size) else { throw StudioFileError.size }
+        // Voice holds arrive as files. Do not apply the document limit to them.
+        let recording = name.range(of: #"^studio-voice-[1-9][0-9]{0,3}s[.]m4a$"#, options: .regularExpression) != nil
+        let maximum = kind == "image" || recording ? Self.imageVoiceLimit : Self.fileLimit
+        guard (1...maximum).contains(size) else { throw StudioFileError.size }
         guard (1...180).contains(name.utf8.count), name != ".", name != "..",
               name == name.trimmingCharacters(in: .whitespacesAndNewlines),
               !name.hasSuffix("."), !name.contains(where: { "/\\:*?\"<>|".contains($0) }),
@@ -142,7 +146,7 @@ enum StudioFileError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .name: return "请使用安全的文件名，长度不超过 180 个 UTF-8 字节。"
-        case .size: return "请选择非空且不超过 20 MiB 的附件。"
+        case .size: return "请选择非空附件。图片、语音上限 28 MB，文件、短视频上限 100 MB。"
         case .image: return "请选择 PNG、JPEG、GIF 或 WebP 原图，其他格式可以按文件发送。"
         case .invalid: return "附件信息无效或与文件不一致。"
         case .tooLong: return "附件信息超过 1000 字节，请缩短说明或文件名。"

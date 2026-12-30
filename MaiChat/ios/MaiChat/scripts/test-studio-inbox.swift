@@ -859,7 +859,12 @@ struct StudioInboxTest {
         let normal = Data(#"{"namespace":"multi-ai-code","version":2,"origin":"human"}"#.utf8)
         precondition(StudioFileEnvelope.ordinary(StudioFileEnvelope.adding(image, to: normal)) == image)
         precondition(StudioFileEnvelope.owns(Data(#"{"studio":null}"#.utf8)))
-        precondition((try? StudioAttachment(kind:"file",name:"n",size:20971521).validate()) == nil)
+        for (kind, name, mb) in [("image","p.png",28), ("file","studio-voice-2s.m4a",28),
+                                 ("file","n",100), ("file","clip.mov",100)] {
+            let size = mb * 1024 * 1024
+            try StudioAttachment(kind:kind,name:name,size:size).validate()
+            precondition((try? StudioAttachment(kind:kind,name:name,size:size + 1).validate()) == nil)
+        }
         precondition((try? StudioAttachment(kind:"image",name:"n.pdf",size:42).validate()) == nil)
         precondition((try? StudioFileEnvelope.input(device:"a",session:"x",text:String(repeating:"图",count:333),
                                                    attachment:image).encoded()) == nil)

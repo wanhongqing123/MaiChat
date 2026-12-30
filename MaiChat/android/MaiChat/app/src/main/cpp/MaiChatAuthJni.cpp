@@ -607,7 +607,7 @@ extern "C" JNIEXPORT jint JNICALL Java_com_kongshang_maichat_StudioObjects_nativ
     try {
         std::string url, host;
         std::vector<unsigned char> ca;
-        if (fd < 0 || bytes < 1 || bytes > 20 * 1024 * 1024 || !current ||
+        if (fd < 0 || bytes < 1 || bytes > 100 * 1024 * 1024 || !current ||
             !copyString(env, address, &url) || url.rfind("https://", 0) != 0 || url.size() > 16384 ||
             !copyString(env, proxyName, &host) || !copyBytes(env, pem, kMaxCaBytes, &ca) || ca.empty()) return 0;
         auto cls = env->FindClass("java/util/function/BooleanSupplier");

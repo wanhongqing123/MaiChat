@@ -138,6 +138,27 @@ int main() {
     bad=result;
     bad.update({{"kind","attachment"},{"text",""}});
     assert(!c.CreateFileMessage(bad.dump(),info.dump()));
+    // Exercise limits through both public routes, without allocating media.
+    for (std::string kind : {"image","voice","video","file"}) {
+        const int maximum = (kind=="image" || kind=="voice" ? 28 : 100) * 1024 * 1024;
+        const auto name = kind=="image" ? "test.png" : kind=="voice" ? "studio-voice-2s.m4a" :
+                          kind=="video" ? "clip.mp4" : "test.bin";
+        for (const int size : {0,maximum-1,maximum,maximum+1}) {
+            const bool valid = size > 0 && size <= maximum;
+            J desc={{"kind",kind=="image"?"image":"file"},{"name",name},{"size",size}};
+            assert(bool(c.CreateFileMessage(input.dump(),desc.dump()))==valid);
+            desc["kind"]=kind;
+            desc["sha256"]=std::string(64,'a');
+            if (kind=="voice" || kind=="video") desc["duration"]=2;
+            J msg={{"operation","operation"},{"kind",kind},{"receiver","user"},{"attachment",desc}};
+            J req={{"action","start"},{"message",msg}};
+            auto* raw=maiim_chat_step(req.dump().c_str());
+            assert(raw);
+            auto response=J::parse(raw);
+            maiim_free(raw);
+            assert((response["action"]=="upload")==valid);
+        }
+    }
     auto file=c.CreateFileMessage(input.dump(),info.dump());
     assert(file);
     auto upload=parse(c.SendMessage(c.CreateFileMessage(bare.dump(),info.dump())));

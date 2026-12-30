@@ -4942,6 +4942,8 @@ struct FileBubbleContent: View {
 }
 
 struct VoiceBubbleContent: View {
+    // The playback target and its background share one height in all hosts.
+    static let height: CGFloat = 44
     let seconds: Int
     let outgoing: Bool
     let isPlaying: Bool
@@ -4971,7 +4973,7 @@ struct VoiceBubbleContent: View {
         }
         .foregroundStyle(RemoteIMStyle.textPrimary)
         .padding(.horizontal, MessageBubbleMetrics.textHorizontalInset)
-        .frame(width: 74 + CGFloat(min(17, seconds)) * 8, height: 44)
+        .frame(width: 74 + CGFloat(min(17, seconds)) * 8, height: Self.height)
         .contentShape(Rectangle())
     }
 

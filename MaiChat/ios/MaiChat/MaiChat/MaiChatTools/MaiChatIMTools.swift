@@ -443,8 +443,8 @@ extension AIMobileHostToolProvider {
     static func prepareAgentImage(_ source: URL) async throws -> RemoteIMImageFile {
         try await RemoteIMBackgroundWork.file {
             let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-            guard size > 0, size <= 20 * 1024 * 1024 else {
-                throw AIBackendError(message: "图片必须小于 20 MB")
+            guard size > 0, size <= StudioAttachment.imageVoiceLimit else {
+                throw AIBackendError(message: "图片不能超过 28 MB")
             }
             let data = try Data(contentsOf: source)
             return try makeRemoteIMImageFile(
@@ -677,11 +677,12 @@ extension AIMobileHostToolProvider {
               FileManager.default.fileExists(atPath: source.path) else { return nil }
         let file = try? source.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
         guard file?.isRegularFile == true, let size = file?.fileSize,
-              size > 0, size <= 20 * 1024 * 1024 else { return nil }
+              size > 0, size <= StudioAttachment.fileLimit else { return nil }
         let suffix = source.pathExtension.lowercased()
         guard ["jpg", "jpeg", "png", "webp", "gif", "heic", "heif"].contains(suffix) else {
             return source.path
         }
+        guard size <= StudioAttachment.imageVoiceLimit else { return nil }
         let name = "im-image-\(message.id.uuidString.lowercased()).\(suffix)"
         let target = URL(fileURLWithPath: workspacePath, isDirectory: true)
             .appendingPathComponent(name)

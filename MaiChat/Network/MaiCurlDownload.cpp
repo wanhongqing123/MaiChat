@@ -48,6 +48,25 @@ struct Transfer {
 
 bool validUrl(const char* url);
 
+// Only the original signed session GET may retry DNS. Do not change an
+// explicit proxy policy, retry HTTP errors, or re-send any upload.
+bool canRetrySessionRead(const MaiDownloadOptions& options, CURLcode code) {
+    if (code != CURLE_SSL_CONNECT_ERROR && code != CURLE_COULDNT_RESOLVE_HOST &&
+        code != CURLE_COULDNT_CONNECT && code != CURLE_OPERATION_TIMEDOUT) return false;
+    if (options.proxy_resolver || options.proxy_url_utf8 || options.proxy_username_utf8 ||
+        options.proxy_password_utf8) return false;
+    for (const auto* name : {"https_proxy", "HTTPS_PROXY", "ALL_PROXY", "all_proxy"}) {
+        const char* value = std::getenv(name);
+        if (value && *value) return false;
+    }
+    static const std::regex sessionObject(
+        R"(^https://[a-z0-9-]{3,63}\.oss-[a-z0-9-]{1,48}\.aliyuncs\.com/session-attachments/[a-z][a-z0-9_-]{2,31}/[0-9]{4}-[0-9]{2}-[0-9]{2}/[a-f0-9-]{36}\.[a-z0-9]{1,12}\?)");
+    const std::string url(options.url_utf8);
+    return std::regex_search(url, sessionObject) &&
+           (url.find("&x-oss-signature=") != std::string::npos ||
+            url.find("?x-oss-signature=") != std::string::npos);
+}
+
 bool wasCanceled(const MaiDownloadCancel* cancel) {
     return cancel && cancel->requested.load(std::memory_order_relaxed);
 }
@@ -297,7 +316,8 @@ static void downloadFile(const MaiDownloadOptions* options,
                          const MaiDownloadCancel* cancel,
                          MaiDownloadResult* result,
                          uint64_t expectedBytes, bool replaceExisting,
-                         bool studio = false, const void* upload = nullptr, bool loopback = false) {
+                         bool studio = false, const void* upload = nullptr, bool loopback = false,
+                         bool sessionRead = false) {
     if (!result) return;
     *result = {MAI_DOWNLOAD_INVALID_ARGUMENT, 0, 0, 0};
     if (!validOptions(options, upload != nullptr, loopback)) return;
@@ -324,7 +344,9 @@ static void downloadFile(const MaiDownloadOptions* options,
     }
     Transfer transfer{output ? output->file() : nullptr, upload ? 16384 : options->max_bytes, 0, false, false, false, cancel};
     std::string currentUrl = options->url_utf8;
-    for (int redirects = 0; redirects <= 3; ++redirects) {
+    bool retryDNS = false;
+    const auto startedAt = std::chrono::steady_clock::now();
+    for (int redirects = 0; redirects <= 3;) {
         if (wasCanceled(cancel)) {
             result->status = MAI_DOWNLOAD_CANCELED;
             break;
@@ -381,6 +403,13 @@ static void downloadFile(const MaiDownloadOptions* options,
                                          ? options->transfer_timeout_ms
                                          : (options->max_bytes > 64ULL * 1024 * 1024 ? 600000 : 120000));
         set(CURLOPT_TIMEOUT_MS, transferTimeoutMs);
+        if (retryDNS) {
+            // A fresh easy handle avoids the failed DNS cache. Preserve the
+            // signed URL, Host, TLS name, trust roots and application timeout.
+            set(CURLOPT_DOH_URL, "https://223.5.5.5/dns-query");
+            set(CURLOPT_DOH_SSL_VERIFYPEER, 1L);
+            set(CURLOPT_DOH_SSL_VERIFYHOST, 2L);
+        }
         set(CURLOPT_LOW_SPEED_LIMIT, 1024L);
         set(CURLOPT_LOW_SPEED_TIME, 30L);
         set(CURLOPT_SSL_VERIFYPEER, 1L);
@@ -412,7 +441,7 @@ static void downloadFile(const MaiDownloadOptions* options,
         if (options->ca_path_utf8 && *options->ca_path_utf8)
             set(CURLOPT_CAINFO, options->ca_path_utf8);
 
-        const auto routingStarted = std::chrono::steady_clock::now();
+        const auto routingStarted = sessionRead ? startedAt : std::chrono::steady_clock::now();
         MaiCurlNetworkRoute networkRoute;
         if (setup == CURLE_OK)
             setup = static_cast<CURLcode>(networkRoute.prepare(curl, currentUrl, !proxy.empty(),
@@ -439,12 +468,20 @@ static void downloadFile(const MaiDownloadOptions* options,
             result->status = MAI_DOWNLOAD_CANCELED;
             break;
         }
+        if (sessionRead && !retryDNS && redirects == 0 && setup == CURLE_OK &&
+            !httpStatus && !transfer.bytes && !transfer.redirecting &&
+            canRetrySessionRead(*options, code)) {
+            retryDNS = true;
+            continue;
+        }
         if (!studio && transfer.redirecting && !headers.location.empty()) {
             const std::string nextUrl = redirectedUrl(currentUrl, headers.location);
             if (nextUrl.empty() || redirects == 3) {
                 result->status = MAI_DOWNLOAD_HTTP_ERROR;
                 break;
             }
+            ++redirects;
+            retryDNS = false;
             currentUrl = nextUrl;
             continue;
         }
@@ -481,6 +518,12 @@ extern "C" void mai_download_file(const MaiDownloadOptions* options,
     downloadFile(options, cancel, result, 0, true);
 }
 
+extern "C" void mai_download_session_file(const MaiDownloadOptions* options,
+                                          const MaiDownloadCancel* cancel,
+                                          MaiDownloadResult* result) {
+    downloadFile(options, cancel, result, 0, true, false, nullptr, false, true);
+}
+
 extern "C" void mai_download_new_file(const MaiDownloadOptions* options,
                                        uint64_t expectedBytes,
                                        const MaiDownloadCancel* cancel,
@@ -494,7 +537,7 @@ extern "C" void mai_studio_transfer(const MaiDownloadOptions* options, const voi
                                      uint16_t loopbackPort, MaiDownloadResult* result) {
     if (!result) return;
     *result = {MAI_DOWNLOAD_INVALID_ARGUMENT, 0, 0, 0};
-    if (!options || !options->url_utf8 || options->max_bytes > 20 * 1024 * 1024 ||
+    if (!options || !options->url_utf8 || options->max_bytes > 100 * 1024 * 1024 ||
         std::strlen(options->url_utf8) > 16384) return;
     const std::string url(options->url_utf8);
     if (loopbackPort) {

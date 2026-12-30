@@ -19,7 +19,7 @@ messages.SendMessage(message, recipientID, {}, callbacks);
 ```
 
 - [Message.h](../IM/Message.h) 定义草稿、投递收据、错误和回调。[IMessageManager.h](../IM/IMessageManager.h) 校验单聊和群聊地址互斥，确保同一次发送最多报告一个终态。回调在适配器完成线程上执行。
-- [MaiIMChat.h](MaiIMChat.h) 的 ChatTransport 接受登录作用域内的 POST 函数，好友和群聊均支持文字和引用。UTF-8 自定义消息仅用于单聊。传入 ChatTransfer 及摘要和字节数后支持图片、文件、语音和视频。单个对象最大 20 MiB。宿主负责校验传输前后的字节摘要。网络结果不确定时保留原操作 ID。
+- [MaiIMChat.h](MaiIMChat.h) 的 ChatTransport 接受登录作用域内的 POST 函数，好友和群聊均支持文字和引用。UTF-8 自定义消息仅用于单聊。传入 ChatTransfer 及摘要和字节数后支持图片、文件、语音和视频。单件图片、语音上限为 28 MB，文件、短视频上限为 100 MB（按 1 MB = 1,048,576 字节校验，包含边界）。工作站保留 studio-voice-秒数s.m4a 语音命名。消息只带受控引用，原件独立传输。宿主负责校验传输前后的字节摘要。网络结果不确定时保留原操作 ID。
 - [MaiIMStudioClient.h](MaiIMStudioClient.h) 的 Client 负责工作站授权、收件、附件和确认。旧的三参数 CreateTextMessage 仍兼容，新代码使用 CreateSessionTextMessage 明示用途。
 - [MaiIMC.h](MaiIMC.h) 提供 C ABI，maiim_chat_create 只生成普通发送请求体，由宿主发送给同一账号消息服务。静态库分发时按引用顺序合并成单个 MaiIM.h，仓库内源码按职责拆分。原生会话组件 [SessionClient.h](SessionClient.h) 通过 SessionTransport 承接创作中心和连接器，随两种原生目标的静态库一起构建。
 - FriendshipManager 使用宿主登录范围内的 AccountRequest 调用账号服务的 /v1/friends 系列接口。AddFriend 和 DeleteFriend 使用账号，GetFriendList 返回账号及 IM ID。GetFriendApplicationList 只返回待处理的来信。DecideApplication 使用这一轮的 requestID，旧申请不能批准新申请。C++ 宿主需要与新版头文件一起重新编译。

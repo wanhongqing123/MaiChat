@@ -65,8 +65,25 @@ public final class AIAssistantOutgoingQueueTest {
         JSONArray canonical = new JSONArray().put(new JSONObject().put("role", "user").put("id", "canonical"));
         assertEquals(1, rows.visible("remote-one", second, canonical, null).length());
         assertEquals(0, rows.visible("remote-one", new JSONArray(), null, null).length());
-        assertFalse(AIAssistantOutgoingRows.preview(item.put("state", "unknown")));
-        assertFalse(AIAssistantOutgoingRows.preview(item.put("state", "failed")));
+        assertTrue(AIAssistantOutgoingRows.preview(item.put("state", "unknown")));
+        assertTrue(AIAssistantOutgoingRows.preview(item.put("state", "failed")));
+    }
+
+    @Test public void failedAndUnknownStayBeforeLaterRepliesAndKeepCaptureOrder() throws Exception {
+        AIAssistantOutgoingRows rows = new AIAssistantOutgoingRows();
+        JSONArray outbox = new JSONArray();
+        for (String id : new String[]{"voice-z", "voice-a"}) {
+            outbox.put(new JSONObject().put("id", id).put("owner", "remote-one").put("created", 100)
+                .put("state", id.equals("voice-z") ? "failed" : "unknown").put("payload", payload(id)));
+        }
+        JSONArray history = new JSONArray().put(new JSONObject().put("role", "assistant")
+            .put("id", "later").put("created", 200).put("parts", new JSONArray()));
+        JSONArray prompts = rows.visible("remote-one", outbox, history, null);
+        JSONArray result = AIAssistantQuestionConversation.messages(history, null, null, null, null, prompts);
+        assertEquals("voice-z", result.getJSONObject(0).getString("id"));
+        assertEquals("voice-a", result.getJSONObject(1).getString("id"));
+        assertEquals("later", result.getJSONObject(2).getString("id"));
+        assertEquals(1, history.length());
     }
 
     private JSONObject payload(String text) throws Exception {

@@ -1870,6 +1870,9 @@ struct AIMessage: Codable, Identifiable, Sendable, Equatable {
     }
     func sourceMessageID(for part: AIPart) -> String { isAtomicToolRun ? part.id : id }
     // 只影响显示身份与媒体去重；原 id 仍用于 Core 查询/引用，不进入同步协议。
+    // A later fragment of a streamed reply retains its original message
+    // timestamp for the clock but has a distinct place in the transcript.
+    var displayTime: Int64? = nil
     var displayId: String? = nil
     var isLastDisplayFragment = true
     var sourceParts: [AIPart]? = nil
@@ -1941,6 +1944,8 @@ struct AIImportedFile: Sendable, Equatable {
     let mimeType: String
     let isImage: Bool
     let archiveReference: AIMobileScreenArchiveReference?
+    // Voice holds know the duration before the local file is enqueued.
+    var voiceSeconds: Int?
     var attachmentIdentity: String { archiveReference?.referenceID ?? relativePath }
 
     init(relativePath: String, mimeType: String, isImage: Bool,
@@ -3140,7 +3145,9 @@ final class AIAssistantModel: ObservableObject {
         !attachments(for: "").isEmpty ||
             !(drafts[""] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
-    var visibleMessages: [AIMessage] {
+    var visibleMessages: [AIMessage] { visibleMessages(separatingAt: []) }
+
+    func visibleMessages(separatingAt pendingTimes: [Int64]) -> [AIMessage] {
         // 投影只进入显示层；分页、oldest/before 与历史数量继续只使用根会话 messages。
         var root = historyWindow.page(messages, grouping: { $0.historyGroup })
         let rootIDs = Set(root.map(\.id))
@@ -3190,7 +3197,7 @@ final class AIAssistantModel: ObservableObject {
                 parts: [part], sessionId: question.sessionId, questionProjection: true))
         }
         if !connectorRows.isEmpty { result.append(contentsOf: connectorRows) }
-        return Self.questionDisplayTimeline(result)
+        return Self.questionDisplayTimeline(result, separatingAt: pendingTimes)
     }
 
     /// Assistant 消息会跨多个工具周期继续追加片段；按真实片段时刻合流，不能用它最初的消息时刻
@@ -3206,7 +3213,7 @@ final class AIAssistantModel: ObservableObject {
         return time
     }
 
-    nonisolated static func questionDisplayTimeline(_ source: [AIMessage]) -> [AIMessage] {
+    nonisolated static func questionDisplayTimeline(_ source: [AIMessage], separatingAt pendingTimes: [Int64] = []) -> [AIMessage] {
         struct Unit {
             let message: AIMessage
             let parts: [AIPart]
@@ -3237,7 +3244,12 @@ final class AIAssistantModel: ObservableObject {
         // 先排好所有片段，再一次性收集相邻的同源片段。长回复若每步都用
         // last.parts + unit.parts，会在翻页重算整条时间线时反复复制整个前缀。
         var cursor = 0
+        // Merge boundaries use original send times, never retry times. Do
+        // not merge a tool run or a streaming answer across an outbox row.
+        var boundary = 0
         while cursor < units.count {
+            let firstTime = units[cursor].time
+            while boundary < pendingTimes.count && pendingTimes[boundary] < firstTime { boundary += 1 }
             let first = units[cursor].message
             var parts = units[cursor].parts
             var completed = first.completed
@@ -3247,6 +3259,7 @@ final class AIAssistantModel: ObservableObject {
             cursor += 1
             while first.role != "user", cursor < units.count {
                 let next = units[cursor]
+                if boundary < pendingTimes.count && pendingTimes[boundary] < next.time { break }
                 // Only adjacent standalone tools from the same turn may share
                 // a row. Keep their own IDs for receipts and detail requests.
                 if let key = first.historyGroup, key == next.message.historyGroup {
@@ -3265,7 +3278,8 @@ final class AIAssistantModel: ObservableObject {
             displayed.append(AIMessage(id: first.id, role: first.role, created: first.created,
                 completed: completed, active: active, parts: parts, sessionId: first.sessionId,
                 questionProjection: atomic ? nil : first.questionProjection, turnId: first.turnId,
-                isAtomicToolRun: atomic, sourceParts: sourceParts))
+                isAtomicToolRun: atomic, displayTime: firstTime == first.created ? nil : firstTime,
+                sourceParts: sourceParts))
             counts[first.id, default: 0] += 1
         }
         var remaining = counts
@@ -3468,6 +3482,45 @@ final class AIAssistantModel: ObservableObject {
     func prepareToolDetailUITestBackend() async throws -> Data {
         guard ProcessInfo.processInfo.arguments.contains("--ai-remote-tool-details-ui-test") else { throw CancellationError() }
         return try await backend.prepareToolDetailUITestBackend()
+    }
+
+    // Real durable outbox and real timeline, but no login, mic, network
+    // or model. The fixture reproduces two failed recordings before a reply.
+    func installFailedTimelineFixture(workspace: URL) async throws {
+        let owner = AIOutgoingMessageQueueOwner(accountID: screenFrameCurrentAccountID, workspaceID: "assistant",
+            conversationID: outgoingConversationID(session: selected, remote: selectedRemote))
+        let queue = try AIOutgoingMessageQueue(fileURL: workspace.appendingPathComponent("fixture-outbox.json"),
+            accountID: owner.accountID, workspaceID: owner.workspaceID, hostEpoch: "fixture")
+        let base = Calendar.current.startOfDay(for: Date()).addingTimeInterval(23 * 3600 + 13 * 60)
+        let voice = try VoiceHoldFixture.recording(seconds: 2)
+        let image = workspace.appendingPathComponent("test.png")
+        let pic = UIGraphicsImageRenderer(size: CGSize(width: 120, height: 48)).image { ctx in
+            UIColor.systemBlue.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 120, height: 48))
+        }
+        try pic.pngData()?.write(to: image)
+        var entries = [AIOutgoingMessageQueueEntry]()
+        for seconds in [0, 20, 120] {
+            let photo = seconds == 120
+            let url = photo ? image : voice.fileURL
+            var file = AIImportedFile(relativePath: url.lastPathComponent, mimeType: photo ? "image/png" : "audio/mp4",
+                                      isImage: photo)
+            if seconds == 20 { file.voiceSeconds = 2 } // The first row exercises old snapshots.
+            let payload = AIOutgoingMessagePayload(text: photo ? "图片说明" : "", quotedMessageID:"", files:[.init(file)],
+                                                   localSession:selected, emptyDraftToken:nil, remote:nil)
+            let entry = try await queue.enqueue(owner:owner, payloadData:JSONEncoder().encode(payload),
+                                                createdAt:base.addingTimeInterval(Double(seconds)))
+            entries.append(try await queue.transition(id:entry.id,expectedRevision:entry.revision,to:.failed))
+            outgoingFileURLs[file.relativePath] = url
+        }
+        messages = [60, 180].map { seconds in
+            let time = Int64(base.addingTimeInterval(Double(seconds)).timeIntervalSince1970 * 1000)
+            return AIMessage(id:"answer-\(seconds)",role:"assistant",created:time,completed:time,active:false,
+                parts:[AIPart(id:"text-\(seconds)",kind:"text",text:seconds == 60 ? "第一条回复" : "最新回复")])
+        }
+        outgoingEntries = entries
+        historyLoaded = true
+        scrollRequest += 1
     }
 
     func prepareManualCameraImportForUITesting(_ workspace: URL) async throws {
@@ -6827,8 +6880,10 @@ final class AIAssistantModel: ObservableObject {
         return await sendStandaloneMedia(owner: owner) {
             // The desktop can distinguish a voice hold from an ordinary M4A document
             // without trusting a phone path or putting audio in the command text.
-            try? await backend.importSessionFile(recording.fileURL,
+            var file = try? await backend.importSessionFile(recording.fileURL,
                 displayName: "codex-voice-\(UUID().uuidString).m4a")
+            file?.voiceSeconds = max(1, recording.durationSeconds)
+            return file
         }
     }
 

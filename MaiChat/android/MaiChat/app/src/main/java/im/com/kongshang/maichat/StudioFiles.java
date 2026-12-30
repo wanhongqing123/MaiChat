@@ -118,7 +118,7 @@ final class StudioFiles {
         long size = 0;
         for (int n; (n = input.read(buffer)) != -1;) {
             size += n;
-            if (size > StudioFrame.MAX_FILE) throw new IOException("附件超过 20 MiB");
+            if (size > StudioFrame.MAX_FILE) throw new IOException("附件超过 100 MB");
             output.write(buffer, 0, n);
         }
         if (size == 0) throw new IOException("不能发送空文件");

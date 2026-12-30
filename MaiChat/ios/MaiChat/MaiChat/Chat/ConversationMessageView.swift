@@ -88,8 +88,9 @@ struct ConversationMessageView: View {
     }
 
     private var voiceOnly: Bool {
-        isVoice && media?.state == .ready && media?.durationSeconds != nil &&
-            value.text.isEmpty && value.quote == nil
+        // Creator measures duration asynchronously, while IM and Studio
+        // supply it up front. Neither path needs a second text inset.
+        isVoice && media?.state == .ready && value.text.isEmpty && value.quote == nil
     }
     private var inlineTime: Bool {
         if case .text = value.content { return !literalText && value.permission == nil }; return false
@@ -526,6 +527,8 @@ private struct ConversationVoiceContent: View {
                 VoiceBubbleContent(seconds: max(1, seconds), outgoing: outgoing, isPlaying: playing)
             } else {
                 Label("音频", systemImage: playing ? "pause.fill" : "play.fill").font(ChatTypography.body)
+                    .padding(.horizontal, MessageBubbleMetrics.textHorizontalInset)
+                    .frame(minHeight: VoiceBubbleContent.height)
             }
         }
         .buttonStyle(.plain)

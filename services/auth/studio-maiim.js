@@ -43,13 +43,16 @@ function studioAlert(frame) {
   return frame.to.device==='owner' && frame.kind==='result';
 }
 
-function validFile(a) {
+// The signer sees only a private binary object. Enforce the tighter
+// image/voice limit before issuing a ticket, including Studio v1 recordings.
+function validFile(a, messageKind) {
   return a && Object.keys(a).length===3 && ['image','file'].includes(a.kind) &&
     typeof a.name==='string' && a.name.trim()===a.name && a.name && Buffer.byteLength(a.name)<=180 &&
     !/[\\/:*?"<>|\p{Cc}\p{Cf}\u2028\u2029]/u.test(a.name) && !a.name.endsWith('.') &&
     !/^(con|aux|nul|prn|com[1-9]|lpt[1-9])(\.|$)/i.test(a.name) &&
     (a.kind!=='image' || /\.(png|jpe?g|gif|webp)$/i.test(a.name)) &&
-    Number.isSafeInteger(a.size) && a.size>0 && a.size<=20*1024*1024;
+    Number.isSafeInteger(a.size) && a.size>0 && a.size<=(a.kind==='image'||messageKind==='voice'||
+      /^studio-voice-[1-9][0-9]{0,3}s[.]m4a$/.test(a.name)?28:100)*1024*1024;
 }
 
 function createStudioMaiIM({db,now,json,authorize,storage,onDirectory,diagnostic}) {

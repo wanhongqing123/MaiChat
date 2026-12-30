@@ -157,7 +157,10 @@ final class AIAssistantMessagePresentation {
             + "\n时间：" + message.optLong("created") + "\n内容：\n" + body;
         return new MessagePresentation(visibleScope, source, message.optString("displayId", message.optString("id")), message.optLong("created"),
             message.optString("role").equals("user") ? MessagePresentation.Direction.OUTGOING : MessagePresentation.Direction.INCOMING,
-            MessagePresentation.Delivery.NONE, blocks, actions, body, info, new MessagePresentation.Forward(forward),
+            message.optBoolean("outgoingPreview") && ("failed".equals(message.optString("outgoingState"))
+                || "unknown".equals(message.optString("outgoingState")))
+                ? MessagePresentation.Delivery.FAILED : MessagePresentation.Delivery.NONE,
+            blocks, actions, body, info, new MessagePresentation.Forward(forward),
             !message.optBoolean("fragmentContinues"));
     }
 

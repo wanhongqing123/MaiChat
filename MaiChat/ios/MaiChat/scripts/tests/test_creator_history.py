@@ -22,7 +22,16 @@ class CreatorHistoryTests(unittest.TestCase):
             swift.append(source[start:source.index("\n}", start) + 2])
         start = source.index("    nonisolated private static func coreIdTime")
         end = source.index("    private var currentAcceptedQuestionAnswers", start)
-        swift.extend(["enum Timeline {", source[start:end], "}", r'''
+        payload = MODEL.with_name("AIOutgoingMessagePayload.swift").read_text(encoding="utf-8")
+        merger = payload[payload.index("enum AICreatorTimelineItem:"):]
+        swift.extend(["enum Timeline {", source[start:end], "}", r"""
+// No transport or account needed to order an already selected outbox.
+struct AIOutgoingMessageRow {
+    struct Entry { let requestID: String }
+    let entry: Entry
+    let sentMillis: Int64
+}
+""", merger, r'''
 func row(_ id: String, _ time: Int64, _ parts: [AIPart], turn: String = "turn") -> AIMessage {
     AIMessage(id: id, role: "assistant", created: time, completed: time + 1,
               active: false, parts: parts, sessionId: "room", turnId: turn)
@@ -47,6 +56,21 @@ precondition(!rows[0].isLastDisplayFragment && rows[2].isLastDisplayFragment)
 precondition(rows[0].parts + rows[2].parts == parts && rows[2].sourceParts == parts)
 precondition(rows[3].isAtomicToolRun && rows[3].parts.map(\.id) == ["a", "b"])
 precondition(rows[3].completed == 602 && rows[3].sourceMessageID(for: rows[3].parts[1]) == "b")
+// Two failed recordings before successful replies. A failed image between
+// two parts of one reply must also keep its original position after reload.
+let pending = [("voice1", -2), ("voice2", -1), ("photo", 256), ("later", 900)].map {
+    AIOutgoingMessageRow(entry: .init(requestID:$0.0), sentMillis:Int64($0.1))
+}
+let split = Timeline.questionDisplayTimeline([reply], separatingAt:pending.map(\.sentMillis))
+let merged = AICreatorTimelineItem.merge(split, with:pending)
+precondition(merged.map(\.id) == ["outgoing-voice1","outgoing-voice2","reply","outgoing-photo",
+                                "reply:segment:part-257","outgoing-later"])
+precondition(split[0].parts + split[1].parts == parts)
+precondition(split[0].created == split[1].created && split[1].displayTime == 257)
+precondition(AICreatorTimelineItem.merge([], with:pending).count == 4)
+let tools = Timeline.questionDisplayTimeline([tool("b", 601),tool("a", 600)], separatingAt:[600])
+precondition(tools.map(\.id) == ["a", "b"])
+
 '''])
         with tempfile.TemporaryDirectory() as directory:
             main = Path(directory) / "main.swift"

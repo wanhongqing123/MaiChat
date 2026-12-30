@@ -508,7 +508,7 @@ test('Studio grants sign only a bounded private object under this account',async
     assert.equal((await call(handler,op,args,'invalid')).statusCode,403);
   }
   assert.equal(parse(await call(handler,'studio-verify',args)).verified,true);
-  assert.equal((await call(handler,'studio-put',{...args,expected_bytes:20971521})).statusCode,400);
+  assert.equal((await call(handler,'studio-put',{...args,expected_bytes:100*1024*1024+1})).statusCode,400);
 });
 
 test('chat cleanup only confirms absence for the exact private mail key',async()=>{
