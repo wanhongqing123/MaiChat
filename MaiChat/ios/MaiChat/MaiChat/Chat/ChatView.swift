@@ -1203,7 +1203,29 @@ private enum ConversationListItem: Identifiable {
     }
 }
 
+@MainActor private final class ConversationOrder {
+    struct Key: Equatable {
+        let id: String
+        let pinned: Bool
+        let date: Date
+    }
+    private var keys: [Key] = []
+    private var order: [Int] = []
+
+    func indices(for next: [Key]) -> [Int] {
+        guard keys != next else { return order }
+        keys = next
+        order = next.indices.sorted { a, b in
+            let left = next[a], right = next[b]
+            if left.pinned != right.pinned { return left.pinned }
+            return left.date == right.date ? left.id < right.id : left.date > right.date
+        }
+        return order
+    }
+}
+
 private struct ConversationListView: View {
+    @State private var ordering = ConversationOrder()
     @EnvironmentObject private var appState: RemoteIMAppState
     @Binding var activeContact: RemoteIMContact?
     @Binding var activeGroup: RemoteIMGroup?
@@ -1389,28 +1411,22 @@ private struct ConversationListView: View {
     }
 
     private var sortedConversations: [ConversationListItem] {
-        let recent = studio.recentItems
-        let items = appState.chatState.contacts.map(ConversationListItem.contact)
+        let state = appState.chatState
+        let pinned = appState.pinnedRooms
+        let items = state.contacts.map(ConversationListItem.contact)
             + appState.groups.map(ConversationListItem.group)
-            + recent.map(ConversationListItem.studio)
-        var dates: [String: Date] = [:]
-        for item in recent { dates[item.id] = item.date }
-        for contact in appState.chatState.contacts {
-            dates["contact:\(contact.userID)"] =
-                appState.chatState.latestMessage(with: contact.userID)?.createdAt ?? .distantPast
+            + studio.recentItems.map(ConversationListItem.studio)
+        // Read Published properties once outside the comparison loop.
+        let keys = items.map { item -> ConversationOrder.Key in
+            let date: Date?
+            switch item {
+            case .contact(let contact): date = state.latestMessage(with: contact.userID)?.createdAt
+            case .group(let group): date = state.latestMessage(inGroup: group.groupID)?.createdAt
+            case .studio(let recent): date = recent.date
+            }
+            return .init(id: item.id, pinned: pinned.contains(item.room ?? ""), date: date ?? .distantPast)
         }
-        for group in appState.groups {
-            dates["group:\(group.groupID)"] =
-                appState.chatState.latestMessage(inGroup: group.groupID)?.createdAt ?? .distantPast
-        }
-        return items.sorted { left, right in
-            let lp = appState.pinnedRooms.contains(left.room ?? "")
-            let rp = appState.pinnedRooms.contains(right.room ?? "")
-            if lp != rp { return lp }
-            let leftDate = dates[left.id] ?? .distantPast
-            let rightDate = dates[right.id] ?? .distantPast
-            return leftDate == rightDate ? left.id < right.id : leftDate > rightDate
-        }
+        return ordering.indices(for: keys).map { items[$0] }
     }
 
 }
@@ -2450,8 +2466,8 @@ struct StudioIMDetail<Header: View>: View {
     }
 
     var body: some View {
-        IMConversationMessages(peerUserID: peer, messages: messages, peerRelation: .friend,
-                        studioActivity: activity, isStudio: true, studioRetry: actions.retry, readingTail: $readingTail, searchTargetMessageID: notificationTarget, hasEarlierMessages: hasEarlier, hasNewerMessages: hasNewer,
+        IMConversationMessages(inputs: IMTimelineInputs(appState, activity: activity, studio: true),
+                        peerUserID: peer, messages: messages, peerRelation: .friend, studioRetry: actions.retry, readingTail: $readingTail, searchTargetMessageID: notificationTarget, hasEarlierMessages: hasEarlier, hasNewerMessages: hasNewer,
                         selectingMessageID: selecting, finishSelectingText: { selecting = nil },
                         dismissAttachmentPanel: { panel = false },
                         presentImagePreview: { item, size, source, thumbnail in
@@ -2465,6 +2481,7 @@ struct StudioIMDetail<Header: View>: View {
                         },
                         replyToMessage: quote, openQuote: { _ in }, loadEarlierMessages: { loadEarlier() },
                         returnToLatestMessages: showLatest)
+        .equatable()
         .id(peer)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
@@ -2552,6 +2569,7 @@ private struct ChatDetailView: View {
         let awaitingPage = visibleSearchTargetMessageID == nil && appState.needsPreviewPage(with: contact.userID)
         ZStack {
                 IMConversationMessages(
+                    inputs: IMTimelineInputs(appState, activity: appState.activity(with: contact.userID)),
                     peerUserID: contact.userID,
                     messages: awaitingPage ? [] : appState.visibleMessages(with: contact.userID, readingThrough: readingTail),
                     peerRelation: contact.relation,
@@ -2588,6 +2606,7 @@ private struct ChatDetailView: View {
                         appState.showLatestMessages(with: contact.userID)
                     }
                 )
+                .equatable()
                 .id(awaitingPage)
                 .id(contact.userID)
                 .safeAreaInset(edge: .top, spacing: 0) {
@@ -3145,14 +3164,43 @@ private struct RemoteIMToolHeaderPositionReader: UIViewRepresentable {
     func updateUIView(_ view: UIView, context: Context) { position.marker = view }
 }
 
-private struct IMConversationMessages: View {
+// The parent observes the account. An unrelated peer's activity or profile
+// refresh must not rebuild the open transcript, including cached back pages.
+// Keep the reference for actions, and compare immutable render inputs only.
+private struct IMTimelineInputs: Equatable {
+    let state: RemoteIMAppState
+    let identity: String
+    let activity: RemoteIMActivitySignal?
+    let mediaRevision: UInt64
+    let downloads: Set<String>
+    let queued: UUID?
+    let studio: Bool
+
+    @MainActor init(_ state: RemoteIMAppState, activity: RemoteIMActivitySignal?, studio: Bool = false) {
+        self.state = state
+        self.identity = state.remoteDiagnosticsIdentity
+        self.activity = activity
+        mediaRevision = state.mediaFileRevision
+        downloads = state.downloadingVideoKeys
+        queued = studio ? nil : state.locallyQueuedMessageID
+        self.studio = studio
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.state === rhs.state && lhs.identity == rhs.identity && lhs.studio == rhs.studio &&
+        lhs.activity == rhs.activity && lhs.mediaRevision == rhs.mediaRevision &&
+        lhs.downloads == rhs.downloads && lhs.queued == rhs.queued
+    }
+}
+
+private struct IMConversationMessages: View, Equatable {
+    let inputs: IMTimelineInputs
     let peerUserID: String
     let messages: [RemoteIMMessage]
     let peerRelation: RemoteIMContactRelation
     // Studio supplies its own authenticated turn. Both sources use the same
     // timeline row, spacing, scrolling and keyboard behavior.
-    var studioActivity: RemoteIMActivitySignal? = nil
-    var isStudio = false
+    private var isStudio: Bool { inputs.studio }
     var studioRetry: ((UUID) -> Void)? = nil
     @Binding var readingTail: UUID?
     @StateObject private var scrollIntent = MessageScrollIntent()
@@ -3168,7 +3216,16 @@ private struct IMConversationMessages: View {
     let openQuote: (RemoteIMQuote) -> Void
     let loadEarlierMessages: () async -> Void
     let returnToLatestMessages: () -> Void
-    @EnvironmentObject private var appState: RemoteIMAppState
+    private var appState: RemoteIMAppState { inputs.state }
+
+    // Navigation and interaction state live on this view. Callbacks use
+    // bindings tied to the same account and peer, never a frozen transcript.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.inputs == rhs.inputs && lhs.peerUserID == rhs.peerUserID &&
+        lhs.peerRelation == rhs.peerRelation && lhs.searchTargetMessageID == rhs.searchTargetMessageID &&
+        lhs.hasEarlierMessages == rhs.hasEarlierMessages && lhs.hasNewerMessages == rhs.hasNewerMessages &&
+        lhs.selectingMessageID == rhs.selectingMessageID && lhs.messages == rhs.messages
+    }
     @State private var filePreviewItem: RemoteIMFilePreviewItem?
     @State private var isVisible = false
     @State private var messageActionEpoch: UInt64 = 0
@@ -3205,7 +3262,7 @@ private struct IMConversationMessages: View {
 
     var body: some View {
         let decisionStates = approvalDecisionStates
-        let activity = studioActivity ?? appState.activity(with: peerUserID)
+        let activity = inputs.activity
         let timeline: [MessageTimelineItem] = RemoteIMToolTimelineProjection.items(messages).map { item in
             switch item {
             case .message(let message): return .message(message)
@@ -3213,7 +3270,7 @@ private struct IMConversationMessages: View {
             }
         }
             + (activity.map { [.activity($0)] } ?? [])
-        let owner = appState.remoteDiagnosticsIdentity + "|" + peerUserID
+        let owner = inputs.identity + "|" + peerUserID
         let folded = timeline.count < messages.count + (activity == nil ? 0 : 1)
         ConversationTimeline(
             items: timeline, conversation: owner, accessibilityID: "im-message-timeline",
@@ -3271,7 +3328,7 @@ private struct IMConversationMessages: View {
             readingTail = browsing && !hasNewerMessages ? messages.last?.id : nil
         }
         .onChange(of: messages.count) { _ in recordHistoryLayout() }
-        .onChange(of: appState.locallyQueuedMessageID) { id in
+        .onChange(of: inputs.queued) { id in
             // onChange 闭包可能捕获上一轮视图的消息数组；
             // 这里必须向当前状态模型核对，不能相信旧数组快照。
             guard isVisible, !navigationArrival.isReturning, let id,
@@ -3441,7 +3498,7 @@ private struct IMConversationMessages: View {
         let epoch = messageActionEpoch
         let bubble = MessageBubbleView(
             appState: appState,
-            identity: appState.remoteDiagnosticsIdentity,
+            identity: inputs.identity,
             message: message,
             sourceBindingID: peerUserID + "|" + String(epoch),
             sourceIsCurrent: { isVisible && messageActionEpoch == epoch },
@@ -3450,10 +3507,10 @@ private struct IMConversationMessages: View {
             approvalDecisionState: message.approvalRequest.map {
                 decisionStates[$0.token] ?? .available
             } ?? .available,
-            isVideoDownloading: appState.isVideoDownloading(
-                remoteID: message.remoteID,
-                localPath: message.videoAttachment?.localPath ?? ""
-            ),
+            // Avoid resolving an empty file URL for every ordinary text row.
+            isVideoDownloading: message.videoAttachment.map {
+                !inputs.downloads.isEmpty && appState.isVideoDownloading(remoteID: message.remoteID, localPath: $0.localPath)
+            } ?? false,
             previewImage: { imageSize, sourceSnapshot, thumbnailImage in
                 guard let nextItem = RemoteIMImagePreviewPolicy.previewItem(
                     for: message
