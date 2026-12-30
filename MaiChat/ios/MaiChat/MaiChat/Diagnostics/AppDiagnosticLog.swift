@@ -15,6 +15,9 @@ final class AppDiagnosticLog: DiagnosticLogSink {
         case creatorContentReady = "creator-content-ready"
         case creatorLocalOpen = "creator-local-open"
         case creatorLocalRestore = "creator-local-restore"
+        case composerInsert = "composer-insert"
+        case composerMarked = "composer-marked"
+        case historyApply = "studio-history-apply"
         case composerEdit = "composer-edit"
         case composerTextMutation = "composer-text-mutation"
         case composerUpdate = "composer-update"
@@ -317,6 +320,7 @@ final class AppDiagnosticLog: DiagnosticLogSink {
                    event: metric.rawValue, fields: [
                     "account": performanceAccountTag, "scope": "account-process",
                     "samples": String(snapshot.sampleCount),
+                    "over_5ms": String(snapshot.overFiveMilliseconds),
                     "slow_samples": String(snapshot.slowSampleCount),
                     "slow_threshold_ms": "16",
                     "max_ms": String(format: "%.2f", snapshot.maximumMilliseconds),

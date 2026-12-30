@@ -9,6 +9,8 @@ import Foundation
 public struct DiagnosticTimingAccumulator: Sendable {
     private var count = 0
     private var slowCount = 0
+    // Keep the existing 16 ms series comparable while checking the input budget.
+    private var overFive = 0
     private var totalMilliseconds = 0.0
     private var maximumMilliseconds = 0.0
 
@@ -18,6 +20,7 @@ public struct DiagnosticTimingAccumulator: Sendable {
         let milliseconds = seconds * 1_000
         guard milliseconds.isFinite, milliseconds >= 0 else { return }
         count += 1
+        if milliseconds > 5 { overFive += 1 }
         if milliseconds >= 16 { slowCount += 1 }
         totalMilliseconds += milliseconds
         maximumMilliseconds = max(maximumMilliseconds, milliseconds)
@@ -28,6 +31,7 @@ public struct DiagnosticTimingAccumulator: Sendable {
         let snapshot = DiagnosticTimingSnapshot(
             sampleCount: count,
             slowSampleCount: slowCount,
+            overFiveMilliseconds: overFive,
             maximumMilliseconds: maximumMilliseconds,
             averageMilliseconds: totalMilliseconds / Double(count)
         )
@@ -39,6 +43,7 @@ public struct DiagnosticTimingAccumulator: Sendable {
 public struct DiagnosticTimingSnapshot: Equatable, Sendable {
     public let sampleCount: Int
     public let slowSampleCount: Int
+    public let overFiveMilliseconds: Int
     public let maximumMilliseconds: Double
     public let averageMilliseconds: Double
 }

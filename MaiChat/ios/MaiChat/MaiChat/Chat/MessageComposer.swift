@@ -524,6 +524,9 @@ struct MessageComposer: View {
         eventTime: Date? = nil
     ) {
         guard canRecordVoice, conversion == nil, !finishing else { return }
+        // Give both recording and hold-to-transcribe gestures the same
+        // priority as edits. Never defer the actual gesture or its result.
+        ComposerInteraction.note()
         if !isPressingVoice {
             isPressingVoice = true
             let id = UUID()
@@ -588,6 +591,7 @@ struct MessageComposer: View {
         explicitTarget: VoiceTranscriptionTarget? = nil
     ) async {
         guard isPressingVoice, let id = holdID else { return }
+        ComposerInteraction.note()
         guard voiceOwner == currentOwner() else { cancelVoiceLongPress(); return }
         isPressingVoice = false
         finishing = true
@@ -736,6 +740,7 @@ struct MessageComposer: View {
     }
 
     private func cancelVoiceLongPress() {
+        if holdID != nil { ComposerInteraction.note() }
         holdID = nil
         finishing = false
         conversion?.cancel(); conversion = nil
@@ -918,6 +923,7 @@ final class VoiceTranscriptionPresentation: ObservableObject {
 
     func updateLiveText(_ text: String, sessionID: UInt64) {
         guard liveText != text else { return }
+        ComposerInteraction.note()
         if !text.isEmpty, firstLoggedSessionID != sessionID {
             firstLoggedSessionID = sessionID
             AppDiagnosticLog.shared.record(
@@ -935,6 +941,7 @@ final class VoiceTranscriptionPresentation: ObservableObject {
 
     /// 识别结束后显示最终结果；发送前保留短暂可读时间，避免最后一段文字闪退。
     func showFinalTranscript(_ text: String) {
+        ComposerInteraction.note()
         if state.liveText != text { state.liveText = text }
     }
 

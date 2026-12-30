@@ -126,7 +126,7 @@ final class StudioInbox: ObservableObject {
     // The workstation adapter owns fragment validation, ordering and deduplication. The
     // inbox persists that state with its authenticated input, including
     // parts which have arrived before a connection or process restart.
-    struct Commentary: Codable {
+    struct Commentary: Codable, Sendable {
         let itemId: String
         let seq: Int
         let pieces: [String?]?
@@ -263,7 +263,7 @@ final class StudioInbox: ObservableObject {
     }
     // Validate once at receipt. Rebuilding a SwiftUI timeline must not
     // repeatedly encode and parse every archived source file on the main actor.
-    private struct HistoryEntry {
+    fileprivate struct HistoryEntry: Sendable {
         let row: StudioHistory.Row
         let uuid = UUID()
         let tool: Commentary?
@@ -332,44 +332,62 @@ final class StudioInbox: ObservableObject {
         return index
     }
 
-    // A single answer may span multiple paragraphs. Count its turn once,
-    // independently of ordinary phone inputs, and never count a replay.
-    private func updateHistoryUnread(now: Int64? = nil) {
+    // Keep item IDs grouped by turn. A desktop reply may arrive in several
+    // paragraphs and the same turn can later appear in the live journal.
+    // Only a grant change or expiry needs to revisit every history item.
+    private var pendingHistory: [Address:[String:[String]]] = [:]
+    private var mailUnread: [Address:Int] = [:]
+
+    private func updateHistoryUnread(now: Int64? = nil, inserted: [String]? = nil) {
         var changed = false
-        if let now {
-            let count = readHistory.count
-            readHistory = readHistory.filter { $0.value > now }
-            changed = count != readHistory.count
+        if inserted == nil {
+            pendingHistory.removeAll(keepingCapacity: true)
+            if let now {
+                let count = readHistory.count
+                readHistory = readHistory.filter { $0.value > now }
+                changed = count != readHistory.count
+            }
         }
-        var pending = [Address:Set<String>]()
-        for (id,pair) in historyRows where readHistory[id] == nil {
-            let row = pair.row
+        for id in inserted ?? Array(historyRows.keys) where readHistory[id] == nil {
+            guard let row = historyRows[id]?.row, row.kind != "input" else { continue }
             if let peer = devices.first(where: { $0.id == row.deviceId }),
                peer.imUserId != row.imUserId || (peer.active && peer.grantId != row.grantId) { continue }
             let address = Address(device:row.deviceId,session:row.session)
-            // An outgoing copy is not an alert. The live journal already
-            // accounts for delivery when the two paths overlap.
-            if row.kind == "input" { continue }
             if address == visible || (row.kind != nil && indexedTurns().offset(row, at:address) != nil) {
                 readHistory[id] = row.expires
                 changed = true
             } else {
-                pending[address,default:[]].insert(row.turnId)
+                pendingHistory[address,default:[:]][row.turnId,default:[]].append(id)
             }
         }
         if changed { saveReadHistory() }
-        historyUnread = pending.mapValues(\.count)
         publishUnread()
     }
 
-    private var historyUnread: [Address:Int] = [:]
-    private var mailUnread: [Address:Int] = [:] {
-        // A live delivery can race an earlier history page. Reconcile the
-        // same turn before publishing either count to the tab badge.
-        didSet { updateHistoryUnread() }
+    // Reconcile just this live input (or standalone share). Desktop-only
+    // messages never share a live identity, even if their IDs happen to match.
+    private func reconcileHistory(_ address: Address, turn: String, share: Bool = false) {
+        guard let ids = pendingHistory[address]?[turn] else { return }
+        let remaining = ids.filter { id in
+            guard let row = historyRows[id]?.row, row.kind != nil,
+                  row.standaloneAttachment == share else { return true }
+            readHistory[id] = row.expires
+            return false
+        }
+        guard remaining.count != ids.count else { return }
+        pendingHistory[address]?[turn] = remaining.isEmpty ? nil : remaining
+        if pendingHistory[address]?.isEmpty == true { pendingHistory[address] = nil }
+        saveReadHistory()
     }
+
+    private func receivedUnread(_ address: Address, turn: String, share: Bool = false) {
+        reconcileHistory(address, turn: turn, share: share)
+        mailUnread[address, default: 0] += 1
+        publishUnread()
+    }
+
     private func publishUnread() {
-        let merged = mailUnread.merging(historyUnread,uniquingKeysWith:+)
+        let merged = mailUnread.merging(pendingHistory.mapValues(\.count),uniquingKeysWith:+)
         if merged != unread { unread = merged }
     }
 
@@ -411,7 +429,7 @@ final class StudioInbox: ObservableObject {
         historyRows = [:]
         rebuildHistoryIndex()
         historyFiles = [:]
-        historyUnread = [:]
+        pendingHistory = [:]
         publishUnread()
         historyCursor = 0
         abandonRecentPage()
@@ -420,7 +438,7 @@ final class StudioInbox: ObservableObject {
 
     // History and live receipts share the native step validator. A desktop
     // UUID without an input can only publish a file, never an arbitrary tool.
-    private func publishedTool(_ row: StudioHistory.Row) -> Commentary? {
+    private nonisolated static func publishedTool(_ row: StudioHistory.Row) -> Commentary? {
         var tool = Turn(id:row.turnId,input:"")
         guard row.kind == "tool", row.attachment == nil, row.fileId == nil,
               tool.mergeCommentary(row.text,from:.init(device:row.deviceId,session:row.session)) == true,
@@ -429,21 +447,61 @@ final class StudioInbox: ObservableObject {
         return entry
     }
 
-    // Only a current owner response can retain a source after normal expiry.
-    // Grant rotation invalidates even rows from the same physical computer.
-    func acceptHistory(_ page: StudioHistory, after: Int64) throws {
-        let recent = after != historyCursor
-        guard !owner.isEmpty, page.ownerId == owner, page.human == human,
-              (!recent || after == nextHistoryCursor), page.next >= after, !page.more || page.next > after,
-              Set(page.sources.map(\.deviceId)).count == page.sources.count,
+    // Parse and validate immutable records on the polling worker. No UI,
+    // mutable journal or credentials are captured by this stage.
+    struct PreparedHistory: Sendable {
+        let page: StudioHistory
+        let sources: [String:StudioHistory.Source]
+        fileprivate let entries: [(String,HistoryEntry)]
+    }
+
+    nonisolated static func prepareHistory(_ page: StudioHistory) throws -> PreparedHistory {
+        guard Set(page.sources.map(\.deviceId)).count == page.sources.count,
               Set(page.sources.map(\.imUserId)).count == page.sources.count
         else { throw StudioSessionFrame.InvalidFrame() }
         var fresh = [String:StudioHistory.Source]()
         for source in page.sources {
             guard [source.deviceId, source.imUserId, source.grantId].allSatisfy(StudioSessionFrame.validID),
-                  source.imUserId != human else { throw StudioSessionFrame.InvalidFrame() }
+                  source.imUserId != page.human else { throw StudioSessionFrame.InvalidFrame() }
             fresh[source.deviceId] = source
         }
+        var entries = [(String,HistoryEntry)]()
+        for row in page.rows where row.expires > page.now && StudioSessionFrame.validID(row.turnId) &&
+            StudioSessionFrame.validID(row.itemId) && (row.kind == nil ? row.turnId.hasPrefix("desktop-") :
+                (row.kind == "tool" || (!row.turnId.hasPrefix("desktop-") && ["input","message","result","error","attachment"].contains(row.kind ?? "")))) &&
+            StudioSessionFrame.validID(row.session) && row.session != "catalog" && (!row.text.isEmpty || (row.kind == "input" && row.attachment != nil && row.fileId != nil)) &&
+            fresh[row.deviceId]?.grantId == row.grantId && fresh[row.deviceId]?.imUserId == row.imUserId {
+            try Task.checkCancellation()
+            if let attachment = row.attachment {
+                guard let file = row.fileId, StudioSessionFrame.validID(file),
+                      (try? attachment.validate()) != nil else { continue }
+            }
+            let tool = publishedTool(row)
+            if row.kind == "tool" && tool == nil { continue }
+            let id = historyKey([row.deviceId,row.grantId,row.session,row.turnId,row.itemId])
+            let target = StudioCommandTarget(device:row.deviceId,grant:row.grantId,session:row.session,
+                                             turn:row.turnId,item:row.itemId)
+            let card = tool?.toolCard.flatMap { row.detail?.card($0,for:target) }
+            var summary = row
+            summary.detail = nil
+            entries.append((id,HistoryEntry(row:summary,tool:tool,card:card)))
+        }
+        return PreparedHistory(page: page, sources: fresh, entries: entries)
+    }
+
+    // Fixtures exercise the same preparation and commit as network delivery.
+    func acceptHistory(_ page: StudioHistory, after: Int64) throws {
+        try applyHistory(Self.prepareHistory(page), after: after)
+    }
+
+    // Account, generation and cursor can change while parsing a page.
+    func applyHistory(_ prepared: PreparedHistory, after: Int64) throws {
+        let page = prepared.page
+        let fresh = prepared.sources
+        let recent = after != historyCursor
+        guard !owner.isEmpty, page.ownerId == owner, page.human == human,
+              (!recent || after == nextHistoryCursor), page.next >= after, !page.more || page.next > after
+        else { throw StudioSessionFrame.InvalidFrame() }
         let before = historyRows.count
         var changed = Set<Address>()
         let pruning = sources != fresh || earliestExpiry <= page.now
@@ -456,20 +514,11 @@ final class StudioInbox: ObservableObject {
             rebuildHistoryIndex()
         }
         // Count rows excluded by validation separately from idempotent replays.
-        var accepted = 0
+        var inserted = [String]()
+        let accepted = prepared.entries.count
         var confirmed = [Address:Set<Int>]()
-        for row in page.rows where row.expires > page.now && StudioSessionFrame.validID(row.turnId) &&
-            StudioSessionFrame.validID(row.itemId) && (row.kind == nil ? row.turnId.hasPrefix("desktop-") :
-                (row.kind == "tool" || (!row.turnId.hasPrefix("desktop-") && ["input","message","result","error","attachment"].contains(row.kind ?? "")))) &&
-            StudioSessionFrame.validID(row.session) && row.session != "catalog" && (!row.text.isEmpty || (row.kind == "input" && row.attachment != nil && row.fileId != nil)) &&
-            fresh[row.deviceId]?.grantId == row.grantId && fresh[row.deviceId]?.imUserId == row.imUserId {
-            if let attachment = row.attachment {
-                guard let file = row.fileId, StudioSessionFrame.validID(file),
-                      (try? attachment.validate()) != nil else { continue }
-            }
-            let tool = publishedTool(row)
-            if row.kind == "tool" && tool == nil { continue }
-            accepted += 1
+        for (id,entry) in prepared.entries {
+            let row = entry.row
             // Persist only submission evidence, never public history contents.
             // Stage offsets until the page is validated to keep the index reusable.
             if row.kind == "input" {
@@ -481,22 +530,17 @@ final class StudioInbox: ObservableObject {
                     confirmed[room, default:[]].insert(offset)
                 }
             }
-            let id = key([row.deviceId,row.grantId,row.session,row.turnId,row.itemId])
-            let target = StudioCommandTarget(device:row.deviceId,grant:row.grantId,session:row.session,
-                                             turn:row.turnId,item:row.itemId)
-            let card = tool?.toolCard.flatMap { row.detail?.card($0,for:target) }
             if let old = historyRows[id] {
                 // A later page may fill a missing detail without replacing
                 // the published summary or changing its disclosure identity.
-                if let card, old.card == nil, old.tool?.toolCard == tool?.toolCard {
+                if let card = entry.card, old.card == nil, old.tool?.toolCard == entry.tool?.toolCard {
                     historyRows[id]?.card = card
                     changed.insert(Address(device: row.deviceId, session: row.session))
                 }
             } else {
-                var summary = row
-                summary.detail = nil
-                historyRows[id] = HistoryEntry(row:summary,tool:tool,card:card)
-                indexHistory(id, summary)
+                historyRows[id] = entry
+                indexHistory(id, row)
+                inserted.append(id)
                 changed.insert(Address(device: row.deviceId, session: row.session))
                 studioLog.notice("history_insert group=\(studioTag(row.turnId), privacy: .public) seq=\(row.seq)")
             }
@@ -538,7 +582,7 @@ final class StudioInbox: ObservableObject {
                 }
             }
             sources = fresh
-            updateHistoryUnread(now:page.now)
+            updateHistoryUnread(now:page.now, inserted: pruning || after == 0 ? nil : inserted)
         }
     }
 
@@ -877,7 +921,9 @@ final class StudioInbox: ObservableObject {
 
     private var authorizations: [String:String] = [:]
 
-    private func key(_ fields: [String]) -> String {
+    private func key(_ fields: [String]) -> String { Self.historyKey(fields) }
+
+    private nonisolated static func historyKey(_ fields: [String]) -> String {
         SHA256.hash(data: Data(fields.joined(separator: "\u{0}").utf8))
             .map { String(format: "%02x", $0) }.joined()
     }
@@ -956,6 +1002,7 @@ final class StudioInbox: ObservableObject {
             }
         }
         for (addr, value) in saved.unread where addr.device == peer.id { mailUnread[addr] = value }
+        publishUnread()
         for (addr, value) in saved.drafts where addr.device == peer.id { drafts[addr] = value }
         for (addr, value) in saved.seen where addr.device == peer.id { seen[addr] = value }
     }
@@ -1086,6 +1133,7 @@ final class StudioInbox: ObservableObject {
         sessions = [:]
         turns = [:]
         mailUnread = [:]
+        publishUnread()
         errors = [:]
         catalogs = [:]
         seen = [:]
@@ -1117,6 +1165,7 @@ final class StudioInbox: ObservableObject {
             drafts = drafts.filter { $0.key.device != old.id }
             seen = seen.filter { $0.key.device != old.id }
             mailUnread = mailUnread.filter { $0.key.device != old.id }
+            publishUnread()
         }
         for peer in current {
             let old = previous.first { $0.id == peer.id && $0.imUserId == peer.imUserId }
@@ -1225,6 +1274,7 @@ final class StudioInbox: ObservableObject {
         if known, sessions[id] == entry.titles, directoryCounts[id] == entry.titles.count, errors[id] == nil,
            !mailUnread.keys.contains(where: { $0.device == id && entry.titles[$0.session] == nil }) { return }
         mailUnread = mailUnread.filter { $0.key.device != id || entry.titles[$0.key.session] != nil }
+        publishUnread()
         directoryCounts[id] = entry.titles.count
         sessions[id] = entry.titles
         errors[id] = nil
@@ -1343,7 +1393,12 @@ final class StudioInbox: ObservableObject {
             if mailUnread[address] != nil {
                 mailUnread[address] = nil
                 save(address.device)
-            } else { updateHistoryUnread() }
+            }
+            if let pending = pendingHistory.removeValue(forKey: address) {
+                for id in pending.values.joined() { readHistory[id] = historyRows[id]?.row.expires }
+                saveReadHistory()
+            }
+            publishUnread()
         }
     }
 
@@ -1497,7 +1552,7 @@ final class StudioInbox: ObservableObject {
         // transaction, before acknowledging, instead of staging a second copy.
         turns[a]?[index].attachments.append(SharedFile(id: f.id, text: f.text, info: envelope.attachment,
                                                        file: cached, retry: download))
-        if visible != a { mailUnread[a, default: 0] += 1 }
+        if visible != a { receivedUnread(a, turn: f.replyTo ?? f.id, share: f.replyTo == nil) }
         save(a.device)
         if cached == nil { fetch(a, id: f.id) }
     }
@@ -1514,6 +1569,8 @@ final class StudioInbox: ObservableObject {
             prepareRoom(address)
             turns[address, default: []].append(Turn(id: frame.id, input: frame.text,
                 status: Turn.sent, upload: file))
+            reconcileHistory(address, turn: frame.id)
+            publishUnread()
         }
         save(address.device)
         return true
@@ -1618,6 +1675,7 @@ final class StudioInbox: ObservableObject {
             if frame.kind == "end" {
                 // 只有当前请求的完整目录可以撤下已删除会话和对应未读。
                 mailUnread = mailUnread.filter { $0.key.device != a.device || catalog.entries[$0.key.session] != nil }
+                publishUnread()
                 directoryCounts[a.device] = catalog.entries.count
                 sessions[a.device] = catalog.entries
                 catalogs[a.device] = nil
@@ -1630,7 +1688,7 @@ final class StudioInbox: ObservableObject {
                data["messageVersion"] != nil {
                 guard var turn = turns[a]?[index], let complete = turn.mergeCommentary(frame.text, from: a) else { return }
                 turns[a]?[index] = turn
-                if complete && visible != a { mailUnread[a, default: 0] += 1 }
+                if complete && visible != a { receivedUnread(a, turn: key) }
                 seen[a,default:[]].insert(frame.id)
                 save(a.device)
                 if complete, let item = data["id"] as? String,
@@ -1666,7 +1724,7 @@ final class StudioInbox: ObservableObject {
                 if long { turns[a]?[index].longResultID = String(frame.id.dropFirst(4)) }
                 turns[a]?[index].response = frame.text
                 turns[a]?[index].status = frame.kind == "result" ? "已完成" : "失败"
-                if !long && visible != a { mailUnread[a, default: 0] += 1 }
+                if !long && visible != a { receivedUnread(a, turn: key) }
             default: return
             }
         }

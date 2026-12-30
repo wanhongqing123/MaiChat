@@ -400,8 +400,10 @@ struct StudioInboxTest {
             turnId:"desktop-new",itemId:"new",text:"latest",position:6001,seq:1,
             created:6001,expires:4_000_000_000_000)
         for cursor: Int64 in [6000,6001] {
+            let begin = Date()
             try inbox.acceptHistory(.init(ownerId:"owner",human:"phone",sources:[source],rows:[next],
                 next:6001,now:101,more:false),after:cursor)
+            print("receipt cursor=\(cursor) time_ms=\(Date().timeIntervalSince(begin)*1000)")
             let updated = inbox.lines(at:address)
             precondition(inbox.lines(at: other).isTriviallyIdentical(to: untouched))
             precondition(updated.count == 3001 && updated.last?.preview == "latest" && updated.first?.id == lines.first?.id)
@@ -453,6 +455,18 @@ struct StudioInboxTest {
         }
         print("activity average_ms=\(Date().timeIntervalSince(started)*1000/12) reused=\(reused)")
         precondition(reused == 12)
+        // 来信应只合并所属轮次，不能因其他会话有大量未读就重新遍历整份历史。
+        let from = Date()
+        let live = StudioInbox.Address(device:"pc",session:"live")
+        for i in 0..<20 {
+            let input = StudioSessionFrame.input(device:"pc",session:"live",text:"query")
+            precondition(inbox.mirror(input,file:nil))
+            inbox.receive(login:"phone",sender:"im",frame:.init(ns:StudioSessionFrame.namespace,v:1,
+                id:"reply-\(i)",kind:"result",from:live,to:StudioSessionFrame.phone,
+                text:"answer",replyTo:input.id))
+        }
+        print("live avg_ms=\(Date().timeIntervalSince(from)*1000/20)")
+        precondition(inbox.unread[live] == 20 && inbox.unread[address] == 3000)
         inbox.clearPublicHistory()
         precondition(inbox.lines(at:address).count == 1 && inbox.lines(at:address).first?.text == "question")
     }

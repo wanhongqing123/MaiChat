@@ -22,6 +22,16 @@ final class DiagnosticLogTests: XCTestCase {
         XCTAssertEqual(accumulator.takeSnapshot()?.sampleCount, 1)
     }
 
+    func testInputBudgetIncludesExactlyFiveAndResets() throws {
+        var accumulator = DiagnosticTimingAccumulator()
+        for duration in [0.005, 0.0051, 0.016] { accumulator.record(seconds: duration) }
+        let snapshot = try XCTUnwrap(accumulator.takeSnapshot())
+        XCTAssertEqual(snapshot.overFiveMilliseconds, 2)
+        XCTAssertEqual(snapshot.slowSampleCount, 1)
+        accumulator.record(seconds: 0.001)
+        XCTAssertEqual(accumulator.takeSnapshot()?.overFiveMilliseconds, 0)
+    }
+
     func testInteractionTimingRejectsInvalidDurations() throws {
         var accumulator = DiagnosticTimingAccumulator()
         for invalid in [-1.0, Double.infinity, Double.nan] {

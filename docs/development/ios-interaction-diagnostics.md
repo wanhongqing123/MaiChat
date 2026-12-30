@@ -23,14 +23,17 @@ delegate 入口不是网络收包时间；如果 SDK 自己先投递到主线程
 | 事件 | 观测范围 |
 | --- | --- |
 | `composer-text-mutation` | 应用允许文字变更到收到变更回调，不是物理按键延迟 |
+| `composer-insert` | UITextView 原生插入操作，包括嵌套回调 |
+| `composer-marked` | 输入法设置预编辑文本的同步耗时 |
+| `studio-history-apply` | 工作站历史在后台准备后，主线程合并一页的耗时 |
 | `composer-edit` | 文字变更回调中的应用处理 |
 | `composer-update` | SwiftUI 更新原生输入框 |
 | `composer-layout` | 实际执行的输入框尺寸测量，不含缓存命中 |
 | `composer-height-queue` | 高度刷新投递到主队列后的等待 |
-| `asr-main-actor-wait` | 非空识别回调投递到 MainActor 后的等待 |
+| `asr-main-actor-wait` | 腾讯文字回调、阿里有效识别事件投递到 MainActor 后的等待 |
 
 高频操作只更新固定大小的内存统计，约每两秒汇总一次；导出和应用失活时也会冲刷
-剩余统计。`slow_samples` 的阈值为 16 ms，不等同于测得掉帧。
+剩余统计。`over_5ms` 统计超过 5 ms 的样本，除以 `samples` 得到超出比例。不同事件可重叠，不能直接相加。`slow_samples` 的阈值为 16 ms，不等同于测得掉帧。
 
 前台每 250 ms 采样一次主运行循环，仅当额外延迟至少 150 ms 时记录
 `main-runloop-delay`，且两秒内最多一次。失活时停止采样，恢复时重置时间锚点。

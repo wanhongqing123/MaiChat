@@ -322,7 +322,14 @@ final class AliyunRealtimeSpeechRecognizer: NSObject, ObservableObject {
         guard generation == sequence else { throw CancellationError() }
         guard credential.isReusable() else { throw SpeechRecognitionError.unavailable }
         let handler: @Sendable (AliyunSpeechEvent) -> Void = { [weak self] event in
-            Task { @MainActor [weak self] in self?.receive(event, sequence: sequence) }
+            // Match the other speech provider's queue metric. Discard
+            // callbacks that outlived the recording before counting them.
+            let enqueued = ProcessInfo.processInfo.systemUptime
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == sequence, self.isRecognizing else { return }
+                AppDiagnosticLog.shared.recordDuration(.asrMainActorWait, since: enqueued)
+                self.receive(event, sequence: sequence)
+            }
         }
         let factory = makeEngine
         let next: any AliyunSpeechControlling = try await RemoteIMBackgroundWork.audio {

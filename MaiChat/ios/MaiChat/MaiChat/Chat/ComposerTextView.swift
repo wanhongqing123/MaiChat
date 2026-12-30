@@ -223,7 +223,38 @@ private struct ComposerPasteControl: UIViewRepresentable {
     }
 }
 
+// Share a short quiet window across IM, Studio and Creator. Never publish
+// SwiftUI state or enqueue a job on each key. Only background history consults
+// this deadline. It expires even if an input view disappears mid-gesture.
+@MainActor
+enum ComposerInteraction {
+    private static var until: TimeInterval = 0
+
+    static func note() { until = ProcessInfo.processInfo.systemUptime + 0.08 }
+
+    static func yieldForInput() async throws {
+        let remaining = until - ProcessInfo.processInfo.systemUptime
+        // One bounded wait per page. Sustained typing cannot starve delivery.
+        if remaining > 0 { try await Task.sleep(for: .seconds(remaining)) }
+    }
+}
+
 final class GrowingComposerUITextView: UITextView {
+    // Native edit operations can start after shouldChange (notably for an
+    // IME). Keep the two intervals separate. No text or ranges are recorded.
+    override func insertText(_ text: String) {
+        let start = ProcessInfo.processInfo.systemUptime
+        super.insertText(text)
+        AppDiagnosticLog.shared.recordDuration(.composerInsert, since: start)
+    }
+
+    override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        let start = ProcessInfo.processInfo.systemUptime
+        ComposerInteraction.note()
+        super.setMarkedText(markedText, selectedRange: selectedRange)
+        AppDiagnosticLog.shared.recordDuration(.composerMarked, since: start)
+    }
+
     var onContentHeightChange: (() -> Void)?
 
     override func addInteraction(_ interaction: any UIInteraction) {
@@ -520,6 +551,10 @@ struct ComposerTextView: UIViewRepresentable {
             parent.onEditMenuDismissed()
         }
 
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            ComposerInteraction.note()
+        }
+
         func textViewDidEndEditing(_ textView: UITextView) {
             parent.onTypingActivityChanged(false)
             parent.onEditMenuDismissed()
@@ -573,6 +608,7 @@ struct ComposerTextView: UIViewRepresentable {
             shouldChangeTextIn _: NSRange,
             replacementText: String
         ) -> Bool {
+            ComposerInteraction.note()
             guard
                 textView.markedTextRange == nil,
                 RemoteIMDraftSubmitPolicy.shouldSubmit(replacementText: replacementText)

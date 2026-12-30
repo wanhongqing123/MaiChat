@@ -49,7 +49,7 @@ public struct RemoteDiagnosticsLogEntry: Codable, Sendable {
             "action", "mode", "completion", "callback_on_main", "phase", "active_operation",
         ]
         let numeric: Set<String> = [
-            "samples", "slow_samples", "slow_threshold_ms", "max_ms", "average_ms", "late_ms", "sample_interval_ms",
+            "samples", "over_5ms", "slow_samples", "slow_threshold_ms", "max_ms", "average_ms", "late_ms", "sample_interval_ms",
             "mutation_count", "upserted_count", "removed_count", "message_count", "limit", "dropped_entries",
             "export_truncated", "retained_entries", "capacity", "loaded_messages", "eager_rows", "history_rows",
             "text_bytes", "session", "characters", "text_updates", "audio_session_ms", "audio_queue_ms",
@@ -202,7 +202,7 @@ public struct RemoteDiagnosticsLocalEvidence: Codable, Sendable {
 public enum RemoteDiagnosticsProtocol {
     public static let performanceEvents: Set<String> = [
         "composer-edit", "composer-text-mutation", "composer-update", "composer-layout", "composer-height-queue",
-        "asr-main-actor-wait", "main-runloop-delay",
+        "composer-insert", "composer-marked", "studio-history-apply", "asr-main-actor-wait", "main-runloop-delay",
     ]
     public static let contextEvents: Set<String> = [
         "app-active", "app-inactive", "diagnostic-export-start", "diagnostic-export-finished",
@@ -352,7 +352,7 @@ public enum RemoteDiagnosticsProtocol {
         for key in [
             "createdAt", "startedAt", "pid", "hostPid", "lifetimeMs", "lastInputAt", "lastOutputAt", "lastEtxAt",
             "stopRequestedAt", "exitCode", "textLength", "inputLength", "resolvedLength", "forwardedChunks", "code",
-            "errorCode", "messageId", "attempt", "onDiskBinaryBytes", "duration_ms", "samples", "slow_samples",
+            "errorCode", "messageId", "attempt", "onDiskBinaryBytes", "duration_ms", "samples", "over_5ms", "slow_samples",
             "slow_threshold_ms", "max_ms", "average_ms", "late_ms", "sample_interval_ms", "visibleLength", "cellCount",
             "replacedCells",
         ] { if let value = finiteNumber(raw[key]) { result[key] = value }

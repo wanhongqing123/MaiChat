@@ -151,7 +151,20 @@ final class InstalledWorkstationChannel: WorkstationChannel {
                         let page = try await self.accountAuth.studioHistory(after: after, recentDesktop: preview)
                         guard !Task.isCancelled, self.identity() == context else { return }
                         stage = "history_validate"
-                        try self.studioInbox.acceptHistory(page, after: after)
+                        let worker = Task.detached(priority: .utility) { try StudioInbox.prepareHistory(page) }
+                        let prepared = try await withTaskCancellationHandler {
+                            try await worker.value
+                        } onCancel: { worker.cancel() }
+                        guard !Task.isCancelled, self.identity() == context else { return }
+                        // Only postpone ordinary history insertions, never a
+                        // grant change, a live receipt, a send or an ACK.
+                        if !page.rows.isEmpty, self.studioInbox.sources == prepared.sources {
+                            try await ComposerInteraction.yieldForInput()
+                        }
+                        guard !Task.isCancelled, self.identity() == context else { return }
+                        let commitStart = ProcessInfo.processInfo.systemUptime
+                        try self.studioInbox.applyHistory(prepared, after: after)
+                        AppDiagnosticLog.shared.recordDuration(.historyApply, since: commitStart)
                         failures = 0
                         if preview { nextPreview = started.addingTimeInterval(15) }
                         if page.more || !page.rows.isEmpty {
