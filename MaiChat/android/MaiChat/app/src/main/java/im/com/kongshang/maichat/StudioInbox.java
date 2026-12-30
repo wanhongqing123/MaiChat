@@ -66,6 +66,10 @@ final class StudioInbox {
     static final class Room {
         final String id;
         final Set<String> openFiles = new HashSet<>();
+        // Only changes visible in this room invalidate its timeline. Drafts, unread counters,
+        // lease renewals and updates from other rooms must not replace views under the IME.
+        long timelineRevision;
+        void timelineChanged() { ++timelineRevision; }
         Turn fileTurn(String id) {
             if (id == null) return null;
             for (Turn t : turns) if (id.equals(t.turnId())) return t;
@@ -110,7 +114,10 @@ final class StudioInbox {
         int unread;
         Room(String id) { this.id = id; }
         void clearActivity() {
-            for (Turn turn : turns) turn.phase(null, 0);
+            for (Turn turn : turns) if (turn.phase != null) {
+                turn.phase(null, 0);
+                timelineChanged();
+            }
         }
         Turn find(String id) {
             for (Turn turn : turns) if (turn.input != null && turn.input.id.equals(id)) return turn;
@@ -305,7 +312,7 @@ final class StudioInbox {
         StudioFrame f = entry.frame;
         if (!current(device) || !device.journaled() || !device.id.equals(f.device)) return;
         Room room = device.room(f.session);
-        room.pendingFiles.remove(f.id);
+        if (room.pendingFiles.remove(f.id) != null) room.timelineChanged();
         if (entry.outgoing) {
             Turn turn = room.find(f.id);
             if (turn == null) {
@@ -314,8 +321,12 @@ final class StudioInbox {
                 turn.upload = entry.original;
                 turn.status = entry.status;
                 room.turns.add(turn);
+                room.timelineChanged();
+            } else if (("未确认送达".equals(turn.status) || "发送中".equals(turn.status))
+                    && !turn.status.equals(entry.status)) {
+                turn.status = entry.status;
+                room.timelineChanged();
             }
-            if ("未确认送达".equals(turn.status) || "发送中".equals(turn.status)) turn.status = entry.status;
             Map<String,StudioStore.Entry> pending = room.waiting.remove(f.id);
             if (pending != null) for (StudioStore.Entry item : pending.values()) project(device, item, replay);
             return;
@@ -448,7 +459,10 @@ final class StudioInbox {
                     default: return false;
                 }
         }
-        d.room(f.session).seen.add(f.id);
+        Room target = d.room(f.session);
+        target.seen.add(f.id);
+        if (!"session".equals(f.kind) && !"end".equals(f.kind) && !"changed".equals(f.kind))
+            target.timelineChanged();
         return true;
     }
 }

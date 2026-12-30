@@ -83,6 +83,9 @@ final class StudioDialog extends Dialog {
     private StudioFiles draft, exporting;
     private boolean picking;
     private final Runnable expire = this::refreshView;
+    private StudioInbox.Room displayedRoom;
+    private long displayedRevision;
+    private String displayedNotice;
 
     StudioDialog(Activity host, WorkstationChannel channel) {
         super(host, android.R.style.Theme_Material_Light_NoActionBar);
@@ -238,7 +241,7 @@ final class StudioDialog extends Dialog {
 
     @Override public void show() {
         super.show();
-        if (unsubscribe == null) unsubscribe = channel.subscribe(this::refreshView);
+        if (unsubscribe == null) unsubscribe = channel.subscribe(() -> refreshView(true));
         if (fromContacts) { if (channel.current(device)) channel.listSessions(device); }
         else channel.refresh();
         refreshView();
@@ -269,6 +272,7 @@ final class StudioDialog extends Dialog {
         audio = "";
         hideKeyboard();
         room = null;
+        displayedRoom = null;
         draft = null;
         editor.setText("");
         mode(false);
@@ -283,21 +287,29 @@ final class StudioDialog extends Dialog {
         refreshView();
     }
 
-    void refreshView() {
+    void refreshView() { refreshView(false); }
+
+    // A channel notification is global. Always recheck identity, expiry and send permission,
+    // but retain the open conversation when only a directory or another room changed.
+    private void refreshView(boolean fromChannel) {
         if (!isShowing()) return;
         if (!channel.current()) { dismiss(); return; }
         rows.removeCallbacks(expire);
         boolean follow = !scroll.canScrollVertically(1);
-        rows.removeAllViews();
-        rows.setPadding(0, 0, 0, 0);
         boolean current = channel.current(device);
         if (detail != null && (!current || !detail.visible(device, room))) forgetDetail();
         refresh.setVisibility(room == null || !current ? View.VISIBLE : View.INVISIBLE);
         refresh.setEnabled(!channel.loading() && (!current || device.listing == null));
         composer.setVisibility(room != null && current ? View.VISIBLE : View.GONE);
         attachment.setVisibility(draft == null ? View.GONE : View.VISIBLE);
-        selected.setText(draft == null ? "" : draft.info.name + "  ×");
+        String attachmentLabel = draft == null ? "" : draft.info.name + "  ×";
+        if (!attachmentLabel.contentEquals(selected.getText())) selected.setText(attachmentLabel);
         send.setEnabled(!picking && current && room != null && device.sessions.containsKey(room.id));
+        if (room == null || !channel.readable(device)) {
+            rows.removeAllViews();
+            rows.setPadding(0, 0, 0, 0);
+            displayedRoom = null;
+        }
         if (device == null) {
             title.setText("MaiStudio");
             if (channel.loading() && channel.devices().isEmpty()) note("正在加载设备…");
@@ -317,7 +329,8 @@ final class StudioDialog extends Dialog {
             }
             return;
         }
-        title.setText(room == null ? device.name : device.conversationTitle(room.id));
+        String label = room == null ? device.name : device.conversationTitle(room.id);
+        if (!label.contentEquals(title.getText())) title.setText(label);
         if (!channel.readable(device)) { leaveRoom(); note("设备授权已过期，请重新扫码。"); return; }
         if (current) rows.postDelayed(expire, Math.max(1L, device.expires - System.currentTimeMillis()));
         if (room == null) {
@@ -349,6 +362,16 @@ final class StudioDialog extends Dialog {
             }
             return;
         }
+        String notice = !current ? "MaiStudio 离线，仅显示历史回复。"
+            : device.sessions.containsKey(room.id) ? null
+            : device.listing != null ? "正在加载会话…"
+            : device.error != null ? device.error : "当前目录未包含此会话，请返回刷新。";
+        if (fromChannel && displayedRoom == room && displayedRevision == room.timelineRevision
+                && java.util.Objects.equals(displayedNotice, notice)) return;
+        displayedRoom = room;
+        displayedRevision = room.timelineRevision;
+        displayedNotice = notice;
+        rows.removeAllViews();
         rows.setPadding(dp(12), 0, dp(12), 0);
         for (StudioTimeline.Row row : StudioTimeline.rows(room)) {
             StudioInbox.Turn turn = row.turn;
@@ -385,9 +408,7 @@ final class StudioDialog extends Dialog {
         if (activity != null) rows.addView(new ActivityBubbleView(host, activity), -1, -2);
         for (String name : room.pendingFiles.values()) note("附件下载未完成，将自动重试：" + name);
         // A title snapshot can precede the live list that authorizes sending.
-        if (!current) note("MaiStudio 离线，仅显示历史回复。");
-        else if (!device.sessions.containsKey(room.id)) note(device.listing != null ? "正在加载会话…"
-            : device.error != null ? device.error : "当前目录未包含此会话，请返回刷新。");
+        if (notice != null) note(notice);
         if (follow) bottom();
     }
 

@@ -54,7 +54,10 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
     @Override public void filePending(StudioInbox.Device device, StudioFrame frame) {
         if (!inbox.current(device)) return;
         StudioInbox.Room room = device.room(frame.session);
-        if (!room.seen.contains(frame.id) && room.pendingFiles.put(frame.id, frame.file.name) == null) update();
+        if (!room.seen.contains(frame.id) && room.pendingFiles.put(frame.id, frame.file.name) == null) {
+            room.timelineChanged();
+            update();
+        }
     }
 
     @Override public void restore(StudioInbox.Device device, List<StudioStore.Entry> entries) {
@@ -168,7 +171,10 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
             // callback. Never leave a permanent spinner or repeat the send.
             for (StudioInbox.Device d : inbox.devices.values())
                 for (StudioInbox.Room r : d.rooms.values()) for (StudioInbox.Turn t : r.turns)
-                    if ("发送中".equals(t.status)) t.status = "未确认送达";
+                    if ("发送中".equals(t.status)) {
+                        t.status = "未确认送达";
+                        r.timelineChanged();
+                    }
             mailWorker.execute(routes::close);
             routes = null;
         }
@@ -231,13 +237,13 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
         historyInFlight = true;
         long epoch = rosterEpoch, after = inbox.history.cursor;
         io.execute(() -> {
-            JSONObject data = null;
+            StudioHistory.Page data = null;
             try {
                 StudioPhone.Reply reply = phone.mail.postWhileCurrent("history",new JSONObject().put("after",after).put("chat_version",1),
                     () -> current() && epoch == rosterEpoch);
-                if (reply.ok()) data = reply.body;
+                if (reply.ok() && current() && epoch == rosterEpoch) data = new StudioHistory.Page(reply.body);
             } catch (Exception ignored) {}
-            JSONObject page = data;
+            StudioHistory.Page page = data;
             main.post(() -> {
                 if (!current() || epoch != rosterEpoch) return;
                 historyInFlight = false;
@@ -247,8 +253,8 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
                         for (StudioInbox.Device d : devices()) queueTitlesIfMissing(d);
                         update();
                     }
-                    if (page != null && !page.getBoolean("more")) fetchHistoryFiles(epoch);
-                    if (page != null) delay = page.getBoolean("more") ? 0 : page.getJSONArray("sources").length()==0 ? 30000 : 5000;
+                    if (page != null && !page.body.getBoolean("more")) fetchHistoryFiles(epoch);
+                    if (page != null) delay = page.body.getBoolean("more") ? 0 : page.body.getJSONArray("sources").length()==0 ? 30000 : 5000;
                 } catch (Exception ignored) {}
                 if (foreground && current() && epoch == rosterEpoch) main.postDelayed(historyRead,delay);
             });
@@ -529,6 +535,7 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
                     !request.room.turns.contains(request.turn) && !request.room.history.contains(request.turn)) return;
                 if (result.available()) {
                     request.step.received = result;
+                    request.room.timelineChanged();
                     if (result.content != null) inbox.history.remember(request, result);
                 }
                 for (Consumer<StudioToolDetail.Result> callback : callbacks) callback.accept(result);
@@ -562,10 +569,14 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
         StudioInbox.Turn turn = new StudioInbox.Turn(f);
         turn.upload = file;
         transmit(d, f, file, ok -> {
-            if ("发送中".equals(turn.status)) turn.status = ok;
-            update();
+            if ("发送中".equals(turn.status)) {
+                turn.status = ok;
+                room.timelineChanged();
+                update();
+            }
         });
         room.turns.add(turn);
+        room.timelineChanged();
         update();
     }
 
@@ -599,6 +610,8 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
 
     @Override public void download(StudioInbox.Device device, StudioInbox.Shared entry) {
         if (!current() || !inbox.current(device) || entry.download == null) return;
+        StudioInbox.Room room = device.room(entry.frame.session);
+        room.timelineChanged();
         StudioInbox.Download download = entry.download;
         StudioFiles target;
         try { target = new StudioFiles(folder, entry.frame.file); }
@@ -620,6 +633,7 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
             boolean success = verified;
             main.post(() -> {
                 if (!current(device) || epoch != rosterEpoch) { target.remove(); return; }
+                device.room(entry.frame.session).timelineChanged();
                 if (success) entry.local = target;
                 else {
                     target.remove();

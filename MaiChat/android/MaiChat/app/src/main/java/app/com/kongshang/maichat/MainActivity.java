@@ -2430,6 +2430,9 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         List<RemoteIMMessageSearchHit> messageHits,
         boolean searchingMessages
     ) {
+        // The full-screen workstation owns the keyboard. Its dismissal already refreshes
+        // the covered conversation list, including arrivals in other rooms.
+        if (rows == currentConversationRows && studioDialog != null && studioDialog.isShowing()) return;
         rows.removeAllViews();
         String query = queryValue == null ? "" : queryValue.trim().toLowerCase(Locale.ROOT);
         List<RemoteIMContact> contacts = new ArrayList<>(session.chatState().contacts());
@@ -3971,6 +3974,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                     session.stopHumanTyping();
             });
             messageInput.addTextChangedListener(new SimpleTextWatcher() {
+                private boolean hasText = android.text.TextUtils.getTrimmedLength(editor.getText()) > 0;
                 @Override
                 public void afterTextChanged(Editable editable) {
                     if (messageInput != editor || !java.util.Objects.equals(editingPeer, activeChatUserId)
@@ -3978,7 +3982,14 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                         return;
                     if (imVoiceResultGuard.edited() && imTranscriptionOverlay != null) cancelVoiceRecording();
                     draftText = editable.toString();
-                    rememberDraft(); updateComposerActions();
+                    rememberDraft();
+                    // Preserve typing and draft updates, but leave the voice/attachment controls
+                    // and the editor outline alone when the sendable state has not changed.
+                    boolean next = android.text.TextUtils.getTrimmedLength(editable) > 0;
+                    if (hasText != next || imAttachmentPanelRequested) {
+                        hasText = next;
+                        updateComposerActions();
+                    }
                     session.updateHumanTyping(activeChatUserId, messageInput.hasFocus() && !draftText.isEmpty());
                     renderCommandSuggestions(suggestions, draftText);
                 }

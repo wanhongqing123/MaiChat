@@ -55,7 +55,8 @@ final class StudioCommentary {
         final int part, parts;
         // Bind each public step to the authenticated enclosing input. Only
         // explicit body fields and short tool labels reach the chat surface.
-        private Piece(JSONObject raw, String session, String input) throws IOException {
+        // Live frames and decoded history pages use the same validation without re-encoding JSON.
+        Piece(JSONObject raw, String session, String input) throws IOException {
             number(raw,"messageVersion",1,1);
             item = StudioFrame.string(raw,"id");
             org.json.JSONArray list = raw.optJSONArray("parts");

@@ -93,6 +93,27 @@ public final class ImAutomaticHistoryTest {
         if (host != null) ((ExecutorService) ReflectionHelpers.getField(host, "mediaExecutor")).shutdownNow();
     }
 
+    @Test public void typingDoesNotRequestMessagePresentationOnEachKey() {
+        android.widget.EditText input = ReflectionHelpers.getField(host, "messageInput");
+        int before = HeldMarkdown.requests;
+        int[] strokes = {0};
+        input.setBackground(new android.graphics.drawable.InsetDrawable(
+                new android.graphics.drawable.GradientDrawable() {
+                    @Override public void setStroke(int width, int color) {
+                        super.setStroke(width, color);
+                        strokes[0]++;
+                    }
+                }, 0));
+        android.view.inputmethod.InputConnection ime =
+            input.onCreateInputConnection(new android.view.inputmethod.EditorInfo());
+        assertTrue(ime.setComposingText("ni", 1));
+        assertTrue(ime.commitText("你", 1));
+        for (int i = 0; i < 24; i++) assertTrue(ime.commitText("a", 1));
+        assertEquals("你" + "a".repeat(24), input.getText().toString());
+        assertEquals(before, HeldMarkdown.requests);
+        assertEquals(1, strokes[0]);
+    }
+
     @Test public void upwardNearTopDemandRevealsCachedRowsEvenWhenTheDatabaseIsExhausted() {
         assertFalse(session.hasEarlierMessages("owned-im-peer"));
         scroll.onScrollStateChanged(list, AbsListView.OnScrollListener.SCROLL_STATE_TOUCH_SCROLL);

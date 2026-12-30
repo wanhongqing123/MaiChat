@@ -438,12 +438,18 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             return true;
         });
         composer.addTextChangedListener(new TextWatcher() {
+            private boolean hasText = android.text.TextUtils.getTrimmedLength(composer.getText()) > 0;
             @Override
             public void beforeTextChanged(CharSequence s, int st, int c, int a) {}
             @Override
             public void onTextChanged(CharSequence s, int st, int before, int count) {
                 if (voiceResultGuard.edited() && transcriptionOverlay != null) invalidateVoiceTranscription();
-                updateSend();
+                // While typing, only crossing the empty/nonempty boundary changes these controls.
+                boolean next = android.text.TextUtils.getTrimmedLength(s) > 0;
+                if (next != hasText) {
+                    hasText = next;
+                    updateSend();
+                }
             }
             @Override
             public void afterTextChanged(Editable e) {}
@@ -566,8 +572,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
 
         @Override protected void onTextChanged(CharSequence text, int start, int before, int count) {
             super.onTextChanged(text, start, before, count);
-            // send 按钮会同步改变 weighted 输入区域宽度；即使字数相同，也须重新量高。
-            requestLayout();
+            // 换行和发送按钮显隐由原生布局处理，单行连续输入不强制重测整页。
             if (text.length() == 0) scrollTo(0, 0);
         }
 

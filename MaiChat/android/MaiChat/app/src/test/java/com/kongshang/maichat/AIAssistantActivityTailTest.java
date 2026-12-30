@@ -90,6 +90,37 @@ public final class AIAssistantActivityTailTest {
         Shadows.shadowOf(Looper.getMainLooper()).idle();
     }
 
+    @Test public void continuousTypingKeepsVoiceAndLayoutStable() throws Exception {
+        local(snapshot(SESSION, false, "", JSONObject.NULL, false, false), true);
+        panel.composer.requestFocus();
+        ImageButton voice = ReflectionHelpers.getField(panel, "voiceModeButton");
+        android.graphics.drawable.Drawable glyph = voice.getDrawable();
+        android.view.inputmethod.InputConnection ime =
+            panel.composer.onCreateInputConnection(new android.view.inputmethod.EditorInfo());
+        assertTrue(ime.setComposingText("ni", 1));
+        assertTrue(ime.commitText("你", 1));
+        layout();
+        int before = panel.composer.getHeight();
+        int requests = 0;
+        for (int i = 0; i < 12; ++i) {
+            assertTrue(ime.commitText("a", 1));
+            if (panel.composer.isLayoutRequested()) requests++;
+            layout();
+            assertEquals(1, panel.composer.getLineCount());
+            assertEquals(before, panel.composer.getHeight());
+            assertSame(glyph, voice.getDrawable());
+            assertEquals(View.VISIBLE, voice.getVisibility());
+        }
+        assertEquals("你" + "a".repeat(12), panel.composer.getText().toString());
+        assertEquals(0, requests);
+        assertTrue(ime.commitText("继续输入长文本".repeat(10), 1));
+        layout();
+        assertTrue(panel.composer.getHeight() > before);
+        panel.composer.setText("");
+        layout();
+        assertEquals(before, panel.composer.getHeight());
+    }
+
     @Test public void composerDraftKeepsPlusAndKeyboardSend() throws Exception {
         local(snapshot(SESSION, false, "", JSONObject.NULL, false, false), true);
         panel.composer.requestFocus();

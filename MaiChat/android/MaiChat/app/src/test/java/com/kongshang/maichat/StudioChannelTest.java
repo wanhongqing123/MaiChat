@@ -97,6 +97,108 @@ public class StudioChannelTest {
         });
     }
 
+    @Test public void typingSurvivesRenewalAndOtherRoomTraffic() throws Exception {
+        channel.refresh(); idle();
+        StudioInbox.Device pc = channel.inbox.devices.get("a");
+        pc.sessions.put("one", "编辑");
+        pc.sessions.put("two", "其他");
+        StudioInbox.Room room = pc.room("one");
+        for (int i = 0; i < 40; i++) {
+            StudioInbox.Turn turn = new StudioInbox.Turn(StudioFrame.input("a", "one", "已发 " + i, null));
+            turn.status = "已完成";
+            room.turns.add(turn);
+        }
+        StudioFrame other = StudioFrame.input("a", "two", "后台", null);
+        pc.room("two").turns.add(new StudioInbox.Turn(other));
+        dialog = new StudioDialog(activity, channel);
+        dialog.showRoom(pc, room);
+        idle();
+        EditText editor = org.robolectric.util.ReflectionHelpers.getField(dialog, "editor");
+        ViewGroup rows = org.robolectric.util.ReflectionHelpers.getField(dialog, "rows");
+        assertTrue(rows.getChildCount() >= 40);
+        View first = rows.getChildAt(0);
+        int[] removed = {0};
+        rows.setOnHierarchyChangeListener(new ViewGroup.OnHierarchyChangeListener() {
+            @Override public void onChildViewAdded(View parent, View child) {}
+            @Override public void onChildViewRemoved(View parent, View child) { removed[0]++; }
+        });
+        editor.requestFocus();
+        android.view.inputmethod.InputConnection ime =
+            editor.onCreateInputConnection(new android.view.inputmethod.EditorInfo());
+        assertTrue(ime.setComposingText("ni", 1));
+        roster.getJSONArray("devices").getJSONObject(0).put("expires", System.currentTimeMillis() + 180000);
+        channel.refresh(); idle();
+        int renewal = removed[0];
+        receive("two", "result", "other-result", other.id, "后台回复");
+        assertEquals(1, pc.room("two").unread);
+        assertEquals("ni", editor.getText().toString());
+        assertEquals(0, android.view.inputmethod.BaseInputConnection.getComposingSpanStart(editor.getText()));
+        assertTrue(ime.commitText("你", 1));
+        for (int i = 0; i < 24; ++i) assertTrue(ime.commitText("a", 1));
+        assertEquals("你" + "a".repeat(24), room.draft);
+        assertEquals(room.draft.length(), editor.getSelectionStart());
+        assertEquals("Removed on renewal=" + renewal + ", other room=" + (removed[0] - renewal), 0, removed[0]);
+        assertSame(first, rows.getChildAt(0));
+
+        // The open room must still update. A replacement device cannot keep the old draft or rows.
+        receive("one", "result", "active-result", room.turns.get(0).input.id, "当前回复");
+        assertTrue(removed[0] > 0);
+        assertEquals("当前回复", room.turns.get(0).response);
+        assertEquals("你" + "a".repeat(24), editor.getText().toString());
+        roster.getJSONArray("devices").getJSONObject(0).put("im_user_id", "im-replacement");
+        channel.refresh(); idle();
+        assertFalse(channel.current(pc));
+        assertEquals("", editor.getText().toString());
+        assertNull(first.getParent());
+        assertEquals("", channel.inbox.devices.get("a").room("one").draft);
+    }
+
+    @Test public void typingWithUnrelatedHistoryRetainsProjectedTurns() throws Exception {
+        JSONObject source = new JSONObject().put("deviceId","mac").put("imUserId","ms_offline")
+            .put("grantId","original").put("deviceName","Studio Mac").put("platform","mac");
+        JSONArray rows = new JSONArray();
+        for (int i = 0; i < 1000; i++) {
+            rows.put(new JSONObject(source.toString()).put("session","reading").put("position",i+1)
+                .put("turnId","desktop-"+i).put("expires",200).put("created",i)
+                .put("itemId","item"+i).put("seq",1).put("text","历史记录"));
+        }
+        JSONObject page = new JSONObject().put("sources",new JSONArray().put(source))
+            .put("ownerId","account").put("human","phone").put("next",1000).put("more",false)
+            .put("now",100).put("rows",rows);
+        StudioHistory history = channel.inbox.history;
+        assertTrue(history.accept(page,"account","phone",channel.inbox.devices));
+        StudioInbox.Device pc = history.sources.get("mac");
+        StudioInbox.Room room = pc.room("reading");
+        assertEquals(1000, room.history.size());
+        List<StudioInbox.Turn> original = new ArrayList<>(room.history);
+        JSONObject another = new JSONObject(rows.getJSONObject(0).toString()).put("session","other");
+        assertTrue(history.accept(page.put("next",1001).put("rows",new JSONArray().put(another)),
+            "account","phone",channel.inbox.devices));
+        assertEquals(1, pc.room("other").history.size());
+        int reused = 0;
+        for (int i = 0; i < original.size(); ++i) if (original.get(i) == room.history.get(i)) reused++;
+        assertEquals(original.size(), reused);
+
+        // Ordered deltas append without decoding prior rows. A late row is sorted only in its room.
+        StudioInbox.Turn otherTurn = pc.room("other").history.get(0);
+        JSONObject extra = new JSONObject(rows.getJSONObject(0).toString())
+                .put("itemId","extra").put("position",1001).put("text","最后一条");
+        assertTrue(history.accept(page.put("next",1002).put("rows",new JSONArray().put(extra)),
+                "account","phone",channel.inbox.devices));
+        assertSame(original.get(0), room.history.get(0));
+        assertEquals("最后一条", room.history.get(1000).response);
+        JSONObject earlier = new JSONObject(extra.toString()).put("itemId","early").put("position",0).put("text","早到");
+        assertTrue(history.accept(page.put("next",1003).put("rows",new JSONArray().put(earlier)),
+                "account","phone",channel.inbox.devices));
+        assertEquals("早到", room.history.get(0).response);
+        assertSame(otherTurn, pc.room("other").history.get(0));
+        assertFalse(history.accept(page,"account","phone",channel.inbox.devices));
+        assertTrue(history.accept(page.put("now",200).put("rows",new JSONArray()),
+                "account","phone",channel.inbox.devices));
+        assertTrue(room.history.isEmpty());
+        assertTrue(pc.room("other").history.isEmpty());
+    }
+
     @Test public void offlineHistoryOpensFromRecentWithoutSendingOrEnablingComposer() throws Exception {
         channel.refresh();
         idle();
