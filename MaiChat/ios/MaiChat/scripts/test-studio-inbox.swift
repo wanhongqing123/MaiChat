@@ -633,7 +633,64 @@ struct StudioInboxTest {
         }
     }
 
+    // A cold phone may have thousands of older rows in other rooms. The
+    // server in this fixture supports only forward pages, without recent_desktop.
+    static func resumeDesktopHistory() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = StudioHistory.Source(deviceId:"pc", imUserId:"host", grantId:"grant",
+            deviceName:"PC", platform:"windows", persistent:true)
+        let room = StudioInbox.Address(device:"pc", session:"room")
+        func page(_ start: Int64, _ end: Int64, more: Bool) -> StudioHistory {
+            let rows = (start..<end).map { i in
+                StudioHistory.Row(deviceId:"pc", imUserId:"host", grantId:"grant",
+                    session:i == 0 || i >= 4001 ? "room" : "other",
+                    turnId:"desktop-\(i)", itemId:"item-\(i)", text:String(i),
+                    position:i+1, seq:1, created:i+1, expires:90000)
+            }
+            return .init(ownerId:"owner", human:"phone", sources:[source],
+                         rows:rows, next:end, now:5000, more:more)
+        }
+        let prior = StudioInbox(storageRoot:root)
+        prior.openHistory(owner:"owner",login:"phone")
+        try prior.acceptHistory(page(0,4000,more:true),after:0)
+        try prior.acceptHistory(page(4000,4001,more:false),after:4000)
+        prior.reading(room)
+        // Account and login scopes never share the optional fast path.
+        let unrelated = StudioInbox(storageRoot:root)
+        unrelated.openHistory(owner:"owner",login:"other")
+        try unrelated.acceptHistory(.init(ownerId:"owner", human:"other", sources:[source],
+            rows:[], next:32, now:5000, more:true),after:0)
+        precondition(unrelated.nextHistoryCursor == 32)
+        let interrupted = StudioInbox(storageRoot:root)
+        interrupted.openHistory(owner:"owner",login:"phone")
+        try interrupted.acceptHistory(page(0,32,more:true),after:0)
+        precondition(interrupted.nextHistoryCursor == 4000)
+        try interrupted.acceptHistory(page(4000,4032,more:true),after:4000)
+        precondition(interrupted.nextHistoryCursor == 32)
+        try interrupted.acceptHistory(page(32,64,more:true),after:32)
+        precondition(interrupted.nextHistoryCursor == 4032)
+        interrupted.abandonRecentPage()
+        precondition(interrupted.nextHistoryCursor == 64)
+        precondition((try? interrupted.acceptHistory(page(4032,4033,more:false),after:4032)) == nil)
+        precondition(interrupted.historyCursor == 64)
+        let cold = StudioInbox(storageRoot:root)
+        cold.openHistory(owner:"owner",login:"phone")
+        try cold.acceptHistory(page(0,32,more:true),after:0)
+        precondition(cold.lines(at:room).map(\.text) == ["0"])
+        let next = cold.nextHistoryCursor
+        try cold.acceptHistory(page(next,next+4,more:next+4<4004),after:next)
+        precondition(cold.lines(at:room).map(\.text) == ["0","4001","4002","4003"], "today is missing after cold start")
+        precondition(cold.historyCursor == 32 && cold.unread[room] == 3)
+        let latest = cold.lines(at:room).last?.id
+        try cold.acceptHistory(page(32,4004,more:false),after:32)
+        precondition(cold.lines(at:room).count == 4 && cold.lines(at:room).last?.id == latest)
+        precondition(cold.lines(at:.init(device:"pc",session:"other")).count == 4000)
+        precondition(cold.turns.isEmpty && cold.unread[room] == 3)
+    }
+
     static func main() async throws {
+        try resumeDesktopHistory()
         try await retryDelivery()
         try await durableDelivery()
         try largeHistory()

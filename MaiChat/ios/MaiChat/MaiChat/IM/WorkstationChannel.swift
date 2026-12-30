@@ -141,8 +141,9 @@ final class InstalledWorkstationChannel: WorkstationChannel {
                 var delay = 5
                 if let self, self.identity() == context, UIApplication.shared.applicationState == .active {
                     var stage = "history_fetch"
+                    let after = self.studioInbox.nextHistoryCursor
+                    let recent = after != self.studioInbox.historyCursor
                     do {
-                        let after = self.studioInbox.historyCursor
                         // While catching up, periodically include desktop-only replies
                         // that have no live mailbox copy. Always drain the original cursor.
                         let started = Date()
@@ -157,7 +158,8 @@ final class InstalledWorkstationChannel: WorkstationChannel {
                             let elapsed = Int(Date().timeIntervalSince(started) * 1000)
                             studioLog.notice("history_page rows=\(page.rows.count) more=\(page.more) preview_requested=\(preview) ms=\(elapsed)")
                         }
-                        if page.more { continue }
+                        // A recent page is only a preview. Resume the old gap immediately.
+                        if recent || page.more { continue }
                         // Limit downloads per refresh. Each completion is checked against
                         // the current account and retained history metadata before display.
                         let now = Date()
@@ -176,6 +178,12 @@ final class InstalledWorkstationChannel: WorkstationChannel {
                         if page.sources.isEmpty { delay = 30 }
                     } catch {
                         if Task.isCancelled { return }
+                        // A stale/unsupported hint must never block the regular cursor.
+                        if recent, self.identity() == context {
+                            self.studioInbox.abandonRecentPage()
+                            studioLog.notice("history_resume skipped")
+                            continue
+                        }
                         // Keep the last validated page on a transient read failure.
                         // Bound retries even on a persistent transport or schema error.
                         let backoff = [2, 5, 10, 30]

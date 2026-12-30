@@ -374,7 +374,37 @@ final class StudioInbox: ObservableObject {
     }
 
     @Published private(set) var sources: [String:StudioHistory.Source] = [:]
+    // A cold start always rebuilds from zero. After the first ordinary page,
+    // alternate with pages near the previous end so a large backlog in other
+    // rooms cannot hide today's desktop replies. This hint is never an ACK.
     private(set) var historyCursor: Int64 = 0
+    private var recentCursor: Int64?
+    private var preferRecent = false
+    var nextHistoryCursor: Int64 {
+        if preferRecent, let recentCursor { return recentCursor }
+        return historyCursor
+    }
+
+    private var historyHintURL: URL? {
+        guard !owner.isEmpty, !human.isEmpty else { return nil }
+        return storageRoot?.appendingPathComponent("recent-" + key([owner,human]) + ".json")
+    }
+
+    // Keep only a server-issued page boundary. Re-fetch the last page too,
+    // even if the newest desktop answer arrived before the previous exit.
+    private func rememberHistoryPage(_ after: Int64) {
+        guard after > 0, let file = historyHintURL else { return }
+        Self.disk.async {
+            // A missing hint just means normal forward paging on next login.
+            try? FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+            try? Data(String(after).utf8).write(to:file, options:.atomic)
+        }
+    }
+
+    func abandonRecentPage() {
+        recentCursor = nil
+        preferRecent = false
+    }
     var revokeLogin: (@MainActor (StudioHistory.Source) async throws -> Void)?
 
     func clearPublicHistory() {
@@ -384,6 +414,7 @@ final class StudioInbox: ObservableObject {
         historyUnread = [:]
         publishUnread()
         historyCursor = 0
+        abandonRecentPage()
         sources = [:]
     }
 
@@ -401,8 +432,9 @@ final class StudioInbox: ObservableObject {
     // Only a current owner response can retain a source after normal expiry.
     // Grant rotation invalidates even rows from the same physical computer.
     func acceptHistory(_ page: StudioHistory, after: Int64) throws {
+        let recent = after != historyCursor
         guard !owner.isEmpty, page.ownerId == owner, page.human == human,
-              after == historyCursor, page.next >= after, !page.more || page.next > after,
+              (!recent || after == nextHistoryCursor), page.next >= after, !page.more || page.next > after,
               Set(page.sources.map(\.deviceId)).count == page.sources.count,
               Set(page.sources.map(\.imUserId)).count == page.sources.count
         else { throw StudioSessionFrame.InvalidFrame() }
@@ -484,7 +516,16 @@ final class StudioInbox: ObservableObject {
         if accepted < page.rows.count {
             studioLog.notice("history_filtered count=\(page.rows.count - accepted)")
         }
-        historyCursor = page.next
+        if recent {
+            // The next ordinary request must still start at the unvisited gap.
+            recentCursor = page.more ? page.next : nil
+            preferRecent = false
+        } else {
+            historyCursor = page.next
+            if !page.more || (recentCursor ?? 0) <= page.next { abandonRecentPage() }
+            else { preferRecent = true }
+            if !page.more && page.next > after { rememberHistoryPage(after) }
+        }
         // A preview page can repeat already received rows. Do not make the
         // timeline rebuild when neither the records nor authorization changed.
         if before != historyRows.count || sources != fresh || !changed.isEmpty || after == 0 {
@@ -864,6 +905,10 @@ final class StudioInbox: ObservableObject {
         human = login
         // Only account restoration needs to observe all previously queued writes.
         if storageRoot != nil { Self.disk.sync {} }
+        if let file = historyHintURL, let text = try? String(contentsOf:file,encoding:.utf8),
+           let cursor = Int64(text), cursor > 0, cursor <= 9_007_199_254_740_991 {
+            recentCursor = cursor
+        }
         if let file = readHistoryURL, let data = try? Data(contentsOf:file) {
             readHistory = (try? JSONDecoder().decode([String:Int64].self,from:data)) ?? [:]
         }
