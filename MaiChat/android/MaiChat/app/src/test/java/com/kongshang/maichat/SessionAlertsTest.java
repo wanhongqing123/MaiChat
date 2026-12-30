@@ -36,7 +36,7 @@ public class SessionAlertsTest {
     }
 
     static JSONObject room(String route, String id, int count) throws Exception {
-        return new JSONObject().put("id", id).put("title", "same title").put("online", true)
+        return new JSONObject().put("id", id).put("title", "**same title**").put("online", true)
                 .put("device_slot", "desktop").put("login_session_id", "login")
                 .put("session_epoch", "epoch").put("notification_route", route).put("unread_count", count);
     }
@@ -60,6 +60,8 @@ public class SessionAlertsTest {
         assertEquals(5, post(3, 2, A).total);
         assertEquals(2, manager.getActiveNotifications().length);
         assertEquals(3, find(A).number);
+        // Creator alerts remain count-only, including for sessions with rich text titles.
+        assertEquals("远端会话有 3 条未读消息", find(A).extras.getCharSequence(Notification.EXTRA_TEXT).toString());
         assertEquals(2, find(B).number);
         assertNotEquals(find(A).contentIntent, find(B).contentIntent);
         for (String route : new String[]{A, B}) {

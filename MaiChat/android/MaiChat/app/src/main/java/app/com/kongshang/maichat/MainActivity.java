@@ -380,6 +380,8 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     private String pendingNotificationOwner;
     private boolean pendingNotificationGroup;
     private volatile boolean activityInForeground;
+    // Invalidate queued notification previews when the user returns to the foreground.
+    private int notificationGeneration;
     private int sessionUnread;
     private SessionAlerts.Tap pendingSessionTap;
     private MaiAndroidNetworkRouter networkRouter;
@@ -477,6 +479,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         if (networkRouter != null) networkRouter.setForeground(true);
         MobileScreenCaptureService.setAppForeground(true);
         activityInForeground = true;
+        ++notificationGeneration;
         if (session != null) {
             session.setConversationFocused(hasWindowFocus());
             session.setAppForeground(true);
@@ -969,7 +972,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
 
     private void showNewMessageNotification(RemoteIMMessage message,
                                             MaiChatPreferences.MessageNotificationState queued, String groupId) {
-        if (!message.toUserId().equals(session.chatState().ownerUserId())) return;
+        if (destroyed || queued.doNotDisturb || !message.toUserId().equals(session.chatState().ownerUserId())) return;
         boolean group = !groupId.isEmpty();
         String destination = group ? groupId : message.fromUserId();
         if (session.roomFlags(group, destination).muted) return;
@@ -981,6 +984,22 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                 + " peer=" + message.fromUserId());
             return;
         }
+        // Markdown parsing is forbidden on the UI thread. Serialize arrivals and check the
+        // account, foreground and mute state again before publishing the completed preview.
+        int account = session.accountGeneration();
+        int generation = notificationGeneration;
+        mediaExecutor.execute(() -> {
+            String latest = RemoteIMNewMessageNotificationPolicy.preview(message);
+            runOnUiThread(() -> {
+                if (destroyed || generation != notificationGeneration || account != session.accountGeneration()
+                        || !message.toUserId().equals(session.chatState().ownerUserId())) return;
+                postMessageNotification(message, queued, group, destination, latest);
+            });
+        });
+    }
+
+    private void postMessageNotification(RemoteIMMessage message, MaiChatPreferences.MessageNotificationState queued,
+                                         boolean group, String destination, String latest) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
             && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) {
@@ -989,10 +1008,10 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             return;
         }
 
-        String peerUserId = group ? "group:" + groupId : destination;
+        String peerUserId = group ? "group:" + destination : destination;
         RemoteIMContact sender = contact(message.fromUserId());
         String title = sender == null ? message.fromUserId() : sender.displayName();
-        if (group) title = session.group(groupId) == null ? "群消息" : session.group(groupId).name();
+        if (group) title = session.group(destination) == null ? "群消息" : session.group(destination).name();
         Intent openIntent = new Intent(this, MainActivity.class)
             .putExtra(EXTRA_NOTIFICATION_OWNER, session.chatState().ownerUserId())
             .putExtra(group ? EXTRA_NOTIFICATION_GROUP : EXTRA_NOTIFICATION_PEER, destination)
@@ -1003,11 +1022,8 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
-        int unreadCount = Math.max(1, group ? session.groupUnreadCount(groupId) : session.unreadCount(peerUserId));
-        String preview = RemoteIMNewMessageNotificationPolicy.aggregatedPreview(
-            message,
-            unreadCount
-        );
+        int unreadCount = Math.max(1, group ? session.groupUnreadCount(destination) : session.unreadCount(peerUserId));
+        String preview = RemoteIMNewMessageNotificationPolicy.aggregate(latest, unreadCount);
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, MESSAGE_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)

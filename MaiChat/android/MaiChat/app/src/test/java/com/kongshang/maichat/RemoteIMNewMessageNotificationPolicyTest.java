@@ -131,6 +131,22 @@ public class RemoteIMNewMessageNotificationPolicyTest {
     }
 
     @Test
+    public void voiceAndVideoKeepTheirPlaceholdersAndOriginalText() {
+        String caption = "**不是语音摘要**";
+        RemoteIMMessage voice = new RemoteIMMessage("peer", "android", caption,
+            RemoteIMMessage.Direction.INCOMING, RemoteIMMessage.Status.RECEIVED, 1, null,
+            new RemoteIMVoiceAttachment("/private/clip.m4a", 8));
+        assertEquals("2 条新消息：语音消息（8 秒）",
+            RemoteIMNewMessageNotificationPolicy.aggregatedPreview(voice, 2));
+        assertEquals(caption, voice.text());
+
+        RemoteIMMessage video = new RemoteIMMessage("peer", "android", "[视频消息] private.mp4",
+            RemoteIMMessage.Direction.INCOMING, RemoteIMMessage.Status.RECEIVED, 2, null, null)
+            .withVideoAttachment(new RemoteIMVideoAttachment("/private/clip.mp4", "", 9, 10, 10, 100));
+        assertEquals("视频消息", RemoteIMNewMessageNotificationPolicy.preview(video));
+    }
+
+    @Test
     public void longTextIsTruncatedForLockScreenPrivacy() {
         String longText = "x".repeat(200);
         RemoteIMMessage message = new RemoteIMMessage(
