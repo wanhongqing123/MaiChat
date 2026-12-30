@@ -1950,26 +1950,25 @@ public enum RemoteIMNewMessageNotificationPolicy {
     }
 
     public static func preview(for message: RemoteIMMessage, limit: Int = 80) -> String {
-        let cleanText = compact(message.text)
-        let fallback: String
+        // Check SDK placeholders before parsing. Only visible text and captions
+        // use the shared Markdown preview, with the notification limit applied last.
+        let placeholder: (prefix: String, label: String)?
         if message.imageAttachment != nil {
-            fallback = isPlaceholder(cleanText, prefixes: ["[图片消息]"])
-                ? "图片消息"
-                : cleanText
+            placeholder = ("[图片消息]", "图片消息")
         } else if message.fileAttachment != nil {
-            fallback = isPlaceholder(cleanText, prefixes: ["[文件消息]"])
-                ? "文件消息"
-                : cleanText
+            placeholder = ("[文件消息]", "文件消息")
         } else if message.videoAttachment != nil {
-            fallback = isPlaceholder(cleanText, prefixes: ["[视频消息"])
-                ? "视频消息"
-                : cleanText
+            placeholder = ("[视频消息", "视频消息")
         } else if let voice = message.voiceAttachment {
-            fallback = "语音消息（\(voice.durationSeconds) 秒）"
+            return truncated("语音消息（\(voice.durationSeconds) 秒）", limit: limit)
         } else {
-            fallback = cleanText.isEmpty ? "新消息" : cleanText
+            placeholder = nil
         }
-        return truncated(fallback, limit: limit)
+        if let placeholder, message.text.drop(while: { $0.isWhitespace }).hasPrefix(placeholder.prefix) {
+            return truncated(placeholder.label, limit: limit)
+        }
+        let preview = MarkdownConversationPreview.plainText(message.text)
+        return truncated(preview.isEmpty ? (placeholder?.label ?? "新消息") : preview, limit: limit)
     }
 
     public static func aggregatedPreview(
@@ -1979,14 +1978,6 @@ public enum RemoteIMNewMessageNotificationPolicy {
     ) -> String {
         let latest = preview(for: message, limit: limit)
         return pendingCount <= 1 ? latest : "\(pendingCount) 条新消息：\(latest)"
-    }
-
-    private static func compact(_ value: String) -> String {
-        value.split(whereSeparator: \Character.isWhitespace).joined(separator: " ")
-    }
-
-    private static func isPlaceholder(_ value: String, prefixes: [String]) -> Bool {
-        value.isEmpty || prefixes.contains(where: value.hasPrefix)
     }
 
     private static func truncated(_ value: String, limit: Int) -> String {

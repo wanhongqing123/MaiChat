@@ -602,6 +602,16 @@ final class MasterChatStateTests: XCTestCase {
 
     /// 验证新消息通知只展示用户可读预览。
     /// 本地附件路径不得泄漏到系统通知正文。
+    func testNotificationUsesPlainMarkdownBeforeTruncating() {
+        let source = "查完了。**没有匹配**，查看[报告](https://example.invalid/private)和 `file_name`"
+        let message = RemoteIMMessage(fromUserID: "peer", toUserID: "owner", text: source,
+                                      direction: .incoming, status: .received, createdAt: Date())
+        XCTAssertEqual(RemoteIMNewMessageNotificationPolicy.preview(for: message), "查完了。没有匹配，查看报告和 file_name")
+        XCTAssertEqual(RemoteIMNewMessageNotificationPolicy.aggregatedPreview(for: message, pendingCount: 2, limit: 6),
+                       "2 条新消息：查完了。没有…")
+        XCTAssertEqual(message.text, source)
+    }
+
     func testNewMessageNotificationPreviewDoesNotExposeAttachmentPath() {
         let image = RemoteIMMessage(
             fromUserID: "peer-a",
