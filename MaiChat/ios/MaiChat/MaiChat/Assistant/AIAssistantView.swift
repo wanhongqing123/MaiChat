@@ -2918,7 +2918,8 @@ private struct AIComposer: View, Equatable {
                 }
             }
             #endif
-            MessageComposer(text: Binding(get: { draft }, set: editDraft), isVoiceMode: $isVoiceMode,
+            MessageComposer(text: Binding(get: { draft }, set: editDraft), draftPrompt: editorDraft.prompt,
+                isVoiceMode: $isVoiceMode,
                 isAttachmentPanelPresented: $isAttachmentPanelPresented,
                 composerFocusRequestGeneration: $composerFocusRequestGeneration,
                 transcriptionPresentation: transcriptionPresentation,

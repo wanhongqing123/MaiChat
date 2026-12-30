@@ -201,6 +201,7 @@ struct ComposerAttachmentPanel: View {
 struct MessageComposer: View {
     @EnvironmentObject private var appState: RemoteIMAppState
     @Binding var text: String
+    let draftPrompt: RemoteIMDraftState.Prompt
     @Binding var isVoiceMode: Bool
     @Binding var isAttachmentPanelPresented: Bool
     @Binding var composerFocusRequestGeneration: Int
@@ -414,7 +415,7 @@ struct MessageComposer: View {
                 onEditMenuRequested: updateComposerEditMenu,
                 onEditMenuDismissed: dismissComposerEditMenu,
                 onTypingActivityChanged: typing,
-                voiceTranscriptionEnabled: canRecordVoice && text.isEmpty,
+                voiceTranscriptionEnabled: canRecordVoice,
                 onVoiceLongPressChanged: { translation, location in
                     handleVoicePressChanged(
                         translation: translation,
@@ -439,15 +440,8 @@ struct MessageComposer: View {
         )
         // 提示只覆盖输入框，不参与测高；空框与底导航共用44pt控制高度。
         .overlay(alignment: .topLeading) {
-            if text.isEmpty {
-                Text(textComposerPrompt)
-                    .font(ChatTypography.body.weight(isPressingVoice ? .semibold : .regular))
-                    .foregroundStyle(textComposerPromptColor)
-                    .padding(.horizontal, 13)
-                    .padding(.vertical, 13)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
+            InputPrompt(state: draftPrompt, title: textComposerPrompt,
+                        color: textComposerPromptColor, emphasized: isPressingVoice)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(AppAppearance.panel,
@@ -503,6 +497,26 @@ struct MessageComposer: View {
         ) else { return }
         cancelVoiceLongPress()
         isVoiceMode = enabled
+    }
+
+    // The first and last character only change this overlay. Keep the
+    // editor, attachment panel and surrounding conversation out of it.
+    private struct InputPrompt: View {
+        @ObservedObject var state: RemoteIMDraftState.Prompt
+        let title: String
+        let color: Color
+        let emphasized: Bool
+
+        var body: some View {
+            if state.visible {
+                Text(title)
+                    .font(ChatTypography.body.weight(emphasized ? .semibold : .regular))
+                    .foregroundStyle(color)
+                    .padding(13)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
     }
 
     private var textComposerPrompt: String {

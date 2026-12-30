@@ -820,6 +820,13 @@ final class MySettingsUITests: XCTestCase {
         let input = app.textViews["studio-input"]
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["studio-send"].exists)
+        // Changing the draft no longer rebuilds the editor. Deleting the
+        // last character must immediately re-enable hold-to-transcribe.
+        input.tap()
+        input.typeText("1")
+        XCTAssertEqual(input.value as? String, "1")
+        input.typeText(XCUIKeyboardKey.delete.rawValue)
+        XCTAssertEqual(input.value as? String ?? "", "")
         input.press(forDuration: 1.2)
         let echo = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "收到 工作站转写样本")).firstMatch
         XCTAssertTrue(echo.waitForExistence(timeout: 6))

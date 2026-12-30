@@ -202,6 +202,7 @@ public struct RemoteDiagnosticsLocalEvidence: Codable, Sendable {
 public enum RemoteDiagnosticsProtocol {
     public static let performanceEvents: Set<String> = [
         "composer-edit", "composer-text-mutation", "composer-update", "composer-layout", "composer-height-queue",
+        "composer-before-marked", "composer-marked-to-change", "composer-mutation-cpu",
         "composer-insert", "composer-marked", "studio-history-apply", "asr-main-actor-wait", "main-runloop-delay",
     ]
     public static let contextEvents: Set<String> = [

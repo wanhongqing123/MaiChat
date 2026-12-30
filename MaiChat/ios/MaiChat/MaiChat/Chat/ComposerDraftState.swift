@@ -84,8 +84,18 @@ enum AIComposerSubmissionPolicy {
 final class RemoteIMDraftState: @preconcurrency ObservableObject {
     let objectWillChange = ObservableObjectPublisher()
     private var storedQuote: RemoteIMQuote?
-    private var storedText = ""
-    private var presentation = Presentation(text: "")
+    // Only the placeholder observes emptiness. UIKit still owns the live
+    // edit, and the same draft setter handles sends, restores and dictation.
+    final class Prompt: ObservableObject {
+        @Published fileprivate(set) var visible = true
+    }
+    let prompt = Prompt()
+    private var storedText = "" {
+        didSet {
+            if oldValue.isEmpty != storedText.isEmpty { prompt.visible = storedText.isEmpty }
+        }
+    }
+    private var commandQuery: String?
     private var selectedConversation: String?
     private var draftsByConversation: [String: ConversationDraft] = [:]
 
@@ -118,7 +128,7 @@ final class RemoteIMDraftState: @preconcurrency ObservableObject {
             guard newValue != storedText else { return }
             objectWillChange.send()
             storedText = newValue
-            presentation = Presentation(text: newValue)
+            commandQuery = Self.query(in: newValue)
         }
     }
 
@@ -133,25 +143,16 @@ final class RemoteIMDraftState: @preconcurrency ObservableObject {
 
     func updateFromEditor(_ value: String) {
         guard value != storedText else { return }
-        let next = Presentation(text: value)
-        if next != presentation { objectWillChange.send() }
+        // Return-key availability and the long-press gesture
+        // belong to UITextView. Only slash suggestions need surrounding UI.
+        let next = Self.query(in: value)
+        if next != commandQuery { objectWillChange.send() }
         storedText = value
-        presentation = next
+        commandQuery = next
     }
 
-    private struct Presentation: Equatable {
-        let isEmpty: Bool
-        let canSubmitText: Bool
-        let commandQuery: String?
-
-        init(text: String) {
-            isEmpty = text.isEmpty
-            // Stop at the first significant scalar for normal prose. Avoid
-            // two trimmed copies of a long draft on each keyboard event.
-            let scalars = text.unicodeScalars
-            canSubmitText = scalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
-            let first = scalars.first { !CharacterSet.whitespaces.contains($0) }
-            commandQuery = first == "/" ? text.trimmingCharacters(in: .whitespaces) : nil
-        }
+    private static func query(in text: String) -> String? {
+        let first = text.unicodeScalars.first { !CharacterSet.whitespaces.contains($0) }
+        return first == "/" ? text.trimmingCharacters(in: .whitespaces) : nil
     }
 }

@@ -5612,6 +5612,7 @@ private struct ComposerView: View {
 
     var body: some View {
         MessageComposer(text: Binding(get: { draft.text }, set: { draft.updateFromEditor($0); studio?.changed() }),
+            draftPrompt: draft.prompt,
             isVoiceMode: $isVoiceMode, isAttachmentPanelPresented: $isAttachmentPanelPresented,
             composerFocusRequestGeneration: $composerFocusRequestGeneration,
             transcriptionPresentation: transcriptionPresentation, peerUserID: peerUserID,

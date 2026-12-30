@@ -248,10 +248,27 @@ final class GrowingComposerUITextView: UITextView {
         AppDiagnosticLog.shared.recordDuration(.composerInsert, since: start)
     }
 
+    // The Pinyin keyboard can bypass setMarkedText and send attributed
+    // composition directly. Preserve the attributed value and the selection.
+    // If UIKit forwards between these APIs, count only the outer operation.
+    private var applyingMarkedText = false
+
+    override func setAttributedMarkedText(_ markedText: NSAttributedString?, selectedRange: NSRange) {
+        measureMarkedText { super.setAttributedMarkedText(markedText, selectedRange: selectedRange) }
+    }
+
     override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        measureMarkedText { super.setMarkedText(markedText, selectedRange: selectedRange) }
+    }
+
+    private func measureMarkedText(_ apply: () -> Void) {
+        guard !applyingMarkedText else { apply(); return }
+        applyingMarkedText = true
+        defer { applyingMarkedText = false }
         let start = ProcessInfo.processInfo.systemUptime
+        (delegate as? ComposerTextView.Coordinator)?.willApplyMarkedText(at: start)
         ComposerInteraction.note()
-        super.setMarkedText(markedText, selectedRange: selectedRange)
+        apply()
         AppDiagnosticLog.shared.recordDuration(.composerMarked, since: start)
     }
 
@@ -475,7 +492,19 @@ struct ComposerTextView: UIViewRepresentable {
         private var requiresMeasurement = true
         private var hasScheduledContentHeightRefresh = false
         private var isApplyingExternalText = false
-        private var pendingTextChangeUptime: TimeInterval?
+        // One accepted edit can span several run-loop iterations. CPU
+        // includes all main-thread work in that interval, including UIKit.
+        private struct PendingEdit {
+            let accepted: TimeInterval
+            let cpu: UInt64
+            var marked: TimeInterval?
+        }
+        private var pendingEdit: PendingEdit?
+
+        fileprivate func willApplyMarkedText(at time: TimeInterval) {
+            if pendingEdit?.marked == nil { pendingEdit?.marked = time }
+        }
+
         private var voiceLongPressOrigin: CGPoint?
         private var editTapBeganWhileFocused = false
         private var editTapInitialSelection: NSRange?
@@ -517,7 +546,7 @@ struct ComposerTextView: UIViewRepresentable {
         }
 
         func applyExternalText(_ text: String, to textView: UITextView) {
-            pendingTextChangeUptime = nil
+            pendingEdit = nil
             isApplyingExternalText = true
             defer { isApplyingExternalText = false }
 
@@ -534,11 +563,20 @@ struct ComposerTextView: UIViewRepresentable {
         func textViewDidChange(_ textView: UITextView) {
             let started = ProcessInfo.processInfo.systemUptime
             defer { AppDiagnosticLog.shared.recordDuration(.composerEdit, since: started) }
-            if let acceptedAt = pendingTextChangeUptime {
-                pendingTextChangeUptime = nil
-                AppDiagnosticLog.shared.recordDuration(
-                    .composerTextMutation, since: acceptedAt, until: started
-                )
+            if let edit = pendingEdit {
+                let cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                pendingEdit = nil
+                let log = AppDiagnosticLog.shared
+                // Keep the original 5 ms budget over the entire interval.
+                // The two phase metrics only count paired marked edits.
+                log.recordDuration(.composerTextMutation, since: edit.accepted, until: started)
+                if cpu >= edit.cpu {
+                    log.recordDuration(.composerMutationCPU, since: 0, until: Double(cpu - edit.cpu) / 1e9)
+                }
+                if let marked = edit.marked {
+                    log.recordDuration(.composerBeforeMarked, since: edit.accepted, until: marked)
+                    log.recordDuration(.composerMarkedToChange, since: marked, until: started)
+                }
             }
             // Fetch UIKit text once, including any marked text. The native
             // contentSize observer schedules measurement on actual height
@@ -556,6 +594,7 @@ struct ComposerTextView: UIViewRepresentable {
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
+            pendingEdit = nil
             parent.onTypingActivityChanged(false)
             parent.onEditMenuDismissed()
         }
@@ -614,21 +653,42 @@ struct ComposerTextView: UIViewRepresentable {
                 RemoteIMDraftSubmitPolicy.shouldSubmit(replacementText: replacementText)
             else {
                 // 这是应用侧最早收到的编辑回调，并非物理按键时刻。
-                pendingTextChangeUptime = ProcessInfo.processInfo.systemUptime
+                pendingEdit = PendingEdit(accepted: ProcessInfo.processInfo.systemUptime,
+                                          cpu: clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID))
                 return true
             }
 
-            pendingTextChangeUptime = nil
+            pendingEdit = nil
             parent.onSubmit()
             return false
         }
 
+        // Check the live field at gesture start. A draft no longer has to
+        // rebuild this representable to switch between dictation and editing.
+        private var canDictate: Bool {
+            guard let editor = voiceLongPressGesture?.view as? UITextView else { return false }
+            return parent.voiceTranscriptionEnabled && editor.text.isEmpty
+        }
+
+        // When the keyboard is already up, the system selection loupe
+        // otherwise wins the long press even after deleting the last letter.
+        // Keep single taps, scrolling and selection of nonempty drafts intact.
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldBeRequiredToFailBy other: UIGestureRecognizer
+        ) -> Bool {
+            guard gestureRecognizer === voiceLongPressGesture, canDictate,
+                  let editor = gestureRecognizer.view, let target = other.view,
+                  target === editor || target.isDescendant(of: editor) else { return false }
+            return other is UILongPressGestureRecognizer
+        }
+
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             if gestureRecognizer === voiceLongPressGesture {
-                return parent.voiceTranscriptionEnabled
+                return canDictate
             }
             if gestureRecognizer === editLongPressGesture {
-                return !parent.voiceTranscriptionEnabled
+                return !canDictate
             }
             return true
         }
@@ -681,7 +741,7 @@ struct ComposerTextView: UIViewRepresentable {
             let location = gesture.location(in: gesture.view?.window)
             switch gesture.state {
             case .began:
-                guard parent.voiceTranscriptionEnabled else { return }
+                guard canDictate else { return }
                 voiceLongPressOrigin = location
                 gesture.view?.resignFirstResponder()
                 parent.onVoiceLongPressChanged(.zero, location)

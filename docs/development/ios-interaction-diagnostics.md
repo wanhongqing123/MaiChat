@@ -24,7 +24,10 @@ delegate 入口不是网络收包时间；如果 SDK 自己先投递到主线程
 | --- | --- |
 | `composer-text-mutation` | 应用允许文字变更到收到变更回调，不是物理按键延迟 |
 | `composer-insert` | UITextView 原生插入操作，包括嵌套回调 |
-| `composer-marked` | 输入法设置预编辑文本的同步耗时 |
+| `composer-marked` | 普通和富文本预编辑调用的同步耗时，嵌套转发只计外层 |
+| `composer-before-marked` | 从允许编辑到第一次进入预编辑接口，可能包含其他主线程任务及系统等待 |
+| `composer-marked-to-change` | 从同一次预编辑入口到文字变更回调入口 |
+| `composer-mutation-cpu` | 与完整编辑区间配对的主线程 CPU 时间，包含 UIKit 和同时段的其他主线程工作 |
 | `studio-history-apply` | 工作站历史在后台准备后，主线程合并一页的耗时 |
 | `composer-edit` | 文字变更回调中的应用处理 |
 | `composer-update` | SwiftUI 更新原生输入框 |
@@ -34,6 +37,8 @@ delegate 入口不是网络收包时间；如果 SDK 自己先投递到主线程
 
 高频操作只更新固定大小的内存统计，约每两秒汇总一次；导出和应用失活时也会冲刷
 剩余统计。`over_5ms` 统计超过 5 ms 的样本，除以 `samples` 得到超出比例。不同事件可重叠，不能直接相加。`slow_samples` 的阈值为 16 ms，不等同于测得掉帧。
+
+复测时在普通 IM 和创作中心用屏幕拼音键盘连续键入、删空、选词并发送，再在空框按住转文字。保留约两秒供计数刷新。用相同时间窗口的 `composer-text-mutation` 汇总。超过预算的比例等于各组 `over_5ms` 之和除以 `samples` 之和，平均耗时按次数加权。两段预编辑计时只覆盖在允许编辑和变更回调之间实际进入预编辑接口的样本，不能覆盖每次按键。各指标的最大值可能来自不同事件，不能相减来判断单次耗时。
 
 前台每 250 ms 采样一次主运行循环，仅当额外延迟至少 150 ms 时记录
 `main-runloop-delay`，且两秒内最多一次。失活时停止采样，恢复时重置时间锚点。

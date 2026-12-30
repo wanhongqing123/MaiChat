@@ -1461,33 +1461,40 @@ final class ComposerDraftStateTests: XCTestCase {
             draft.updateFromEditor(text)
             XCTAssertEqual(draft.text, text)
         }
-        XCTAssertEqual(updates, 1)
+        XCTAssertEqual(updates, 0)
         withExtendedLifetime(subscription) {}
     }
 
     @MainActor
-    func testBlankStateCommandsAndExternalReplacementsStillInvalidate() {
+    func testLocalEmptinessStaysNativeButCommandsAndReplacementsStillInvalidate() {
         let draft = RemoteIMDraftState()
         var updates = 0
         let subscription = draft.objectWillChange.sink { updates += 1 }
+        XCTAssertTrue(draft.prompt.visible)
         draft.updateFromEditor(" ")
-        XCTAssertEqual(updates, 1) // Placeholder hides, still not sendable.
+        XCTAssertFalse(draft.prompt.visible)
+        XCTAssertEqual(updates, 0) // Only the prompt changes.
         draft.updateFromEditor("  ")
-        XCTAssertEqual(updates, 1)
+        XCTAssertEqual(updates, 0)
         draft.updateFromEditor(" hi")
-        XCTAssertEqual(updates, 2) // Send button becomes enabled.
+        XCTAssertEqual(updates, 0) // The return key is controlled by UITextView.
+        draft.updateFromEditor("")
+        XCTAssertTrue(draft.prompt.visible)
+        XCTAssertEqual(draft.text, "")
+        XCTAssertEqual(updates, 0)
         draft.updateFromEditor("/")
         draft.updateFromEditor("/s")
-        XCTAssertEqual(updates, 4) // Slash suggestions follow each query.
+        XCTAssertEqual(updates, 2) // Slash suggestions follow each query.
         draft.text = "语音识别结果"
-        XCTAssertEqual(updates, 5)
+        XCTAssertEqual(updates, 3)
+        XCTAssertFalse(draft.prompt.visible)
         XCTAssertEqual(draft.text, "语音识别结果")
         draft.text = "另一个非空草稿"
-        XCTAssertEqual(updates, 6) // External nonempty replacement reaches UITextView.
+        XCTAssertEqual(updates, 4) // External nonempty replacement reaches UITextView.
         draft.text = ""
-        XCTAssertEqual(updates, 7) // Send clears the editor immediately.
+        XCTAssertEqual(updates, 5) // Send clears the editor immediately.
         draft.text = ""
-        XCTAssertEqual(updates, 7)
+        XCTAssertEqual(updates, 5)
         withExtendedLifetime(subscription) {}
     }
 
