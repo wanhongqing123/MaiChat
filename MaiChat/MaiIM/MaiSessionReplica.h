@@ -80,7 +80,12 @@ class MaiSessionReplica {
         if (viewer.empty() || field(owner,"device_id").empty() || field(owner,"device_slot")==ownerSlot)
             return source;
         const auto key=MaiSessionTimeline::historyPartition(origin,viewer,owner);
-        return timeline.importHistory(key,source)?key:std::string();
+        if (!timeline.importHistory(key,source)) return {};
+        // An older viewer may already have stored this exact grant. Import
+        // it once, leaving watches, receipts and controls on the full route.
+        const auto connector=MaiSessionTimeline::connectorHistoryPartition(origin,viewer,owner);
+        if (connector.empty()) return key;
+        return timeline.importHistory(connector,key)?connector:std::string();
     }
     void respond(const std::string& id,const Json& body,int status=200) {
         deliver(Json{{"type","response"},{"id",id},{"status",status},{"body",body}}.dump());

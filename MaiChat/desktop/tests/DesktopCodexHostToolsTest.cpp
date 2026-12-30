@@ -1,4 +1,6 @@
 #include "agent/AgentController.h"
+#include "agent/RemoteAgentPanel.h"
+#include "markdown/MarkdownLabel.h"
 #include "connector/HostCodexPage.h"
 #include "connector/HostCodexSource.h"
 #include "connector/HostCodexTools.h"
@@ -395,6 +397,57 @@ void sharedConnectorOverWss() {
     viewer.sendRemoteCommand(room, prompt, [&](const auto&, const QString& error) { rejected = !error.isEmpty(); });
     QVERIFY(rejected);
     QVERIFY(local->capabilities().send);
+
+    // Reopen the same native thread after the grant is replaced. Only the
+    // two messages received by this viewer may survive, never the host-only
+    // pre-open transcript or controls belonging to the revoked grant.
+    const auto reopened = sync.shareConversation(session, "Renamed");
+    QVERIFY(!reopened.isEmpty() && reopened != id);
+    QTRY_VERIFY_WITH_TIMEOUT(viewer.remoteSessions().size() == 1, 10000);
+    const auto next = viewer.remoteSessions().first().toObject();
+    QCOMPARE(next["id"].toString(), reopened);
+    QJsonObject recovered;
+    bool reloaded = false;
+    viewer.requestRemoteHistory(next, {}, 8, [&](const auto& page, const QString& error) {
+        QVERIFY(error.isEmpty());
+        QCOMPARE(page["messages"].toArray().size(), 2);
+        QVERIFY(page["permissions"].toArray().isEmpty() && page["questions"].toArray().isEmpty());
+        recovered = page;
+        reloaded = true;
+    });
+    QTRY_VERIFY_WITH_TIMEOUT(reloaded, 5000);
+    QCOMPARE(remoteReplies, 1);
+    if (!voice && !imageOnly && !config["doc"].isString()) {
+        // Display the actual SQLite page, not a reconstructed owner response.
+        // The owner revoked the old room's server attachment. Use an
+        // isolated viewer cache to test rendering without reusing its grant.
+        const auto cached = files.filePath("local-preview.png");
+        QImage thumbnail(120, 70, QImage::Format_RGB32);
+        thumbnail.fill(QColor("#478EA9"));
+        QVERIFY(thumbnail.save(cached));
+        RemoteAgentPanel panel(nullptr, files.filePath("reopened.json"));
+        panel.setDownloadHandler([&](const QJsonObject& route, const QString& file, auto done) {
+            QCOMPARE(route["id"].toString(), reopened);
+            QCOMPARE(file, config["attachment"].toString());
+            done(cached, {});
+        });
+        panel.resize(800, 560);
+        panel.openSession(next);
+        panel.show();
+        panel.receivePayload(next, "history_page", recovered);
+        QVERIFY(QTest::qWaitForWindowExposed(&panel));
+        int visibleReplies = 0;
+        for (auto* label : panel.findChildren<MarkdownLabel*>("messageMarkdownView"))
+            if (label->isVisible() && label->markdown() == expected) ++visibleReplies;
+        QCOMPARE(visibleReplies, 1);
+        const auto* preview = panel.findChild<QLabel*>("messageImageLabel");
+        QVERIFY(preview);
+        QTRY_VERIFY(!preview->pixmap().isNull());
+        const auto capture = qEnvironmentVariable("MAICHAT_REOPEN_CAPTURE");
+        if (!capture.isEmpty()) QVERIFY(panel.grab().save(capture));
+    }
+    sync.unshareConversation(reopened);
+    QTRY_VERIFY_WITH_TIMEOUT(viewer.remoteSessions().isEmpty(), 10000);
 
     // Allow the turn-delivery regression to run without a friend authority.
     // The default suite continues through all cross-account checks below.
@@ -1539,6 +1592,10 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             QVERIFY(!results[revoked]["ok"].toBool());
             const auto nextRoom = sync.shareConversation(session, "Project");
             QVERIFY(!nextRoom.isEmpty() && nextRoom != shared);
+            // Renaming and re-sharing preserves only the history part.
+            QVERIFY(shared.startsWith("hcx_v2_") && shared.size() == 72);
+            QCOMPARE(nextRoom.left(40), shared.left(40));
+            QVERIFY(nextRoom.mid(40) != shared.mid(40));
             const auto expired = issue(shared, prompt);
             QTRY_VERIFY(results.contains(expired));
             QVERIFY(!results[expired]["ok"].toBool());

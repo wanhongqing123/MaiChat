@@ -289,25 +289,28 @@ int main(int argc, char** argv) {
     // Cold starts after a host sign-in must keep the viewer’s local messages.
     // The replacement grant still owns all control and delivery state.
     auto reopen=[&](const char* viewer,const char* device,const char* host,const char* epoch,
-                    int expected,const char* add) {
+                    int expected,const char* add,std::string room="A") {
         MaiSessionReplica client("local-history",argv[1],send,deliver);
         client.outgoing(presence.dump());
         client.incoming(Json{{"type","response"},{"id","p"},{"status",200},
             {"body",{{"maiim_sync",1},{"maiim_local",1},{"owner_slot","ios_phone"},
                 {"login_session_id","viewer-login"},{"timeline_scope",viewer}}}}.dump());
-        auto owner=row("A",1);
+        auto owner=row(room,1);
         owner["device_id"]=device;
         owner["login_session_id"]=host;
-        owner["session_epoch"]=epoch;
+        if (room.rfind("hcx_",0)==0) {
+            owner.erase("session_epoch");
+            owner["invoke_epoch"]=epoch;
+        } else owner["session_epoch"]=epoch;
         client.incoming(Json{{"type","catalog"},{"revision","1"},{"devices",Json::array()},
             {"sessions",Json::array({owner})}}.dump());
-        select(client,"A",70);
+        select(client,room,70);
         assert(received.back()["body"]["messages"].size()==size_t(expected));
         assert(received.back()["body"]["session_epoch"]==epoch);
         assert(received.back()["body"]["permissions"].empty());
         if (add) {
             client.incoming(Json{{"type","room.live"},{"owner_slot","mac"},{"owner_login",host},
-                {"session_id","A"},{"session_epoch",epoch},{"body",{{"messages",Json::array({
+                {"session_id",room},{"session_epoch",epoch},{"body",{{"messages",Json::array({
                     {{"id",add},{"role","assistant"},{"text","example"}}})}}}}.dump());
         }
     };
@@ -316,6 +319,20 @@ int main(int argc, char** argv) {
     reopen("first","mac-device","host-2","next-epoch",2,nullptr);
     reopen("second","mac-device","host-2","next-epoch",0,nullptr);
     reopen("first","different-mac","host-3","new-device",0,nullptr);
+
+    // A connector reissues its opaque route on every share. Only an exact
+    // history identity from the same installation can reopen received rows.
+    const std::string connector="hcx_v2_"+std::string(32,'a')+"_";
+    const auto firstGrant=connector+std::string(32,'b'), nextGrant=connector+std::string(32,'c');
+    reopen("first","pc","sender","a",0,"01",firstGrant);
+    reopen("first","pc","sender","a",1,nullptr,firstGrant);
+    reopen("first","pc","new-sender","b",1,"02",nextGrant);
+    reopen("first","pc","new-sender","b",2,nullptr,nextGrant);
+    reopen("first","other-pc","another-sender","another-grant",0,nullptr,nextGrant);
+    reopen("other","pc","new-sender","b",0,nullptr,nextGrant);
+    reopen("first","pc","new-sender","b",0,nullptr,"hcx_v2_"+std::string(32,'d')+"_"+std::string(32,'c'));
+    reopen("first","pc","new-sender","b",0,nullptr,connector+"short");
+    reopen("first","pc","new-sender","b",0,nullptr,"hcx_legacy");
 
     {
         // Reconnect while a command is outstanding. Only its route and

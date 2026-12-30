@@ -15,11 +15,31 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QUuid>
 #include <algorithm>
 #include <utility>
 
 namespace {
+// The display identity lives with this account's native thread, not its
+// editable title. Never publish the provider's thread ID or reuse a grant.
+QString historySetting(const QString& account, const QString& thread) {
+    const auto identity = QJsonDocument(QJsonArray{account, thread}).toJson(QJsonDocument::Compact);
+    return "connectorHistory/v2/" + QString::fromLatin1(QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex());
+}
+
+QString connectorRoomId(const QString& account, const QString& thread) {
+    const auto key = historySetting(account, thread);
+    QSettings settings;
+    auto history = settings.value(key).toString();
+    static const QRegularExpression token(QStringLiteral("\\A[0-9a-f]{32}\\z"));
+    if (!token.match(history).hasMatch()) {
+        history = QUuid::createUuid().toString(QUuid::Id128);
+        settings.setValue(key, history);
+    }
+    return "hcx_v2_" + history + "_" + QUuid::createUuid().toString(QUuid::Id128);
+}
+
 QString nextRequest() {
     return "sync-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
 }
@@ -254,7 +274,7 @@ QString DesktopCodexSyncHost::share(const std::shared_ptr<MaiConversationSession
         }
         return existing;
     }
-    const auto id = "hcx_" + QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const auto id = connectorRoomId(sync_.conversationOwner_.cloudAccountId, threadId);
     const auto channel = std::make_shared<Shared>();
     channel->scope = channel->binding.activate(session->identity());
     channel->session = session;
@@ -301,6 +321,9 @@ void DesktopCodexSyncHost::clearHistory(const QString& id, DesktopSessionSyncCoo
     // grant. Keep the existing room and re-publish its empty snapshot.
     const auto channel = shared_.value(id);
     if (!valid() || !canShare() || !channel) return done({}, tr("共享会话已变更"));
+    // The native clear has already succeeded. Do not reattach its old
+    // transcript after a future share, even if the relay is unavailable.
+    QSettings().remove(historySetting(sync_.conversationOwner_.cloudAccountId, channel->threadId));
     channel->shells.clear();
     channel->receipts.clear();
     rooms_[id] = {};

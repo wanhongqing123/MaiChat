@@ -131,6 +131,20 @@ public:
         SHA256(reinterpret_cast<const unsigned char*>(identity.data()),identity.size(),hash);
         return {reinterpret_cast<const char*>(hash),sizeof(hash)};
     }
+    // Only the display store may ignore the random grant suffix. Use a
+    // distinct namespace, so an old or malformed route cannot claim a
+    // connector transcript by choosing the same ID as the display token.
+    static std::string connectorHistoryPartition(const std::string& origin,const std::string& viewer,const Json& owner) {
+        const auto id=owner.at("id").get<std::string>();
+        if (id.size()!=72 || id.compare(0,7,"hcx_v2_")!=0 || id[39]!='_' ||
+            id.substr(7,32).find_first_not_of("0123456789abcdef")!=std::string::npos ||
+            id.find_first_not_of("0123456789abcdef",40)!=std::string::npos) return {};
+        const auto identity=Json::array({"connector-history-v2",origin,viewer,owner.at("device_slot"),
+                                         owner.at("device_id"),id.substr(7,32)}).dump();
+        unsigned char hash[SHA256_DIGEST_LENGTH];
+        SHA256(reinterpret_cast<const unsigned char*>(identity.data()),identity.size(),hash);
+        return {reinterpret_cast<const char*>(hash),sizeof(hash)};
+    }
     // Only import a previously authenticated local partition once. Existing
     // canonical rows win, and a deletion must not be undone by reopening.
     bool importHistory(const std::string& history,const std::string& source) {

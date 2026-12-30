@@ -104,6 +104,11 @@ async function run(imageOnly, mixed = false, voice = false) {
       QT_QPA_PLATFORM: 'offscreen', MAICHAT_CONNECTOR_WSS_TEST: '1', MAICHAT_EXPECT_IMAGE: '1',
       MAICHAT_CONNECTOR_TEST_FIXTURE: executable('host_codex_connector_test')
     }
+    // Only the isolated text-and-image case captures a reopened viewer.
+    if (!win && process.platform === 'darwin' && process.env.MAICHAT_REOPEN_CAPTURE && !voice && !imageOnly && !mixed) {
+      env.MAICHAT_REOPEN_CAPTURE = path.resolve(process.env.MAICHAT_REOPEN_CAPTURE)
+      env.QT_QPA_PLATFORM = 'cocoa'
+    }
     if (voice) env.MAICHAT_EXPECT_VOICE = audio.toString('base64')
     if (mixed) env.MAICHAT_EXPECT_DOCUMENT = '1'
     if (imageOnly) env.MAICHAT_EXPECT_IMAGE_ONLY = '1'
