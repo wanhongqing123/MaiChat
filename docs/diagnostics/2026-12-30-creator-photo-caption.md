@@ -18,3 +18,12 @@
 - 八组完整回归的 Qt 统计为 264 通过，0 失败。来源视图 63，远端附件 15，协议 8，消息视图 69，创作中心共用行 21，宿主绑定 6，会话 32，工具详情 50。消息视图另一个原生文件引用截图用例在未设输出路径时跳过，单独设置路径运行 3/3。远端测试程序提示缺少五个操作图标资源，应用程序已核对包含对应资源名。
 - Windows Release 部署检查通过，共 38 个二进制文件、504 项导入及 Qt 插件。ZIP 和解压目录逐文件核对，使用系统 PATH 对暂存和重新解压的程序分别执行启动冒烟。未安装、未发布，未读写真实会话，未调用实际模型。Mac 需在对应平台另验。
 - 本次验证用临时 ZIP `MaiChat-win64-v7.1.23-20261230-9c5ce5abe.zip` 共 524225014 字节，SHA-256 `53392b0877293850ae04834be8f7976ab142a86f930528ea2dd4f6b3da2ede4b`。核对 137 个文件及 46 项连接器文件。maichat.exe 的 SHA-256 为 `47cbd5ef76c66557de5a594443814e2d29d4f7fbaf5287f3a53e31a7fe0d5591`，启动进程分别为 51920 和 46528，均从各自目录加载 WebRTC 并以 0 退出。验证后清理临时分发目录，保留统计与合成截图。
+
+## macOS 复验
+
+2026-12-30 15:59 至 16:02（北京时间），同步到 `f67805a0e`，复核包含 `9c5ce5abe`，desktop 树与 Windows 上述记录一致。macOS 27.2 arm64、Qt 6.12.0 Release，复用 `.cache/mac-local-history-20261209/build` 重新编译并从 bin 运行两个测试程序。
+
+- Cocoa 和 offscreen 分别执行以下五项。conversation_source_view_test 中 imageEchoBeforeReceipt、captionedImagesKeepNewDraftAndScope 和 lateImageKeepsOriginalMessagePosition 每轮合计 10/10，remote_composer_attachment_test 中 outgoingImageUsesLocalPreviewUntilReceipt 和 imageRetryAndEarlyPushKeepOneMessage 每轮合计 5/5。含参数化样本、初始化和清理，均无跳过。
+- 检查原生截图，MaiAgent、Codex 和 host-codex 的配文、时间与图片在同一个右侧气泡。Codex 发送中、失败和确认后三个阶段均未拆泡，失败标记在右侧，确认后保留下一条草稿。远端失败截图同泡且保留新草稿。多图配文只出现在首图、晚到图片保留原位置、独立消息不合并及提前推送后重试不重复由自动断言核对。
+- 两个程序全量回归，Cocoa 分别通过 61 和 15，0 失败。前者两项剪贴板用例按代码要求仅在 offscreen 执行。offscreen 分别通过 63 和 15，包含上述两项，无失败或跳过。
+- 远端测试程序同样报告 5 个 SVG 资源无法加载。核对 resources/resources.qrc 中对应别名与源文件均存在。测试截图不作为正式应用图标验收。链接器仍提示部分本机依赖的最低系统版本高于 14.4。使用合成图片及模拟来源，未连接真实服务、调用模型、安装、替换运行中应用或发布。
