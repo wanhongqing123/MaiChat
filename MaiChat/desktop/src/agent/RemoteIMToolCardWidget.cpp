@@ -7,6 +7,10 @@
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QHash>
+#include <QLabel>
+#include <QBoxLayout>
+#include <QStyle>
+#include "ui/UiZoom.h"
 #include <algorithm>
 
 RemoteIMToolCardWidget::RemoteIMToolCardWidget(const QString& id, QWidget* parent)
@@ -135,6 +139,10 @@ void RemoteIMToolCardWidget::populateRunDetails(bool materialize) {
 
 void RemoteIMToolCardWidget::setExpanded(bool expanded) {
     AgentToolGroupWidget::setExpanded(expanded);
+    if (studioFileCard(card_)) {
+        if (expanded && !fileBody_) refreshFile();
+        return;
+    }
     // Disclosure intent, not ancestor visibility, controls field allocation.
     // Preserve accurate geometry for an expanded retained page before showing it.
     if (!run_.isEmpty()) populateRunDetails(expanded);
@@ -142,14 +150,88 @@ void RemoteIMToolCardWidget::setExpanded(bool expanded) {
 }
 
 void RemoteIMToolCardWidget::setPreparedCard(std::shared_ptr<const RemoteIMToolCardPresentation> prepared) {
-    if (captured_ && prepared_ == prepared) return;
+    if (captured_ && (prepared_ == prepared || (prepared && prepared_ && studioFileCard(card_)
+        && prepared->card == card_ && prepared->note == prepared_->note))) return;
     captured_ = true;
     for (auto* detail : runDetails_) if (detail != detail_) removeDetail(detail);
     runDetails_.clear();
     run_.clear();
     prepared_ = std::move(prepared);
     card_ = prepared_ ? prepared_->card : QJsonObject{};
+    if (studioFileCard(card_)) return refreshFile();
     refreshDetails();
+}
+
+// Reuse the disclosure button as one full-width hit target. Child labels
+// are plain text and transparent to the mouse, including the count badges.
+void RemoteIMToolCardWidget::refreshFile() {
+    detail_->hide();
+    const auto item=card_.value("item").toObject();
+    const auto file=item.value("file").toObject();
+    const auto path=file.value("path").toString(), action=file.value("action").toString();
+    const bool ok=studioFileCompleted(card_);
+    auto* button=disclosureButton();
+    if (!button->property("publishedFile").toBool()) {
+        button->setProperty("publishedFile",true);
+        layout()->setAlignment(button,Qt::Alignment{});
+        button->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+        button->setMinimumHeight(UiZoom::s(36));
+        auto* row=static_cast<QHBoxLayout*>(button->layout());
+        // The filename absorbs spare width. Keep change counts beside the chevron.
+        row->setStretch(0,0);
+        auto* icon=new QLabel(button);
+        icon->setPixmap(style()->standardIcon(QStyle::SP_FileIcon).pixmap(UiZoom::s(16)));
+        icon->setAttribute(Qt::WA_TransparentForMouseEvents);
+        row->insertWidget(0,icon);
+        int index=1;
+        const auto label=[&](QString value,const QString& color=QString(),bool flexible=false) {
+            auto* part=new QLabel(button);
+            part->setTextFormat(Qt::PlainText);
+            part->setAttribute(Qt::WA_TransparentForMouseEvents);
+            part->setText(value);
+            if (!color.isEmpty()) part->setStyleSheet("color:"+color);
+            if (flexible) {
+                part->setObjectName("studioFileName");
+                part->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+            }
+            row->insertWidget(index++,part,flexible?1:0);
+        };
+        const auto name=path.section('/',-1);
+        label(name,{},true);
+        const auto type=!ok ? agentToolStateText(prepared_->state) :
+            action=="add" ? tr("新增") : action=="delete" ? tr("已删除") :
+            action=="rename" ? tr("重命名") : tr("修改");
+        label(type);
+        button->setAccessibleName(name+" "+type);
+        if (ok && action=="update") {
+            const bool dark=palette().color(QPalette::Base).lightness()<128;
+            label("+"+QString::number(file["additions"].toInteger()),dark?"#60d88a":"#147437");
+            label("−"+QString::number(file["deletions"].toInteger()),dark?"#ff8d91":"#bd252c");
+        }
+        setTitle({});
+    }
+    if (fileBody_) { removeDetail(fileBody_); fileBody_=nullptr; }
+    if (!isExpanded()) return;
+    fileBody_=new QWidget(this);
+    auto* column=new QVBoxLayout(fileBody_);
+    column->setContentsMargins(0,0,0,0);
+    const auto note=[&](const QString& text) {
+        auto* line=new QLabel(fileBody_);
+        line->setTextFormat(Qt::PlainText);
+        line->setWordWrap(true);
+        line->setText(text);
+        column->addWidget(line);
+    };
+    const auto old=file.value("oldPath").toString();
+    note(old.isEmpty() ? path : old+" → "+path);
+    if (ok && item.value("content").isString()) {
+        const auto content=item.value("content").toString();
+        if (!content.isEmpty()) column->addWidget(EditedFilesView::published(action,content,fileBody_));
+        else note(action=="add" || action=="delete" ? tr("空文件") : tr("无正文变更"));
+        if (item.value("truncated").toBool()) note(tr("内容已截断"));
+    } else if (ok) note(prepared_->note.isEmpty()?tr("详情暂不可用，重新展开可重试"):prepared_->note);
+    addDetail(fileBody_);
+    updateGeometry();
 }
 
 void RemoteIMToolCardWidget::refreshDetails() {
@@ -182,6 +264,7 @@ void RemoteIMToolCardWidget::refreshDetails() {
 }
 
 void RemoteIMToolCardWidget::refreshSummary() {
+    if (studioFileCard(card_)) return;
     QString title = disclosureButton()->fontMetrics().elidedText(fullTitle_, Qt::ElideRight, qMax(120, width() - 64));
     // 远端命令是数据：保留Shell的&字符，不建立按钮助记键，也不让tooltip解释任意HTML。
     title.replace(QLatin1Char('&'), QStringLiteral("&&"));

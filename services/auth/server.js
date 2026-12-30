@@ -133,8 +133,9 @@ function cloudDriveFromEnv(env, fetcher = fetch) {
     signRead:async (accountId,key,expiresAt) =>
       (await request('read',{ account_id:accountId,object_key:key,
         ...(expiresAt !== undefined ? {expires_at:expiresAt} : {}) })).read_url,
-    signThumbnail:async (accountId,key) =>
-      (await request('thumbnail',{ account_id:accountId,object_key:key })).thumbnail_url,
+    signThumbnail:async (accountId,key,expiresAt) =>
+      (await request('thumbnail',{ account_id:accountId,object_key:key,
+        ...(expiresAt !== undefined ? {expires_at:expiresAt} : {}) })).thumbnail_url,
     deleteObject:async (accountId,key) => {
       const reply = await request('delete',{ account_id:accountId,object_key:key });
       if (reply.deleted !== true) throw new Error('Cloud video object was not deleted');
@@ -295,15 +296,16 @@ function start(env = process.env) {
   maintenance.unref();
   let cloudSweepRunning = false;
   const cloudSweep = async () => {
-    if (cloudSweepRunning || !service.cleanupCloudDrive) return;
+    if (cloudSweepRunning) return;
     cloudSweepRunning = true;
     try {
-      await service.cleanupCloudDrive();
-      if (service.cleanupSessionAttachments)
-        await service.cleanupSessionAttachments();
-    }
-    catch { process.stderr.write('MaiChat cloud drive cleanup failed\n'); }
-    finally { cloudSweepRunning = false; }
+      // Drive maintenance failure must not skip the independent chat deadlines.
+      for (const sweep of [service.cleanupSessionAttachments,service.cleanupCloudDrive]) {
+        if (!sweep) continue;
+        try { await sweep(); }
+        catch { process.stderr.write('MaiChat storage cleanup failed\n'); }
+      }
+    } finally { cloudSweepRunning = false; }
   };
   void cloudSweep();
   const cloudMaintenance = setInterval(cloudSweep, 60 * 60 * 1000);

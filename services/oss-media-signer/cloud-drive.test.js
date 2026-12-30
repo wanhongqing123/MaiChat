@@ -510,3 +510,44 @@ test('Studio grants sign only a bounded private object under this account',async
   assert.equal(parse(await call(handler,'studio-verify',args)).verified,true);
   assert.equal((await call(handler,'studio-put',{...args,expected_bytes:20971521})).statusCode,400);
 });
+
+test('chat cleanup only confirms absence for the exact private mail key',async()=>{
+  const key='studio-mail/account_a/123e4567-e89b-42d3-a456-426614174000.bin';
+  const deleted=[];
+  let headError;
+  const handler=createHandler({env:ENV,makeClient:()=>({
+    async delete(name){deleted.push(name);},
+    async head(name){assert.equal(name,key);if(headError) throw headError;return {headers:{}};}
+  })});
+  const remove=(object_key,secret)=>call(handler,'studio-delete',{object_key},secret);
+  for (const bad of [KEY,key.replace('account_a','another'),key.replace('studio-mail','session-attachments'),
+                     key.replace('account_a/','account_a/../')])
+    assert.equal((await remove(bad)).statusCode,400);
+  assert.equal((await remove(key,'no')).statusCode,403);
+  assert.deepEqual(deleted,[]);
+  assert.equal((await remove(key)).statusCode,502);
+  headError={status:403,code:'AccessDenied'};
+  assert.equal((await remove(key)).statusCode,502);
+  headError={status:404,code:'NoSuchBucket'};
+  assert.equal((await remove(key)).statusCode,502);
+  headError={status:404,code:'NoSuchKey'};
+  assert.deepEqual(parse(await remove(key)),{deleted:true});
+  assert.deepEqual(deleted,[key,key,key,key]);
+});
+
+test('chat download and Session thumbnail signatures stop at the file deadline',async()=>{
+  const now=1800000000000, signed=[];
+  const handler=createHandler({env:ENV,currentTime:()=>new Date(now),makeClient:()=>({
+    async signatureUrlV4(method,seconds) {
+      signed.push(seconds);
+      return 'https://oss.example/fixture';
+    }
+  })});
+  const session=KEY.replace('cloud-drive','session-attachments').replace('.mov','.jpg');
+  const mail='studio-mail/account_a/123e4567-e89b-42d3-a456-426614174000.bin';
+  for (const [op,object_key] of [['studio-read',mail],['read',session],['thumbnail',session]]) {
+    assert.equal((await call(handler,op,{object_key,expires_at:now+2999})).statusCode,200);
+    assert.equal((await call(handler,op,{object_key,expires_at:now+999})).statusCode,410);
+  }
+  assert.deepEqual(signed,[2,2,2]);
+});

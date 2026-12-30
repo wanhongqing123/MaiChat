@@ -521,13 +521,23 @@ private final class SessionPushDelegate: NSObject, UIApplicationDelegate {
 }
 #endif
 
+// Observe press/release only at the overlay. Publishing the gesture at App
+// scope also makes unrelated tabs participate in the overlay animation.
+private struct VoiceOverlayHost: View {
+    @ObservedObject private var overlay = VoiceTranscriptionOverlayState.shared
+    var body: some View {
+        if let presentation = overlay.activePresentation {
+            VoiceTranscriptionHighlightHost(presentation: presentation).ignoresSafeArea()
+        }
+    }
+}
+
 @main
 struct MaiChatApp: App {
     #if MAICHAT_SESSION_APNS
     @UIApplicationDelegateAdaptor(SessionPushDelegate.self) private var sessionPush
     #endif
     @StateObject private var bootstrap = MaiChatBootstrap()
-    @StateObject private var voiceOverlay = VoiceTranscriptionOverlayState.shared
 
     init() {
         #if MAICHAT_LOCAL_HISTORY_REPAIR && !targetEnvironment(simulator)
@@ -573,10 +583,7 @@ struct MaiChatApp: App {
             .appPreferences()
             .overlay {
                 // IM 和创作中心共用的语音悬浮层放在窗口最外侧，始终盖过视频播放器。
-                if let presentation = voiceOverlay.activePresentation {
-                    VoiceTranscriptionHighlightHost(presentation: presentation)
-                        .ignoresSafeArea()
-                }
+                VoiceOverlayHost()
             }
             .task {
                 #if DEBUG

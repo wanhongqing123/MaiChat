@@ -14,6 +14,7 @@ const THUMBNAIL_BYTES = 2_000_000;
 const DEFAULT_QUOTA_BYTES = 10_000_000_000;
 const PART_BYTES = 8 * 1024 * 1024;
 const UPLOAD_TTL_MS = 7 * 24 * 60 * 60_000;
+const SESSION_FILE_TTL_MS = 7 * 86400000;
 const TEMP_IMAGE_TTL_MS = 24 * 60 * 60_000;
 const COMPLETION_HOLD_MS = 24 * 60 * 60_000;
 const CLEANUP_RETRY_MS = 60 * 60_000;
@@ -155,6 +156,13 @@ function createCloudDriveService({ db, now = Date.now, startUpload, signPart,
       (thumbnail_upload_id IS NULL OR thumbnail_status='completing'))` : ''}))`;
   const temporary = row => mode === 'session' && row?.retention === 'temporary';
   const expired = row => temporary(row) && row.object_expires_at <= now();
+  // Completed chat files expire from their original completion, including
+  // pre-upgrade rows. Do not extend the shorter image publication lifetime.
+  const readDeadline = row => mode !== 'session' ? undefined : temporary(row)
+    ? row.object_expires_at : (row.ready_at ?? row.created_at) + SESSION_FILE_TTL_MS;
+  const readSeconds = deadline => deadline === undefined ? 60 :
+    Math.min(60,Math.floor((deadline-now())/1000));
+  const attachmentExpired = () => result(410,{ error:'Attachment expired',error_code:'attachment_expired' });
   const signingExpired = row => temporary(row) && Math.floor((row.object_expires_at-now())/1000) < 1;
   const imageExpired = () => result(410,{ error:'Image expired',error_code:'image_expired' });
   const imageBinding = row => ({ owner_slot:row.owner_slot,
@@ -809,10 +817,12 @@ function createCloudDriveService({ db, now = Date.now, startUpload, signPart,
       return result(404,{ error:'Folder not found' });
     const rows = prepare(`SELECT id,name,size_bytes,content_type,created_at${mode === 'session' ? ',room_key' : ',folder_id'}
       FROM cloud_drive_videos WHERE owner_user_id=? AND status='ready'
+      ${mode === 'session' ? `AND CASE WHEN retention='temporary' THEN object_expires_at
+        ELSE COALESCE(ready_at,created_at)+${SESSION_FILE_TTL_MS} END > ?` : ''}
       ${filter !== undefined ? 'AND folder_id IS ?' : ''}
       AND (? IS NULL OR created_at<? OR (created_at=? AND id<?))
       ORDER BY created_at DESC,id DESC LIMIT ?`)
-      .all(principal.user_id,...(filter !== undefined ? [filter] : []),
+      .all(principal.user_id,...(mode === 'session' ? [now()] : []),...(filter !== undefined ? [filter] : []),
         cursor?.[0] ?? null,cursor?.[0] ?? null,
         cursor?.[0] ?? null,cursor?.[1] ?? null,PAGE_SIZE+1);
     const page = rows.slice(0,PAGE_SIZE).map(row => ({ ...row,
@@ -844,21 +854,21 @@ function createCloudDriveService({ db, now = Date.now, startUpload, signPart,
       const rejected = await authorizeImage('read',row,headers);
       if (rejected) return rejected;
     }
+    const deadline = readDeadline(row);
+    if (readSeconds(deadline)<1) return temporary(row) ? imageExpired() : attachmentExpired();
     if (!storageReady(signRead))
       return result(503,{ error:'Video playback is unavailable' });
     let url;
-    try { url = await signRead(principal.account_id,row.object_key,
-      temporary(row) ? row.object_expires_at : undefined); }
+    try { url = await signRead(principal.account_id,row.object_key,deadline); }
     catch { /* storage detail is private */ }
-    if (signingExpired(row)) return imageExpired();
+    if (readSeconds(deadline)<1) return temporary(row) ? imageExpired() : attachmentExpired();
     if (typeof url !== 'string' || !url.startsWith('https://'))
       return result(502,{ error:'Could not open the video' });
     const current = own(id,principal.user_id);
     if (expired(current) || (temporary(row) && row.object_expires_at <= now())) return imageExpired();
     if (current?.status !== 'ready')
       return result(404,{ error:'Video not found' });
-    return result(200,{ read_url:url,read_expires_in:temporary(row) ?
-      Math.min(60,Math.floor((row.object_expires_at-now())/1000)) : 60,
+    return result(200,{ read_url:url,read_expires_in:readSeconds(deadline),
       size_bytes:row.size_bytes,content_type:row.content_type,
       media_type:row.content_type.startsWith('image/') ? 'image' :
         row.content_type.startsWith('audio/') ? 'audio' :
@@ -878,17 +888,20 @@ function createCloudDriveService({ db, now = Date.now, startUpload, signPart,
     const associated = thumbnailResource(row);
     if (associated && associated.status !== 'ready')
       return result(503,{ error:'Thumbnail is unavailable' });
+    const deadline = readDeadline(row);
+    if (readSeconds(deadline)<1) return attachmentExpired();
     if (!storageReady(associated ? signRead : signThumbnail))
       return result(503,{ error:'Thumbnail is unavailable' });
     let url;
     try { url = associated ? await signRead(principal.account_id,associated.object_key) :
-      await signThumbnail(principal.account_id,row.object_key); }
+      await signThumbnail(principal.account_id,row.object_key,deadline); }
     catch { /* OSS processing errors are handled by the client placeholder. */ }
+    if (readSeconds(deadline)<1) return attachmentExpired();
     if (typeof url !== 'string' || !url.startsWith('https://'))
       return result(502,{ error:'Could not open thumbnail' });
     if (own(id,principal.user_id)?.status !== 'ready')
       return result(404,{ error:'Media not found' });
-    return result(200,{ thumbnail_url:url,thumbnail_expires_in:60,
+    return result(200,{ thumbnail_url:url,thumbnail_expires_in:readSeconds(deadline),
       content_type:'image/jpeg' });
   }
 
@@ -916,9 +929,10 @@ function createCloudDriveService({ db, now = Date.now, startUpload, signPart,
       prepare(`UPDATE cloud_drive_videos SET status='deleted',deleted_at=?,
         cleanup_pending=1,cleanup_after=?,
         cleanup_hold_until=CASE WHEN ${completionMayBeInFlight} THEN ? ELSE NULL END,
-        cleanup_revision=cleanup_revision+1 WHERE retention='temporary'
-        AND object_expires_at<=? AND status<>'deleted'`)
-        .run(current,current,current+COMPLETION_HOLD_MS,current);
+        cleanup_revision=cleanup_revision+1 WHERE status<>'deleted' AND (
+          (retention='temporary' AND object_expires_at<=?) OR
+          (retention='persistent' AND status='ready' AND COALESCE(ready_at,created_at)<=?))`)
+        .run(current,current,current+COMPLETION_HOLD_MS,current,current-SESSION_FILE_TTL_MS);
     }
     prepare(`UPDATE cloud_drive_videos SET status='deleted',deleted_at=?,
       cleanup_pending=1,cleanup_after=?,

@@ -1,5 +1,5 @@
 // Both kinds of owner history share one cursor and retention policy. Desktop
-// turns are text-only. Chat turns require the exact accepted owner input.
+// turns allow text and explicit FC1 cards. Chat turns require the exact accepted owner input.
 // Neither projection is an executable frame or a delivery acknowledgement.
 'use strict';
 const {createHash,randomUUID}=require('node:crypto');
@@ -7,6 +7,29 @@ const {historyLifetime}=require('./maiim-delivery');
 const {matchesStudio}=require('./maiim-conversation');
 const desktop=/^desktop-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const only=(obj,keys)=>Object.keys(obj).every(key=>keys.includes(key));
+// FC1 paths are display labels only. Never open them on the server, accept
+// absolute paths, or let an input smuggle snapshot bytes into live progress.
+function relative(path) {
+  return typeof path==='string' && path.isWellFormed() && Buffer.byteLength(path)<=1024 &&
+    !/[\\:\p{Cc}\u2028\u2029]/u.test(path) && path.split('/').every(s=>s.trim() && s!=='.' && s!=='..');
+}
+function validChange(p) {
+  const f=p.file;
+  return p.tool==='fileChange' && /^[a-f0-9]{64}$/.test(p.id) &&
+    only(p,['id','kind','tool','state','created','file']) && f &&
+    only(f,['path','action','additions','deletions','oldPath']) && relative(f.path) &&
+    (f.oldPath===undefined || relative(f.oldPath)) &&
+    ['add','update','delete','rename'].includes(f.action) &&
+    [f.additions,f.deletions].every(n=>Number.isSafeInteger(n) && n>=0);
+}
+// Even when the optional conversation header is absent, malformed FC1 must
+// not fall through to the old opaque progress forwarding path.
+function claimsChange(frame) {
+  if (frame.kind!=='progress') return false;
+  let step;
+  try { step=JSON.parse(frame.text); } catch { return false; }
+  return Array.isArray(step?.parts) && step.parts.some(p=>p?.file!==undefined);
+}
 function paragraph(frame,key,chat=false) {
   const {from,to,kind,id,replyTo,text}=frame;
   if ((!chat && !desktop.test(replyTo)) || to.device!=='owner' || to.session!=='inbox' ||
@@ -25,7 +48,9 @@ function paragraph(frame,key,chat=false) {
     ['messageVersion','id','sessionId','turnId','seq','created','completed','active','role','parts','fragment'])) return;
   const part=step.parts?.[0];
   if ([step.created,step.completed,part?.created].some(v=>v!==undefined && !Number.isSafeInteger(v))) return;
-  if (chat && part?.kind==='tool' && key(part.tool)) {
+  if (part?.kind==='tool' && key(part.tool)) {
+    const change=part.file!==undefined;
+    if (change ? !validChange(part) : !chat) return;
     const header={ns:'mai.conversation',v:1,kind:'tool',id:step.id,sessionId:from.session,
       turnId:replyTo,seq:step.seq,state:part.state};
     if (!matchesStudio({...frame,conversation:header})) return;
@@ -33,9 +58,10 @@ function paragraph(frame,key,chat=false) {
     // a separately authorized detail response, never arbitrary tool JSON.
     const {kind,id,tool,state,created,durationMs,exitCode}=part;
     const summary={kind,id,tool,state};
+    if (change) summary.file=part.file;
     for (const [name,value] of Object.entries({created,durationMs,exitCode}))
       if (Number.isFinite(value)) summary[name]=value;
-    return {item:id,seq:step.seq,index:1,count:1,kind:'tool',text:JSON.stringify({...step,parts:[summary]})};
+    return {item:id,seq:step.seq,index:1,count:1,kind:'tool',change,state,text:JSON.stringify({...step,parts:[summary]})};
   }
   if (part?.kind!=='text' || !only(part,['kind','id','text','created']) ||
       typeof part.text!=='string' || !part.text || part.text.includes('\0')) return;
@@ -73,6 +99,10 @@ function publicHistory(db,now) {
     body,message,digest,receipt,created,expires,position,kind,file_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
   const sweep=db.prepare('DELETE FROM studio_public WHERE expires<=?');
   const page=db.prepare('SELECT * FROM studio_public WHERE account_id=? AND n>? AND expires>? ORDER BY n LIMIT 33');
+  // The ordinary cursor still visits every position. A cold phone can display
+  // recent desktop text while thousands of older tool steps are in flight.
+  db.exec('CREATE INDEX IF NOT EXISTS studio_recent_desktop ON studio_public(account_id,n) WHERE kind IS NULL');
+  const recent=db.prepare('SELECT * FROM studio_public WHERE account_id=? AND n>? AND expires>? AND kind IS NULL ORDER BY n DESC LIMIT 12');
   const parts=db.prepare('SELECT body FROM studio_public WHERE '+scope+' AND seq=? AND n<=? AND expires>? ORDER BY part');
   function append(who,f,p,encoded,received=now(),ticket=randomUUID(),event={}) {
     // Preserve the original null contract while distinguishing a changed
@@ -104,12 +134,29 @@ function publicHistory(db,now) {
   const metadata=db.prepare('SELECT metadata FROM studio_files WHERE owner=? AND id=? AND expires>?');
   const extend=db.prepare('UPDATE studio_files SET expires=? WHERE owner=? AND id=?');
   const tool=" WHERE "+scope+" AND kind='tool' AND item=? AND expires>?";
-  const cached=db.prepare('SELECT detail FROM studio_public'+tool);
-  const cache=db.prepare("UPDATE studio_public SET detail=?"+tool+" AND detail IS NULL AND json_extract(body,'$.parts[0].tool')='commandExecution'");
-  function command(account,q,value) {
+  // A live read can race the archive request. The first verified snapshot
+  // wins, and the recorded summary fixes which reply schema can be stored.
+  const cached=db.prepare('SELECT body,detail FROM studio_public'+tool);
+  const cache=db.prepare('UPDATE studio_public SET detail=?'+tool+' AND detail IS NULL');
+  function snapshot(account,q,value) {
     const args=[account,q.device,q.grant,q.session,q.turn,q.item,now()];
-    if (value) cache.run(JSON.stringify(value),...args);
-    else return JSON.parse(cached.get(...args)?.detail||'null');
+    const row=cached.get(...args);
+    if (!row) return;
+    const part=JSON.parse(row.body).parts[0];
+    const change=part.tool==='fileChange' && !!part.file;
+    // A declined or unsuccessful card describes intent only. Keep this
+    // distinct from a missing record, which legacy command reads can have.
+    if (change && part.state!=='completed') return {denied:true};
+    if (!change && part.tool!=='commandExecution') return;
+    if (value && !row.detail && change===(value.content!==undefined)) {
+      const encoded=JSON.stringify(value);
+      if (cache.run(encoded,...args).changes) row.detail=encoded;
+    }
+    return {change,detail:row.detail && JSON.parse(row.detail)};
+  }
+  function hasInput(who,frame) {
+    const root=input.get(who.account,who.device,who.grant_id,frame.from.session,frame.replyTo,now());
+    return !!root && root.im===who.sender;
   }
   function priorInput(account,frame,payload) {
     if (frame.kind!=='input') return;
@@ -181,7 +228,7 @@ function publicHistory(db,now) {
     }
     if (claimed.run(end.n).changes) return end.receipt;
   }
-  function read(who,after,chat=false) {
+  function read(who,after,chat=false,recentDesktop=false) {
     const time=now();
     // No substitution by device ID. The original IM identity and the
     // original generation must still be attested by the account process.
@@ -189,17 +236,14 @@ function publicHistory(db,now) {
       .map(d=>({deviceId:d.device_id,imUserId:d.im_user_id,grantId:d.grant_id,deviceName:d.device_name,platform:d.platform,persistent:d.persistent===1}));
     const pending=page.all(who.account,after,time),rows=[];
     let next=after,bytes=0;
-    for (const r of pending.slice(0,32)) {
-      if (bytes>=192*1024) break;
-      next=r.n;
+    function project(r) {
       const source=sources.find(d=>d.deviceId===r.device && d.grantId===r.grant_id && d.imUserId===r.im);
-      if (!source || (!r.body && !(r.kind==='input' && r.file_id)) || (r.kind && !chat)) continue;
+      if (!source || (!r.body && !(r.kind==='input' && r.file_id)) || (r.kind && !chat)) return;
       // Only the final arriving piece yields a row, even across page
       // boundaries. Never send incomplete text or raw workstation payloads.
       const pieces=parts.all(who.account,r.device,r.grant_id,r.session,r.turn,r.seq,r.n,time);
-      if (pieces.length!==r.total) continue;
+      if (pieces.length!==r.total) return;
       const text=pieces.map(p=>p.body).join('');
-      bytes+=Buffer.byteLength(text);
       const extra=r.kind?{kind:r.kind}:{};
       if (r.file_id) {
         const info=metadata.get(who.account,r.file_id,time);
@@ -208,13 +252,37 @@ function publicHistory(db,now) {
       if (r.detail && who.devices.some(d=>d.device_id===r.device && d.grant_id===r.grant_id &&
           d.im_user_id===r.im && d.expires>time)) {
         extra.detail={ok:true,device:r.device,grant:r.grant_id,session:r.session,turn:r.turn,item:r.item,...JSON.parse(r.detail)};
-        bytes+=Buffer.byteLength(r.detail);
       }
-      rows.push({...extra,deviceId:r.device,imUserId:r.im,grantId:r.grant_id,session:r.session,turnId:r.turn,
-        itemId:r.item,seq:r.seq,text,created:r.created,expires:r.expires,position:r.position||r.n});
+      return {...extra,deviceId:r.device,imUserId:r.im,grantId:r.grant_id,session:r.session,turnId:r.turn,
+        itemId:r.item,seq:r.seq,text,created:r.created,expires:r.expires,position:r.position||r.n};
+    }
+    // Reserve a bounded part of a full page only on explicit request.
+    // Preview rows use identical source/expiry/fragment checks and never
+    // advance next. The normal replay is deduplicated by immutable item ID.
+    const preview=recentDesktop && chat && pending.length>32;
+    for (const r of pending.slice(0,preview?20:32)) {
+      if (bytes>=192*1024) break;
+      next=r.n;
+      const row=project(r);
+      if (!row) continue;
+      bytes+=Buffer.byteLength(row.text)+(row.detail?Buffer.byteLength(r.detail):0);
+      rows.push(row);
+    }
+    if (preview) {
+      let remaining=64*1024;
+      const extra=[];
+      for (const r of recent.all(who.account,next,time)) {
+        const row=project(r);
+        if (!row) continue;
+        const size=Buffer.byteLength(JSON.stringify(row));
+        if (size>remaining) continue;
+        remaining-=size;
+        extra.push(row);
+      }
+      rows.push(...extra.reverse());
     }
     return {ownerId:who.account,human:who.human,sources,rows,next,more:pending.length>0 && next<pending.at(-1).n,now:time};
   }
-  return {append,read,record,file,readable,priorInput,priorImage,command,takeDesktopFinal,cleanup:()=>sweep.run(now())};
+  return {append,read,record,file,readable,priorInput,priorImage,snapshot,hasInput,takeDesktopFinal,cleanup:()=>sweep.run(now())};
 }
-module.exports={paragraph,publicHistory};
+module.exports={paragraph,claimsChange,publicHistory};

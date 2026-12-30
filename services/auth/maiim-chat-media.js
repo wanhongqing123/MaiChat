@@ -28,7 +28,7 @@ function chatMedia(db,now,storage,lifetime,groupMembers) {
   const lookup=db.prepare('SELECT * FROM maiim_chat_media WHERE sender=? AND operation=?');
   const attach=db.prepare(`UPDATE maiim_chat_media SET message=?,expires=?
     WHERE file=? AND digest=? AND expires>? AND message IS NULL`);
-  const read=db.prepare(`SELECT m.owner,p.payload FROM maiim_chat_media m JOIN maiim_pending p
+  const read=db.prepare(`SELECT m.owner,p.payload,min(m.expires,p.expires) AS deadline FROM maiim_chat_media m JOIN maiim_pending p
     ON m.message=p.message_id WHERE m.file=? AND p.account_id=? AND p.viewer IN ('ordinary','sent')
     AND m.expires>? AND p.expires>?`);
   const expire=db.prepare('DELETE FROM maiim_chat_media WHERE expires<=?');
@@ -69,7 +69,9 @@ function chatMedia(db,now,storage,lifetime,groupMembers) {
         return {statusCode:403,body:{error:'Attachment unavailable'}};
       if (!storage) return unavailable();
       try {
-        return {statusCode:200,body:{attachment:item.attachment,read_url:await storage.read(row.owner,file)}};
+        const url=await storage.read(row.owner,file,row.deadline);
+        if (row.deadline<=now()) return {statusCode:403,body:{error:'Attachment unavailable'}};
+        return {statusCode:200,body:{attachment:item.attachment,read_url:url}};
       } catch {return unavailable();}
     }
   };

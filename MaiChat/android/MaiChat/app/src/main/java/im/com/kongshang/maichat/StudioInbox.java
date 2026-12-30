@@ -31,6 +31,9 @@ final class StudioInbox {
 
     static final class Turn {
         final StudioFrame input;
+        // Published desktop steps have no actionable input.
+        String desktopId;
+        String turnId() { return input == null ? desktopId : input.id; }
         final StudioCommentary commentary = new StudioCommentary();
         // Disclosure state expires with this authorized input. It never grants tool access.
         final Set<String> openSteps = new HashSet<>();
@@ -62,6 +65,12 @@ final class StudioInbox {
 
     static final class Room {
         final String id;
+        final Set<String> openFiles = new HashSet<>();
+        Turn fileTurn(String id) {
+            if (id == null) return null;
+            for (Turn t : turns) if (id.equals(t.turnId())) return t;
+            return null;
+        }
         final List<Turn> turns = new ArrayList<>();
         // Only the normal journal can match an input, change unread or own a tool.
         final List<Turn> history = new ArrayList<>();
@@ -80,7 +89,7 @@ final class StudioInbox {
                             t.files.get(0).frame.id.equals(id)) { liveShare=true; break; }
                     if (liveShare) continue;
                 }
-                Turn live=saved.input==null ? null : find(saved.input.id);
+                Turn live=saved.turnId()==null ? null : fileTurn(saved.turnId());
                 if (live==null) visible.add(saved);
                 else if ((live.response==null && saved.response!=null) ||
                          ((live.response==null || saved.response!=null)
@@ -318,20 +327,26 @@ final class StudioInbox {
             room.seen.add(f.id);
             return;
         }
-        if (f.replyTo != null && room.find(f.replyTo) == null) {
+        if (f.desktopFile() && room.fileTurn(f.replyTo) == null) {
+            Turn published = new Turn(null);
+            published.desktopId = f.replyTo;
+            published.created = entry.created;
+            room.turns.add(published);
+        }
+        if (f.replyTo != null && !f.desktopFile() && !f.standaloneShare() && room.find(f.replyTo) == null) {
             room.waiting.computeIfAbsent(f.replyTo, k -> new LinkedHashMap<>()).put(f.id, entry);
             return;
         }
         int unread = room.unread;
         if (!apply(device, f, null, entry.original, entry.created)) return;
         if (entry.commandJSON != null && f.commentary != null) {
-            Turn turn = room.find(f.replyTo);
+            Turn turn = room.fileTurn(f.replyTo);
             if (turn != null) for (StudioCommentary.Paragraph step : turn.commentary.complete()) {
                 if (!step.key.equals(f.commentary.item) || !StudioToolDetail.allowed(device,step)) continue;
                 try {
                     StudioToolDetail.Result value = new StudioToolDetail(device,room,turn,step,"")
                         .parse(new StudioPhone.Reply(200,new JSONObject(entry.commandJSON)));
-                    if (!value.command.isEmpty()) step.received = value;
+                    if (value.available()) step.received = value;
                 } catch (Exception invalid) { /* Never let a broken private value hide the public card. */ }
             }
         }
@@ -367,11 +382,11 @@ final class StudioInbox {
                 break;
             case "attachment":
                 if (f.file == null || (download == null && original == null)) return false;
-                if (room == null && f.replyTo != null) return false;
+                if (room == null && !f.standaloneShare()) return false;
                 room = d.room(f.session);
-                Turn parent = f.replyTo == null ? new Turn(null) : room.find(f.replyTo);
+                Turn parent = f.standaloneShare() ? new Turn(null) : room.find(f.replyTo);
                 if (parent == null) return false;
-                if (f.replyTo == null) room.turns.add(parent);
+                if (f.standaloneShare()) room.turns.add(parent);
                 Shared shared = new Shared(f, download);
                 shared.created = created;
                 shared.local = original;
@@ -379,7 +394,7 @@ final class StudioInbox {
                 if (visible != room) room.unread++;
                 break;
             default:
-                Turn turn = room == null ? null : room.find(f.replyTo);
+                Turn turn = room == null ? null : f.desktopFile() ? room.fileTurn(f.replyTo) : room.find(f.replyTo);
                 if (turn == null) return false;
                 // Progress can be delivered after the terminal result. Insert
                 // the complete paragraph before that result without reopening it.

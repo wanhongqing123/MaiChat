@@ -1861,6 +1861,13 @@ struct AIMessage: Codable, Identifiable, Sendable, Equatable {
     // Desktop Core emits atomic tool items with identical message/part IDs.
     // A combined display row must still address each original receipt.
     var isAtomicToolRun = false
+    // Pagination and presentation must agree on where a standalone tool run ends.
+    var historyGroup: [String?]? {
+        guard role == "assistant", questionProjection != true, let turnId, !turnId.isEmpty,
+              parts.count == 1, let part = parts.first, part.id == id, part.kind == "tool",
+              part.questionText == nil else { return nil }
+        return [sessionId, turnId]
+    }
     func sourceMessageID(for part: AIPart) -> String { isAtomicToolRun ? part.id : id }
     // 只影响显示身份与媒体去重；原 id 仍用于 Core 查询/引用，不进入同步协议。
     var displayId: String? = nil
@@ -2819,11 +2826,9 @@ actor AIAssistantBackend {
 @MainActor
 final class AIAssistantModel: ObservableObject {
     static var shared = AIAssistantModel()
-    private static let recentMessageCount = 8
-    private static let olderPageCount = 20
-    // Remote history is one response frame: eight complete 95 KiB messages plus
-    // bounded control state fit the shared 1 MiB receiver. Local SQLite keeps 20.
-    private static let remoteHistoryPageCount = 8
+    // MaiIM resolves "history" in the viewer's SQLite replica. Network
+    // publication limits do not constrain this local page or its cursor.
+    private static let recentMessageCount = ConversationHistoryWindow.pageSize
     private static let lifecycleSessionID = "session_lifecycle"
 
     static func resetForAccountSwitch() {
@@ -2908,7 +2913,11 @@ final class AIAssistantModel: ObservableObject {
     @Published var historyLoaded = false
     @Published private(set) var firstPageError = ""
     @Published private(set) var hasOlderMessages = false
-    @Published private(set) var visibleMessageLimit = AIAssistantModel.recentMessageCount
+    @Published private var historyWindow = ConversationHistoryWindow()
+    private var visibleMessageLimit: Int {
+        if messages.count <= historyWindow.limit { return messages.count }
+        return historyWindow.measure(messages, grouping: { $0.historyGroup }).records
+    }
     @Published var isSubmitting = false
     @Published private(set) var remoteUploadStatus = ""
     @Published private(set) var isCreatingConversation = false
@@ -3133,7 +3142,7 @@ final class AIAssistantModel: ObservableObject {
     }
     var visibleMessages: [AIMessage] {
         // 投影只进入显示层；分页、oldest/before 与历史数量继续只使用根会话 messages。
-        var root = Array(messages.suffix(visibleMessageLimit))
+        var root = historyWindow.page(messages, grouping: { $0.historyGroup })
         let rootIDs = Set(root.map(\.id))
         let cutoff = root.first?.created ?? 0
         for updated in updatedRootMessages where !rootIDs.contains(updated.id) {
@@ -3240,14 +3249,7 @@ final class AIAssistantModel: ObservableObject {
                 let next = units[cursor]
                 // Only adjacent standalone tools from the same turn may share
                 // a row. Keep their own IDs for receipts and detail requests.
-                if let turn = first.turnId, !turn.isEmpty, next.message.turnId == turn,
-                   first.sessionId == next.message.sessionId,
-                   first.role == "assistant", next.message.role == "assistant",
-                   first.questionProjection != true, next.message.questionProjection != true,
-                   next.message.parts.count == 1, let part = next.parts.first,
-                   part.kind == "tool", part.questionText == nil, part.id == next.message.id,
-                   atomic || (parts.count == 1 && parts[0].id == first.id &&
-                       parts[0].kind == "tool" && parts[0].questionText == nil) {
+                if let key = first.historyGroup, key == next.message.historyGroup {
                     completed = next.message.completed
                     active = active || next.message.active
                     atomic = true
@@ -3492,7 +3494,7 @@ final class AIAssistantModel: ObservableObject {
             selectionGeneration &+= 1
             selected = id
             messages = page
-            visibleMessageLimit = Self.recentMessageCount
+            historyWindow = ConversationHistoryWindow()
             historyLoaded = true
             scrollRequest += 1
         }
@@ -4165,10 +4167,10 @@ final class AIAssistantModel: ObservableObject {
             if ProcessInfo.processInfo.arguments.contains("--ai-remote-session-model-ui-test"),
                let handler = uiTestSupport.sessionModelHistoryHandler { data = try await handler(remote) }
             else { data = try await remoteTransport.history(ownerSlot: remote.deviceSlot,
-                sessionID: remote.sessionID, before: "", limit: Self.remoteHistoryPageCount) }
+                sessionID: remote.sessionID, before: "", limit: Self.recentMessageCount) }
             #else
             data = try await remoteTransport.history(ownerSlot: remote.deviceSlot,
-                sessionID: remote.sessionID, before: "", limit: Self.remoteHistoryPageCount)
+                sessionID: remote.sessionID, before: "", limit: Self.recentMessageCount)
             #endif
             guard generation == submissionGeneration, account == screenFrameCurrentAccountID,
                   selection == selectionGeneration, pendingRemoteSelection?.id == remote.id,
@@ -4581,9 +4583,9 @@ final class AIAssistantModel: ObservableObject {
                 permissions = page.permissions ?? []
                 questions = page.questions ?? []
                 quotedMessage = nil
-                visibleMessageLimit = Self.remoteHistoryPageCount
+                historyWindow = ConversationHistoryWindow()
                 historyLoaded = true
-                hasOlderMessages = page.nextBefore.map { !$0.isEmpty } ?? (received.count == Self.remoteHistoryPageCount)
+                hasOlderMessages = page.nextBefore.map { !$0.isEmpty } ?? (received.count == Self.recentMessageCount)
                 scrollRequest += 1
             }
         } else if selectedRemote?.sameRoom(as: source) == true {
@@ -4592,8 +4594,7 @@ final class AIAssistantModel: ObservableObject {
             if let questions = page.questions { self.questions = questions }
             if let projections = page.questionMessages { questionMessages = projections.map(remoteDisplayMessage) }
             if older {
-                visibleMessageLimit += received.count
-                hasOlderMessages = page.nextBefore.map { !$0.isEmpty } ?? (received.count == Self.remoteHistoryPageCount)
+                hasOlderMessages = page.nextBefore.map { !$0.isEmpty } ?? (received.count == Self.recentMessageCount)
             }
         }
         if !older, selectedRemote?.id == source.id, selectedRemote?.loginSessionID == source.loginSessionID {
@@ -5049,7 +5050,7 @@ final class AIAssistantModel: ObservableObject {
     }
 
     private func prepareRecentToolPreviews() {
-        prepareToolPreviews(Array(messages.suffix(Self.remoteHistoryPageCount)), retryFailures: true)
+        prepareToolPreviews(Array(messages.suffix(Self.recentMessageCount)), retryFailures: true)
     }
 
     private func prepareToolPreviews(_ rows: [AIMessage], retryFailures: Bool = false) {
@@ -6085,8 +6086,8 @@ final class AIAssistantModel: ObservableObject {
         }
         if changed {
             // 已展开旧页时保持其起点；新消息进入末尾不能把正在阅读的旧行挤出可见窗。
-            if visibleMessageLimit > Self.recentMessageCount {
-                visibleMessageLimit += newlyAppendedCount
+            if historyWindow.limit > Self.recentMessageCount && newlyAppendedCount > 0 {
+                historyWindow.extend(by: newlyAppendedCount)
             }
             messages = merged
         }
@@ -6124,10 +6125,11 @@ final class AIAssistantModel: ObservableObject {
            read.buffered == buffered, read.workspace == workspace { return }
         cancelOlderRead()
         let session = selected
-        let count = selectedRemote == nil ? Self.olderPageCount : Self.remoteHistoryPageCount
+        let count = ConversationHistoryWindow.pageSize
         // Use the same newest-first order as messagesPage. Capture only the
         // newly exposed slice, never the whole history, across the await.
-        let slice = buffered ? Array(messages.dropLast(visibleMessageLimit).suffix(count).reversed()) : nil
+        let slice = buffered ? Array(ConversationHistoryWindow().page(
+            messages.dropLast(visibleMessageLimit), grouping: { $0.historyGroup }).reversed()) : nil
         olderRead = OlderRead(owner: owner, before: before, buffered: buffered, workspace: workspace,
                               task: Task { [backend] in
             try Task.checkCancellation()
@@ -6142,48 +6144,70 @@ final class AIAssistantModel: ObservableObject {
 
     private func olderRemoteHistory(_ remote: AIRemoteSession, before: String) async throws -> Data {
         #if DEBUG && targetEnvironment(simulator)
-        if let page = uiTestSupport.olderRemotePage { return try page(before, Self.remoteHistoryPageCount) }
+        if let page = uiTestSupport.olderRemotePage { return try page(before, Self.recentMessageCount) }
         #endif
         return try await remoteTransport.history(ownerSlot: remote.deviceSlot,
-            sessionID: remote.sessionID, before: before, limit: Self.remoteHistoryPageCount)
+            sessionID: remote.sessionID, before: before, limit: Self.recentMessageCount)
+    }
+
+    // A page of records can collapse into a few tool rows. Both local and
+    // replicated history fill the same window under the gesture load lock.
+    func fillInitialHistoryWindow() async {
+        guard historyWindow.limit == ConversationHistoryWindow.pageSize,
+              hasOlderMessages, historyWindow.measure(messages, grouping: { $0.historyGroup }).lines < historyWindow.limit
+        else { return }
+        await loadOlderMessages()
     }
 
     func loadOlderMessages() async {
         let owner = messagePresentationBindingID
-        guard loadingOlderOwner != owner, hasOlderVisibleMessages, !selected.isEmpty,
-              let oldest = messages.suffix(visibleMessageLimit).first?.id else { return }
+        guard loadingOlderOwner != owner, hasOlderVisibleMessages, !selected.isEmpty, !messages.isEmpty else { return }
         loadingOlderOwner = owner
         defer { if loadingOlderOwner == owner { loadingOlderOwner = nil } }
         let workspace = selectedRemote == nil ? workspacePath : ""
         let epoch = selectedRemote?.sessionEpoch
         func current() -> Bool {
             !Task.isCancelled && owner == messagePresentationBindingID &&
-                epoch == selectedRemote?.sessionEpoch && messages.suffix(visibleMessageLimit).first?.id == oldest &&
-                workspace == (selectedRemote == nil ? workspacePath : "")
+                epoch == selectedRemote?.sessionEpoch && workspace == (selectedRemote == nil ? workspacePath : "")
         }
         do {
-            if messages.count <= visibleMessageLimit, let remote = selectedRemote {
-                let data = try await olderRemoteHistory(remote, before: oldest)
-                guard current() else { return }
-                let page = try await RemoteIMBackgroundWork.parse { try JSONDecoder().decode(AIResponse.self, from: data) }
-                guard current(), page.ok else { return }
-                let display = (page.messages ?? []).reversed().map(remoteDisplayMessage)
-                let rows = try await AICreatorHistoryRows.prepare(display, owner: owner, workspace: "")
-                guard current() else { return }
-                preparedHistoryRows = rows
-                applyRemoteHistory(data, source: remote, older: true, decoded: page)
-            } else {
-                prepareOlderMessages()
-                guard let read = olderRead else { return }
-                olderRead = nil
-                let (page, rows) = try await read.task.value
-                guard current() else { return }
-                preparedHistoryRows = rows
-                if !read.buffered {
-                    mergeMessages(page)
-                    hasOlderMessages = page.count == Self.olderPageCount
+            var target = historyWindow
+            if historyWindow.measure(messages, grouping: { $0.historyGroup }).lines >= historyWindow.limit {
+                target.extend()
+            }
+            // Consume a buffered prefix first. Cap work per gesture when a
+            // single tool run spans many pages. A repeated cursor stops early.
+            for _ in 0..<4 {
+                guard current(), hasOlderVisibleMessages,
+                      let before = messages.suffix(visibleMessageLimit).first?.id else { return }
+                func sameHead() -> Bool {
+                    current() && messages.suffix(visibleMessageLimit).first?.id == before
                 }
-                visibleMessageLimit += page.count
+                if messages.count <= visibleMessageLimit, let remote = selectedRemote {
+                    let data = try await olderRemoteHistory(remote, before: before)
+                    guard sameHead() else { return }
+                    let page = try await RemoteIMBackgroundWork.parse { try JSONDecoder().decode(AIResponse.self, from: data) }
+                    guard sameHead(), page.ok else { return }
+                    let display = (page.messages ?? []).reversed().map(remoteDisplayMessage)
+                    let rows = try await AICreatorHistoryRows.prepare(display, owner: owner, workspace: "")
+                    guard sameHead() else { return }
+                    preparedHistoryRows = rows
+                    applyRemoteHistory(data, source: remote, older: true, decoded: page)
+                } else {
+                    prepareOlderMessages()
+                    guard let read = olderRead else { return }
+                    olderRead = nil
+                    let (page, rows) = try await read.task.value
+                    guard sameHead() else { return }
+                    preparedHistoryRows = rows
+                    if !read.buffered {
+                        mergeMessages(page)
+                        hasOlderMessages = page.count == ConversationHistoryWindow.pageSize
+                    }
+                }
+                if target.limit > historyWindow.limit { historyWindow = target }
+                let visible = historyWindow.measure(messages, grouping: { $0.historyGroup })
+                guard visible.lines < historyWindow.limit, messages.suffix(visible.records).first?.id != before else { return }
             }
         } catch {
             guard current(), !(error is CancellationError) else { return }
@@ -6259,7 +6283,7 @@ final class AIAssistantModel: ObservableObject {
                 pendingRemoteSelection = nil
                 selected = id
                 messages = Array(page.reversed()).map { $0.withoutReasoningText() }
-                visibleMessageLimit = Self.recentMessageCount
+                historyWindow = ConversationHistoryWindow()
                 permissions = []
                 questions = []
                 questionMessages = []
@@ -6774,28 +6798,45 @@ final class AIAssistantModel: ObservableObject {
         }
     }
 
-    // The screenshot is a separate send. A switch during import must not
-    // redirect it, or consume the text, quote or attachments in either draft.
-    func sendScreenshot(_ screenshot: RemoteIMImageFile, owner: String) async -> Bool {
-        guard pageActive, messagePresentationBindingID == owner, ready, pendingRemoteSelection == nil else { return false }
+    // Quick screenshots and original voice are standalone messages. The
+    // presentation lease, including login and selection generation, must
+    // survive the asynchronous import before either can enter the outbox.
+    private func sendStandaloneMedia(owner: String, importing: () async -> AIImportedFile?) async -> Bool {
+        guard pageActive, messagePresentationBindingID == owner, ready,
+              pendingRemoteSelection == nil, questions.isEmpty else { return false }
         let target = importTarget()
-        let file = selectedRemote == nil ? await importFile(screenshot.fileURL) : await importSessionFile(screenshot.fileURL)
-        guard let file else { return false }
-        guard pageActive, messagePresentationBindingID == owner, importTarget() == target,
-              pendingRemoteSelection == nil, !Task.isCancelled else {
+        guard let file = await importing() else { return false }
+        guard pageActive, ready, messagePresentationBindingID == owner, importTarget() == target,
+              pendingRemoteSelection == nil, questions.isEmpty, !Task.isCancelled else {
             discardImportedFile(file)
             return false
         }
-        let accepted = await enqueueMessage("", expectedSession: selected, standaloneImage: file).value
+        let accepted = await enqueueMessage("", expectedSession: selected, standaloneAttachment: file).value
         if !accepted { discardImportedFile(file) }
         return accepted
     }
 
+    func sendScreenshot(_ screenshot: RemoteIMImageFile, owner: String) async -> Bool {
+        await sendStandaloneMedia(owner: owner) {
+            selectedRemote == nil ? await importFile(screenshot.fileURL) : await importSessionFile(screenshot.fileURL)
+        }
+    }
+
+    func sendConnectorVoice(_ recording: RemoteIMVoiceRecording, owner: String) async -> Bool {
+        guard selectedRemote?.isConnector == true else { return false }
+        return await sendStandaloneMedia(owner: owner) {
+            // The desktop can distinguish a voice hold from an ordinary M4A document
+            // without trusting a phone path or putting audio in the command text.
+            try? await backend.importSessionFile(recording.fileURL,
+                displayName: "codex-voice-\(UUID().uuidString).m4a")
+        }
+    }
+
     /// 在点击的 MainActor 调用栈中捕获目标和顺序；收据只确认本地已持久入队，不冒充模型接收。
     func enqueueMessage(_ text: String, expectedSession: String? = nil,
-                        standaloneImage: AIImportedFile? = nil) -> Task<Bool, Never> {
+                        standaloneAttachment: AIImportedFile? = nil) -> Task<Bool, Never> {
         let session = selected
-        let draftFiles = standaloneImage.map { [$0] } ?? pendingAttachments[selectedRemote.map(remoteDraftKey) ?? session] ?? []
+        let draftFiles = standaloneAttachment.map { [$0] } ?? pendingAttachments[selectedRemote.map(remoteDraftKey) ?? session] ?? []
         guard !outgoingPermanentlyInvalidated, ready, expectedSession == nil || expectedSession == session,
               !screenFrameCurrentAccountID.isEmpty, !workspacePath.isEmpty,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftFiles.isEmpty else {
@@ -6830,7 +6871,7 @@ final class AIAssistantModel: ObservableObject {
         for file in files { outgoingIntakeProtection[file.relativePath, default: 0] += 1 }
         outgoingIntakes.append(OutgoingIntake(id: intakeID, account: screenFrameCurrentAccountID,
             workspace: workspacePath, session: session, remote: selectedRemote, emptyToken: emptyDraftToken,
-            text: text, quote: question == nil && standaloneImage == nil ? quotedMessage?.id ?? "" : "", files: files,
+            text: text, quote: question == nil && standaloneAttachment == nil ? quotedMessage?.id ?? "" : "", files: files,
             questionID: question?.id, question: question, result: answer))
         if outgoingIntakeTask == nil {
             outgoingIntakeTask = Task { @MainActor [weak self] in await self?.receiveOutgoingIntakes() }

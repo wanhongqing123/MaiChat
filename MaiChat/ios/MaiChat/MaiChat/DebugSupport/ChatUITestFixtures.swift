@@ -158,7 +158,21 @@ struct ChatLandscapeUITestRoot: View {
                         .onDisappear { MessageScrollPositionReader.ownedPanBegan = nil }
                 }
                 if ProcessInfo.processInfo.environment["MAICHAT_IM_REVERSE_INCOMING"] == "1" {
-                    Button("Owned incoming") { Task { await appState.receiveOwnedHistoryIncomingForUITest() } }
+                    // Inject on demand after the gesture settles, not on a timer during navigation.
+                    Button("Owned incoming") {
+                        if StudioContactUITest.diskHistory {
+                            let inbox = appState.studioInbox
+                            guard let source = inbox.sources["fixture-mac"] else { return }
+                            let now = Int64(Date().timeIntervalSince1970 * 1000)
+                            let row = StudioHistory.Row(deviceId:source.deviceId, imUserId:source.imUserId,
+                                grantId:source.grantId, session:"owned", turnId:"desktop-new", itemId:"new",
+                                text:"OWNED AFTER REVERSE INCOMING", position:3001, seq:1, created:now, expires:now+600000)
+                            try? inbox.acceptHistory(.init(ownerId:"tester", human:"human", sources:[source],
+                                rows:[row], next:3001, now:now, more:false), after:inbox.historyCursor)
+                        } else {
+                            Task { await appState.receiveOwnedHistoryIncomingForUITest() }
+                        }
+                    }
                         .accessibilityIdentifier("owned-history-incoming").padding(.top, 4)
                 }
             }
@@ -178,6 +192,9 @@ struct ChatLandscapeUITestRoot: View {
                         searchFocus,
                       !installedLargeHistory else { return }
                 installedLargeHistory = true
+                if StudioContactUITest.diskHistory {
+                    StudioContactUITest.prepare(appState.studioInbox)
+                }
                 if ProcessInfo.processInfo.environment["MAICHAT_IM_HISTORY_PROFILE"] == "1" {
                     // A profiler attaches only to this owned simulator process.
                     try? String(ProcessInfo.processInfo.processIdentifier).write(
@@ -497,7 +514,10 @@ private struct OwnedPanLabel: View {
 // The real composer, overlay and message renderer run without opening a mic,
 // requesting speech permission, sending IM or reading any account data.
 enum VoiceHoldFixture {
-    static var enabled: Bool { ProcessInfo.processInfo.arguments.contains("--im-voice-hold-ui-test") }
+    static var enabled: Bool {
+        let args = ProcessInfo.processInfo.arguments
+        return args.contains("--im-voice-hold-ui-test") || args.contains("--owned-voice-connector") || args.contains("--studio-disk-history")
+    }
     static let levels: [CGFloat] = [0.14, 0.26, 0.38, 0.86, 0.52, 0.21, 0.12, 0.69, 0.55, 0.24]
     // Test a full minute without a real login, cloud transfer or microphone.
     // A second POST, wrong target or missing audio makes the gesture test fail.
@@ -572,12 +592,12 @@ struct VoiceHoldUITestRoot: View {
                         direction: .incoming, status: .received, createdAt: Date())
     ]
     var body: some View {
-        StudioIMDetail(peer: "peer", messages: rows, draft: draft, panel: $panel,
+        StudioIMDetail(peer: "peer", messages: rows, readingTail: .constant(nil), draft: draft, panel: $panel,
             actions: StudioComposerActions(voice: { recording in
                 rows.append(RemoteIMMessage(fromUserID: "owner", toUserID: "peer", text: "",
                     voiceAttachment: .init(localFilePath: recording.fileURL.path, durationSeconds: recording.durationSeconds),
                     direction: .outgoing, status: .sent, createdAt: Date()))
-            }, submit: {}, changed: {}, photo: {}, file: {}, busy: false, hasAttachment: false)) { EmptyView() }
+            }, submit: {}, changed: {}, pickedMedia: { _, _ in }, file: {}, busy: false, hasAttachment: false)) { EmptyView() }
             .environmentObject(appState)
             .onAppear {
                 guard ProcessInfo.processInfo.arguments.contains("--voice-bubble-widths"), rows.count == 1 else { return }
@@ -603,6 +623,7 @@ struct VoiceHoldUITestRoot: View {
 // Only the workstation's responses are provided by the fixture.
 @MainActor
 enum StudioContactUITest {
+    static var diskHistory: Bool { ProcessInfo.processInfo.arguments.contains("--studio-disk-history") }
     static var enabled: Bool { ProcessInfo.processInfo.arguments.contains("--owned-studio-contacts") }
 
     static func prepare(_ inbox: StudioInbox) {
@@ -675,6 +696,118 @@ enum StudioContactUITest {
             }
             return
         }
+        if ProcessInfo.processInfo.arguments.contains("--studio-large-history") {
+            try? inbox.install(.init(appId:"maistudio",ownerId:"tester",human:"human",
+                devices:[device],mock:nil),owner:"tester",login:"human")
+            inbox.openHistory(owner:"tester",login:"human")
+            inbox.applyDirectory(.init(deviceId:device.id,imUserId:device.imUserId,deviceName:"Mac",
+                platform:"mac",revision:1,titles:["owned":"大历史"]),owner:"tester")
+            if diskHistory {
+                // Keep a multi-megabyte journal in a different room on this device.
+                // Typing and holding to speak in "owned" must not rewrite it on the UI thread.
+                let other = StudioSessionFrame.input(device: device.id, session: "other0", text: "fixture")
+                _ = inbox.mirror(other, file: nil)
+                inbox.receive(login:"human",sender:device.imUserId,frame:.init(ns:StudioSessionFrame.namespace,
+                    v:1,id:"fixture-result",kind:"result",from:other.to,to:StudioSessionFrame.phone,
+                    text:String(repeating:"history ",count:400000),replyTo:other.id))
+                let request = StudioSessionFrame.input(device: device.id, session: "other0", text: "busy")
+                _ = inbox.mirror(request, file: nil)
+                // Keep mail arriving even while the tester is typing in a normal IM chat.
+                Task { @MainActor [weak inbox] in
+                    for i in 0..<180 {
+                        try? await Task.sleep(for: .milliseconds(200))
+                        guard let inbox else { return }
+                        _ = await inbox.storeDelivery(for: device) {
+                            inbox.receive(login:"human",sender:device.imUserId,frame:.init(ns:StudioSessionFrame.namespace,
+                                v:1,id:"step-\(i)",kind:"progress",from:request.to,to:StudioSessionFrame.phone,
+                                // Alternate real phases so a no-op heartbeat cannot hide a full rebuild.
+                                text:i.isMultiple(of: 2) ? #"{"state":"running","turnId":"job"}"# :
+                                    #"{"state":"item","kind":"tool","turnId":"job"}"#,replyTo:request.id))
+                            return true
+                        }
+                    }
+                }
+            }
+            let source = StudioHistory.Source(deviceId:device.id,imUserId:device.imUserId,grantId:"grant-a",
+                deviceName:"Mac",platform:"mac",persistent:true)
+            var rows: [StudioHistory.Row] = []
+            for i in 0..<3000 {
+                let session = i < 1500 ? "other\(i%10)" : "owned"
+                let stamp = now - Int64(3000-i)*1000
+                rows.append(.init(deviceId:device.id,imUserId:device.imUserId,grantId:"grant-a",session:session,
+                    turnId:"desktop-\(i)",itemId:"reply\(i)",text:"工作站消息 \(i)",position:Int64(i+1),
+                    seq:1,created:stamp,expires:now+600000))
+            }
+            try? inbox.acceptHistory(.init(ownerId:"tester",human:"human",sources:[source],rows:rows,
+                next:3000,now:now,more:false),after:0)
+            return
+        }
+        if ProcessInfo.processInfo.arguments.contains("--studio-fc1") {
+            try? inbox.install(.init(appId:"maistudio",ownerId:"tester",human:"human",
+                devices:[device],mock:nil),owner:"tester",login:"human")
+            inbox.openHistory(owner:"tester",login:"human")
+            inbox.applyDirectory(.init(deviceId:device.id,imUserId:device.imUserId,deviceName:"Mac",
+                platform:"mac",revision:1,titles:["owned":"FC1"]),owner:"tester")
+            let source = StudioHistory.Source(deviceId:device.id,imUserId:device.imUserId,grantId:"grant-a",
+                deviceName:"Mac",platform:"mac",persistent:true)
+            let turn = "desktop-" + UUID().uuidString.lowercased()
+            let files = [("Login.swift","update","completed"),("Note.swift","add","completed"),
+                         ("Old.swift","delete","completed"),("New.swift","rename","completed"),
+                         ("Denied.swift","update","declined"),("Failed.swift","update","error")]
+            var rows: [StudioHistory.Row] = []
+            let shares = ProcessInfo.processInfo.arguments.contains("--studio-fc1-shares")
+            for (index,file) in files.enumerated() {
+                if shares && index > 0 { break }
+                let item = String(repeating:String(index),count:64)
+                let old = index == 3 ? #","oldPath":"App/Before.swift""# : ""
+                let body = #"{"messageVersion":1,"sessionId":"owned","turnId":"\#(turn)","role":"assistant","id":"\#(item)","seq":\#(index+1),"created":0,"completed":0,"active":false,"parts":[{"kind":"tool","tool":"fileChange","state":"\#(file.2)","id":"\#(item)","created":0,"file":{"path":"App/\#(file.0)","action":"\#(file.1)","additions":2,"deletions":1\#(old)}}]}"#
+                let content = index == 1 ? "struct Note {\n    let text: String\n}" :
+                    index == 2 ? "let previous = true" : "@@ -1 +1,2 @@\n-let before = 1\n+let after = 2\n+let next = 3"
+                let detail = StudioCommandDetail(ok:true,device:device.id,grant:"grant-a",session:"owned",
+                    turn:turn,item:item,content:content,truncated:index == 2)
+                rows.append(.init(deviceId:device.id,imUserId:device.imUserId,grantId:"grant-a",session:"owned",
+                    turnId:turn,itemId:item,text:body,position:1,seq:Int64(index+1),created:now,expires:now+600000,
+                    kind:"tool",detail:!shares && (index == 0 || index > 3) ? nil : detail))
+            }
+            try? inbox.acceptHistory(.init(ownerId:"tester",human:"human",sources:[source],rows:rows,
+                next:1,now:now,more:false),after:0)
+            if shares {
+                // Same authorized AI, three independent file sends. One has
+                // the same basename as the preceding edit, one is legacy HTML.
+                let html = Data("<html><body>Archived report</body></html>".utf8)
+                let digest = SHA256.hash(data:html).map { String(format:"%02x",$0) }.joined()
+                let samples = [("Existing.swift",Data("let existing = true".utf8)),
+                               ("Login.swift",Data("let after = 2".utf8)),
+                               ("remote-im-diff-report-\(digest).html",html)]
+                for (index,sample) in samples.enumerated() {
+                    let info = StudioAttachment(kind:"file",name:sample.0,size:sample.1.count)
+                    guard let file = try? StudioFile(info) else { return }
+                    try? sample.1.write(to:file.url)
+                    let frame = StudioSessionFrame(ns:StudioSessionFrame.namespace,v:1,id:"share-\(index)",
+                        kind:"attachment",from:.init(device:device.id,session:"owned"),to:StudioSessionFrame.phone,
+                        text:"[文件] " + sample.0,replyTo:nil)
+                    let envelope = StudioFileEnvelope(namespace:"multi-ai-code",version:2,origin:"machine",
+                        attachment:info,studio:frame)
+                    inbox.receiveFile(login:"human",sender:device.imUserId,envelope:envelope,cached:file)
+                }
+                return
+            }
+            // First read misses the archive. On retry append a new message
+            // while the two independent file disclosures are still open.
+            var attempts = 0
+            inbox.readCommand = { [weak inbox] target in
+                attempts += 1
+                guard attempts == 2 else { throw StudioFileError.invalid }
+                let later = StudioHistory.Row(deviceId:device.id,imUserId:device.imUserId,grantId:"grant-a",
+                    session:"owned",turnId:"desktop-"+UUID().uuidString.lowercased(),itemId:"more",
+                    text:"已收到新消息",position:2,seq:1,created:now+100,expires:now+600000)
+                try inbox?.acceptHistory(.init(ownerId:"tester",human:"human",sources:[source],rows:[later],
+                    next:2,now:now,more:false),after:1)
+                return .init(ok:true,device:target.device,grant:target.grant,session:target.session,turn:target.turn,
+                    item:target.item,content:"@@ -8,2 +8,3 @@\n struct Login {\n-    var ready = false\n+    var ready = true\n+    let title = \"Welcome to the workstation session\"",truncated:false)
+            }
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("--studio-directory-test") {
             inbox.openHistory(owner: "tester", login: "human")
             inbox.applyDirectory(.init(deviceId: device.id, imUserId: device.imUserId, deviceName: "Mac",
@@ -734,6 +867,26 @@ enum StudioContactUITest {
             }
             return StudioCommandDetail(ok: true, device: target.device, grant: target.grant, session: target.session,
                 turn: target.turn, item: target.item, command: "echo owned-detail", output: "owned-output", truncated: false)
+        }
+        // Only acknowledge a retry of the same owned recording and original request.
+        if ProcessInfo.processInfo.arguments.contains("--studio-voice-retry") {
+            var first: (StudioSessionFrame, UUID)?
+            inbox.sendFile = { [weak inbox] login, sender, data, file in
+                let frame = try JSONDecoder().decode(StudioFileEnvelope.self, from: data).studio
+                guard let original = first else {
+                    first = (frame, file.id)
+                    throw NSError(domain: "Fixture", code: 56, userInfo: [
+                        NSLocalizedDescriptionKey: "连接登录服务失败，请检查网络后重试（curl 56）"
+                    ])
+                }
+                guard frame == original.0, file.id == original.1, file.voiceDuration != nil else {
+                    throw StudioFileError.invalid
+                }
+                try file.verify()
+                inbox?.receive(login: login, sender: sender, frame: .init(ns: StudioSessionFrame.namespace,
+                    v: 1, id: UUID().uuidString, kind: "result", from: frame.to, to: StudioSessionFrame.phone,
+                    text: "收到原录音", replyTo: frame.id))
+            }
         }
         inbox.send = { [weak inbox] login, sender, data in
             let request = try StudioSessionFrame.decode(data)

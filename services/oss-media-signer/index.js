@@ -249,7 +249,7 @@ function createHandler(options = {}) {
         return jsonResponse(502, { error: 'Circle storage operation failed' });
       }
     }
-    const cloudAction = ['/cloud-drive/studio-put','/cloud-drive/studio-read','/cloud-drive/studio-verify',
+    const cloudAction = ['/cloud-drive/studio-delete','/cloud-drive/studio-put','/cloud-drive/studio-read','/cloud-drive/studio-verify',
       '/cloud-drive/init', '/cloud-drive/sign-part',
       '/cloud-drive/list-parts', '/cloud-drive/list-uploads',
       '/cloud-drive/complete', '/cloud-drive/abort',
@@ -273,7 +273,7 @@ function createHandler(options = {}) {
       if (!/^[a-z][a-z0-9_-]{2,31}$/.test(accountId || '') ||
           (studio ? !(typeof key==='string' && key.startsWith('studio-mail/'+accountId+'/') &&
             /^studio-mail\/[a-z][a-z0-9_-]{2,31}\/[a-f0-9-]{36}\.bin$/.test(key)) : !validCloudKey(key,accountId)) ||
-          (studio && cloudAction!=='/cloud-drive/studio-read' &&
+          (studio && ['/cloud-drive/studio-put','/cloud-drive/studio-verify'].includes(cloudAction) &&
             (!Number.isSafeInteger(body.expected_bytes) || body.expected_bytes<1 || body.expected_bytes>20*1024*1024)) ||
           ((cloudAction === '/cloud-drive/init' ||
             cloudAction === '/cloud-drive/verify') && body.content_type !== type) ||
@@ -290,6 +290,14 @@ function createHandler(options = {}) {
         return jsonResponse(400, { error: 'Invalid private video object' });
       let signatureTTL = cloudAction === '/cloud-drive/sign-part'
         ? CLOUD_PART_TTL_SECONDS : CLOUD_READ_TTL_SECONDS;
+      // Rolling upgrades may still send ordinary reads without a deadline.
+      // Never let a supplied deadline lengthen the normal 60-second signature.
+      if (body.expires_at !== undefined && (studio || key.startsWith('session-attachments/')) &&
+          ['/cloud-drive/studio-read','/cloud-drive/read','/cloud-drive/thumbnail'].includes(cloudAction)) {
+        if (!Number.isSafeInteger(body.expires_at)) return jsonResponse(400,{error:'Invalid attachment expiry'});
+        signatureTTL = Math.min(signatureTTL,Math.floor((body.expires_at-currentTime().getTime())/1000));
+        if (signatureTTL < 1) return jsonResponse(410,{error:'Attachment expired'});
+      }
       if (key.startsWith('session-temp-images/') &&
           ['/cloud-drive/read','/cloud-drive/thumbnail','/cloud-drive/sign-part']
             .includes(cloudAction)) {
@@ -320,8 +328,19 @@ function createHandler(options = {}) {
           if (!url.startsWith('https://')) throw new Error('Invalid Studio upload URL');
           return jsonResponse(200,{upload_url:url,upload_headers:headers});
         }
+        if (cloudAction === '/cloud-drive/studio-delete') {
+          // A successful DELETE alone cannot retire the durable cleanup job.
+          await storage.delete(key);
+          try { await storage.head(key); }
+          catch (error) {
+            if (error?.code==='NoSuchKey' || (error?.status===404 && !error.code))
+              return jsonResponse(200,{deleted:true});
+            throw error;
+          }
+          return jsonResponse(502,{error:'Chat object still exists'});
+        }
         if (cloudAction === '/cloud-drive/studio-read') {
-          const url=await storage.signatureUrlV4('GET',60,{headers:{}},key);
+          const url=await storage.signatureUrlV4('GET',signatureTTL,{headers:{}},key);
           if (!url.startsWith('https://')) throw new Error('Invalid Studio download URL');
           return jsonResponse(200,{read_url:url});
         }

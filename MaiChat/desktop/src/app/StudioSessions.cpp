@@ -75,8 +75,11 @@ QList<StudioLine> timeline(const QJsonArray& rows) {
     for (const auto& value : rows) {
         const auto row = value.toObject();
         const auto start = row["time"].toInteger();
-        lines.append({{start, lines.size()}, row, {}});
-        if (!row["out"].toBool()) continue;
+        // Published desktop steps have no outgoing input or delivery status.
+        if (!row["published"].toBool()) {
+            lines.append({{start, lines.size()}, row, {}});
+            if (!row["out"].toBool()) continue;
+        }
         const auto end = ends.value(row["id"].toString(), std::numeric_limits<qint64>::max());
         // Match StudioInbox on iOS. Keep protocol sequence within a turn
         // even if a missing fragment arrived after its final answer.
@@ -115,6 +118,15 @@ qint64 now() {
 QByteArray encode(const QJsonObject& value) {
     return QJsonDocument(value).toJson(QJsonDocument::Compact);
 }
+// Both durable message commits and background drafts keep the original
+// single-file format. Only the writer constructs and encodes the snapshot.
+bool writeRoom(const QString& path, QJsonObject room, const QJsonObject& draft) {
+    if (!draft.isEmpty()) room.insert("draft", draft);
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) return false;
+    const auto bytes = encode(room);
+    return file.write(bytes) == bytes.size() && file.commit();
+}
 bool validId(const QString& id) {
     static const QRegularExpression pattern("^[a-zA-Z0-9_:@.-]{1,96}\\z");
     return pattern.match(id).hasMatch() &&
@@ -144,15 +156,49 @@ int requestRow(const QJsonArray& rows, const QString& id) {
     }
     return -1;
 }
+bool desktopTurn(const QString& id) {
+    static const QRegularExpression pattern(R"(^desktop-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\z)");
+    return pattern.match(id).hasMatch();
+}
+
+// A send has its own message identity, even if a published change in the
+// same desktop turn mentions that filename. Never infer a tool from a caption.
+bool standaloneShare(const QJsonObject& row) {
+    const auto turn=row["turnId"].toString();
+    const auto info=row["attachment"].toObject();
+    return row["kind"]=="attachment" && (turn==row["itemId"].toString() || desktopTurn(turn))
+        && validId(row["fileId"].toString())
+        && validFile(info["name"].toString(),info["size"].toInteger(),info["kind"].toString());
+}
+
+// Read-only desktop events must never participate in request/receipt matching.
+int stepRow(const QJsonArray& rows,const QString& turn) {
+    if (!desktopTurn(turn)) return requestRow(rows,turn);
+    for (int i=0;i<rows.size();++i) {
+        const auto row=rows[i].toObject();
+        if (row["published"].toBool() && row["id"]==turn) return i;
+    }
+    return -1;
+}
 } // namespace
 
 StudioSessions::StudioSessions(std::unique_ptr<WorkstationChannel> channel, QObject* parent)
     : QObject(parent), channel_(std::move(channel)) {
+    draftTimer_.setSingleShot(true);
+    draftTimer_.setInterval(350);
+    connect(&draftTimer_, &QTimer::timeout, this, &StudioSessions::queueDraftWrites);
     channel_->subscribe([this](const auto& devices, const auto& error) { updateRoster(devices, error); },
                         [this](const auto& item) { return receive(item); });
 }
 
+StudioSessions::~StudioSessions() {
+    flushDrafts();
+}
+
 void StudioSessions::configure(QString owner, QString human, Loader loader) {
+    flushDrafts();
+    drafts_.clear();
+    dirtyDrafts_.clear();
     ++generation_;
     outgoing_.clear();
     pendingCommands_.clear();
@@ -162,6 +208,7 @@ void StudioSessions::configure(QString owner, QString human, Loader loader) {
     pending_.clear();
     legacyCatalogSizes_.clear();
     snapshots_.clear();
+    display_ = {};
     history_.clear();
     historyFiles_.clear();
     sources_.clear();
@@ -245,14 +292,15 @@ void StudioSessions::drainCommands() {
 
 void StudioSessions::loadCommand(const QString& dev,const QString& key,const QJsonObject& card,Reply done) {
     const auto peer=devices_.value(dev);
-    const auto room=rooms_.value(key);
+    const bool file=studioFileCompleted(card);
+    const auto room=file ? displayRooms().value(key) : rooms_.value(key);
     const auto session=room["session"].toString(), turn=card["turnId"].toString(), item=card["itemId"].toString();
     const auto rows=room["rows"].toArray();
-    const int index=requestRow(rows,turn);
-    const auto missing=tr("命令详情暂不可用，重新展开可重试");
+    const int index=stepRow(rows,turn);
+    const auto missing=file ? tr("文件详情暂不可用，重新展开可重试") : tr("命令详情暂不可用，重新展开可重试");
     if (!relay_ || !active(dev) || room["archived"].toBool() || !validId(peer.grant) ||
         index<0 || card["peerId"]!=key || card["sourceSessionId"]!=session ||
-        card["toolType"]!="commandExecution" || !QRegularExpression("^[0-9a-f]{64}$").match(item).hasMatch())
+        (!file && card["toolType"]!="commandExecution") || !QRegularExpression("^[0-9a-f]{64}$").match(item).hasMatch())
         return done({},missing);
     const auto request=rows[index].toObject();
     const auto entries=request["commentary"].toArray();
@@ -264,7 +312,11 @@ void StudioSessions::loadCommand(const QString& dev,const QString& key,const QJs
     }
     if (summary.isEmpty() || (QJsonDocument::fromJson(summary.toUtf8()).object()!=card &&
         QJsonDocument::fromJson(stored.toUtf8()).object()!=card)) return done({},missing);
-    if (!stored.isEmpty()) {
+    if (file) {
+        const auto cached=QJsonDocument::fromJson((stored.isEmpty()?summary:stored).toUtf8()).object()["item"].toObject();
+        if (cached["content"].isString() && cached["truncated"].isBool())
+            return done({{"content",cached["content"]},{"truncated",cached["truncated"]}},{});
+    } else if (!stored.isEmpty()) {
         const auto value=QJsonDocument::fromJson(stored.toUtf8()).object();
         return done({{"command",value["item"].toObject()["command"]},{"output",value["output"]},
                      {"truncated",value["truncated"]}},{});
@@ -280,7 +332,7 @@ void StudioSessions::loadCommand(const QString& dev,const QString& key,const QJs
     const QJsonObject query{{"device",dev},{"grant",peer.grant},{"session",session},{"turn",turn},{"item",item}};
     auto settled=std::make_shared<bool>(false);
     auto resolve=[self=QPointer<StudioSessions>(this),epoch=generation_,dev,key,peer,session,turn,item,
-                  token,summary,missing,settled](int status,QJsonObject result) {
+                  token,summary,missing,settled,file](int status,QJsonObject result) {
         if (!self || self->generation_!=epoch || std::exchange(*settled,true)) return;
         const auto callbacks=self->pendingCommands_.take(token);
         QTimer::singleShot(0,self,&StudioSessions::drainCommands);
@@ -288,11 +340,11 @@ void StudioSessions::loadCommand(const QString& dev,const QString& key,const QJs
             for (const auto& callback:callbacks)
                 callback(success ? result : QJsonObject{}, success ? QString{} : missing);
         };
-        const auto room=self->rooms_.value(key);
+        const auto room=file ? self->displayRooms().value(key) : self->rooms_.value(key);
         if (status!=200 || !self->active(dev) || self->devices_.value(dev).grant!=peer.grant ||
             self->key(dev,session)!=key || room["archived"].toBool()) return finish(false);
         auto rows=room["rows"].toArray();
-        const int index=requestRow(rows,turn);
+        const int index=stepRow(rows,turn);
         if (index<0) return finish(false);
         auto request=rows[index].toObject();
         const auto entries=request["commentary"].toArray();
@@ -302,11 +354,29 @@ void StudioSessions::loadCommand(const QString& dev,const QString& key,const QJs
         char* raw=mai_studio_command_card(summary.toUtf8(),dev.toUtf8(),peer.grant.toUtf8(),
             session.toUtf8(),turn.toUtf8(),item.toUtf8(),encode(result));
         if (!raw) return finish(false);
-        auto cards=request["receivedCards"].toObject();
-        cards[item]=QString::fromUtf8(raw);
+        const QString validated=QString::fromUtf8(raw);
         mai_studio_merge_free(raw);
+        // Never copy the merged display journal into the live room. An
+        // archive-only detail expires with its own authorized history row.
+        rows=self->rooms_.value(key)["rows"].toArray();
+        const int live=stepRow(rows,turn);
+        request=live<0 ? QJsonObject{} : rows.at(live).toObject();
+        const auto parts=request["commentary"].toArray();
+        if (file && !std::any_of(parts.begin(),parts.end(),[&](const auto& part) {
+                return part.toObject()["toolCard"]==summary;
+            })) {
+            const auto source=digest(dev+"/"+peer.grant+"/"+session+"/"+turn+"/"+item);
+            if (!self->history_.contains(source)) return finish(false);
+            self->history_[source]["detail"]=result;
+            self->projectHistory();
+            emit self->changed();
+            return finish(true);
+        }
+        if (live<0) return finish(false);
+        auto cards=request["receivedCards"].toObject();
+        cards[item]=validated;
         request["receivedCards"]=cards;
-        rows[index]=request;
+        rows[live]=request;
         self->commitRows(key,rows,false);
         finish(true);
     };
@@ -383,12 +453,20 @@ void StudioSessions::requestHistory() {
                 auto row=item.toObject();
                 if (!allowed(row) || !validId(row["session"].toString()) || row["session"]=="catalog" ||
                     !validId(row["turnId"].toString()) || !validId(row["itemId"].toString()) ||
-                    row.contains("kind")==row["turnId"].toString().startsWith("desktop-") ||
+                    (row.contains("kind")==row["turnId"].toString().startsWith("desktop-") &&
+                     !(desktopTurn(row["turnId"].toString()) && (row["kind"]=="tool" || standaloneShare(row)))) ||
                     !row["text"].isString() || (row["text"].toString().isEmpty() &&
                     !(row["kind"]=="input" && row["attachment"].isObject() && validId(row["fileId"].toString())))) continue;
                 const auto id=digest(row["deviceId"].toString()+"/"+row["grantId"].toString()+"/"+
                     row["session"].toString()+"/"+row["turnId"].toString()+"/"+row["itemId"].toString());
-                if (self->history_.contains(id)) continue;
+                if (self->history_.contains(id)) {
+                    auto& prior=self->history_[id];
+                    if (!prior.contains("detail") && prior["text"]==row["text"] && row["detail"].isObject()) {
+                        prior["detail"]=row["detail"];
+                        dirty=true;
+                    }
+                    continue;
+                }
                 row["id"]="public-"+id;
                 self->history_.insert(id,row);
                 dirty=true;
@@ -451,6 +529,14 @@ void StudioSessions::projectHistory() {
         return a["position"]==b["position"] ? a["seq"].toInteger()<b["seq"].toInteger()
                                              : a["position"].toInteger()<b["position"].toInteger();
     });
+    // Keep each array uniquely owned until the end of the page. Assigning
+    // it back to its QJsonObject on every append detached the entire array.
+    QMap<QString,QJsonArray> roomRows;
+    QMap<QString,QHash<QString,int>> inputs;
+    // Published desktop steps have no originating input. Use a separate
+    // index so their display rows can never authorize a reply or receipt.
+    QMap<QString,QHash<QString,int>> publishedRows;
+    QMap<QString,QMap<int,QJsonArray>> steps;
     for (const auto& r:ordered) {
         const auto id=r["deviceId"].toString(), im=r["imUserId"].toString(), session=r["session"].toString();
         const auto source=sources_.value(id);
@@ -460,28 +546,27 @@ void StudioSessions::projectHistory() {
         }
         const auto device=devices_.value(id);
         if (im!=device.im || (active(id) && device.grant!=r["grantId"].toString())) continue;
-        auto& room=publicRooms_[key(id,session)];
+        const auto roomKey = key(id,session);
+        auto& room=publicRooms_[roomKey];
         room["im"]=im;
         room["device"]=id;
         room["session"]=session;
-        auto rows=room["rows"].toArray();
+        auto& rows=roomRows[roomKey];
         const auto kind=r["kind"].toString(), turn=r["turnId"].toString(), item=r["itemId"].toString();
         QJsonObject row{{"id",r["id"]},{"text",r["text"]},{"time",r["created"]}};
         if (kind=="input") {
+            inputs[roomKey].insert(turn,rows.size());
             row["id"]=turn;
             row["out"]=true;
             row["status"]="sent";
-        } else if (kind=="attachment" && turn==item && validId(r["fileId"].toString()) &&
-                   r["attachment"].toObject()["kind"]=="image") {
-            // A standalone image has no input. Match its live message ID
-            // when merging history, without creating a second task.
+        } else if (standaloneShare(r)) {
+            // Match the live attachment by ID without creating a task.
             row["id"]=item;
         } else if (!kind.isEmpty()) {
-            const int index=requestRow(rows,turn);
-            if (index<0) continue;
+            const bool published=desktopTurn(turn) && kind=="tool";
+            int index=(published ? publishedRows : inputs)[roomKey].value(turn,-1);
+            if (index<0 && !published) continue;
             if (kind=="message" || kind=="tool") {
-                auto input=rows[index].toObject();
-                auto entries=input["commentary"].toArray();
                 QJsonObject entry{{"itemId",item},{"seq",r["seq"]},{"text",r["text"]}};
                 if (kind=="tool") {
                     // Reuse the protocol validator and the same canonical IM tool card.
@@ -492,6 +577,8 @@ void StudioSessions::projectHistory() {
                     mai_studio_merge_free(raw);
                     if (merged["completed"]!=item) continue;
                     entry=merged["entries"].toArray().first().toObject();
+                    const auto summary=QJsonDocument::fromJson(entry["toolCard"].toString().toUtf8()).object();
+                    if (published && !studioFileCard(summary)) continue;
                     if (active(id) && device.grant==r["grantId"].toString() && r["detail"].isObject()) {
                         auto* card=mai_studio_command_card(entry["toolCard"].toString().toUtf8(),id.toUtf8(),
                             device.grant.toUtf8(),session.toUtf8(),turn.toUtf8(),item.toUtf8(),encode(r["detail"].toObject()));
@@ -499,10 +586,14 @@ void StudioSessions::projectHistory() {
                     }
                 }
                 entry["time"]=r["created"];
-                entries.append(entry);
-                input["commentary"]=entries;
-                rows[index]=input;
-                room["rows"]=rows;
+                // Allocate the read-only row only after validating the first
+                // file. Later files in the same turn use the batched append.
+                if (index<0) {
+                    index=rows.size();
+                    publishedRows[roomKey].insert(turn,index);
+                    rows.append(QJsonObject{{"id",turn},{"time",r["created"]},{"published",true}});
+                }
+                steps[roomKey][index].append(entry);
                 continue;
             }
             if (kind!="result" && kind!="error" && kind!="attachment") continue;
@@ -518,41 +609,95 @@ void StudioSessions::projectHistory() {
             } else row["text"]=tr("[附件] ")+r["attachment"].toObject()["name"].toString();
         }
         rows.append(row);
-        room["rows"]=rows;
     }
+    for (auto it=steps.cbegin();it!=steps.cend();++it) {
+        auto& rows=roomRows[it.key()];
+        for (auto run=it.value().cbegin();run!=it.value().cend();++run) {
+            auto input=rows.at(run.key()).toObject();
+            input["commentary"]=run.value();
+            rows[run.key()]=input;
+        }
+    }
+    for (auto it=roomRows.cbegin();it!=roomRows.cend();++it)
+        publicRooms_[it.key()]["rows"]=it.value();
     if (!rooms_.contains(selected_) && !publicRooms_.contains(selected_)) selected_.clear();
 }
 
 // Merge only at presentation time. No synthetic input or task state is
 // needed even when the original workstation has no live catalog.
 QMap<QString,QJsonObject> StudioSessions::displayRooms() const {
-    auto result=rooms_;
+    // isSharedWith is a constant-time identity check. Every mutation of
+    // either map detaches its storage, including nested JSON updates.
+    if (display_.live.isSharedWith(rooms_) && display_.history.isSharedWith(publicRooms_))
+        return display_.merged;
+    // One incoming event detaches the outer map. Retain merged rows, summaries
+    // and the open timeline only for rooms whose two inputs still match.
+    // Rebuild from current keys so retired grants cannot survive in the cache.
+    const auto previous = std::exchange(display_, DisplayCache{});
+    display_.live = rooms_;
+    display_.history = publicRooms_;
+    auto& result=display_.merged;
+    result=rooms_;
+    const auto reuse = [&](const QString& id) {
+        if (!previous.merged.contains(id) || previous.live.value(id) != rooms_.value(id)
+            || previous.history.value(id) != publicRooms_.value(id)) return false;
+        const auto preview = previous.previews.constFind(id);
+        if (preview != previous.previews.cend()) display_.previews.insert(id, preview.value());
+        if (previous.selected == id) {
+            display_.selected = id;
+            display_.messages = previous.messages;
+        }
+        return true;
+    };
+    for (auto it = rooms_.cbegin(); it != rooms_.cend(); ++it)
+        if (!publicRooms_.contains(it.key())) reuse(it.key());
     for (auto it=publicRooms_.cbegin();it!=publicRooms_.cend();++it) {
+        if (reuse(it.key())) {
+            result.insert(it.key(), previous.merged.value(it.key()));
+            continue;
+        }
         if (!result.contains(it.key())) {
             result.insert(it.key(),it.value());
             continue;
         }
         auto& room=result[it.key()];
         auto rows=room["rows"].toArray();
-        for (const auto row:it.value()["rows"].toArray()) {
+        const auto savedRows = it.value()["rows"].toArray();
+        // Match by direction as well as ID. Append first so inserting an
+        // older history page cannot invalidate the live row offsets.
+        QHash<QPair<QString,bool>,int> positions;
+        for (int i=0;i<rows.size();++i) {
+            const auto row=rows.at(i).toObject();
+            const auto key=qMakePair(row["id"].toString(),row["out"].toBool());
+            if (!positions.contains(key)) positions.insert(key,i);
+        }
+        QList<qint64> times;
+        times.reserve(rows.size()+savedRows.size());
+        for (const auto row:std::as_const(rows)) times.append(row.toObject()["time"].toInteger());
+        for (const auto row:savedRows) {
             const auto saved=row.toObject();
             // An existing local input may be missing steps received during
             // logout. Fill only those gaps in the displayed copy of the row.
-            const auto duplicate=std::find_if(rows.constBegin(),rows.constEnd(),[&](const auto& r) {
-                const auto current=r.toObject();
-                return current["id"]==saved["id"] && current["out"].toBool()==saved["out"].toBool();
-            });
-            if (duplicate!=rows.constEnd()) {
-                if (saved["out"].toBool()) {
-                    const int index=int(duplicate-rows.constBegin());
+            const auto key=qMakePair(saved["id"].toString(),saved["out"].toBool());
+            const int index=positions.value(key,-1);
+            if (index>=0) {
+                if (saved["out"].toBool() || saved["published"].toBool()) {
                     auto live=rows[index].toObject();
                     auto parts=live["commentary"].toArray();
+                    // The saved steps are in publication order. Resume the
+                    // scan unless a late, lower sequence appears.
+                    int pos=0;
                     for (const auto& part:saved["commentary"].toArray()) {
                         const auto e=part.toObject();
-                        int pos=0;
+                        if (pos && parts.at(pos-1).toObject()["seq"].toInt()>=e["seq"].toInt()) pos=0;
                         while (pos<parts.size() && parts.at(pos).toObject()["seq"].toInt()<e["seq"].toInt()) ++pos;
                         if (pos==parts.size() || parts.at(pos).toObject()["seq"]!=e["seq"]) parts.insert(pos,e);
                         else if (!parts.at(pos).toObject()["text"].isString()) parts[pos]=e;
+                        else if (parts.at(pos).toObject()["itemId"]==e["itemId"]) {
+                            const auto rich=QJsonDocument::fromJson(e["toolCard"].toString().toUtf8()).object();
+                            if (studioFileCompleted(rich) && rich["item"].toObject()["content"].isString())
+                                parts[pos]=e;
+                        }
                     }
                     live["commentary"]=parts;
                     rows[index]=live;
@@ -561,16 +706,34 @@ QMap<QString,QJsonObject> StudioSessions::displayRooms() const {
             }
             auto time=saved["time"].toInteger();
             if (saved.contains("replyTo")) {
-                const int input=requestRow(rows,saved["replyTo"].toString());
+                const int input=positions.value({saved["replyTo"].toString(),true},-1);
                 if (input>=0) time=qMax(time,rows.at(input).toObject()["time"].toInteger());
             }
-            int i=rows.size();
-            while (i && rows.at(i-1).toObject()["time"].toInteger()>time) --i;
-            rows.insert(i,row);
+            positions.insert(key,rows.size());
+            times.append(time);
+            rows.append(row);
+        }
+        if (!std::is_sorted(times.cbegin(),times.cend())) {
+            QList<int> order;
+            order.reserve(rows.size());
+            for (int i=0;i<rows.size();++i) order.append(i);
+            std::stable_sort(order.begin(),order.end(),[&](int a,int b){ return times.at(a)<times.at(b); });
+            QJsonArray ordered;
+            for (int i:std::as_const(order)) ordered.append(rows.at(i));
+            rows=ordered;
         }
         room["rows"]=rows;
     }
     return result;
+}
+
+QPair<qint64,QString> StudioSessions::latest(const QString& room, const QJsonArray& rows) const {
+    const auto cached=display_.previews.constFind(room);
+    if (cached!=display_.previews.cend()) return cached.value();
+    const auto last=latestLine(rows);
+    const auto value=qMakePair(last.order.time,last.preview());
+    display_.previews.insert(room,value);
+    return value;
 }
 
 void StudioSessions::requestDirectory() {
@@ -652,9 +815,13 @@ void StudioSessions::updateRoster(const WorkstationChannel::Roster& fresh, const
     }
     for (auto it = rooms_.begin(); it != rooms_.end();) {
         auto dev = it.value()["device"].toString();
-        if (!listed(dev) || devices_[dev].im != it.value()["im"].toString() || it.key()!=key(dev,it.value()["session"].toString()))
+        if (!listed(dev) || devices_[dev].im != it.value()["im"].toString() || it.key()!=key(dev,it.value()["session"].toString())) {
+            // Finish the old authorization's snapshot before dropping its key.
+            finishDraftWrite(it.key());
+            if (dirtyDrafts_.remove(it.key())) persist(it.key());
+            drafts_.remove(it.key());
             it = rooms_.erase(it);
-        else
+        } else
             ++it;
     }
     projectHistory();
@@ -682,18 +849,61 @@ void StudioSessions::load(const QString& id) {
     const auto dev = room["device"].toString(), session = room["session"].toString();
     if (!listed(dev) || !validId(session) || room["im"] != devices_[dev].im || key(dev, session) != id)
         return;
+    const auto draft = room.take("draft").toObject();
+    if (!draft.isEmpty()) drafts_.insert(id, draft);
     rooms_[id] = room;
 }
 
 bool StudioSessions::persist(const QString& id) {
     if (!rooms_.contains(id) || root_.isEmpty())
         return false;
-    QSaveFile file(root_ + "/" + id + ".json");
-    const auto bytes = encode(rooms_.value(id));
-    if (file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit())
+    // A send/receipt must be durable before acknowledgment. An older draft
+    // may never commit over it, even if its finished signal is still queued.
+    finishDraftWrite(id);
+    if (writeRoom(root_ + "/" + id + ".json", rooms_.value(id), drafts_.value(id))) {
+        dirtyDrafts_.remove(id);
         return true;
+    }
     emit problem(tr("无法保存 MaiStudio 本地会话，请检查磁盘空间"));
     return false;
+}
+
+void StudioSessions::queueDraftWrites() {
+    for (const auto& id : dirtyDrafts_.values()) {
+        if (draftWrites_.contains(id)) {
+            draftTimer_.start();
+            continue;
+        }
+        dirtyDrafts_.remove(id);
+        auto* watcher = new QFutureWatcher<bool>(this);
+        draftWrites_.insert(id, watcher);
+        connect(watcher, &QFutureWatcher<bool>::finished, this, [this, id, watcher] {
+            if (draftWrites_.value(id) == watcher) finishDraftWrite(id);
+        });
+        // Pass implicitly shared values only. No worker reads UI state.
+        watcher->setFuture(QtConcurrent::run(writeRoom, root_ + "/" + id + ".json",
+                                             rooms_.value(id), drafts_.value(id)));
+    }
+}
+
+void StudioSessions::finishDraftWrite(const QString& id) {
+    auto* watcher = draftWrites_.take(id);
+    if (!watcher) return;
+    watcher->waitForFinished();
+    const bool saved = watcher->result();
+    watcher->deleteLater();
+    if (!saved) {
+        dirtyDrafts_.insert(id);
+        emit problem(tr("无法保存 MaiStudio 本地会话，请检查磁盘空间"));
+    }
+}
+
+void StudioSessions::flushDrafts() {
+    // An account switch or shutdown cannot rely on another event-loop turn.
+    draftTimer_.stop();
+    for (const auto& id : draftWrites_.keys()) finishDraftWrite(id);
+    queueDraftWrites();
+    for (const auto& id : draftWrites_.keys()) finishDraftWrite(id);
 }
 
 QString StudioSessions::friendName(const QString& id, const QString& nickname) const {
@@ -799,14 +1009,15 @@ QList<StudioSessions::Item> StudioSessions::entries() const {
     const auto visible = displayRooms();
     for (auto it = visible.cbegin(); it != visible.cend(); ++it) {
         const auto& r = it.value();
-        if (r["device"] != device_ || (r["archived"].toBool() && r["rows"].toArray().isEmpty() && r["draft"].toObject().isEmpty()))
+        const bool hasDraft = drafts_.contains(it.key());
+        if (r["device"] != device_ || (r["archived"].toBool() && r["rows"].toArray().isEmpty() && !hasDraft))
             continue;
         const auto rows = r["rows"].toArray();
         const auto preview = r["archived"].toBool()             ? tr("仅本地历史")
-                             : !r["draft"].toObject().isEmpty() ? tr("[草稿]")
+                             : hasDraft ? tr("[草稿]")
                              : rows.isEmpty()
                                  ? QString()
-                                 : latestLine(rows).preview().left(54);
+                                 : latest(it.key(),rows).second.left(54);
         result.append({it.key(), r["session"].toString(), displayTitle(r), preview, r["unread"].toInt()});
     }
     std::sort(result.begin(), result.end(),
@@ -825,11 +1036,11 @@ QList<StudioSessions::Recent> StudioSessions::recent() const {
         const auto rows = room["rows"].toArray();
         if (!available.contains(id) || rows.isEmpty() || room["archived"].toBool()) continue;
         const auto& device = available[id];
-        const auto last = latestLine(rows);
+        const auto last = latest(it.key(),rows);
         const auto name = devices_.value(id).name;
         result.append({id, it.key(), displayTitle(room) + " · " + (name.isEmpty() ? device.platform : name),
-                       last.preview(), device.platform, room["unread"].toInt(),
-                       last.order.time});
+                       last.second, device.platform, room["unread"].toInt(),
+                       last.first});
     }
     return result;
 }
@@ -862,7 +1073,7 @@ bool StudioSessions::select(const QString& k, const QString& recentDevice) {
 }
 void StudioSessions::setReading(bool reading) {
     reading_ = reading;
-    if (reading && rooms_.contains(selected_) && rooms_[selected_]["unread"].toInt()) {
+    if (reading && rooms_.value(selected_).value("unread").toInt()) {
         rooms_[selected_]["unread"] = 0;
         persist(selected_);
         emit changed();
@@ -882,11 +1093,14 @@ void StudioSessions::saveDraft(const QString& text, const QList<ComposerAttachme
         draft = {{"text", text}, {"attachments", attachments}};
     if (draft == this->draft())
         return;
-    rooms_[selected_]["draft"] = draft;
-    persist(selected_);
+    if (draft.isEmpty()) drafts_.remove(selected_);
+    else drafts_.insert(selected_, draft);
+    dirtyDrafts_.insert(selected_);
+    // Bound the delay even during continuous typing or rapid room switches.
+    if (!draftTimer_.isActive()) draftTimer_.start();
 }
 QJsonObject StudioSessions::draft() const {
-    return rooms_.value(selected_)["draft"].toObject();
+    return drafts_.value(selected_);
 }
 
 bool StudioSessions::commitRows(const QString& id, QJsonArray rows, bool incoming) {
@@ -972,9 +1186,10 @@ QString StudioSessions::send(QString text, const QList<ComposerAttachment>& file
         text.clear(); // Only the first packet carries the user's caption.
     }
     rooms_[k]["rows"] = rows;
-    rooms_[k].remove("draft");
+    const auto previousDraft = drafts_.take(k);
     if (!persist(k)) {
         rooms_[k] = previous;
+        if (!previousDraft.isEmpty()) drafts_.insert(k, previousDraft);
         return tr("发送前无法保存会话");
     }
     cleanup.dismiss();
@@ -1059,7 +1274,9 @@ QList<RemoteIMMessage> StudioSessions::messages() const {
     QList<RemoteIMMessage> result;
     // Receipts and progress belong to the turn, never to the user's body.
     // Carry delivery state separately for the shared IM renderer.
-    auto lines = timeline(displayRooms().value(selected_)["rows"].toArray());
+    const auto rooms = displayRooms();
+    if (display_.selected==selected_) return display_.messages;
+    auto lines = timeline(rooms.value(selected_)["rows"].toArray());
     std::sort(lines.begin(), lines.end());
     result.reserve(lines.size());
     for (const auto& line : std::as_const(lines)) {
@@ -1112,6 +1329,8 @@ QList<RemoteIMMessage> StudioSessions::messages() const {
         result.append(m);
 
     }
+    display_.selected=selected_;
+    display_.messages=result;
     return result;
 }
 
@@ -1200,8 +1419,15 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
         return Outcome::Stored;
     const auto k = key(dev, session);
     auto rows = rooms_.value(k)["rows"].toArray();
-    const int index = requestRow(rows, reply);
-    if (!copy && index < 0 && !(file && !f.contains("replyTo"))) {
+    const bool published=!copy && !file && kind=="progress" && desktopTurn(reply);
+    int index = published ? stepRow(rows,reply) : requestRow(rows, reply);
+    if (published && index<0) {
+        index=rows.size();
+        rows.append(QJsonObject{{"id",reply},{"time",now()},{"published",true}});
+    }
+    // A desktop share does not require a phone input or a preceding edit.
+    const bool share=file && (!f.contains("replyTo") || desktopTurn(reply));
+    if (!copy && index < 0 && !share) {
         // A result can beat an input whose attachment is still downloading.
         return Outcome::Retry;
     }
@@ -1256,6 +1482,7 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
     }
     auto request = rows[index].toObject();
     const auto progress = kind=="progress" ? QJsonDocument::fromJson(text.toUtf8()).object() : QJsonObject{};
+    if (published && !progress.contains("messageVersion")) return Outcome::Retry;
     if (progress.contains("messageVersion")) {
         const auto before=QJsonDocument(request["commentary"].toArray()).toJson(QJsonDocument::Compact);
         auto* raw=mai_studio_merge(k.toUtf8(),session.toUtf8(),reply.toUtf8(),
@@ -1275,9 +1502,15 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
                 if (request["longResultId"]==complete) request["waitingForLongResult"]=false;
             }
         }
+        if (published) {
+            if (!complete.isEmpty() && !studioFileCard(command)) return Outcome::Retry;
+            if (complete.isEmpty() && request["commentary"].toArray()!=entries) return Outcome::Retry;
+            prepareRoom(dev,session);
+        }
         request["commentary"]=entries;
         rows[index]=request;
         if (!commitRows(k,rows,!complete.isEmpty())) return Outcome::Retry;
+        // File bodies are already archived by the source. Read them only on disclosure.
         if (command["toolType"]=="commandExecution")
             loadCommand(dev,k,command,[](QJsonObject,QString){});
         return Outcome::Stored;

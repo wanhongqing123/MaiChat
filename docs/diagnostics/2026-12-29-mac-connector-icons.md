@@ -12,3 +12,10 @@
 - `81155330b` 只改侧栏测试。按目标行滚到视口中央，通过测试窗口发送鼠标移动。保留选中前后滚动位置、控件颜色、翻页和滚轮断言。产品源码与 Windows 交接版本一致。
 - 复用 `.cache/mac-local-history-20261209/build/bin`。agent_session_list_scrollbar_test 在 Cocoa 和 offscreen 各跑 100% 和 150%，每组 10/10。额外重复三轮，12 次运行均为 10/10，无跳过。host_codex_connector_test 本地模拟命令行定点 13/13。计数包含初始化和清理。
 - 开发程序 MaiChat.app/Contents/MacOS/MaiChat 的 SHA-256 为 `9a75d3850c703befa497d42eb7a1ef707d306f3cc24e543ff440361e8bd1802a`，MaiIM 与腾讯 IM 两种配置的 --smoke 均成功。现装 /Applications/MaiChat.app 为 7.1.21，PID 67687 于 16:08:20 启动。使用隔离测试目录，未连接真实设备或调用模型。未安装、推送或发布。
+
+## Windows 同源复验
+
+2026-12-29 20:57，Windows 协作者回报已在 Windows 11 x64、Qt 6.12.0 Release 上复编 `edc87fe64`。本地核对该提交的 desktop 树为 `680925e93678da992378409f624cbfcad26cc793`，与 Windows 回报一致。Windows 本地验收记录为 `f7b68850f`。
+
+- 原生侧栏全套按截图测得的有效缩放运行 20 轮，其中 100% 四轮，150% 和 225% 各八轮。另跑 offscreen 两轮。22 轮均为 10/10，零失败、零跳过。
+- 长列表、窄列表和放大列表的滚动条悬停均通过。选中行后滚动位置保持，翻页、滚轮、99+、重命名和重连正常。Windows 端对照上次交接的两档共八张截图，逐字节一致。

@@ -5,11 +5,11 @@ import PhotosUI
 import QuickLook
 import UniformTypeIdentifiers
 
-// The white corner number is part of the avatar. The separate trailing
+// The avatar counts sessions in the last complete directory. The separate trailing
 // unread badge continues to count messages across this computer's sessions.
 struct StudioDeviceAvatar: View {
     let platform: String
-    let number: Int?
+    let sessionCount: Int
 
     private var colors: [Color] {
         switch platform.lowercased() {
@@ -26,9 +26,9 @@ struct StudioDeviceAvatar: View {
         switch platform.lowercased() {
         case "mac", "macos":
             Image(systemName: "apple.logo").resizable().scaledToFit()
-                .frame(height: number == nil ? 24 : 22)
+                .frame(height: sessionCount == 0 ? 24 : 22)
         case "windows":
-            let edge: CGFloat = number == nil ? 10 : 9
+            let edge: CGFloat = sessionCount == 0 ? 10 : 9
             VStack(spacing: 2) {
                 ForEach(0..<2, id: \.self) { _ in
                     HStack(spacing: 2) {
@@ -48,22 +48,24 @@ struct StudioDeviceAvatar: View {
             .frame(width: 40, height: 40)
             .overlay {
                 glyph.foregroundStyle(.white)
-                    .offset(x: number == nil ? 0 : -2, y: number == nil ? 0 : -2)
+                    .offset(x: sessionCount == 0 ? 0 : -2, y: sessionCount == 0 ? 0 : -2)
             }
             .overlay(alignment: .bottomTrailing) {
-                if let number {
-                    Text(String(number))
+                if sessionCount > 0 {
+                    Text(String(sessionCount))
                         .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                         .foregroundStyle(colors[1])
                         .padding(.horizontal, 3)
-                        .frame(minWidth: 16, minHeight: 16)
+                        .frame(minWidth: 16, maxWidth: sessionCount > 999 ? 38 : nil, minHeight: 16)
                         .background(.white, in: Capsule())
                         .overlay(Capsule().stroke(colors[1].opacity(0.38), lineWidth: 1))
                         .offset(x: 2, y: 2)
                 }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(platform + (number.map { " · \($0)" } ?? ""))
+            .accessibilityLabel(platform + (sessionCount > 0 ? " · \(sessionCount) 个会话" : ""))
     }
 }
 
@@ -83,7 +85,7 @@ struct StudioFriendRows: View {
                 ContactRow(contact: RemoteIMContact(userID: device.imUserId, displayName: inbox.friendName(device, nickname: nickname)),
                            selected: false, presenceStatus: .unknown,
                            studioAvatar: StudioDeviceAvatar(platform: device.avatarPlatform,
-                                                            number: friend.number), unreadCount: count)
+                                                            sessionCount: friend.sessionCount), unreadCount: count)
             }
             .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
             .listRowSeparator(.hidden)
@@ -94,8 +96,9 @@ struct StudioFriendRows: View {
 
 // Use the Session's wire ID, just as MaiStudio does. Render at the display
 // scale, leaving the title and unread count as the accessible content.
-private struct StudioSessionIcon: View {
+struct StudioSessionIcon: View {
     let sessionID: String
+    var size: CGFloat = 36
 
     private func color(_ rgb: UInt32) -> Color {
         Color(.sRGB, red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255,
@@ -105,9 +108,9 @@ private struct StudioSessionIcon: View {
     var body: some View {
         let palette = maiStudioSessionColors(sessionID)
         let shell = color(palette.foreground)
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
+        RoundedRectangle(cornerRadius: size * 10 / 36, style: .continuous)
             .fill(color(palette.background))
-            .frame(width: 36, height: 36)
+            .frame(width: size, height: size)
             .overlay {
                 Canvas { context, size in
                     context.scaleBy(x: size.width / 32, y: size.height / 32)
@@ -122,9 +125,8 @@ private struct StudioSessionIcon: View {
                     part(6, 12, 20, 12, 6, color(0x142249).opacity(0.62))
                     part(10.75, 15.35, 2.5, 5.5, 1.25, .white)
                     part(18.75, 15.35, 2.5, 5.5, 1.25, .white)
-                }.frame(width: 30, height: 30)
+                }.frame(width: size * 5 / 6, height: size * 5 / 6)
             }
-            .accessibilityHidden(true)
     }
 }
 
@@ -133,7 +135,7 @@ private struct StudioSessionIcon: View {
 struct StudioRecent: Identifiable {
     let address: StudioInbox.Address
     let device: StudioRoster.Device
-    let number: Int?
+    let sessionCount: Int
     let title: String
     let preview: String
     let date: Date
@@ -143,37 +145,16 @@ struct StudioRecent: Identifiable {
 
 extension StudioInbox {
     var recentItems: [StudioRecent] {
-        let known = Dictionary(uniqueKeysWithValues: friends.map { ($0.id, $0) })
-        return displayTurns.compactMap { address, history in
-            guard let friend = known[address.device], displaySessions(address.device)[address.session] != nil
-            else { return nil }
-            var latest: (Date, String, Bool)?
-            func include(_ date: Date, _ text: String, outgoing: Bool = false) {
-                if let latest, latest.0 > date || (latest.0 == date && !latest.2 && outgoing) { return }
-                latest = (date, text, outgoing)
-            }
-            // A reply or incoming file may belong to an earlier input.
-            for turn in history {
-                if !turn.standalone {
-                    if let file = turn.upload {
-                        let label = file.voiceDuration != nil ? "[语音]" :
-                            file.info.kind == "image" ? "[图片]" : "[文件] " + file.info.name
-                        include(turn.date, label, outgoing: true)
-                    } else { include(turn.date, turn.input, outgoing: true) }
-                }
-                for attachment in turn.attachments {
-                    let label = attachment.file?.voiceDuration != nil ? "[语音]" :
-                        attachment.info.kind == "image" ? "[图片]" : "[文件] " + attachment.info.name
-                    include(attachment.date, label)
-                }
-                for (_,text,date) in turn.publicReplies { include(date,text) }
-                if let result = turn.visibleResponse { include(turn.replyDate ?? turn.date, result) }
-            }
-            guard let (date, text, _) = latest else { return nil }
+        let known = Dictionary(uniqueKeysWithValues: friends.map { ($0.id, ($0, displaySessions($0.id))) })
+        return displayTurns.keys.compactMap { address in
+            guard let (friend, titles) = known[address.device], titles[address.session] != nil,
+                  let latest = lines(at:address).last else { return nil }
+            let date = latest.date
+            let text = latest.preview
             let computer = friend.device.deviceName.isEmpty ? friend.device.platform : friend.device.deviceName
             let title = displayTitle(address) + " · " + computer
             let preview = String(text.prefix(160)).split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-            return StudioRecent(address: address, device: friend.device, number: friend.number,
+            return StudioRecent(address: address, device: friend.device, sessionCount: friend.sessionCount,
                 title: title, preview: preview, date: date, unread: unread[address] ?? 0)
         }
     }
@@ -243,7 +224,7 @@ private struct StudioSessionsView: View {
                     selected = key
                 } label: {
                     HStack(spacing: 12) {
-                        StudioSessionIcon(sessionID: key)
+                        StudioSessionIcon(sessionID: key).accessibilityHidden(true)
                         Text(verbatim: inbox.displayTitle(address))
                             .font(AppTypography.body)
                             .lineLimit(2)
@@ -315,10 +296,11 @@ private struct StudioConversationView: View {
     let address: StudioSessionFrame.Address
     var deliveredAt: Date? = nil
     var back: (() -> Void)? = nil
+    @State private var historyWindow = ConversationHistoryWindow()
+    @State private var readingTail: UUID?
+    @State private var returnedToLatest = false
     @State private var sending = false
     @State private var failure: String?
-    @State private var pickedPhoto: PhotosPickerItem?
-    @State private var choosingPhoto = false
     @State private var choosingFile = false
     @State private var preparing = false
     @State private var attachment: StudioFile?
@@ -351,9 +333,9 @@ private struct StudioConversationView: View {
 
     private var canSend: Bool { inbox.sessions[address.device]?[address.session] != nil && (online || inbox.hasServerDirectory(address.device)) }
 
-    private func saveDraft() {
+    private func saveDraft(editing: Bool = false) {
         guard loaded else { return }
-        inbox.setDraft(input.text, file: attachment, at: address)
+        inbox.setDraft(input.text, file: attachment, at: address, editing: editing)
     }
 
     private func send() {
@@ -373,20 +355,52 @@ private struct StudioConversationView: View {
         }
     }
 
-    // The camera already asked for confirmation. Keep that file scoped to
-    // this installation and fail closed if the grant changes during import.
-    private func sendCapture(_ url: URL, image: Bool) async throws {
-        guard !sending, !preparing, attachment == nil,
-              let device = inbox.devices.first(where: { $0.id == address.device && canSend })
+    // Keep retries separate from send(): the user may already be editing another draft.
+    private func retry(_ id: UUID) {
+        guard !sending, !preparing else { return }
+        sending = true
+        failure = nil
+        Task {
+            defer { sending = false }
+            do { try await inbox.retry(id, at: address) }
+            catch { failure = error.localizedDescription }
+        }
+    }
+
+    // Both picker and camera have already confirmed the media. Never promote
+    // it to a document draft or submit text the user is still editing.
+    private func sendMedia(_ load: () async throws -> StudioFile) async throws {
+        guard !sending, !preparing, attachment == nil, canSend,
+              let device = inbox.devices.first(where: { $0.id == address.device })
         else { throw StudioFileError.invalid }
+        failure = nil
         preparing = true
-        defer { preparing = false }
-        let file = try await RemoteIMBackgroundWork.file { try StudioFile.importing(url, image: image) }
+        defer { preparing = false; sending = false }
+        let file = try await load()
         guard !Task.isCancelled, canSend, inbox.devices.contains(where: { $0.sameAuthorization(device) })
         else { throw StudioFileError.invalid }
-        attachment = file
         preparing = false
-        send()
+        sending = true
+        try await inbox.input(address, text: "", file: file)
+    }
+
+    private func sendCapture(_ url: URL, image: Bool) async throws {
+        try await sendMedia {
+            try await RemoteIMBackgroundWork.file { try StudioFile.importing(url, image: image) }
+        }
+    }
+
+    private func sendPickedMedia(_ item: PhotosPickerItem, device: StudioRoster.Device) async throws {
+        // A later item in a batch can start after a reconnect. Compare against
+        // the grant from picker presentation, not the re-rendered composer.
+        guard inbox.devices.contains(where: { $0.sameAuthorization(device) }) else {
+            throw CancellationError()
+        }
+        try await sendMedia {
+            guard let original = try await item.loadTransferable(type: StudioOriginal.self)
+            else { throw StudioFileError.image }
+            return original.file
+        }
     }
 
     // Keep the text draft intact when the user releases the voice button.
@@ -410,55 +424,48 @@ private struct StudioConversationView: View {
 
     // Standard IM uses stable row IDs for selection, scroll anchoring and
     // previews. Each attachment and final response gets its own identity.
-    private func messages(for turns: [StudioInbox.Turn]) -> [RemoteIMMessage] {
-        var rows: [RemoteIMMessage] = []
-        func append(_ id: UUID, _ text: String, _ date: Date, _ file: StudioFile?, out: Bool = false,
-                    card: String? = nil) {
-            var photo: RemoteIMImageAttachment?
-            var document: RemoteIMFileAttachment?
-            var voice: RemoteIMVoiceAttachment?
-            if let file {
-                if let seconds = file.voiceDuration {
-                    voice = .init(localFilePath: file.url.path, durationSeconds: seconds)
-                } else if file.info.kind == "image" {
-                    photo = .init(localFilePath: file.url.path, sizeBytes: file.info.size)
-                } else {
-                    document = .init(localFilePath: file.url.path, fileName: file.info.name,
-                                     mimeType: UTType(filenameExtension: file.url.pathExtension)?.preferredMIMEType
-                                        ?? "application/octet-stream", sizeBytes: file.info.size)
-                }
+    private func message(_ line: StudioInbox.Line) -> RemoteIMMessage {
+        let file = line.file
+        let out = line.outgoing
+        // Legacy upload instructions are not user-authored captions.
+        let hidden = out && (file.map {
+            $0.voiceDuration != nil || ($0.info.kind == "image" && line.text == "请查看图片") ||
+                ($0.info.kind == "file" && line.text == "请查看文件")
+        } ?? false)
+        let text = hidden ? "" : line.text
+        var photo: RemoteIMImageAttachment?
+        var document: RemoteIMFileAttachment?
+        var voice: RemoteIMVoiceAttachment?
+        if let file {
+            if let seconds = file.voiceDuration {
+                voice = .init(localFilePath: file.url.path, durationSeconds: seconds)
+            } else if file.info.kind == "image" {
+                photo = .init(localFilePath: file.url.path, sizeBytes: file.info.size)
+            } else {
+                document = .init(localFilePath: file.url.path, fileName: file.info.name,
+                                 mimeType: UTType(filenameExtension: file.url.pathExtension)?.preferredMIMEType
+                                    ?? "application/octet-stream", sizeBytes: file.info.size)
             }
-            let peer = address.device + "/" + address.session
-            rows.append(.init(id: id, fromUserID: out ? "owner" : peer, toUserID: out ? peer : "owner",
-                              text: text, mediaCaption: file == nil || text.isEmpty || voice != nil ? nil : text,
-                              voiceAttachment: voice, imageAttachment: photo, fileAttachment: document,
-                              toolCard: card.flatMap { RemoteIMToolCard(canonicalJSON: $0) },
-                              direction: out ? .outgoing : .incoming, status: out ? .sent : .received, createdAt: date))
         }
-        for turn in turns {
-            if !turn.standalone {
-                // Protocol instructions and task status are not user text.
-                // Also project previously persisted voice turns as plain audio.
-                let hidden = turn.upload.map { file in
-                    file.voiceDuration != nil || (file.info.kind == "image" && turn.input == "请查看图片") ||
-                        (file.info.kind == "file" && turn.input == "请查看文件")
-                } ?? false
-                append(turn.localID, hidden ? "" : turn.input, turn.date, turn.upload, out: true)
-            }
-            for item in turn.attachments {
-                let suffix = item.file == nil ? "\n" + (item.error ?? "正在下载 " + item.info.name) : ""
-                append(item.localID, item.text + suffix, item.date, item.file)
-            }
-            // The normal chat surface handles the same card as a Multi-AI Code reply.
-            let cards = turn.toolCards
-            for (id,text,date) in turn.publicReplies { append(id,text,date,nil,card:cards[id]) }
-            if let result = turn.visibleResponse { append(turn.replyID, result, turn.replyDate ?? turn.date, nil) }
-        }
-        // Match the recent preview: tied inputs precede their replies.
-        return rows.sorted {
-            if $0.createdAt != $1.createdAt { return $0.createdAt < $1.createdAt }
-            return $0.direction == .outgoing && $1.direction == .incoming
-        }
+        let peer = address.device + "/" + address.session
+        return .init(id: line.id, fromUserID: out ? "owner" : peer, toUserID: out ? peer : "owner",
+                          text: text, mediaCaption: file == nil || text.isEmpty || voice != nil ? nil : text,
+                          voiceAttachment: voice, imageAttachment: photo, fileAttachment: document,
+                          toolCard: line.card.flatMap { RemoteIMToolCard(canonicalJSON: $0) },
+                          direction: out ? .outgoing : .incoming, status: out ? (line.deliveryFailed ? .failed : .sent) : .received,
+                          createdAt: line.date)
+    }
+
+    // Bound a notification visit just like an IM search hit. A notification
+    // about yesterday must not render every newer message to reach its target.
+    private func pageEnd(_ lines: [StudioInbox.Line]) -> Int {
+        guard !returnedToLatest, let deliveredAt, lines.count > ConversationHistoryWindow.pageSize,
+              let index = lines.indices.lazy.filter({
+                  !lines[$0].outgoing && lines[$0].card == nil
+              }).min(by: {
+                  abs(lines[$0].date.timeIntervalSince(deliveredAt)) < abs(lines[$1].date.timeIntervalSince(deliveredAt))
+              }), index < lines.count - ConversationHistoryWindow.pageSize else { return lines.count }
+        return index + 1
     }
 
     // Studio owns task state and timestamps only. The shared IM timeline
@@ -477,14 +484,22 @@ private struct StudioConversationView: View {
         // Use the same merged snapshot for rows and progress. A follow-up
         // awaiting receipt must not hide a previous task. A recovered final
         // must stop it even if the live result was missed.
-        let turns = inbox.displayTurns[address] ?? []
-        let pending = online ? StudioInbox.pendingTurns(in: turns) : []
+        let pending = online ? inbox.pending(at:address) : []
         let active = pending.last { ["已接收", "执行中", "请在电脑上审批", "请在电脑上回答"].contains($0.status) }
-        StudioIMDetail(peer: "studio/" + address.device + "/" + address.session, messages: messages(for: turns),
-                       deliveredAt: deliveredAt, activity: activity(for: active), draft: input, panel: $showingPanel,
+        let lines = inbox.lines(at:address)
+        let end = pageEnd(lines)
+        let visible = historyWindow.imPage(lines[..<end], readingThrough: readingTail, id: \.id, message: message)
+        StudioIMDetail(peer: "studio/" + address.device + "/" + address.session, messages: visible,
+                       hasEarlier: visible.count < end, loadEarlier: { historyWindow.extend() },
+                       hasNewer: end < lines.count, showLatest: {
+                           returnedToLatest = true
+                           historyWindow = ConversationHistoryWindow()
+                       },
+                       deliveredAt: deliveredAt, activity: activity(for: active), readingTail: $readingTail, draft: input, panel: $showingPanel,
                        actions: StudioComposerActions(
-                        voice: sendVoice, submit: send, changed: saveDraft,
-                        photo: { choosingPhoto = true }, file: { choosingFile = true },
+                        voice: sendVoice, submit: send, retry: retry, changed: { saveDraft(editing: true) },
+                        pickedMedia: sendPickedMedia, mediaDevice: inbox.devices.first { $0.id == address.device },
+                        file: { choosingFile = true },
                         busy: sending || preparing || !canSend, hasAttachment: attachment != nil, capture: sendCapture)) {
             VStack(spacing: 6) {
                 if preparing { ProgressView("正在读取原件") }
@@ -508,7 +523,7 @@ private struct StudioConversationView: View {
                         Text("当前为本机历史，MaiStudio 登录后可发送。").font(AppTypography.metadata)
                     }
                 } else if let pending = pending.last,
-                          ["未确认送达", "请在电脑上审批", "请在电脑上回答"].contains(pending.status) {
+                          ["请在电脑上审批", "请在电脑上回答"].contains(pending.status) {
                     Text(pending.status).font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
                 }
                 if let attachment {
@@ -521,7 +536,7 @@ private struct StudioConversationView: View {
                         }.disabled(sending)
                     }
                 }
-                if let failed = inbox.turns[address]?.flatMap(\.attachments).first(where: { $0.retry != nil }) {
+                if let failed = inbox.turns[address]?.lazy.flatMap(\.attachments).first(where: { $0.retry != nil }) {
                     Button("重新下载 " + failed.info.name) { inbox.fetch(address, id: failed.id) }
                 }
                 #if DEBUG && targetEnvironment(simulator)
@@ -552,13 +567,11 @@ private struct StudioConversationView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .safeAreaInset(edge: .top, spacing: 0) {
-            ConversationPageHeader(title: inbox.displayTitle(address),
+            ConversationPageHeader(title: inbox.displayTitle(address), studioSessionID: address.session,
                 back: { if let back { back() } else { dismiss() } }) {
                 Color.clear.frame(width: 36, height: 34).accessibilityHidden(true)
             }
         }
-        .photosPicker(isPresented: $choosingPhoto, selection: $pickedPhoto, matching: .any(of: [.images, .videos]),
-                      preferredItemEncoding: .current)
         .quickLookPreview($preview)
         .sheet(item: $exporting) { StudioExport(file: $0) }
         .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.data]) { result in
@@ -573,19 +586,6 @@ private struct StudioConversationView: View {
                     attachment = try await Task.detached(priority: .userInitiated) {
                         try StudioFile.importing(url, image: false)
                     }.value
-                    failure = nil
-                } catch { failure = error.localizedDescription }
-            }
-        }
-        .onChange(of: pickedPhoto) { item in
-            guard let item else { return }
-            preparing = true
-            Task {
-                defer { preparing = false; pickedPhoto = nil }
-                do {
-                    guard let photo = try await item.loadTransferable(type: StudioOriginal.self)
-                    else { throw StudioFileError.image }
-                    attachment = photo.file
                     failure = nil
                 } catch { failure = error.localizedDescription }
             }

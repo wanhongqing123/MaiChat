@@ -153,6 +153,37 @@ final class MasterChatStateTests: XCTestCase {
         }
     }
 
+    func testReadingWindowBoundsCatchUpAndReleasesRemovedTail() {
+        let rows = (0..<3000).map { _ in ownedToolMessage(nil) }
+        let window = ConversationHistoryWindow()
+        var reads = 0
+        let page = window.imPage(rows, readingThrough: rows[39].id, id: \.id) {
+            reads += 1
+            return $0
+        }
+        XCTAssertEqual(page, Array(rows[20..<60]))
+        XCTAssertLessThanOrEqual(reads, 42)
+        let latest = window.imPage(rows, readingThrough: UUID(), id: \.id) { $0 }
+        XCTAssertEqual(latest, Array(rows.suffix(20)))
+    }
+
+    func testVisiblePageProjectsOnlyRecentRowsAndAnEntireBoundaryRun() throws {
+        let group = try (0..<4).map { ownedToolMessage(try ownedToolCard(key: "tool-\($0)")) }
+        let suffix = (0..<19).map { _ in ownedToolMessage(nil) }
+        let rows = Array(repeating: ownedToolMessage(nil), count: 3000) + group + suffix
+        var reads = 0
+        let lazyRows = rows.lazy.map { message in
+            reads += 1
+            return message
+        }
+        let page = ConversationHistoryWindow().imPage(lazyRows)
+        XCTAssertEqual(page, group + suffix)
+        // One additional lookup determines that the oldest tool group ended.
+        XCTAssertEqual(reads, page.count + 1)
+        XCTAssertEqual(RemoteIMToolTimelineProjection.rowCount(page[...]), 20)
+        XCTAssertEqual(RemoteIMToolTimelineProjection.suffixSize(rows, limit: 20), page.count)
+    }
+
     func testToolTimelineGroupsTypedCardsAndKeepsOriginalIDsOrderAndSummary() throws {
         let first = ownedToolMessage(try ownedToolCard(key: "owned-a"), createdAt: 300)
         let second = ownedToolMessage(try ownedToolCard(key: "owned-b"), createdAt: 100)
@@ -462,7 +493,35 @@ final class MasterChatStateTests: XCTestCase {
         XCTAssertEqual(state.messages(with: "bob").count, 1)
     }
 
-    func testGitDiffDisplayPolicyOnlyRecognizesGeneratedHtmlArtifacts() {
+    func testFC1PreservesSourceHunksAndIndependentRows() throws {
+        func card(_ action: String, _ content: String, phase: String = "completed") throws -> RemoteIMToolCard {
+            let file: [String:Any] = ["path":"App/Login.swift","action":action,"additions":2,"deletions":1]
+            let item: [String:Any] = ["tool":"fileChange","file":file,"content":content,"truncated":true]
+            return try ownedToolCard(key:action,fields:["item":item,"toolType":"fileChange","phase":phase,
+                "running":false,"completed":true])
+        }
+        let patch = "--- a/file\n+++ b/file\n@@ -2,2 +7,2 @@\n line\n---old\n+++new\n@@ -40 +51 @@\n-x\n+y\n"
+        let update = try card("update",patch)
+        let change = try XCTUnwrap(update.fileChange)
+        XCTAssertTrue(change.truncated && change.succeeded)
+        let rows = change.lines()
+        XCTAssertEqual(rows.map(\.number),[nil,nil,nil,7,3,8,nil,40,51])
+        XCTAssertEqual(rows.map(\.kind),[.header,.header,.header,.neutral,.deletion,.addition,.header,.deletion,.addition])
+        let raw = "+source\r\n\r\n-\tline\r\n"
+        for action in ["add","delete"] {
+            let file = try card(action,raw)
+            let lines = try XCTUnwrap(file.fileChange).lines()
+            XCTAssertEqual(lines.map { String($0.text) },["+source","","-\tline"])
+            XCTAssertEqual(lines.map(\.number),[1,2,3])
+            XCTAssertTrue(lines.allSatisfy { $0.kind == .neutral })
+            let messages = [ownedToolMessage(update),ownedToolMessage(file)]
+            XCTAssertEqual(RemoteIMToolTimelineProjection.items(messages).count,2)
+            XCTAssertEqual(RemoteIMToolTimelineProjection.rowCount(messages[...]),2)
+        }
+        XCTAssertFalse(try XCTUnwrap(card("update",patch,phase:"declined").fileChange).succeeded)
+    }
+
+    func testLegacyHTMLAttachmentDigest() {
         let diff = RemoteIMFileAttachment(
             localFilePath: "/tmp/repo.diff.html",
             fileName: "remote-im-diff-repo-\(String(repeating: "a", count: 64)).html",
@@ -473,12 +532,11 @@ final class MasterChatStateTests: XCTestCase {
             fileName: "report.html",
             mimeType: "text/html"
         )
-        XCTAssertTrue(RemoteIMGitDiffDisplayPolicy.isGitDiff(diff))
         XCTAssertEqual(
-            RemoteIMGitDiffDisplayPolicy.expectedSHA256(fileName: diff.fileName),
+            RemoteIMAttachmentIntegrity.expectedSHA256(fileName: diff.fileName),
             String(repeating: "a", count: 64)
         )
-        XCTAssertFalse(RemoteIMGitDiffDisplayPolicy.isGitDiff(ordinary))
+        XCTAssertNil(RemoteIMAttachmentIntegrity.expectedSHA256(fileName: ordinary.fileName))
     }
 
     func testNewMessageNotificationPolicyOnlyNotifiesInBackground() {

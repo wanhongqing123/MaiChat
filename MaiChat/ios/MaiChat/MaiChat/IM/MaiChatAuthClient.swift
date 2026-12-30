@@ -4,6 +4,7 @@
 import Foundation
 import CryptoKit
 import UIKit
+import OSLog
 import MaiChatCore
 
 extension Notification.Name {
@@ -725,12 +726,15 @@ actor MaiChatAuthClient {
         return file
     }
 
-    func studioHistory(after: Int64) async throws -> StudioHistory {
+    func studioHistory(after: Int64, recentDesktop: Bool) async throws -> StudioHistory {
         let version = sessionVersion
         let token = try await currentAccessToken()
         guard version == sessionVersion else { throw CancellationError() }
+        // This hint never substitutes a new cursor. Older relays ignore it.
+        var body: [String:Any] = ["after":after, "chat_version":1]
+        if recentDesktop { body["recent_desktop"] = true }
         let result: StudioHistory = try await request("auth/studio/maiim/history", method: "POST",
-            body: ["after":after,"chat_version":1], bearer:token)
+            body: body, bearer:token)
         guard version == sessionVersion else { throw CancellationError() }
         return result
     }
@@ -753,7 +757,8 @@ actor MaiChatAuthClient {
         let (data, _) = try await requestData("auth/studio/maiim/detail", method: "POST",
             body: ["device":target.device,"grant":target.grant,"session":target.session,
                    "turn":target.turn,"item":target.item], bearer: token)
-        guard version == sessionVersion, data.count <= 32768 else { throw CancellationError() }
+        // FC1 can carry source text. The shared adapter keeps the smaller command limit.
+        guard version == sessionVersion, data.count <= 1024 * 1024 else { throw CancellationError() }
         return try JSONDecoder().decode(StudioCommandDetail.self, from: data)
     }
 
@@ -1377,7 +1382,13 @@ actor MaiChatAuthClient {
         let (data, _) = try await requestData(
             path, method: method, body: body, bearer: bearer
         )
-        return try decodeResponse(data)
+        do { return try decodeResponse(data) }
+        catch {
+            if path == "auth/studio/maiim/history" {
+                studioLog.error("history_decode failed bytes=\(data.count)")
+            }
+            throw error
+        }
     }
 
     private func decodeResponse<T: Decodable & Sendable>(_ data: Data) throws -> T {
@@ -1429,6 +1440,9 @@ actor MaiChatAuthClient {
         guard let (data, statusCode) = reply else { throw MaiChatAuthError.invalidServerResponse }
         if path == "auth/studio/maiim/roster" && statusCode == 404 { throw LegacyStudioEndpoint() }
         guard (200..<300).contains(statusCode) else {
+            if path == "auth/studio/maiim/history" {
+                studioLog.error("history_http failed status=\(statusCode)")
+            }
             let serverError = try? JSONDecoder().decode(MaiChatAuthServerError.self, from: data)
             if statusCode == 401,
                serverError?.code == "SESSION_REPLACED" ||
@@ -1484,6 +1498,10 @@ actor MaiChatAuthClient {
                     }
                 }
                 if response.transportCode != 0 {
+                    if url.hasSuffix("/auth/studio/maiim/history") {
+                        let code = response.transportCode
+                        studioLog.error("history_transport failed code=\(code)")
+                    }
                     continuation.resume(throwing: Self.transportError(response.transportCode))
                     return
                 }

@@ -3,7 +3,7 @@
 'use strict';
 const logs=require('./maiim-diagnostics');
 const {randomUUID,createHash}=require('node:crypto');
-const {paragraph,publicHistory}=require('./studio-public');
+const {paragraph,claimsChange,publicHistory}=require('./studio-public');
 const {matchesStudio}=require('./maiim-conversation');
 const {installDelivery,deliveryQueue}=require('./maiim-delivery');
 const key=value=>typeof value==='string' && /^[A-Za-z0-9_:@.-]{1,96}$/.test(value) &&
@@ -57,6 +57,7 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory,diagnostic
     CREATE TABLE IF NOT EXISTS studio_files(
       id TEXT PRIMARY KEY, owner TEXT NOT NULL,
       source TEXT NOT NULL, metadata TEXT NOT NULL, bytes INTEGER NOT NULL, expires INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS studio_files_expiry ON studio_files(expires);
     CREATE INDEX IF NOT EXISTS studio_files_owner ON studio_files(owner,expires);
   `);
   // An updated login never inherits an earlier installation's command queue.
@@ -117,7 +118,7 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory,diagnostic
           !who.history_sources?.some(d=>d.device_id===device && d.grant_id===grant && d.im_user_id===sender))
         continue;
       const part=paragraph(frame,key);
-      if (part && history.append({account:who.account,device,grant_id:grant,sender},frame,part,
+      if (part && !part.change && history.append({account:who.account,device,grant_id:grant,sender},frame,part,
           JSON.stringify(JSON.parse(row.payload),wireOrder),row.created,row.receipt)) moved.run(row.receipt);
     }
   });
@@ -142,17 +143,30 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory,diagnostic
     const {attachment,file_id:fileId,target_grant:expected}=body;
     const prior=mail.get(owner,stream(device),frame.id);
     const payload=JSON.stringify({sender,frame,attachment,file_id:fileId,source_grant:who.grant_id},wireOrder);
-    if (frame.replyTo?.startsWith('desktop-')) {
+    const desktop=frame.replyTo?.startsWith('desktop-');
+    // File cards share the desktop history writer, including the no-replay
+    // receipt. Only cards attached to a real owner input also enter live mail.
+    if (desktop || claimsChange(frame)) {
+      const part=paragraph(frame,key,!desktop);
+      if (!part || (!desktop && !part.change)) return invalid();
       const source=destination(who,device);
       if (!who.grant_id || source?.grant_id!==who.grant_id || source.im_user_id!==sender || who.expires<=now())
         return reject('source_grant_changed',forbidden());
+      if (!desktop && !history.hasInput(who,frame)) return forbidden();
       if (expected!==undefined) return reject('unexpected_target_grant',conflict());
       if (prior) return JSON.stringify(JSON.parse(prior.payload),wireOrder)===payload ?
         ok({id:prior.receipt}):reject('pending_id_conflict',conflict());
       const ticket=randomUUID();
-      const id=history.append(who,frame,paragraph(frame,key),payload,now(),ticket,event);
+      const id=history.append(who,frame,part,payload,now(),ticket,event);
       if (!id) return conflict();
       event.reason=id===ticket?'history_saved':'history_replay';
+      if (part.change && id===ticket) {
+        if (!desktop) queue.publish({account:owner,viewer:'owner',room:stream(device),message:frame.id,
+          payload,receipt:ticket,expires:Math.min(who.expires,now()+3600000)});
+        if (part.state==='completed')
+          details.capture(owner,{device,grant:who.grant_id,session:frame.from.session,turn:frame.replyTo,item:part.item});
+      }
+      if (!desktop) return ok({id});
       // A desktop reply only has an account history row. Reserve a separate
       // opaque wake-up, never a second owner delivery or executable frame.
       const ready=id===ticket && history.takeDesktopFinal(who,frame);
@@ -216,7 +230,7 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory,diagnostic
       const after=b.after??0;
       if (!Number.isSafeInteger(after) || after<0) return invalid();
       if (after===0) adopt.immediate(who);
-      return ok(history.read(who,after,b.chat_version===1));
+      return ok(history.read(who,after,b.chat_version===1,b.recent_desktop===true));
     }
     if (op==='detail') return details.read(who,b,headers);
     if (op==='detail-reply') return details.reply(who,b);
@@ -324,18 +338,22 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory,diagnostic
         const row=history.file(owner,b.file_id);
         if (!storage || !file || !row || !history.readable(who,row)) return forbidden();
         let url;
-        try { url=await storage.read(account,file.id); } catch { return unavailable(); }
+        try { url=await storage.read(account,file.id,Math.min(file.expires,row.expires)); } catch { return unavailable(); }
         const fresh=await authorize(headers);
         if (fresh?.account!==account || fresh.receiver!==receiver || fresh.expires<=now() ||
-            row.expires<=now() || !history.readable(fresh,row)) return forbidden();
+            file.expires<=now() || row.expires<=now() || !history.readable(fresh,row)) return forbidden();
         return ok({attachment:JSON.parse(file.metadata),read_url:url});
       }
       const use=fileUse.get(b.file_id);
       if (!file || !use || use.account_id!==owner || use.expires<=now() || !visible(who,use,JSON.parse(use.payload))) return forbidden();
       if (use.viewer!==address.viewer && !db.prepare('SELECT 1 FROM maiim_copies WHERE receipt=? AND receiver=?')
           .get(use.receipt,receiver)) return forbidden();
-      try { return ok({attachment:JSON.parse(file.metadata),read_url:await storage.read(account,file.id)}); }
-      catch { return unavailable(); }
+      const deadline=Math.min(file.expires,use.expires);
+      try {
+        const url=await storage.read(account,file.id,deadline);
+        if (deadline<=now()) return forbidden();
+        return ok({attachment:JSON.parse(file.metadata),read_url:url});
+      } catch { return unavailable(); }
     }
     if (op!=='send') return json(404,{error:'Not found'});
     const {frame,attachment,file_id:fileId}=b;

@@ -193,6 +193,53 @@ test('reconnect recovers pending and deferred inputs, directory requests and on-
   assert.equal((await read).output,'fixture');
 });
 
+// A missing snapshot during archive is recoverable. A later explicit read
+// returns the raw source (including literal +/-) without another model turn.
+test('desktop file card on the workstation stream can retry a missed archive',async t=>{
+  const {host,live,owner}=await fixture(t);
+  const {request,take}=await connect(t,live,host.im.token);
+  const turn='desktop-12345678-1234-4111-8123-123456789abc';
+  const id='d'.repeat(64),session='room';
+  const file={path:'src/new.txt',action:'add',additions:2,deletions:0};
+  const step={messageVersion:1,id,turnId:turn,sessionId:session,role:'assistant',active:false,seq:1,
+    parts:[{id,kind:'tool',tool:'fileChange',state:'completed',created:0,file}]};
+  const frame={ns:'maistudio.session',v:1,id:'step',kind:'progress',replyTo:turn,text:JSON.stringify(step),
+    from:{device:host.device_id,session},to:{device:'owner',session:'inbox'},
+    conversation:{ns:'mai.conversation',v:1,id,kind:'tool',sessionId:session,turnId:turn,state:'completed',seq:1}};
+  await request('send',{frame});
+  const poll=async()=>{
+    await take('studio.changed');
+    return (await request('poll',{detail_version:1})).detail_request;
+  };
+  const archive=await poll();
+  assert.equal(archive.item,id);
+  // Simulate a second file published while capture is in flight. A poll
+  // can consume its hint early. Completing the first must wake it again.
+  const second='e'.repeat(64);
+  const removed={path:'src/old.txt',action:'delete',additions:0,deletions:2};
+  const deleted={...step,id:second,seq:2,parts:[{...step.parts[0],id:second,file:removed}]};
+  await request('send',{frame:{...frame,id:'second',text:JSON.stringify(deleted),
+    conversation:{...frame.conversation,id:second,seq:2}}});
+  assert.equal(await poll(),undefined);
+  await request('detail-reply',{requestId:archive.requestId,detail:null});
+  const next=await poll();
+  assert.equal(next.item,second);
+  const previous={content:'old\ntext\n',truncated:false};
+  await request('detail-reply',{requestId:next.requestId,detail:previous});
+  const key={device:host.device_id,grant:host.im.grant_id,session,turn,item:id};
+  const waiting=owner('detail',key);
+  const query=await poll();
+  assert.notEqual(query.requestId,archive.requestId);
+  const detail={content:'+ literal\n- literal\n',truncated:false};
+  await request('detail-reply',{requestId:query.requestId,detail});
+  const expected={ok:true,...key,...detail};
+  assert.deepEqual(await waiting,expected);
+  const history=await owner('history',{chat_version:1});
+  assert.deepEqual(history.rows[0].detail,expected);
+  assert.deepEqual(history.rows[1].detail,{ok:true,...key,item:second,...previous});
+  assert.deepEqual((await owner('poll',{})).messages,[]);
+});
+
 test('workstation stream is not an account, refresh or owner-history connection',async t=>{
   const {live,host,phone}=await fixture(t);
   for (const token of [host.refresh_token,phone]) {

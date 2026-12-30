@@ -26,7 +26,8 @@ function studioStorageFromEnv(env,fetcher=fetch) {
   return {
     upload:(account,id,size)=>request('studio-put',{...object(account,id),expected_bytes:size}),
     verify:async(account,id,size)=>(await request('studio-verify',{...object(account,id),expected_bytes:size})).verified===true,
-    read:async(account,id)=>(await request('studio-read',object(account,id))).read_url
+    read:async(account,id,expires_at)=>(await request('studio-read',{...object(account,id),expires_at})).read_url,
+    remove:async(account,id)=>(await request('studio-delete',object(account,id))).deleted===true
   };
 }
 module.exports={signerRequest,studioStorageFromEnv};

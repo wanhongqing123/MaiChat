@@ -616,13 +616,23 @@ function start(env = process.env) {
   });
   const alerts=push && setInterval(()=>push.tick().catch(()=>{}),2000);
   alerts?.unref();
-  const maintenance = setInterval(() => service.cleanup(), 60_000);
+  // Storage I/O belongs to maintenance, never the request or delivery path.
+  let cleaning;
+  const cleanFiles = () => {
+    if (!service.cleanupChatFiles || cleaning) return;
+    cleaning = service.cleanupChatFiles().then(pending=>{
+      if (pending) process.stderr.write('MaiChat chat object cleanup pending: '+pending+'\n');
+    }).catch(()=>process.stderr.write('MaiChat chat object cleanup failed\n'))
+      .finally(()=>{ cleaning=undefined; });
+  };
+  cleanFiles();
+  const maintenance = setInterval(() => { service.cleanup(); cleanFiles(); }, 60_000);
   maintenance.unref();
   server.on('close', () => {
     clearInterval(maintenance);
     clearInterval(alerts);
     push?.close();
-    void server.drainSessions().then(()=>db.close());
+    void Promise.all([server.drainSessions(),cleaning]).then(()=>db.close());
   });
   server.listen(port, '127.0.0.1');
   return server;

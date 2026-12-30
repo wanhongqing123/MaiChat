@@ -169,7 +169,13 @@ int fixture() {
             else
                 reply({{"data", QJsonArray{old}}, {"nextCursor", "opaque"}});
         } else if (method == "turn/start") {
-            if (qEnvironmentVariableIsSet("MAICHAT_EXPECT_IMAGE") && !other) {
+            if (qEnvironmentVariableIsSet("MAICHAT_EXPECT_VOICE") && !other) {
+                const auto input = p["input"].toArray();
+                const auto audio = input.first().toObject();
+                if (input.size() != 1 || audio["type"] != "audio" ||
+                    audio["url"].toString() != "data:audio/mp4;base64," + qEnvironmentVariable("MAICHAT_EXPECT_VOICE"))
+                    return 92;
+            } else if (qEnvironmentVariableIsSet("MAICHAT_EXPECT_IMAGE") && !other) {
                 const auto input = p["input"].toArray();
                 const auto image = input.at(0).toObject();
                 const auto url = image["url"].toString();

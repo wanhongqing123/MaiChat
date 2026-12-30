@@ -22,6 +22,12 @@ static std::string studioCard(const std::string& peer, const std::string& sessio
         p.toolState == MaiConversationToolState::Declined ? "declined" :
         p.toolState == MaiConversationToolState::Completed ? "completed" : "unknown";
     J item = {{"id",p.id},{"type",p.toolName},{"tool",p.toolName},{"status",phase}};
+    if (p.file) {
+        const auto& file=*p.file;
+        item["file"]={{"path",file.path},{"action",file.action},
+                      {"additions",file.additions},{"deletions",file.deletions}};
+        if (file.oldPath) item["file"]["oldPath"]=*file.oldPath;
+    }
     if (p.durationMillis) item["durationMs"] = *p.durationMillis;
     if (p.exitCode) item["exitCode"] = *p.exitCode;
     return J{{"schema","multi-ai-code-tool-card"},{"version",1},{"scopeKey",scope},
@@ -32,6 +38,16 @@ static std::string studioCard(const std::string& peer, const std::string& sessio
              {"incomplete",false},{"sequence",snapshot.seq},{"item",std::move(item)}}.dump();
 }
 
+// Desktop history has no phone input. Only an already published FC1 tool
+// may use its desktop UUID as the detail turn; commands stay input-bound.
+static bool desktopTurn(const std::string& id) {
+    if (id.size()!=44 || id.compare(0,8,"desktop-")!=0) return false;
+    for (std::size_t i=8;i<id.size();++i) {
+        const bool dash=i==16 || i==21 || i==26 || i==31;
+        if (dash ? id[i]!='-' : !std::strchr("0123456789abcdef",id[i])) return false;
+    }
+    return true;
+}
 } // namespace
 
 extern "C" char* mai_studio_merge(const char* peer, const char* session, const char* input,
@@ -46,6 +62,8 @@ extern "C" char* mai_studio_merge(const char* peer, const char* session, const c
         const auto& p = step->message.parts.front();
         const auto& id = step->message.id;
         if (p.id != id || id.size() > 96) return nullptr;
+        if (step->message.turnId.rfind("desktop-",0)==0 &&
+            (!p.file || !desktopTurn(step->message.turnId))) return nullptr;
         std::string card;
         if (p.kind == MaiConversationPartKind::Tool) {
             using State = MaiConversationToolState;
@@ -108,25 +126,37 @@ extern "C" char* mai_studio_command_card(const char* summary, const char* device
                                          const char* session, const char* turn, const char* item,
                                          const char* reply) {
     if (!summary || !reply || !device || !*device || !grant || !*grant || !session || !*session ||
-        !turn || !*turn || !item || std::strlen(item) != 64 || std::strlen(reply) > 32768 ||
-        std::strspn(item, "0123456789abcdef") != 64 || std::strncmp(turn, "desktop-", 8) == 0)
+        !turn || !*turn || !item || std::strlen(item) != 64 || std::strlen(reply) > 1024*1024 ||
+        std::strspn(item, "0123456789abcdef") != 64)
         return nullptr;
     try {
         auto card = J::parse(summary);
         const auto data = J::parse(reply);
-        if (card.at("schema") != "multi-ai-code-tool-card" || card.at("toolType") != "commandExecution" ||
+        if (card.at("schema") != "multi-ai-code-tool-card" || card.at("version") != 1 ||
             card.at("sourceSessionId") != session || card.at("turnId") != turn || card.at("itemId") != item ||
             card.at("item").at("id") != item || card.at("completed") != true || data.at("ok") != true ||
             data.at("device") != device || data.at("grant") != grant || data.at("session") != session ||
-            data.at("turn") != turn || data.at("item") != item || !data.at("command").is_string() ||
-            !data.at("output").is_string() || !data.at("truncated").is_boolean()) return nullptr;
-        const auto& command = data.at("command").get_ref<const std::string&>();
-        if (command.find_first_not_of(" \t\r\n") == std::string::npos) return nullptr;
-        // The persisted card uses ordinary IM fields. Never merge arbitrary
-        // transport properties, change its identity, or invent another step.
-        card["item"]["command"] = command;
-        card["output"] = data.at("output");
-        card["truncated"] = card["outputTruncated"] = card["incomplete"] = data.at("truncated");
+            data.at("turn") != turn || data.at("item") != item || !data.at("truncated").is_boolean()) return nullptr;
+        // Project only typed fields from the authenticated response, never
+        // replace public metadata, the card identity or its terminal state.
+        auto& record=card["item"];
+        if (card.at("toolType")=="fileChange") {
+            if (record.at("type")!="fileChange" || !record.at("file").is_object() ||
+                (std::strncmp(turn,"desktop-",8)==0 && !desktopTurn(turn)) ||
+                data.contains("command") || data.contains("output") || !data.at("content").is_string() ||
+                data.at("content").get_ref<const std::string&>().find('\0')!=std::string::npos) return nullptr;
+            record["content"]=data.at("content");
+            record["truncated"]=data.at("truncated");
+        } else {
+            if (card.at("toolType")!="commandExecution" || std::strncmp(turn,"desktop-",8)==0 ||
+                std::strlen(reply)>32768 || data.contains("content") || !data.at("command").is_string() ||
+                !data.at("output").is_string()) return nullptr;
+            const auto& command=data.at("command").get_ref<const std::string&>();
+            if (command.find_first_not_of(" \t\r\n")==std::string::npos) return nullptr;
+            record["command"]=command;
+            card["output"]=data.at("output");
+            card["truncated"]=card["outputTruncated"]=card["incomplete"]=data.at("truncated");
+        }
         auto bytes = card.dump();
         auto* copy = new char[bytes.size()+1];
         std::memcpy(copy,bytes.c_str(),bytes.size()+1);

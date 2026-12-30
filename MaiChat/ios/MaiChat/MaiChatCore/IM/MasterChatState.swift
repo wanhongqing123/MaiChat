@@ -1189,12 +1189,9 @@ public struct RemoteIMFileAttachment: Codable, Equatable, Sendable {
     }
 }
 
-public enum RemoteIMGitDiffDisplayPolicy {
-    public static func isGitDiff(_ attachment: RemoteIMFileAttachment) -> Bool {
-        attachment.mimeType.lowercased().contains("html") &&
-            expectedSHA256(fileName: attachment.fileName) != nil
-    }
-
+/// Older HTML attachments embed their digest in the filename. This is
+/// integrity metadata only and never selects a renderer or a detail route.
+public enum RemoteIMAttachmentIntegrity {
     public static func expectedSHA256(fileName: String) -> String? {
         let lower = fileName.lowercased()
         guard lower.hasPrefix("remote-im-diff-"), lower.hasSuffix(".html") else { return nil }
@@ -1285,6 +1282,69 @@ public struct ToolCallDisplayFields: Equatable, Sendable {
     }
 }
 
+/// A projection of the native FC1 card. Paths are labels, never file URLs.
+public struct RemoteIMFileChange: Equatable, Sendable {
+    public struct File: Decodable, Equatable, Sendable {
+        public enum Action: String, Decodable, Sendable { case add, update, delete, rename }
+        public let path: String
+        public let action: Action
+        public let additions, deletions: Int
+        public let oldPath: String?
+    }
+    public let file: File
+    public let content: String?
+    public let truncated: Bool
+    public let succeeded: Bool
+
+    public struct Line: Sendable {
+        public enum Kind: Sendable { case neutral, addition, deletion, header }
+        public let number: Int?
+        public let text: Substring
+        public let kind: Kind
+    }
+
+    // Only interpret +/- inside a hunk. Raw new and deleted files may
+    // themselves contain patch syntax, tabs, blank lines or Markdown.
+    public func lines() -> [Line] {
+        guard let content, !content.isEmpty else { return [] }
+        var rows = content.split(omittingEmptySubsequences:false,whereSeparator:{ $0.isNewline })
+        if rows.last?.isEmpty == true { rows.removeLast() }
+        if file.action == .add || file.action == .delete {
+            return rows.enumerated().map { Line(number:$0.offset+1,text:$0.element,kind:.neutral) }
+        }
+        var old = 0, new = 0, inHunk = false
+        func start(_ token: Substring, sign: Character) -> Int? {
+            guard token.first == sign, let value = Int(token.dropFirst().prefix { $0 != "," }),
+                  value >= 0, value <= Int.max - rows.count else { return nil }
+            return value
+        }
+        return rows.map { row in
+            if row.hasPrefix("@@ ") {
+                let fields = row.split(separator:" ",maxSplits:3)
+                inHunk = false
+                if fields.count == 4, fields[3].hasPrefix("@@"),
+                   let a = start(fields[1],sign:"-"), let b = start(fields[2],sign:"+") {
+                    old = a; new = b; inHunk = true
+                }
+                return Line(number:nil,text:row,kind:.header)
+            }
+            guard inHunk else { return Line(number:nil,text:row,kind:.header) }
+            switch row.first {
+            case "-":
+                defer { old += 1 }
+                return Line(number:old,text:row,kind:.deletion)
+            case "+":
+                defer { new += 1 }
+                return Line(number:new,text:row,kind:.addition)
+            case " ":
+                defer { old += 1; new += 1 }
+                return Line(number:new,text:row,kind:.neutral)
+            default: return Line(number:nil,text:row,kind:.header)
+            }
+        }
+    }
+}
+
 public struct RemoteIMToolCard: Equatable, Sendable {
     public let canonicalJSON: String
     public let cardKey: String
@@ -1302,6 +1362,7 @@ public struct RemoteIMToolCard: Equatable, Sendable {
     public let phase: String
     public let output: String
     public let command: String?
+    public let fileChange: RemoteIMFileChange?
     public let displayFields: ToolCallDisplayFields
     public let running: Bool
     public let failed: Bool
@@ -1334,6 +1395,10 @@ public struct RemoteIMToolCard: Equatable, Sendable {
         phase = value.phase
         output = value.output
         command = value.item?.command
+        if value.toolType == "fileChange", let item = value.item, let file = item.file {
+            fileChange = RemoteIMFileChange(file:file,content:item.content,truncated:item.truncated == true,
+                succeeded:value.phase == "completed" && value.completed && !value.failed)
+        } else { fileChange = nil }
         displayFields = ToolCallDisplayFields(canonicalCardJSON: canonicalJSON)
         running = value.running
         failed = value.failed
@@ -1368,11 +1433,17 @@ public struct RemoteIMToolCard: Equatable, Sendable {
         struct Item: Decodable {
             let command: String?
             let tool: String?
-            private enum CodingKeys: String, CodingKey { case command, tool }
+            let file: RemoteIMFileChange.File?
+            let content: String?
+            let truncated: Bool?
+            private enum CodingKeys: String, CodingKey { case command, tool, file, content, truncated }
             init(from decoder: Decoder) throws {
                 let container = try decoder.container(keyedBy: CodingKeys.self)
                 command = try? container.decode(String.self, forKey: .command)
                 tool = try? container.decode(String.self, forKey: .tool)
+                file = try? container.decode(RemoteIMFileChange.File.self, forKey: .file)
+                content = try? container.decode(String.self, forKey: .content)
+                truncated = try? container.decode(Bool.self, forKey: .truncated)
             }
         }
     }
@@ -1404,18 +1475,27 @@ public enum RemoteIMToolTimelineItem: Identifiable, Equatable, Sendable {
     }
 }
 
-/// 只投影已有顺序，既不合并消息模型，也不保存展开状态或改变未读数。
-public enum RemoteIMToolTimelineProjection {
-    /// 按时间倒序接收消息。分页与渲染共用同一分组键，展开状态不改变边界。
-    public struct PageCounter {
-        public private(set) var count = 0
+/// 普通 IM、工作站和创作中心共用一个阅读窗口。每页按显示行计数，
+/// 网络包大小和本地游标由数据源管理。惰性序列只转换这一页和边界记录。
+public struct ConversationHistoryWindow: Sendable, Equatable {
+    public static let pageSize = 20
+    public private(set) var limit: Int
+
+    public init(limit: Int = Self.pageSize) { self.limit = limit }
+
+    public mutating func extend(by count: Int = Self.pageSize) {
+        limit += count
+    }
+
+    /// 相邻的同组工具共享一行。普通消息没有分组，始终独占一行。
+    fileprivate struct Counter {
+        private(set) var count = 0
         private var newerGroup: [String?]?
-        private let limit: Int
+        let limit: Int
 
-        public init(limit: Int) { self.limit = limit }
+        init(limit: Int) { self.limit = limit }
 
-        public mutating func includeOlder(_ message: RemoteIMMessage) -> Bool {
-            let key = groupingIdentity(message)
+        mutating func include(_ key: [String?]?) -> Bool {
             if key == nil || key != newerGroup {
                 guard count < limit else { return false }
                 count += 1
@@ -1425,17 +1505,74 @@ public enum RemoteIMToolTimelineProjection {
         }
     }
 
-    /// 返回显示行数对应的原始记录数，保留整组用于详情、引用和稳定游标。
+    // 只求页边界时不分配消息数组。记录数与显示行数分别用于取游标和补齐短页。
+    public func measure<Rows: BidirectionalCollection>(_ rows: Rows,
+        grouping: (Rows.Element) -> [String?]?, visit: (Rows.Element) -> Void = { _ in }
+    ) -> (records: Int, lines: Int) {
+        var counter = Counter(limit: limit)
+        var records = 0
+        for row in rows.reversed() {
+            guard counter.include(grouping(row)) else { break }
+            visit(row)
+            records += 1
+        }
+        return (records, counter.count)
+    }
+
+    public func page<Rows: BidirectionalCollection>(_ rows: Rows,
+        grouping: (Rows.Element) -> [String?]? = { _ in nil }
+    ) -> [Rows.Element] {
+        var result = [Rows.Element]()
+        _ = measure(rows, grouping: grouping) { result.append($0) }
+        result.reverse()
+        return result
+    }
+
+    // 阅读期间，后到的记录不能挤走窗口首行。按离开底部时的末条消息分页，
+    // 新消息仍追加在下方。只在当前数据中按 ID 定位，不保留被撤回或过期的行。
+    public func imPage<Rows: BidirectionalCollection>(_ rows: Rows, readingThrough tail: UUID?,
+        id: KeyPath<Rows.Element, UUID>, message: @escaping (Rows.Element) -> RemoteIMMessage
+    ) -> [RemoteIMMessage] {
+        guard let tail, rows.last?[keyPath: id] != tail,
+              let boundary = rows.lastIndex(where: { $0[keyPath: id] == tail }) else {
+            return imPage(rows.lazy.map(message))
+        }
+        var page = imPage(rows[...boundary].lazy.map(message))
+        // 一次补拉可能带来数千条。阅读时最多额外挂一页，滚回底部后
+        // 由同一窗口恢复最新页。按显示行计数，不能从中间截断工具组。
+        var extra = Counter(limit: Self.pageSize)
+        for value in rows[rows.index(after: boundary)...] {
+            let next = message(value)
+            guard extra.include(RemoteIMToolTimelineProjection.groupingIdentity(next)) else { break }
+            page.append(next)
+        }
+        return page
+    }
+
+    public func imPage<Rows: BidirectionalCollection>(_ rows: Rows) -> [RemoteIMMessage]
+        where Rows.Element == RemoteIMMessage {
+        page(rows, grouping: RemoteIMToolTimelineProjection.groupingIdentity)
+    }
+}
+
+/// 只投影已有顺序，既不合并消息模型，也不保存展开状态或改变未读数。
+public enum RemoteIMToolTimelineProjection {
+    /// 数据库流式读取和内存窗口使用同一个计数器，展开状态不改变边界。
+    public struct PageCounter {
+        private var counter: ConversationHistoryWindow.Counter
+        public var count: Int { counter.count }
+
+        public init(limit: Int) { counter = .init(limit: limit) }
+
+        public mutating func includeOlder(_ message: RemoteIMMessage) -> Bool {
+            counter.include(groupingIdentity(message))
+        }
+    }
+
     public static func suffixSize<Rows: BidirectionalCollection>(_ messages: Rows, limit: Int) -> Int
         where Rows.Element == RemoteIMMessage {
         if messages.count <= limit { return messages.count }
-        var counter = PageCounter(limit: limit)
-        var size = 0
-        for message in messages.reversed() {
-            guard counter.includeOlder(message) else { break }
-            size += 1
-        }
-        return size
+        return ConversationHistoryWindow(limit: limit).measure(messages, grouping: groupingIdentity).records
     }
 
     public static func rowCount(_ messages: ArraySlice<RemoteIMMessage>) -> Int {
@@ -1474,8 +1611,8 @@ public enum RemoteIMToolTimelineProjection {
         return result
     }
 
-    private static func groupingIdentity(_ message: RemoteIMMessage) -> [String?]? {
-        guard let card = message.toolCard, message.groupID == nil,
+    fileprivate static func groupingIdentity(_ message: RemoteIMMessage) -> [String?]? {
+        guard let card = message.toolCard, card.fileChange == nil, message.groupID == nil,
               message.voiceAttachment == nil, message.imageAttachment == nil,
               message.fileAttachment == nil, message.videoAttachment == nil,
               message.approvalRequest == nil, message.approvalDecision == nil,

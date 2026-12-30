@@ -1,4 +1,5 @@
 #include "agent/AgentController.h"
+#include "connector/HostCodexPage.h"
 #include "connector/HostCodexSource.h"
 #include "connector/HostCodexTools.h"
 #include "MaiSessionSchedule.h"
@@ -180,13 +181,16 @@ void sharedConnectorOverWss() {
     auto local = session->port(MaiConversationSession::Access::Local);
     MaiConversationBinding binding;
     int inputs = 0, answers = 0, finished = 0, remoteReplies = 0;
-    bool localImage = false, liveImage = false;
+    const bool voice = config["voice"].toBool();
+    const auto mediaKind = voice ? QStringLiteral("audio") : QStringLiteral("image");
+    bool localMedia = false, liveMedia = false;
     bool premature = false;
     local->open(binding.activate(session->identity()), [&](const MaiConversationEvent& event) {
         if (auto* message = std::get_if<MaiConversationMessage>(&event.body)) {
             if (message->role == MaiConversationRole::User) {
                 const auto& image = message->parts.back();
-                localImage = image.kind == MaiConversationPartKind::Image && !image.attachmentId.empty() &&
+                localMedia = voice ? image.text == QStringLiteral("[语音]").toStdString() :
+                             image.kind == MaiConversationPartKind::Image && !image.attachmentId.empty() &&
                              image.attachmentId.find("data:") == std::string::npos;
             }
             inputs += message->role == MaiConversationRole::User;
@@ -244,7 +248,7 @@ void sharedConnectorOverWss() {
             const auto row = message.toObject();
             if (row["role"] == "user")
                 for (const auto& part : row["parts"].toArray())
-                    liveImage |= part.toObject()["kind"] == "image" &&
+                    liveMedia |= part.toObject()["kind"] == mediaKind &&
                                  part.toObject()["attachment_id"] == config["attachment"];
             if (row["role"] != "assistant") continue;
             for (auto part : row["parts"].toArray()) {
@@ -255,9 +259,17 @@ void sharedConnectorOverWss() {
             }
         }
     });
+    // Two separate installations must not race on a shared session-local.sqlite.
+    // Each channel resolves its AppLocalDataLocation while connecting.
+    const auto application = QCoreApplication::applicationName();
+    const auto restore = qScopeGuard([&] { QCoreApplication::setApplicationName(application); });
+    QCoreApplication::setApplicationName(application + "-host");
     owner.start();
+    QTRY_VERIFY_WITH_TIMEOUT(connected, 10000);
+    QCoreApplication::setApplicationName(application + "-phone");
     phone.start();
     QTRY_VERIFY_WITH_TIMEOUT(connected && registered, 10000);
+    QCoreApplication::setApplicationName(application);
     const auto id = sync.shareConversation(session, "Owned");
     QVERIFY(!id.isEmpty());
     QTRY_VERIFY_WITH_TIMEOUT(!sync.remoteDevices().isEmpty() && viewer.remoteSessions().size() == 1, 10000);
@@ -342,10 +354,14 @@ void sharedConnectorOverWss() {
     QVERIFY(!premature);
     viewer.sendRemoteCommand(room, {{"action", "permission"}, {"requestId", approvalId},
                                     {"id", ticket}, {"decision", "approved"}}, accepted);
-    QTRY_VERIFY_WITH_TIMEOUT(results[approvalId].toObject()["ok"].toBool() && published && finished == 1, 10000);
+    // Report which boundary is missing (transport ACK, local turn or remote publication).
+    QTRY_VERIFY_WITH_TIMEOUT(results[approvalId].toObject()["ok"].toBool(), 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(finished, 1, 10000);
+    QTRY_VERIFY2_WITH_TIMEOUT(published, qPrintable(QString("chunks=%1 replies=%2 premature=%3")
+        .arg(chunks).arg(remoteReplies).arg(premature)), 10000);
     QCOMPARE(inputs, 1);
-    QVERIFY(liveImage);
-    QVERIFY(localImage);
+    QVERIFY(liveMedia);
+    QVERIFY(localMedia);
     QCOMPARE(answers, 1);
     QCOMPARE(remoteReplies, 1);
     if (config["doc"].isString()) QVERIFY(chunks > 1);
@@ -365,11 +381,11 @@ void sharedConnectorOverWss() {
             const bool document = config["doc"].isString();
             original = parts.size() == index + 1 + int(document) &&
                        (imageOnly || parts.first().toObject()["text"] == "test input") &&
-                       parts.at(index).toObject()["kind"] == "image" &&
+                       parts.at(index).toObject()["kind"] == mediaKind &&
                        parts.at(index).toObject()["attachment_id"] == config["attachment"] &&
                        (!document || parts.last().toObject()["attachment_id"] == config["doc"]);
         }
-        history = complete && original && error.isEmpty() && !bytes.contains("data:image") &&
+        history = complete && original && error.isEmpty() && !bytes.contains("data:image") && !bytes.contains("data:audio") &&
                   !bytes.contains(".maichat/session-attachments/") && page["messages"].toArray().size() == 2;
     });
     QTRY_VERIFY_WITH_TIMEOUT(history, 10000);
@@ -1272,7 +1288,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         // Count network rows separately so a replay cannot pass as local history.
         const auto viewerPath = fixture.database.filePath("viewer.sqlite").toStdString();
         int sentRows = 0;
-        QSet<QString> listed;
+        QHash<QString, QString> listed;
         QString friendTarget;
         QJsonObject friendResponse;
         DesktopSessionSyncCoordinator::Completion firstDirectory;
@@ -1288,8 +1304,10 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
                 }
                 if (path == "session-sync/presence") {
                     listed.clear();
-                    for (const auto& row : body.value("sessions").toArray())
-                        listed.insert(row.toObject().value("id").toString());
+                    for (const auto& row : body.value("sessions").toArray()) {
+                        const auto item = row.toObject();
+                        listed.insert(item["id"].toString(), item["title"].toString());
+                    }
                     if (holdDirectory && !listed.isEmpty()) {
                         holdDirectory = false;
                         firstDirectory = std::move(completion);
@@ -1378,11 +1396,27 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             sync.setConversationOwner({"other-account", "owned-owner"}, [] { return true; });
             QVERIFY(sync.shareConversation(session, "other").isEmpty());
             sync.setConversationOwner({"owned-account", "owned-owner"}, [&] { return sameOwner.load(); });
-            const auto shared = sync.shareConversation(session, "Project");
+            const auto shared = sync.shareConversation(session, "whq-u3player-trial");
             QVERIFY(shared.startsWith("hcx_") && shared != "host-thread");
             QVERIFY(!host.releaseIdleThread("host-thread"));
             QTRY_VERIFY(listed.contains(shared) && listed.contains(id));
             QCOMPARE(listed.size(), 2);
+            // Check the directory sent to remote devices, including updates to the same room.
+            QCOMPARE(listed.value(shared), QStringLiteral("Codex · whq-u3player-trial"));
+            const auto renamed = QStringLiteral("whq-u3player_pcwebtest") + QChar(0x01) + QChar(0x80);
+            QCOMPARE(sync.shareConversation(session, renamed), shared);
+            QTRY_COMPARE(listed.value(shared), QStringLiteral("Codex · whq-u3player_pcwebtest"));
+            // Feed the published title back through the viewer's prefix removal and list model.
+            HostCodexPage viewer("owned-viewer");
+            const QJsonObject device{{"device_slot", "windows"}, {"device_id", "pc"}, {"online", true}};
+            auto row = device;
+            row["id"] = shared;
+            row["title"] = listed.value(shared);
+            viewer.setRemoteDevices({device});
+            viewer.setRemoteSessions({row});
+            const auto* entries = viewer.findChild<QListWidget*>("agentSessionEntries");
+            QVERIFY(entries);
+            QCOMPARE(entries->findItems("whq-u3player_pcwebtest", Qt::MatchExactly).size(), 1);
             QTRY_VERIFY(rooms.contains(shared));
             QVERIFY(messages.isEmpty());
             QCOMPARE(localPages, 0);

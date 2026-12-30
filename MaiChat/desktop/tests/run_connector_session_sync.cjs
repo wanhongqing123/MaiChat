@@ -12,7 +12,7 @@ const { attachWebSocket } = require('../../../services/auth/session-sync-server'
 const { openSessionSyncStore } = require('../../../services/auth/session-sync-store')
 const { createSessionSyncService } = require('../../../services/auth/session-sync-service')
 
-async function run(imageOnly, mixed = false) {
+async function run(imageOnly, mixed = false, voice = false) {
   const sameAccountOnly = process.argv[3] === '--same-account'
   if (process.argv.length !== (sameAccountOnly ? 4 : 3)) throw new Error('Expected bin directory [--same-account]')
   const bin = path.resolve(process.argv[2])
@@ -40,7 +40,11 @@ async function run(imageOnly, mixed = false) {
     // Simulate an already uploaded phone PNG. Only the host may redeem the
     // reference and the signed read must not carry the account credential.
     const attachment = randomUUID()
+    // One second of synthetic silence, AAC mono 16 kHz in the iOS M4A container.
+    const audio = Buffer.from("AAAAHGZ0eXBNNEEgAAACAE00QSBpc29taXNvMgAAAAhmcmVlAAAAXW1kYXTeAgBMYXZjNjIuMjguMTAwAAIwQA4BGCAHARggBwEYIAcBGCAHARggBwEYIAcBGCAHARggBwEYIAcBGCAHARggBwEYIAcBGCAHARggBwEYIAcBGCAHAAADP21vb3YAAABsbXZoZAAAAAAAAAAAAAAAAAAAA+gAAAPoAAEAAAEAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAJpdHJhawAAAFx0a2hkAAAAAwAAAAAAAAAAAAAAAQAAAAAAAAPoAAAAAAAAAAAAAAABAQAAAAABAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAJGVkdHMAAAAcZWxzdAAAAAAAAAABAAAD6AAABAAAAQAAAAAB4W1kaWEAAAAgbWRoZAAAAAAAAAAAAAAAAAAAPoAAAEKAVcQAAAAAAC1oZGxyAAAAAAAAAABzb3VuAAAAAAAAAAAAAAAAU291bmRIYW5kbGVyAAAAAYxtaW5mAAAAEHNtaGQAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAVBzdGJsAAAAanN0c2QAAAAAAAAAAQAAAFptcDRhAAAAAAAAAAEAAAAAAAAAAAABABAAAAAAPoAAAAAAADZlc2RzAAAAAAOAgIAlAAEABICAgBdAFQAAAAAAfQAAAAJ/BYCAgAUUCFblAAaAgIABAgAAACBzdHRzAAAAAAAAAAIAAAAQAAAEAAAAAAEAAAKAAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAARAAAAAQAAAFhzdHN6AAAAAAAAAAAAAAARAAAAFQAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAUc3RjbwAAAAAAAAABAAAALAAAABpzZ3BkAQAAAHJvbGwAAAACAAAAAf//AAAAHHNiZ3AAAAAAcm9sbAAAAAEAAAARAAAAAQAAAGJ1ZHRhAAAAWm1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAG1kaXJhcHBsAAAAAAAAAAAAAAAALWlsc3QAAAAlqXRvbwAAAB1kYXRhAAAAAQAAAABMYXZmNjIuMTIuMTAw", "base64")
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+    const media = voice ? audio : png
+    const mime = voice ? 'audio/mp4' : 'image/png'
     const doc = randomUUID()
     const file = Buffer.from('owned-document')
     let reads = 0
@@ -55,7 +59,7 @@ async function run(imageOnly, mixed = false) {
             name: 'notes.md', content_type: 'application/octet-stream', media_type: 'file', size_bytes: file.length,
             read_expires_in: 60, read_url: 'https://127.0.0.1:' + server.address().port + '/file?signature=test' }))
           return res.end(JSON.stringify({ attachment_id: attachment, room_key: room.slot + ':' + room.session_id,
-            name: 'phone.png', content_type: 'image/png', media_type: 'image', size_bytes: png.length,
+            name: voice ? 'AA012345-codex-voice-12345678-0000-4000-8000-0123456789AB.m4a' : 'phone.png', content_type: mime, media_type: voice ? 'audio' : 'image', size_bytes: media.length,
             read_expires_in: 60, read_url: 'https://127.0.0.1:' + server.address().port + '/image?signature=test' }))
         }
       } else if (req.url === '/file?signature=test' && !req.headers.authorization) {
@@ -64,8 +68,8 @@ async function run(imageOnly, mixed = false) {
         return res.end(file)
       } else if (req.url === '/image?signature=test' && !req.headers.authorization) {
         ++reads
-        res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': png.length })
-        return res.end(png)
+        res.writeHead(200, { 'Content-Type': mime, 'Content-Length': media.length })
+        return res.end(media)
       }
       res.writeHead(404).end()
     })
@@ -95,11 +99,12 @@ async function run(imageOnly, mixed = false) {
     await once(server, 'listening')
     const url = 'wss://127.0.0.1:' + server.address().port + '/v1/session-sync/ws'
     const env = {
-      PATH: process.env.PATH, HOME: temp, USERPROFILE: temp, CODEX_HOME: temp,
+      PATH: process.env.PATH, HOME: temp, CFFIXED_USER_HOME: temp, USERPROFILE: temp, CODEX_HOME: temp,
       TMPDIR: temp, TMP: temp, TEMP: temp, NO_PROXY: 'localhost,127.0.0.1',
       QT_QPA_PLATFORM: 'offscreen', MAICHAT_CONNECTOR_WSS_TEST: '1', MAICHAT_EXPECT_IMAGE: '1',
       MAICHAT_CONNECTOR_TEST_FIXTURE: executable('host_codex_connector_test')
     }
+    if (voice) env.MAICHAT_EXPECT_VOICE = audio.toString('base64')
     if (mixed) env.MAICHAT_EXPECT_DOCUMENT = '1'
     if (imageOnly) env.MAICHAT_EXPECT_IMAGE_ONLY = '1'
     if (win) Object.assign(env, {
@@ -109,7 +114,7 @@ async function run(imageOnly, mixed = false) {
       ['originalDynamicCallThroughSharedTools:sync-connector-wss'],
       { cwd: temp, env, stdio: ['pipe', 'inherit', 'inherit'], windowsHide: true, timeout: 90000 })
     const done = once(child, 'close')
-    child.stdin.end(JSON.stringify({ url, owner, phone, visitor, sameAccountOnly, attachment, imageOnly, doc: mixed ? doc : null, ca: cert.toString('base64') }) + '\n')
+    child.stdin.end(JSON.stringify({ url, owner, phone, visitor, sameAccountOnly, attachment, imageOnly, voice, doc: mixed ? doc : null, ca: cert.toString('base64') }) + '\n')
     const [code] = await done
     if (code !== 0) throw new Error('Connector WSS test failed')
     if (sameAccountOnly && !references) throw new Error('Expected compact sender confirmation')
@@ -121,4 +126,4 @@ async function run(imageOnly, mixed = false) {
   }
 }
 
-run(false).then(() => run(true)).then(() => run(false, true)).catch(error => { console.error(error.message); process.exitCode = 1 })
+run(true, false, true).then(() => run(false)).then(() => run(true)).then(() => run(false, true)).catch(error => { console.error(error.message); process.exitCode = 1 })

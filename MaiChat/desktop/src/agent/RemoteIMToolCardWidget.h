@@ -45,6 +45,8 @@ protected:
 
 private:
     void refreshDetails();
+    void refreshFile();
+    QWidget* fileBody_ = nullptr;
     void refreshSummary();
     void applyPresentation(const ConversationToolPresentation& presentation);
     void populateRunDetails(bool materialize = false);

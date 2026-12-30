@@ -508,6 +508,179 @@ public class StudioInboxTest {
         return frame("a","s","envelope-" + seq,"progress",input.id,packet.toString());
     }
 
+    static JSONObject fileStep(String turn,String id,int seq,String path) throws Exception {
+        JSONObject packet=step("s",turn,id,seq,1,1,"unused");
+        JSONObject file=new JSONObject().put("action","update").put("path",path)
+            .put("additions",2).put("deletions",1);
+        packet.getJSONArray("parts").put(0,new JSONObject().put("kind","tool").put("id",id)
+            .put("created",0).put("tool","fileChange").put("state","completed").put("file",file));
+        return packet;
+    }
+
+    @Test public void phoneTurnKeepsFileAndChangeAcrossSplitJournals() throws Exception {
+        StudioInbox.Device device=journalDevice();
+        StudioInbox.Room room=device.room("s");
+        StudioFrame input=StudioFrame.input("a","s","edit and send",null);
+        inbox.project(device,new StudioStore.Entry(input,true,null,"sent",10),false);
+        String id="a".repeat(64);
+        event(device,input,"edit","progress",fileStep(input.id,id,1,"App/Login.swift").toString(),20,false);
+        StudioInbox.Turn saved=new StudioInbox.Turn(input);
+        saved.created=10;
+        StudioFrame file=StudioFrame.decode(frame("a","s","send","attachment",input.id,"Login.swift"),
+            new StudioFrame.Attachment("Login.swift","file",42),false);
+        StudioInbox.Shared share=new StudioInbox.Shared(file,null);
+        share.created=30;
+        saved.files.add(share);
+        room.history.add(saved);
+        java.util.List<StudioTimeline.Row> rows=StudioTimeline.rows(room);
+        assertEquals(3,rows.size());
+        assertEquals(StudioTimeline.Kind.STEP,rows.get(1).kind);
+        assertSame(share,rows.get(2).file);
+        room.find(input.id).files.add(share);
+        assertEquals(3,StudioTimeline.rows(room).size());
+        saved.response="done";
+        saved.answered=40;
+        rows=StudioTimeline.rows(room);
+        assertEquals(4,rows.size());
+        assertEquals(StudioTimeline.Kind.STEP,rows.get(1).kind);
+        assertEquals(StudioTimeline.Kind.FILE,rows.get(2).kind);
+        String key=input.id+"/"+id;
+        room.openFiles.add(key);
+        StudioTimeline.Row card=rows.get(1);
+        assertTrue(new StudioToolDetail(device,room,card.turn,card.steps.get(0),key).visible(device,room));
+    }
+
+    @Test public void sendsRemainAttachmentsEvenWhenTheyQuoteTheSameChange() throws Exception {
+        StudioInbox.Device owner=journalDevice();
+        StudioInbox.Room room=owner.room("s");
+        String turn="desktop-12345678-1234-4abc-8def-123456789abc", id="d".repeat(64);
+        String caption=fileStep(turn,id,1,"App/Login.swift").toString();
+        StudioFrame edit=text(frame("a","s","progress1","progress",turn,caption));
+        inbox.project(owner,new StudioStore.Entry(edit,false,null,"received",10),false);
+        room.openFiles.add(turn+"/"+id);
+        java.io.File folder=java.nio.file.Files.createTempDirectory("fc1").toFile();
+        int index=0;
+        try {
+            for (String name:new String[]{"Login.swift","Existing.cpp","remote-im-diff-old.html"}) {
+                String item="sent"+(++index);
+                JSONObject envelope=file(item,null)
+                    .put("studio",frame("a","s",item,"attachment",index==1 ? turn : null,caption))
+                    .put("attachment",new JSONObject().put("kind","file").put("name",name).put("size",3));
+                StudioFrame share=StudioFrame.incoming(bytes(envelope),name,3);
+                assertNull(share.commentary);
+                StudioFiles local=new StudioFiles(folder,share.file);
+                try {
+                    StudioStore.Entry receipt=new StudioStore.Entry(share,false,local,"received",10+index);
+                    inbox.project(owner,receipt,false);
+                    inbox.project(owner,receipt,true);
+                    java.util.List<StudioTimeline.Row> rows=StudioTimeline.rows(room);
+                    assertEquals(index+1,rows.size());
+                    assertEquals(StudioTimeline.Kind.STEP,rows.get(0).kind);
+                    assertEquals("Login.swift",rows.get(0).steps.get(0).tool.file.name());
+                    assertEquals(StudioTimeline.Kind.FILE,rows.get(index).kind);
+                    assertEquals(item,rows.get(index).file.frame.id);
+                    assertEquals(name,rows.get(index).file.frame.file.name);
+                    assertTrue(room.openFiles.contains(turn+"/"+id));
+                } finally { local.remove(); }
+            }
+        } finally { folder.delete(); }
+    }
+
+    @Test public void historyFileSurvivesNewRowsAndRejectsAnotherGrant() throws Exception {
+        String turn="desktop-12345678-1234-4abc-8def-123456789abc", id="f".repeat(64);
+        StudioInbox.Device owner=new StudioInbox.Device("pc","ms_host","maiim","grant",false);
+        owner.expires=System.currentTimeMillis()+60000;
+        JSONObject source=new JSONObject().put("deviceId","pc").put("imUserId","ms_host")
+            .put("deviceName","PC").put("grantId","grant").put("platform","windows");
+        JSONObject detail=new JSONObject().put("ok",true).put("device","pc").put("grant","grant")
+            .put("session","s").put("turn",turn).put("item",id).put("content","old").put("truncated",false);
+        JSONObject row=new JSONObject(source.toString()).put("session","s").put("turnId",turn)
+            .put("position",1).put("expires",300).put("created",30).put("itemId",id).put("seq",1)
+            .put("kind","tool").put("text",fileStep(turn,id,1,"App/Login.swift").toString()).put("detail",detail);
+        JSONObject page=new JSONObject().put("sources",new JSONArray().put(source))
+            .put("ownerId","account").put("human","phone").put("next",1).put("more",false).put("now",100)
+            .put("rows",new JSONArray().put(row));
+        StudioHistory history=new StudioHistory();
+        assertTrue(history.accept(page,"account","phone",java.util.Map.of("pc",owner)));
+        StudioInbox.Room room=owner.room("s");
+        assertEquals("old",stepRows(room).get(0).get(0).received.content);
+        room.openFiles.add(turn+"/"+id);
+        String next="e".repeat(64);
+        JSONObject second=new JSONObject(row.toString()).put("itemId",next).put("seq",2)
+            .put("text",fileStep(turn,next,2,"App/Next.swift").toString())
+            .put("detail",new JSONObject(detail.toString()).put("grant","stale").put("item",next));
+        page.put("next",2).put("rows",new JSONArray().put(second));
+        assertTrue(history.accept(page,"account","phone",java.util.Map.of("pc",owner)));
+        assertEquals(2,stepRows(room).size());
+        assertTrue(room.openFiles.contains(turn+"/"+id));
+        assertNull(stepRows(room).get(1).get(0).received);
+        String third="b".repeat(64);
+        JSONObject malformed=new JSONObject(row.toString()).put("itemId",third).put("seq",3)
+            .put("text",fileStep(turn,third,3,"App/Third.swift").toString()).put("detail","invalid");
+        page.put("next",3).put("rows",new JSONArray().put(malformed));
+        assertTrue(history.accept(page,"account","phone",java.util.Map.of("pc",owner)));
+        assertEquals(3,stepRows(room).size());
+        assertNull(stepRows(room).get(2).get(0).received);
+        // An independent send may be grouped with a desktop turn or carry its own ID.
+        JSONArray shares=new JSONArray();
+        for (String name:new String[]{"Login.swift","remote-im-diff-old.html"}) {
+            String item="send"+shares.length();
+            shares.put(new JSONObject(row.toString()).put("itemId",item).put("seq",1000001+shares.length())
+                .put("turnId",shares.length()==0 ? turn : item).put("kind","attachment").put("fileId",item)
+                .put("attachment",new JSONObject().put("kind","file").put("name",name).put("size",23))
+                .put("text","fileChange").put("created",40+shares.length()));
+        }
+        page.put("next",5).put("rows",shares);
+        assertTrue(history.accept(page,"account","phone",java.util.Map.of("pc",owner)));
+        java.util.List<StudioTimeline.Row> rows=StudioTimeline.rows(room);
+        assertEquals(5,rows.size());
+        assertEquals("Login.swift",rows.get(3).file.frame.file.name);
+        assertEquals("remote-im-diff-old.html",rows.get(4).file.frame.file.name);
+        assertEquals(3,stepRows(room).size());
+    }
+
+    @Test public void filesHaveIndependentIdentityAndBoundDetails() throws Exception {
+        StudioInbox.Device owner=new StudioInbox.Device("a","im-a","maiim","grant",false);
+        owner.expires=System.currentTimeMillis()+60000;
+        StudioFrame input=StudioFrame.input("a","s","question",null);
+        StudioInbox.Turn turn=new StudioInbox.Turn(input);
+        StudioInbox.Room room=owner.room("s");
+        room.turns.add(turn);
+        String id="c".repeat(64);
+        JSONObject packet=fileStep(input.id,id,1,"App/Login.swift");
+        assertTrue(turn.commentary.add(StudioCommentary.Piece.parse(packet.toString(),"s",input.id)));
+        assertTrue(turn.commentary.add(StudioCommentary.Piece.parse(
+            fileStep(input.id,"d".repeat(64),2,"Other/Login.swift").toString(),"s",input.id)));
+        assertEquals(2,stepRows(room).size());
+        StudioCommentary.Paragraph step=stepRows(room).get(0).get(0);
+        StudioToolDetail read=new StudioToolDetail(owner,room,turn,step,input.id+"/"+id);
+        JSONObject echo=read.request().put("ok",true).put("truncated",true).put("content","");
+        assertEquals("",read.parse(new StudioPhone.Reply(200,echo)).content);
+        assertTrue(read.parse(new StudioPhone.Reply(404,null)).retry);
+        for (String key : new String[]{"device","grant","session","turn","item"})
+            assertTrue(read.parse(new StudioPhone.Reply(200,new JSONObject(echo.toString()).put(key,"other"))).retry);
+        assertTrue(read.parse(new StudioPhone.Reply(200,echo.put("command","command"))).retry);
+        JSONObject part=packet.getJSONArray("parts").getJSONObject(0);
+        JSONObject file=part.getJSONObject("file");
+        file.put("path","App/Other");
+        assertFalse(turn.commentary.add(StudioCommentary.Piece.parse(packet.toString(),"s",input.id)));
+        for (String path:new String[]{"/root","../src","a/../b","C:/path","dir\\file","a//b"}) {
+            file.put("path",path);
+            try { StudioCommentary.Piece.parse(packet.toString(),"s",input.id); fail(path); }
+            catch (IOException expected) { }
+        }
+        file.put("path","src/File").put("action","add");
+        part.put("state","declined");
+        StudioCommentary.Piece denied=StudioCommentary.Piece.parse(packet.toString(),"s",input.id);
+        assertFalse(StudioToolDetail.allowed(owner,new StudioCommentary.Paragraph(denied)));
+        java.util.List<String> lines=new java.util.ArrayList<>();
+        denied.tool.file.render("+++ raw\n@@ -1 +2 @@\n",(n,s,t)->lines.add(n+":"+s+t));
+        assertEquals(java.util.List.of("1: +++ raw","2: @@ -1 +2 @@"),lines);
+        lines.clear();
+        step.tool.file.render("--- x\n+++ y\n@@ -3 +4 @@\n-old\n+new\n next",(n,s,t)->lines.add(n+":"+s+t));
+        assertEquals(java.util.List.of("3:-old","4:+new","5: next"),lines);
+    }
+
     @Test public void detailEchoAndByteLimitAreStrictAndRetryIsExplicit() throws Exception {
         StudioInbox.Device device = new StudioInbox.Device("a","im-a","maiim","grant-a",false);
         device.expires = System.currentTimeMillis()+60000;

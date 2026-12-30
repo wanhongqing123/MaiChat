@@ -64,6 +64,9 @@ public class StudioChannelTest {
             }
             if ("detail".equals(operation)) {
                 detailReads++;
+                if ("f".repeat(64).equals(body.opt("item")))
+                    return new StudioPhone.Reply(200,body.put("ok",true)
+                        .put("content","@@ -3 +3 @@\n context\n-old\n+new\n+second\n").put("truncated",true));
                 return new StudioPhone.Reply(200,body.put("ok",true).put("command","echo local")
                     .put("output","local").put("truncated",false));
             }
@@ -131,6 +134,132 @@ public class StudioChannelTest {
         idle();
         assertNotNull(find(dialog.getWindow().getDecorView(),"退出这台电脑的 MaiStudio"));
         assertTrue(sent.isEmpty());
+    }
+
+    private static void collectFiles(View view, List<StudioFileCard> cards) {
+        if (view instanceof StudioFileCard) cards.add((StudioFileCard)view);
+        else if (view instanceof ViewGroup) {
+            ViewGroup group=(ViewGroup)view;
+            for (int i=0;i<group.getChildCount();i++) collectFiles(group.getChildAt(i),cards);
+        }
+    }
+
+    // Load an external test-account archive without committing identities,
+    // source bodies or credentials. Only the live grant is provided by the fixture.
+    @Test public void replayFileChangeHistory() throws Exception {
+        String path=System.getenv("MAICHAT_FC1_HISTORY");
+        org.junit.Assume.assumeTrue(path!=null && !path.isEmpty());
+        JSONObject page=new JSONObject(new String(Files.readAllBytes(new java.io.File(path).toPath()),StandardCharsets.UTF_8));
+        JSONArray raw=page.getJSONArray("rows");
+        JSONObject first=raw.getJSONObject(0);
+        StudioInbox.Device owner=new StudioInbox.Device(first.getString("deviceId"),first.getString("imUserId"),
+            "maiim",first.getString("grantId"),false);
+        owner.expires=System.currentTimeMillis()+60000;
+        owner.name="Studio";
+        owner.sessions.put(first.getString("session"),"FC1");
+        owner.listing="pending";
+        channel.inbox.devices.put(owner.id,owner);
+        StudioHistory history=channel.inbox.history;
+        assertTrue(history.accept(page,page.getString("ownerId"),page.getString("human"),channel.inbox.devices));
+        StudioInbox.Room room=owner.room(first.getString("session"));
+        List<StudioTimeline.Row> rows=StudioTimeline.rows(room);
+        assertEquals(5,rows.size());
+        java.util.Set<String> actions=new java.util.HashSet<>();
+        for (int i=0;i<raw.length();i++) {
+            JSONObject source=raw.getJSONObject(i);
+            StudioTimeline.Row row=rows.get(i);
+            if ("input".equals(source.opt("kind"))) {
+                assertEquals(StudioTimeline.Kind.INPUT,row.kind);
+                continue;
+            }
+            assertEquals(StudioTimeline.Kind.STEP,row.kind);
+            assertEquals(1,row.steps.size());
+            StudioCommentary.Paragraph step=row.steps.get(0);
+            assertTrue(step.key.equals(source.opt("itemId")) && row.turn.turnId().equals(source.opt("turnId")));
+            assertNotNull(step.tool.file);
+            JSONObject file=new JSONObject(source.getString("text")).getJSONArray("parts").getJSONObject(0).getJSONObject("file");
+            assertTrue(step.tool.file.same(new StudioFileChange(file)));
+            assertTrue(actions.add(step.tool.file.action));
+            assertNotNull(step.received);
+            JSONObject detail=source.getJSONObject("detail");
+            assertTrue(step.received.content.equals(detail.getString("content")));
+            assertEquals(detail.getBoolean("truncated"),step.received.truncated);
+        }
+        assertEquals(java.util.Set.of("add","update","rename","delete"),actions);
+        dialog=new StudioDialog(activity,channel);
+        dialog.showRoom(owner,room);
+        idle();
+        View root=dialog.getWindow().getDecorView();
+        assertTrue(room.openFiles.isEmpty());
+        for (int i=0;i<4;i++) {
+            List<StudioFileCard> cards=new ArrayList<>();
+            collectFiles(root,cards);
+            assertEquals(4,cards.size());
+            assertEquals(1,cards.get(i).getChildCount());
+            assertTrue(cards.get(i).getChildAt(0).performClick());
+            idle();
+            assertEquals(i+1,room.openFiles.size());
+        }
+        List<StudioFileCard> open=new ArrayList<>();
+        collectFiles(root,open);
+        assertEquals(4,open.size());
+        for (StudioFileCard card:open)
+            assertTrue(card.getChildAt(2) instanceof android.widget.HorizontalScrollView);
+        assertEquals(0,detailReads);
+        assertTrue(sent.isEmpty());
+        View list=(View)open.get(0).getParent();
+        list.setBackgroundColor(0xffffffff);
+        snapshot(list,"file-history",400,1800,View.MeasureSpec.AT_MOST,System.getenv("MAICHAT_STUDIO_CAPTURE"));
+    }
+
+    @Test public void fileReceipt() throws Exception {
+        channel.refresh(); idle();
+        StudioInbox.Device owner=new StudioInbox.Device("a","im-a","maiim","grant",false);
+        owner.expires=System.currentTimeMillis()+60000;
+        channel.inbox.devices.put("a",owner);
+        String turn="desktop-12345678-1234-4abc-8def-123456789abc", id="f".repeat(64);
+        JSONObject packet=StudioInboxTest.fileStep(turn,id,1,"App/Login.swift");
+        JSONObject data=StudioInboxTest.frame("a","s","step","progress",turn,packet.toString());
+        StudioStore.Entry entry=new StudioStore.Entry(StudioFrame.decode(data,null,false),false,null,"received");
+        String scope=StudioStore.scope("account",owner,"test");
+        try (StudioStore store=new StudioStore(activity.getCacheDir(),"phone")) {
+            store.open();
+            store.save(scope,owner.expires,data,entry);
+        }
+        channel.committed(owner,entry);
+        idle();
+        assertEquals(0,detailReads);
+        StudioInbox.Room active=owner.room("s");
+        StudioInbox.Turn published=active.fileTurn(turn);
+        active.openFiles.add(turn+"/"+id);
+        StudioToolDetail read=new StudioToolDetail(owner,active,published,published.commentary.complete().get(0),turn+"/"+id);
+        channel.detail(read,result -> assertTrue(result.available()));
+        idle();
+        assertEquals(1,detailReads);
+        assertTrue(sent.isEmpty());
+        owner.rooms.clear();
+        try (StudioStore store=new StudioStore(activity.getCacheDir(),"phone")) {
+            store.open();
+            channel.restore(owner,store.history(scope));
+        }
+        StudioInbox.Room room=owner.room("s");
+        assertEquals(1,StudioTimeline.rows(room).size());
+        assertNull(room.find(turn));
+        StudioCommentary.Paragraph step=StudioTimeline.rows(room).get(0).steps.get(0);
+        assertTrue(step.received.content.contains("+new"));
+        assertTrue(step.received.truncated);
+        assertEquals(1,detailReads);
+        int[] taps={0};
+        StudioFileCard closed=new StudioFileCard(activity,step,false,true,()->taps[0]++);
+        assertEquals(1,closed.getChildCount());
+        assertTrue(closed.getChildAt(0).performClick());
+        StudioFileCard card=new StudioFileCard(activity,step,true,true,()->taps[0]++);
+        assertTrue(card.getChildAt(0).performClick());
+        assertEquals(2,taps[0]);
+        assertNotNull(find(card,"App/Login.swift"));
+        assertNotNull(find(card,"内容已截断"));
+        card.setBackgroundColor(0xffffffff);
+        snapshot(card,"file-card",360,800,View.MeasureSpec.AT_MOST,System.getenv("MAICHAT_STUDIO_CAPTURE"));
     }
 
     @Test public void commandSavedBeforeDisclosureCanBeRestoredOnlyInTheSameGrant() throws Exception {

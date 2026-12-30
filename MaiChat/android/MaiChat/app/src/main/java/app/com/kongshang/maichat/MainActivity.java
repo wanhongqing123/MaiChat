@@ -6998,7 +6998,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     private void showFilePreview(RemoteIMFileAttachment attachment) {
         if (RemoteIMGitDiffDisplayPolicy.isGitDiff(attachment)
             && !RemoteIMGitDiffDisplayPolicy.hasValidIntegrity(attachment)) {
-            Toast.makeText(this, "Diff 文件 SHA256 校验失败，已停止渲染", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "文件完整性校验失败", Toast.LENGTH_LONG).show();
             return;
         }
         String mime = attachment.mimeType().toLowerCase(Locale.ROOT);
@@ -7009,9 +7009,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             return;
         }
         if (mime.contains("html") || name.endsWith(".html") || name.endsWith(".htm")) {
-            Dialog dialog = previewDialog(
-                RemoteIMGitDiffDisplayPolicy.isGitDiff(attachment) ? "代码 Diff" : attachment.fileName()
-            );
+            Dialog dialog = previewDialog(attachment.fileName());
             WebView web = new WebView(this);
             web.getSettings().setJavaScriptEnabled(false);
             mediaExecutor.execute(() -> {
@@ -7448,7 +7446,6 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     }
 
     private String fileSubtitle(RemoteIMFileAttachment attachment) {
-        if (RemoteIMGitDiffDisplayPolicy.isGitDiff(attachment)) return "代码 Diff · 点击查看";
         if (attachment.mimeType().contains("html")) return "HTML 文件，点击预览";
         if (attachment.mimeType().contains("markdown") || attachment.fileName().endsWith(".md")) {
             return "Markdown 文件，点击预览";

@@ -2,6 +2,7 @@
 #if DEBUG && targetEnvironment(simulator)
 import SwiftUI
 import UIKit
+import MaiChatCore
 
 enum AICameraUITestSupport {
     static var isManualToolRequested: Bool {
@@ -17,6 +18,7 @@ enum AICameraUITestSupport {
     static var ownedMediaRoom: String? {
         guard isManualRequested else { return nil }
         if ProcessInfo.processInfo.arguments.contains("--owned-attachment-remote") { return "owned-photo-room" }
+        if ProcessInfo.processInfo.arguments.contains("--owned-voice-connector") { return "hcx_owned-voice-room" }
         if ProcessInfo.processInfo.arguments.contains("--owned-video-connector") { return "hcx_owned-video-room" }
         return nil
     }
@@ -27,8 +29,16 @@ enum AICameraUITestSupport {
                                  remote: AIRemoteSession) async throws -> String {
         guard remote.sessionID == ownedMediaRoom, payload.files.count == 1,
               let id = payload.remoteAttachmentIDs.first, let file = payload.files.first else { throw CancellationError() }
-        let part: [String: Any] = ["kind": file.isImage ? "image" : "video", "id": "owned-part",
-                                  "attachment_id": id, "name": "remote-copy", "mimeType": file.mimeType]
+        let voice = remote.sessionID == "hcx_owned-voice-room"
+        if voice {
+            guard payload.text.isEmpty, file.mimeType == "audio/mp4", payload.remoteAttachmentIDs.count == 1,
+                  let url = AIAssistantPathPolicy.resolve(file.path, workspacePath: model.workspacePath),
+                  url.lastPathComponent.contains("codex-voice-"),
+                  let bytes = try? Data(contentsOf: url), bytes.count > 12,
+                  bytes[4..<8] == Data("ftyp".utf8) else { throw CancellationError() }
+        }
+        let part: [String: Any] = ["kind": voice ? "audio" : file.isImage ? "image" : "video", "id": "owned-part",
+                                  "attachment_id": id, "name": voice ? "语音.m4a" : "remote-copy", "mimeType": file.mimeType]
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let row: [String: Any] = ["id": "owned-echo", "sessionId": remote.sessionID, "role": "user",
                                   "active": false, "created": now, "completed": now, "parts": [part]]

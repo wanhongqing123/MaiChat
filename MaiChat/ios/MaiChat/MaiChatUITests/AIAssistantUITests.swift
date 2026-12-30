@@ -750,6 +750,50 @@ final class AIAssistantUITests: XCTestCase {
         done.name = "chat-captured-video-sent"; done.lifetime = .keepAlways; add(done)
     }
 
+    @MainActor func testRemoteConnectorUsesIMVoiceComposer() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--ai-session-reveal-ui-test", "--ai-manual-camera-ui-test",
+                               "--owned-voice-connector", "-maichat.speech.provider", "tencent",
+                               "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        let tab = app.buttons["创作中心"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 12))
+        tab.tap()
+        let mode = app.buttons["切换到语音"]
+        XCTAssertTrue(mode.waitForExistence(timeout: 12))
+        let editor = app.textViews["ai-composer"]
+        editor.tap()
+        editor.typeText("Draft ")
+        mode.tap()
+        let hold = app.staticTexts["im-voice-hold"]
+        XCTAssertTrue(hold.waitForExistence(timeout: 4))
+        let origin = hold.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        func slide(_ x: CGFloat) {
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.80))
+            origin.press(forDuration: 1.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.4)
+        }
+        let play = app.buttons["播放音频"]
+        slide(0.2)
+        XCTAssertFalse(play.exists)
+        origin.press(forDuration: 1.4)
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        let queue = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier BEGINSWITH %@", "outgoing-message-")).firstMatch
+        XCTAssertTrue(queue.exists)
+        XCTAssertTrue(queue.waitForNonExistence(timeout: 12))
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "connector-voice"; shot.lifetime = .keepAlways; add(shot)
+        slide(0.8)
+        XCTAssertTrue(mode.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value BEGINSWITH %@ AND value CONTAINS %@",
+            "Draft", "语音转写测试")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "播放音频")).count, 1)
+    }
+
     @MainActor func testCreatorCameraKeepsVideoInDraft() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -1568,6 +1612,32 @@ final class AIAssistantUITests: XCTestCase {
         app.launchEnvironment["MAICHAT_TOOL_DETAIL_FIXTURE_DIR"] = fixtureOverride ?? fixture
         app.launch()
         return app
+    }
+
+    @MainActor func testLocalAndRemoteCreatorUseSameHistoryWindow() {
+        for local in [false, true] {
+            let app = XCUIApplication()
+            app.launchArguments = ["--ai-ui-test", "--ai-remote-tool-details-ui-test", "--native-tool-run-test",
+                                   "--creator-page-window"] + (local ? ["--creator-local-window"] : [])
+            app.launch()
+            defer { app.terminate() }
+            let visible = app.staticTexts["creator-visible-window"].firstMatch
+            XCTAssertTrue(visible.waitForExistence(timeout: 12))
+            func waitForWindow(_ value: String) -> Bool {
+                let match = XCTNSPredicateExpectation(predicate: NSPredicate(format:"label == %@", value), object:visible)
+                return XCTWaiter.wait(for:[match], timeout:5) == .completed
+            }
+            guard waitForWindow("20 cx_28 cx_47") else {
+                XCTFail("local=\(local) initial window \(visible.label)")
+                continue
+            }
+            let timeline = app.scrollViews["ai-message-timeline"].firstMatch
+            for _ in 0..<5 {
+                timeline.swipeDown(velocity:.slow)
+                if visible.label != "20 cx_28 cx_47" { break }
+            }
+            XCTAssertTrue(waitForWindow("40 cx_08 cx_47"), "local=\(local) older window \(visible.label)")
+        }
     }
 
     @MainActor func testRemoteCreatorFillsFoldedHistoryWithoutGesture() {
@@ -4522,9 +4592,11 @@ final class AIAssistantUITests: XCTestCase {
             let status = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
             let envelopes = try XCTUnwrap(status["envelopes"] as? [[String: Any]])
             let receipts = envelopes.filter { $0["kind"] as? String == "session.receipt" }
-            // Viewing and reopening use the device's own timeline.
+            // The seven-day mailbox can seed a new login. It must not reopen
+            // an owner page or add duplicate bubbles to the local timeline.
             XCTAssertEqual(status["pages"] as? Int, 0)
-            XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "这条历史来自本机假 Mac")).firstMatch.exists)
+            let restored = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "这条历史来自本机假 Mac"))
+            XCTAssertEqual(restored.count, 1)
             XCTAssertGreaterThanOrEqual(status["deltas"] as? Int ?? 0, 1)
             XCTAssertEqual(receipts.count, 3)
             XCTAssertTrue(receipts.allSatisfy { $0["acked_at"] as? Int64 != nil })
@@ -4847,8 +4919,10 @@ final class AIAssistantUITests: XCTestCase {
         app.launchEnvironment["MAICHAT_LOCAL_UI_AUTH_PORT"] = "18190"
         app.launchEnvironment["MAICHAT_LOCAL_UI_CA_BASE64"] = certificate.base64EncodedString()
         app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launchArguments = ["-maichat.notification-preprompt-dismissed", "YES"]
         app.launch()
         XCTAssertTrue(app.buttons["创作中心"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["创作中心"].wait(for: \.isHittable, toEqual: true, timeout: 15))
         app.buttons["创作中心"].tap()
         XCTAssertTrue(app.buttons["对话列表"].waitForExistence(timeout: 20))
         app.buttons["对话列表"].tap()
@@ -4896,7 +4970,7 @@ final class AIAssistantUITests: XCTestCase {
         let (data, _) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:18190/test/status")!)
         let state = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual((state["invocations"] as? [String])?.filter { $0 == "connector_command" }.count, 3)
-        XCTAssertEqual(state["connectorCommands"] as? [String], ["status", "diff --cached", "clear"])
+        XCTAssertEqual(state["connectorCommands"] as? [String], ["status", "goal status", "clear"])
         XCTAssertEqual((state["receivedInputs"] as? [Any])?.count, 0)
     }
 
@@ -5731,7 +5805,9 @@ final class AIAssistantUITests: XCTestCase {
               (response as? HTTPURLResponse)?.statusCode == 200 else {
             throw XCTSkip("需要本机无付费测试账号服务")
         }
+        continueAfterFailure = false
         let app = XCUIApplication()
+        app.launchArguments = ["-maichat.notification-preprompt-dismissed", "YES"]
         app.launchEnvironment["MAICHAT_LOCAL_UI_PHONE"] = "sync-ui-test"
         app.launchEnvironment["MAICHAT_LOCAL_UI_PASSWORD"] =
             "local sync UI test passphrase"
@@ -5748,11 +5824,15 @@ final class AIAssistantUITests: XCTestCase {
         let titles = ["消息", "云盘", "创作中心", "好友列表", "我的"]
         let tabs = titles.map { app.buttons[$0] }
         for tab in tabs { XCTAssertTrue(tab.waitForExistence(timeout: 35)) }
-        tabs[2].tap()
-        XCTAssertTrue(app.staticTexts["创作中心"].waitForExistence(timeout: 35))
+        // The top bar now shows the selected conversation. Wait for the
+        // actual shared editor rather than the old static page title.
         let fixtureIMError = app.staticTexts.matching(
             NSPredicate(format: "label BEGINSWITH %@", "IM 操作失败")).firstMatch
         if fixtureIMError.exists { fixtureIMError.tap() }
+        XCTAssertTrue(tabs[2].wait(for: \.isHittable, toEqual: true, timeout: 15))
+        tabs[2].tap()
+        let editor = app.textViews["ai-composer"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 20))
         XCTAssertFalse(app.buttons["返回主页面"].exists)
         for tab in tabs { XCTAssertTrue(tab.isHittable) }
         for index in 1..<tabs.count {
@@ -5763,14 +5843,15 @@ final class AIAssistantUITests: XCTestCase {
         opened.lifetime = .keepAlways
         add(opened)
 
-        let timeline = app.scrollViews.firstMatch
-        XCTAssertTrue(timeline.waitForExistence(timeout: 10))
-        timeline.swipeUp()
+        // The first scroll view can be the closed, offscreen session drawer.
+        // Exercise the visible transcript without dragging the drawer edge.
+        let upper = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+        let lower = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+        lower.press(forDuration: 0.05, thenDragTo: upper)
         capture("normal-root-assistant-scroll-under-bars")
-        timeline.swipeDown()
+        upper.press(forDuration: 0.05, thenDragTo: lower)
 
-        let editor = app.textViews["ai-composer"]
-        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertTrue(editor.isHittable)
         editor.tap()
         editor.typeText("切页后保留的草稿")
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
@@ -5781,7 +5862,7 @@ final class AIAssistantUITests: XCTestCase {
         add(typing)
 
         tabs[1].tap()
-        XCTAssertTrue(app.staticTexts["我的云盘"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.descendants(matching: .any)["cloud-drive-screen"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.staticTexts["我的文件"].exists)
         capture("normal-root-cloud-navigation-and-tab-bars")
         tabs[0].tap()
@@ -6804,6 +6885,65 @@ final class AIAssistantUITests: XCTestCase {
         detail.name = "im-detail-status-and-header-background"
         detail.lifetime = .keepAlways
         add(detail)
+    }
+
+    @MainActor func testHistoryKeepsVisibleMessageDuringIMDelivery() { checkReadingPosition(studio: false) }
+    @MainActor func testHistoryKeepsVisibleMessageDuringStudioDelivery() { checkReadingPosition(studio: true) }
+
+    // A full suffix must not evict its first row while the reader is away from the bottom.
+    @MainActor private func checkReadingPosition(studio: Bool) {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--im-large-history-ui-test"]
+        if studio { app.launchArguments += ["--owned-studio-contacts", "--studio-large-history", "--studio-disk-history"] }
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launchEnvironment["MAICHAT_IM_REVERSE_INCOMING"] = "1"
+        app.launch()
+        defer { app.terminate() }
+        let chat = app.buttons[studio ? "im-recent-studio/fixture-mac/owned" : "im-conversation-im-test-peer"]
+        XCTAssertTrue(chat.waitForExistence(timeout: 12))
+        chat.tap()
+        let timeline = app.scrollViews["im-message-timeline"]
+        XCTAssertTrue(timeline.waitForExistence(timeout: 8))
+        let from = timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.35))
+        let to = timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.66))
+        from.press(forDuration: 0.2, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.5)
+        // The accessibility snapshot can lag behind the pan callback by one turn.
+        // Wait for the actual reading state before capturing the reference frame.
+        let reading = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "history"),
+            object: app.staticTexts["owned-private-reading-mode"])
+        XCTAssertEqual(XCTWaiter.wait(for: [reading], timeout: 4), .completed)
+        let label = studio ? "工作站消息 2993" : "IM 历史消息 2537"
+        let row = app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@",label)).firstMatch
+        XCTAssertTrue(row.isHittable)
+        let y = row.frame.midY
+        app.buttons["owned-history-incoming"].tap()
+        let latest = app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "OWNED AFTER REVERSE INCOMING")).firstMatch
+        XCTAssertTrue(latest.waitForExistence(timeout: 6))
+        XCTAssertEqual(row.frame.midY, y, accuracy: 3, "Incoming message moved the reading position")
+        timeline.swipeUp()
+        XCTAssertTrue(latest.isHittable)
+    }
+
+    @MainActor func testIMTypingWithStudioDelivery() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--im-large-history-ui-test", "--owned-studio-contacts",
+                               "--studio-large-history", "--studio-disk-history"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["im-recent-studio/fixture-mac/owned"].waitForExistence(timeout: 12))
+        let chat = app.buttons["im-conversation-im-test-peer"]
+        XCTAssertTrue(chat.waitForExistence(timeout: 10))
+        chat.tap()
+        let editor = app.textViews["message-composer-text-view"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 6))
+        editor.tap()
+        editor.typeText("Keep typing while Studio syncs")
+        XCTAssertEqual(editor.value as? String, "Keep typing while Studio syncs")
+        app.buttons["返回会话列表"].firstMatch.tap()
+        XCTAssertTrue(chat.waitForExistence(timeout: 6))
     }
 
     func testLargeIMConversationShowsOnlyRenderedRecentPage() throws {
