@@ -1308,7 +1308,7 @@ private struct ConversationListView: View {
             openStudio(item)
         } label: {
             HStack(spacing: 12) {
-                StudioDeviceAvatar(platform: item.device.avatarPlatform, sessionCount: item.sessionCount)
+                StudioDeviceAvatar(platform: item.device.avatarPlatform, sessionCount: item.sessionCount, online: item.device.active)
                     .frame(width: 42, height: 42)
                 ConversationLabels(title: item.title, date: item.date, unreadCount: item.unread) {
                     Text(verbatim: item.preview)
@@ -2841,7 +2841,7 @@ private struct WindowFrameActionButton: UIViewRepresentable {
 // ordinary IM and in either entry to a workstation conversation.
 struct ConversationPageHeader<Trailing: View>: View {
     let title: String
-    var studioSessionID: String? = nil
+    var studioAvatar: StudioDeviceAvatar? = nil
     let back: () -> Void
     @ViewBuilder let trailing: Trailing
 
@@ -2857,12 +2857,14 @@ struct ConversationPageHeader<Trailing: View>: View {
             .accessibilityLabel("返回会话列表")
             // Keep the session mark and truncated title centered as one unit.
             HStack(spacing: 6) {
-                if let studioSessionID {
-                    StudioSessionIcon(sessionID: studioSessionID, size: 22)
-                        .fixedSize()
+                if let studioAvatar {
+                    // Keep the same artwork as the device list at the compact title size.
+                    studioAvatar
+                        .scaleEffect(22.0 / 40)
+                        .frame(width: 22, height: 22)
                         .accessibilityElement(children: .ignore)
                         .accessibilityAddTraits(.isImage)
-                        .accessibilityLabel("MaiStudio 会话")
+                        .accessibilityLabel(studioAvatar.platform + (studioAvatar.online ? "" : " 离线"))
                         .accessibilityIdentifier("studio-title-icon")
                 }
                 Text(verbatim: title)

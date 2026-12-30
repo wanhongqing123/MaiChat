@@ -10,8 +10,10 @@ import UniformTypeIdentifiers
 struct StudioDeviceAvatar: View {
     let platform: String
     let sessionCount: Int
+    var online = true
 
     private var colors: [Color] {
+        if !online { return [Color(white: 189.0 / 255), Color(white: 137.0 / 255)] }
         switch platform.lowercased() {
         case "mac", "macos":
             return [Color(red: 0.40, green: 0.43, blue: 0.51), Color(red: 0.10, green: 0.12, blue: 0.17)]
@@ -85,7 +87,7 @@ struct StudioFriendRows: View {
                 ContactRow(contact: RemoteIMContact(userID: device.imUserId, displayName: inbox.friendName(device, nickname: nickname)),
                            selected: false, presenceStatus: .unknown,
                            studioAvatar: StudioDeviceAvatar(platform: device.avatarPlatform,
-                                                            sessionCount: friend.sessionCount), unreadCount: count)
+                                                            sessionCount: friend.sessionCount, online: device.active), unreadCount: count)
             }
             .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
             .listRowSeparator(.hidden)
@@ -567,7 +569,11 @@ private struct StudioConversationView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .safeAreaInset(edge: .top, spacing: 0) {
-            ConversationPageHeader(title: inbox.displayTitle(address), studioSessionID: address.session,
+            // Resolve the actual host even for a history-only room. The room UUID
+            // still chooses the robot in the directory, never the title logo.
+            ConversationPageHeader(title: inbox.displayTitle(address),
+                studioAvatar: StudioDeviceAvatar(platform: inbox.devices.first { $0.id == address.device }?.avatarPlatform
+                    ?? inbox.sources[address.device]?.platform ?? "", sessionCount: 0, online: online),
                 back: { if let back { back() } else { dismiss() } }) {
                 Color.clear.frame(width: 36, height: 34).accessibilityHidden(true)
             }

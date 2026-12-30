@@ -1038,7 +1038,7 @@ final class MySettingsUITests: XCTestCase {
         XCTAssertTrue(session("d").label.contains("100 条未读消息"))
         session("a").tap()
         XCTAssertTrue(app.textViews["studio-input"].waitForExistence(timeout: 6))
-        XCTAssertTrue(app.images["studio-title-icon"].exists)
+        XCTAssertEqual(app.images["studio-title-icon"].label, "windows")
         capture(app, "studio-title")
         app.buttons["返回会话列表"].tap()
         XCTAssertTrue(session("a").waitForExistence(timeout: 6))
@@ -1185,9 +1185,10 @@ final class MySettingsUITests: XCTestCase {
                 reference = frames
                 continue
             }
-            // The workstation title now includes a leading robot. Its full
+            // The title identifies the host, independently of the room robot. Its full
             // footprint, including the six-point gap, stays centered like IM.
             XCTAssertTrue(mark.exists)
+            XCTAssertEqual(mark.label, "mac")
             XCTAssertEqual(title.frame.minX - mark.frame.maxX, 6, accuracy: 1)
             XCTAssertEqual(mark.frame.midY, title.frame.midY, accuracy: 2)
             XCTAssertEqual(title.frame.union(mark.frame).midX, reference[0].midX, accuracy: 2)
