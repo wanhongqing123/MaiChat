@@ -56,6 +56,9 @@ bool shouldSuppressForForegroundWindow(bool applicationActive, bool isMinimized)
 // 标题用联系人显示名；没有显示名就退回 userId——总得让人知道是谁发的。
 QString title(const QString& displayName, const QString& peerId);
 
+// 通知和会话列表共用的 SDK 附件占位识别。只对已知附件的去空白文本调用。
+bool isAttachmentPlaceholder(const QString& text);
+
 // 正文预览。带附件的消息优先用配文，没有配文就用类型占位（「[图片]」这类），
 // 永远不用文件名或路径。文本超过 kPreviewLimit 个字符会截断。
 QString preview(const RemoteIMMessage& message);

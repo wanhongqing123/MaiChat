@@ -19,16 +19,16 @@ QString attachmentPlaceholder(const RemoteIMMessage& message) {
     return QString();
 }
 
+}  // namespace
+
 // 入站消息的 text 有时是占位串（「[图片消息] xxx」这种），那不是用户写的配文，
 // 拿去当预览会把内部约定暴露到通知栏里。
-bool looksLikePlaceholderText(const QString& text) {
+bool isAttachmentPlaceholder(const QString& text) {
     return text.startsWith(QStringLiteral("[图片消息] "))
         || text.startsWith(QStringLiteral("[文件消息] "))
         || text.startsWith(QStringLiteral("[视频消息] "))
         || text.startsWith(QStringLiteral("[语音消息] "));
 }
-
-}  // namespace
 
 bool doNotDisturbEnabled() {
     return QSettings().value(QStringLiteral("maichat.preferences.do-not-disturb"), false).toBool();
@@ -85,7 +85,7 @@ QString preview(const RemoteIMMessage& message) {
     const QString placeholder = attachmentPlaceholder(message);
 
     // Never send an SDK attachment path to the Markdown parser or notification.
-    if (!placeholder.isEmpty() && (text.isEmpty() || looksLikePlaceholderText(text.trimmed()))) return placeholder;
+    if (!placeholder.isEmpty() && (text.isEmpty() || isAttachmentPlaceholder(text.trimmed()))) return placeholder;
     const QString body = MarkdownDocument::preview(text, kPreviewLimit);
     if (!placeholder.isEmpty()) return body.isEmpty() ? placeholder : placeholder + QLatin1Char(' ') + body;
     return body.isEmpty() ? QStringLiteral("[新消息]") : body;

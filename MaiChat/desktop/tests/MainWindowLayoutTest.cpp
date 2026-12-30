@@ -340,6 +340,7 @@ private slots:
     void studioDraftKeepsHistory();
     void studioChatHistory();
     void studioInterleavesTurnsByMessageTime();
+    void studioMarkdownInConversationList();
     void studioMaiIMUsesInstalledRouteAndAck();
     void ordinaryImDividersUseTheCommonRowPolicy();
     void imAttachmentDividerSpacing_data();
@@ -910,6 +911,63 @@ void MainWindowLayoutTest::studioChatHistory() {
     studio.configure(owner,human,{});
     QTRY_COMPARE(reads,4);
     QVERIFY(studio.recent().isEmpty());
+}
+
+// Exercise the actual conversation list. The same room may be opened from
+// Contacts, where the directory uses the same cached last-message preview.
+void MainWindowLayoutTest::studioMarkdownInConversationList() {
+    const auto owner = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    RemoteIMApplication app("local-owner", std::make_unique<StudioFixture>());
+    app.connectToService(123456, "local-only");
+    const QJsonObject source{{"deviceId","pc"},{"imUserId","ms_host"},{"grantId","current"},
+                             {"deviceName","Office"},{"platform","windows"}};
+    const auto raw = QStringLiteral("**完成** `abc123` [记录](https://example.com/") +
+                     QString(240, 'a') + QStringLiteral(") 已同步");
+    const auto plain = QStringLiteral("完成 abc123 记录 已同步");
+    QJsonObject row = source;
+    row["session"]="room";
+    row["turnId"]="turn";
+    row["itemId"]="input";
+    row["position"]=1;
+    row["created"]=1;
+    row["expires"]=200;
+    row["seq"]=0;
+    row["kind"]="input";
+    row["text"]="检查状态";
+    QJsonArray rows{row};
+    row["itemId"]="reply";
+    row["seq"]=1;
+    row["kind"]="message";
+    row["created"]=2;
+    row["text"]=raw;
+    rows.append(row);
+    MainWindow window(app);
+    auto* studio=window.findChild<StudioSessions*>();
+    auto* list=window.findChild<QListWidget*>("conversationList");
+    QVERIFY(studio && list);
+    window.setMaiChatAccountIdProvider([owner] { return owner; });
+    studio->setRelay([&](QString path,QJsonObject request,auto done) {
+        if (path!="history") { done(404,QJsonObject{}); return; }
+        done(200,QJsonObject{{"ownerId",owner},{"human","local-owner"},{"now",100},{"next",2},
+            {"sources",QJsonArray{source}},{"rows",request["after"].toInt() == 0 ? rows : QJsonArray{}}});
+    });
+    window.setStudioDevicesProvider([owner](auto done) {
+        done(QJsonObject{{"app_id","maistudio"},{"owner_id",owner},{"human","local-owner"},
+                          {"devices",QJsonArray{}}},QString());
+    });
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    studio->refresh();
+    QTRY_COMPARE(studio->recent().size(),1);
+    QTRY_COMPARE(list->count(),1);
+    QCOMPARE(list->item(0)->data(Qt::UserRole + 2).toString(),plain);
+    QVERIFY(list->item(0)->data(Qt::AccessibleTextRole).toString().endsWith(plain));
+    const auto recent=studio->recent().first();
+    QVERIFY(studio->select(recent.key,recent.device));
+    QCOMPARE(studio->entries().first().detail,plain);
+    QCOMPARE(studio->messages().last().text,raw);
+    if (const auto path=qEnvironmentVariable("MAICHAT_RECENT_CAPTURE"); !path.isEmpty())
+        QVERIFY(list->grab().save(path));
 }
 
 void MainWindowLayoutTest::studioInterleavesTurnsByMessageTime() {
@@ -2570,8 +2628,9 @@ void MainWindowLayoutTest::groupMenuCreatesAndOpensTextConversation() {
     send->click();
     QTRY_COMPARE(fake->lastGroupText(), QStringLiteral("hello group"));
     QCOMPARE(fake->lastGroupId(), app.groups().first().groupId);
+    const auto reply = QStringLiteral("**reply** from [friend](https://example.com)");
     fake->emitIncomingGroupText(app.groups().first().groupId, QStringLiteral("friend-a"),
-                                QStringLiteral("reply from friend"), QStringLiteral("group-reply#0"));
+                                reply, QStringLiteral("group-reply#0"));
     QTRY_VERIFY(window.findChildren<QLabel*>(QStringLiteral("groupMessageText")).size() >= 2);
     QTest::qWait(100);
     int visibleMessages = 0;
@@ -2582,6 +2641,8 @@ void MainWindowLayoutTest::groupMenuCreatesAndOpensTextConversation() {
     if (!screenshot.isEmpty()) QVERIFY(window.grab().save(screenshot));
     auto* conversations = window.findChild<QListWidget*>(QStringLiteral("conversationList"));
     QVERIFY(conversations && conversations->count() == 2);
+    QCOMPARE(conversations->item(0)->data(Qt::UserRole + 2).toString(), QStringLiteral("reply from friend"));
+    QCOMPARE(app.groupMessages(app.groups().first().groupId).last().text, reply);
     conversations->setCurrentRow(1);
     QTRY_VERIFY(!window.findChild<QWidget*>(QStringLiteral("groupConversationPane"))->isVisible());
     QVERIFY(app.chatState().messagesWith(QStringLiteral("friend-a")).isEmpty());
@@ -4515,6 +4576,8 @@ void MainWindowLayoutTest::conversationPreviewUsesPlainMarkdown_data() {
     QTest::newRow("crlf") << QStringLiteral("## 标题\r\n\r\n下一段") << QStringLiteral("标题 下一段") << false;
     QTest::newRow("attachment") << QStringLiteral("[文件消息] **report**.md")
                                 << QStringLiteral("[文件消息] **report**.md") << true;
+    QTest::newRow("attachment-caption") << QStringLiteral("**附件** `abc123` [记录](https://example.com)")
+                                         << QStringLiteral("附件 abc123 记录") << true;
     QTest::newRow("only-markup") << QStringLiteral("---") << QStringLiteral("新消息") << false;
     const QString emoji = QString::fromUtf8("👨‍👩‍👧‍👦");
     QTest::newRow("long-emoji") << emoji.repeated(170) << (emoji.repeated(160) + QStringLiteral("…")) << false;

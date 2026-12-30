@@ -1356,20 +1356,26 @@ void applyMessageContextMenuStyle(QMenu &menu) {
   MessageContextMenu::applyStyle(menu);
 }
 
-// 文本气泡右键菜单：复制（有选区复制选区，否则复制渲染后的整条消息）/
-// 复制原始数据（保留 Markdown 源语法）/ 复制链接（点在链接上时出现）/ 全选。
-// 样式与图片/文件气泡的菜单一致。
+// Parse the complete caption before clipping. Keep SDK placeholders and
+// literal filenames intact, including punctuation that looks like Markdown.
+QString conversationListPreview(const QString& text, bool attachment) {
+  if (attachment && MessageNotification::isAttachmentPlaceholder(text.trimmed()))
+    return text.simplified();
+  const QString preview = MarkdownDocument::preview(text);
+  return preview.isEmpty() ? QStringLiteral("新消息") : preview;
+}
+
 QString latestMessageText(const RemoteIMMessage *message) {
   if (!message)
     return QStringLiteral("暂无消息");
-  if (message->hasImage || message->hasFile || message->hasVideo ||
-      message->hasVoice) {
-    QString text = message->text;
-    text.replace(QLatin1Char('\n'), QLatin1Char(' '));
-    return text;
-  }
-  const QString preview = MarkdownDocument::preview(message->text);
-  return preview.isEmpty() ? QStringLiteral("新消息") : preview;
+  return conversationListPreview(message->text, message->hasImage || message->hasFile ||
+                                 message->hasVideo || message->hasVoice);
+}
+
+QString latestMessageText(const RemoteIMGroupMessage& message) {
+  if (message.text.isEmpty() || (!message.mediaName.isEmpty() && message.text == message.mediaName))
+    return message.text;
+  return conversationListPreview(message.text, !message.mediaKind.isEmpty());
 }
 
 QString relativeMessageTimeText(qint64 createdAtMillis) {
@@ -4611,7 +4617,7 @@ void MainWindow::refreshContacts() {
     const auto messages = app_.groupMessages(group.groupId);
     const auto latest = messages.isEmpty() ? RemoteIMGroupMessage{} : messages.last();
     rows.append({QStringLiteral("group:") + group.groupId, group.groupId, group.name,
-        group.pendingActivation ? QStringLiteral("群已创建，请发一条消息激活") : latest.text,
+        group.pendingActivation ? QStringLiteral("群已创建，请发一条消息激活") : latestMessageText(latest),
         clockText(latest.createdAtMillis), latest.createdAtMillis, app_.groupUnreadCount(group.groupId),
         true, {}, {}, {}});
   }
