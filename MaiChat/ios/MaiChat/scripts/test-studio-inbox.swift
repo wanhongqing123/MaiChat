@@ -407,6 +407,36 @@ struct StudioInboxTest {
         }
         inbox.clearPublicHistory()
         precondition(inbox.lines(at:address).isEmpty && inbox.displaySessions("pc").isEmpty)
+        try inbox.acceptHistory(.init(ownerId:"owner",human:"phone",sources:[source],rows:rows,
+            next:6000,now:100,more:false),after:0)
+        // A changing tool indicator is not a text edit. Reuse the rendered
+        // transcript even if the room has thousands of archived replies.
+        let peer = StudioRoster.Device(deviceId:"pc",deviceName:"PC",platform:"mac",imUserId:"im",
+            expires:4_000_000_000_000,transport:"maiim",grantId:"g")
+        try inbox.install(.init(appId:"maistudio",ownerId:"owner",human:"phone",devices:[peer],mock:nil),
+                          owner:"owner",login:"phone")
+        let request = StudioSessionFrame.input(device:"pc",session:"room",text:"question")
+        precondition(inbox.mirror(request,file:nil))
+        func progress(_ n: Int) {
+            let text = n.isMultiple(of:2) ? #"{"state":"running","turnId":"job"}"# :
+                #"{"state":"item","turnId":"job","kind":"tool"}"#
+            inbox.receive(login:"phone",sender:"im",frame:.init(ns:StudioSessionFrame.namespace,v:1,
+                id:"status-\(n)",kind:"progress",from:address,to:StudioSessionFrame.phone,text:text,replyTo:request.id))
+        }
+        progress(0)
+        let baseline = inbox.lines(at:address)
+        let started = Date()
+        var reused = 0
+        for n in 1...12 {
+            progress(n)
+            let updated = inbox.lines(at:address)
+            if updated.isTriviallyIdentical(to:baseline) { reused += 1 }
+            precondition(inbox.pending(at:address).last?.usingTool == !n.isMultiple(of:2))
+        }
+        print("activity average_ms=\(Date().timeIntervalSince(started)*1000/12) reused=\(reused)")
+        precondition(reused == 12)
+        inbox.clearPublicHistory()
+        precondition(inbox.lines(at:address).count == 1 && inbox.lines(at:address).first?.text == "question")
     }
 
     // Failed media/journal writes must not produce ACKs, even after in-memory

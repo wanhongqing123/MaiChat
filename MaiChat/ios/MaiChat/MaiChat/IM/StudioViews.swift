@@ -297,6 +297,7 @@ private struct StudioConversationView: View {
     var deliveredAt: Date? = nil
     var back: (() -> Void)? = nil
     @State private var historyWindow = ConversationHistoryWindow()
+    @State private var readingTail: UUID?
     @State private var returnedToLatest = false
     @State private var sending = false
     @State private var failure: String?
@@ -474,14 +475,14 @@ private struct StudioConversationView: View {
         let active = pending.last { ["已接收", "执行中", "请在电脑上审批", "请在电脑上回答"].contains($0.status) }
         let lines = inbox.lines(at:address)
         let end = pageEnd(lines)
-        let visible = historyWindow.imPage(lines[..<end].lazy.map(message))
+        let visible = historyWindow.imPage(lines[..<end], readingThrough: readingTail, id: \.id, message: message)
         StudioIMDetail(peer: "studio/" + address.device + "/" + address.session, messages: visible,
                        hasEarlier: visible.count < end, loadEarlier: { historyWindow.extend() },
                        hasNewer: end < lines.count, showLatest: {
                            returnedToLatest = true
                            historyWindow = ConversationHistoryWindow()
                        },
-                       deliveredAt: deliveredAt, activity: activity(for: active), draft: input, panel: $showingPanel,
+                       deliveredAt: deliveredAt, activity: activity(for: active), readingTail: $readingTail, draft: input, panel: $showingPanel,
                        actions: StudioComposerActions(
                         voice: sendVoice, submit: send, changed: { saveDraft(editing: true) },
                         pickedMedia: sendPickedMedia, mediaDevice: inbox.devices.first { $0.id == address.device },

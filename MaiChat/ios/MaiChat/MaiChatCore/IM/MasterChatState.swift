@@ -1528,6 +1528,27 @@ public struct ConversationHistoryWindow: Sendable, Equatable {
         return result
     }
 
+    // 阅读期间，后到的记录不能挤走窗口首行。按离开底部时的末条消息分页，
+    // 新消息仍追加在下方。只在当前数据中按 ID 定位，不保留被撤回或过期的行。
+    public func imPage<Rows: BidirectionalCollection>(_ rows: Rows, readingThrough tail: UUID?,
+        id: KeyPath<Rows.Element, UUID>, message: @escaping (Rows.Element) -> RemoteIMMessage
+    ) -> [RemoteIMMessage] {
+        guard let tail, rows.last?[keyPath: id] != tail,
+              let boundary = rows.lastIndex(where: { $0[keyPath: id] == tail }) else {
+            return imPage(rows.lazy.map(message))
+        }
+        var page = imPage(rows[...boundary].lazy.map(message))
+        // 一次补拉可能带来数千条。阅读时最多额外挂一页，滚回底部后
+        // 由同一窗口恢复最新页。按显示行计数，不能从中间截断工具组。
+        var extra = Counter(limit: Self.pageSize)
+        for value in rows[rows.index(after: boundary)...] {
+            let next = message(value)
+            guard extra.include(RemoteIMToolTimelineProjection.groupingIdentity(next)) else { break }
+            page.append(next)
+        }
+        return page
+    }
+
     public func imPage<Rows: BidirectionalCollection>(_ rows: Rows) -> [RemoteIMMessage]
         where Rows.Element == RemoteIMMessage {
         page(rows, grouping: RemoteIMToolTimelineProjection.groupingIdentity)

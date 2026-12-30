@@ -2423,7 +2423,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         )
     }
 
-    func visibleMessages(with userID: String) -> [RemoteIMMessage] {
+    func visibleMessages(with userID: String, readingThrough tail: UUID? = nil) -> [RemoteIMMessage] {
         let messages = chatState.messages(with: userID)
         if let run = focusedToolRuns[userID],
            let first = messages.firstIndex(where: { $0.id == run.0 }),
@@ -2437,7 +2437,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             return ConversationHistoryWindow(limit: 10).imPage(prefix)
         }
         let limit = visibleTimelineLimitByUserID[userID] ?? messagePageSize
-        return ConversationHistoryWindow(limit: limit).imPage(messages)
+        return ConversationHistoryWindow(limit: limit).imPage(messages, readingThrough: tail, id: \.id) { $0 }
     }
 
     /// 搜索或引用定位旧消息时建立有界窗口，不展开目标之后的全部历史。

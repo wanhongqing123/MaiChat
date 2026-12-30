@@ -1069,10 +1069,13 @@ final class StudioInbox: ObservableObject {
 
     private func saveDeviceIndex() {
         guard let indexURL, let storageRoot else { return }
-        do {
+        // A roster renewal can arrive while any editor is focused. Serialize
+        // it on the same queue as the inbox so restoration sees ordered writes.
+        let snapshot = devices.map(\.offline)
+        schedule(indexURL, failure: "本机会话目录未保存。") {
             try FileManager.default.createDirectory(at: storageRoot, withIntermediateDirectories: true)
-            try JSONEncoder().encode(devices.map(\.offline)).write(to: indexURL, options: .atomic)
-        } catch { storageError = "本机会话目录未保存。" }
+            try JSONEncoder().encode(snapshot).write(to: indexURL, options: .atomic)
+        }
     }
 
     // Older archives used the session UUID for both identity and title.
@@ -1452,6 +1455,27 @@ final class StudioInbox: ObservableObject {
         turns[addr]?.firstIndex { $0.id == id && !$0.standalone && $0.archived != true }
     }
 
+    // A phase change within the same execution cannot move a row. Patch only
+    // the live fields on the merged turn, preserving any history-only reply.
+    // A new execution ID can change reply ordering and needs the normal merge.
+    private func updateActivity(at address: Address, index: Int, status: String,
+                                tool: Bool = false, execution: String? = nil) {
+        guard var turn = turns[address]?[index] else { return }
+        let oldExecution = turn.executionID
+        turn.activity(status, tool: tool, execution: execution)
+        let cached = projectedLines[address]
+        let canReuse = oldExecution == turn.executionID && !changedRooms.contains(address)
+        turns[address]?[index] = turn
+        guard canReuse, let offset = projectedTurns?[address]?.lastIndex(where: { $0.localID == turn.localID })
+        else { return }
+        projectedTurns?[address]?[offset].status = turn.status
+        projectedTurns?[address]?[offset].usingTool = turn.usingTool
+        projectedTurns?[address]?[offset].phaseStarted = turn.phaseStarted
+        changedRooms.remove(address)
+        projectedLines[address] = cached
+        // pending(at:) stays invalidated so the activity bubble sees the new phase.
+    }
+
     func receive(login: String, sender: String, frame: StudioSessionFrame) {
         let a = frame.from
         guard frame.to == StudioSessionFrame.phone, login == human,
@@ -1492,7 +1516,7 @@ final class StudioInbox: ObservableObject {
             switch frame.kind {
             case "receipt":
                 if ["发送中", "已发送，等待回执", "未确认送达", "已排队，等待 MaiStudio 登录"].contains(turns[a]?[index].status ?? "") {
-                    turns[a]?[index].activity("已接收")
+                    updateActivity(at:a, index:index, status:"已接收")
                 }
             case "progress":
                 struct Progress: Decodable { let state: String; let kind, turnId: String? }
@@ -1505,7 +1529,7 @@ final class StudioInbox: ObservableObject {
                 if let previous = turns[a]?[index],
                    previous.status != status || previous.usingTool != tool || previous.phaseStarted == nil ||
                    (p.turnId != nil && p.turnId != previous.executionID) {
-                    turns[a]?[index].activity(status, tool: tool, execution: p.turnId)
+                    updateActivity(at:a, index:index, status:status, tool:tool, execution:p.turnId)
                 }
             case "result", "error":
                 turns[a]?[index].replyDate = Date()

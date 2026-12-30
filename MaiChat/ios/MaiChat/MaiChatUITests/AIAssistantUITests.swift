@@ -6887,6 +6887,44 @@ final class AIAssistantUITests: XCTestCase {
         add(detail)
     }
 
+    @MainActor func testHistoryKeepsVisibleMessageDuringIMDelivery() { checkReadingPosition(studio: false) }
+    @MainActor func testHistoryKeepsVisibleMessageDuringStudioDelivery() { checkReadingPosition(studio: true) }
+
+    // A full suffix must not evict its first row while the reader is away from the bottom.
+    @MainActor private func checkReadingPosition(studio: Bool) {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--im-large-history-ui-test"]
+        if studio { app.launchArguments += ["--owned-studio-contacts", "--studio-large-history", "--studio-disk-history"] }
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launchEnvironment["MAICHAT_IM_REVERSE_INCOMING"] = "1"
+        app.launch()
+        defer { app.terminate() }
+        let chat = app.buttons[studio ? "im-recent-studio/fixture-mac/owned" : "im-conversation-im-test-peer"]
+        XCTAssertTrue(chat.waitForExistence(timeout: 12))
+        chat.tap()
+        let timeline = app.scrollViews["im-message-timeline"]
+        XCTAssertTrue(timeline.waitForExistence(timeout: 8))
+        let from = timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.35))
+        let to = timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.66))
+        from.press(forDuration: 0.2, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.5)
+        // The accessibility snapshot can lag behind the pan callback by one turn.
+        // Wait for the actual reading state before capturing the reference frame.
+        let reading = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "history"),
+            object: app.staticTexts["owned-private-reading-mode"])
+        XCTAssertEqual(XCTWaiter.wait(for: [reading], timeout: 4), .completed)
+        let label = studio ? "工作站消息 2993" : "IM 历史消息 2537"
+        let row = app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@",label)).firstMatch
+        XCTAssertTrue(row.isHittable)
+        let y = row.frame.midY
+        app.buttons["owned-history-incoming"].tap()
+        let latest = app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "OWNED AFTER REVERSE INCOMING")).firstMatch
+        XCTAssertTrue(latest.waitForExistence(timeout: 6))
+        XCTAssertEqual(row.frame.midY, y, accuracy: 3, "Incoming message moved the reading position")
+        timeline.swipeUp()
+        XCTAssertTrue(latest.isHittable)
+    }
+
     @MainActor func testIMTypingWithStudioDelivery() {
         continueAfterFailure = false
         let app = XCUIApplication()

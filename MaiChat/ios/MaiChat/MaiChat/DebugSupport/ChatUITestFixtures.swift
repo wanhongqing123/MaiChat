@@ -158,7 +158,21 @@ struct ChatLandscapeUITestRoot: View {
                         .onDisappear { MessageScrollPositionReader.ownedPanBegan = nil }
                 }
                 if ProcessInfo.processInfo.environment["MAICHAT_IM_REVERSE_INCOMING"] == "1" {
-                    Button("Owned incoming") { Task { await appState.receiveOwnedHistoryIncomingForUITest() } }
+                    // Inject on demand after the gesture settles, not on a timer during navigation.
+                    Button("Owned incoming") {
+                        if StudioContactUITest.diskHistory {
+                            let inbox = appState.studioInbox
+                            guard let source = inbox.sources["fixture-mac"] else { return }
+                            let now = Int64(Date().timeIntervalSince1970 * 1000)
+                            let row = StudioHistory.Row(deviceId:source.deviceId, imUserId:source.imUserId,
+                                grantId:source.grantId, session:"owned", turnId:"desktop-new", itemId:"new",
+                                text:"OWNED AFTER REVERSE INCOMING", position:3001, seq:1, created:now, expires:now+600000)
+                            try? inbox.acceptHistory(.init(ownerId:"tester", human:"human", sources:[source],
+                                rows:[row], next:3001, now:now, more:false), after:inbox.historyCursor)
+                        } else {
+                            Task { await appState.receiveOwnedHistoryIncomingForUITest() }
+                        }
+                    }
                         .accessibilityIdentifier("owned-history-incoming").padding(.top, 4)
                 }
             }
@@ -578,7 +592,7 @@ struct VoiceHoldUITestRoot: View {
                         direction: .incoming, status: .received, createdAt: Date())
     ]
     var body: some View {
-        StudioIMDetail(peer: "peer", messages: rows, draft: draft, panel: $panel,
+        StudioIMDetail(peer: "peer", messages: rows, readingTail: .constant(nil), draft: draft, panel: $panel,
             actions: StudioComposerActions(voice: { recording in
                 rows.append(RemoteIMMessage(fromUserID: "owner", toUserID: "peer", text: "",
                     voiceAttachment: .init(localFilePath: recording.fileURL.path, durationSeconds: recording.durationSeconds),
@@ -706,7 +720,9 @@ enum StudioContactUITest {
                         _ = await inbox.storeDelivery(for: device) {
                             inbox.receive(login:"human",sender:device.imUserId,frame:.init(ns:StudioSessionFrame.namespace,
                                 v:1,id:"step-\(i)",kind:"progress",from:request.to,to:StudioSessionFrame.phone,
-                                text:#"{"state":"running","turnId":"job"}"#,replyTo:request.id))
+                                // Alternate real phases so a no-op heartbeat cannot hide a full rebuild.
+                                text:i.isMultiple(of: 2) ? #"{"state":"running","turnId":"job"}"# :
+                                    #"{"state":"item","kind":"tool","turnId":"job"}"#,replyTo:request.id))
                             return true
                         }
                     }
