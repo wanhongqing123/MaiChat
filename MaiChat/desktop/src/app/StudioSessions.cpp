@@ -211,6 +211,7 @@ void StudioSessions::configure(QString owner, QString human, Loader loader) {
     snapshots_.clear();
     display_ = {};
     history_.clear();
+    historyTools_.clear();
     historyFiles_.clear();
     sources_.clear();
     publicRooms_.clear();
@@ -525,6 +526,9 @@ void StudioSessions::fetchHistoryFiles() {
 
 void StudioSessions::projectHistory() {
     publicRooms_.clear();
+    // A newly arrived page, attachment or detail must not cause the same
+    // protocol JSON to be parsed again for all the other tools on the UI thread.
+    const auto previousTools = std::exchange(historyTools_, {});
     auto ordered=history_.values();
     std::sort(ordered.begin(),ordered.end(),[](const auto& a,const auto& b){
         return a["position"]==b["position"] ? a["seq"].toInteger()<b["seq"].toInteger()
@@ -570,21 +574,30 @@ void StudioSessions::projectHistory() {
             if (kind=="message" || kind=="tool") {
                 QJsonObject entry{{"itemId",item},{"seq",r["seq"]},{"text",r["text"]}};
                 if (kind=="tool") {
-                    // Reuse the protocol validator and the same canonical IM tool card.
-                    auto* raw=mai_studio_merge(key(id,session).toUtf8(),session.toUtf8(),turn.toUtf8(),
-                                               "[]",r["text"].toString().toUtf8());
-                    if (!raw) continue;
-                    const auto merged=QJsonDocument::fromJson(raw).object();
-                    mai_studio_merge_free(raw);
-                    if (merged["completed"]!=item) continue;
-                    entry=merged["entries"].toArray().first().toObject();
-                    const auto summary=QJsonDocument::fromJson(entry["toolCard"].toString().toUtf8()).object();
-                    if (published && !studioFileCard(summary)) continue;
-                    if (active(id) && device.grant==r["grantId"].toString() && r["detail"].isObject()) {
-                        auto* card=mai_studio_command_card(entry["toolCard"].toString().toUtf8(),id.toUtf8(),
-                            device.grant.toUtf8(),session.toUtf8(),turn.toUtf8(),item.toUtf8(),encode(r["detail"].toObject()));
-                        if (card) { entry["toolCard"]=QString::fromUtf8(card); mai_studio_merge_free(card); }
+                    const bool withDetail = active(id) && device.grant == r["grantId"].toString() && r["detail"].isObject();
+                    const auto record = r["id"].toString();
+                    const auto cached = previousTools.constFind(record);
+                    if (cached != previousTools.cend() && cached->room == roomKey &&
+                        cached->withDetail == withDetail && cached->source == r) {
+                        entry = cached->entry;
+                    } else {
+                        // Reuse the protocol validator and the same canonical IM tool card.
+                        auto* raw=mai_studio_merge(roomKey.toUtf8(),session.toUtf8(),turn.toUtf8(),
+                                                   "[]",r["text"].toString().toUtf8());
+                        if (!raw) continue;
+                        const auto merged=QJsonDocument::fromJson(raw).object();
+                        mai_studio_merge_free(raw);
+                        if (merged["completed"]!=item) continue;
+                        entry=merged["entries"].toArray().first().toObject();
+                        const auto summary=QJsonDocument::fromJson(entry["toolCard"].toString().toUtf8()).object();
+                        if (published && !studioFileCard(summary)) continue;
+                        if (withDetail) {
+                            auto* card=mai_studio_command_card(entry["toolCard"].toString().toUtf8(),id.toUtf8(),
+                                device.grant.toUtf8(),session.toUtf8(),turn.toUtf8(),item.toUtf8(),encode(r["detail"].toObject()));
+                            if (card) { entry["toolCard"]=QString::fromUtf8(card); mai_studio_merge_free(card); }
+                        }
                     }
+                    historyTools_.insert(record, {roomKey, withDetail, r, entry});
                 }
                 entry["time"]=r["created"];
                 // Allocate the read-only row only after validating the first
@@ -778,13 +791,43 @@ void StudioSessions::acceptDirectory(const QString& owner, const QJsonObject& en
 }
 
 void StudioSessions::refresh() {
-    notice_ = tr("正在获取授权设备…");
-    emit changed();
+    // Keep an established directory visible during a lease renewal. Publishing
+    // a loading state here would also relayout the open conversation twice.
+    if (devices_.isEmpty()) {
+        notice_ = tr("正在获取授权设备…");
+        emit changed();
+    }
     channel_->refresh();
     if (snapshots_.isEmpty()) requestDirectory();
 }
 
 void StudioSessions::updateRoster(const WorkstationChannel::Roster& fresh, const QString& error) {
+    // The installed channel renews its roster while the user is typing.
+    // A new lease alone must not reparse every historic tool or reload files.
+    // Compare both sides at the same instant. A missing grant, an expired
+    // lease or a re-authorized installation still takes the full path below.
+    const auto at = now();
+    const bool sameGrants = error.isEmpty() && !fresh.isEmpty() &&
+        std::all_of(fresh.keyBegin(), fresh.keyEnd(), [&](const QString& id) {
+            const auto old = devices_.constFind(id);
+            const auto& next = fresh[id];
+            return old != devices_.cend() && old->expires > at && next.expires > at &&
+                   old->im == next.im && old->grant == next.grant;
+        }) && std::all_of(devices_.keyBegin(), devices_.keyEnd(), [&](const QString& id) {
+            // Read-only placeholders do not belong to the active roster.
+            return devices_.value(id).expires == 0 || fresh.contains(id);
+        });
+    if (sameGrants) {
+        bool visibleChange = !notice_.isEmpty();
+        for (auto it = fresh.cbegin(); it != fresh.cend(); ++it) {
+            auto& old = devices_[it.key()];
+            visibleChange |= old.online != it->online || old.name != it->name || old.platform != it->platform;
+            old = it.value();
+        }
+        notice_.clear();
+        if (visibleChange) emit changed();
+        return;
+    }
     // A failed roster must withdraw active grants. Keep already verified
     // snapshots as read-only directories until the account changes.
     const auto retired = [&](const QString& id) {

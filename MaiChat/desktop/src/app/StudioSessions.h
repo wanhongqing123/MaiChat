@@ -3,6 +3,7 @@
 #include "im/RemoteIMClient.h"
 #include "model/RemoteIMMessage.h"
 #include "model/ComposerAttachment.h"
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QMap>
@@ -108,6 +109,14 @@ class StudioSessions final : public QObject {
     QPair<qint64,QString> latest(const QString& room, const QJsonArray& rows) const;
     qint64 historyCursor_ = 0;
     QMap<QString,QJsonObject> history_, sources_, publicRooms_;
+    // One generation only. The room key includes owner, installation and
+    // grant. A change of detail access also invalidates the rendered card.
+    struct HistoryTool {
+        QString room;
+        bool withDetail;
+        QJsonObject source, entry;
+    };
+    QHash<QString, HistoryTool> historyTools_;
     void prepareRoom(const QString& device, const QString& session);
     QString displayTitle(const QJsonObject& room) const;
     bool titleRefreshQueued_ = false;

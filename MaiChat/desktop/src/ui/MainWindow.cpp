@@ -3888,8 +3888,15 @@ void MainWindow::bindSignals() {
   connect(new QShortcut(QKeySequence(Qt::CTRL + Qt::Key_0), this),
           &QShortcut::activated, this, [this] { resetUiZoom(); });
 
-  connect(&app_, &RemoteIMApplication::stateChanged, this,
-          [this] { refresh(); updateVisibleReadCursor(); });
+  connect(&app_, &RemoteIMApplication::stateChanged, this, [this] {
+    // Background IM traffic can change recent rows, but only StudioSessions
+    // owns the open workstation timeline and the draft being composed in it.
+    if (studioMode_)
+      refreshContacts();
+    else
+      refresh();
+    updateVisibleReadCursor();
+  });
   connect(&app_, &RemoteIMApplication::groupsChanged, this, [this] {
     refreshContacts();
     refreshGroupConversation();

@@ -332,6 +332,7 @@ private slots:
     void studioAttachmentOnlyInput();
     void studioSessionsUseOrdinaryComposer();
     void studioComposerDragAndActivity();
+    void studioTypingDuringRosterUpdate();
     void studioDirectoryFromServer();
     void studioDirectoryHeaderShowsDeviceAndSyncState();
     void studioPublicHistory();
@@ -1638,6 +1639,103 @@ void MainWindowLayoutTest::studioAttachmentOnlyInput() {
     fixture->pending(WorkstationChannel::Submission::Accepted);
     QCOMPARE(fixture->sentCount, before + 2);
 
+}
+
+// An IME composition can span background roster renewals. Neither the
+// selected room nor its rendered tool messages should be remounted.
+void MainWindowLayoutTest::studioTypingDuringRosterUpdate() {
+    const auto owner = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    auto client = std::make_unique<StudioFixture>();
+    auto* fixture = client.get();
+    RemoteIMApplication app("local-owner", std::move(client));
+    app.connectToService(123456, "local-only");
+    app.addContact("friend", "普通联系人");
+    app.selectPeer("friend");
+    QJsonObject device{{"device_id","pc"},{"device_name","PC"},{"im_user_id","ms_host"},
+                       {"grant_id","grant"},{"online",true},{"platform","windows"},{"transport","tencent"}};
+    const QJsonObject source{{"deviceId","pc"},{"imUserId","ms_host"},{"grantId","grant"},
+                             {"deviceName","PC"},{"platform","windows"}};
+    QJsonArray rows;
+    for (int i = 1; i <= 100; ++i) {
+        const QString item = QString::number(i, 16).rightJustified(64, '0');
+        const QString turn = "desktop-12345678-1234-4abc-8def-" + QString::number(i).rightJustified(12, '0');
+        QJsonObject file{{"path","App/Login.swift"},{"action","update"},{"additions",1},{"deletions",1}};
+        QJsonObject part{{"kind","tool"},{"tool","fileChange"},{"state","completed"},{"created",0},{"id",item},{"file",file}};
+        QJsonObject step{{"messageVersion",1},{"id",item},{"sessionId","history"},{"turnId",turn},{"seq",1},
+                         {"role","assistant"},{"active",false},{"created",0},{"completed",0},{"parts",QJsonArray{part}}};
+        auto row = source;
+        row["text"] = QString::fromUtf8(QJsonDocument(step).toJson(QJsonDocument::Compact));
+        row["session"] = "history";
+        row["position"] = i;
+        row["seq"] = 1;
+        row["turnId"] = turn;
+        row["itemId"] = item;
+        row["kind"] = "tool";
+        row["expires"] = 200;
+        row["created"] = i;
+        row["detail"] = QJsonObject{{"ok",true},{"device","pc"},{"grant","grant"},{"session","history"},
+                                    {"turn",turn},{"item",item},{"content","old grant"},{"truncated",false}};
+        rows.append(row);
+    }
+    MainWindow window(app);
+    auto* studio = window.findChild<StudioSessions*>();
+    auto* editor = window.findChild<QTextEdit*>("messageEditor");
+    auto* recent = window.findChild<QListWidget*>("conversationList");
+    QVERIFY(studio && editor && recent);
+    window.setMaiChatAccountIdProvider([owner] { return owner; });
+    studio->setRelay([&](QString op, QJsonObject request, auto done) {
+        if (op != "history") { done(404, QJsonObject{}); return; }
+        done(200, QJsonObject{{"ownerId",owner},{"human","local-owner"},{"now",100},{"next",100},
+                              {"sources",QJsonArray{source}},{"rows",request["after"].toInt() == 0 ? rows : QJsonArray{}}});
+    });
+    auto expires = QDateTime::currentMSecsSinceEpoch() + 600000;
+    window.setStudioDevicesProvider([&](auto done) {
+        device["expires"] = ++expires;
+        done(QJsonObject{{"app_id","maistudio"},{"owner_id",owner},{"human","local-owner"},{"devices",QJsonArray{device}}}, QString());
+    });
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    studio->refresh();
+    // A history-only room is read-only. Bind the device catalog so typing
+    // exercises the real draft path, just as it does in a writable room.
+    studio->acceptDirectory(owner, {{"deviceId","pc"},{"imUserId","ms_host"},{"revision",1},
+                                    {"titles",QJsonObject{{"history","输入测试"}}}});
+    QTRY_COMPARE(studio->recent().size(), 1);
+    const auto key = studio->recent().first().key;
+    for (int i = 0; i < recent->count(); ++i) {
+        if (recent->item(i)->data(Qt::UserRole).toString() != key) continue;
+        QTest::mouseClick(recent->viewport(), Qt::LeftButton, Qt::NoModifier, recent->visualItemRect(recent->item(i)).center());
+        break;
+    }
+    QTRY_COMPARE(studio->selected(), key);
+    const auto history = studio->messages();
+    QCOMPARE(history.size(), rows.size());
+    QVERIFY(history.first().hasToolCard);
+    QSignalSpy changes(studio, &StudioSessions::changed);
+    editor->setFocus();
+    QInputMethodEvent preedit("ni", {});
+    QApplication::sendEvent(editor, &preedit);
+    studio->refresh();
+    fixture->emitIncomingText("friend", "后台收件");
+    QInputMethodEvent commit;
+    commit.setCommitString("你");
+    QApplication::sendEvent(editor, &commit);
+    QTest::keyClick(editor, Qt::Key_A);
+    studio->refresh();
+    QCOMPARE(changes.count(), 0);
+    QCOMPARE(editor->toPlainText(), QStringLiteral("你a"));
+    QCOMPARE(studio->draft()["text"].toString(), editor->toPlainText());
+    QVERIFY(history.isSharedWith(studio->messages()));
+
+    // Presence still changes; changing the grant must drop the old projection.
+    device["online"] = false;
+    studio->refresh();
+    QVERIFY(!studio->online("pc"));
+    QVERIFY(changes.count() > 0);
+    device["grant_id"] = "replacement";
+    studio->refresh();
+    QVERIFY(studio->messages().isEmpty());
+    QVERIFY(studio->recent().isEmpty());
 }
 
 // Drive the same recent-room splitter as ordinary IM. Delivery hints must not
