@@ -61,5 +61,22 @@ public final class MaiNativeMarkdown {
         return parseUtf8(utf8, inlineOnly);
     }
 
+    // A notification needs visible text only. Keep adjacent inline runs together, separate
+    // blocks and cells, and never include link destinations or fenced-code language metadata.
+    static String plainText(String source) {
+        StringBuilder result = new StringBuilder();
+        boolean boundary = false;
+        for (Event event : parse(source, false)) {
+            if (event.kind != TEXT) {
+                boundary = true;
+            } else if (!event.text.isEmpty()) {
+                if (boundary && result.length() > 0) result.append(' ');
+                result.append(event.text);
+                boundary = false;
+            }
+        }
+        return result.toString();
+    }
+
     private static native Event[] parseUtf8(byte[] source, boolean inlineOnly);
 }
