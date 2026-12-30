@@ -1,5 +1,6 @@
 // 共用消息输入栏。录音、文本和附件入口由同一界面管理，提交由会话宿主负责。
 import AVFoundation
+import OSLog
 import MaiChatCore
 import SwiftUI
 import UIKit
@@ -349,7 +350,7 @@ struct MessageComposer: View {
                     idleTitle: sendsAudio ? "按住 发语音" : "按住 转文字",
                     onChanged: { drag in
                         handleVoicePressChanged(translation: drag.translation,
-                            showsTranscriptionHighlight: !sendsAudio, location: drag.location)
+                            showsTranscriptionHighlight: !sendsAudio, location: drag.location, eventTime: drag.time)
                     },
                     onEnded: { drag in
                         Task {
@@ -521,7 +522,8 @@ struct MessageComposer: View {
     private func handleVoicePressChanged(
         translation: CGSize,
         showsTranscriptionHighlight: Bool,
-        location: CGPoint? = nil
+        location: CGPoint? = nil,
+        eventTime: Date? = nil
     ) {
         guard canRecordVoice, conversion == nil, !finishing else { return }
         if !isPressingVoice {
@@ -545,7 +547,7 @@ struct MessageComposer: View {
                     })
                 realtimeStartTask = Task { await startRealtimeTranscription() }
             } else {
-                let levels = VoiceLevels()
+                let levels = VoiceLevels(eventTime: eventTime)
                 ConversationVoicePlayback.shared.stop()
                 transcriptionPresentation.reset()
                 transcriptionPresentation.recordingLevels = levels
@@ -950,6 +952,26 @@ final class VoiceTranscriptionPresentation: ObservableObject {
 // observes metering so the message list stays still while the finger moves.
 @MainActor
 private final class VoiceLevels: ObservableObject {
+    // Measure UI entry and recorder readiness independently. No recording,
+    // speech, user or conversation identifiers belong in the timing log.
+    private let logger = Logger(subsystem: "life.ichat.maiim", category: "voice")
+    private let began = CACurrentMediaTime()
+    init(eventTime: Date?) {
+        // SwiftUI wraps the touch uptime in a Date on iOS. Do not subtract
+        // wall-clock time, or log a bogus latency for a different clock base.
+        if let eventTime, (0...60).contains(began - eventTime.timeIntervalSinceReferenceDate) {
+            let delay = Int((began - eventTime.timeIntervalSinceReferenceDate) * 1000)
+            logger.notice("hold_begin event_delay_ms=\(delay)")
+        } else {
+            logger.notice("hold_begin")
+        }
+    }
+    func appeared() {
+        logger.notice("hold_overlay_appear ms=\(Int((CACurrentMediaTime() - self.began) * 1000))")
+    }
+    func ready() {
+        logger.notice("hold_recorder_ready ms=\(Int((CACurrentMediaTime() - self.began) * 1000))")
+    }
     @Published var bars = Array(repeating: CGFloat(0), count: 29)
     func push(_ level: CGFloat) {
         bars = Array(bars.dropFirst()) + [min(1, max(0, level))]
@@ -1058,6 +1080,7 @@ struct VoiceTranscriptionHighlightHost: View {
         Group {
             if let target = presentation.target, let levels = presentation.recordingLevels {
                 VoiceHoldOverlay(levels: levels, target: target)
+                    .onAppear { levels.appeared() }
                     .transition(.opacity)
                     .onPreferenceChange(VoiceActionFramesKey.self) { presentation.actionFrames = $0 }
             } else if let target = presentation.target {
@@ -1349,6 +1372,7 @@ private final class VoiceMessageRecorder: ObservableObject {
             try await native.start(id: id, cancellation: cancellation)
             guard sessionID == id, !Task.isCancelled else { native.cancel(id: id); throw CancellationError() }
             isRecording = true
+            levels.ready()
             meter(id: id, levels: levels)
         } catch {
             native.cancel(id: id)

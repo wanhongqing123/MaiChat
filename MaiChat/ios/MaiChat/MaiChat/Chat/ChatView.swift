@@ -2415,8 +2415,14 @@ struct StudioComposerActions {
 struct StudioIMDetail<Header: View>: View {
     let peer: String
     let messages: [RemoteIMMessage]
+    // Studio retains its own inbox but uses the IM scroll anchor and load trigger.
+    var hasEarlier = false
+    var loadEarlier: () -> Void = {}
+    var hasNewer = false
+    var showLatest: () -> Void = {}
     var deliveredAt: Date? = nil
     var activity: RemoteIMActivitySignal? = nil
+    @Binding var readingTail: UUID?
     @State private var notificationTarget: UUID?
     @State private var positionedNotification = false
     @ObservedObject var draft: RemoteIMDraftState
@@ -2444,7 +2450,7 @@ struct StudioIMDetail<Header: View>: View {
 
     var body: some View {
         IMConversationMessages(peerUserID: peer, messages: messages, peerRelation: .friend,
-                        studioActivity: activity, isStudio: true, searchTargetMessageID: notificationTarget, hasEarlierMessages: false, hasNewerMessages: false,
+                        studioActivity: activity, isStudio: true, readingTail: $readingTail, searchTargetMessageID: notificationTarget, hasEarlierMessages: hasEarlier, hasNewerMessages: hasNewer,
                         selectingMessageID: selecting, finishSelectingText: { selecting = nil },
                         dismissAttachmentPanel: { panel = false },
                         presentImagePreview: { item, size, source, thumbnail in
@@ -2456,8 +2462,8 @@ struct StudioIMDetail<Header: View>: View {
                             dismissKeyboard()
                             selected = PresentedMessageActions(message: message, sourceFrame: frame)
                         },
-                        replyToMessage: quote, openQuote: { _ in }, loadEarlierMessages: {},
-                        returnToLatestMessages: {})
+                        replyToMessage: quote, openQuote: { _ in }, loadEarlierMessages: { loadEarlier() },
+                        returnToLatestMessages: showLatest)
         .id(peer)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
@@ -2532,6 +2538,7 @@ private struct ChatDetailView: View {
     @State private var selectingMessageID: UUID?
     @State private var forwardingMessage: RemoteIMMessage?
     @State private var reportingMessage: RemoteIMMessage?
+    @State private var readingTail: UUID?
     private var visibleSearchTargetMessageID: UUID? {
         guard let target = quoteTargetMessageID ?? searchTargetMessageID else { return nil }
         return appState.visibleMessages(with: contact.userID).contains(where: { $0.id == target })
@@ -2545,9 +2552,9 @@ private struct ChatDetailView: View {
         ZStack {
                 IMConversationMessages(
                     peerUserID: contact.userID,
-                    messages: awaitingPage ? [] : appState.visibleMessages(with: contact.userID),
+                    messages: awaitingPage ? [] : appState.visibleMessages(with: contact.userID, readingThrough: readingTail),
                     peerRelation: contact.relation,
-                    searchTargetMessageID: visibleSearchTargetMessageID,
+                    readingTail: $readingTail, searchTargetMessageID: visibleSearchTargetMessageID,
                     hasEarlierMessages: appState.hasEarlierMessages(with: contact.userID),
                     hasNewerMessages: appState.hasNewerMessages(with: contact.userID),
                     selectingMessageID: selectingMessageID,
@@ -3143,6 +3150,7 @@ private struct IMConversationMessages: View {
     // timeline row, spacing, scrolling and keyboard behavior.
     var studioActivity: RemoteIMActivitySignal? = nil
     var isStudio = false
+    @Binding var readingTail: UUID?
     @StateObject private var scrollIntent = MessageScrollIntent()
     let searchTargetMessageID: UUID?
     let hasEarlierMessages: Bool
@@ -3253,6 +3261,10 @@ private struct IMConversationMessages: View {
         .onDisappear {
             messageActionEpoch &+= 1
             isVisible = false
+        }
+        // 只在阅读意图切换时保存边界，滑动中不按偏移或新消息反复更新。
+        .onChange(of: scrollIntent.userBrowsedHistory) { browsing in
+            readingTail = browsing && !hasNewerMessages ? messages.last?.id : nil
         }
         .onChange(of: messages.count) { _ in recordHistoryLayout() }
         .onChange(of: appState.locallyQueuedMessageID) { id in

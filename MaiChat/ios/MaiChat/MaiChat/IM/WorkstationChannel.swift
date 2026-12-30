@@ -296,16 +296,18 @@ final class InstalledWorkstationChannel: WorkstationChannel {
             guard identity() == context,
                   studioInbox.devices.contains(where: { $0.active && $0.sameAuthorization(peer) }), peer.active else { throw CancellationError() }
         }
-        if copy { return studioInbox.mirror(frame, file: cached) || retry("mirror") }
-        if let info = item.attachment, let cached {
-            let envelope = StudioFileEnvelope(namespace: "multi-ai-code", version: 2, origin: "machine",
-                                              attachment: info, studio: frame)
-            studioInbox.receiveFile(login: login, sender: item.sender, envelope: envelope, cached: cached)
-        } else {
+        let stored = await studioInbox.storeDelivery(for: peer) {
+            if copy { return studioInbox.mirror(frame, file: cached) || retry("mirror") }
+            if let info = item.attachment, let cached {
+                let envelope = StudioFileEnvelope(namespace: "multi-ai-code", version: 2, origin: "machine",
+                                                  attachment: info, studio: frame)
+                studioInbox.receiveFile(login: login, sender: item.sender, envelope: envelope, cached: cached)
+                return true
+            }
             studioInbox.receive(login: login, sender: item.sender, frame: frame)
-            guard studioInbox.storedProgress(frame) else { return retry("progress") }
+            return studioInbox.acceptedProgress(frame) || retry("progress")
         }
-        return studioInbox.confirmStored(address) || retry("persistence")
+        return stored || retry("persistence")
     }
 
     private func refreshDirectory() async throws {

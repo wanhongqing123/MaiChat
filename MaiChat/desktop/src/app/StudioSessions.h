@@ -3,6 +3,7 @@
 #include "im/RemoteIMClient.h"
 #include "model/RemoteIMMessage.h"
 #include "model/ComposerAttachment.h"
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QMap>
 #include <QSet>
@@ -90,6 +91,16 @@ class StudioSessions final : public QObject {
     void fetchHistoryFiles();
     QMap<QString,std::shared_ptr<class QTemporaryDir>> historyFiles_;
     QMap<QString,QJsonObject> displayRooms() const;
+    // Implicitly shared Qt snapshots. Cache only display values; all grant
+    // checks, reads and writes continue to use the authoritative stores.
+    struct DisplayCache {
+        QMap<QString,QJsonObject> live, history, merged;
+        QMap<QString,QPair<qint64,QString>> previews;
+        QString selected;
+        QList<RemoteIMMessage> messages;
+    };
+    mutable DisplayCache display_;
+    QPair<qint64,QString> latest(const QString& room, const QJsonArray& rows) const;
     qint64 historyCursor_ = 0;
     QMap<QString,QJsonObject> history_, sources_, publicRooms_;
     void prepareRoom(const QString& device, const QString& session);

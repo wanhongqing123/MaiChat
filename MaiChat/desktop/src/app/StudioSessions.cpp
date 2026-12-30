@@ -189,6 +189,7 @@ void StudioSessions::configure(QString owner, QString human, Loader loader) {
     pending_.clear();
     legacyCatalogSizes_.clear();
     snapshots_.clear();
+    display_ = {};
     history_.clear();
     historyFiles_.clear();
     sources_.clear();
@@ -509,6 +510,14 @@ void StudioSessions::projectHistory() {
         return a["position"]==b["position"] ? a["seq"].toInteger()<b["seq"].toInteger()
                                              : a["position"].toInteger()<b["position"].toInteger();
     });
+    // Keep each array uniquely owned until the end of the page. Assigning
+    // it back to its QJsonObject on every append detached the entire array.
+    QMap<QString,QJsonArray> roomRows;
+    QMap<QString,QHash<QString,int>> inputs;
+    // Published desktop steps have no originating input. Use a separate
+    // index so their display rows can never authorize a reply or receipt.
+    QMap<QString,QHash<QString,int>> publishedRows;
+    QMap<QString,QMap<int,QJsonArray>> steps;
     for (const auto& r:ordered) {
         const auto id=r["deviceId"].toString(), im=r["imUserId"].toString(), session=r["session"].toString();
         const auto source=sources_.value(id);
@@ -518,14 +527,16 @@ void StudioSessions::projectHistory() {
         }
         const auto device=devices_.value(id);
         if (im!=device.im || (active(id) && device.grant!=r["grantId"].toString())) continue;
-        auto& room=publicRooms_[key(id,session)];
+        const auto roomKey = key(id,session);
+        auto& room=publicRooms_[roomKey];
         room["im"]=im;
         room["device"]=id;
         room["session"]=session;
-        auto rows=room["rows"].toArray();
+        auto& rows=roomRows[roomKey];
         const auto kind=r["kind"].toString(), turn=r["turnId"].toString(), item=r["itemId"].toString();
         QJsonObject row{{"id",r["id"]},{"text",r["text"]},{"time",r["created"]}};
         if (kind=="input") {
+            inputs[roomKey].insert(turn,rows.size());
             row["id"]=turn;
             row["out"]=true;
             row["status"]="sent";
@@ -534,12 +545,9 @@ void StudioSessions::projectHistory() {
             row["id"]=item;
         } else if (!kind.isEmpty()) {
             const bool published=desktopTurn(turn) && kind=="tool";
-            const int index=stepRow(rows,turn);
+            int index=(published ? publishedRows : inputs)[roomKey].value(turn,-1);
             if (index<0 && !published) continue;
             if (kind=="message" || kind=="tool") {
-                auto input=index>=0 ? rows[index].toObject() :
-                    QJsonObject{{"id",turn},{"time",r["created"]},{"published",true}};
-                auto entries=input["commentary"].toArray();
                 QJsonObject entry{{"itemId",item},{"seq",r["seq"]},{"text",r["text"]}};
                 if (kind=="tool") {
                     // Reuse the protocol validator and the same canonical IM tool card.
@@ -559,11 +567,14 @@ void StudioSessions::projectHistory() {
                     }
                 }
                 entry["time"]=r["created"];
-                entries.append(entry);
-                input["commentary"]=entries;
-                if (index<0) rows.append(input);
-                else rows[index]=input;
-                room["rows"]=rows;
+                // Allocate the read-only row only after validating the first
+                // file. Later files in the same turn use the batched append.
+                if (index<0) {
+                    index=rows.size();
+                    publishedRows[roomKey].insert(turn,index);
+                    rows.append(QJsonObject{{"id",turn},{"time",r["created"]},{"published",true}});
+                }
+                steps[roomKey][index].append(entry);
                 continue;
             }
             if (kind!="result" && kind!="error" && kind!="attachment") continue;
@@ -579,15 +590,32 @@ void StudioSessions::projectHistory() {
             } else row["text"]=tr("[附件] ")+r["attachment"].toObject()["name"].toString();
         }
         rows.append(row);
-        room["rows"]=rows;
     }
+    for (auto it=steps.cbegin();it!=steps.cend();++it) {
+        auto& rows=roomRows[it.key()];
+        for (auto run=it.value().cbegin();run!=it.value().cend();++run) {
+            auto input=rows.at(run.key()).toObject();
+            input["commentary"]=run.value();
+            rows[run.key()]=input;
+        }
+    }
+    for (auto it=roomRows.cbegin();it!=roomRows.cend();++it)
+        publicRooms_[it.key()]["rows"]=it.value();
     if (!rooms_.contains(selected_) && !publicRooms_.contains(selected_)) selected_.clear();
 }
 
 // Merge only at presentation time. No synthetic input or task state is
 // needed even when the original workstation has no live catalog.
 QMap<QString,QJsonObject> StudioSessions::displayRooms() const {
-    auto result=rooms_;
+    // isSharedWith is a constant-time identity check. Every mutation of
+    // either map detaches its storage, including nested JSON updates.
+    if (display_.live.isSharedWith(rooms_) && display_.history.isSharedWith(publicRooms_))
+        return display_.merged;
+    display_ = {};
+    display_.live = rooms_;
+    display_.history = publicRooms_;
+    auto& result=display_.merged;
+    result=rooms_;
     for (auto it=publicRooms_.cbegin();it!=publicRooms_.cend();++it) {
         if (!result.contains(it.key())) {
             result.insert(it.key(),it.value());
@@ -595,22 +623,34 @@ QMap<QString,QJsonObject> StudioSessions::displayRooms() const {
         }
         auto& room=result[it.key()];
         auto rows=room["rows"].toArray();
-        for (const auto row:it.value()["rows"].toArray()) {
+        const auto savedRows = it.value()["rows"].toArray();
+        // Match by direction as well as ID. Append first so inserting an
+        // older history page cannot invalidate the live row offsets.
+        QHash<QPair<QString,bool>,int> positions;
+        for (int i=0;i<rows.size();++i) {
+            const auto row=rows.at(i).toObject();
+            const auto key=qMakePair(row["id"].toString(),row["out"].toBool());
+            if (!positions.contains(key)) positions.insert(key,i);
+        }
+        QList<qint64> times;
+        times.reserve(rows.size()+savedRows.size());
+        for (const auto row:std::as_const(rows)) times.append(row.toObject()["time"].toInteger());
+        for (const auto row:savedRows) {
             const auto saved=row.toObject();
             // An existing local input may be missing steps received during
             // logout. Fill only those gaps in the displayed copy of the row.
-            const auto duplicate=std::find_if(rows.constBegin(),rows.constEnd(),[&](const auto& r) {
-                const auto current=r.toObject();
-                return current["id"]==saved["id"] && current["out"].toBool()==saved["out"].toBool();
-            });
-            if (duplicate!=rows.constEnd()) {
+            const auto key=qMakePair(saved["id"].toString(),saved["out"].toBool());
+            const int index=positions.value(key,-1);
+            if (index>=0) {
                 if (saved["out"].toBool() || saved["published"].toBool()) {
-                    const int index=int(duplicate-rows.constBegin());
                     auto live=rows[index].toObject();
                     auto parts=live["commentary"].toArray();
+                    // The saved steps are in publication order. Resume the
+                    // scan unless a late, lower sequence appears.
+                    int pos=0;
                     for (const auto& part:saved["commentary"].toArray()) {
                         const auto e=part.toObject();
-                        int pos=0;
+                        if (pos && parts.at(pos-1).toObject()["seq"].toInt()>=e["seq"].toInt()) pos=0;
                         while (pos<parts.size() && parts.at(pos).toObject()["seq"].toInt()<e["seq"].toInt()) ++pos;
                         if (pos==parts.size() || parts.at(pos).toObject()["seq"]!=e["seq"]) parts.insert(pos,e);
                         else if (!parts.at(pos).toObject()["text"].isString()) parts[pos]=e;
@@ -627,16 +667,34 @@ QMap<QString,QJsonObject> StudioSessions::displayRooms() const {
             }
             auto time=saved["time"].toInteger();
             if (saved.contains("replyTo")) {
-                const int input=requestRow(rows,saved["replyTo"].toString());
+                const int input=positions.value({saved["replyTo"].toString(),true},-1);
                 if (input>=0) time=qMax(time,rows.at(input).toObject()["time"].toInteger());
             }
-            int i=rows.size();
-            while (i && rows.at(i-1).toObject()["time"].toInteger()>time) --i;
-            rows.insert(i,row);
+            positions.insert(key,rows.size());
+            times.append(time);
+            rows.append(row);
+        }
+        if (!std::is_sorted(times.cbegin(),times.cend())) {
+            QList<int> order;
+            order.reserve(rows.size());
+            for (int i=0;i<rows.size();++i) order.append(i);
+            std::stable_sort(order.begin(),order.end(),[&](int a,int b){ return times.at(a)<times.at(b); });
+            QJsonArray ordered;
+            for (int i:std::as_const(order)) ordered.append(rows.at(i));
+            rows=ordered;
         }
         room["rows"]=rows;
     }
     return result;
+}
+
+QPair<qint64,QString> StudioSessions::latest(const QString& room, const QJsonArray& rows) const {
+    const auto cached=display_.previews.constFind(room);
+    if (cached!=display_.previews.cend()) return cached.value();
+    const auto last=latestLine(rows);
+    const auto value=qMakePair(last.order.time,last.preview());
+    display_.previews.insert(room,value);
+    return value;
 }
 
 void StudioSessions::requestDirectory() {
@@ -872,7 +930,7 @@ QList<StudioSessions::Item> StudioSessions::entries() const {
                              : !r["draft"].toObject().isEmpty() ? tr("[草稿]")
                              : rows.isEmpty()
                                  ? QString()
-                                 : latestLine(rows).preview().left(54);
+                                 : latest(it.key(),rows).second.left(54);
         result.append({it.key(), r["session"].toString(), displayTitle(r), preview, r["unread"].toInt()});
     }
     std::sort(result.begin(), result.end(),
@@ -891,11 +949,11 @@ QList<StudioSessions::Recent> StudioSessions::recent() const {
         const auto rows = room["rows"].toArray();
         if (!available.contains(id) || rows.isEmpty() || room["archived"].toBool()) continue;
         const auto& device = available[id];
-        const auto last = latestLine(rows);
+        const auto last = latest(it.key(),rows);
         const auto name = devices_.value(id).name;
         result.append({id, it.key(), displayTitle(room) + " · " + (name.isEmpty() ? device.platform : name),
-                       last.preview(), device.platform, room["unread"].toInt(),
-                       last.order.time});
+                       last.second, device.platform, room["unread"].toInt(),
+                       last.first});
     }
     return result;
 }
@@ -1125,7 +1183,9 @@ QList<RemoteIMMessage> StudioSessions::messages() const {
     QList<RemoteIMMessage> result;
     // Receipts and progress belong to the turn, never to the user's body.
     // Carry delivery state separately for the shared IM renderer.
-    auto lines = timeline(displayRooms().value(selected_)["rows"].toArray());
+    const auto rooms = displayRooms();
+    if (display_.selected==selected_) return display_.messages;
+    auto lines = timeline(rooms.value(selected_)["rows"].toArray());
     std::sort(lines.begin(), lines.end());
     result.reserve(lines.size());
     for (const auto& line : std::as_const(lines)) {
@@ -1178,6 +1238,8 @@ QList<RemoteIMMessage> StudioSessions::messages() const {
         result.append(m);
 
     }
+    display_.selected=selected_;
+    display_.messages=result;
     return result;
 }
 

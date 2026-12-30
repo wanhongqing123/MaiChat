@@ -365,7 +365,125 @@ struct StudioInboxTest {
         precondition(inbox.turns.isEmpty && inbox.friends.first?.sessionCount == 0)
     }
 
+    // Deterministic worst case: many independent desktop replies, no inputs.
+    // Keep timing informational; regression checks below use identities and counts.
+    static func largeHistory() throws {
+        let inbox = StudioInbox()
+        inbox.openHistory(owner:"owner",login:"phone")
+        let source = StudioHistory.Source(deviceId:"pc",imUserId:"im",grantId:"g",deviceName:"PC",platform:"mac",persistent:true)
+        let address = StudioInbox.Address(device:"pc",session:"room")
+        let rows = (0..<6000).map { (i: Int) -> StudioHistory.Row in
+            let session = i < 3000 ? "room" : "other\(i%10)"
+            return StudioHistory.Row(deviceId:"pc",imUserId:"im",grantId:"g",session:session,
+                turnId:"desktop-\(i)",itemId:"step\(i)",text:"text\(i)",position:Int64(i+1),seq:1,
+                created:Int64(i+1),expires:4_000_000_000_000)
+        }
+        try inbox.acceptHistory(.init(ownerId:"owner",human:"phone",sources:[source],rows:rows,
+            next:6000,now:100,more:false),after:0)
+        let start = Date()
+        let snapshot = inbox.displayTurns
+        let first = Date()
+        let id = try require(snapshot[address]?.first?.localID)
+        for _ in 0..<5 {
+            let current = inbox.displayTurns
+            precondition(current[address]?.first?.localID == id && current[address]?.count == 3000)
+            precondition(inbox.displaySessions("pc").count == 11)
+        }
+        print("studio 6000 first_ms=\(first.timeIntervalSince(start)*1000) repeat_avg_ms=\(Date().timeIntervalSince(first)*200)")
+        let lines = inbox.lines(at:address)
+        precondition(lines.count == 3000 && lines.last?.preview == "text2999")
+        let other = StudioInbox.Address(device:"pc", session:"other2")
+        let untouched = inbox.lines(at: other)
+        precondition(!untouched.isEmpty)
+        let next = StudioHistory.Row(deviceId:"pc",imUserId:"im",grantId:"g",session:"room",
+            turnId:"desktop-new",itemId:"new",text:"latest",position:6001,seq:1,
+            created:6001,expires:4_000_000_000_000)
+        for cursor: Int64 in [6000,6001] {
+            try inbox.acceptHistory(.init(ownerId:"owner",human:"phone",sources:[source],rows:[next],
+                next:6001,now:101,more:false),after:cursor)
+            let updated = inbox.lines(at:address)
+            precondition(inbox.lines(at: other).isTriviallyIdentical(to: untouched))
+            precondition(updated.count == 3001 && updated.last?.preview == "latest" && updated.first?.id == lines.first?.id)
+        }
+        inbox.clearPublicHistory()
+        precondition(inbox.lines(at:address).isEmpty && inbox.displaySessions("pc").isEmpty)
+        try inbox.acceptHistory(.init(ownerId:"owner",human:"phone",sources:[source],rows:rows,
+            next:6000,now:100,more:false),after:0)
+        // A changing tool indicator is not a text edit. Reuse the rendered
+        // transcript even if the room has thousands of archived replies.
+        let peer = StudioRoster.Device(deviceId:"pc",deviceName:"PC",platform:"mac",imUserId:"im",
+            expires:4_000_000_000_000,transport:"maiim",grantId:"g")
+        try inbox.install(.init(appId:"maistudio",ownerId:"owner",human:"phone",devices:[peer],mock:nil),
+                          owner:"owner",login:"phone")
+        let request = StudioSessionFrame.input(device:"pc",session:"room",text:"question")
+        precondition(inbox.mirror(request,file:nil))
+        func progress(_ n: Int) {
+            let text = n.isMultiple(of:2) ? #"{"state":"running","turnId":"job"}"# :
+                #"{"state":"item","turnId":"job","kind":"tool"}"#
+            inbox.receive(login:"phone",sender:"im",frame:.init(ns:StudioSessionFrame.namespace,v:1,
+                id:"status-\(n)",kind:"progress",from:address,to:StudioSessionFrame.phone,text:text,replyTo:request.id))
+        }
+        progress(0)
+        let baseline = inbox.lines(at:address)
+        let started = Date()
+        var reused = 0
+        for n in 1...12 {
+            progress(n)
+            let updated = inbox.lines(at:address)
+            if updated.isTriviallyIdentical(to:baseline) { reused += 1 }
+            precondition(inbox.pending(at:address).last?.usingTool == !n.isMultiple(of:2))
+        }
+        print("activity average_ms=\(Date().timeIntervalSince(started)*1000/12) reused=\(reused)")
+        precondition(reused == 12)
+        inbox.clearPublicHistory()
+        precondition(inbox.lines(at:address).count == 1 && inbox.lines(at:address).first?.text == "question")
+    }
+
+    // Failed media/journal writes must not produce ACKs, even after in-memory
+    // deduplication. Editing, receiving and reopening use the same real files.
+    static func durableDelivery() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let peer = StudioRoster.Device(deviceId:"desk",deviceName:"pc",platform:"mac",imUserId:"host",
+            expires:4_000_000_000_000,transport:"maiim",grantId:"g")
+        let roster = StudioRoster(appId:"maistudio", ownerId:"test", human:"human", devices:[peer], mock:nil)
+        let box = StudioInbox(storageRoot: root)
+        try box.install(roster, owner:"test", login:"human")
+        let input = StudioSessionFrame.input(device:"desk", session:"room", text:"query")
+        let sent = await box.storeDelivery(for:peer) { box.mirror(input,file:nil) }
+        precondition(sent)
+        let dir = try require(FileManager.default.contentsOfDirectory(at:root,
+            includingPropertiesForKeys:nil).first(where: { $0.hasDirectoryPath }))
+        let file = dir.appendingPathComponent("inbox.json")
+        let original = try Data(contentsOf:file)
+        for n in 0..<20 { box.setDraft("draft \(n)", file:nil, at:input.to, editing:true) }
+        let before = try Data(contentsOf:file)
+        precondition(before == original && box.draft(input.to).text == "draft 19")
+        try FileManager.default.removeItem(at:file)
+        try FileManager.default.createDirectory(at:file, withIntermediateDirectories:false)
+        let response = StudioSessionFrame(ns:StudioSessionFrame.namespace,v:1,id:"step",kind:"result",
+            from:input.to,to:StudioSessionFrame.phone,text:"done",replyTo:input.id)
+        func receive() async -> Bool {
+            await box.storeDelivery(for:peer) {
+                box.receive(login:"human",sender:"host",frame:response)
+                return box.acceptedProgress(response)
+            }
+        }
+        let failed = await receive()
+        precondition(!failed && box.storageError != nil)
+        try FileManager.default.removeItem(at:file)
+        let replay = await receive()
+        precondition(replay && box.storageError == nil)
+        let restored = StudioInbox(storageRoot:root)
+        try restored.install(roster,owner:"test",login:"human")
+        precondition(restored.turns[input.to]?.first?.response == "done" && restored.unread[input.to] == 1)
+        precondition(restored.draft(input.to).text == "draft 19")
+    }
+
     static func main() async throws {
+        try await durableDelivery()
+        try largeHistory()
+        if ProcessInfo.processInfo.environment["STUDIO_PERF"] != nil { return }
         try recentDesktopReplay()
         try standaloneAttachmentHistory()
         try joinedActivity()

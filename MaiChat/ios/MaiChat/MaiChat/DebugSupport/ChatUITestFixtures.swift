@@ -158,7 +158,21 @@ struct ChatLandscapeUITestRoot: View {
                         .onDisappear { MessageScrollPositionReader.ownedPanBegan = nil }
                 }
                 if ProcessInfo.processInfo.environment["MAICHAT_IM_REVERSE_INCOMING"] == "1" {
-                    Button("Owned incoming") { Task { await appState.receiveOwnedHistoryIncomingForUITest() } }
+                    // Inject on demand after the gesture settles, not on a timer during navigation.
+                    Button("Owned incoming") {
+                        if StudioContactUITest.diskHistory {
+                            let inbox = appState.studioInbox
+                            guard let source = inbox.sources["fixture-mac"] else { return }
+                            let now = Int64(Date().timeIntervalSince1970 * 1000)
+                            let row = StudioHistory.Row(deviceId:source.deviceId, imUserId:source.imUserId,
+                                grantId:source.grantId, session:"owned", turnId:"desktop-new", itemId:"new",
+                                text:"OWNED AFTER REVERSE INCOMING", position:3001, seq:1, created:now, expires:now+600000)
+                            try? inbox.acceptHistory(.init(ownerId:"tester", human:"human", sources:[source],
+                                rows:[row], next:3001, now:now, more:false), after:inbox.historyCursor)
+                        } else {
+                            Task { await appState.receiveOwnedHistoryIncomingForUITest() }
+                        }
+                    }
                         .accessibilityIdentifier("owned-history-incoming").padding(.top, 4)
                 }
             }
@@ -178,6 +192,9 @@ struct ChatLandscapeUITestRoot: View {
                         searchFocus,
                       !installedLargeHistory else { return }
                 installedLargeHistory = true
+                if StudioContactUITest.diskHistory {
+                    StudioContactUITest.prepare(appState.studioInbox)
+                }
                 if ProcessInfo.processInfo.environment["MAICHAT_IM_HISTORY_PROFILE"] == "1" {
                     // A profiler attaches only to this owned simulator process.
                     try? String(ProcessInfo.processInfo.processIdentifier).write(
@@ -499,7 +516,7 @@ private struct OwnedPanLabel: View {
 enum VoiceHoldFixture {
     static var enabled: Bool {
         let args = ProcessInfo.processInfo.arguments
-        return args.contains("--im-voice-hold-ui-test") || args.contains("--owned-voice-connector")
+        return args.contains("--im-voice-hold-ui-test") || args.contains("--owned-voice-connector") || args.contains("--studio-disk-history")
     }
     static let levels: [CGFloat] = [0.14, 0.26, 0.38, 0.86, 0.52, 0.21, 0.12, 0.69, 0.55, 0.24]
     // Test a full minute without a real login, cloud transfer or microphone.
@@ -575,7 +592,7 @@ struct VoiceHoldUITestRoot: View {
                         direction: .incoming, status: .received, createdAt: Date())
     ]
     var body: some View {
-        StudioIMDetail(peer: "peer", messages: rows, draft: draft, panel: $panel,
+        StudioIMDetail(peer: "peer", messages: rows, readingTail: .constant(nil), draft: draft, panel: $panel,
             actions: StudioComposerActions(voice: { recording in
                 rows.append(RemoteIMMessage(fromUserID: "owner", toUserID: "peer", text: "",
                     voiceAttachment: .init(localFilePath: recording.fileURL.path, durationSeconds: recording.durationSeconds),
@@ -606,6 +623,7 @@ struct VoiceHoldUITestRoot: View {
 // Only the workstation's responses are provided by the fixture.
 @MainActor
 enum StudioContactUITest {
+    static var diskHistory: Bool { ProcessInfo.processInfo.arguments.contains("--studio-disk-history") }
     static var enabled: Bool { ProcessInfo.processInfo.arguments.contains("--owned-studio-contacts") }
 
     static func prepare(_ inbox: StudioInbox) {
@@ -676,6 +694,52 @@ enum StudioContactUITest {
                     v: 1, id: "progress-after-input", kind: "progress", from: message.to, to: .init(device: "owner", session: "inbox"),
                     text: step, replyTo: message.id))
             }
+            return
+        }
+        if ProcessInfo.processInfo.arguments.contains("--studio-large-history") {
+            try? inbox.install(.init(appId:"maistudio",ownerId:"tester",human:"human",
+                devices:[device],mock:nil),owner:"tester",login:"human")
+            inbox.openHistory(owner:"tester",login:"human")
+            inbox.applyDirectory(.init(deviceId:device.id,imUserId:device.imUserId,deviceName:"Mac",
+                platform:"mac",revision:1,titles:["owned":"大历史"]),owner:"tester")
+            if diskHistory {
+                // Keep a multi-megabyte journal in a different room on this device.
+                // Typing and holding to speak in "owned" must not rewrite it on the UI thread.
+                let other = StudioSessionFrame.input(device: device.id, session: "other0", text: "fixture")
+                _ = inbox.mirror(other, file: nil)
+                inbox.receive(login:"human",sender:device.imUserId,frame:.init(ns:StudioSessionFrame.namespace,
+                    v:1,id:"fixture-result",kind:"result",from:other.to,to:StudioSessionFrame.phone,
+                    text:String(repeating:"history ",count:400000),replyTo:other.id))
+                let request = StudioSessionFrame.input(device: device.id, session: "other0", text: "busy")
+                _ = inbox.mirror(request, file: nil)
+                // Keep mail arriving even while the tester is typing in a normal IM chat.
+                Task { @MainActor [weak inbox] in
+                    for i in 0..<180 {
+                        try? await Task.sleep(for: .milliseconds(200))
+                        guard let inbox else { return }
+                        _ = await inbox.storeDelivery(for: device) {
+                            inbox.receive(login:"human",sender:device.imUserId,frame:.init(ns:StudioSessionFrame.namespace,
+                                v:1,id:"step-\(i)",kind:"progress",from:request.to,to:StudioSessionFrame.phone,
+                                // Alternate real phases so a no-op heartbeat cannot hide a full rebuild.
+                                text:i.isMultiple(of: 2) ? #"{"state":"running","turnId":"job"}"# :
+                                    #"{"state":"item","kind":"tool","turnId":"job"}"#,replyTo:request.id))
+                            return true
+                        }
+                    }
+                }
+            }
+            let source = StudioHistory.Source(deviceId:device.id,imUserId:device.imUserId,grantId:"grant-a",
+                deviceName:"Mac",platform:"mac",persistent:true)
+            var rows: [StudioHistory.Row] = []
+            for i in 0..<3000 {
+                let session = i < 1500 ? "other\(i%10)" : "owned"
+                let stamp = now - Int64(3000-i)*1000
+                rows.append(.init(deviceId:device.id,imUserId:device.imUserId,grantId:"grant-a",session:session,
+                    turnId:"desktop-\(i)",itemId:"reply\(i)",text:"工作站消息 \(i)",position:Int64(i+1),
+                    seq:1,created:stamp,expires:now+600000))
+            }
+            try? inbox.acceptHistory(.init(ownerId:"tester",human:"human",sources:[source],rows:rows,
+                next:3000,now:now,more:false),after:0)
             return
         }
         if ProcessInfo.processInfo.arguments.contains("--studio-fc1") {

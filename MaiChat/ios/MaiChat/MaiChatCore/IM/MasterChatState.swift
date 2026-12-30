@@ -1475,18 +1475,27 @@ public enum RemoteIMToolTimelineItem: Identifiable, Equatable, Sendable {
     }
 }
 
-/// 只投影已有顺序，既不合并消息模型，也不保存展开状态或改变未读数。
-public enum RemoteIMToolTimelineProjection {
-    /// 按时间倒序接收消息。分页与渲染共用同一分组键，展开状态不改变边界。
-    public struct PageCounter {
-        public private(set) var count = 0
+/// 普通 IM、工作站和创作中心共用一个阅读窗口。每页按显示行计数，
+/// 网络包大小和本地游标由数据源管理。惰性序列只转换这一页和边界记录。
+public struct ConversationHistoryWindow: Sendable, Equatable {
+    public static let pageSize = 20
+    public private(set) var limit: Int
+
+    public init(limit: Int = Self.pageSize) { self.limit = limit }
+
+    public mutating func extend(by count: Int = Self.pageSize) {
+        limit += count
+    }
+
+    /// 相邻的同组工具共享一行。普通消息没有分组，始终独占一行。
+    fileprivate struct Counter {
+        private(set) var count = 0
         private var newerGroup: [String?]?
-        private let limit: Int
+        let limit: Int
 
-        public init(limit: Int) { self.limit = limit }
+        init(limit: Int) { self.limit = limit }
 
-        public mutating func includeOlder(_ message: RemoteIMMessage) -> Bool {
-            let key = groupingIdentity(message)
+        mutating func include(_ key: [String?]?) -> Bool {
             if key == nil || key != newerGroup {
                 guard count < limit else { return false }
                 count += 1
@@ -1496,17 +1505,74 @@ public enum RemoteIMToolTimelineProjection {
         }
     }
 
-    /// 返回显示行数对应的原始记录数，保留整组用于详情、引用和稳定游标。
+    // 只求页边界时不分配消息数组。记录数与显示行数分别用于取游标和补齐短页。
+    public func measure<Rows: BidirectionalCollection>(_ rows: Rows,
+        grouping: (Rows.Element) -> [String?]?, visit: (Rows.Element) -> Void = { _ in }
+    ) -> (records: Int, lines: Int) {
+        var counter = Counter(limit: limit)
+        var records = 0
+        for row in rows.reversed() {
+            guard counter.include(grouping(row)) else { break }
+            visit(row)
+            records += 1
+        }
+        return (records, counter.count)
+    }
+
+    public func page<Rows: BidirectionalCollection>(_ rows: Rows,
+        grouping: (Rows.Element) -> [String?]? = { _ in nil }
+    ) -> [Rows.Element] {
+        var result = [Rows.Element]()
+        _ = measure(rows, grouping: grouping) { result.append($0) }
+        result.reverse()
+        return result
+    }
+
+    // 阅读期间，后到的记录不能挤走窗口首行。按离开底部时的末条消息分页，
+    // 新消息仍追加在下方。只在当前数据中按 ID 定位，不保留被撤回或过期的行。
+    public func imPage<Rows: BidirectionalCollection>(_ rows: Rows, readingThrough tail: UUID?,
+        id: KeyPath<Rows.Element, UUID>, message: @escaping (Rows.Element) -> RemoteIMMessage
+    ) -> [RemoteIMMessage] {
+        guard let tail, rows.last?[keyPath: id] != tail,
+              let boundary = rows.lastIndex(where: { $0[keyPath: id] == tail }) else {
+            return imPage(rows.lazy.map(message))
+        }
+        var page = imPage(rows[...boundary].lazy.map(message))
+        // 一次补拉可能带来数千条。阅读时最多额外挂一页，滚回底部后
+        // 由同一窗口恢复最新页。按显示行计数，不能从中间截断工具组。
+        var extra = Counter(limit: Self.pageSize)
+        for value in rows[rows.index(after: boundary)...] {
+            let next = message(value)
+            guard extra.include(RemoteIMToolTimelineProjection.groupingIdentity(next)) else { break }
+            page.append(next)
+        }
+        return page
+    }
+
+    public func imPage<Rows: BidirectionalCollection>(_ rows: Rows) -> [RemoteIMMessage]
+        where Rows.Element == RemoteIMMessage {
+        page(rows, grouping: RemoteIMToolTimelineProjection.groupingIdentity)
+    }
+}
+
+/// 只投影已有顺序，既不合并消息模型，也不保存展开状态或改变未读数。
+public enum RemoteIMToolTimelineProjection {
+    /// 数据库流式读取和内存窗口使用同一个计数器，展开状态不改变边界。
+    public struct PageCounter {
+        private var counter: ConversationHistoryWindow.Counter
+        public var count: Int { counter.count }
+
+        public init(limit: Int) { counter = .init(limit: limit) }
+
+        public mutating func includeOlder(_ message: RemoteIMMessage) -> Bool {
+            counter.include(groupingIdentity(message))
+        }
+    }
+
     public static func suffixSize<Rows: BidirectionalCollection>(_ messages: Rows, limit: Int) -> Int
         where Rows.Element == RemoteIMMessage {
         if messages.count <= limit { return messages.count }
-        var counter = PageCounter(limit: limit)
-        var size = 0
-        for message in messages.reversed() {
-            guard counter.includeOlder(message) else { break }
-            size += 1
-        }
-        return size
+        return ConversationHistoryWindow(limit: limit).measure(messages, grouping: groupingIdentity).records
     }
 
     public static func rowCount(_ messages: ArraySlice<RemoteIMMessage>) -> Int {
@@ -1545,7 +1611,7 @@ public enum RemoteIMToolTimelineProjection {
         return result
     }
 
-    private static func groupingIdentity(_ message: RemoteIMMessage) -> [String?]? {
+    fileprivate static func groupingIdentity(_ message: RemoteIMMessage) -> [String?]? {
         guard let card = message.toolCard, card.fileChange == nil, message.groupID == nil,
               message.voiceAttachment == nil, message.imageAttachment == nil,
               message.fileAttachment == nil, message.videoAttachment == nil,

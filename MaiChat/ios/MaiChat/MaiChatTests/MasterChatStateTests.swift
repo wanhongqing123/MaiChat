@@ -153,6 +153,37 @@ final class MasterChatStateTests: XCTestCase {
         }
     }
 
+    func testReadingWindowBoundsCatchUpAndReleasesRemovedTail() {
+        let rows = (0..<3000).map { _ in ownedToolMessage(nil) }
+        let window = ConversationHistoryWindow()
+        var reads = 0
+        let page = window.imPage(rows, readingThrough: rows[39].id, id: \.id) {
+            reads += 1
+            return $0
+        }
+        XCTAssertEqual(page, Array(rows[20..<60]))
+        XCTAssertLessThanOrEqual(reads, 42)
+        let latest = window.imPage(rows, readingThrough: UUID(), id: \.id) { $0 }
+        XCTAssertEqual(latest, Array(rows.suffix(20)))
+    }
+
+    func testVisiblePageProjectsOnlyRecentRowsAndAnEntireBoundaryRun() throws {
+        let group = try (0..<4).map { ownedToolMessage(try ownedToolCard(key: "tool-\($0)")) }
+        let suffix = (0..<19).map { _ in ownedToolMessage(nil) }
+        let rows = Array(repeating: ownedToolMessage(nil), count: 3000) + group + suffix
+        var reads = 0
+        let lazyRows = rows.lazy.map { message in
+            reads += 1
+            return message
+        }
+        let page = ConversationHistoryWindow().imPage(lazyRows)
+        XCTAssertEqual(page, group + suffix)
+        // One additional lookup determines that the oldest tool group ended.
+        XCTAssertEqual(reads, page.count + 1)
+        XCTAssertEqual(RemoteIMToolTimelineProjection.rowCount(page[...]), 20)
+        XCTAssertEqual(RemoteIMToolTimelineProjection.suffixSize(rows, limit: 20), page.count)
+    }
+
     func testToolTimelineGroupsTypedCardsAndKeepsOriginalIDsOrderAndSummary() throws {
         let first = ownedToolMessage(try ownedToolCard(key: "owned-a"), createdAt: 300)
         let second = ownedToolMessage(try ownedToolCard(key: "owned-b"), createdAt: 100)

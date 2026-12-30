@@ -1001,6 +1001,11 @@ struct AIRemoteToolDetailsUITestRoot: View {
                                 scene.interfaceOrientation.isLandscape ? .portrait : .landscapeLeft))
                         }.accessibilityIdentifier("tool-layout-rotate")
                     }
+                    if ProcessInfo.processInfo.arguments.contains("--creator-page-window") {
+                        let visible = model.visibleMessages
+                        Text("\(visible.count) \(visible.first?.id ?? "-") \(visible.last?.id ?? "-")")
+                            .accessibilityIdentifier("creator-visible-window")
+                    }
                     Text(support.toolDetailPolicyResult).font(.caption)
                         .accessibilityIdentifier("tool-detail-policy")
                     Text("只读请求 \(support.toolDetailCommandCount)").font(.caption)

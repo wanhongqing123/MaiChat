@@ -204,7 +204,12 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     private let workstation: any WorkstationChannel
     let studioInbox: StudioInbox = {
         #if DEBUG && targetEnvironment(simulator)
-        if StudioContactUITest.enabled { return StudioInbox() }
+        if StudioContactUITest.enabled {
+            // Exercise the real journal without reading a signed-in user's data.
+            let root = StudioContactUITest.diskHistory ? FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString, isDirectory: true) : nil
+            return StudioInbox(storageRoot: root)
+        }
         #endif
         return StudioInbox(storageRoot: StudioInbox.localStorage)
     }()
@@ -272,7 +277,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     private let friendRequestsLoader: (@Sendable () async throws -> [MaiChatFriendRequest])?
     private let acceptedFriendsLoader: (@Sendable () async throws -> [MaiChatFriend])?
     private var avatarMutations: [UUID: MaiAvatarMutationRequest] = [:]
-    private let messagePageSize = 20
+    private let messagePageSize = ConversationHistoryWindow.pageSize
     // Not published. Refilling must not rebuild the current SwiftUI timeline.
     private var historyReserve: LocalChatHistoryReserve?
     private var reserveTask: Task<Void, Never>?
@@ -2151,7 +2156,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     func groupMessages(groupID: String) -> [RemoteIMMessage] {
         guard groups.contains(where: { $0.groupID == groupID }) else { return [] }
         let limit = visibleGroupMessageLimitByID[groupID] ?? messagePageSize
-        return Array(chatState.messages(inGroup: groupID).suffix(limit))
+        return ConversationHistoryWindow(limit: limit).page(chatState.messages(inGroup: groupID))
     }
 
     /// Read a joined group's recent text without selecting it or clearing its unread count.
@@ -2418,7 +2423,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         )
     }
 
-    func visibleMessages(with userID: String) -> [RemoteIMMessage] {
+    func visibleMessages(with userID: String, readingThrough tail: UUID? = nil) -> [RemoteIMMessage] {
         let messages = chatState.messages(with: userID)
         if let run = focusedToolRuns[userID],
            let first = messages.firstIndex(where: { $0.id == run.0 }),
@@ -2429,10 +2434,10 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
            let index = messages.firstIndex(where: { $0.id == focusedID }) {
             // 命中项及其前面的可见行组成连续窗口；同一工具组只扣一个名额。
             let prefix = messages[...index]
-            return Array(prefix.suffix(RemoteIMToolTimelineProjection.suffixSize(prefix, limit: 10)))
+            return ConversationHistoryWindow(limit: 10).imPage(prefix)
         }
         let limit = visibleTimelineLimitByUserID[userID] ?? messagePageSize
-        return Array(messages.suffix(RemoteIMToolTimelineProjection.suffixSize(messages, limit: limit)))
+        return ConversationHistoryWindow(limit: limit).imPage(messages, readingThrough: tail, id: \.id) { $0 }
     }
 
     /// 搜索或引用定位旧消息时建立有界窗口，不展开目标之后的全部历史。
