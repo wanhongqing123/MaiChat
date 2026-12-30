@@ -2003,9 +2003,9 @@ void RemoteAgentPanel::bindSession(const QJsonObject& remote, bool cleared) {
         requestSessionModel();
         return;
     }
-    // The device indicator and disabled Send button already show availability.
-    showStatus(runtime_->messages.isEmpty() && remote.value(QStringLiteral("online")).toBool()
-                   ? QStringLiteral("正在读取所属设备的会话…") : QString());
+    // Clear the previous status without reserving a row above the composer
+    // during history reads. Failures and timeouts still report here.
+    showStatus({});
     requestHistory({}, kRemoteHistoryPageSize);
     requestSessionModel();
 }
@@ -2060,7 +2060,7 @@ void RemoteAgentPanel::updateSession(const QJsonObject& remote) {
         invalidateToolDetailRequests(false);
         runtime_->historyInFlight = false;
         runtime_->historyTimeout.stop();
-        // Clear an interrupted load once, without hiding subsequent draft errors.
+        // Clear stale status only on disconnect, preserving later offline draft errors.
         if (wasOnline) showStatus({});
     } else if (!wasOnline) {
         // WebSocket 断线期间的消息可能没收到；重新上线后补最近一页。

@@ -79,6 +79,7 @@ private slots:
   void textAppearsBeforeRelayAndOwnerReceipt();
   void pendingTextOrderSurvivesRefreshAndLateAcks();
   void emptyComposerAndOfflineDraftStayQuiet();
+  void historyLoadStaysQuietUntilFailure();
   void receivesImageMimeAndSendsWithoutText();
   void outgoingImageUsesLocalPreviewUntilReceipt();
   void imageRetryAndEarlyPushKeepOneMessage_data();
@@ -392,6 +393,54 @@ void RemoteComposerAttachmentTest::imageRetryAndEarlyPushKeepOneMessage() {
   }
   QTRY_COMPARE(panel.findChildren<QLabel *>("messageImageLabel").size(), 1);
   QTRY_VERIFY(!panel.findChild<QLabel *>("messageImageLabel")->pixmap().isNull());
+}
+
+void RemoteComposerAttachmentTest::historyLoadStaysQuietUntilFailure() {
+  QTemporaryDir data;
+  QVERIFY(data.isValid());
+  QJsonObject sent, pending;
+  RemoteAgentPanel::Completion finish;
+  RemoteAgentPanel panel(nullptr, data.filePath("outbox.json"));
+  setup(panel, sent);
+  auto *status = panel.findChild<QLabel *>("remoteAgentStatus");
+  auto *editor = panel.findChild<QTextEdit *>("remoteAgentComposer");
+  auto *view = panel.findChild<MarkdownView *>();
+  QVERIFY(status && editor && view);
+  // Hold the first page so a transient label cannot disappear before the check.
+  panel.setHistoryHandler([&](const QJsonObject &room, const QString &, int,
+                              RemoteAgentPanel::Completion done) {
+    pending = room;
+    finish = std::move(done);
+  });
+  auto remote = owner();
+  remote["id"] = "hcx_first";
+  panel.openSession(remote);
+  QCOMPARE(pending["id"], remote["id"]);
+  QVERIFY(finish);
+  QCoreApplication::processEvents();
+  if (const auto prefix = qEnvironmentVariable("MAICHAT_COMPOSER_CHECK"); !prefix.isEmpty())
+    QVERIFY(panel.grab().save(prefix + "pending.png"));
+  QVERIFY(status->isHidden());
+  finish("History unavailable");
+  QVERIFY(status->isVisible());
+  if (const auto prefix = qEnvironmentVariable("MAICHAT_COMPOSER_CHECK"); !prefix.isEmpty())
+    QVERIFY(panel.grab().save(prefix + "error.png"));
+  QCOMPARE(status->text(), QString("History unavailable"));
+
+  // Ordinary remote sessions share the same status area as connectors.
+  remote["id"] = "second";
+  panel.openSession(remote);
+  QCOMPARE(pending["id"], remote["id"]);
+  QVERIFY(status->isHidden());
+  editor->setPlainText("Next draft");
+  QCoreApplication::processEvents();
+  const int pendingHeight = view->height();
+  panel.receivePayload(pending, "history_page", {{"ok", true}, {"messages", QJsonArray{}}});
+  finish({});
+  QCoreApplication::processEvents();
+  QVERIFY(status->isHidden());
+  QCOMPARE(view->height(), pendingHeight);
+  QCOMPARE(editor->toPlainText(), QString("Next draft"));
 }
 
 void RemoteComposerAttachmentTest::emptyComposerAndOfflineDraftStayQuiet() {

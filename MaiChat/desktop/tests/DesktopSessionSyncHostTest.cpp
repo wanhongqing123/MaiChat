@@ -6043,7 +6043,9 @@ void DesktopSessionSyncHostTest::remoteLegacyToolSnapshotsSplitAtQuestionsAndMed
         const auto details = groups[index]->findChildren<QAbstractButton*>("remoteAgentToolDisclosure");
         QCOMPARE(details.size(), 1);
         QVERIFY(details.first()->isVisibleTo(groups[index]));
-        QVERIFY2(details.first()->text().contains(expected), qPrintable(details.first()->text()));
+        // The newly expanded detail elides its title until the remote
+        // timeline assigns the real row width. Check the laid-out label.
+        QTRY_VERIFY2(details.first()->text().contains(expected), qPrintable(details.first()->text()));
         QVERIFY(!details.first()->text().contains(QStringLiteral("future_tool_state")));
         QVERIFY(!details.first()->text().contains(QStringLiteral("PRIVATE_")));
     }
