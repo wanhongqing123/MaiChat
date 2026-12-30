@@ -8166,6 +8166,24 @@ QWidget* MainWindow::createMessageBubble(const RemoteIMMessage& message) {
         });
     };
     auto* row = new ConversationMessageView(std::move(presentation), actions, messageContainer_);
+    if (message.hasToolCard) {
+        // The card toggles first. Measure its newly visible fields from the
+        // inside out before QScrollArea can paint an intermediate row height.
+        if (auto* card = row->findChild<RemoteIMToolCardWidget*>()) {
+            connect(card->disclosureButton(), &QPushButton::clicked, row, [this, card] {
+                if (!card->isVisible() || !messageContainer_->isAncestorOf(card)) return;
+                // A manual disclosure starts reading here. The new output
+                // range must not drag the command above the viewport.
+                followingMessageBottom_ = false;
+                const auto fields = card->findChildren<QWidget*>();
+                for (auto it = fields.crbegin(); it != fields.crend(); ++it)
+                    if (auto* layout = (*it)->layout()) layout->activate();
+                for (QWidget* widget = card; widget && widget != messageScroll_; widget = widget->parentWidget())
+                    if (auto* layout = widget->layout()) layout->activate();
+                QCoreApplication::sendPostedEvents(messageScroll_, QEvent::LayoutRequest);
+            });
+        }
+    }
     // Forward uses the actual source ID at invocation, not this first render's
     // captured body. ChatState traversal is memory-only and copies one match.
     bindConversationHostActions(row, std::move(actions),

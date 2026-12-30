@@ -358,6 +358,8 @@ private slots:
     void remoteImToolCardUpdatesInPlaceAndRetainsDisclosure();
     void remoteImExternalToolsPreserveShellCount();
     void remoteImToolCommandsGroupAndCollapseByDefault();
+    void remoteImShellDisclosureKeepsViewport_data();
+    void remoteImShellDisclosureKeepsViewport();
     void remoteImSingleToolSummaryAndThreeDetailFields();
     void studioFileCards();
     void studioFileArchive_data();
@@ -11121,6 +11123,114 @@ void MainWindowLayoutTest::editedFilesUseOneReadOnlyProjection() {
     card.setPresentation(native);
     card.setExpanded(true);
     QCOMPARE(card.findChildren<QToolButton*>("editedFileHeader").size(),1);
+}
+
+void MainWindowLayoutTest::remoteImShellDisclosureKeepsViewport_data() {
+    QTest::addColumn<bool>("atTail");
+    QTest::newRow("history") << false;
+    QTest::newRow("tail") << true;
+}
+
+void MainWindowLayoutTest::remoteImShellDisclosureKeepsViewport() {
+    QFETCH(bool, atTail);
+    ScopedNotificationSettings settings;
+    ScopedMessageHeaderFont font;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app("owner", std::move(client),
+        std::make_unique<LocalMessageDatabase>(directory.filePath("disclosure.db")));
+    app.connectToService(123456, "owned-test-signature");
+    QTRY_VERIFY(app.connectionReady());
+    app.addContact("peer", QStringLiteral("Shell 详情测试"));
+    app.selectPeer("peer");
+    MainWindow window(app);
+    window.resize(1260, 860);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    for (int i = 0; i < 12; ++i) fake->emitIncomingText("peer", QString("前一条消息 %1").arg(i));
+    QTRY_COMPARE(app.chatState().messageCountWith("peer"), 12);
+    for (int i = 0; i < 2; ++i) {
+        const auto id = QString("test-%1").arg(i);
+        const auto output = QStringLiteral("Checking build target · 检查测试输出\n").repeated(75)
+                            + QStringLiteral("long-file-name-").repeated(20);
+        deliverImToolGroupFixture(fake, imToolGroupFixtureEvent("tool_started", id, 0), id + "-start");
+        deliverImToolGroupFixture(fake, imToolGroupFixtureEvent("tool_completed", id, 1, "owned-turn", output), id + "-done");
+    }
+    QTRY_COMPARE(currentImToolCards(window).size(), 2);
+    if (!atTail) {
+        for (int i = 0; i < 10; ++i) fake->emitIncomingText("peer", QString("后续消息 %1").arg(i));
+        QTRY_COMPARE(app.chatState().messageCountWith("peer"), 24);
+    }
+    QTRY_COMPARE(currentImToolGroupSummaries(window).size(), 1);
+    auto* scroll = window.findChild<QScrollArea*>("messageScroll");
+    QVERIFY(scroll);
+    auto* bar = scroll->verticalScrollBar();
+    auto* viewport = scroll->viewport();
+    auto* summary = currentImToolGroupSummaries(window).first();
+    auto* card = currentImToolCards(window).first();
+    auto* button = card->disclosureButton();
+    const auto top = [viewport](QWidget* widget) { return widget->mapTo(viewport, QPoint()).y(); };
+    const auto tag = QString::fromLatin1(QTest::currentDataTag());
+    QTest::qWait(180);
+    if (!atTail) bar->setValue(bar->value() + top(summary) - 140);
+    QTest::mouseClick(summary, Qt::LeftButton);
+    QTRY_VERIFY(button->isVisible());
+    QTest::qWait(150);
+    if (atTail) {
+        // Receiving a new message at the end arms automatic bottom following.
+        bar->setValue(bar->maximum());
+        fake->emitIncomingText("peer", QStringLiteral("最新一条消息"));
+        QTRY_COMPARE(app.chatState().messageCountWith("peer"), 15);
+        QTest::qWait(100);
+        QCOMPARE(bar->value(), bar->maximum());
+    }
+    QVERIFY(captureImToolGroupFixture(*viewport, tag + "-start"));
+    const int expected = top(button);
+    QVERIFY(expected >= 0 && expected + button->height() <= viewport->height());
+
+    // The final position alone misses intermediate paints with a partial
+    // field height. Track both the command and the preceding group title.
+    class PaintObserver final : public QObject {
+    public:
+        std::function<void()> sample;
+        bool eventFilter(QObject*, QEvent* event) override {
+            if (event->type() == QEvent::Paint) sample();
+            return false;
+        }
+    } observer;
+    const int summaryY = top(summary);
+    QList<int> positions, titles, heights;
+    observer.sample = [&] {
+        positions.append(top(button));
+        titles.append(top(summary));
+        heights.append(card->height());
+    };
+    scroll->widget()->installEventFilter(&observer);
+    viewport->installEventFilter(&observer);
+    button->installEventFilter(&observer);
+    const int folded = card->height();
+    for (int i = 0; i < 6; ++i) {
+        const bool opening = i % 2 == 0;
+        const int before = card->height();
+        positions.clear();
+        titles.clear();
+        heights.clear();
+        QTest::mouseClick(button, Qt::LeftButton);
+        QTest::qWait(120);
+        QCOMPARE(card->isExpanded(), opening);
+        if (opening) QVERIFY(card->height() > viewport->height());
+        else QCOMPARE(card->height(), folded);
+        QVERIFY(!positions.isEmpty());
+        qInfo() << tag << "toggle" << i << "paints" << positions.size() << "anchor" << expected
+                << "card height" << before << card->height();
+        QCOMPARE(top(button), expected);
+        for (int y : positions) QCOMPARE(y, expected);
+        for (int y : titles) QCOMPARE(y, summaryY);
+        for (int h : heights) QVERIFY(h == before || h == card->height());
+        if (i < 2) QVERIFY(captureImToolGroupFixture(*viewport, tag + (opening ? "-open" : "-closed")));
+    }
 }
 
 void MainWindowLayoutTest::remoteImSingleToolSummaryAndThreeDetailFields() {
