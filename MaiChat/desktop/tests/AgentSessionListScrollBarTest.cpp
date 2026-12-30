@@ -123,7 +123,12 @@ private slots:
         QVERIFY(capture(sidebar, QStringLiteral("connector-remote")));
         QCOMPARE(list->count(), 11);
         QCOMPARE(list->currentRow(), 4);
-        QVERIFY(list->item(1)->icon().isNull());
+        // Idle local and remote conversations share a bubble without changing routing or titles.
+        const auto* local = list->item(1);
+        QCOMPARE(local->text(), QStringLiteral("本地项目"));
+        QVERIFY(!local->data(Qt::UserRole + 1).toBool());
+        QCOMPARE(local->toolTip(), QStringLiteral("model"));
+        QCOMPARE(local->icon().cacheKey(), list->item(3)->icon().cacheKey());
         const auto* selected = list->item(4);
         QVERIFY(!selected->icon().isNull());
         // Only the active conversation is filled. Idle and offline bubbles have no tile behind them.
@@ -186,6 +191,31 @@ private slots:
         QCOMPARE(list->item(1)->icon().cacheKey(), running.cacheKey());
         QCOMPARE(list->item(1)->data(Qt::AccessibleDescriptionRole).toString(), QStringLiteral("正在执行"));
         QVERIFY(capture(sidebar, QStringLiteral("connector-reconnected")));
+
+        // Once a task indicator clears, the selected local row returns to the filled conversation icon.
+        sidebar.setCodexSessions({{"local", "本地项目", "model"}, {"other", "播放器调试", "model"},
+                                  {"web", "desktop-flutter", "model"}, {"docs", "使用说明", "model"}});
+        sidebar.resize(360, 658);
+        sidebar.setCurrentCodex("local");
+        QCoreApplication::processEvents();
+        QCOMPARE(list->currentRow(), 1);
+        QCOMPARE(list->item(1)->icon().cacheKey(), list->item(2)->icon().cacheKey());
+        QCOMPARE(list->item(1)->icon().cacheKey(), list->item(6)->icon().cacheKey());
+        QVERIFY(list->item(1)->data(Qt::AccessibleDescriptionRole).toString() != QStringLiteral("正在执行"));
+        // Check the delegate, too. A selected local bubble must paint the same filled center.
+        const QRect current = list->visualItemRect(list->item(1));
+        const auto rowImage = list->viewport()->grab(current).toImage();
+        const QPoint center(UiZoom::s(49), current.height() / 2);
+        QCOMPARE(rowImage.pixelColor((QPointF(center) * rowImage.devicePixelRatio()).toPoint()),
+                 active.pixelColor(10, 10));
+        QVERIFY(capture(sidebar, QStringLiteral("connector-local")));
+        QSignalSpy localOpened(&sidebar, &AgentSessionList::codexSelected);
+        const QRect other = list->visualItemRect(list->item(2));
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier,
+                          QPoint(other.left() + UiZoom::s(48), other.center().y()));
+        QCOMPARE(localOpened.size(), 1);
+        QCOMPARE(localOpened.first().first().toString(), QStringLiteral("other"));
+        QCOMPARE(opened.size(), 1);
     }
 
     void selectionKeepsCatalogOrder_data() {
@@ -221,6 +251,7 @@ private slots:
             QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier,
                               list->visualItemRect(list->item(row)).center());
         };
+        QCOMPARE(list->item(1)->icon().isNull(), !connector);
         QCOMPARE(list->item(4)->icon().isNull(), !connector);
         click(2);
         QCOMPARE(list->currentRow(), 2);

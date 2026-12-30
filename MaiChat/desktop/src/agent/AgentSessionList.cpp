@@ -34,8 +34,10 @@ const char* const kLine = "#dedede";
 const char* const kAccent = "#171717";
 const char* const kAccentWash = "#f5f5f5";
 
-// 与消息导航共用轮廓和实心气泡。填充只表示选中，远端目录不提供本机任务的执行状态。
-const QIcon& remoteConnectorIcon() {
+// 气泡样式与会话归属分开，避免本机行复用气泡时走远端的点击和菜单逻辑。
+constexpr int kConnectorBubbleRole = Qt::UserRole + 13;
+
+void setConnectorBubble(QListWidgetItem& item) {
     static const QIcon icon = [] {
         const QIcon outline(QStringLiteral(":/maichat/icons/message-circle.svg"));
         const QIcon filled(QStringLiteral(":/maichat/icons/message-circle-filled.svg"));
@@ -54,7 +56,8 @@ const QIcon& remoteConnectorIcon() {
         add(QIcon::Disabled, outline, QColor("#adb3bb"));
         return result;
     }();
-    return icon;
+    item.setIcon(icon);
+    item.setData(kConnectorBubbleRole, true);
 }
 
 QRect sessionMenuRect(const QRect& itemRect) {
@@ -155,13 +158,13 @@ public:
             const bool selected = option.state & QStyle::State_Selected;
             const bool hovered = option.state & QStyle::State_MouseOver;
             const auto icon = qvariant_cast<QIcon>(index.data(Qt::DecorationRole));
-            const bool remoteIcon = index.data(Qt::UserRole + 1).toBool() && !icon.isNull();
+            const bool bubble = index.data(kConnectorBubbleRole).toBool();
             const bool offline = index.data(Qt::UserRole + 12).toBool();
             const QRect row = option.rect.adjusted(UiZoom::s(30), UiZoom::s(2),
                                                    -UiZoom::s(7), -UiZoom::s(2));
             painter->setPen(Qt::NoPen);
             if (selected || hovered) {
-                painter->setBrush(remoteIcon && !offline
+                painter->setBrush(bubble && !offline
                     ? UiPalette::resolveColor(QColor(selected ? "#e4f1ff" : "#eff6ff"))
                     : QColor(selected ? "#ededed" : "#f5f5f5"));
                 painter->drawRoundedRect(row, UiZoom::s(7), UiZoom::s(7));
@@ -184,10 +187,10 @@ public:
             // 气泡的 SVG 自带留白，向外扩展绘制区域，中心和标题起点仍与本机状态图标对齐。
             if (!icon.isNull()) {
                 const int size = UiZoom::s(16);
-                const int pad = remoteIcon ? UiZoom::s(2) : 0;
+                const int pad = bubble ? UiZoom::s(2) : 0;
                 const QRect slot(title.left(), title.center().y() - size / 2, size, size);
                 const auto mode = offline ? QIcon::Disabled :
-                                  remoteIcon && selected ? QIcon::Selected : QIcon::Normal;
+                                  bubble && selected ? QIcon::Selected : QIcon::Normal;
                 icon.paint(painter, slot.adjusted(-pad, -pad, pad, pad), Qt::AlignCenter, mode);
                 title.setLeft(title.left() + size + UiZoom::s(7));
             }
@@ -670,6 +673,9 @@ void AgentSessionList::refresh() {
                     item->setIcon(indicator.icon);
                     item->setData(Qt::AccessibleDescriptionRole, indicator.description);
                     hint = hint.isEmpty() ? indicator.description : indicator.description + "\n" + hint;
+                } else if (runtime_->connector) {
+                    // 本机有任务状态时优先显示状态，空闲时与远端使用相同的会话气泡。
+                    setConnectorBubble(*item);
                 }
                 item->setToolTip(hint);
                 item->setSizeHint(QSize(0, UiZoom::s(42)));
@@ -737,7 +743,7 @@ void AgentSessionList::refresh() {
             const bool offline = runtime_->connector && !session["online"].toBool();
             item->setData(Qt::UserRole + 12, offline);
             if (runtime_->connector) {
-                item->setIcon(remoteConnectorIcon());
+                setConnectorBubble(*item);
                 item->setData(Qt::AccessibleDescriptionRole,
                               offline ? tr("远端 Codex 会话，设备离线") : tr("远端 Codex 会话，设备在线"));
             }
