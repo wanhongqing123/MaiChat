@@ -1483,6 +1483,16 @@ void ConversationSourceViewTest::imageEchoBeforeReceipt() {
     ConversationSourceView view;
     view.resize(820,600);
     view.enableInlineImages();
+    QString previewPath;
+    QPointer<QWidget> previewOrigin;
+    view.setConversationHostBinder([&](ConversationMessageView* row, ConversationMessageView::Actions actions,
+                                       ConversationMessageView::ForwardPreparer) {
+        actions.previewImage = [&](const QString& path, QWidget* origin) {
+            previewPath = path;
+            previewOrigin = origin;
+        };
+        row->updateActions(std::move(actions));
+    });
     view.setSource(source,{backend.toStdString(),"owner","thread"});
     view.show();
     QVERIFY(QTest::qWaitForWindowExposed(&view));
@@ -1582,6 +1592,12 @@ void ConversationSourceViewTest::imageEchoBeforeReceipt() {
     history->emitEvent(MaiConversationHistoryResult{history->commands.back().requestId, {confirmed}, {}, false});
     QTRY_COMPARE(sourceRows(view).size(), 1);
     checkBubble();
+    auto* restored = sourceRows(view).first()->findChild<QLabel*>("messageImageLabel");
+    QVERIFY(restored);
+    QTRY_VERIFY(!restored->pixmap().isNull());
+    QTest::mouseClick(restored, Qt::LeftButton);
+    QCOMPARE(previewOrigin.data(), static_cast<QWidget*>(restored));
+    QCOMPARE(previewPath, history->storedPath);
 }
 
 void ConversationSourceViewTest::pastedImageStaysInItsDraft() {

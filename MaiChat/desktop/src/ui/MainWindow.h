@@ -101,7 +101,7 @@ public:
     // 调用方须先核当前账号/工作区及 localPath；不发送或自动执行文件。
     void openFilePreview(const RemoteIMFileAttachment& attachment);
 
-    // Host-only actions shared by ordinary IM and the two Creator adapters.
+    // Host-only actions shared by IM, Creator and the connector.
     // prepare completes once on the GUI thread, after any source-worker I/O.
     // Source-owned reply/quote/permission/tool callbacks remain unchanged.
     void bindConversationHostActions(
@@ -293,6 +293,9 @@ private:
     QString composerPeerId_;
     QWidget* pendingReplyBar_ = nullptr;
     QLabel* pendingReplyLabel_ = nullptr;
+    // All session pages use the IM media windows. Local connector text
+    // keeps its existing menu without enabling message forwarding.
+    ConversationMessageView::HostBinder conversationHostBinder(bool allowForwarding = true);
     void openImagePreview(const QString& imagePath, QWidget* source = nullptr,
                           const QPixmap* decodedImage = nullptr);
     void openVideoPreview(const ConversationMessageView::VideoPlayback& playback);

@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/ConversationMessageView.h"
 #include <QWidget>
 #include <QSet>
 #include <QJsonArray>
@@ -21,7 +22,8 @@ class HostCodexConnection;
 // Construct lazily. Opening the page never starts an external program.
 class HostCodexPage final : public QWidget {
   public:
-    explicit HostCodexPage(const QString& account, QWidget* parent = nullptr);
+    explicit HostCodexPage(const QString& account, QWidget* parent = nullptr,
+                           ConversationMessageView::HostBinder localHost = {});
     ~HostCodexPage() override;
     void setToolService(std::shared_ptr<MaiSharedToolService> service, std::function<bool()> current,
                         std::function<QString(const QString&)> groupName);

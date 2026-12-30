@@ -373,6 +373,7 @@ private slots:
     void remoteImToolGroupExpansionMaterializesTheKnownRun();
     void clickingQuoteExpandsAndFindsAHiddenToolGroupMember();
     void connectorHasIndependentDesktopEntry();
+    void connectorImageUsesImPreview();
     void desktopOnlyOpensNativeThreads();
     void accountKeysStayInMemoryAndRespectRevocation();
     void codexCreationMenuUsesTheSharedCatalogAndCanCancel();
@@ -5026,6 +5027,94 @@ void MainWindowLayoutTest::accountKeysStayInMemoryAndRespectRevocation() {
     for (const auto& key : settings.allKeys()) QVERIFY(settings.value(key).toString() != value);
 }
 
+void MainWindowLayoutTest::connectorImageUsesImPreview() {
+    const auto fixture = qEnvironmentVariable("MAICHAT_CONNECTOR_TEST_FIXTURE");
+    if (fixture.isEmpty()) QSKIP("Requires an isolated connector fixture");
+    QCOMPARE(QFileInfo(HostCodexTransport::locate()), QFileInfo(fixture));
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    RemoteIMApplication app("connector-preview", std::make_unique<FakeRemoteIMClient>());
+    MainWindow window(app);
+    window.setMaiChatAccountIdProvider([] { return QStringLiteral("preview-fixture"); });
+    window.resize(1160, 880);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* tab = window.findChild<QPushButton*>("connectorNavButton");
+    QVERIFY(tab);
+    tab->click();
+    auto* panel = window.findChild<QWidget*>("hostCodexPage");
+    QVERIFY(panel);
+    auto* start = panel->findChild<QPushButton*>("hostCodexConnect");
+    auto* list = panel->findChild<QListWidget*>("agentSessionEntries");
+    QVERIFY(start && list);
+    start->click();
+    QTRY_COMPARE(list->count(), 3);
+    QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(1)).center());
+    QTRY_VERIFY(panel->findChild<ConversationSourceView*>());
+    auto* view = panel->findChild<ConversationSourceView*>();
+    auto* editor = view->findChild<ComposerTextEdit*>("conversationSourceComposer");
+    auto* send = view->findChild<QPushButton*>("conversationSourceSend");
+    QVERIFY(editor && send);
+    QImage sample(960, 480, QImage::Format_RGB32);
+    sample.fill(QColor("#1d768d"));
+    QPainter painter(&sample);
+    painter.fillRect(480, 0, 480, 480, QColor("#fbbd63"));
+    painter.end();
+    const auto imagePath = directory.filePath("test.png");
+    QVERIFY(sample.save(imagePath));
+    view->appendFiles({imagePath});
+    QTRY_VERIFY(send->isEnabled());
+    editor->setPlainText("image-echo-fixture");
+    send->click();
+    // Before processing the connector reply only the composer pixels exist.
+    // The preview must outlive the provisional row it animates from.
+    auto* pending = view->findChild<QLabel*>("messageImageLabel");
+    QVERIFY(pending && !pending->pixmap().isNull());
+    QTest::mouseClick(pending, Qt::LeftButton);
+    QPointer<ImagePreviewDialog> first = window.findChild<ImagePreviewDialog*>("imagePreviewDialog");
+    QVERIFY(first && first->isVisible());
+    QCOMPARE(first->sourceImage().size(), sample.size());
+    QTRY_VERIFY(editor->toPlainText().isEmpty());
+    editor->setPlainText("Next draft");
+    // Wait for the real connector echo to replace the temporary composer row.
+    const auto ready = [view]() -> QLabel* {
+        for (auto* label : view->findChildren<QLabel*>("messageImageLabel"))
+            if (label->isVisible() && label->property("attachmentState") == "ready" && !label->pixmap().isNull())
+                return label;
+        return nullptr;
+    };
+    QTRY_VERIFY(ready());
+    QVERIFY(first && first->isVisible());
+    QTest::keyClick(first, Qt::Key_Escape);
+    QTRY_VERIFY(!first);
+    QPointer<QLabel> image = ready();
+    QVERIFY(image);
+    const auto shot = qEnvironmentVariable("MAICHAT_PHOTO_SHOT");
+    if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + "-source.png"));
+    const auto position = image->mapTo(&window, QPoint());
+    QTest::mouseClick(image, Qt::LeftButton);
+    QPointer<ImagePreviewDialog> dialog = window.findChild<ImagePreviewDialog*>("imagePreviewDialog");
+    QVERIFY(dialog && dialog->isVisible());
+    QCOMPARE(dialog->sourceImage().size(), sample.size());
+    QTest::qWait(300);
+    if (!shot.isEmpty()) QVERIFY(dialog->grab().save(shot + "-preview.png"));
+    // A wheel step around an off-centre anchor moves the two-colour boundary.
+    const auto frame = dialog->grab().toImage();
+    const QPointF anchor(dialog->width() / 4., dialog->height() / 2.);
+    QWheelEvent zoom(anchor, dialog->mapToGlobal(anchor.toPoint()), {}, QPoint(0, 120),
+                     Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(dialog, &zoom);
+    const QPoint probe(qRound(frame.width() * .52), frame.height() / 2);
+    QCOMPARE(frame.pixelColor(probe), QColor("#fbbd63"));
+    QCOMPARE(dialog->grab().toImage().pixelColor(probe), QColor("#1d768d"));
+    if (!shot.isEmpty()) QVERIFY(dialog->grab().save(shot + "-zoom.png"));
+    QTest::keyClick(dialog, Qt::Key_Escape);
+    QTRY_VERIFY(!dialog);
+    QVERIFY(image);
+    QCOMPARE(image->mapTo(&window, QPoint()), position);
+    QCOMPARE(editor->toPlainText(), QString("Next draft"));
+}
+
 void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
     const auto previous = UiZoom::factor();
     const auto restore = qScopeGuard([previous] { UiZoom::setFactor(previous); });
@@ -5478,11 +5567,11 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         QCOMPARE(editor->toPlainText(), QString("A draft"));
         clickThread(1);
         QTRY_VERIFY(second->isVisible());
-        QPushButton* stop = nullptr;
-        for (auto* button : second->findChildren<QPushButton*>())
-            if (button->accessibleName() == "停止当前任务") stop = button;
-        QVERIFY(stop && stop->isVisible() && stop->isEnabled());
-        stop->click();
+        // The connector reuses the visible Send button for Stop. The
+        // hidden action with the same accessible name is not a click target.
+        QTRY_VERIFY(submit->isVisible() && submit->isEnabled() && submit->property("cornerStop").toBool());
+        QCOMPARE(submit->accessibleName(), QString("停止当前任务"));
+        submit->click();
         QTRY_VERIFY(hasIndicator(2, "已停止"));
         QVERIFY(hasIndicator(1, "等待审批"));
         clickThread(0);

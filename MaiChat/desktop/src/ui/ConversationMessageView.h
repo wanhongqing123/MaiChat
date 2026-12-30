@@ -69,7 +69,7 @@ public:
         std::optional<AttachmentState> attachmentState;
         bool toolExpanded = false;
         int availableWidth = 0;
-        // Composer pixels are consumed once, outside the wire message.
+        // Original pixels shared with the composer until the provisional row retires.
         QImage localImagePreview;
     };
     // Source workers prepare authorized local paths in source order. This is
@@ -108,6 +108,7 @@ public:
     using HostBinder = std::function<void(ConversationMessageView*, Actions, ForwardPreparer)>;
     explicit ConversationMessageView(Presentation presentation, Actions actions, QWidget* parent = nullptr);
     const QString& logicalMessageId() const;
+    const QImage& localImagePreview() const { return presentation_.localImagePreview; }
     // Same stable row/part: update streaming text without rebuilding attachments,
     // quote/menu identities or the enclosing scroll container.
     void updateText(const QString& source);

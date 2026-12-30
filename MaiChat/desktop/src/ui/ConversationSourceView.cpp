@@ -1496,6 +1496,15 @@ void ConversationSourceView::showInputPreview() {
         const auto key = rowKey(message.id, part.id);
         state_->inputPreviewKeys.append(key);
         state_->rows.insert(key, row);
+        if (state_->binder && !pixels.isNull()) {
+            // A provisional image has no backend message to forward. Retire
+            // its actions as soon as the source or this exact row changes.
+            ConversationMessageView::Actions actions;
+            actions.isCurrent = [owner = QPointer<ConversationSourceView>(this), scope = state_->scope, key, row] {
+                return owner && owner->state_->binding.accepts(scope) && owner->state_->rows.value(key) == row;
+            };
+            state_->binder(row, std::move(actions), {});
+        }
         state_->timeline->addWidget(key, row);
         if (state_->turnNotice) state_->timeline->moveItemBefore(key, "creator-turn-notice");
     };

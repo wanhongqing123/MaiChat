@@ -352,7 +352,8 @@ void HostCodexPage::setSessionSync(DesktopSessionSyncCoordinator* sync) {
     setRemoteSessions(sync_ ? sync_->remoteSessions() : QJsonArray{});
 }
 
-HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(parent) {
+HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
+                             ConversationMessageView::HostBinder localHost) : QWidget(parent) {
     setObjectName("hostCodexPage");
     auto* connection = new HostCodexConnection(account, this);
     connection_ = connection;
@@ -769,6 +770,9 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
         auto* view = views_.value(id);
         if (!view) {
             view = new ConversationSourceView(pages);
+            // A local thread can replay its first page during setSource().
+            // Install the same preview actions as IM before any rows arrive.
+            view->setConversationHostBinder(localHost);
             views_.insert(id, view);
             pages->addWidget(view);
             const auto session = connection->session(id);

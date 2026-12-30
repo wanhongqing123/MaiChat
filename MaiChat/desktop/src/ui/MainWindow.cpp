@@ -4098,7 +4098,8 @@ void MainWindow::bindSignals() {
   connect(connectorNavButton_, &QPushButton::clicked, this, [this] {
     if (accountDisconnectPending_) return;
     if (!connectorPage_) {
-      connectorPage_ = new HostCodexPage(maiChatAccountIdProvider_ ? maiChatAccountIdProvider_() : QString(), contentStack_);
+      connectorPage_ = new HostCodexPage(maiChatAccountIdProvider_ ? maiChatAccountIdProvider_() : QString(),
+                                         contentStack_, conversationHostBinder(false));
       const auto owner = app_.chatState().ownerUserId();
       const auto account = maiChatAccountIdProvider_ ? maiChatAccountIdProvider_() : QString();
       connectorPage_->setToolService(sharedToolService(), [window=QPointer<MainWindow>(this),owner,account] {
@@ -4113,11 +4114,7 @@ void MainWindow::bindSignals() {
       connectorPage_->makeRemotePanel = [this](QWidget* parent) {
         auto* panel = new RemoteAgentPanel(parent, QDir(accountAgentDirectory(app_.chatState().ownerUserId()))
             .filePath(QStringLiteral("remote-connector-outbox.json")));
-        panel->setConversationHostBinder([guard = QPointer<MainWindow>(this)](
-            ConversationMessageView* row, ConversationMessageView::Actions actions,
-            ConversationMessageView::ForwardPreparer prepare) {
-          if (guard) guard->bindConversationHostActions(row, std::move(actions), std::move(prepare));
-        });
+        panel->setConversationHostBinder(conversationHostBinder());
         wireRemoteAgentPanel(panel);
         return panel;
       };
@@ -5468,14 +5465,7 @@ void MainWindow::rebuildAgentPage() {
       QDir(accountAgentDirectory(app_.chatState().ownerUserId()))
           .filePath(QStringLiteral("remote-agent-outbox.json")));
 
-  const QPointer<MainWindow> messageHost(this);
-  const auto bindMessageHost = [messageHost](
-      ConversationMessageView* row, ConversationMessageView::Actions actions,
-      ConversationMessageView::ForwardPreparer prepare) {
-    if (messageHost)
-      messageHost->bindConversationHostActions(row, std::move(actions), std::move(prepare));
-  };
-  agentRemotePanel_->setConversationHostBinder(bindMessageHost);
+  agentRemotePanel_->setConversationHostBinder(conversationHostBinder());
   agentPanelStack_->addWidget(agentRemotePanel_);
   if (!codexPanel_) codexPanel_ = new ConversationSourceView(agentPanelStack_);
   codexPanel_->setObjectName(QStringLiteral("codexConversationPanel"));
@@ -5554,7 +5544,7 @@ void MainWindow::rebuildAgentPage() {
         agentPanelStack_->currentWidget() != panel.data()) return;
     panel->appendFiles(paths);
   });
-  codexPanel_->setConversationHostBinder(bindMessageHost);
+  codexPanel_->setConversationHostBinder(conversationHostBinder());
   agentPanelStack_->addWidget(codexPanel_);
   connect(agentSessions_, &AgentSessionList::moreCodexSessionsRequested, this,
           [this] { if (codexBackend_) codexBackend_->loadMoreSessions(); });
@@ -8231,6 +8221,16 @@ QWidget* MainWindow::createMessageBubble(const RemoteIMMessage& message) {
     return row;
 }
 
+ConversationMessageView::HostBinder MainWindow::conversationHostBinder(bool allowForwarding) {
+    return [host = QPointer<MainWindow>(this), allowForwarding](
+        ConversationMessageView* row, ConversationMessageView::Actions actions,
+        ConversationMessageView::ForwardPreparer prepare) {
+        if (!host) return;
+        if (!allowForwarding) prepare = {};
+        host->bindConversationHostActions(row, std::move(actions), std::move(prepare));
+    };
+}
+
 void MainWindow::bindConversationHostActions(
     ConversationMessageView* row, ConversationMessageView::Actions sourceActions,
     ConversationMessageView::ForwardPreparer prepare) {
@@ -8279,9 +8279,14 @@ void MainWindow::bindConversationHostActions(
                 host->openForwardDialog(message, current);
             });
         }) : std::function<void()>{};
-    sourceActions.previewImage = [host, currentLease](const QString& path, QWidget* origin) {
+    sourceActions.previewImage = [host, source, currentLease](const QString& path, QWidget* origin) {
         const auto current = currentLease();
-        if (current && current()) host->openImagePreview(path, origin);
+        if (!current || !current()) return;
+        if (!path.isEmpty()) return host->openImagePreview(path, origin);
+        // Before the receipt, preview the composer's original pixels. Never
+        // enlarge the scaled label or manufacture a temporary file path.
+        const auto image = QPixmap::fromImage(source->localImagePreview());
+        if (!image.isNull()) host->openImagePreview({}, origin, &image);
     };
     sourceActions.previewVideo = [host, currentLease](const ConversationMessageView::VideoPlayback& playback) {
         const auto current = currentLease();

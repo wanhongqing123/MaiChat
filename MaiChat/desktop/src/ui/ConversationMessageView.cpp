@@ -577,7 +577,7 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
             auto* imageLabel = new ClickableImageLabel(
                 message.image.localPath,
                 [this](const QString& path, QWidget* source) {
-                    if (activateAttachment()) openImagePreview(path, source);
+                    if (!localImagePreview().isNull() || activateAttachment()) openImagePreview(path, source);
                 },
                 bubble);
             imageLabel->setObjectName(QStringLiteral("messageImageLabel"));
@@ -1534,6 +1534,8 @@ bool ConversationMessageView::updateAttachment(const RemoteIMMessage& value, Att
         old.video.sizeBytes == value.video.sizeBytes;
     if (same && attachmentState_ == state) return true;
     auto& target = presentation_.message;
+    // A prepared attachment supersedes any in-memory composer preview.
+    presentation_.localImagePreview = {};
     target.image = value.image;
     target.voice = value.voice;
     target.video = value.video;
@@ -1569,10 +1571,11 @@ void ConversationMessageView::refreshAttachment() {
                                               : failed ? QStringLiteral("failed")
                                                        : QStringLiteral("pending"));
         label->setProperty("pendingImageKey", QStringLiteral("media-update-%1").arg(attachmentEpoch_));
-        // A composer already owns the pixels. Show a bounded thumbnail now,
-        // without decoding a file or granting actions on a nonexistent path.
-        if (!presentation_.localImagePreview.isNull()) {
-            const auto image = std::exchange(presentation_.localImagePreview, {});
+        // Keep the original implicitly shared for click-to-preview. The row
+        // still has no file, so path-based actions stay unavailable.
+        if (!localImagePreview().isNull()) {
+            label->setCursor(Qt::PointingHandCursor);
+            const auto& image = localImagePreview();
             const QSize slot = label->minimumSize();
             const QSize pixels = (QSizeF(slot) * label->devicePixelRatioF()).toSize();
             const bool shrink = image.width() > pixels.width() || image.height() > pixels.height();
