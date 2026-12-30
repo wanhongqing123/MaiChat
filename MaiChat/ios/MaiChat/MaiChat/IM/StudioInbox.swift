@@ -724,15 +724,28 @@ final class StudioInbox: ObservableObject {
         let id: String
         var entries: [String: String] = [:]
     }
-    @Published private(set) var devices: [StudioRoster.Device] = [] {
-        // Renewing an unchanged grant updates its lease but not any history.
-        // checkExpiry separately handles transitions between active and offline.
-        didSet {
-            if !devices.elementsEqual(oldValue, by: { $0.sameAuthorization($1) }) {
+    private(set) var devices: [StudioRoster.Device] = []
+
+    // Renewals arrive even when editing an unrelated IM or Creator draft.
+    // Keep the authoritative expiry but do not republish an unchanged roster
+    // or rescan every unread turn. Grant and online transitions still refresh.
+    @discardableResult
+    private func replaceDevices(_ updated: [StudioRoster.Device]) -> Bool {
+        guard devices != updated else { return false }
+        let unchanged = devices.elementsEqual(updated) { old, next in
+            old.sameAuthorization(next) && old.deviceName == next.deviceName &&
+                old.platform == next.platform && old.active == next.active
+        }
+        if !unchanged {
+            objectWillChange.send()
+            if !devices.elementsEqual(updated, by: { $0.sameAuthorization($1) }) {
                 invalidateProjection()
             }
         }
+        devices = updated
+        return !unchanged
     }
+
     @Published private(set) var sessions: [String: [String: String]] = [:] {
         didSet { projectedSessions.removeAll() }
     }
@@ -828,7 +841,7 @@ final class StudioInbox: ObservableObject {
             let cached = try JSONDecoder().decode([StudioRoster.Device].self, from: Data(contentsOf: url))
             for peer in cached where !devices.contains(where: { $0.id == peer.id }) {
                 try restore(peer.offline)
-                devices.append(peer.offline)
+                replaceDevices(devices + [peer.offline])
             }
         } catch { storageError = "本机会话读取失败。" }
     }
@@ -993,7 +1006,7 @@ final class StudioInbox: ObservableObject {
         directoryCounts = [:]
         authorizations = [:]
         drafts = [:]
-        devices = []
+        replaceDevices([])
         sessions = [:]
         turns = [:]
         mailUnread = [:]
@@ -1066,8 +1079,7 @@ final class StudioInbox: ObservableObject {
             !current.contains { $0.id == old.id || $0.imUserId == old.imUserId } && sessions[old.id] != nil
         }.map(\.offline)
         let updated = current + offline
-        if updated != previous {
-            devices = updated
+        if replaceDevices(updated) {
             updateHistoryUnread()
             saveDeviceIndex()
         }
@@ -1129,7 +1141,7 @@ final class StudioInbox: ObservableObject {
             let offline = StudioRoster.Device(deviceId: id, deviceName: entry.deviceName,
                 platform: entry.platform, imUserId: entry.imUserId, expires: 0)
             do { try restore(offline) } catch { storageError = "本机会话读取失败。"; return }
-            devices.append(offline)
+            replaceDevices(devices + [offline])
             saveDeviceIndex()
         }
         let known = directoryVersions[id] != nil

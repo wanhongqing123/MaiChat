@@ -2,6 +2,7 @@
 // No SDK or account network is started. Test exactly the same phone reducer as the App.
 import Foundation
 import CryptoKit
+import Combine
 
 // Only the value passed by the recorder is needed in this standalone test.
 struct RemoteIMVoiceRecording: Sendable {
@@ -415,6 +416,23 @@ struct StudioInboxTest {
             expires:4_000_000_000_000,transport:"maiim",grantId:"g")
         try inbox.install(.init(appId:"maistudio",ownerId:"owner",human:"phone",devices:[peer],mock:nil),
                           owner:"owner",login:"phone")
+        // A grant renewal can arrive while another IM or Creator editor is active.
+        let renewalStart = Date()
+        var notifications = 0
+        let changes = inbox.objectWillChange.sink { notifications += 1 }
+        let beforeRenewal = inbox.lines(at: address)
+        let initialUnread = inbox.unread
+        for n in 1...12 {
+            let renewed = StudioRoster.Device(deviceId: "pc", deviceName: "PC", platform: "mac", imUserId: "im",
+                expires: peer.expires + Int64(n), transport: "maiim", grantId: "g")
+            try inbox.install(.init(appId: "maistudio", ownerId: "owner", human: "phone", devices: [renewed], mock: nil),
+                              owner: "owner", login: "phone")
+            precondition(inbox.devices.first?.expires == renewed.expires)
+            precondition(inbox.lines(at: address).isTriviallyIdentical(to: beforeRenewal))
+        }
+        changes.cancel()
+        print("renewals average_ms=\(Date().timeIntervalSince(renewalStart)*1000/12) notifications=\(notifications)")
+        precondition(notifications == 0 && inbox.unread == initialUnread)
         let request = StudioSessionFrame.input(device:"pc",session:"room",text:"question")
         precondition(inbox.mirror(request,file:nil))
         func progress(_ n: Int) {
