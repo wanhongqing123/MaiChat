@@ -12,6 +12,90 @@
 #include <QVBoxLayout>
 
 namespace CreatorSurface {
+namespace {
+enum class Origin { Local, Computer, Phone, Tablet };
+
+Origin sessionOrigin(const QString& slot) {
+    if (slot.isEmpty()) return Origin::Local;
+    if (slot == "ios_phone" || slot == "android_phone") return Origin::Phone;
+    if (slot == "tablet") return Origin::Tablet;
+    return Origin::Computer;
+}
+
+QIcon makeSessionIcon(Origin origin) {
+    QIcon result;
+    const bool local = origin == Origin::Local;
+    for (auto mode : {QIcon::Normal, QIcon::Selected, QIcon::Disabled}) {
+        const bool filled = mode == QIcon::Selected;
+        const auto ink = mode == QIcon::Disabled ? QColor("#adb3bb") : filled ? QColor("#0984e3")
+            : local ? QColor("#72899e") : QColor("#23847f");
+        QPixmap image(80, 80);
+        image.fill(Qt::transparent);
+        QPainter painter(&image);
+        if (origin == Origin::Phone || origin == Origin::Tablet) {
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setWindow(0, 0, 24, 24);
+            painter.setPen(QPen(ink, 2, Qt::SolidLine, Qt::RoundCap));
+            if (filled) painter.setBrush(ink);
+            const int side = origin == Origin::Phone ? 6 : 4;
+            painter.drawRoundedRect(QRectF(side, 2, 24 - 2*side, 20), 3, 3);
+            if (filled) painter.setCompositionMode(QPainter::CompositionMode_Clear);
+            painter.drawLine(10, 18, 14, 18);
+        } else {
+            const QString name = local ? QStringLiteral("message-circle") : QStringLiteral("device-desktop");
+            const QIcon source(QStringLiteral(":/maichat/icons/") + name + (filled ? "-filled.svg" : ".svg"));
+            source.paint(&painter, image.rect());
+            painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+            painter.fillRect(image.rect(), ink);
+        }
+        painter.end();
+        result.addPixmap(image, mode);
+    }
+    return result;
+}
+} // namespace
+
+QIcon sessionIcon(const QString& deviceSlot) {
+    // Local-only surfaces can be embedded without the desktop artwork resource.
+    switch (sessionOrigin(deviceSlot)) {
+        case Origin::Phone: {
+            static const auto icon = makeSessionIcon(Origin::Phone);
+            return icon;
+        }
+        case Origin::Tablet: {
+            static const auto icon = makeSessionIcon(Origin::Tablet);
+            return icon;
+        }
+        case Origin::Computer: {
+            static const auto icon = makeSessionIcon(Origin::Computer);
+            return icon;
+        }
+        default: {
+            static const auto icon = makeSessionIcon(Origin::Local);
+            return icon;
+        }
+    }
+}
+
+void setSessionOrigin(QLabel* label, const QString& deviceSlot, bool online) {
+    QString name;
+    switch (sessionOrigin(deviceSlot)) {
+        case Origin::Local: name = QObject::tr("本机会话"); break;
+        case Origin::Phone: name = QObject::tr("远端手机会话"); break;
+        case Origin::Tablet: name = QObject::tr("远端平板会话"); break;
+        case Origin::Computer: name = QObject::tr("远端电脑会话"); break;
+    }
+    if (!online) name += QObject::tr("（离线）");
+    const int size = UiZoom::s(20);
+    if (label->accessibleName() == name && label->width() == size) return;
+    label->setObjectName("sessionOriginIcon");
+    label->setAccessibleName(name);
+    label->setToolTip(name);
+    label->setFixedSize(size, size);
+    label->setPixmap(sessionIcon(deviceSlot).pixmap(QSize(size, size), label->devicePixelRatioF(),
+                online ? QIcon::Selected : QIcon::Disabled));
+}
+
 static QIcon makeComposerActionIcon(bool stop, const QColor& color) {
     constexpr int kRender = 48;
     QPixmap pixmap(kRender, kRender);

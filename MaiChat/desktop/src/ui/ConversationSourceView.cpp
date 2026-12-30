@@ -319,6 +319,10 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
     auto* metrics = new QHBoxLayout(summary);
     metrics->setContentsMargins(0, 0, 0, 0);
     metrics->setSpacing(UiZoom::s(7));
+    // Keep the local origin next to the provider inside the centered context summary.
+    auto* origin = new QLabel(summary);
+    CreatorSurface::setSessionOrigin(origin, {});
+    metrics->addWidget(origin);
     state_->title = new QLabel(summary);
     state_->title->setObjectName("agentModelProvider");
     state_->title->setTextFormat(Qt::PlainText);

@@ -1542,6 +1542,10 @@ void ConversationSourceViewTest::modelsCommandFollowsSelectedProvider() {
     view.setSource(source, {"codex", "account", "deepseek"});
     source->emitEvent(MaiConversationModelState{"", "deepseek-flash", "", {catalog[1], catalog[2]}});
     QTRY_COMPARE(header->text(), QString("DeepSeek"));
+    auto* origin = view.findChild<QLabel*>("sessionOriginIcon");
+    QVERIFY(origin && origin->isVisible() && !origin->pixmap().isNull());
+    QCOMPARE(origin->accessibleName(), QString("本机会话"));
+    QVERIFY(origin->geometry().right() < header->geometry().left());
     list("- deepseek-flash\n- deepseek-v4-pro", qEnvironmentVariable("MAICHAT_MODELS_SHOT"));
     QVERIFY(source->commands.empty());
 

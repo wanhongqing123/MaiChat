@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QIcon>
 #include <QString>
 class QWidget;
 class QVBoxLayout;
@@ -13,6 +14,9 @@ class ComposerResizeSplitter;
 // The Creator owns one set of geometry, typography, action icons and popup
 // controls. The source supplies content and connects actions to its own leases.
 namespace CreatorSurface {
+// An empty slot denotes a local session. The sidebar and context header use the same symbols.
+QIcon sessionIcon(const QString& deviceSlot);
+void setSessionOrigin(QLabel* label, const QString& deviceSlot, bool online = true);
 QString contextProgressStyle(int usedPercent);
 // The header includes its bottom rule, whether painted or a separate widget.
 int headerHeight();

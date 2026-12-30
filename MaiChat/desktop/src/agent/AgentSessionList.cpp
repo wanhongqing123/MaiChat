@@ -34,30 +34,12 @@ const char* const kLine = "#dedede";
 const char* const kAccent = "#171717";
 const char* const kAccentWash = "#f5f5f5";
 
-// 气泡样式与会话归属分开，避免本机行复用气泡时走远端的点击和菜单逻辑。
-constexpr int kConnectorBubbleRole = Qt::UserRole + 13;
+// 来源标记只影响绘制，本机任务状态、会话归属和菜单路由保持独立。
+constexpr int kSessionOriginRole = Qt::UserRole + 13;
 
-void setConnectorBubble(QListWidgetItem& item) {
-    static const QIcon icon = [] {
-        const QIcon outline(QStringLiteral(":/maichat/icons/message-circle.svg"));
-        const QIcon filled(QStringLiteral(":/maichat/icons/message-circle-filled.svg"));
-        QIcon result;
-        const auto add = [&](QIcon::Mode mode, const QIcon& source, QColor ink) {
-            QPixmap glyph = source.pixmap(QSize(80, 80), 1.0);
-            if (glyph.isNull()) return;
-            QPainter painter(&glyph);
-            painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
-            painter.fillRect(glyph.rect(), ink);
-            painter.end();
-            result.addPixmap(glyph, mode);
-        };
-        add(QIcon::Normal, outline, QColor("#72899e"));
-        add(QIcon::Selected, filled, QColor("#0984e3"));
-        add(QIcon::Disabled, outline, QColor("#adb3bb"));
-        return result;
-    }();
-    item.setIcon(icon);
-    item.setData(kConnectorBubbleRole, true);
+void setSessionIcon(QListWidgetItem& item, const QString& slot = {}) {
+    item.setIcon(CreatorSurface::sessionIcon(slot));
+    item.setData(kSessionOriginRole, true);
 }
 
 QRect sessionMenuRect(const QRect& itemRect) {
@@ -150,21 +132,25 @@ public:
             font.setBold(true);
             painter->setFont(font);
             painter->setPen(UiPalette::resolveColor(QColor(QStringLiteral("#171717"))));
+            // Keep the remote marker visible when the device name is elided.
+            const auto prefix = remote ? tr("远端 · ") : QString();
             painter->drawText(title, Qt::AlignVCenter | Qt::AlignLeft,
-                              painter->fontMetrics().elidedText(
-                                  index.data(Qt::UserRole + 4).toString(), Qt::ElideRight,
-                                  title.width()));
+                              painter->fontMetrics().elidedText(prefix + index.data(Qt::UserRole + 4).toString(),
+                                                                 Qt::ElideRight, title.width()));
         } else {
             const bool selected = option.state & QStyle::State_Selected;
             const bool hovered = option.state & QStyle::State_MouseOver;
             const auto icon = qvariant_cast<QIcon>(index.data(Qt::DecorationRole));
-            const bool bubble = index.data(kConnectorBubbleRole).toBool();
-            const bool offline = index.data(Qt::UserRole + 12).toBool();
+            const bool originIcon = index.data(kSessionOriginRole).toBool();
+            const auto session = index.data(Qt::UserRole + 2).toJsonObject();
+            const bool disabled = index.data(Qt::UserRole + 12).toBool();
+            // 创作中心离线后仍有本地菜单操作，图标置灰不改变原来的命中范围和权限。
+            const bool offline = disabled || !session["online"].toBool(true);
             const QRect row = option.rect.adjusted(UiZoom::s(30), UiZoom::s(2),
                                                    -UiZoom::s(7), -UiZoom::s(2));
             painter->setPen(Qt::NoPen);
             if (selected || hovered) {
-                painter->setBrush(bubble && !offline
+                painter->setBrush(originIcon && !offline
                     ? UiPalette::resolveColor(QColor(selected ? "#e4f1ff" : "#eff6ff"))
                     : QColor(selected ? "#ededed" : "#f5f5f5"));
                 painter->drawRoundedRect(row, UiZoom::s(7), UiZoom::s(7));
@@ -179,23 +165,23 @@ public:
             font.setBold(selected);
             painter->setFont(font);
             painter->setPen(offline ? UiPalette::resolveColor(QColor("#737373")) : QColor("#171717"));
-            const bool hasMenu = !offline &&
+            const bool hasMenu = !disabled &&
                                  (!index.data(Qt::UserRole + 10).toString().isEmpty() ||
                                  !index.data(Qt::UserRole).toString().isEmpty() ||
                                  index.data(Qt::UserRole + 1).toBool());
             QRect title = row.adjusted(UiZoom::s(11), 0, -UiZoom::s(hasMenu ? 39 : 9), 0);
-            // 气泡的 SVG 自带留白，向外扩展绘制区域，中心和标题起点仍与本机状态图标对齐。
+            // 来源图标自带留白，向外扩展绘制区域，中心和标题起点仍与本机状态图标对齐。
             if (!icon.isNull()) {
                 const int size = UiZoom::s(16);
-                const int pad = bubble ? UiZoom::s(2) : 0;
+                const int pad = originIcon ? UiZoom::s(2) : 0;
                 const QRect slot(title.left(), title.center().y() - size / 2, size, size);
                 const auto mode = offline ? QIcon::Disabled :
-                                  bubble && selected ? QIcon::Selected : QIcon::Normal;
+                                  originIcon && selected ? QIcon::Selected : QIcon::Normal;
                 icon.paint(painter, slot.adjusted(-pad, -pad, pad, pad), Qt::AlignCenter, mode);
                 title.setLeft(title.left() + size + UiZoom::s(7));
             }
             // Keep the actual title unchanged for rename and selection.
-            const int unread = index.data(Qt::UserRole + 2).toJsonObject()["unread_count"].toInt();
+            const int unread = session["unread_count"].toInt();
             if (unread > 0) {
                 painter->save();
                 const auto label = unread > 99 ? QStringLiteral("99+") : QString::number(unread);
@@ -653,6 +639,7 @@ void AgentSessionList::refresh() {
 
             auto* item = new QListWidgetItem(title);
             item->setData(Qt::UserRole, sessionId);
+            setSessionIcon(*item);
             // 工作目录留在 tooltip，避免几十条会话都变成两行。
             item->setToolTip(directory);
             item->setSizeHint(QSize(0, UiZoom::s(42)));
@@ -673,9 +660,8 @@ void AgentSessionList::refresh() {
                     item->setIcon(indicator.icon);
                     item->setData(Qt::AccessibleDescriptionRole, indicator.description);
                     hint = hint.isEmpty() ? indicator.description : indicator.description + "\n" + hint;
-                } else if (runtime_->connector) {
-                    // 本机有任务状态时优先显示状态，空闲时与远端使用相同的会话气泡。
-                    setConnectorBubble(*item);
+                } else {
+                    setSessionIcon(*item);
                 }
                 item->setToolTip(hint);
                 item->setSizeHint(QSize(0, UiZoom::s(42)));
@@ -739,17 +725,16 @@ void AgentSessionList::refresh() {
             auto* item = new QListWidgetItem(title);
             item->setData(Qt::UserRole + 1, true);
             item->setData(Qt::UserRole + 2, session);
-            // 离线行的菜单和图标使用同一份可用状态，标题仍保留可编辑原文。
+            // 只有离线连接器禁用菜单。创作中心保留离线会话操作。
             const bool offline = runtime_->connector && !session["online"].toBool();
             item->setData(Qt::UserRole + 12, offline);
+            setSessionIcon(*item, session["device_slot"].toString());
             if (runtime_->connector) {
-                setConnectorBubble(*item);
                 item->setData(Qt::AccessibleDescriptionRole,
                               offline ? tr("远端 Codex 会话，设备离线") : tr("远端 Codex 会话，设备在线"));
             }
-            item->setToolTip(runtime_->connector
-                ? QStringLiteral("<qt>%1<br>%2</qt>").arg(title.toHtmlEscaped(), label.toHtmlEscaped())
-                : label);
+            item->setToolTip(QStringLiteral("<qt>%1<br>%2</qt>")
+                                 .arg(title.toHtmlEscaped(), label.toHtmlEscaped()));
             item->setSizeHint(QSize(0, UiZoom::s(42)));
             runtime_->list->addItem(item);
             if (remoteKey(session) == runtime_->currentRemote) runtime_->list->setCurrentItem(item);

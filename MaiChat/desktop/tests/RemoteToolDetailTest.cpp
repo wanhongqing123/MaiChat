@@ -340,7 +340,25 @@ void RemoteToolDetailTest::replyCancelAndOwnerChangeKeepDraftWithoutLeakingRefer
 }
 
 void RemoteToolDetailTest::actualContextUsesOwnerSamplingAndPreservesUnknown() {
+    Q_INIT_RESOURCE(resources);
     Fixture fixture(false);
+    auto* origin = fixture.panel.findChild<QLabel*>("sessionOriginIcon");
+    QVERIFY(origin && origin->isVisible() && !origin->pixmap().isNull());
+    QCOMPARE(origin->accessibleName(), QString("远端电脑会话"));
+    const auto desktop = origin->pixmap().toImage();
+    auto mobile = fixture.current;
+    mobile["device_slot"] = "ios_phone";
+    fixture.panel.openSession(mobile);
+    QCOMPARE(origin->accessibleName(), QString("远端手机会话"));
+    QCoreApplication::processEvents();
+    QVERIFY(captureReplyFixture(fixture.panel, QStringLiteral("remote-origin")));
+    QVERIFY(origin->pixmap().toImage() != desktop);
+    auto offline = mobile;
+    offline["online"] = false;
+    fixture.panel.updateSession(offline);
+    QVERIFY(origin->accessibleName().contains("离线"));
+    fixture.panel.openSession(fixture.current);
+    QCOMPARE(origin->pixmap().toImage(), desktop);
     auto* label = fixture.panel.findChild<QLabel*>(QStringLiteral("remoteAgentContextSize"));
     auto* bar = fixture.panel.findChild<QProgressBar*>(QStringLiteral("remoteAgentContextUsageBar"));
     QVERIFY(label);

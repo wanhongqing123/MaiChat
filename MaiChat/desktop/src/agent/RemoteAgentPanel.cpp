@@ -426,6 +426,7 @@ struct RemoteAgentPanel::Runtime {
     QHash<QString, QString> modelRequestByOwner;
     QString modelStatus;
     QString modelStatusOwner;
+    QLabel* sessionOrigin = nullptr;
     QLabel* contextSize = nullptr;
     QProgressBar* contextUsageBar = nullptr;
     // A scope/login replacement cannot adopt old room-state or command replies.
@@ -634,6 +635,9 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     // context/usage information and the task/more controls keep their slots.
     header->setAccessibleName(QStringLiteral("远程创作会话工具栏"));
     headerLayout->addStretch(1);
+    runtime_->sessionOrigin = new QLabel(header);
+    runtime_->sessionOrigin->hide();
+    headerLayout->addWidget(runtime_->sessionOrigin);
     runtime_->contextUsageBar = new QProgressBar(header);
     runtime_->contextUsageBar->setObjectName(QStringLiteral("remoteAgentContextUsageBar"));
     runtime_->contextUsageBar->setRange(0, 100);
@@ -4073,6 +4077,10 @@ void RemoteAgentPanel::updateControls() {
     runtime_->tasks->setEnabled(sessionTasksAvailable());
     const bool online = runtime_->session.value(QStringLiteral("online")).toBool();
     const bool connector = runtime_->session["id"].toString().startsWith("hcx_");
+    // The same panel follows device changes and offline/reconnect updates.
+    if (!runtime_->session.isEmpty())
+        CreatorSurface::setSessionOrigin(runtime_->sessionOrigin, runtime_->session["device_slot"].toString(), online);
+    runtime_->sessionOrigin->setVisible(!runtime_->session.isEmpty() && !connector);
     const bool hasText = !runtime_->editor->toPlainText().trimmed().isEmpty();
     // Replies to explicit questions retain the send action. Ordinary drafts
     // survive an interrupt; Return still submits through the existing path.

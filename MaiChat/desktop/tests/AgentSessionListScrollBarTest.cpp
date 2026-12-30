@@ -123,15 +123,16 @@ private slots:
         QVERIFY(capture(sidebar, QStringLiteral("connector-remote")));
         QCOMPARE(list->count(), 11);
         QCOMPARE(list->currentRow(), 4);
-        // Idle local and remote conversations share a bubble without changing routing or titles.
+        // Icon shape distinguishes local and remote conversations without changing routing or titles.
         const auto* local = list->item(1);
         QCOMPARE(local->text(), QStringLiteral("本地项目"));
         QVERIFY(!local->data(Qt::UserRole + 1).toBool());
         QCOMPARE(local->toolTip(), QStringLiteral("model"));
-        QCOMPARE(local->icon().cacheKey(), list->item(3)->icon().cacheKey());
+        QVERIFY(!local->icon().isNull());
+        QVERIFY(local->icon().pixmap(24).toImage() != list->item(3)->icon().pixmap(24).toImage());
         const auto* selected = list->item(4);
         QVERIFY(!selected->icon().isNull());
-        // Only the active conversation is filled. Idle and offline bubbles have no tile behind them.
+        // The selected desktop monitor is filled. Its frame stays transparent inside at rest.
         const auto bubble = [&](QIcon::Mode mode) {
             return selected->icon().pixmap(QSize(20, 20), 1.0, mode).toImage();
         };
@@ -142,7 +143,7 @@ private slots:
         QCOMPARE(idle.pixelColor(10, 10).alpha(), 0);
         QCOMPARE(muted.pixelColor(10, 10).alpha(), 0);
         QCOMPARE(active.pixelColor(10, 10).alpha(), 255);
-        QCOMPARE(active.pixelColor(2, 2).alpha(), 0);
+        QCOMPARE(active.pixelColor(0, 0).alpha(), 0);
         QVERIFY(idle != muted);
         QCOMPARE(selected->text(), QStringLiteral("桌面端播放器"));
         QVERIFY(list->item(5)->toolTip().contains(list->item(5)->text()));
@@ -200,7 +201,7 @@ private slots:
         QCoreApplication::processEvents();
         QCOMPARE(list->currentRow(), 1);
         QCOMPARE(list->item(1)->icon().cacheKey(), list->item(2)->icon().cacheKey());
-        QCOMPARE(list->item(1)->icon().cacheKey(), list->item(6)->icon().cacheKey());
+        QVERIFY(list->item(1)->icon().cacheKey() != list->item(6)->icon().cacheKey());
         QVERIFY(list->item(1)->data(Qt::AccessibleDescriptionRole).toString() != QStringLiteral("正在执行"));
         // Check the delegate, too. A selected local bubble must paint the same filled center.
         const QRect current = list->visualItemRect(list->item(1));
@@ -216,6 +217,57 @@ private slots:
         QCOMPARE(localOpened.size(), 1);
         QCOMPARE(localOpened.first().first().toString(), QStringLiteral("other"));
         QCOMPARE(opened.size(), 1);
+    }
+
+    void creatorDistinguishesLocalAndRemoteSessions() {
+        OwnedSidebar fixture;
+        auto& sidebar = fixture.sidebar;
+        sidebar.resize(360, 658);
+        sidebar.show();
+        for (const auto& title : {"我的项目", "桌面播放器", "每日构建", "周报整理"})
+            fixture.controller.createSession(fixture.workspace.path(), QString::fromUtf8(title));
+        const QJsonObject phone{{"device_slot","ios_phone"},{"device_id","phone"},
+                                {"device_name","iPhone 14 Pro Max"},{"online",true}};
+        const QJsonObject mac{{"device_slot","mac"},{"device_id","mac"},
+                              {"device_name","MacBook"},{"online",true}};
+        QJsonArray sessions;
+        for (const auto& device : {phone, mac}) {
+            for (const auto& title : {"我的项目", "相册整理", "桌面播放器"}) {
+                auto session = device;
+                session["id"] = QString::number(sessions.size());
+                session["title"] = QString::fromUtf8(title);
+                sessions.append(session);
+            }
+        }
+        sidebar.setRemoteDevices({phone,mac});
+        sidebar.setRemoteSessions(sessions);
+        auto* list = sidebar.findChild<QListWidget*>("agentSessionEntries");
+        QVERIFY(list && QTest::qWaitForWindowExposed(&sidebar));
+        QCOMPARE(list->count(), 13);
+        QSignalSpy local(&sidebar, &AgentSessionList::selected);
+        QSignalSpy remote(&sidebar, &AgentSessionList::remoteSelected);
+        const auto click = [&](int index) {
+            const auto rect = list->visualItemRect(list->item(index));
+            QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier,
+                              QPoint(rect.left()+UiZoom::s(49), rect.center().y()));
+        };
+        click(1);
+        QCOMPARE(local.size(), 1);
+        QVERIFY(capture(sidebar, "creator-local"));
+        click(6);
+        QCOMPARE(local.size(), 1);
+        QCOMPARE(remote.size(), 1);
+        QCOMPARE(remote.first().first().toJsonObject(), sessions.first().toObject());
+        QVERIFY(capture(sidebar, "creator-remote"));
+        const auto here = list->item(1)->icon();
+        const auto away = list->item(6)->icon();
+        QVERIFY(!here.isNull() && !away.isNull());
+        const auto computer = list->item(10)->icon();
+        QVERIFY(!computer.isNull());
+        QVERIFY(away.pixmap(24).toImage() != computer.pixmap(24).toImage());
+        QVERIFY(here.pixmap(24).toImage() != computer.pixmap(24).toImage());
+        for (auto mode : {QIcon::Normal, QIcon::Selected})
+            QVERIFY(here.pixmap(24, mode).toImage() != away.pixmap(24, mode).toImage());
     }
 
     void selectionKeepsCatalogOrder_data() {
@@ -251,8 +303,9 @@ private slots:
             QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier,
                               list->visualItemRect(list->item(row)).center());
         };
-        QCOMPARE(list->item(1)->icon().isNull(), !connector);
-        QCOMPARE(list->item(4)->icon().isNull(), !connector);
+        QVERIFY(!list->item(1)->icon().isNull());
+        QVERIFY(!list->item(4)->icon().isNull());
+        QVERIFY(list->item(1)->icon().cacheKey() != list->item(4)->icon().cacheKey());
         click(2);
         QCOMPARE(list->currentRow(), 2);
         // A focus/receipt refresh may list the selected thread first.
