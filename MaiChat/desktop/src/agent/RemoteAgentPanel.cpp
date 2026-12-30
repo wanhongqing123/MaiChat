@@ -3165,6 +3165,7 @@ void RemoteAgentPanel::renderRows(const QList<QJsonObject>& ordered,
         QStringList partIds;
         QString logicalId;
         bool ordinary = false;
+        QString caption;
     };
     QVector<Segment> segments;
     QSet<QString> renderedQuestions;
@@ -3212,6 +3213,18 @@ void RemoteAgentPanel::renderRows(const QList<QJsonObject>& ordered,
                                  sourceId,
                                  replyable});
             continue;
+        }
+        // Only group actual outgoing text and images from this one send.
+        // messageText() on a whole message would manufacture download links.
+        ConversationImageGroup group;
+        if (style == MarkdownView::Style::Bubble && hasImage && !projection && !hasTools && !hasQuestion) {
+            for (qsizetype i = 0; i < parts.size(); ++i) {
+                const auto part = parts.at(i).toObject();
+                const auto kind = part["kind"].toString();
+                if (kind == "text") group.addText(i, part["text"].toString());
+                else if (kind == "image") group.addImage(i);
+                else if (kind != "quote") group.exclude();
+            }
         }
         QJsonArray ordinary;
         QJsonArray tools;
@@ -3281,7 +3294,7 @@ void RemoteAgentPanel::renderRows(const QList<QJsonObject>& ordered,
         for (int index = 0; index < parts.size(); ++index) {
             const QJsonObject part = parts[index].toObject();
             const QString kind = part.value(QStringLiteral("kind")).toString();
-            if (kind == QStringLiteral("reasoning")) continue;
+            if (kind == QStringLiteral("reasoning") || index == group.captionIndex()) continue;
             if (QStringList{QStringLiteral("image"), QStringLiteral("video"),
                             QStringLiteral("audio"), QStringLiteral("file")}
                     .contains(kind)) {
@@ -3300,7 +3313,8 @@ void RemoteAgentPanel::renderRows(const QList<QJsonObject>& ordered,
                      message,
                      sourcePartIds(QJsonArray{part}),
                      sourceId,
-                     replyable});
+                     replyable,
+                     group.captionFor(index)});
                 continue;
             }
             const QString question = questionPartText(part);
@@ -3426,6 +3440,10 @@ void RemoteAgentPanel::renderRows(const QList<QJsonObject>& ordered,
                     ConversationAttachment{part["kind"].toString(), part["name"].toString(part["filename"].toString()),
                                            part["mimeType"].toString(), part["size"].toInteger()}
                         .apply(message, path);
+                    if (message.hasImage) {
+                        message.captionAbove = true;
+                        message.text = segment.caption;
+                    }
                 }
                 const bool outgoing = segment.style == MarkdownView::Style::Bubble;
                 message.direction = outgoing ? RemoteIMMessageDirection::Outgoing
@@ -3489,7 +3507,12 @@ void RemoteAgentPanel::renderRows(const QList<QJsonObject>& ordered,
                 runtime_->messageRows[segment.id].toolOwners = owners;
                 bindSharedMessageRow(segment.id);
             } else if (!segment.image.isEmpty()) {
-                runtime_->messageRows[segment.id].attachmentPart = segment.image;
+                auto& current = runtime_->messageRows[segment.id];
+                current.attachmentPart = segment.image;
+                if (current.attachment.hasImage && current.attachment.text != segment.caption) {
+                    current.attachment.text = segment.caption;
+                    current.row->updateText(segment.caption);
+                }
             } else if (!segment.tools.isEmpty()) {
                 QVector<ConversationToolPresentation> tools;
                 for (const auto& member : segment.tools) tools.append(sharedToolPresentation(member.toObject()));
@@ -3523,9 +3546,12 @@ void RemoteAgentPanel::renderRows(const QList<QJsonObject>& ordered,
     // Keep the same animation and elapsed time across streamed page updates.
     if (runtime_->thinking && !segments.isEmpty())
         runtime_->view->moveItemAfter(QStringLiteral("remote-thinking"), segments.last().id);
-    // One original message time belongs to its actual final visible fragment.
+    // The caption owns the one inline timestamp, even with more photos.
+    // Other messages still put it on the last visible fragment.
     QHash<QString, QString> tails;
     for (const auto& segment : segments) tails.insert(segment.logicalId, segment.id);
+    for (const auto& segment : segments)
+        if (!segment.caption.isEmpty()) tails.insert(segment.logicalId, segment.id);
     for (const auto& segment : segments)
         if (const auto row = runtime_->messageRows.value(segment.id).row) {
             const qint64 created = segment.source.value(QStringLiteral("created")).toInteger();

@@ -87,9 +87,7 @@ void showImageThumbnail(QLabel* label, const QPixmap& image, QSize slot) {
 // Captions use the same typed text/tail-note layout as ordinary messages.
 // SDK placeholder labels are media state, never a second visible caption.
 bool hasAttachmentCaption(const RemoteIMMessage& message) {
-    return (message.hasImage || message.hasFile) && !message.text.trimmed().isEmpty() &&
-           !message.text.startsWith(QStringLiteral("[图片消息] ")) &&
-           !message.text.startsWith(QStringLiteral("[文件消息] "));
+    return (message.hasImage || message.hasFile) && ConversationMessageView::acceptsAttachmentCaption(message.text);
 }
 
 bool usesInlineTimestamp(const RemoteIMMessage& message, bool hasTool, bool hasPermission) {
@@ -340,6 +338,11 @@ private:
 };
 
 }  // namespace
+
+bool ConversationMessageView::acceptsAttachmentCaption(const QString& text) {
+    return !text.trimmed().isEmpty() && !text.startsWith(QStringLiteral("[图片消息] ")) &&
+           !text.startsWith(QStringLiteral("[文件消息] "));
+}
 
 bool ConversationMessageFile::isHtmlFile(const RemoteIMFileAttachment& attachment) {
     const QString mimeType = attachment.mimeType.toLower();
@@ -918,7 +921,16 @@ void ConversationMessageView::updateToolCard(std::shared_ptr<const RemoteIMToolC
     if (auto* widget = findChild<RemoteIMToolCardWidget*>()) widget->setPreparedCard(std::move(card));
 }
 void ConversationMessageView::updateText(const QString& source) {
+    if (presentation_.message.hasImage && presentation_.message.text == source) return;
     presentation_.message.text = source;
+    // A newly resolved earlier photo may take over a batch's caption.
+    // Keep this photo and its actions, without a blank or duplicate label.
+    if (presentation_.message.hasImage && text_ && !hasAttachmentCaption(presentation_.message)) {
+        text_->hide();
+        text_->setObjectName(QStringLiteral("expiredMessageCaption"));
+        text_->deleteLater();
+        text_ = nullptr;
+    }
     // A source may add a caption after its attachment is already visible.
     // Insert that text into the same bubble, leaving the media/quote/time alive.
     if (!text_ && hasAttachmentCaption(presentation_.message)) {

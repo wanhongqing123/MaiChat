@@ -28,6 +28,8 @@ class ConversationMessageView final : public QWidget {
 public:
     // Timeline hosts share the ordinary IM inset, including UI zoom.
     static int timelineHorizontalInset();
+    // Adapters may only consume a text part if the row will render it.
+    static bool acceptsAttachmentCaption(const QString& text);
     enum class ApprovalState { Available, Sending, Sent, Resolved, AutoDeclined };
     enum class AttachmentState { Pending, Ready, Failed };
     struct Quote {

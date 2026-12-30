@@ -81,6 +81,7 @@ private slots:
   void emptyComposerAndOfflineDraftStayQuiet();
   void receivesImageMimeAndSendsWithoutText();
   void outgoingImageUsesLocalPreviewUntilReceipt();
+  void imageRetryAndEarlyPushKeepOneMessage_data();
   void imageRetryAndEarlyPushKeepOneMessage();
   void receivesLocalFileDropAndKeepsText();
   void pastedImageDraftSurvivesPanelReopen();
@@ -292,6 +293,12 @@ void RemoteComposerAttachmentTest::outgoingImageUsesLocalPreviewUntilReceipt() {
   auto *thumb = panel.findChild<QLabel *>("messageImageLabel");
   QVERIFY(thumb);
   QTRY_VERIFY(!thumb->pixmap().isNull());
+  const auto rows = panel.findChild<MarkdownView *>()->orderedWidgets();
+  QCOMPARE(rows.size(), 1);
+  QVERIFY(rows.first()->isAncestorOf(thumb));
+  auto *caption = rows.first()->findChild<MarkdownLabel *>("messageMarkdownView");
+  QVERIFY(caption && caption->markdown() == "Image caption");
+  QVERIFY(!rows.first()->findChild<QLabel *>("messageTimeLabel"));
   auto prepared = sent;
   prepared.remove("local_files");
   prepared["attachments"] = QJsonArray{QJsonObject{{"attachment_id", "owned"}}};
@@ -317,7 +324,14 @@ void RemoteComposerAttachmentTest::outgoingImageUsesLocalPreviewUntilReceipt() {
   QCOMPARE(editor->toPlainText(), QString("Image caption"));
 }
 
+void RemoteComposerAttachmentTest::imageRetryAndEarlyPushKeepOneMessage_data() {
+  QTest::addColumn<QString>("caption");
+  QTest::newRow("photo") << QString();
+  QTest::newRow("caption") << QString("Image caption");
+}
+
 void RemoteComposerAttachmentTest::imageRetryAndEarlyPushKeepOneMessage() {
+  QFETCH(QString, caption);
   QTemporaryDir data;
   QJsonObject sent;
   RemoteAgentPanel panel(nullptr, data.filePath("outbox.json"));
@@ -333,7 +347,9 @@ void RemoteComposerAttachmentTest::imageRetryAndEarlyPushKeepOneMessage() {
   picture.fill(Qt::blue);
   QMimeData mime;
   mime.setImageData(picture);
-  drop(panel.findChild<QTextEdit *>("remoteAgentComposer"), mime);
+  auto *editor = panel.findChild<QTextEdit *>("remoteAgentComposer");
+  drop(editor, mime);
+  editor->setPlainText(caption);
   panel.findChild<QPushButton *>("remoteAgentSendButton")->click();
   const auto original = sent;
   QCOMPARE(attempts, 1);
@@ -350,12 +366,30 @@ void RemoteComposerAttachmentTest::imageRetryAndEarlyPushKeepOneMessage() {
   int downloads = 0;
   panel.setDownloadHandler([&](const QJsonObject &, const QString &, auto) { ++downloads; });
   QJsonObject part{{"id", "photo"}, {"attachment_id", "upload"}, {"kind", "image"}};
-  QJsonObject message{{"id", "msg_final"}, {"role", "user"}, {"parts", QJsonArray{part}}};
+  QJsonArray parts{part};
+  if (!caption.isEmpty())
+    parts.append(QJsonObject{{"id", "body"}, {"kind", "text"}, {"text", caption}});
+  QJsonObject message{{"id", "msg_final"}, {"role", "user"}, {"parts", parts},
+                      {"created", QDateTime::currentMSecsSinceEpoch()}};
   panel.receivePayload(owner(), "event", {{"ok", true}, {"messages", QJsonArray{message}}});
   QTRY_COMPARE(panel.findChildren<QLabel *>("messageImageLabel").size(), 1);
   panel.receivePayload(owner(), "event", {{"type", "command_result"},
       {"request_id", sent["requestId"]}, {"result", QJsonObject{{"ok", true}, {"user_message_id", "msg_final"}}}});
   QCOMPARE(downloads, 0);
+  // A running-turn indicator is a timeline widget, not another message.
+  QList<QWidget *> rows;
+  for (auto *item : panel.findChild<MarkdownView *>()->orderedWidgets())
+    if (!item->property("sourceItemId").toString().isEmpty()) rows.append(item);
+  QCOMPARE(rows.size(), 1);
+  QCOMPARE(rows.first()->property("sourceMessageId").toString(), QString("msg_final"));
+  QCOMPARE(rows.first()->property("sourcePartId").toString(), QString("photo"));
+  auto *body = rows.first()->findChild<MarkdownLabel *>("messageMarkdownView");
+  QCOMPARE(bool(body), !caption.isEmpty());
+  if (body) {
+    QCOMPARE(body->markdown(), caption);
+    QVERIFY(!body->property("messageTimestamp").toString().isEmpty());
+    QVERIFY(!rows.first()->findChild<QLabel *>("messageTimeLabel"));
+  }
   QTRY_COMPARE(panel.findChildren<QLabel *>("messageImageLabel").size(), 1);
   QTRY_VERIFY(!panel.findChild<QLabel *>("messageImageLabel")->pixmap().isNull());
 }

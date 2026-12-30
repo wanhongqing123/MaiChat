@@ -1476,10 +1476,19 @@ void ConversationSourceView::showInputPreview() {
     message.direction = MaiConversationDirection::Outgoing;
     message.delivery = MaiConversationDelivery::Sending;
     const auto stamp = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm"));
-    auto append = [&](MaiConversationPart part, const QImage& pixels, bool last) {
+    const auto previewText = state_->sentAttachments.withFiles(state_->pendingDraft, true);
+    const auto& images = state_->sentAttachments.images;
+    ConversationImageGroup group;
+    if (!previewText.trimmed().isEmpty()) group.addText(0, previewText);
+    for (qsizetype i = 0; i < images.size(); ++i) group.addImage(i + 1);
+    auto append = [&](MaiConversationPart part, const QImage& pixels, qsizetype index) {
         RemoteIMMessage media;
-        if (!pixels.isNull()) ConversationAttachment{"image"}.apply(media, {});
-        auto presentation = conversationProtocolPresentation(message, &part, std::move(media), last ? stamp : QString());
+        if (!pixels.isNull()) {
+            ConversationAttachment{"image"}.apply(media, {});
+            media.text = group.captionFor(index);
+        }
+        const bool timed = images.isEmpty() || index == group.timestampIndex();
+        auto presentation = conversationProtocolPresentation(message, &part, std::move(media), timed ? stamp : QString());
         presentation.localImagePreview = pixels;
         presentation.availableWidth =
             qMax(1, state_->timeline->viewport()->width() - 2 * ConversationMessageView::timelineHorizontalInset());
@@ -1490,12 +1499,10 @@ void ConversationSourceView::showInputPreview() {
         state_->timeline->addWidget(key, row);
         if (state_->turnNotice) state_->timeline->moveItemBefore(key, "creator-turn-notice");
     };
-    const auto previewText = state_->sentAttachments.withFiles(state_->pendingDraft, true);
-    if (!previewText.trimmed().isEmpty())
-        append({"preview", MaiConversationPartKind::Text, bytes(previewText)}, {}, state_->sentAttachments.images.isEmpty());
-    for (qsizetype i = 0; i < state_->sentAttachments.images.size(); ++i)
-        append({"image-" + std::to_string(i), MaiConversationPartKind::Image, {}}, state_->sentAttachments.images.at(i),
-               i + 1 == state_->sentAttachments.images.size());
+    if (!previewText.trimmed().isEmpty() && !group.groupsCaption())
+        append({"preview", MaiConversationPartKind::Text, bytes(previewText)}, {}, 0);
+    for (qsizetype i = 0; i < images.size(); ++i)
+        append({"image-" + std::to_string(i), MaiConversationPartKind::Image, {}}, images.at(i), i + 1);
     state_->timeline->scrollToBottom();
     state_->editor->clear();
     if (!state_->sentAttachments.isEmpty()) refreshAttachments();
@@ -1651,27 +1658,67 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
     if (fromHistory && state_->liveMessages.count(message.id)) return;
     if (!fromHistory) state_->liveMessages.insert(message.id);
     state_->messages[message.id] = message;
-    for (const auto& part : message.parts) {
-        // Resolve only an opaque ID prepared by this scoped source. A text
-        // path in an incoming message never goes directly to the image loader.
-        RemoteIMMessage media;
+    // Only scoped, resolved photos can absorb a caption. Missing media
+    // must leave the user's text visible, including on a history restore.
+    ConversationImageGroup group;
+    QHash<qsizetype, QString> paths;
+    const bool outgoing = message.role == MaiConversationRole::User &&
+                          message.direction == MaiConversationDirection::Outgoing;
+    const auto count = qsizetype(message.parts.size());
+    qsizetype imagePosition = -1;
+    for (qsizetype i = 0; i < count; ++i) {
+        const auto& part = message.parts[i];
         if (part.kind == MaiConversationPartKind::Image) {
             const auto* provider = dynamic_cast<const ConversationImageInput*>(state_->source.get());
             QString path;
             if (provider) path = provider->preparedImagePath(part.attachmentId);
             else if (state_->inlineImagePath) path = state_->inlineImagePath(part.attachmentId);
             if (path.isEmpty()) continue;
-            ConversationAttachment{"image"}.apply(media, path);
-        } else if (part.kind != MaiConversationPartKind::Text && part.kind != MaiConversationPartKind::Tool) continue;
+            paths.insert(i, path);
+            group.addImage(i);
+            // Later snapshots may fill an earlier gap in a live photo batch.
+            if (!fromHistory && outgoing && count > 1 && imagePosition < 0) {
+                const auto key = rowKey(message.id, part.id);
+                if (state_->rows.contains(key)) imagePosition = state_->order.indexOf(key);
+            }
+        } else if (outgoing && count > 1 && part.kind == MaiConversationPartKind::Text) {
+            group.addText(i, text(part.text));
+        } else group.exclude();
+    }
+    // If the photo arrives late, reuse the caption's position. As with
+    // deferred history rows, a null entry reserves the slot until mounted.
+    if (group.groupsCaption()) {
+        const auto oldKey = rowKey(message.id, message.parts[group.captionIndex()].id);
+        if (auto old = state_->rows.take(oldKey)) {
+            old->hide();
+            state_->timeline->removeItem(oldKey);
+            const auto imageKey = rowKey(message.id, message.parts[group.timestampIndex()].id);
+            const auto position = state_->order.indexOf(oldKey);
+            if (position >= 0 && !state_->rows.contains(imageKey)) {
+                state_->order[position] = imageKey;
+                state_->rows.insert(imageKey, nullptr);
+                if (state_->restoredKeys.remove(oldKey)) state_->restoredKeys.insert(imageKey);
+            } else state_->order.removeAll(oldKey);
+        }
+    }
+    const bool imageTime = group.groupsCaption() ||
+        (group.timestampIndex() >= 0 && message.parts.back().kind == MaiConversationPartKind::Image);
+    for (qsizetype i = 0; i < count; ++i) {
+        if (i == group.captionIndex()) continue;
+        const auto& part = message.parts[i];
         const auto key = rowKey(message.id, part.id);
+        RemoteIMMessage media;
+        if (part.kind == MaiConversationPartKind::Image) {
+            if (!paths.contains(i)) continue;
+            ConversationAttachment{"image"}.apply(media, paths.value(i));
+            media.text = group.captionFor(i);
+        } else if (part.kind != MaiConversationPartKind::Text && part.kind != MaiConversationPartKind::Tool) continue;
         auto row = state_->rows.value(key);
         const bool deferred = !row && state_->rows.contains(key);
-        // Like IM, tool disclosures carry their own status and duration. A
-        // separate timestamp would add a blank footer below every tool.
-        // Keep timestamps on independent text rows around tool calls. An
-        // image caption shares the timestamp of its final image only.
-        const bool hasTime = message.parts.back().kind == MaiConversationPartKind::Image
-                                 ? &part == &message.parts.back() : part.kind == MaiConversationPartKind::Text;
+        const auto photoSlot = imagePosition >= 0 && media.hasImage ? imagePosition++ : -1;
+        // Tool disclosures keep their own duration. A caption uses the IM
+        // inline clock; an uncaptioned batch uses the last visible photo.
+        const bool hasTime = imageTime ? i == group.timestampIndex() : part.kind == MaiConversationPartKind::Text;
         const auto timestamp = hasTime && message.createdMillis > 0
                                    ? QDateTime::fromMSecsSinceEpoch(message.createdMillis).toString("HH:mm")
                                    : QString();
@@ -1727,7 +1774,8 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
             // final snapshot after later tools are already visible. Insert it
             // at its original turn position, preserving all existing row IDs.
             auto insertion = state_->order.size();
-            if (!deferred && !fromHistory && state_->scope.identity.backendId == "host-codex" &&
+            if (photoSlot >= 0) insertion = qMin(photoSlot, insertion);
+            else if (!deferred && !fromHistory && state_->scope.identity.backendId == "host-codex" &&
                 message.createdMillis > 0 && !message.turnId.empty()) {
                 while (insertion > 0) {
                     const auto& earlierKey = state_->order.at(insertion - 1);
@@ -1757,6 +1805,9 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
                     break;
                 }
             }
+        } else if (part.kind == MaiConversationPartKind::Image) {
+            if (outgoing) row->updateText(media.text);
+            row->setTimestamp(timestamp);
         } else if (part.kind == MaiConversationPartKind::Text) {
             row->updateText(text(part.text));
             row->setTimestamp(timestamp);

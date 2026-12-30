@@ -12,6 +12,17 @@ QString text(const std::string& value) {
 }
 }  // namespace
 
+void ConversationImageGroup::addText(qsizetype index, const QString& value) {
+    if (text_ >= 0 || !ConversationMessageView::acceptsAttachmentCaption(value)) exclude();
+    text_ = index;
+    caption_ = value;
+}
+
+void ConversationImageGroup::addImage(qsizetype index) {
+    if (first_ < 0) first_ = index;
+    last_ = index;
+}
+
 MaiConversationMessage projectImConversationMessage(const RemoteIMMessage& source) {
     MaiConversationMessage result;
     result.id = utf8(source.id);
@@ -90,9 +101,11 @@ ConversationMessageView::Presentation conversationProtocolPresentation(const Mai
         case MaiConversationDelivery::Received: result.message.status = RemoteIMMessageStatus::Received; break;
         case MaiConversationDelivery::Failed: result.message.status = RemoteIMMessageStatus::Failed; break;
     }
-    // One actual fragment per shared row. Never concatenate across an
-    // intervening tool/media item or manufacture another backend part ID.
-    if (!result.message.hasToolCard)
+    // Prepared image rows carry the typed caption, never the image part's
+    // payload. Keep the media ID intact for attachment actions.
+    if (fragment && fragment->kind == MaiConversationPartKind::Image && result.message.hasImage)
+        result.message.captionAbove = true;
+    else if (!result.message.hasToolCard)
         result.message.text =
             fragment && fragment->kind == MaiConversationPartKind::Text ? text(fragment->text) : QString();
     if (source.quote)

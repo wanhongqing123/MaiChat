@@ -33,6 +33,7 @@
 #include <QPlainTextEdit>
 #include <QInputMethodEvent>
 #include <QTest>
+#include <algorithm>
 #include <thread>
 
 static QList<ConversationMessageView*> sourceRows(QWidget& view) {
@@ -126,6 +127,7 @@ private slots:
     void queuedWorkerDeliveryCannotUseADeletedView();
     void questionKeepsItsOriginalChoiceAndCanRetryAfterFailure();
     void captionedImagesKeepNewDraftAndScope();
+    void lateImageKeepsOriginalMessagePosition();
     void imageEchoBeforeReceipt_data();
     void imageEchoBeforeReceipt();
     void pastedImageStaysInItsDraft();
@@ -1366,7 +1368,10 @@ void ConversationSourceViewTest::captionedImagesKeepNewDraftAndScope() {
     QCOMPARE(source->submittedImages.size(),2);
     QCOMPARE(QString::fromStdString(std::get<MaiConversationSend>(source->commands.back().body).text),
              QString("两张图片"));
-    QCOMPARE(sourceRows(view).size(),3);
+    QCOMPARE(sourceRows(view).size(),2);
+    auto* caption = sourceRows(view).first()->findChild<MarkdownLabel*>("messageMarkdownView");
+    QVERIFY(caption && caption->markdown() == "两张图片");
+    QVERIFY(!sourceRows(view).last()->findChild<MarkdownLabel*>("messageMarkdownView"));
     QVERIFY(editor->toPlainText().isEmpty() && !strip->isVisible());
     const auto request = source->commands.back().requestId;
     // A new draft and its own pixels must not be merged into a failed batch.
@@ -1376,9 +1381,8 @@ void ConversationSourceViewTest::captionedImagesKeepNewDraftAndScope() {
     source->emitEvent(MaiConversationFailure{request,"send_failed",{}});
     QTRY_VERIFY(send->isEnabled());
     const auto failed = sourceRows(view);
-    QCOMPARE(failed.size(),3);
-    QVERIFY(!failed.first()->findChild<QLabel*>("messageStatusLabel"));
-    for (int i : {1,2}) {
+    QCOMPARE(failed.size(),2);
+    for (int i : {0,1}) {
         auto* badge = failed.at(i)->findChild<QLabel*>("messageStatusLabel");
         QVERIFY(badge && badge->isVisible() && badge->styleSheet().contains("#e53935"));
         QVERIFY(!failed.at(i)->findChild<QLabel*>("messageImageLabel")->pixmap().isNull());
@@ -1400,14 +1404,76 @@ void ConversationSourceViewTest::captionedImagesKeepNewDraftAndScope() {
     QVERIFY(sourceRows(view).isEmpty());
 }
 
+void ConversationSourceViewTest::lateImageKeepsOriginalMessagePosition() {
+    QTemporaryDir dir;
+    auto source = std::make_shared<OwnedSource>();
+    ConversationSourceView view;
+    view.resize(820,600);
+    view.enableInlineImages();
+    view.setSource(source,{"maiagent","owner","one"});
+    view.show();
+    MaiConversationMessage first;
+    first.id = "first";
+    first.role = MaiConversationRole::User;
+    first.direction = MaiConversationDirection::Outgoing;
+    first.createdMillis = QDateTime::currentMSecsSinceEpoch();
+    first.parts = {{"caption", MaiConversationPartKind::Text, "Same text"},
+                   {"photo", MaiConversationPartKind::Image, {}}};
+    first.parts.back().attachmentId = "fixture-image";
+    source->emitEvent(first);
+    QTRY_COMPARE(sourceRows(view).size(), 1);
+    auto* body = sourceRows(view).first()->findChild<MarkdownLabel*>("messageMarkdownView");
+    QVERIFY(body && body->markdown() == "Same text" && !body->property("messageTimestamp").toString().isEmpty());
+    QVERIFY(!sourceRows(view).first()->findChild<QLabel*>("messageImageLabel"));
+
+    // Identical text and clock do not make the next send part of the first.
+    auto next = first;
+    next.id = "next";
+    next.parts.pop_back();
+    source->emitEvent(next);
+    QTRY_COMPARE(sourceRows(view).size(), 2);
+    source->storedPath = dir.filePath("available.png");
+    QImage photo(120,80,QImage::Format_RGB32);
+    photo.fill(Qt::green);
+    QVERIFY(photo.save(source->storedPath));
+    source->emitEvent(first);
+    QTRY_VERIFY(view.findChild<QLabel*>("messageImageLabel"));
+    const auto rows = sourceRows(view);
+    QCOMPARE(rows.size(), 2);
+    QCOMPARE(rows.first()->logicalMessageId(), QString("first"));
+    QVERIFY(rows.first()->findChild<QLabel*>("messageImageLabel"));
+    QVERIFY(rows.first()->findChild<MarkdownLabel*>("messageMarkdownView"));
+    QCOMPARE(rows.last()->logicalMessageId(), QString("next"));
+    QVERIFY(!rows.last()->findChild<QLabel*>("messageImageLabel"));
+
+    // When an earlier photo resolves, only that photo keeps the caption.
+    auto earlier = first.parts.back();
+    earlier.id = "earlier";
+    first.parts.insert(first.parts.begin(), earlier);
+    source->emitEvent(first);
+    QTRY_COMPARE(sourceRows(view).size(), 3);
+    QCOMPARE(sourceRows(view).last()->logicalMessageId(), QString("next"));
+    QVERIFY(sourceRows(view).first()->findChild<MarkdownLabel*>("messageMarkdownView"));
+    int captions = 0;
+    for (auto* row : sourceRows(view))
+        if (row->logicalMessageId() == "first" && row->findChild<MarkdownLabel*>("messageMarkdownView"))
+            ++captions;
+    QCOMPARE(captions, 1);
+}
+
 void ConversationSourceViewTest::imageEchoBeforeReceipt_data() {
     QTest::addColumn<QString>("backend");
-    for (const char* name : {"maiagent", "codex", "host-codex"})
-        QTest::newRow(name) << QString::fromLatin1(name);
+    QTest::addColumn<QString>("caption");
+    for (const char* name : {"maiagent", "codex", "host-codex"}) {
+        QTest::newRow(name) << QString::fromLatin1(name) << QString();
+        QTest::newRow(qPrintable(QString(name) + "-caption"))
+            << QString::fromLatin1(name) << QString("升级到这个版本可以吗？");
+    }
 }
 
 void ConversationSourceViewTest::imageEchoBeforeReceipt() {
     QFETCH(QString, backend);
+    QFETCH(QString, caption);
     QTemporaryDir dir;
     auto source = std::make_shared<OwnedSource>();
     source->storedPath = dir.filePath("sample.png");
@@ -1426,17 +1492,34 @@ void ConversationSourceViewTest::imageEchoBeforeReceipt() {
     QVERIFY(editor && send && strip);
     auto capture = [&](QString phase) {
         const auto base = qEnvironmentVariable("MAICHAT_CREATOR_ECHO");
-        if (!base.isEmpty()) QVERIFY(view.grab().save(base+"/"+backend+"-"+phase+".png"));
+        if (!base.isEmpty()) QVERIFY(view.grab().save(base+"/"+QString::fromLatin1(QTest::currentDataTag())+"-"+phase+".png"));
     };
+    auto checkBubble = [&] {
+        const auto rows = sourceRows(view);
+        QCOMPARE(rows.size(), 1);
+        auto* row = rows.first();
+        auto* photo = row->findChild<QLabel*>("messageImageLabel");
+        QVERIFY(photo);
+        auto* label = row->findChild<MarkdownLabel*>("messageMarkdownView");
+        QCOMPARE(bool(label), !caption.isEmpty());
+        if (label) {
+            QCOMPARE(label->markdown(), caption);
+            QVERIFY(!label->property("messageTimestamp").toString().isEmpty());
+            QVERIFY(!row->findChild<QLabel*>("messageTimeLabel"));
+            QTRY_VERIFY(label->mapTo(row, QPoint()).y() < photo->mapTo(row, QPoint()).y());
+        }
+    };
+    editor->setPlainText(caption);
     view.appendFiles({source->storedPath});
     QTRY_VERIFY(strip->isVisible() && send->isEnabled());
     QTest::keyClick(editor,Qt::Key_Return);
     QCOMPARE(source->commands.size(),1u);
     QCOMPARE(source->submittedImages.size(),1);
-    QVERIFY(std::get<MaiConversationSend>(source->commands.back().body).text.empty());
+    QCOMPARE(QString::fromStdString(std::get<MaiConversationSend>(source->commands.back().body).text), caption);
     // The source intentionally sends neither a body nor a receipt yet.
     QCoreApplication::processEvents();
     capture("pending");
+    checkBubble();
     QCOMPARE(sourceRows(view).size(),1);
     auto* preview = sourceRows(view).first();
     auto* image = preview->findChild<QLabel*>("messageImageLabel");
@@ -1454,9 +1537,11 @@ void ConversationSourceViewTest::imageEchoBeforeReceipt() {
     QTRY_VERIFY(preview->findChild<QLabel*>("messageStatusLabel"));
     QVERIFY(!image->pixmap().isNull());
     capture("failed");
+    checkBubble();
     QTest::keyClick(editor,Qt::Key_Return);
     QCOMPARE(source->commands.size(),2u);
     QCOMPARE(sourceRows(view).size(),1);
+    checkBubble();
     const auto retry = source->commands.back().requestId;
     QVERIFY(retry != request);
     editor->setPlainText("下一条");
@@ -1472,6 +1557,9 @@ void ConversationSourceViewTest::imageEchoBeforeReceipt() {
     part.id = "image";
     part.kind = MaiConversationPartKind::Image;
     part.attachmentId = "fixture-image";
+    confirmed.createdMillis = QDateTime::currentMSecsSinceEpoch();
+    if (!caption.isEmpty())
+        confirmed.parts.push_back({"caption", MaiConversationPartKind::Text, caption.toStdString()});
     confirmed.parts.push_back(part);
     source->emitEvent(confirmed);
     QTRY_COMPARE(sourceRows(view).first()->logicalMessageId(),QString("stored"));
@@ -1482,6 +1570,18 @@ void ConversationSourceViewTest::imageEchoBeforeReceipt() {
     QVERIFY(ready);
     QTRY_VERIFY(!ready->pixmap().isNull());
     capture("sent");
+    checkBubble();
+
+    // A reopened store may supply the image before its caption.
+    auto history = std::make_shared<OwnedSource>();
+    history->history = true;
+    history->storedPath = source->storedPath;
+    view.setSource(history,{backend.toStdString(),"owner","history"});
+    QTRY_VERIFY(!history->commands.empty());
+    std::reverse(confirmed.parts.begin(), confirmed.parts.end());
+    history->emitEvent(MaiConversationHistoryResult{history->commands.back().requestId, {confirmed}, {}, false});
+    QTRY_COMPARE(sourceRows(view).size(), 1);
+    checkBubble();
 }
 
 void ConversationSourceViewTest::pastedImageStaysInItsDraft() {
