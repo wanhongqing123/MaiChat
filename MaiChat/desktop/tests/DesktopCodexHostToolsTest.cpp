@@ -517,9 +517,21 @@ void sharedConnectorOverWss() {
 
 class DesktopCodexHostToolsTest : public QObject {
     Q_OBJECT
+    QTemporaryDir settingsRoot_;
 private slots:
     void initTestCase() {
         QStandardPaths::setTestModeEnabled(true);
+        // QTEST_MAIN does not set an organization on Windows. Give even a
+        // single filtered test a writable store without touching user settings.
+        QVERIFY(settingsRoot_.isValid());
+        QCoreApplication::setOrganizationName(QStringLiteral("MaiChatTests"));
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsRoot_.path());
+        QSettings settings;
+        settings.setValue("fixture/write-check", true);
+        settings.sync();
+        QCOMPARE(settings.status(), QSettings::NoError);
+        QVERIFY(QSettings().value("fixture/write-check").toBool());
     }
     void connectorImageEcho();
     void connectorPhaseOne();
