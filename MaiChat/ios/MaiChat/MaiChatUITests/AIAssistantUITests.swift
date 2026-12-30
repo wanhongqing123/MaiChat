@@ -7807,6 +7807,63 @@ final class AIAssistantUITests: XCTestCase {
                       "Saving must report a result without terminating the player")
     }
 
+    // Switching input modes is an explicit action. Dictation and marked text
+    // must not disable the leading button or replace an existing draft.
+    @MainActor func testVoiceButtonStableWhileTypingIM() {
+        checkVoiceButtonTyping(creator: false)
+    }
+
+    @MainActor func testVoiceButtonStableWhileTypingCreator() {
+        checkVoiceButtonTyping(creator: true)
+    }
+
+    @MainActor private func checkVoiceButtonTyping(creator: Bool) {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = creator ? ["--ai-ui-test"] : ["--ai-ui-test", "--im-message-retry-ui-test"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        if !creator {
+            let row = app.buttons["im-conversation-retry-peer"]
+            XCTAssertTrue(row.waitForExistence(timeout: 12))
+            row.tap()
+        }
+        let editor = app.textViews[creator ? "ai-composer" : "message-composer-text-view"].firstMatch
+        let voice = app.buttons[creator ? "切换到按住转文字" : "切换到语音"].firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        editor.tap()
+        XCTAssertTrue(voice.waitForExistence(timeout: 4))
+        XCTAssertTrue(voice.isEnabled)
+        let start = voice.frame
+        let initialHeight = editor.frame.height
+        editor.typeText("a")
+        editor.typeText(XCUIKeyboardKey.delete.rawValue)
+        editor.typeText("typing nihao 123")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = creator ? "creator-typing" : "im-typing"
+        shot.lifetime = .keepAlways
+        add(shot)
+        XCTAssertTrue(voice.isEnabled)
+        XCTAssertEqual(voice.frame.minX, start.minX, accuracy: 1)
+        XCTAssertEqual(editor.value as? String, "typing nihao 123")
+        // A height change must still grow the native editor without scheduling
+        // a measurement on every same-line key.
+        let suffix = String(repeating: "abcdefgh", count: 7)
+        editor.typeText(suffix)
+        let grew = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            MainActor.assumeIsolated { editor.frame.height > initialHeight + 2 }
+        }, object: editor)
+        XCTAssertEqual(XCTWaiter.wait(for: [grew], timeout: 4), .completed)
+        XCTAssertTrue(voice.isEnabled)
+        voice.tap()
+        let keyboard = app.buttons["切换到键盘"].firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
+        keyboard.tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 3))
+        XCTAssertEqual(editor.value as? String, "typing nihao 123" + suffix)
+    }
+
     func testComposerAcceptsTypingWithoutSendButton() throws {
         let app = XCUIApplication()
         app.launchArguments = ["--ai-ui-test"]

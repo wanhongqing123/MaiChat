@@ -2766,7 +2766,22 @@ private struct AIComposer: View, Equatable {
     let transcriptionPresentation: VoiceTranscriptionPresentation
     @EnvironmentObject private var appState: RemoteIMAppState
     @Binding var isAttachmentPanelPresented: Bool
-    @State private var draft = ""
+    // Keep UIKit's live text out of the surrounding SwiftUI layout. Publish
+    // the same presentation boundaries as IM, while retaining every edit in
+    // the session draft for sends, restores and navigation.
+    @StateObject private var editorDraft = RemoteIMDraftState()
+    private var draft: String {
+        get { editorDraft.text }
+        nonmutating set {
+            editorDraft.text = newValue
+            if let session = draftStorageSession { model.drafts[session] = newValue }
+        }
+    }
+
+    private func editDraft(_ value: String) {
+        editorDraft.updateFromEditor(value)
+        if let session = draftStorageSession { model.drafts[session] = value }
+    }
     @State private var importing = false
     @ObservedObject private var music = MaiLocalMusicPlayer.shared
     @ObservedObject private var screenCapture = AIMobileScreenCapture.shared
@@ -2903,14 +2918,14 @@ private struct AIComposer: View, Equatable {
                 }
             }
             #endif
-            MessageComposer(text: $draft, isVoiceMode: $isVoiceMode,
+            MessageComposer(text: Binding(get: { draft }, set: editDraft), isVoiceMode: $isVoiceMode,
                 isAttachmentPanelPresented: $isAttachmentPanelPresented,
                 composerFocusRequestGeneration: $composerFocusRequestGeneration,
                 transcriptionPresentation: transcriptionPresentation,
                 peerUserID: snapshot.screenFrameOwnerID, currentOwner: { model.messagePresentationBindingID },
                 editorID: "ai-composer", placeholder: composerPrompt, ready: snapshot.ready,
-                canRecordVoice: snapshot.ready && !isImportingCurrentSession &&
-                    (draft.isEmpty || (snapshot.connectorVoice && !snapshot.answeringQuestion)),
+                // Like IM, the mode switch reflects availability, not the first or last character.
+                canRecordVoice: snapshot.ready && !isImportingCurrentSession,
                 sendsAudio: snapshot.connectorVoice && !snapshot.answeringQuestion,
                 allowsEmptySubmit: !snapshot.attachments.isEmpty, commandSuggestions: commandSuggestions,
                 keyboardVisibleHeight: snapshot.viewportHeight,
@@ -3306,9 +3321,6 @@ private struct AIComposer: View, Equatable {
                 guard model.selectedRemote != nil, draftSession == model.selected,
                       draft.isEmpty, !model.remoteRestoreText.isEmpty else { return }
                 draft = model.remoteRestoreText
-            }
-            .onChange(of: draft) { value in
-                if let session = draftStorageSession { model.drafts[session] = value }
             }
             .onChange(of: snapshot.attachments) { files in
                 if !files.isEmpty { isVoiceMode = false }

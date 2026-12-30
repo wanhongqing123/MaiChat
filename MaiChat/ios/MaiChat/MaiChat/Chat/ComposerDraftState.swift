@@ -146,9 +146,12 @@ final class RemoteIMDraftState: @preconcurrency ObservableObject {
 
         init(text: String) {
             isEmpty = text.isEmpty
-            canSubmitText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            let query = text.trimmingCharacters(in: .whitespaces)
-            commandQuery = query.hasPrefix("/") ? query : nil
+            // Stop at the first significant scalar for normal prose. Avoid
+            // two trimmed copies of a long draft on each keyboard event.
+            let scalars = text.unicodeScalars
+            canSubmitText = scalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
+            let first = scalars.first { !CharacterSet.whitespaces.contains($0) }
+            commandQuery = first == "/" ? text.trimmingCharacters(in: .whitespaces) : nil
         }
     }
 }

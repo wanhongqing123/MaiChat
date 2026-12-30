@@ -509,14 +509,15 @@ struct ComposerTextView: UIViewRepresentable {
                     .composerTextMutation, since: acceptedAt, until: started
                 )
             }
-            if !isApplyingExternalText, parent.text != textView.text {
-                parent.text = textView.text
+            // Fetch UIKit text once, including any marked text. The native
+            // contentSize observer schedules measurement on actual height
+            // changes; a same-line edit needs no extra main queue round trip.
+            let value = textView.text ?? ""
+            if !isApplyingExternalText, parent.text != value {
+                parent.text = value
             }
-            parent.onTypingActivityChanged(
-                textView.isFirstResponder && !textView.text.isEmpty
-            )
+            parent.onTypingActivityChanged(textView.isFirstResponder && !value.isEmpty)
             parent.onEditMenuDismissed()
-            scheduleContentHeightRefresh(for: textView)
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {

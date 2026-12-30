@@ -670,7 +670,9 @@ struct MessageComposer: View {
             return
         }
 
-        let shouldEdit = releaseTarget == .edit
+        // Switching to dictation while typing must preserve the existing
+        // draft. Append the transcript for review instead of sending it alone.
+        let shouldEdit = releaseTarget == .edit || !self.text.isEmpty
         AppDiagnosticLog.shared.record(
             level: .info,
             category: "asr",
