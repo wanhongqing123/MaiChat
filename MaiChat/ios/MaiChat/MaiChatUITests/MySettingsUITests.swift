@@ -1087,14 +1087,21 @@ final class MySettingsUITests: XCTestCase {
         let add = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '添加' OR label BEGINSWITH 'Add' OR label BEGINSWITH '完成' OR label BEGINSWITH 'Done'")).firstMatch
         XCTAssertTrue(add.waitForExistence(timeout: 3))
         add.tap()
-        let queued = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '消息已排队'")).firstMatch
-        let delivered = queued.waitForExistence(timeout: 4)
+        let images = app.buttons.matching(identifier: "remote-im-message-image")
+        XCTAssertTrue(images.element(boundBy: 1).waitForExistence(timeout: 8))
         capture(app, "studio-after-picker")
         XCTAssertFalse(app.buttons["studio-send"].exists)
-        XCTAssertTrue(delivered)
+        assertStudioAccepted(app)
         XCTAssertEqual(input.value as? String, "keep-draft")
     }
     #endif
+
+    // Server acceptance is enough, even before this fixture grants a workstation login.
+    @MainActor private func assertStudioAccepted(_ app: XCUIApplication) {
+        let banner = NSPredicate(format:"label CONTAINS '消息已排队' OR label CONTAINS '未确认送达' OR label CONTAINS '等待回执'")
+        XCTAssertFalse(app.staticTexts.matching(banner).firstMatch.exists)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH 'im-message-retry-'")).firstMatch.exists)
+    }
 
     @MainActor func testOfflineStudioDirectoryAndDeferredReply() {
         continueAfterFailure = false
@@ -1115,7 +1122,8 @@ final class MySettingsUITests: XCTestCase {
         XCTAssertTrue(input.waitForExistence(timeout: 6))
         input.tap()
         input.typeText("offline-input\n")
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS '消息已排队'")).firstMatch.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS 'offline-input'")).firstMatch.waitForExistence(timeout: 3))
+        assertStudioAccepted(app)
         capture(app, "studio-deferred")
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS '已补发至原会话'")).firstMatch.waitForExistence(timeout: 9))
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format:"label CONTAINS 'offline-input'")).count, 1)

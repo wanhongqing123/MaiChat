@@ -570,6 +570,67 @@ struct StudioInboxTest {
         precondition(restored.lines(at: room).last?.deliveryFailed == false)
         try await restored.retry(text.id, at: room)
         precondition(frames.count == 2)
+
+        // A mirror can beat the transport callback, even while the host is offline.
+        restored.send = { [weak restored] _, _, data in
+            let frame = try StudioSessionFrame.decode(data)
+            precondition(restored?.mirror(frame, file: nil) == true)
+            throw URLError(.networkConnectionLost)
+        }
+        try await restored.input(other, text: "mirror")
+        precondition(restored.lines(at: other).first?.deliveryFailed == false, "confirmed mirror regressed")
+        precondition(restored.pending(at: other).isEmpty)
+
+        // A server record settles the same input even after the public page is evicted.
+        restored.send = { _, _, _ in throw URLError(.timedOut) }
+        try await restored.input(other, text: "history")
+        let lost = try require(restored.turns[other]?.last)
+        precondition(lost.canRetry)
+        let source = StudioHistory.Source(deviceId:peer.id, imUserId:peer.imUserId, grantId:"g",
+            deviceName:"pc", platform:peer.platform, persistent:false)
+        let input = StudioHistory.Row(deviceId:peer.id, imUserId:peer.imUserId, grantId:"g", session:other.session,
+            turnId:lost.id, itemId:lost.id, text:lost.input, position:1, seq:1, created:1, expires:4_000_000_000_000, kind:"input")
+        // A stale source must not clear a retry for this installation's current grant.
+        let stale = StudioHistory.Source(deviceId:peer.id, imUserId:peer.imUserId, grantId:"old",
+            deviceName:"pc", platform:peer.platform, persistent:false)
+        let staleInput = StudioHistory.Row(deviceId:peer.id, imUserId:peer.imUserId, grantId:"old", session:other.session,
+            turnId:lost.id, itemId:lost.id, text:lost.input, position:1, seq:1, created:1, expires:4_000_000_000_000, kind:"input")
+        try restored.acceptHistory(.init(ownerId:"test", human:"human", sources:[stale], rows:[staleInput],
+            next:1, now:100, more:false), after:0)
+        precondition(restored.lines(at: other).last?.deliveryFailed == true)
+        restored.clearPublicHistory()
+        try restored.acceptHistory(.init(ownerId:"test", human:"human", sources:[source], rows:[input],
+            next:1, now:100, more:false), after:0)
+        restored.clearPublicHistory()
+        precondition(restored.lines(at: other).last?.deliveryFailed == false)
+        let flushed = await restored.storeDelivery(for:peer) { true }
+        precondition(flushed)
+        let reopened = StudioInbox(storageRoot:root)
+        try reopened.install(roster, owner:"test", login:"human")
+        precondition(reopened.turns[other]?.map(\.status) == ["已发送","已发送"])
+        precondition(reopened.pending(at:other).isEmpty)
+
+        // The same installation can renew while the mandatory disk commit is in flight.
+        // Do not reject the first send just because the expiry changed.
+        var submissions = 0
+        reopened.send = { _, _, _ in submissions += 1 }
+        let renewal = Task { @MainActor in
+            let renewed = StudioRoster.Device(deviceId:peer.id, deviceName:"pc", platform:"mac",
+                imUserId:peer.imUserId, expires:peer.expires + 1000, transport:"maiim", grantId:"g")
+            try reopened.install(.init(appId:"maistudio", ownerId:"test", human:"human",
+                devices:[renewed], mock:nil), owner:"test", login:"human")
+        }
+        try await reopened.input(other, text:"during renewal")
+        try await renewal.value
+        precondition(submissions == 1 && reopened.turns[other]?.last?.status == "已发送", "renewal blocked send")
+
+        // Previously saved accepted sends never depended on a peer receipt.
+        for status in ["已发送，等待回执", "已排队，等待 MaiStudio 登录"] {
+            var legacy = StudioInbox.Turn(id:"old", input:"offline", status:status)
+            if status.contains("排队") { legacy.queuedUntil = peer.expires }
+            legacy.restoreSubmission()
+            precondition(legacy.status == "已发送" && !legacy.canRetry)
+        }
     }
 
     static func main() async throws {
@@ -643,6 +704,7 @@ struct StudioInboxTest {
         let a = Frame.Address(device: "a", session: "s1")
         let b = Frame.Address(device: "b", session: "s1")
         try await inbox.input(a, text: text)
+        precondition(inbox.turns[a]?.last?.status == "已发送" && inbox.pending(at:a).isEmpty)
         let input = try require(outgoing.last)
         precondition(input.text == text)
         try await inbox.input(b, text: "另一台")
@@ -858,9 +920,15 @@ struct StudioInboxTest {
         }
         try await directory.input(a, text: "later")
         let deferred = try require(queued)
+        let offlinePeer = try require(directory.devices.first)
+        let accepted = try require(directory.turns[a]?.first)
+        precondition(accepted.status == "已发送" && !accepted.canRetry && directory.pending(at:a).isEmpty)
+        let stored = await directory.storeDelivery(for:offlinePeer) { true }
+        precondition(stored)
         let again = StudioInbox(storageRoot: root)
         again.openHistory(owner: "fresh", login: "phone")
-        precondition(again.turns[a]?.first?.queuedUntil != nil)
+        precondition(again.turns[a]?.first?.queuedUntil == 4_000_000_000_000)
+        precondition(again.turns[a]?.first?.status == "已发送" && again.lines(at:a).first?.deliveryFailed == false)
         precondition(again.friends.first?.sessionCount == 1)
         try again.install(.init(appId: "maistudio", ownerId: "fresh", human: "phone",
             devices: [viewerRoster.devices[0]], mock: nil), owner: "fresh", login: "phone")

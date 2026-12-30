@@ -150,10 +150,23 @@ final class StudioInbox: ObservableObject {
         let id: String
         let input: String
         var status = "发送中"
+        // Server acceptance finishes submission. Workstation events only advance
+        // execution and may arrive before the original HTTP request completes.
+        static let sent = "已发送"
+        var needsAcceptance: Bool { status == "发送中" || canRetry }
+
+        mutating func restoreSubmission() {
+            switch status {
+            case "已发送，等待回执", "已排队，等待 MaiStudio 登录": status = Self.sent
+            case "发送中": status = queuedUntil == nil ? "未确认送达" : Self.sent
+            default: break
+            }
+        }
+
         // A failed task is a delivered input. Only a local, unconfirmed
         // submission with no evidence of remote execution may be retried.
         var canRetry: Bool {
-            status == "未确认送达" && !standalone && archived != true && response == nil &&
+            status == "未确认送达" && queuedUntil == nil && !standalone && archived != true && response == nil &&
                 commentary?.isEmpty != false && attachments.isEmpty && phaseStarted == nil
         }
         var response: String?
@@ -412,6 +425,7 @@ final class StudioInbox: ObservableObject {
         }
         // Count rows excluded by validation separately from idempotent replays.
         var accepted = 0
+        var confirmed = [Address:Set<Int>]()
         for row in page.rows where row.expires > page.now && StudioSessionFrame.validID(row.turnId) &&
             StudioSessionFrame.validID(row.itemId) && (row.kind == nil ? row.turnId.hasPrefix("desktop-") :
                 (row.kind == "tool" || (!row.turnId.hasPrefix("desktop-") && ["input","message","result","error","attachment"].contains(row.kind ?? "")))) &&
@@ -424,6 +438,17 @@ final class StudioInbox: ObservableObject {
             let tool = publishedTool(row)
             if row.kind == "tool" && tool == nil { continue }
             accepted += 1
+            // Persist only submission evidence, never public history contents.
+            // Stage offsets until the page is validated to keep the index reusable.
+            if row.kind == "input" {
+                let room = Address(device:row.deviceId, session:row.session)
+                if let offset = indexedTurns().offset(row, at:room), let turn = turns[room]?[offset],
+                   turn.archived != true, !turn.standalone, turn.needsAcceptance,
+                   devices.contains(where: { $0.id == row.deviceId && $0.imUserId == row.imUserId }),
+                   authorizations[row.deviceId] == key(["maiim", row.grantId]) {
+                    confirmed[room, default:[]].insert(offset)
+                }
+            }
             let id = key([row.deviceId,row.grantId,row.session,row.turnId,row.itemId])
             let target = StudioCommandTarget(device:row.deviceId,grant:row.grantId,session:row.session,
                                              turn:row.turnId,item:row.itemId)
@@ -444,6 +469,12 @@ final class StudioInbox: ObservableObject {
                 studioLog.notice("history_insert group=\(studioTag(row.turnId), privacy: .public) seq=\(row.seq)")
             }
         }
+        for (room, offsets) in confirmed {
+            guard var rows = turns[room] else { continue }
+            for offset in offsets { rows[offset].status = Turn.sent }
+            turns[room] = rows
+        }
+        for device in Set(confirmed.keys.map(\.device)) { save(device) }
         if pruning && !historyFiles.isEmpty {
             let retained = Set(fileKeys.compactMap { historyRows[$0]?.row.fileId })
             if !historyFiles.keys.allSatisfy(retained.contains) {
@@ -583,7 +614,7 @@ final class StudioInbox: ObservableObject {
             switch row.kind {
             case "input":
                 // A server-side history entry settles a lost transport acknowledgement.
-                if turn.canRetry { turn.status = "已发送，等待回执" }
+                if turn.needsAcceptance { turn.status = Turn.sent }
                 if turn.upload == nil { turn.upload = file }
             case "attachment":
                 if let index = turn.attachments.firstIndex(where: { $0.id == row.itemId }) {
@@ -872,7 +903,7 @@ final class StudioInbox: ObservableObject {
                 // can restart the clock, but reopening an archive cannot.
                 row.phaseStarted = nil
                 row.usingTool = nil
-                if row.status == "发送中" { row.status = "未确认送达" }
+                row.restoreSubmission()
                 for index in row.attachments.indices where row.attachments[index].file == nil {
                     row.attachments[index].error = "下载中断，请在电脑上重发"
                 }
@@ -1055,7 +1086,7 @@ final class StudioInbox: ObservableObject {
                         if let expires = row.queuedUntil, row.response == nil {
                             row.queuedUntil = nil
                             if expires > Int64(Date().timeIntervalSince1970 * 1000) {
-                                row.status = "已发送，等待回执"
+                                row.status = Turn.sent
                                 return row
                             }
                             row.status = "待发消息已过期"
@@ -1377,7 +1408,7 @@ final class StudioInbox: ObservableObject {
                 guard generation == epoch, let index = indexOf(frame.id, address) else { throw CancellationError() }
                 if turns[address]?[index].status == "发送中" {
                     turns[address]?[index].queuedUntil = expires
-                    turns[address]?[index].status = "已排队，等待 MaiStudio 登录"
+                    turns[address]?[index].status = Turn.sent
                 }
                 return
             }
@@ -1388,7 +1419,7 @@ final class StudioInbox: ObservableObject {
                 try await transmit(frame, to: peer)
             }
             if generation == epoch, let index = indexOf(frame.id, address), turns[address]?[index].status == "发送中" {
-                turns[address]?[index].status = "已发送，等待回执"
+                turns[address]?[index].status = Turn.sent
             }
         } catch {
             // Once committed, the row owns its retry. Only preflight/storage
@@ -1433,11 +1464,11 @@ final class StudioInbox: ObservableObject {
               devices.contains(where: { $0.id == address.device && $0.active })
         else { return false }
         if let index = indexOf(frame.id, address) {
-            if turns[address]?[index].canRetry == true { turns[address]?[index].status = "已发送，等待回执" }
+            if turns[address]?[index].needsAcceptance == true { turns[address]?[index].status = Turn.sent }
         } else {
             prepareRoom(address)
             turns[address, default: []].append(Turn(id: frame.id, input: frame.text,
-                status: "已发送，等待回执", upload: file))
+                status: Turn.sent, upload: file))
         }
         save(address.device)
         return true
@@ -1492,7 +1523,10 @@ final class StudioInbox: ObservableObject {
     }
 
     private func transmit(_ frame: StudioSessionFrame, to peer: StudioRoster.Device) async throws {
-        guard let send, peer.active, devices.contains(peer) else { throw StudioSessionFrame.InvalidFrame() }
+        // Saving the input may overlap a roster renewal. Check the current
+        // lease of the original grant, not the old deadline or display name.
+        guard let send, devices.contains(where: { $0.active && $0.sameAuthorization(peer) })
+        else { throw StudioSessionFrame.InvalidFrame() }
         let epoch = generation
         try await send(human, peer.imUserId, frame.encoded())
         guard generation == epoch else { throw CancellationError() }
@@ -1564,7 +1598,7 @@ final class StudioInbox: ObservableObject {
             if turns[a]?[index].response != nil { return }
             switch frame.kind {
             case "receipt":
-                if ["发送中", "已发送，等待回执", "未确认送达", "已排队，等待 MaiStudio 登录"].contains(turns[a]?[index].status ?? "") {
+                if ["发送中", Turn.sent, "未确认送达"].contains(turns[a]?[index].status ?? "") {
                     updateActivity(at:a, index:index, status:"已接收")
                 }
             case "progress":

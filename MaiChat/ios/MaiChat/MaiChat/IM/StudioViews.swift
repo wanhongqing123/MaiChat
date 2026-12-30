@@ -484,7 +484,7 @@ private struct StudioConversationView: View {
 
     var body: some View {
         // Use the same merged snapshot for rows and progress. A follow-up
-        // awaiting receipt must not hide a previous task. A recovered final
+        // accepted by the server must not hide a previous task. A recovered final
         // must stop it even if the live result was missed.
         let pending = online ? inbox.pending(at:address) : []
         let active = pending.last { ["已接收", "执行中", "请在电脑上审批", "请在电脑上回答"].contains($0.status) }
@@ -510,19 +510,16 @@ private struct StudioConversationView: View {
                 }
                 if inbox.sessions[address.device]?[address.session] == nil {
                     Text("仅显示已同步的回复。").font(AppTypography.metadata)
-                } else if !online {
-                    if inbox.hasServerDirectory(address.device) {
-                        if let expiry = inbox.turns[address]?.last?.queuedUntil {
-                            let deadline = Date(timeIntervalSince1970: Double(expiry) / 1000)
-                            TimelineView(.explicit([.now, deadline])) { tick in
-                                Text(tick.date >= deadline ? "待发消息已过期。" : "消息已排队，等待 MaiStudio 登录。")
-                                    .font(AppTypography.metadata).accessibilityIdentifier("studio-queued")
-                            }
-                        } else {
-                            Text("离线补发时限为文字 24 小时、附件 1 小时。").font(AppTypography.metadata)
+                } else if !online && !inbox.hasServerDirectory(address.device) {
+                    Text("当前为本机历史，MaiStudio 登录后可发送。").font(AppTypography.metadata)
+                } else if !online, let expiry = inbox.turns[address]?.last?.queuedUntil {
+                    // An accepted offline input needs no banner or peer receipt.
+                    // Keep the real deadline visible only once the queue has expired.
+                    let deadline = Date(timeIntervalSince1970: Double(expiry) / 1000)
+                    TimelineView(.explicit([.now, deadline])) { tick in
+                        if tick.date >= deadline {
+                            Text("待发消息已过期。").font(AppTypography.metadata)
                         }
-                    } else {
-                        Text("当前为本机历史，MaiStudio 登录后可发送。").font(AppTypography.metadata)
                     }
                 } else if let pending = pending.last,
                           ["请在电脑上审批", "请在电脑上回答"].contains(pending.status) {

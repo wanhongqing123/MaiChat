@@ -596,6 +596,26 @@ test('HTTP workstation presence expires without expiring its grant',async t=>{
   assert.equal(await online(),true);
 });
 
+test('MaiIM accepts an input before the offline workstation polls or acknowledges it',async t=>{
+  const {phone,host,api}=await publicFixture(t);
+  const frame={ns:'maistudio.session',v:1,kind:'input',id:randomUUID(),text:'offline input',
+    from:{device:'owner',session:'inbox'},to:{device:'fixture-host',session:'room'}};
+  const send=()=>api(phone,'send',{frame,target_grant:host.im.grant_id});
+  assert.equal((await api(phone,'roster')).body.devices[0].online,false);
+  const accepted=await send();
+  assert.equal(accepted.statusCode,200);
+  assert.equal(accepted.body.ok,true);
+  assert.ok(accepted.body.id);
+  // A lost HTTP response can be retried under the same input ID before the first poll.
+  assert.equal((await send()).body.id,accepted.body.id);
+  assert.equal((await api(phone,'roster')).body.devices[0].online,false);
+  const messages=(await api(host.im.token,'poll')).body.messages;
+  assert.deepEqual(messages.map(m=>m.frame),[frame]);
+  assert.equal(messages[0].id,accepted.body.id);
+  await api(host.im.token,'ack',{ids:[messages[0].id]});
+  assert.deepEqual((await api(host.im.token,'poll')).body.messages,[]);
+});
+
 function publicFrames() {
   if (process.env.STUDIO_PUBLIC_FIXTURE) return JSON.parse(require('node:fs').readFileSync(process.env.STUDIO_PUBLIC_FIXTURE,'utf8'));
   const room=randomUUID(),turn='desktop-'+randomUUID(),last='final-'+'1'.repeat(64);
