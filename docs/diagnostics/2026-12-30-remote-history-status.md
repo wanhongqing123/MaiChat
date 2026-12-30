@@ -15,3 +15,7 @@
 - 离屏输入与附件 16/16、工具详情 50/50、会话同步 126 通过，需单独 TLS 环境的一项已用本地测试服务器补跑 3/3。统计含初始化和清理。仅使用本地测试数据，没有连接用户真实会话。Mac 截图对应相同 Qt 源码，本次未在 Mac 运行。
 - Windows 原生同步测试 125 通过、2 个专用环境用例跳过，另由离屏剪贴板和本地 TLS 覆盖。旧版工具卡定向原生和离屏复查各 3/3。
 - Windows 部署检查覆盖 38 个二进制文件与 504 项导入及 Qt 插件。验证用 ZIP `MaiChat-win64-v7.1.24-20261230-ec2328282.zip` 的 SHA-256 为 `0448c4122aaa68decf855341197a148c79cfd810f5ef70c9d391369e8c96ae21`。暂存与解压后逐一核对 137 个文件，连接器 46 件。maichat.exe 的 SHA-256 为 `2a9a94bc3732fb8f5408da6ca625e4d817715035d845bd1bae898bfef870dc70`。系统 PATH 下暂存与解压目录启动进程 51920 和 41164 均以 0 退出。临时分发副本验收后清理，本地保留 quietRed、quietBaseCheck、quietVerify 和 quietRecheck 证据。未安装或发布。
+
+## Mac 同源复验
+
+20:43 在 macOS 27.2 arm64、Qt 6.12.0 Release 复验 e006a2e9b，desktop 树 d152553ad5c1b32b8998145908eb99fa15907108。复用 mac-local-history-20261209/build/bin/remote_composer_attachment_test，Cocoa 下 historyLoadStaysQuietUntilFailure、emptyComposerAndOfflineDraftStayQuiet 合计 4/4，全套 16/16，均含初始化及清理，无跳过。检查挂起、失败、离线三张原生截图，正常等待时输入框上方无状态行，读取失败保留红字，离线编辑时没有读取提示。使用测试宿主，未安装发布。
