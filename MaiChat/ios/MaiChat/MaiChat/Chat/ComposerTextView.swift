@@ -697,7 +697,12 @@ struct ComposerTextView: UIViewRepresentable {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
-            gestureRecognizer === editTapGesture
+            // A focused tap can also end when a hold is released. A
+            // successful dictation must not reopen the editing popover.
+            if gestureRecognizer === voiceLongPressGesture || otherGestureRecognizer === voiceLongPressGesture {
+                return false
+            }
+            return gestureRecognizer === editTapGesture
                 || gestureRecognizer === editLongPressGesture
                 || otherGestureRecognizer === editTapGesture
                 || otherGestureRecognizer === editLongPressGesture
@@ -722,6 +727,7 @@ struct ComposerTextView: UIViewRepresentable {
             DispatchQueue.main.async { [weak self] in
                 guard let self,
                       let textView = gesture.view as? UITextView,
+                      textView.isFirstResponder, self.editTapBeganWhileFocused,
                       self.editTapInitialSelection == textView.selectedRange
                 else { return }
                 // 有文本时第一次点到新位置只移动光标；再次点同一位置才弹条。
@@ -742,6 +748,8 @@ struct ComposerTextView: UIViewRepresentable {
             switch gesture.state {
             case .began:
                 guard canDictate else { return }
+                editTapBeganWhileFocused = false
+                parent.onEditMenuDismissed()
                 voiceLongPressOrigin = location
                 gesture.view?.resignFirstResponder()
                 parent.onVoiceLongPressChanged(.zero, location)

@@ -831,6 +831,7 @@ final class MySettingsUITests: XCTestCase {
         let echo = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "收到 工作站转写样本")).firstMatch
         XCTAssertTrue(echo.waitForExistence(timeout: 6))
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "已完成")).firstMatch.exists)
+        XCTAssertFalse(app.descendants(matching: .any)["composer-custom-edit-action-bar"].exists)
         capture(app, "studio-long-press-sent")
         app.buttons["展开更多功能"].tap()
         for item in ["相册", "拍摄", "文件", "语音输入"] {
