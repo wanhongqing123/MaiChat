@@ -355,6 +355,18 @@ private struct StudioConversationView: View {
         }
     }
 
+    // Keep retries separate from send(): the user may already be editing another draft.
+    private func retry(_ id: UUID) {
+        guard !sending, !preparing else { return }
+        sending = true
+        failure = nil
+        Task {
+            defer { sending = false }
+            do { try await inbox.retry(id, at: address) }
+            catch { failure = error.localizedDescription }
+        }
+    }
+
     // Both picker and camera have already confirmed the media. Never promote
     // it to a document draft or submit text the user is still editing.
     private func sendMedia(_ load: () async throws -> StudioFile) async throws {
@@ -440,7 +452,8 @@ private struct StudioConversationView: View {
                           text: text, mediaCaption: file == nil || text.isEmpty || voice != nil ? nil : text,
                           voiceAttachment: voice, imageAttachment: photo, fileAttachment: document,
                           toolCard: line.card.flatMap { RemoteIMToolCard(canonicalJSON: $0) },
-                          direction: out ? .outgoing : .incoming, status: out ? .sent : .received, createdAt: line.date)
+                          direction: out ? .outgoing : .incoming, status: out ? (line.deliveryFailed ? .failed : .sent) : .received,
+                          createdAt: line.date)
     }
 
     // Bound a notification visit just like an IM search hit. A notification
@@ -484,7 +497,7 @@ private struct StudioConversationView: View {
                        },
                        deliveredAt: deliveredAt, activity: activity(for: active), readingTail: $readingTail, draft: input, panel: $showingPanel,
                        actions: StudioComposerActions(
-                        voice: sendVoice, submit: send, changed: { saveDraft(editing: true) },
+                        voice: sendVoice, submit: send, retry: retry, changed: { saveDraft(editing: true) },
                         pickedMedia: sendPickedMedia, mediaDevice: inbox.devices.first { $0.id == address.device },
                         file: { choosingFile = true },
                         busy: sending || preparing || !canSend, hasAttachment: attachment != nil, capture: sendCapture)) {
@@ -510,7 +523,7 @@ private struct StudioConversationView: View {
                         Text("当前为本机历史，MaiStudio 登录后可发送。").font(AppTypography.metadata)
                     }
                 } else if let pending = pending.last,
-                          ["未确认送达", "请在电脑上审批", "请在电脑上回答"].contains(pending.status) {
+                          ["请在电脑上审批", "请在电脑上回答"].contains(pending.status) {
                     Text(pending.status).font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
                 }
                 if let attachment {

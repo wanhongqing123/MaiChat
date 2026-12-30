@@ -2403,6 +2403,7 @@ struct StudioComposerActions {
     // The workstation owns the destination. Never send to the selected IM friend.
     let voice: (RemoteIMVoiceRecording) async -> Void
     let submit: () -> Void
+    var retry: ((UUID) -> Void)? = nil
     let changed: () -> Void
     let pickedMedia: (PhotosPickerItem, StudioRoster.Device) async throws -> Void
     var mediaDevice: StudioRoster.Device? = nil
@@ -2450,7 +2451,7 @@ struct StudioIMDetail<Header: View>: View {
 
     var body: some View {
         IMConversationMessages(peerUserID: peer, messages: messages, peerRelation: .friend,
-                        studioActivity: activity, isStudio: true, readingTail: $readingTail, searchTargetMessageID: notificationTarget, hasEarlierMessages: hasEarlier, hasNewerMessages: hasNewer,
+                        studioActivity: activity, isStudio: true, studioRetry: actions.retry, readingTail: $readingTail, searchTargetMessageID: notificationTarget, hasEarlierMessages: hasEarlier, hasNewerMessages: hasNewer,
                         selectingMessageID: selecting, finishSelectingText: { selecting = nil },
                         dismissAttachmentPanel: { panel = false },
                         presentImagePreview: { item, size, source, thumbnail in
@@ -3150,6 +3151,7 @@ private struct IMConversationMessages: View {
     // timeline row, spacing, scrolling and keyboard behavior.
     var studioActivity: RemoteIMActivitySignal? = nil
     var isStudio = false
+    var studioRetry: ((UUID) -> Void)? = nil
     @Binding var readingTail: UUID?
     @StateObject private var scrollIntent = MessageScrollIntent()
     let searchTargetMessageID: UUID?
@@ -3441,6 +3443,7 @@ private struct IMConversationMessages: View {
             message: message,
             sourceBindingID: peerUserID + "|" + String(epoch),
             sourceIsCurrent: { isVisible && messageActionEpoch == epoch },
+            studioRetry: studioRetry,
             toolPresentation: toolCardBinding(for: message.id),
             approvalDecisionState: message.approvalRequest.map {
                 decisionStates[$0.token] ?? .available
@@ -3686,6 +3689,7 @@ private struct MessageBubbleView: View {
     let message: RemoteIMMessage
     let sourceBindingID: String
     let sourceIsCurrent: @MainActor () -> Bool
+    let studioRetry: ((UUID) -> Void)?
     @Binding var toolPresentation: RemoteIMToolCardPresentation
     let approvalDecisionState: ApprovalDecisionDisplayState
     let isVideoDownloading: Bool
@@ -3803,7 +3807,11 @@ private struct MessageBubbleView: View {
         actions.openQuote = { target in
             if let quote = message.quote, quote.messageID == target { openQuote(quote) }
         }
-        if appState.canRetryMessage(message) {
+        // Share the delivery indicator and touch target, but retry through
+        // the same source that owns the outgoing message.
+        if let studioRetry, message.direction == .outgoing, message.status == .failed {
+            actions.retry = { studioRetry(message.id) }
+        } else if appState.canRetryMessage(message) {
             actions.retry = { Task { await appState.retryMessage(message.id) } }
         }
         actions.decidePermission = { target, key in

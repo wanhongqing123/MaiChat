@@ -1244,6 +1244,40 @@ final class MySettingsUITests: XCTestCase {
         XCTAssertGreaterThan(activity.frame.minY, step.frame.maxY)
     }
 
+    @MainActor func testStudioVoiceRetryKeepsOriginalAndDraft() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test", "--owned-studio-contacts",
+                               "--studio-voice-retry", "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launch(); defer { app.terminate() }
+        let contacts = app.buttons["好友列表"].firstMatch
+        XCTAssertTrue(contacts.waitForExistence(timeout: 10)); contacts.tap()
+        for id in ["studio-friend-fixture-mac", "studio-session-owned"] {
+            let item = app.descendants(matching: .any)[id].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 6)); item.tap()
+        }
+        let input = app.textViews["studio-input"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 6))
+        input.tap(); input.typeText("Keep my draft")
+        app.buttons["切换到语音"].firstMatch.tap()
+        let hold = app.staticTexts["im-voice-hold"].firstMatch
+        XCTAssertTrue(hold.waitForExistence(timeout: 4))
+        hold.press(forDuration: 2)
+        let retry = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'im-message-retry-'")).firstMatch
+        let appeared = retry.waitForExistence(timeout: 5)
+        capture(app, "studio-voice-failed")
+        XCTAssertTrue(appeared && retry.isHittable)
+        XCTAssertGreaterThan(retry.frame.midX, app.frame.width * 0.85)
+        XCTAssertFalse(app.staticTexts["未确认送达"].exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'curl 56'")).firstMatch.exists)
+        retry.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '收到原录音'")).firstMatch.waitForExistence(timeout: 6))
+        XCTAssertFalse(retry.exists)
+        capture(app, "studio-voice-retried")
+        app.buttons["切换到键盘"].firstMatch.tap()
+        XCTAssertEqual(input.value as? String, "Keep my draft")
+    }
+
     @MainActor func testStudioComposerFromContactsOwnsBottomEdge() {
         continueAfterFailure = false
         let app = XCUIApplication()

@@ -33,14 +33,15 @@ struct StudioSessionFrame: Codable, Equatable, Sendable {
         inputFrame(device, "catalog", "list", "sessions")
     }
 
-    static func input(device: String, session: String, text: String) -> Self {
-        var frame = inputFrame(device, session, "input", text)
+    // An explicit retry must keep the envelope ID and both conversation IDs identical.
+    static func input(device: String, session: String, text: String, id: String? = nil) -> Self {
+        var frame = inputFrame(device, session, "input", text, id: id)
         frame.conversation = Event(ns:"mai.conversation", v:1, kind:"input", sessionId:session, turnId:frame.id, id:frame.id)
         return frame
     }
 
-    private static func inputFrame(_ device: String, _ session: String, _ kind: String, _ text: String) -> Self {
-        Self(ns: namespace, v: 1, id: UUID().uuidString.lowercased(), kind: kind, from: phone,
+    private static func inputFrame(_ device: String, _ session: String, _ kind: String, _ text: String, id: String? = nil) -> Self {
+        Self(ns: namespace, v: 1, id: id ?? UUID().uuidString.lowercased(), kind: kind, from: phone,
              to: Address(device: device, session: session), text: text, replyTo: nil)
     }
 
@@ -158,10 +159,10 @@ struct StudioFileEnvelope: Codable, Equatable, Sendable {
     let attachment: StudioAttachment
     let studio: StudioSessionFrame
 
-    static func input(device: String, session: String, text: String, attachment: StudioAttachment) -> Self {
+    static func input(device: String, session: String, text: String, attachment: StudioAttachment, id: String? = nil) -> Self {
         return Self(namespace: "multi-ai-code", version: 2, origin: "human", attachment: attachment,
                     studio: .input(device: device, session: session,
-                                   text: text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : text))
+                                   text: text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : text, id: id))
     }
 
     private func validate() throws {

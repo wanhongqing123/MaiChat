@@ -868,6 +868,26 @@ enum StudioContactUITest {
             return StudioCommandDetail(ok: true, device: target.device, grant: target.grant, session: target.session,
                 turn: target.turn, item: target.item, command: "echo owned-detail", output: "owned-output", truncated: false)
         }
+        // Only acknowledge a retry of the same owned recording and original request.
+        if ProcessInfo.processInfo.arguments.contains("--studio-voice-retry") {
+            var first: (StudioSessionFrame, UUID)?
+            inbox.sendFile = { [weak inbox] login, sender, data, file in
+                let frame = try JSONDecoder().decode(StudioFileEnvelope.self, from: data).studio
+                guard let original = first else {
+                    first = (frame, file.id)
+                    throw NSError(domain: "Fixture", code: 56, userInfo: [
+                        NSLocalizedDescriptionKey: "连接登录服务失败，请检查网络后重试（curl 56）"
+                    ])
+                }
+                guard frame == original.0, file.id == original.1, file.voiceDuration != nil else {
+                    throw StudioFileError.invalid
+                }
+                try file.verify()
+                inbox?.receive(login: login, sender: sender, frame: .init(ns: StudioSessionFrame.namespace,
+                    v: 1, id: UUID().uuidString, kind: "result", from: frame.to, to: StudioSessionFrame.phone,
+                    text: "收到原录音", replyTo: frame.id))
+            }
+        }
         inbox.send = { [weak inbox] login, sender, data in
             let request = try StudioSessionFrame.decode(data)
             @MainActor func reply(_ kind: String, _ session: String, _ text: String) throws {

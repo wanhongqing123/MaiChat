@@ -480,7 +480,82 @@ struct StudioInboxTest {
         precondition(restored.draft(input.to).text == "draft 19")
     }
 
+    // An interrupted send survives reopening. Retry the same identity and bytes
+    // once, without consuming the next draft or re-running a completed task.
+    static func retryDelivery() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let peer = StudioRoster.Device(deviceId: "desk", deviceName: "pc", platform: "mac", imUserId: "host",
+            expires: 4_000_000_000_000, transport: "maiim", grantId: "g")
+        let roster = StudioRoster(appId: "maistudio", ownerId: "test", human: "human", devices: [peer], mock: nil)
+        let room = StudioInbox.Address(device: peer.id, session: "room")
+        let other = StudioInbox.Address(device: peer.id, session: "other")
+        let box = StudioInbox(storageRoot: root)
+        try box.install(roster, owner: "test", login: "human")
+        box.applyDirectory(.init(deviceId: peer.id, imUserId: peer.imUserId, deviceName: "pc",
+            platform: peer.platform, revision: 1, titles: ["room":"Room","other":"Other"]), owner: "test")
+        let bytes = Data("owned recording".utf8)
+        let file = try StudioFile(.init(kind: "file", name: "studio-voice-12s.m4a", size: bytes.count))
+        try bytes.write(to: file.url)
+        var requests = [StudioFileEnvelope]()
+        box.sendFile = { _, _, data, _ in
+            requests.append(try StudioFileEnvelope.decode(data))
+            throw URLError(.networkConnectionLost)
+        }
+        try await box.input(room, text: "", file: file)
+        let failed = try require(box.lines(at: room).first)
+        precondition(failed.deliveryFailed && failed.file?.voiceDuration == 12)
+        box.setDraft("next draft", file: nil, at: room)
+        let saved = await box.storeDelivery(for: peer) { true }
+        precondition(saved)
+        let restored = StudioInbox(storageRoot: root)
+        try restored.install(roster, owner: "test", login: "human")
+        let row = try require(restored.lines(at: room).first)
+        precondition(row.id == failed.id && row.deliveryFailed)
+        restored.sendFile = { [weak restored] login, recipient, data, original in
+            precondition(login == "human" && recipient == peer.imUserId && original.id == file.id)
+            precondition((try? Data(contentsOf: original.url)) == bytes)
+            requests.append(try StudioFileEnvelope.decode(data))
+            precondition(requests.count <= 3)
+            if requests.count == 2 { throw URLError(.networkConnectionLost) }
+            // A quick second tap and a receipt racing a timeout must both be harmless.
+            try await restored?.retry(row.id, at: room)
+            restored?.receive(login: login, sender: recipient, frame: .init(ns: StudioSessionFrame.namespace,
+                v: 1, id: "receipt", kind: "receipt", from: room, to: StudioSessionFrame.phone,
+                text: "ok", replyTo: requests[0].studio.id))
+            throw URLError(.timedOut)
+        }
+        try await restored.retry(row.id, at: other)
+        precondition(requests.count == 1)
+        try await restored.retry(row.id, at: room)
+        precondition(restored.lines(at: room).first?.deliveryFailed == true)
+        try await restored.retry(row.id, at: room)
+        try await restored.retry(row.id, at: room)
+        precondition(requests.count == 3 && requests.allSatisfy { $0 == requests[0] })
+        precondition(restored.lines(at: room).count == 1 && restored.lines(at: room).first?.deliveryFailed == false)
+        precondition(restored.turns[room]?.first?.status == "已接收" && restored.draft(room).text == "next draft")
+
+        var frames = [StudioSessionFrame]()
+        restored.send = { _, _, data in
+            frames.append(try StudioSessionFrame.decode(data))
+            throw URLError(.timedOut)
+        }
+        try await restored.input(room, text: "original text")
+        let text = try require(restored.lines(at: room).last)
+        precondition(text.deliveryFailed)
+        try await restored.retry(text.id, at: room)
+        precondition(frames.count == 2 && frames[0] == frames[1] && restored.lines(at: room).last?.deliveryFailed == true)
+        // A late receipt must also refresh the cached line without a new row.
+        restored.receive(login: "human", sender: peer.imUserId, frame: .init(ns: StudioSessionFrame.namespace,
+            v: 1, id: "late", kind: "receipt", from: room, to: StudioSessionFrame.phone,
+            text: "ok", replyTo: frames[0].id))
+        precondition(restored.lines(at: room).last?.deliveryFailed == false)
+        try await restored.retry(text.id, at: room)
+        precondition(frames.count == 2)
+    }
+
     static func main() async throws {
+        try await retryDelivery()
         try await durableDelivery()
         try largeHistory()
         if ProcessInfo.processInfo.environment["STUDIO_PERF"] != nil { return }

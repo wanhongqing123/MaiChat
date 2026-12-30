@@ -150,6 +150,12 @@ final class StudioInbox: ObservableObject {
         let id: String
         let input: String
         var status = "发送中"
+        // A failed task is a delivered input. Only a local, unconfirmed
+        // submission with no evidence of remote execution may be retried.
+        var canRetry: Bool {
+            status == "未确认送达" && !standalone && archived != true && response == nil &&
+                commentary?.isEmpty != false && attachments.isEmpty && phaseStarted == nil
+        }
         var response: String?
         var longResultID: String?
         var visibleResponse: String? {
@@ -220,7 +226,7 @@ final class StudioInbox: ObservableObject {
         return live.filter { turn in
             guard turn.response == nil else { return false }
             if let id = turn.executionID, finished.contains(id) { return false }
-            return turn.phaseStarted != nil || turn.status == "未确认送达"
+            return turn.phaseStarted != nil
         }
     }
 
@@ -576,6 +582,8 @@ final class StudioInbox: ObservableObject {
             let (row,uuid) = (record.row,record.uuid)
             switch row.kind {
             case "input":
+                // A server-side history entry settles a lost transport acknowledgement.
+                if turn.canRetry { turn.status = "已发送，等待回执" }
                 if turn.upload == nil { turn.upload = file }
             case "attachment":
                 if let index = turn.attachments.firstIndex(where: { $0.id == row.itemId }) {
@@ -652,6 +660,7 @@ final class StudioInbox: ObservableObject {
         let date: Date
         let text: String
         var outgoing = false
+        var deliveryFailed = false
         var file: StudioFile?
         var pending: StudioAttachment?
         var card: String?
@@ -678,7 +687,8 @@ final class StudioInbox: ObservableObject {
         var lines = [Line]()
         for turn in displayTurns[address] ?? [] {
             if !turn.standalone {
-                lines.append(Line(id:turn.localID,date:turn.date,text:turn.input,outgoing:true,file:turn.upload))
+                lines.append(Line(id: turn.localID, date: turn.date, text: turn.input, outgoing: true,
+                                  deliveryFailed: turn.canRetry, file: turn.upload))
             }
             for item in turn.attachments {
                 let suffix = item.file == nil ? "\n" + (item.error ?? "正在下载 " + item.info.name) : ""
@@ -1305,29 +1315,50 @@ final class StudioInbox: ObservableObject {
     }
 
     func input(_ address: Address, text: String, file: StudioFile? = nil) async throws {
+        try await submit(address, text: text, file: file, retrying: nil)
+    }
+
+    // Resolve the original row in this room, including any late history.
+    // Never recreate a voice file from a draft or route it to the selected IM peer.
+    func retry(_ localID: UUID, at address: Address) async throws {
+        guard let turn = displayTurns[address]?.first(where: { $0.localID == localID }),
+              turn.canRetry else { return }
+        try await submit(address, text: turn.input, file: turn.upload, retrying: turn.id)
+    }
+
+    private func submit(_ address: Address, text: String, file: StudioFile?, retrying id: String?) async throws {
         guard let peer = devices.first(where: { $0.id == address.device }),
               peer.active || (enqueue != nil && hasServerDirectory(peer.id)),
               sessions[address.device]?[address.session] != nil else { throw StudioSessionFrame.InvalidFrame() }
         let deferDelivery = !peer.active
         let envelope = file.map { StudioFileEnvelope.input(device: address.device, session: address.session,
-                                                           text: text, attachment: $0.info) }
-        let frame = envelope?.studio ?? StudioSessionFrame.input(device: address.device, session: address.session, text: text)
+                                                           text: text, attachment: $0.info, id: id) }
+        let frame = envelope?.studio ?? StudioSessionFrame.input(device: address.device, session: address.session,
+                                                                 text: text, id: id)
         let bytes = try envelope?.encoded() ?? frame.encoded()
-        turns[address, default: []].append(Turn(id: frame.id, input: frame.text, upload: file))
+        // Claim the row before the first suspension. A second tap must not enqueue another copy.
+        if let id {
+            guard let index = indexOf(id, address), turns[address]?[index].canRetry == true else { return }
+            turns[address]?[index].status = "发送中"
+        } else {
+            turns[address, default: []].append(Turn(id: frame.id, input: frame.text, upload: file))
+        }
         let epoch = generation
         guard await commit(peer) else {
-            // Another input may have arrived during the write.
-            if epoch == generation {
-                turns[address]?.removeAll { $0.id == frame.id }
+            if epoch == generation, let index = indexOf(frame.id, address), turns[address]?[index].status == "发送中" {
+                if id != nil { turns[address]?[index].status = "未确认送达" }
+                else { turns[address]?.remove(at: index) }
                 save(address.device)
             }
             throw CocoaError(.fileWriteUnknown)
         }
-        guard epoch == generation, sessions[address.device]?[address.session] != nil,
-              deferDelivery || devices.contains(where: { $0.sameAuthorization(peer) && $0.active })
-        else { throw CancellationError() }
+        guard epoch == generation else { throw CancellationError() }
         defer { if generation == epoch { save(address.device) } }
+        guard let current = indexOf(frame.id, address), turns[address]?[current].status == "发送中" else { return }
         do {
+            guard sessions[address.device]?[address.session] != nil,
+                  devices.contains(where: { $0.sameAuthorization(peer) && (deferDelivery || $0.active) })
+            else { throw CancellationError() }
             if deferDelivery {
                 guard let enqueue else { throw StudioSessionFrame.InvalidFrame() }
                 let expires = try await enqueue(human, peer.imUserId, frame, file)
@@ -1344,13 +1375,15 @@ final class StudioInbox: ObservableObject {
             } else {
                 try await transmit(frame, to: peer)
             }
-            if let index = indexOf(frame.id, address), turns[address]?[index].status == "发送中" {
+            if generation == epoch, let index = indexOf(frame.id, address), turns[address]?[index].status == "发送中" {
                 turns[address]?[index].status = "已发送，等待回执"
             }
         } catch {
+            // Once committed, the row owns its retry. Only preflight/storage
+            // failures belong to the composer. Never undo a concurrent receipt.
+            guard generation == epoch else { throw CancellationError() }
             if let index = indexOf(frame.id, address), turns[address]?[index].status == "发送中" {
                 turns[address]?[index].status = "未确认送达"
-                throw error
             }
         }
     }
@@ -1387,7 +1420,9 @@ final class StudioInbox: ObservableObject {
         guard frame.kind == "input", frame.from == StudioSessionFrame.phone,
               devices.contains(where: { $0.id == address.device && $0.active })
         else { return false }
-        if indexOf(frame.id, address) == nil {
+        if let index = indexOf(frame.id, address) {
+            if turns[address]?[index].canRetry == true { turns[address]?[index].status = "已发送，等待回执" }
+        } else {
             prepareRoom(address)
             turns[address, default: []].append(Turn(id: frame.id, input: frame.text,
                 status: "已发送，等待回执", upload: file))
@@ -1461,10 +1496,12 @@ final class StudioInbox: ObservableObject {
     private func updateActivity(at address: Address, index: Int, status: String,
                                 tool: Bool = false, execution: String? = nil) {
         guard var turn = turns[address]?[index] else { return }
+        // A late receipt changes the outgoing row as well as the activity.
+        let retryWasVisible = turn.canRetry
         let oldExecution = turn.executionID
         turn.activity(status, tool: tool, execution: execution)
         let cached = projectedLines[address]
-        let canReuse = oldExecution == turn.executionID && !changedRooms.contains(address)
+        let canReuse = !retryWasVisible && oldExecution == turn.executionID && !changedRooms.contains(address)
         turns[address]?[index] = turn
         guard canReuse, let offset = projectedTurns?[address]?.lastIndex(where: { $0.localID == turn.localID })
         else { return }
