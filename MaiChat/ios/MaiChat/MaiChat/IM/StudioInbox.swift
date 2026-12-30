@@ -171,7 +171,11 @@ final class StudioInbox: ObservableObject {
         }
         var response: String?
         var longResultID: String?
+        // Restore the success status from older journals as well. A failure
+        // or a user's own message with these words must remain visible.
+        static let joinedReceipt = String(cString: mai_studio_joined_receipt())
         var visibleResponse: String? {
+            if status == "已完成", response == Self.joinedReceipt { return nil }
             guard let longResultID else { return response }
             return stamps?[longResultID] == nil ? "正在接收长答复…" : nil
         }
@@ -350,6 +354,7 @@ final class StudioInbox: ObservableObject {
         }
         for id in inserted ?? Array(historyRows.keys) where readHistory[id] == nil {
             guard let row = historyRows[id]?.row, row.kind != "input" else { continue }
+            if row.kind == "result", row.text == Turn.joinedReceipt { continue }
             if let peer = devices.first(where: { $0.id == row.deviceId }),
                peer.imUserId != row.imUserId || (peer.active && peer.grantId != row.grantId) { continue }
             let address = Address(device:row.deviceId,session:row.session)
@@ -714,6 +719,7 @@ final class StudioInbox: ObservableObject {
                 if turn.response == nil {
                     turn.replyID = uuid
                     turn.response = row.text
+                    if row.kind == "result", row.text == Turn.joinedReceipt { turn.status = "已完成" }
                     turn.replyDate = max(turn.date,date)
                 }
             default:
@@ -1724,7 +1730,8 @@ final class StudioInbox: ObservableObject {
                 if long { turns[a]?[index].longResultID = String(frame.id.dropFirst(4)) }
                 turns[a]?[index].response = frame.text
                 turns[a]?[index].status = frame.kind == "result" ? "已完成" : "失败"
-                if !long && visible != a { receivedUnread(a, turn: key) }
+                let joined = frame.kind == "result" && frame.text == Turn.joinedReceipt
+                if !long && !joined && visible != a { receivedUnread(a, turn: key) }
             default: return
             }
         }

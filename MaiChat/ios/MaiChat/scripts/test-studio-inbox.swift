@@ -42,6 +42,9 @@ struct StudioInboxTest {
         precondition(active(inbox) == [inputs[4].id])
         precondition(inbox.turns[address]?[3].response == nil)
         precondition(inbox.unread[address] == 1)
+        for index in 1...3 { deliver(inbox,index,"result","已合并到本轮处理") }
+        precondition(inbox.unread[address] == 1)
+        precondition(inbox.lines(at:address).filter { !$0.outgoing }.map(\.text) == ["finished"])
         // A stale clock from disk is not a new signal. Fresh activity for a
         // different task can still arrive and end without a new submission.
         let restored = StudioInbox(storageRoot:root)
@@ -49,7 +52,9 @@ struct StudioInboxTest {
         precondition(restored.turns[address]?.count == 5 && active(restored).isEmpty)
         deliver(restored,4,"progress",#"{"state":"running","turnId":"other"}"#)
         precondition(active(restored) == [inputs[4].id])
-        deliver(restored,4,"error","stopped")
+        precondition(restored.lines(at:address).filter { !$0.outgoing }.map(\.text) == ["finished"])
+        deliver(restored,4,"error","已合并到本轮处理")
+        precondition(restored.lines(at:address).last?.text == "已合并到本轮处理")
         precondition(active(restored).isEmpty)
     }
 

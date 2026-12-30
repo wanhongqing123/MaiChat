@@ -363,6 +363,7 @@ private slots:
     void remoteImShellDisclosureKeepsViewport();
     void remoteImSingleToolSummaryAndThreeDetailFields();
     void studioFileCards();
+    void studioFileSnapshotOnReopen();
     void studioFileArchive_data();
     void studioFileArchive();
     void studioAttachmentsStaySeparateFromChanges();
@@ -997,10 +998,17 @@ void MainWindowLayoutTest::studioInterleavesTurnsByMessageTime() {
     add("second",2,0,19,"follow-up 1");
     add("third",3,0,20,"follow-up 2");
     add("fourth",4,0,22,"follow-up 3");
+    // Joined follow-ups finish independently but must not bury the real reply.
+    for (int n = 2; n <= 4; ++n) {
+        add(QStringList{"second","third","fourth"}.at(n-2), n, 1, 26, "已合并到本轮处理");
+        auto receipt = rows.last().toObject();
+        receipt["kind"] = "result";
+        rows.replace(rows.size() - 1, receipt);
+    }
     studio.setRelay([&](QString path,QJsonObject,auto done) {
         if (path!="history") return;
         done(200,{{"ownerId","fixture"},{"human","phone"},{"sources",QJsonArray{source}},
-                  {"rows",rows},{"now",1600000},{"next",6}});
+                  {"rows",rows},{"now",1600000},{"next",9}});
     });
     studio.configure("fixture","phone",{});
     QTRY_COMPARE(studio.recent().size(),1);
@@ -11093,6 +11101,92 @@ bool captureImToolGroupFixture(QWidget& window, const QString& name) {
 }  // namespace
 
 // 普通 IM 的同轮命令默认只露出一个汇总；收起不删除原消息行或卡片，展开仍显示同一批对象。
+// Exercise the actual host binding. Reopening an expanded row after it is
+// rebuilt must load the snapshot even if the user never clicks it again.
+void MainWindowLayoutTest::studioFileSnapshotOnReopen() {
+    auto client = std::make_unique<StudioFixture>();
+    RemoteIMApplication app("local-owner", std::move(client));
+    app.connectToService(123456, "local-only");
+    app.addContact("friend", "普通联系人");
+    app.selectPeer("friend");
+    const auto owner = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const auto item = QString(64,'a');
+    const auto turn = QStringLiteral("desktop-12345678-1234-4abc-8def-123456789abc");
+    const auto wire = QStringLiteral(R"({"messageVersion":1,"sessionId":"room","turnId":"%1","role":"assistant","id":"%2","seq":1,"created":0,"completed":0,"active":false,"parts":[{"kind":"tool","tool":"fileChange","state":"completed","id":"%2","created":0,"file":{"path":"App/Code.swift","action":"add","additions":1,"deletions":0}}]})").arg(turn,item);
+    const QJsonObject source{{"deviceId","pc"},{"imUserId","ms_owned"},{"grantId","v1"},
+                              {"deviceName","Fixture"},{"platform","mac"}};
+    auto row=source;
+    row.insert("session","room"); row.insert("turnId",turn); row.insert("itemId",item);
+    row.insert("position",1); row.insert("seq",1); row.insert("kind","tool");
+    row.insert("text",wire); row.insert("created",100); row.insert("expires",4102444800000LL);
+    int reads=0;
+    MainWindow window(app);
+    window.resize(1100,740);
+    window.setMaiChatAccountIdProvider([owner] { return owner; });
+    window.setStudioRelay([&](QString operation,QJsonObject query,auto done) {
+        if (operation=="history") return done(200,{{"ownerId",owner},{"human","local-owner"},
+            {"sources",QJsonArray{source}},{"rows",QJsonArray{row}},{"now",1000},{"next",1}});
+        if (operation=="poll") return done(200,{{"messages",QJsonArray{}},{"more",false}});
+        if (operation!="detail") return done(404,{});
+        if (++reads==1) return done(404,{});
+        query["ok"]=true;
+        query["content"]="snapshot line";
+        query["truncated"]=false;
+        done(200,query);
+    });
+    window.setStudioDevicesProvider([&](auto reply) {
+        QJsonObject peer{{"device_id","pc"},{"device_name","Fixture"},{"platform","mac"},{"online",true},
+                         {"im_user_id","ms_owned"},{"transport","maiim"},{"grant_id","v1"},{"expires",4102444800000LL}};
+        reply(QJsonObject{{"app_id","maistudio"},{"owner_id",owner},{"human","local-owner"},
+                          {"delivery_version",2},{"devices",QJsonArray{peer}}},QString());
+    });
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* studio = window.findChild<StudioSessions*>();
+    auto* list = window.findChild<QListWidget*>("conversationList");
+    QTRY_COMPARE(studio->recent().size(),1);
+    const auto key=studio->recent().first().key;
+    const auto recent=[&]() -> QListWidgetItem* {
+        for(int i=0;i<list->count();++i)
+            if (list->item(i)->data(Qt::UserRole).toString()==key) return list->item(i);
+        return nullptr;
+    };
+    QTRY_VERIFY(recent());
+    QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,list->visualItemRect(recent()).center());
+    const auto current=[&]() -> RemoteIMToolCardWidget* {
+        for(auto* card : window.findChildren<RemoteIMToolCardWidget*>())
+            if (card->isVisible() && studioFileCompleted(card->card())) return card;
+        return nullptr;
+    };
+    QTRY_VERIFY(current());
+    QCOMPARE(reads,0);
+    QTest::mouseClick(current()->disclosureButton(),Qt::LeftButton);
+    QCOMPARE(reads,1);
+    QVERIFY(current()->isExpanded());
+    const auto hasMissing = [&] {
+        for (const auto* label : current()->findChildren<QLabel*>())
+            if (label->text().contains("未找到这次变更的快照")) return true;
+        return false;
+    };
+    QVERIFY(hasMissing());
+    QListWidgetItem* other=nullptr;
+    for(int i=0;i<list->count();++i)
+        if (list->item(i)->data(Qt::UserRole).toString()=="friend") other=list->item(i);
+    QVERIFY(other);
+    QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,list->visualItemRect(other).center());
+    QTRY_VERIFY(!current());
+    QTRY_VERIFY(recent());
+    QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,list->visualItemRect(recent()).center());
+    QTRY_VERIFY(current() && current()->isExpanded());
+    QTRY_COMPARE_WITH_TIMEOUT(reads,2,1200);
+    QTRY_VERIFY(current()->findChild<QPlainTextEdit*>());
+    QVERIFY(current()->findChild<QPlainTextEdit*>()->toPlainText().contains("snapshot line"));
+    QTest::mouseClick(current()->disclosureButton(),Qt::LeftButton);
+    QTest::mouseClick(current()->disclosureButton(),Qt::LeftButton);
+    QCOMPARE(reads,2);
+    QVERIFY(current()->findChild<QPlainTextEdit*>()->toPlainText().contains("snapshot line"));
+}
+
 void MainWindowLayoutTest::studioFileCards() {
     QWidget page;
     auto* layout=new QVBoxLayout(&page);
@@ -11109,6 +11203,8 @@ void MainWindowLayoutTest::studioFileCards() {
         layout->addWidget(card);
         return card;
     };
+    layout->setSpacing(UiZoom::s(10));
+    layout->setAlignment(Qt::AlignTop);
     auto* update=add("update","App/Login.swift","--- a\n+++ b\n@@ -3,2 +3,3 @@\n context\n-old\n+first\n+second");
     auto* added=add("add","App/Foo.cpp","+++ literal\n@@ -1 +1 @@\n"+QString(300,'a'));
     auto* removed=add("delete","App/Removed.cpp","old body");
@@ -11119,6 +11215,9 @@ void MainWindowLayoutTest::studioFileCards() {
     page.show();
     QVERIFY(QTest::qWaitForWindowExposed(&page));
     QVERIFY(!update->isExpanded() && !added->isExpanded());
+    const auto collapsed = qEnvironmentVariable("MAICHAT_STUDIO_CAPTURE");
+    if (!collapsed.isEmpty()) QVERIFY(page.grab().save(collapsed + "/collapsed.png"));
+    QVERIFY(update->disclosureButton()->height() >= UiZoom::s(42));
     QVERIFY(!page.findChild<QPlainTextEdit*>());
     const auto click=[](RemoteIMToolCardWidget* card) {
         auto* b=card->disclosureButton();

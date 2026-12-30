@@ -12,6 +12,9 @@ char* mai_studio_merge(const char* peer, const char* session, const char* input,
 char* mai_studio_command_card(const char* summary, const char* device, const char* grant,
                               const char* session, const char* turn, const char* item,
                               const char* reply);
+// MaiStudio v1 acknowledges a joined input with this exact success result.
+// Only compare a terminal result attached to an input, never arbitrary text.
+const char* mai_studio_joined_receipt(void);
 void mai_studio_merge_free(char* value);
 #ifdef __cplusplus
 }

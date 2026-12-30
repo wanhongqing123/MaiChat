@@ -7,6 +7,10 @@
 #include <cstring>
 
 
+const char* mai_studio_joined_receipt(void) {
+    return "已合并到本轮处理";
+}
+
 namespace {
 using J = nlohmann::json;
 // The existing IM card renderer consumes a summary only. Identity comes from

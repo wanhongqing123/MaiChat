@@ -7064,7 +7064,13 @@ void MainWindow::applyIncrementalMessageUpdate(
       if (message.hasToolCard) {
         if (auto *card = existing->findChild<RemoteIMToolCardWidget *>()) {
           // A timer refresh must not replace a private response with the public summary.
-          if (!card->property("studioRead").isValid()) card->setPreparedCard(message.toolCardPresentation);
+          // A later authorized page may fill a missing file body while
+          // the one-shot read is pending or has already failed.
+          const auto& next = message.toolCardPresentation;
+          if (studioMode_ && next && studioFileCompleted(next->card) &&
+              next->card.value("item").toObject().value("content").isString())
+            card->setProperty("studioRead", QVariant());
+          if (!card->property("studioRead").isValid()) card->setPreparedCard(next);
           continue;
         }
       }
@@ -8117,6 +8123,9 @@ QWidget* MainWindow::createMessageBubble(const RemoteIMMessage& message) {
         QPointer<RemoteIMToolCardWidget> widget=row ? row->findChild<RemoteIMToolCardWidget*>() : nullptr;
         if (!widget) return;
         widget->setProperty("studioRead",QVariant());
+        // Do not downgrade an already validated snapshot to the summary
+        // captured when this message row was first constructed.
+        if (file && widget->card().value("item").toObject().value("content").isString()) return;
         if (!expanded) { widget->setPreparedCard(prepared); return; }
         const auto serial=QUuid::createUuid().toString();
         widget->setProperty("studioRead",serial);
@@ -8176,6 +8185,18 @@ QWidget* MainWindow::createMessageBubble(const RemoteIMMessage& message) {
         // The card toggles first. Measure its newly visible fields from the
         // inside out before QScrollArea can paint an intermediate row height.
         if (auto* card = row->findChild<RemoteIMToolCardWidget*>()) {
+            // Restoring disclosure state does not click the button. Wait
+            // until the row is indexed, then use the same scoped read as
+            // a click. A page switch or an intervening collapse cancels it.
+            const auto& prepared = message.toolCardPresentation;
+            if (studioMode_ && card->isExpanded() && prepared && studioFileCompleted(prepared->card) &&
+                !prepared->card.value("item").toObject().value("content").isString()) {
+                QTimer::singleShot(0, card, [this, card, row, id = message.id,
+                                             current = actions.isCurrent, read = actions.toolExpansionChanged] {
+                    if (current() && messageRowById_.value(id) == row && card->isExpanded() &&
+                        !card->property("studioRead").isValid()) read(true);
+                });
+            }
             connect(card->disclosureButton(), &QPushButton::clicked, row, [this, card] {
                 if (!card->isVisible() || !messageContainer_->isAncestorOf(card)) return;
                 // A manual disclosure starts reading here. The new output

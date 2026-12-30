@@ -65,9 +65,13 @@ struct StudioLine {
 };
 
 QList<StudioLine> timeline(const QJsonArray& rows) {
+    // Older journals stored terminal bodies as incoming rows without a
+    // kind. Require their matching outgoing success before hiding a receipt.
+    QSet<QString> successful;
     QHash<QString, qint64> ends;
     for (const auto& value : rows) {
         const auto row = value.toObject();
+        if (row["out"].toBool() && row["status"]=="result") successful.insert(row["id"].toString());
         if (row.contains("replyTo") && !row.contains("attachment"))
             ends.insert(row["replyTo"].toString(), row["time"].toInteger());
     }
@@ -75,6 +79,9 @@ QList<StudioLine> timeline(const QJsonArray& rows) {
     lines.reserve(rows.size());
     for (const auto& value : rows) {
         const auto row = value.toObject();
+        if (!row["out"].toBool() && !row.contains("attachment") && row.contains("replyTo") &&
+            (row["joined"].toBool() || (!row.contains("terminal") && successful.contains(row["replyTo"].toString()) &&
+                                       row["text"] == QString::fromUtf8(mai_studio_joined_receipt())))) continue;
         const auto start = row["time"].toInteger();
         // Published desktop steps have no outgoing input or delivery status.
         if (!row["published"].toBool()) {
@@ -104,6 +111,7 @@ QList<StudioLine> timeline(const QJsonArray& rows) {
 
 StudioLine latestLine(const QJsonArray& rows) {
     const auto lines = timeline(rows);
+    if (lines.isEmpty()) return {};
     return *std::max_element(lines.cbegin(), lines.cend());
 }
 
@@ -300,6 +308,8 @@ void StudioSessions::loadCommand(const QString& dev,const QString& key,const QJs
     const auto rows=room["rows"].toArray();
     const int index=stepRow(rows,turn);
     const auto missing=file ? tr("文件详情暂不可用，重新展开可重试") : tr("命令详情暂不可用，重新展开可重试");
+    if (file && (!relay_ || !active(dev) || room["archived"].toBool() || !validId(peer.grant)))
+        return done({}, tr("原工作站未连接或授权已失效，暂时无法读取变更。"));
     if (!relay_ || !active(dev) || room["archived"].toBool() || !validId(peer.grant) ||
         index<0 || card["peerId"]!=key || card["sourceSessionId"]!=session ||
         (!file && card["toolType"]!="commandExecution") || !QRegularExpression("^[0-9a-f]{64}$").match(item).hasMatch())
@@ -339,8 +349,13 @@ void StudioSessions::loadCommand(const QString& dev,const QString& key,const QJs
         const auto callbacks=self->pendingCommands_.take(token);
         QTimer::singleShot(0,self,&StudioSessions::drainCommands);
         const auto finish=[&](bool success){
+            // Report only the status class, never paths or raw relay errors.
+            QString reason = missing;
+            if (file && status == 404) reason = tr("未找到这次变更的快照，可在原工作站查看。");
+            if (file && status == 403) reason = tr("当前授权无法读取这次变更，请在原工作站查看。");
+            if (file && (status == 504 || status == 0)) reason = tr("工作站未及时响应，重新展开可重试。");
             for (const auto& callback:callbacks)
-                callback(success ? result : QJsonObject{}, success ? QString{} : missing);
+                callback(success ? result : QJsonObject{}, success ? QString{} : reason);
         };
         const auto room=file ? self->displayRooms().value(key) : self->rooms_.value(key);
         if (status!=200 || !self->active(dev) || self->devices_.value(dev).grant!=peer.grant ||
@@ -615,6 +630,8 @@ void StudioSessions::projectHistory() {
             row["replyTo"]=turn;
             // History can recover a missed final, but never starts a spinner.
             if (kind=="result" || kind=="error") row["terminal"]=true;
+            if (kind=="result" && row["text"]==QString::fromUtf8(mai_studio_joined_receipt()))
+                row["joined"]=true;
         }
         if (r.contains("attachment")) {
             if (r.contains("path")) {
@@ -1568,6 +1585,13 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
         if (auto it = activities_.find(k); it != activities_.end()) {
             it->remove(reply);
             if (it->isEmpty()) activities_.erase(it);
+        }
+        // Finish the request and retain replay protection without adding
+        // another incoming bubble or incrementing unread for a joined input.
+        if (kind=="result" && text==QString::fromUtf8(mai_studio_joined_receipt())) {
+            request["lastEvent"]=id;
+            rows[index]=request;
+            return commitRows(k,rows,false) ? Outcome::Stored : Outcome::Retry;
         }
         static const QRegularExpression marker(R"(^end-final-[0-9a-f]{64}\z)");
         if (kind=="result" && marker.match(id).hasMatch() && text=="已完成（长答复见分段消息）") {

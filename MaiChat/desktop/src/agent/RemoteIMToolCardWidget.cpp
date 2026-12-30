@@ -9,6 +9,8 @@
 #include <QHash>
 #include <QLabel>
 #include <QBoxLayout>
+#include <QPainter>
+#include <QPainterPath>
 #include <QStyle>
 #include "ui/UiZoom.h"
 #include <algorithm>
@@ -140,6 +142,7 @@ void RemoteIMToolCardWidget::populateRunDetails(bool materialize) {
 void RemoteIMToolCardWidget::setExpanded(bool expanded) {
     AgentToolGroupWidget::setExpanded(expanded);
     if (studioFileCard(card_)) {
+        setSizePolicy(QSizePolicy::Expanding, expanded ? QSizePolicy::Preferred : QSizePolicy::Fixed);
         if (expanded && !fileBody_) refreshFile();
         return;
     }
@@ -173,14 +176,47 @@ void RemoteIMToolCardWidget::refreshFile() {
     auto* button=disclosureButton();
     if (!button->property("publishedFile").toBool()) {
         button->setProperty("publishedFile",true);
+        if (!isExpanded()) setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
         layout()->setAlignment(button,Qt::Alignment{});
         button->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
-        button->setMinimumHeight(UiZoom::s(36));
+        // One compact disclosure like the Studio transcript. Keep the
+        // native button for focus, keyboard activation and the full hit area.
+        const bool dark = palette().color(QPalette::Base).lightness() < 128;
+        const QString ink = dark ? "#e1e6f0" : "#27334b";
+        const QString muted = dark ? "#b8c4da" : "#4a5871";
+        UiZoom::setStyle(button, QStringLiteral(
+            "QPushButton{background:%1;border:1px solid %2;border-radius:10px;padding:0;}"
+            "QPushButton:hover{background:%3;}QPushButton:focus{border-color:#7799cf;}")
+            .arg(dark ? "#232a38" : "#f8f9fb", dark ? "#414b5f" : "#e2e6ef",
+                 dark ? "#303a4e" : "#eff3fa"));
+        button->setMinimumHeight(qMax(UiZoom::s(42), UiZoom::textPixels(UiZoom::TextRole::Detail)+16));
         auto* row=static_cast<QHBoxLayout*>(button->layout());
-        // The filename absorbs spare width. Keep change counts beside the chevron.
+        row->setContentsMargins(UiZoom::s(12),0,UiZoom::s(4),0);
+        row->setSpacing(UiZoom::s(7));
         row->setStretch(0,0);
         auto* icon=new QLabel(button);
-        icon->setPixmap(style()->standardIcon(QStyle::SP_FileIcon).pixmap(UiZoom::s(16)));
+        // Draw the folded page and diff signs on the same 20 point grid at
+        // every device scale, independently of the platform file association.
+        const int side = UiZoom::s(19);
+        const auto ratio = button->devicePixelRatioF();
+        QPixmap page(qRound(side*ratio),qRound(side*ratio));
+        page.setDevicePixelRatio(ratio);
+        page.fill(Qt::transparent);
+        {
+            QPainter brush(&page);
+            brush.setRenderHint(QPainter::Antialiasing);
+            brush.scale(side/20.,side/20.);
+            brush.setPen(QPen(QColor(muted),1.55,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+            QPainterPath glyph;
+            glyph.moveTo(4,2); glyph.lineTo(12,2); glyph.lineTo(16,6);
+            glyph.lineTo(16,18); glyph.lineTo(4,18); glyph.closeSubpath();
+            glyph.moveTo(12,2); glyph.lineTo(12,6); glyph.lineTo(16,6);
+            glyph.moveTo(7.5,9); glyph.lineTo(12,9);
+            glyph.moveTo(9.75,6.75); glyph.lineTo(9.75,11.25);
+            glyph.moveTo(7.5,14); glyph.lineTo(12,14);
+            brush.drawPath(glyph);
+        }
+        icon->setPixmap(page);
         icon->setAttribute(Qt::WA_TransparentForMouseEvents);
         row->insertWidget(0,icon);
         int index=1;
@@ -189,8 +225,12 @@ void RemoteIMToolCardWidget::refreshFile() {
             part->setTextFormat(Qt::PlainText);
             part->setAttribute(Qt::WA_TransparentForMouseEvents);
             part->setText(value);
-            if (!color.isEmpty()) part->setStyleSheet("color:"+color);
+            UiZoom::setStyle(part, QStringLiteral("color:%1;background:transparent;border:0;font-size:%2;")
+                .arg(color.isEmpty() ? (flexible ? ink : muted) : color, flexible ? "@detail" : "@metadata"));
             if (flexible) {
+                auto font = part->font();
+                font.setWeight(QFont::DemiBold);
+                part->setFont(font);
                 part->setObjectName("studioFileName");
                 part->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
             }
@@ -198,17 +238,18 @@ void RemoteIMToolCardWidget::refreshFile() {
         };
         const auto name=path.section('/',-1);
         label(name,{},true);
+
         const auto type=!ok ? agentToolStateText(prepared_->state) :
             action=="add" ? tr("新增") : action=="delete" ? tr("已删除") :
             action=="rename" ? tr("重命名") : tr("修改");
         label(type);
         button->setAccessibleName(name+" "+type);
         if (ok && action=="update") {
-            const bool dark=palette().color(QPalette::Base).lightness()<128;
             label("+"+QString::number(file["additions"].toInteger()),dark?"#60d88a":"#147437");
             label("−"+QString::number(file["deletions"].toInteger()),dark?"#ff8d91":"#bd252c");
         }
         setTitle({});
+        refreshSummary();
     }
     if (fileBody_) { removeDetail(fileBody_); fileBody_=nullptr; }
     if (!isExpanded()) return;
@@ -264,7 +305,11 @@ void RemoteIMToolCardWidget::refreshDetails() {
 }
 
 void RemoteIMToolCardWidget::refreshSummary() {
-    if (studioFileCard(card_)) return;
+    if (studioFileCard(card_)) {
+        const auto path = card_.value("item").toObject().value("file").toObject().value("path").toString();
+        disclosureButton()->setToolTip("<qt>" + path.toHtmlEscaped() + "</qt>");
+        return;
+    }
     QString title = disclosureButton()->fontMetrics().elidedText(fullTitle_, Qt::ElideRight, qMax(120, width() - 64));
     // 远端命令是数据：保留Shell的&字符，不建立按钮助记键，也不让tooltip解释任意HTML。
     title.replace(QLatin1Char('&'), QStringLiteral("&&"));

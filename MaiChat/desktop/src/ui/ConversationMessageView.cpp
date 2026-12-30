@@ -515,7 +515,10 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
 
     auto* bubbleLayout = new QVBoxLayout(bubble);
     const bool standalone = hasPermission && !hasTool && presentation_.logicalMessageId.isEmpty();
-    const int verticalPadding = UiZoom::s(standalone ? 1 : 8);
+    // File changes supply their own border and vertical padding. Preserve
+    // the normal inter-row gap without an extra rule and two bubble insets.
+    const bool fileChange = presentation_.toolCard && studioFileCard(presentation_.toolCard->card);
+    const int verticalPadding = fileChange ? 0 : UiZoom::s(standalone ? 1 : 8);
     // The Markdown line box includes leading below the visible text. Share
     // that space above and below both incoming and outgoing text.
     const int opticalInset = plainBody
@@ -1398,6 +1401,7 @@ std::function<bool()> ConversationMessageView::actionLease() const {
     return [owner, epoch, current] { return owner && owner->actionsEpoch_ == epoch && current && current(); };
 }
 void ConversationMessageView::setDividerVisible(bool visible, int topInset) {
+    if (presentation_.toolCard && studioFileCard(presentation_.toolCard->card)) visible = false;
     // Zoom can change the spacing while the same row remains a boundary.
     layout()->setContentsMargins(0, visible ? topInset : 0, 0, 0);
     if (property("showMessageDivider").isValid() && property("showMessageDivider").toBool() == visible) return;
