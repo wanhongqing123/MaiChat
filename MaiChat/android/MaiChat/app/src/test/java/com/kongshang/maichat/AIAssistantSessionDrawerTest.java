@@ -114,6 +114,48 @@ public final class AIAssistantSessionDrawerTest {
         assertEquals("未发送的草稿", panel.composer.getText().toString());
     }
 
+    @Test
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    public void selectionThickensTheSameLightOutlineEvenWhenOffline() {
+        // Render through a parent so the icon's own alpha participates in compositing.
+        android.widget.FrameLayout drawer = new android.widget.FrameLayout(activity);
+        android.widget.FrameLayout row = new android.widget.FrameLayout(activity);
+        drawer.addView(row, 48, 48);
+        android.graphics.Bitmap image = android.graphics.Bitmap.createBitmap(
+            48, 48, android.graphics.Bitmap.Config.ARGB_8888);
+        int[] top = {6, 8, 4, 4};
+        String[] slots = {null, "windows", "ios_phone", "tablet"};
+        for (int i = 0; i < slots.length; i++) {
+            for (boolean online : new boolean[]{true, false}) {
+                SessionOriginIcon icon = new SessionOriginIcon(activity, slots[i], online);
+                row.addView(icon, 48, 48);
+                int exact = View.MeasureSpec.makeMeasureSpec(48, View.MeasureSpec.EXACTLY);
+                row.setAlpha(online ? 1f : .8f);
+                drawer.measure(exact, exact);
+                drawer.layout(0, 0, 48, 48);
+                int idleEdge = 0;
+                for (boolean selected : new boolean[]{false, true}) {
+                    icon.setSelected(selected);
+                    image.eraseColor(android.graphics.Color.WHITE);
+                    drawer.draw(new android.graphics.Canvas(image));
+                    // The top edge grows outward, but the middle stays unfilled.
+                    int edge = android.graphics.Color.red(image.getPixel(24, top[i] - 3));
+                    if (selected) assertTrue(edge < idleEdge);
+                    else idleEdge = edge;
+                    assertEquals(android.graphics.Color.WHITE, image.getPixel(30, 25));
+                    int pixel = image.getPixel(24, top[i]);
+                    if (online) {
+                        assertEquals(0xffa3a3a3, pixel);
+                    } else {
+                        // Two 8-bit alpha passes can round down a level on a software canvas.
+                        assertTrue(pixel == 0xffc3c3c3 || pixel == 0xffc4c4c4);
+                    }
+                }
+                row.removeView(icon);
+            }
+        }
+    }
+
     @Test public void drawerKeepsTheTitleColumnAndSelectsOnlyTheCurrentSource() {
         for (String title : new String[]{"本机对话", "电脑上的对话"}) {
             View heading = text(panel, title);

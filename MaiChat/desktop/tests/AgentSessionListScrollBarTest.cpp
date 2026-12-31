@@ -132,29 +132,21 @@ private slots:
         QVERIFY(local->icon().pixmap(24).toImage() != list->item(3)->icon().pixmap(24).toImage());
         const auto* selected = list->item(4);
         QVERIFY(!selected->icon().isNull());
-        // The selected laptop is filled. Its frame stays transparent inside at rest.
-        const auto bubble = [&](QIcon::Mode mode) {
-            return selected->icon().pixmap(QSize(20, 20), 1.0, mode).toImage();
-        };
-        const auto idle = bubble(QIcon::Normal);
-        const auto active = bubble(QIcon::Selected);
-        const auto muted = bubble(QIcon::Disabled);
-        QVERIFY(!idle.isNull() && !active.isNull() && !muted.isNull());
-        QCOMPARE(idle.pixelColor(10, 10).alpha(), 0);
-        QCOMPARE(muted.pixelColor(10, 10).alpha(), 0);
-        QCOMPARE(active.pixelColor(10, 10).alpha(), 255);
-        QCOMPARE(active.pixelColor(0, 0).alpha(), 0);
-        // The source changes the silhouette, never the navigation tint.
+        // Both weights stay hollow and share the same ink, including offline.
         for (const auto* item : {local, selected}) {
-            for (auto mode : {QIcon::Normal, QIcon::Selected, QIcon::Disabled}) {
-                const auto image = item->icon().pixmap(QSize(24, 24), 1.0, mode).toImage();
-                const QColor expected(mode == QIcon::Disabled ? "#b4b4b4" :
-                                      mode == QIcon::Selected ? "#0984e3" : "#737373");
-                const auto sample = image.pixelColor(12, mode == QIcon::Selected ? 6 : 3);
-                QVERIFY(sample.alpha() > 230);
-                QVERIFY(qAbs(sample.red() - expected.red()) <= 1);
-                QVERIFY(qAbs(sample.green() - expected.green()) <= 1);
-                QVERIFY(qAbs(sample.blue() - expected.blue()) <= 1);
+            for (auto mode : {QIcon::Normal, QIcon::Disabled}) {
+                const auto idle = item->icon().pixmap(QSize(48, 48), 1.0, mode, QIcon::Off).toImage();
+                const auto active = item->icon().pixmap(QSize(48, 48), 1.0, mode, QIcon::On).toImage();
+                const int top = item == local ? 6 : 8;
+                QVERIFY(active.pixelColor(24, top - 3).alpha() > idle.pixelColor(24, top - 3).alpha());
+                for (const auto& image : {idle, active}) {
+                    QCOMPARE(image.pixelColor(30, 25).alpha(), 0);
+                    const auto sample = image.pixelColor(24, top);
+                    QCOMPARE(sample.alpha(), mode == QIcon::Disabled ? 163 : 255);
+                    QVERIFY(qAbs(sample.red() - 163) <= 1);
+                    QCOMPARE(sample.green(), sample.red());
+                    QCOMPARE(sample.blue(), sample.red());
+                }
             }
         }
         QCOMPARE(selected->text(), QStringLiteral("桌面端播放器"));
@@ -205,7 +197,7 @@ private slots:
         QCOMPARE(list->item(1)->data(Qt::AccessibleDescriptionRole).toString(), QStringLiteral("正在执行"));
         QVERIFY(capture(sidebar, QStringLiteral("connector-reconnected")));
 
-        // Once a task indicator clears, the selected local row returns to the filled conversation icon.
+        // Once a task indicator clears, the selected local row returns to the heavier conversation outline.
         sidebar.setCodexSessions({{"local", "本地项目", "model"}, {"other", "播放器调试", "model"},
                                   {"web", "desktop-flutter", "model"}, {"docs", "使用说明", "model"}});
         sidebar.resize(360, 658);
@@ -215,12 +207,15 @@ private slots:
         QCOMPARE(list->item(1)->icon().cacheKey(), list->item(2)->icon().cacheKey());
         QVERIFY(list->item(1)->icon().cacheKey() != list->item(6)->icon().cacheKey());
         QVERIFY(list->item(1)->data(Qt::AccessibleDescriptionRole).toString() != QStringLiteral("正在执行"));
-        // Check the delegate, too. A selected local bubble must paint the same filled center.
-        const QRect current = list->visualItemRect(list->item(1));
-        const auto rowImage = list->viewport()->grab(current).toImage();
-        const QPoint center(UiZoom::s(49), current.height() / 2);
-        QCOMPARE(rowImage.pixelColor((QPointF(center) * rowImage.devicePixelRatio()).toPoint()),
-                 active.pixelColor(10, 10));
+        // Check the delegate also paints the selected outline without a color accent.
+        const auto rowImage = list->viewport()->grab(list->visualItemRect(list->item(1))).toImage();
+        const int x = qRound(UiZoom::s(49) * rowImage.devicePixelRatio());
+        bool foundInk = false;
+        for (int y = 0; y < rowImage.height(); ++y) {
+            const auto pixel = rowImage.pixelColor(x, y);
+            if (qAbs(pixel.red() - 163) <= 2 && pixel.red() == pixel.blue()) foundInk = true;
+        }
+        QVERIFY(foundInk);
         QVERIFY(capture(sidebar, QStringLiteral("connector-local")));
         QSignalSpy localOpened(&sidebar, &AgentSessionList::codexSelected);
         const QRect other = list->visualItemRect(list->item(2));
@@ -278,8 +273,8 @@ private slots:
         QVERIFY(!computer.isNull());
         QVERIFY(away.pixmap(24).toImage() != computer.pixmap(24).toImage());
         QVERIFY(here.pixmap(24).toImage() != computer.pixmap(24).toImage());
-        for (auto mode : {QIcon::Normal, QIcon::Selected})
-            QVERIFY(here.pixmap(24, mode).toImage() != away.pixmap(24, mode).toImage());
+        for (auto state : {QIcon::Off, QIcon::On})
+            QVERIFY(here.pixmap(24, QIcon::Normal, state).toImage() != away.pixmap(24, QIcon::Normal, state).toImage());
     }
 
     void selectionKeepsCatalogOrder_data() {

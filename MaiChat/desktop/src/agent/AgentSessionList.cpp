@@ -189,9 +189,8 @@ public:
                                                    -UiZoom::s(7), -UiZoom::s(2));
             painter->setPen(Qt::NoPen);
             if (selected || hovered) {
-                painter->setBrush(originIcon && !offline
-                    ? UiPalette::resolveColor(QColor(selected ? "#e4f1ff" : "#eff6ff"))
-                    : QColor(selected ? "#ededed" : "#f5f5f5"));
+                // Use the standard row highlight. Only the outline weight marks the active source.
+                painter->setBrush(UiPalette::resolveColor(QColor(selected ? "#ededed" : "#f5f5f5")));
                 painter->drawRoundedRect(row, UiZoom::s(7), UiZoom::s(7));
             }
             painter->setPen(QPen(UiPalette::resolveColor(QColor(QStringLiteral("#dedede"))), UiZoom::s(1)));
@@ -214,9 +213,9 @@ public:
                 const int size = UiZoom::s(16);
                 const int pad = originIcon ? UiZoom::s(2) : 0;
                 const QRect slot(title.left(), title.center().y() - size / 2, size, size);
-                const auto mode = offline ? QIcon::Disabled :
-                                  originIcon && selected ? QIcon::Selected : QIcon::Normal;
-                icon.paint(painter, slot.adjusted(-pad, -pad, pad, pad), Qt::AlignCenter, mode);
+                const auto mode = offline ? QIcon::Disabled : QIcon::Normal;
+                const auto state = originIcon && selected ? QIcon::On : QIcon::Off;
+                icon.paint(painter, slot.adjusted(-pad, -pad, pad, pad), Qt::AlignCenter, mode, state);
                 title.setLeft(title.left() + size + UiZoom::s(8));
             }
             // Keep the actual title unchanged for rename and selection.

@@ -25,17 +25,16 @@ Origin sessionOrigin(const QString& slot) {
 
 QIcon makeSessionIcon(Origin origin) {
     QIcon result;
-    // Match the navigation rail. Shape carries the source even in monochrome.
-    for (auto mode : {QIcon::Normal, QIcon::Selected, QIcon::Disabled}) {
-        const bool filled = mode == QIcon::Selected;
-        const QColor ink(mode == QIcon::Disabled ? "#b4b4b4" : filled ? "#0984e3" : "#737373");
+    // Keep weight (On/Off) independent of presence (Normal/Disabled).
+    const QColor ink("#a3a3a3");
+    for (auto state : {QIcon::Off, QIcon::On}) {
+        const bool selected = state == QIcon::On;
         QPixmap image(96, 96);
         image.fill(Qt::transparent);
         QPainter painter(&image);
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setWindow(0, 0, 24, 24);
-        painter.setPen(QPen(ink, 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        if (filled) painter.setBrush(ink);
+        painter.setPen(QPen(ink, selected ? 2.8 : 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         QPainterPath detail;
         if (origin == Origin::Local) {
             QPainterPath bubble;
@@ -53,31 +52,32 @@ QIcon makeSessionIcon(Origin origin) {
             detail.lineTo(10, 13.5);
         } else if (origin == Origin::Computer) {
             painter.drawRoundedRect(QRectF(4, 4, 16, 13), 2.5, 2.5);
-            painter.setBrush(ink);
-            painter.setPen(Qt::NoPen);
-            painter.drawRoundedRect(QRectF(1, 17, 22, 3), 1.5, 1.5);
-            detail.moveTo(10, 17);
-            detail.lineTo(14, 17);
+            painter.setPen(QPen(ink, selected ? 3.8 : 3, Qt::SolidLine, Qt::RoundCap));
+            painter.drawLine(QPointF(2.5, 18.5), QPointF(21.5, 18.5));
         } else {
             const int side = origin == Origin::Phone ? 6 : 4;
             painter.drawRoundedRect(QRectF(side, 2, 24 - 2 * side, 20), 3, 3);
             detail.moveTo(10, 18);
             detail.lineTo(14, 18);
         }
-        // Knock out the marks so the selected row or header shows through.
-        if (filled) painter.setCompositionMode(QPainter::CompositionMode_Clear);
-        painter.setPen(QPen(ink, 1.8, Qt::SolidLine, Qt::RoundCap));
-        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(ink, selected ? 2.5 : 1.8, Qt::SolidLine, Qt::RoundCap));
         painter.drawPath(detail);
         painter.end();
-        result.addPixmap(image, mode);
+        result.addPixmap(image, QIcon::Normal, state);
+
+        // Fade the completed outline once, including places where the laptop strokes meet.
+        QPainter fade(&image);
+        fade.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+        fade.fillRect(image.rect(), QColor(0, 0, 0, 163));
+        fade.end();
+        result.addPixmap(image, QIcon::Disabled, state);
     }
     return result;
 }
 } // namespace
 
 QIcon sessionIcon(const QString& deviceSlot) {
-    // Cache all three states per shape for scrolling and header updates.
+    // Cache both weights and presence modes per shape for scrolling and header updates.
     switch (sessionOrigin(deviceSlot)) {
         case Origin::Phone: {
             static const auto icon = makeSessionIcon(Origin::Phone);
@@ -114,7 +114,7 @@ void setSessionOrigin(QLabel* label, const QString& deviceSlot, bool online) {
     label->setToolTip(name);
     label->setFixedSize(size, size);
     label->setPixmap(sessionIcon(deviceSlot).pixmap(QSize(size, size), label->devicePixelRatioF(),
-                online ? QIcon::Selected : QIcon::Disabled));
+                online ? QIcon::Normal : QIcon::Disabled, QIcon::On));
 }
 
 static QIcon makeComposerActionIcon(bool stop, const QColor& color) {

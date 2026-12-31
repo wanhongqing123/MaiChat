@@ -14,7 +14,6 @@ final class SessionOriginIcon extends View {
     private final Path body = new Path();
     private final Path detail = new Path();
     private final Source source;
-    private final boolean online;
 
     // Only local drafts and local sessions omit the slot. Unknown remote clients use the laptop.
     static Source sourceFor(String slot) {
@@ -27,7 +26,8 @@ final class SessionOriginIcon extends View {
     SessionOriginIcon(Context context, String slot, boolean online) {
         super(context);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-        this.online = online;
+        // The drawer also dims offline rows to 80%. Together they give 64% ink on either theme.
+        if (!online) setAlpha(.8f);
         source = sourceFor(slot);
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStrokeJoin(Paint.Join.ROUND);
@@ -45,8 +45,6 @@ final class SessionOriginIcon extends View {
             detail.lineTo(10, 13.5f);
         } else if (source == Source.COMPUTER) {
             body.addRoundRect(4, 4, 20, 17, 2.5f, 2.5f, Path.Direction.CW);
-            detail.moveTo(10, 17);
-            detail.lineTo(14, 17);
         } else {
             int side = source == Source.PHONE ? 6 : 4;
             body.addRoundRect(side, 2, 24 - side, 22, 3, 3, Path.Direction.CW);
@@ -56,21 +54,19 @@ final class SessionOriginIcon extends View {
     }
 
     @Override protected void onDraw(Canvas canvas) {
-        // Selection is inherited from the row. An offline owner stays muted even when selected.
-        boolean filled = online && isSelected();
+        // Selection changes only weight. The outline and its inner marks keep the same ink.
+        boolean selected = isSelected();
         canvas.save();
         canvas.scale(getWidth() / 24f, getHeight() / 24f);
-        paint.setColor(!online ? MaiChatTheme.DISABLED : filled ? 0xff0984e3 : MaiChatTheme.SECONDARY);
-        paint.setStrokeWidth(2);
-        paint.setStyle(filled ? Paint.Style.FILL_AND_STROKE : Paint.Style.STROKE);
+        paint.setColor(0xffa3a3a3);
+        paint.setStrokeWidth(selected ? 2.8f : 2);
+        paint.setStyle(Paint.Style.STROKE);
         canvas.drawPath(body, paint);
         if (source == Source.COMPUTER) {
-            paint.setStyle(Paint.Style.FILL);
-            canvas.drawRoundRect(1, 17, 23, 20, 1.5f, 1.5f, paint);
+            paint.setStrokeWidth(selected ? 3.8f : 3);
+            canvas.drawLine(2.5f, 18.5f, 21.5f, 18.5f, paint);
         }
-        if (filled) paint.setColor(MaiChatTheme.ACCENT_SOFT);
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(1.8f);
+        paint.setStrokeWidth(selected ? 2.5f : 1.8f);
         canvas.drawPath(detail, paint);
         canvas.restore();
     }
