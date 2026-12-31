@@ -5055,8 +5055,8 @@ void MainWindowLayoutTest::connectorImageUsesImPreview() {
     auto* list = panel->findChild<QListWidget*>("agentSessionEntries");
     QVERIFY(start && list);
     start->click();
-    QTRY_COMPARE(list->count(), 3);
-    QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(1)).center());
+    QTRY_COMPARE(list->count(), 5);
+    QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(2)).center());
     QTRY_VERIFY(panel->findChild<ConversationSourceView*>());
     auto* view = panel->findChild<ConversationSourceView*>();
     auto* editor = view->findChild<ComposerTextEdit*>("conversationSourceComposer");
@@ -5201,15 +5201,19 @@ void MainWindowLayoutTest::antigravityProtocol() {
         }
     });
     source.dispatch({scope,"send",MaiConversationSend{"hi"}});
+    QVERIFY(source.status() == ConnectorStatus::Running);
     QTRY_COMPARE(completed,1);
+    QVERIFY(source.status() == ConnectorStatus::Completed);
     QCOMPARE(text,QStringLiteral("Hello from Google"));
     source.dispatch({scope,"approval",MaiConversationSend{"ask"}});
     QTRY_VERIFY(!ask.empty());
+    QVERIFY(source.status() == ConnectorStatus::Approval);
     source.dispatch({scope,"decline",MaiConversationPermissionDecision{ask,"deny"}});
     QTRY_COMPARE(completed,2);
     source.dispatch({scope,"stop",MaiConversationSend{"wait"}});
     source.dispatch({scope,"cancel",MaiConversationInterrupt{}});
     QTRY_COMPARE(canceled,1);
+    QVERIFY(source.status() == ConnectorStatus::Stopped);
     AntigravitySession load;
     load.start(QCoreApplication::applicationFilePath(),folder.path(),source.id());
     QTRY_VERIFY(load.connected());
@@ -5219,6 +5223,23 @@ void MainWindowLayoutTest::antigravityProtocol() {
     });
     load.dispatch({scope,"history",MaiConversationHistoryRead{}});
     QCOMPARE(rows,2);
+}
+
+// Exercise the real provider menu, including its nested popup event loop.
+static void chooseDisconnect(QWidget* panel, const char* menuName) {
+    auto* menu = panel->findChild<QPushButton*>(menuName);
+    QVERIFY(menu && menu->isVisible() && menu->isEnabled());
+    QObject lifetime;
+    QTimer::singleShot(80, &lifetime, [] {
+        if (auto* popup = QApplication::activePopupWidget()) {
+            if (auto* button = popup->findChild<QToolButton*>("messageActionPopupItem")) button->click();
+            else popup->close();
+        }
+    });
+    QTimer::singleShot(3000, &lifetime, [] {
+        if (auto* popup = QApplication::activePopupWidget()) popup->close();
+    });
+    menu->click();
 }
 
 void MainWindowLayoutTest::antigravitySetup() {
@@ -5343,23 +5364,89 @@ void MainWindowLayoutTest::antigravitySetup() {
     QVERIFY(published.first().toObject()["title"].toString().contains("Google"));
     const auto room = published.first().toObject()["id"].toString();
     QVERIFY(room.startsWith("hcx_") && sync.isShared(room));
-    panel->findChild<QPushButton*>("agentLocalCreateSessionButton")->click();
+    auto* home = panel->findChild<QPushButton*>("connectorHome");
+    auto* codexPlus = panel->findChild<QPushButton*>("connectorAddCodex");
+    auto* googlePlus = panel->findChild<QPushButton*>("connectorAddGoogle");
+    auto* list = panel->findChild<QListWidget*>("agentSessionEntries");
+    auto* mark = panel->findChild<QLabel*>("hostCodexMark");
+    auto* googleMark = panel->findChild<QLabel*>("antigravityMark");
+    QVERIFY(home && codexPlus && googlePlus && list && mark && googleMark);
+    const auto click = [list](int index) {
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(index)).center());
+    };
+    QTRY_COMPARE(list->count(),4);
+    QTRY_COMPARE(list->item(3)->data(Qt::AccessibleDescriptionRole).toString(),QString("已完成"));
+    QVERIFY(googleMark->property("online").toBool() && !mark->property("online").toBool());
+    editor->setPlainText("Google draft");
+    home->click();
     QVERIFY(google->isVisible());
     QVERIFY(panel->findChild<QPushButton*>("hostCodexConnect")->isVisible());
-    google->click();
+    const bool dual = !qEnvironmentVariableIsEmpty("MAICHAT_CONNECTOR_TEST_FIXTURE");
+    if (dual) {
+        codexPlus->click();
+        QTRY_COMPARE(list->count(),6);
+        QVERIFY(mark->property("online").toBool() && googleMark->property("online").toBool());
+        QVERIFY(sync.isShared(room));
+        click(1);
+        QCOMPARE(list->count(),4);
+        QCOMPARE(list->item(3)->text(),QString("Google test"));
+        click(2);
+        QCOMPARE(list->count(),3);
+        click(1);
+        QCOMPARE(list->count(),5);
+        click(4);
+        QCOMPARE(list->count(),6);
+        QTest::qWait(120);
+        if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/dual.png"));
+        click(2);
+        const auto visibleEditor = [panel]() -> ComposerTextEdit* {
+            for (auto* field : panel->findChildren<ComposerTextEdit*>("conversationSourceComposer"))
+                if (field->isVisible()) return field;
+            return nullptr;
+        };
+        QTRY_VERIFY(visibleEditor() && visibleEditor() != editor);
+        visibleEditor()->setPlainText("Codex draft");
+        home->click();
+        click(5);
+        QTRY_VERIFY(editor->isVisible());
+        QCOMPARE(editor->toPlainText(),QString("Google draft"));
+        click(2);
+        QTRY_VERIFY(visibleEditor() && visibleEditor() != editor);
+        QCOMPARE(visibleEditor()->toPlainText(),QString("Codex draft"));
+        visibleEditor()->clear();
+    }
+    home->click();
+    chooseDisconnect(panel, "antigravityDisconnectMenu");
+    QVERIFY(googleMark->property("online").toBool() && sync.isShared(room));
+    QCOMPARE(editor->toPlainText(), QString("Google draft"));
+    editor->clear();
+    googlePlus->click();
     auto* disconnectButton = panel->findChild<QPushButton*>("antigravityDisconnect");
     QVERIFY(disconnectButton && disconnectButton->isVisible());
     disconnectButton->click();
     QTRY_VERIFY(!sync.isShared(room));
-    auto* list = panel->findChild<QListWidget*>("agentSessionEntries");
-    QVERIFY(list && list->count() >= 2);
-    QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(1)).center());
+    QVERIFY(!googleMark->property("online").toBool());
+    QCOMPARE(mark->property("online").toBool(),dual);
+    click(list->count()-1);
     QTRY_VERIFY(start->isVisible());
     QVERIFY(!panel->findChild<QCheckBox*>("antigravityShare")->isChecked());
     start->click();
-    QTRY_VERIFY(panel->findChild<ConversationSourceView*>());
+    QTRY_VERIFY(googleMark->property("online").toBool() && !start->isVisible());
     QTest::qWait(250);
     if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/restored.png"));
+    if (dual) {
+        home->click();
+        chooseDisconnect(panel, "hostCodexDisconnectMenu");
+        QTRY_VERIFY(!mark->property("online").toBool());
+        QVERIFY(googleMark->property("online").toBool());
+        QTRY_COMPARE(list->count(),4);
+        click(3);
+        QTRY_VERIFY(!google->isVisible() && !start->isVisible());
+        home->click();
+        chooseDisconnect(panel, "antigravityDisconnectMenu");
+        QTRY_VERIFY(!googleMark->property("online").toBool());
+        QCOMPARE(list->count(),4); // Saved Google history is still available.
+    }
 }
 
 void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
@@ -5397,6 +5484,8 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
     QVERIFY(panel && panel->isVisible() && !window.findChild<DesktopCodexBackend*>());
     auto* start = panel->findChild<QPushButton*>("hostCodexConnect");
     QVERIFY(start && start->isVisible());
+    auto* googleMark = panel->findChild<QLabel*>("antigravityMark");
+    QVERIFY(googleMark && googleMark->isVisible() && !googleMark->pixmap().isNull());
     auto* advanced = panel->findChild<QPushButton*>("hostCodexAdvanced");
     auto* program = panel->findChild<QLineEdit*>("hostCodexProgram");
     auto* attach = panel->findChild<QCheckBox*>("hostCodexMode");
@@ -5431,7 +5520,7 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
     };
     QVERIFY(qAbs(centerOf(mark).x() - centerOf(start).x()) <= 1);
     QVERIFY(centerOf(mark).y() < centerOf(start).y());
-    QCOMPARE(start->text(), QStringLiteral("连接 Codex"));
+    QCOMPARE(start->text(), QStringLiteral("连接"));
     for (auto* label : panel->findChildren<QLabel*>()) {
         if (!label->isVisible()) continue;
         QVERIFY(label->text() != QStringLiteral("本机 Codex"));
@@ -5483,7 +5572,7 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
             {"device_id", "owned-pc"}, {"login_session_id", "pc-login"}, {"id", "hcx_pc"},
             {"title", "Codex · Project"}, {"online", true}};
         auto* list = panel->findChild<QListWidget*>("agentSessionEntries");
-        auto* add = panel->findChild<QPushButton*>("agentLocalCreateSessionButton");
+        auto* add = panel->findChild<QPushButton*>("connectorHome");
         QVERIFY(list && add);
         QVERIFY(!panel->findChild<QPushButton*>("hostCodexLocal"));
         QVERIFY(!panel->findChild<QPushButton*>("hostCodexRefresh"));
@@ -5516,7 +5605,7 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
                 if (auto* dialog = QApplication::activeModalWidget()) dialog->close();
             });
             const auto rect = list->visualItemRect(list->item(index));
-            if (index == 1) {
+            if (local) {
                 QTest::mouseClick(list->viewport(), Qt::LeftButton, {},
                                   QPoint(rect.right() - UiZoom::s(26), rect.center().y()));
             } else {
@@ -5527,8 +5616,8 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         // Creating the first connector room must target the selected desktop,
         // even if it has no rooms yet. Mobile viewers are not CLI hosts.
         sync.acceptDevices({remote, QJsonObject{{"device_slot","ios_phone"},{"device_id","viewer"}}});
-        QTRY_COMPARE(list->count(), 2);
-        const auto header = list->visualItemRect(list->item(1));
+        QTRY_COMPARE(list->count(), 4);
+        const auto header = list->visualItemRect(list->item(3));
         QTest::mouseClick(list->viewport(), Qt::LeftButton, {},
                           QPoint(header.right() - UiZoom::s(105), header.center().y()));
         auto* dialog = panel->findChild<QDialog*>("remoteCodexDialog");
@@ -5548,12 +5637,12 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         auto connectorRoom = remote;
         connectorRoom["invoke_epoch"] = "pc-invocation";
         sync.acceptCatalog({connectorRoom, QJsonObject{{"id","ordinary"}}});
-        QTRY_VERIFY(list->isVisible() && list->count() == 3);
-        QCOMPARE(list->item(1)->data(Qt::UserRole + 5).toInt(), 1);
-        QCOMPARE(list->item(2)->text(), QString("Project"));
-        QVERIFY(editName(2, "Project", {}));
+        QTRY_VERIFY(list->isVisible() && list->count() == 5);
+        QCOMPARE(list->item(3)->data(Qt::UserRole + 5).toInt(), 1);
+        QCOMPARE(list->item(4)->text(), QString("Project"));
+        QVERIFY(editName(4, "Project", {}));
         QVERIFY(outgoingRename.isEmpty());
-        QVERIFY(editName(2, "Project", "Phone project"));
+        QVERIFY(editName(4, "Project", "Phone project"));
         const auto operation = outgoingRename["operation"].toObject();
         QCOMPARE(operation["action"].toString(), QString("connector_command"));
         QCOMPARE(operation["requestId"], outgoingRename["callback_id"]);
@@ -5561,13 +5650,13 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         QCOMPARE(operation["name"].toString(), QString("rename"));
         QCOMPARE(operation["argument"].toString(), QString("Phone project"));
         QCOMPARE(outgoingRename["to_login_session_id"].toString(), QString("pc-login"));
-        QCOMPARE(list->item(2)->text(), QString("Project"));
+        QCOMPARE(list->item(4)->text(), QString("Project"));
         sync.acceptInbox({QJsonObject{{"invoke_epoch","pc-invocation"}, {"kind", "event"}, {"session_id", "hcx_pc"},
             {"from_slot","windows"}, {"from_login_session_id","pc-login"},
             {"payload", QJsonObject{{"type","command_result"}, {"command_id", operation["requestId"]},
                                     {"result",QJsonObject{{"ok",false},{"error","Rename declined"}}}}}}});
         QTRY_COMPARE(panel->findChild<QLabel*>("hostCodexNotice")->text(), QString("Rename declined"));
-        clickRow(2);
+        clickRow(4);
         QTRY_VERIFY(!start->isVisible());
         auto* leftLine = panel->findChild<QWidget*>("agentSessionHeaderDivider");
         auto* rightLine = panel->findChild<QWidget*>("remoteAgentHeaderDivider");
@@ -5602,9 +5691,9 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         qputenv("MAICHAT_TEST_EXTERNAL_PAGE", "1");
         start->click();
         qunsetenv("MAICHAT_PHONE_CREATE");
-        QTRY_COMPARE(list->count(), 3);
-        QCOMPARE(list->item(1)->data(Qt::UserRole + 10).toString(),QString("host-thread"));
-        QCOMPARE(list->item(2)->data(Qt::UserRole + 10).toString(),QString("second-thread"));
+        QTRY_COMPARE(list->count(), 5);
+        QCOMPARE(list->item(2)->data(Qt::UserRole + 10).toString(),QString("host-thread"));
+        QCOMPARE(list->item(3)->data(Qt::UserRole + 10).toString(),QString("second-thread"));
         QTRY_COMPARE(sharedCatalog.size(),2);
         QCOMPARE(list->item(0)->data(Qt::UserRole + 5).toInt(), 2);
         QVERIFY(add->isVisible());
@@ -5613,18 +5702,20 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         QCOMPARE(list->item(0)->data(Qt::UserRole + 5).toInt(), 2);
         QVERIFY(sync.isShared(sharedCatalog.first().toObject()["id"].toString()));
         clickRow(0);
-        QCOMPARE(list->count(), 3);
+        QCOMPARE(list->count(), 5);
         {
-            auto* action = panel->findChild<QPushButton*>("hostCodexDisconnect");
-            QVERIFY(action && action->isVisible() && action->text().isEmpty() && !action->icon().isNull());
+            auto* action = panel->findChild<QPushButton*>("hostCodexDisconnectMenu");
+            QVERIFY(action && action->isVisible() && !action->text().isEmpty());
             QVERIFY(!action->accessibleName().isEmpty() && action->accessibleName() == action->toolTip());
-            QCOMPARE(action->width(), action->height());
+            QVERIFY(!panel->findChild<QPushButton*>("agentLocalCreateSessionButton")->isVisible());
+            QCOMPARE(list->item(1)->text(),QString("Codex"));
+            QCOMPARE(list->item(4)->text(),QString("Google Antigravity"));
         }
         if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".catalog.png"));
-        QVERIFY(editName(1, "Fixture", "Fixture notes"));
-        QTRY_VERIFY(list->item(1)->text().contains("Fixture notes"));
+        QVERIFY(editName(2, "Fixture", "Fixture notes"));
+        QTRY_VERIFY(list->item(2)->text().contains("Fixture notes"));
         QVERIFY(!panel->findChild<ConversationSourceView*>());
-        QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(1)).center());
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(2)).center());
         QTRY_VERIFY(panel->findChild<ConversationSourceView*>());
         auto* view = panel->findChild<ConversationSourceView*>();
         QTRY_COMPARE(view->identity().conversationId, std::string("host-thread"));
@@ -5779,10 +5870,10 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
             return item && item->data(Qt::AccessibleDescriptionRole) == status && !item->icon().isNull() &&
                    item->toolTip().contains(status) && !item->text().startsWith(status + " · ");
         };
-        QTRY_VERIFY(hasIndicator(1, "等待审批"));
+        QTRY_VERIFY(hasIndicator(2, "等待审批"));
         editor->setPlainText("A draft");
         const auto clickThread = [list](int row) {
-            QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(row + 1)).center());
+            QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(row + 2)).center());
         };
         clickThread(1);
         QTRY_VERIFY(!view->isVisible());
@@ -5797,7 +5888,7 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         auto* submit = second->findChild<QPushButton*>("conversationSourceSend");
         QTRY_VERIFY(submit->isEnabled());
         submit->click();
-        QTRY_VERIFY(hasIndicator(2, "等待审批"));
+        QTRY_VERIFY(hasIndicator(3, "等待审批"));
         QTRY_VERIFY(next->toPlainText().isEmpty());
         QVERIFY(!reject->isVisible());
         if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".parallel.png"));
@@ -5805,7 +5896,7 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         connector->click();
         auto* retryCatalog = panel->findChild<QPushButton*>("hostCodexRetry");
         QTRY_VERIFY(retryCatalog && retryCatalog->isVisible());
-        QCOMPARE(list->count(), 3);
+        QCOMPARE(list->count(), 5);
         QVERIFY(sync.isShared(room));
         retryCatalog->click();
         QTRY_VERIFY(!retryCatalog->isVisible());
@@ -5819,15 +5910,15 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         QTRY_VERIFY(submit->isVisible() && submit->isEnabled() && submit->property("cornerStop").toBool());
         QCOMPARE(submit->accessibleName(), QString("停止当前任务"));
         submit->click();
-        QTRY_VERIFY(hasIndicator(2, "已停止"));
-        QVERIFY(hasIndicator(1, "等待审批"));
+        QTRY_VERIFY(hasIndicator(3, "已停止"));
+        QVERIFY(hasIndicator(2, "等待审批"));
         clickThread(0);
         QTRY_VERIFY(reject->isVisible());
         auto* approve = view->findChild<QPushButton*>("approvalApproveOnceButton");
         QVERIFY(approve && approve->isEnabled());
         approve->click();
-        QTRY_VERIFY(hasIndicator(1, "已完成"));
-        QVERIFY(hasIndicator(2, "已停止"));
+        QTRY_VERIFY(hasIndicator(2, "已完成"));
+        QVERIFY(hasIndicator(3, "已停止"));
         QCOMPARE(editor->toPlainText(), QString("A draft"));
         if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".finished.png"));
         QCOMPARE(sharedCatalog.size(),2);
@@ -5846,31 +5937,31 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         const auto phoneRoom = createResult["session_id"].toString();
         QVERIFY(phoneRoom.startsWith("hcx_") && sync.isShared(phoneRoom));
         QCOMPARE(sharedCatalog.size(),3);
-        QCOMPARE(list->count(), 4);
+        QCOMPARE(list->count(), 6);
         auto repeat = create;
         repeat["id"] = 12;
         createResult = {};
         sync.acceptInbox({repeat});
         QTRY_COMPARE(createResult["session_id"].toString(), phoneRoom);
-        QCOMPARE(list->count(), 4);
+        QCOMPARE(list->count(), 6);
         QCOMPARE(editor->toPlainText(),QString("A draft"));
         QVERIFY(view->isVisible());
         contacts->click();
         connector->click();
         QTest::qWait(150);
-        QCOMPARE(list->count(), 4);
+        QCOMPARE(list->count(), 6);
         QVERIFY(sync.isShared(phoneRoom));
         sync.acceptCatalog({remote});
-        QTRY_COMPARE(list->count(), 6);
-        QCOMPARE(list->item(4)->data(Qt::UserRole + 5).toInt(), 1);
-        QVERIFY(list->item(4)->data(Qt::UserRole + 6).toBool());
-        QCOMPARE(list->item(5)->text(), QString("Project"));
+        QTRY_COMPARE(list->count(), 8);
+        QCOMPARE(list->item(6)->data(Qt::UserRole + 5).toInt(), 1);
+        QVERIFY(list->item(6)->data(Qt::UserRole + 6).toBool());
+        QCOMPARE(list->item(7)->text(), QString("Project"));
         if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".devices.png"));
         const auto draftImage = window.grab().toImage();
-        clickRow(4);
-        QCOMPARE(list->count(), 5);
-        clickRow(4);
-        clickRow(5);
+        clickRow(6);
+        QCOMPARE(list->count(), 7);
+        clickRow(6);
+        clickRow(7);
         QTRY_VERIFY(!view->isVisible());
         if (QGuiApplication::platformName() == "offscreen") {
             auto* remoteEdit = panel->findChild<QTextEdit*>("remoteAgentComposer");
@@ -5988,8 +6079,9 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         QTest::qWait(250);
         for (int i = 0; i < list->count(); ++i)
             QVERIFY(list->item(i)->data(Qt::UserRole + 10) != "host-thread");
-        panel->findChild<QPushButton*>("hostCodexDisconnect")->click();
-        QTRY_VERIFY(start->isVisible());
+        add->click();
+        chooseDisconnect(panel, "hostCodexDisconnectMenu");
+        QTRY_VERIFY(start->isVisible() && !mark->property("online").toBool());
         repeat["id"] = 13;
         repeat["client_message_id"] = "disconnected-create";
         createResult = {};
@@ -6002,7 +6094,7 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         QTRY_VERIFY_WITH_TIMEOUT(QCoreApplication::instance()->findChildren<QProcess*>().empty(),5000);
         return;
     }
-    QCOMPARE(start->text(), QString("连接 Codex"));
+    QCOMPARE(start->text(), QString("连接"));
     contacts->click();
     QVERIFY(!connector->property("selected").toBool());
     QVERIFY(!panel->isVisible());

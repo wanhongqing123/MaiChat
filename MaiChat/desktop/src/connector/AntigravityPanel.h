@@ -31,6 +31,9 @@ public:
     void rename(const QString& key);
     void forget(const QString& key);
     bool owns(QWidget* page) const;
+    bool connected() const;
+    ConnectorStatus status(const QString& key) const;
+    void disconnectSessions();
     bool hasRows() const { return !catalog_.isEmpty(); }
     void appendRows(std::vector<MaiConversationSessionInfo>& rows) const;
 private:

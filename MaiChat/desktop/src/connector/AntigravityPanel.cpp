@@ -46,6 +46,13 @@ AntigravityPanel::AntigravityPanel(const QString& account, QStackedWidget* pages
     layout->addStretch();
     layout->addWidget(form, 1, Qt::AlignVCenter);
     layout->addStretch();
+    auto* logo = new QLabel(form);
+    const int size = UiZoom::s(74);
+    logo->setPixmap(QPixmap(":/maichat/icons/antigravity.png").scaled(
+        size * 3,size * 3,Qt::KeepAspectRatio,Qt::SmoothTransformation));
+    logo->setFixedSize(size,size);
+    logo->setScaledContents(true);
+    body->addWidget(logo,0,Qt::AlignHCenter);
     auto* brand = new QLabel("Google Antigravity", form);
     brand->setAlignment(Qt::AlignCenter);
     UiZoom::setStyle(brand, "font-size:22px;font-weight:600;");
@@ -130,14 +137,31 @@ AntigravityPanel::AntigravityPanel(const QString& account, QStackedWidget* pages
         const auto path = QFileDialog::getExistingDirectory(this, tr("选择信任的工作目录"),directory_->text());
         if (guard && !path.isEmpty()) directory_->setText(QDir::toNativeSeparators(path));
     });
-    connect(disconnect_, &QPushButton::clicked, this, [this] {
-        if (anyBusy()) return render(tr("请先停止正在执行的任务。"));
-        for (auto* view : std::as_const(views_))
-            if (view->hasDraftText()) return render(tr("请先处理 Google 会话中的草稿。"));
-        for (const auto& key : sessions_.keys()) release(key);
-        render(tr("已断开，保留本机登录和历史记录。"));
-        catalogChanged();
-    });
+    connect(disconnect_, &QPushButton::clicked, this, &AntigravityPanel::disconnectSessions);
+}
+
+// A restored catalog can exist without a single running CLI process.
+bool AntigravityPanel::connected() const {
+    for (const auto& session : sessions_) if (session->connected()) return true;
+    return false;
+}
+
+ConnectorStatus AntigravityPanel::status(const QString& key) const {
+    const auto session = sessions_.value(key);
+    return session ? session->status() : ConnectorStatus::Idle;
+}
+
+void AntigravityPanel::disconnectSessions() {
+    const auto warn = [this](const QString& message) {
+        if (pages_->currentWidget() == this) render(message);
+        else notice(message);
+    };
+    if (opening_ || anyBusy()) return warn(tr("请先停止正在执行的任务或取消登录。"));
+    for (auto* view : std::as_const(views_))
+        if (view->hasDraftText()) return warn(tr("请先处理 Google 会话中的草稿。"));
+    for (const auto& key : sessions_.keys()) release(key);
+    render(tr("已断开，保留本机登录和历史记录。"));
+    catalogChanged();
 }
 
 AntigravityPanel::~AntigravityPanel() { cancel(); }
@@ -181,7 +205,7 @@ void AntigravityPanel::render(const QString& error) {
     status_->setVisible(!status.isEmpty());
     install_->setVisible(!installed && !busy && !AntigravityInstall::managed().isEmpty());
     connect_->setVisible(installed && (!busy || login_));
-    connect_->setText(login_ ? tr("使用 Google 登录") : key_.isEmpty() ? tr("连接并创建会话") : tr("恢复会话"));
+    connect_->setText(login_ ? tr("使用 Google 登录") : key_.isEmpty() ? (connected() ? tr("新建会话") : tr("连接并创建会话")) : tr("恢复会话"));
     browse_->setVisible(!busy);
     disconnect_->setVisible(!sessions_.isEmpty() && !busy);
     cancelButton_->setText(busy ? tr("取消") : tr("返回"));

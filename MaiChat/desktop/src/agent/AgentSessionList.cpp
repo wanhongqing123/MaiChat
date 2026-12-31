@@ -35,6 +35,7 @@ const char* const kAccent = "#171717";
 const char* const kAccentWash = "#f5f5f5";
 
 // 来源标记只影响绘制，本机任务状态、会话归属和菜单路由保持独立。
+constexpr int kConnectorDepth = Qt::UserRole + 14;
 constexpr int kSessionOriginRole = Qt::UserRole + 13;
 
 void setSessionIcon(QListWidgetItem& item, const QString& slot = {}) {
@@ -65,7 +66,46 @@ public:
         painter->save();
         painter->setRenderHint(QPainter::Antialiasing);
         const bool header = !index.data(Qt::UserRole + 3).toString().isEmpty();
-        if (header) {
+        const int depth = index.data(kConnectorDepth).toInt();
+        if (header && depth) {
+            // Connector-local rows have a shallow device / provider / session tree.
+            // Only the provider rows reserve a trailing create button.
+            const int y = option.rect.center().y();
+            const int x = option.rect.left() + UiZoom::s(depth == 1 ? 27 : 45);
+            if (option.state & QStyle::State_MouseOver) {
+                painter->setPen(Qt::NoPen);
+                painter->setBrush(UiPalette::resolveColor(QColor("#eeeeee")));
+                painter->drawRoundedRect(option.rect.adjusted(x - option.rect.left() - UiZoom::s(13),
+                    UiZoom::s(2), -UiZoom::s(8), -UiZoom::s(2)), UiZoom::s(6), UiZoom::s(6));
+            }
+            if (depth == 2) {
+                painter->setPen(UiPalette::resolveColor(QColor(kLine)));
+                painter->drawLine(option.rect.left()+UiZoom::s(27), option.rect.top(),
+                                  option.rect.left()+UiZoom::s(27), option.rect.bottom());
+            }
+            painter->save();
+            painter->translate(x, y);
+            if (index.data(Qt::UserRole + 8).toBool()) painter->rotate(-90);
+            painter->setPen(QPen(UiPalette::resolveColor(QColor("#737373")), UiZoom::s(1.5),
+                                 Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            const int step = UiZoom::s(2);
+            painter->drawPolyline(QPolygon{QPoint(-2*step,-step), QPoint(0, step), QPoint(2*step,-step)});
+            painter->restore();
+            int left = x + UiZoom::s(14);
+            if (depth == 2) {
+                const int size = UiZoom::s(18);
+                qvariant_cast<QIcon>(index.data(Qt::DecorationRole)).paint(painter, left, y-size/2, size, size);
+                left += size + UiZoom::s(8);
+            }
+            auto font = option.font;
+            font.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Detail));
+            font.setWeight(QFont::DemiBold);
+            painter->setFont(font);
+            painter->setPen(UiPalette::resolveColor(QColor("#171717")));
+            const auto title = option.rect.adjusted(left-option.rect.left(), 0,-UiZoom::s(48), 0);
+            painter->drawText(title, Qt::AlignVCenter|Qt::AlignLeft,
+                painter->fontMetrics().elidedText(index.data(Qt::UserRole+4).toString(), Qt::ElideRight, title.width()));
+        } else if (header) {
             const QRect card = option.rect.adjusted(UiZoom::s(7), UiZoom::s(3),
                                                      -UiZoom::s(7), -UiZoom::s(3));
             painter->setPen(Qt::NoPen);
@@ -146,7 +186,7 @@ public:
             const bool disabled = index.data(Qt::UserRole + 12).toBool();
             // 创作中心离线后仍有本地菜单操作，图标置灰不改变原来的命中范围和权限。
             const bool offline = disabled || !session["online"].toBool(true);
-            const QRect row = option.rect.adjusted(UiZoom::s(30), UiZoom::s(2),
+            const QRect row = option.rect.adjusted(UiZoom::s(depth == 3 ? 53 : 30), UiZoom::s(2),
                                                    -UiZoom::s(7), -UiZoom::s(2));
             painter->setPen(Qt::NoPen);
             if (selected || hovered) {
@@ -156,7 +196,7 @@ public:
                 painter->drawRoundedRect(row, UiZoom::s(7), UiZoom::s(7));
             }
             painter->setPen(QPen(UiPalette::resolveColor(QColor(QStringLiteral("#dedede"))), UiZoom::s(1)));
-            const int railX = option.rect.left() + UiZoom::s(22);
+            const int railX = option.rect.left() + UiZoom::s(depth == 3 ? 27 : 22);
             painter->drawLine(railX, option.rect.top(), railX, option.rect.bottom());
             QFont font = option.font;
             // 会话名称是主要内容，与聊天正文共用字体和字号基准，不能套次要说明角色。
@@ -291,6 +331,14 @@ struct DeviceGroup {
 struct AgentSessionList::Runtime {
     AgentController* controller = nullptr;
     QListWidget* list = nullptr;
+    QWidget* toolbar = nullptr;
+    struct Group {
+        QString key, name;
+        QIcon icon;
+        QPushButton* create;
+        int row = -1;
+    };
+    QList<Group> groups;
     QPushButton* localCreate = nullptr;
     QString current;
     QString currentRemote;
@@ -329,8 +377,8 @@ AgentSessionList::AgentSessionList(QWidget* parent)
     column->setSpacing(0);
 
     // Keep the device groups below the conversation header on both pages.
-    // The toolbar stays empty and fixed while the list scrolls underneath.
-    auto* toolbar = new QWidget(this);
+    // The connector's return action stays fixed while the list scrolls.
+    auto* toolbar = runtime_->toolbar = new QWidget(this);
     toolbar->setObjectName(QStringLiteral("agentSessionToolbar"));
     auto* divider = CreatorSurface::headerDivider(this, QStringLiteral("agentSessionHeaderDivider"));
     toolbar->setFixedHeight(CreatorSurface::headerHeight() - divider->height());
@@ -421,7 +469,38 @@ AgentSessionList::AgentSessionList(QWidget* parent)
 
 AgentSessionList::~AgentSessionList() = default;
 
+QWidget* AgentSessionList::connectorToolbar() const { return runtime_->toolbar; }
+
+QPushButton* AgentSessionList::addConnectorGroup(const QString& key, const QString& name, const QIcon& icon) {
+    auto* create = new QPushButton(QStringLiteral("+"), runtime_->list->viewport());
+    create->setToolTip(tr("新建 %1 会话").arg(name));
+    create->setAccessibleName(create->toolTip());
+    create->setCursor(Qt::PointingHandCursor);
+    UiZoom::setStyle(create, QStringLiteral(
+        "QPushButton{background:transparent;color:#545963;font-size:21px;border:none;border-radius:6px;}"
+        "QPushButton:hover, QPushButton:focus{background:#e8eaed;color:#147bef;}"));
+    create->hide();
+    runtime_->groups.append(Runtime::Group{key, name, icon, create});
+    return create;
+}
+
 void AgentSessionList::updateLocalCreateButton() {
+    if (!runtime_->groups.isEmpty()) {
+        runtime_->localCreate->hide();
+        for (const auto& group : std::as_const(runtime_->groups)) {
+            const auto* item = runtime_->list->item(group.row);
+            if (!item || item->data(Qt::UserRole+3).toString() != group.key) {
+                group.create->hide();
+                continue;
+            }
+            const auto row = runtime_->list->visualItemRect(item);
+            const int size = UiZoom::s(30);
+            const QRect rect(row.right()-UiZoom::s(43), row.center().y()-size/2, size, size);
+            group.create->setGeometry(rect);
+            group.create->setVisible(runtime_->list->viewport()->rect().intersects(rect));
+        }
+        return;
+    }
     if (!runtime_->localCreate) return;
     QListWidgetItem* header = runtime_->list->item(0);
     if (!header || header->data(Qt::UserRole + 3).toString() != QStringLiteral("local")) {
@@ -622,12 +701,19 @@ void AgentSessionList::refresh() {
         if (session.isRoot()) runtime_->projectedLocalRoots.append(fromUtf8(session.id));
     if (previousRoots != runtime_->projectedLocalRoots) emit localRootIdsProjected(runtime_->projectedLocalRoots);
     const QString localGroup = QStringLiteral("local");
-    // 空账户也保留本机标题和 +，首次新建与已有会话使用同一个入口。
+    for (auto& group : runtime_->groups) group.row = -1;
+    if (!runtime_->groups.isEmpty()) {
+        addHeader(localGroup, tr("本机"), localCount, false);
+        auto* root = runtime_->list->item(0);
+        root->setData(kConnectorDepth, 1);
+        root->setToolTip(tr("展开或收起本机连接器"));
+    } else {
 #ifdef Q_OS_WIN
-    addHeader(localGroup, QStringLiteral("这台 Windows 电脑"), localCount, false);
+        addHeader(localGroup, QStringLiteral("这台 Windows 电脑"), localCount, false);
 #else
-    addHeader(localGroup, QStringLiteral("这台 Mac"), localCount, false);
+        addHeader(localGroup, QStringLiteral("这台 Mac"), localCount, false);
 #endif
+    }
     if (!runtime_->collapsedDevices.contains(localGroup)) {
         for (const MaiSession& session : localSessions) {
             const QString sessionId = fromUtf8(session.id);
@@ -648,13 +734,15 @@ void AgentSessionList::refresh() {
                 runtime_->list->setCurrentItem(item);
         }
     }
-    if (!runtime_->codexSessions.empty()) {
-        if (!runtime_->collapsedDevices.contains(localGroup)) {
+    if (!runtime_->collapsedDevices.contains(localGroup)) {
+        const auto appendSessions = [this](const QString& key) {
             for (const auto& session : runtime_->codexSessions) {
                 const auto id = fromUtf8(session.id);
+                const auto indicator = runtime_->indicators.value(id);
+                if (!key.isEmpty() && indicator.group != key) continue;
                 auto* item = new QListWidgetItem(session.title.empty() ? QStringLiteral("新对话") : fromUtf8(session.title));
                 item->setData(Qt::UserRole + 10, id);
-                const auto indicator = runtime_->indicators.value(id);
+                if (!key.isEmpty()) item->setData(kConnectorDepth, 3);
                 auto hint = fromUtf8(session.model);
                 if (!indicator.icon.isNull()) {
                     item->setIcon(indicator.icon);
@@ -668,12 +756,24 @@ void AgentSessionList::refresh() {
                 runtime_->list->addItem(item);
                 if (id == runtime_->currentCodex) runtime_->list->setCurrentItem(item);
             }
-            if (runtime_->moreCodexSessions) {
-                auto* more = new QListWidgetItem(QStringLiteral("加载更多 Codex 对话"));
-                more->setData(Qt::UserRole + 11, true);
-                more->setSizeHint(QSize(0, UiZoom::s(42)));
-                runtime_->list->addItem(more);
-            }
+        };
+        if (runtime_->groups.isEmpty()) appendSessions({});
+        for (auto& group : runtime_->groups) {
+            group.row = runtime_->list->count();
+            addHeader(group.key, group.name, 0, false);
+            auto* item = runtime_->list->item(group.row);
+            item->setIcon(group.icon);
+            item->setData(kConnectorDepth, 2);
+            item->setData(Qt::AccessibleTextRole, group.name);
+            item->setText(group.name);
+            item->setToolTip(group.name);
+            if (!runtime_->collapsedDevices.contains(group.key)) appendSessions(group.key);
+        }
+        if (runtime_->moreCodexSessions) {
+            auto* more = new QListWidgetItem(QStringLiteral("加载更多 Codex 对话"));
+            more->setData(Qt::UserRole + 11, true);
+            more->setSizeHint(QSize(0, UiZoom::s(42)));
+            runtime_->list->addItem(more);
         }
     }
     QList<DeviceGroup> groups;
@@ -741,7 +841,7 @@ void AgentSessionList::refresh() {
         }
     }
 
-    if (localSessions.empty() && runtime_->codexSessions.empty() && groups.isEmpty() && !runtime_->collapsedDevices.contains(localGroup)) {
+    if (runtime_->groups.isEmpty() && localSessions.empty() && runtime_->codexSessions.empty() && groups.isEmpty() && !runtime_->collapsedDevices.contains(localGroup)) {
         auto* empty = new QListWidgetItem(QStringLiteral("还没有对话"));
         empty->setFlags(Qt::NoItemFlags);
         empty->setForeground(QColor(kInkFaint));
@@ -792,7 +892,8 @@ void AgentSessionList::setCurrentCodex(const QString& thread) {
         runtime_->list->clearSelection();
         return;
     }
-    if (runtime_->collapsedDevices.remove(QStringLiteral("local"))) refresh();
+    const bool revealLocal = runtime_->collapsedDevices.remove(QStringLiteral("local"));
+    if (runtime_->collapsedDevices.remove(runtime_->indicators.value(thread).group) || revealLocal) refresh();
     for (int row = 0; row < runtime_->list->count(); ++row) {
         auto* item = runtime_->list->item(row);
         if (item->data(Qt::UserRole + 10).toString() == thread) {

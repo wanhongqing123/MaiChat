@@ -1,4 +1,5 @@
 #pragma once
+#include "connector/ConnectorStatus.h"
 #include "MaiConversationSession.h"
 #include "connector/HostCodexTransport.h"
 #include <QHash>
@@ -100,7 +101,7 @@ class HostCodexSource final : public QObject, public MaiConversationSource {
     bool busy() const;
     // An unprompted remote creation has no persisted thread/list row yet.
     bool fresh() const { return fresh_; }
-    enum class Status { Idle, Running, Completed, Failed, Stopped, SendFailed, Approval, Question, Deleting };
+    using Status = ConnectorStatus;
     Status status() const;
     // Shared by the local composer and authenticated same-account requests.
     using CommandReply = std::function<void(QJsonObject)>;

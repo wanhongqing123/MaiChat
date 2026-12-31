@@ -1,4 +1,5 @@
 #pragma once
+#include "connector/ConnectorStatus.h"
 
 #include "MaiConversationProtocol.h"
 #include <QJsonObject>
@@ -15,6 +16,10 @@ public:
     void start(const QString& program, const QString& workspace, const QString& resumeId = {});
     void login();
     bool busy() const { return prompt_ != 0; }
+    ConnectorStatus status() const {
+        if (!pending_.isEmpty()) return ConnectorStatus::Approval;
+        return busy() ? ConnectorStatus::Running : outcome_;
+    }
     bool connected() const { return ready_; }
     QString id() const { return session_; }
     std::function<void()> loginRequired, opened, changed;
@@ -42,6 +47,7 @@ private:
     QString workspace_, session_;
     bool ready_ = false, stopped_ = false, loginAvailable_ = false, signingIn_ = false;
     int serial_ = 0, init_ = 0, auth_ = 0, opening_ = 0, prompt_ = 0;
+    ConnectorStatus outcome_ = ConnectorStatus::Idle;
     std::string turn_;
     std::vector<MaiConversationMessage> history_;
     struct Pending { QJsonValue rpc; QHash<QString, QString> choices; };

@@ -43,6 +43,8 @@
     <file alias="cloud.svg">icons/cloud.svg</file>
     <file alias="cloud-filled.svg">icons/cloud-filled.svg</file>
     <file alias="openai-blossom.svg">icons/openai-blossom.svg</file>
+    <!-- Google Antigravity mark from https://antigravity.google/assets/image/antigravity-logo.png -->
+    <file alias="antigravity.png">icons/antigravity.png</file>
     <file alias="connector.svg">icons/connector.svg</file>
     <file alias="connector-filled.svg">icons/connector-filled.svg</file>
     <file alias="creative-studio.svg">icons/creative-studio.svg</file>

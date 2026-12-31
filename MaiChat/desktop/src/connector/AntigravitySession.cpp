@@ -170,6 +170,7 @@ void AntigravitySession::question(const QJsonObject& frame) {
     }
     pending_.insert(key, pending);
     publish(ask);
+    if (changed) changed();
 }
 
 void AntigravitySession::append(const QString& text, bool user, bool reasoning) {
@@ -234,6 +235,8 @@ void AntigravitySession::update(const QJsonObject& update) {
 void AntigravitySession::finish(MaiConversationTurnState state) {
     timeout_.stop();
     prompt_ = 0;
+    outcome_ = state == MaiConversationTurnState::Completed ? ConnectorStatus::Completed :
+               state == MaiConversationTurnState::Canceled ? ConnectorStatus::Stopped : ConnectorStatus::Failed;
     // A relay can intentionally drop large streaming previews. Send the
     // authoritative final snapshot with the same ID to complete each row.
     for (auto it = history_.rbegin(); it != history_.rend() && it->turnId == turn_; ++it) {
@@ -317,6 +320,7 @@ void AntigravitySession::dispatch(MaiConversationCommand cmd) {
             publish(MaiConversationApprovalRemoved{key.toStdString()});
         }
         timeout_.start(15000);
+        if (changed) changed();
         return;
     }
     if (auto* answer = std::get_if<MaiConversationPermissionDecision>(&cmd.body)) {
@@ -325,7 +329,9 @@ void AntigravitySession::dispatch(MaiConversationCommand cmd) {
         if (!option.isEmpty()) {
             const QJsonObject selected{{"outcome","selected"},{"optionId",option}};
             write({{"id",pending_.take(key).rpc},{"result",QJsonObject{{"outcome",selected}}}});
-            return publish(MaiConversationApprovalRemoved{answer->permissionId});
+            publish(MaiConversationApprovalRemoved{answer->permissionId});
+            if (changed) changed();
+            return;
         }
     }
     publish(MaiConversationFailure{cmd.requestId,"unavailable",tr("Google 会话未连接、忙碌或不支持此操作。").toStdString()});

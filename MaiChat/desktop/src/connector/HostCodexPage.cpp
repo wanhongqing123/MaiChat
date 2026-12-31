@@ -11,11 +11,13 @@
 #include "ui/ConversationSourceView.h"
 #include "ui/AppTextInputDialog.h"
 #include "ui/AppMessageDialog.h"
+#include "ui/MessageContextMenu.h"
 #include <QRadioButton>
 #include <QRegularExpression>
 #include "ui/UiPalette.h"
 #include "ui/UiZoom.h"
 #include <QDir>
+#include <QGridLayout>
 #include <QDesktopServices>
 #include <QFileDialog>
 #include <QLabel>
@@ -83,30 +85,108 @@ AgentSessionList::Indicator sessionIndicator(HostCodexSource::Status status) {
     return {icons.value(int(status)), description};
 }
 
-// Use the desktop toolbar grid for crisp, neutral icons with a larger hit
-// target. Keep disconnect away from the frequently used catalog actions.
-QPushButton* disconnectButton(QWidget* parent) {
-    const auto label = QObject::tr("断开本机 Codex 连接");
-    QPixmap pixels(96, 96);
-    pixels.fill(Qt::transparent);
-    QPainter painter(&pixels);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setWindow(0, 0, 24, 24);
-    painter.setPen(QPen(UiPalette::secondary(), 1.9, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    painter.drawArc(QRectF(4, 5, 16, 16), 130 * 16, 280 * 16);
-    painter.drawLine(12, 3, 12, 12);
+// Group marks identify providers. A badge on the home page or toolbar
+// represents a live connection, independent of saved sessions and turn state.
+enum class Mark { Codex, Google, Plug };
+enum class Badge { None, Check, Online, Offline };
+
+QPixmap connectorMark(Mark mark, int size, Badge badge = Badge::None) {
+    QPixmap image(size * 3, size * 3);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+    painter.setWindow(0, 0, 84, 84);
+    const bool dot = badge == Badge::Online || badge == Badge::Offline;
+    const QRectF bounds = dot ? QRectF(0, 0, 72, 72) : QRectF(3, 3, 78, 78);
+    if (mark == Mark::Google) {
+        // Skip the transparent padding in the Google asset.
+        painter.drawPixmap(bounds, QPixmap(":/maichat/icons/antigravity.png"), QRectF(38, 38, 200, 200));
+    } else {
+        QSvgRenderer renderer(mark == Mark::Plug ? QStringLiteral(":/maichat/icons/connector.svg")
+                                                 : QStringLiteral(":/maichat/icons/openai-blossom.svg"));
+        renderer.render(&painter, bounds);
+        painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+        painter.fillRect(painter.window(), mark == Mark::Plug ? QColor("#0784ed") : UiPalette::resolveColor(Qt::black));
+        painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+    }
+    if (badge != Badge::None) {
+        painter.setPen(QPen(UiPalette::resolveColor(Qt::white), dot ? 5 : 3));
+        painter.setBrush(badge == Badge::Offline ? QColor("#a4aab2") : QColor("#00b976"));
+        painter.drawEllipse(dot ? QRectF(51, 51, 30, 30) : QRectF(58, 58, 25, 25));
+        if (!dot) {
+            painter.setPen(QPen(Qt::white, 2.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter.drawPolyline(QPolygonF{{65.5, 70.5}, {69, 74}, {76, 67}});
+        }
+    }
     painter.end();
-    auto* button = new QPushButton(parent);
-    button->setObjectName("hostCodexDisconnect");
-    button->setProperty("connectorAction", true);
-    button->setIcon(QIcon(pixels));
-    button->setIconSize(QSize(UiZoom::s(21), UiZoom::s(21)));
-    button->setFixedSize(UiZoom::s(32), UiZoom::s(32));
-    button->setToolTip(label);
-    button->setAccessibleName(label);
-    button->setFocusPolicy(Qt::StrongFocus);
-    button->setCursor(Qt::PointingHandCursor);
-    return button;
+    image.setDevicePixelRatio(3);
+    return image;
+}
+
+struct ProviderCard {
+    QWidget* frame;
+    QLabel* logo;
+    QPushButton* menu;
+    QPushButton* action;
+    QLabel* dot;
+
+    void showConnection(Mark provider, bool connected) const {
+        if (!logo->pixmap().isNull() && logo->property("online").toBool() == connected) return;
+        logo->setProperty("online", connected);
+        logo->setPixmap(connectorMark(provider, UiZoom::s(84), connected ? Badge::Check : Badge::None));
+        dot->setPixmap(connectorMark(provider, UiZoom::s(24), connected ? Badge::Online : Badge::Offline));
+        menu->setVisible(connected);
+        const auto state = connected ? QObject::tr("已连接") : QObject::tr("未连接");
+        logo->setAccessibleDescription(state);
+        logo->setToolTip(logo->accessibleName() + " · " + state);
+    }
+};
+
+ProviderCard providerCard(QWidget* parent, const QString& name, const QString& prefix) {
+    auto* frame = new QWidget(parent);
+    frame->setObjectName("connectorCard");
+    frame->setAttribute(Qt::WA_StyledBackground);
+    frame->setMaximumWidth(UiZoom::s(252));
+    auto* grid = new QGridLayout(frame);
+    grid->setContentsMargins(0, 0, 0, 0);
+    auto* column = new QVBoxLayout;
+    grid->addLayout(column, 0, 0);
+    column->setContentsMargins(UiZoom::s(22), UiZoom::s(34), UiZoom::s(22), UiZoom::s(23));
+    column->setSpacing(UiZoom::s(22));
+    auto* logo = new QLabel(frame);
+    logo->setFixedSize(UiZoom::s(84), UiZoom::s(84));
+    logo->setObjectName(prefix + "Mark");
+    logo->setAccessibleName(name);
+    column->addWidget(logo, 0, Qt::AlignCenter);
+    auto* title = new QLabel(name, frame);
+    title->setObjectName("connectorName");
+    title->setAlignment(Qt::AlignCenter);
+    title->setWordWrap(true);
+    column->addWidget(title, 1);
+    auto* action = new QPushButton(QObject::tr("连接"), frame);
+    action->setObjectName(prefix + "Connect");
+    action->setCursor(Qt::PointingHandCursor);
+    column->addWidget(action);
+    auto* menu = new QPushButton(QStringLiteral("•••"), frame);
+    menu->setObjectName(prefix + "DisconnectMenu");
+    menu->setAccessibleName(QObject::tr("管理 %1").arg(name));
+    menu->setToolTip(menu->accessibleName());
+    menu->setCursor(Qt::PointingHandCursor);
+    menu->setProperty("connectorAction", true);
+    menu->setFixedSize(UiZoom::s(34), UiZoom::s(28));
+    // Overlay the menu so a connection change never moves the logo or button.
+    auto* overlay = new QHBoxLayout;
+    overlay->setContentsMargins(0, UiZoom::s(8), UiZoom::s(8), 0);
+    overlay->addWidget(menu, 0, Qt::AlignRight);
+    grid->addLayout(overlay, 0, 0, Qt::AlignTop | Qt::AlignRight);
+    return {frame, logo, menu, action, new QLabel(frame)};
+}
+
+bool disconnectRequested(QPushButton* button, const QString& text) {
+    ActionPopup popup(button);
+    MessageContextMenu::applyStyle(popup);
+    auto* action = popup.addAction(text);
+    return popup.exec(button->mapToGlobal(QPoint(0, button->height()))) == action;
 }
 
 // Both the Creator and connector tabs send the same request. Validate the
@@ -237,26 +317,20 @@ void HostCodexPage::projectCatalog() {
     QHash<QString, AgentSessionList::Indicator> indicators;
     for (const auto& id : std::as_const(order_)) {
         const auto source = connection_->source(id);
-        if (source && source->status() != HostCodexSource::Status::Idle)
-            indicators.insert(id, sessionIndicator(source->status()));
+        auto indicator = sessionIndicator(source ? source->status() : ConnectorStatus::Idle);
+        indicator.group = "host-codex";
+        indicators.insert(id, indicator);
         rows.push_back({id.toStdString(), titles_.value(id).toStdString(), directories_.value(id).toStdString()});
     }
     if (google_) {
+        const auto first = rows.size();
         google_->appendRows(rows);
-        // A stable provider glyph is independent of filenames and user titles.
-        QPixmap icon(48,48);
-        icon.fill(Qt::transparent);
-        QPainter glyph(&icon);
-        glyph.setPen(QColor("#3579d4"));
-        auto font = glyph.font();
-        font.setBold(true);
-        font.setPixelSize(42);
-        glyph.setFont(font);
-        glyph.drawText(icon.rect(), Qt::AlignCenter, QStringLiteral("G"));
-        glyph.end();
-        for (const auto& row : rows)
-            if (row.id.rfind("agy:",0) == 0)
-                indicators.insert(QString::fromStdString(row.id), {QIcon(icon), tr("Google Antigravity")});
+        for (auto i = first; i < rows.size(); ++i) {
+            const auto id = QString::fromStdString(rows[i].id);
+            auto indicator = sessionIndicator(google_->status(id));
+            indicator.group = "host-antigravity";
+            indicators.insert(id, indicator);
+        }
     }
     tree_->setCodexSessions(rows, false, indicators);
 }
@@ -382,75 +456,38 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
     layout->setSpacing(0);
     auto* welcome = new QWidget(this);
     auto* center = new QVBoxLayout(welcome);
-    auto* card = new QWidget(welcome);
-    card->setMaximumWidth(UiZoom::s(332));
-    auto* form = new QVBoxLayout(card);
-    form->setContentsMargins(0, 0, 0, 0);
-    form->setSpacing(UiZoom::s(12));
-    // Each provider has an independent connect action. Preserve the existing Codex mark.
-    auto* mark = new QLabel(card);
-    mark->setObjectName("hostCodexMark");
-    mark->setAccessibleName(tr("Codex"));
-    // Keep the mark near one quarter of the button width. Render at 3x for high-DPI displays.
-    const int markSize = UiZoom::s(84);
-    QPixmap logo(markSize * 3, markSize * 3);
-    logo.fill(Qt::transparent);
-    QSvgRenderer renderer(QStringLiteral(":/maichat/icons/openai-blossom.svg"));
-    QPainter painter(&logo);
-    renderer.render(&painter);
-    painter.end();
-    logo.setDevicePixelRatio(3);
-    mark->setFixedSize(markSize, markSize);
-    mark->setPixmap(logo);
-    form->addWidget(mark, 0, Qt::AlignHCenter);
-    form->addSpacing(UiZoom::s(12));
-
-    auto* status = new QLabel(card);
+    const auto codexCard = providerCard(welcome, "Codex", "hostCodex");
+    const auto googleCard = providerCard(welcome, "Google Antigravity", "antigravity");
+    auto* centered = new QHBoxLayout;
+    centered->setSpacing(UiZoom::s(22));
+    centered->addStretch();
+    centered->addWidget(codexCard.frame, 1);
+    centered->addWidget(googleCard.frame, 1);
+    centered->addStretch();
+    center->addStretch();
+    center->addLayout(centered);
+    auto* status = new QLabel(welcome);
     status->setObjectName("hostCodexStatus");
     status->setAlignment(Qt::AlignCenter);
     status->setTextFormat(Qt::PlainText);
     status->setWordWrap(true);
-    status->hide();
-    form->addWidget(status);
-    auto* start = new QPushButton(card);
-    start->setObjectName("hostCodexConnect");
+    center->addWidget(status);
+    center->addStretch();
+    auto* start = codexCard.action;
+    auto* end = codexCard.menu;
     const auto description = tr("连接内置 Codex。新会话可使用 MaiChat 工具，联系人、群名和工具结果可能发给模型，发送消息需逐次确认。");
-    start->setAccessibleDescription(description);
-    start->setToolTip(description);
-    start->setCursor(Qt::PointingHandCursor);
-    form->addWidget(start);
-    auto* separator = new QLabel(tr("或"), card);
-    separator->setAlignment(Qt::AlignCenter);
-    UiZoom::setStyle(separator,"color:#78818c;font-size:@detail;");
-    form->addWidget(separator);
-    auto* googleButton = new QPushButton(card);
-    googleButton->setObjectName("antigravityConnect");
-    googleButton->setCursor(Qt::PointingHandCursor);
+    auto* googleButton = googleCard.action;
     googleButton->setAccessibleDescription(tr("优先使用本机安装，未安装时可下载 Google 官方 CLI。"));
-    googleButton->setText(tr("连接 Google Antigravity"));
-    form->addWidget(googleButton);
-    auto* addCodex = new QPushButton(tr("新建 Codex 会话"), card);
-    addCodex->setObjectName("connectorCreateCodex");
-    addCodex->hide();
-    form->insertWidget(form->indexOf(start),addCodex);
     const auto showStatus = [status](const QString& message) {
         status->setText(message);
         status->setVisible(!message.isEmpty());
     };
     const auto resetAction = [=] {
         showStatus({});
-        start->setText(tr("连接 Codex"));
+        start->setText(tr("连接"));
+        start->setAccessibleName(tr("连接 Codex"));
     };
     resetAction();
-    auto* centered = new QHBoxLayout;
-    centered->addStretch(1);
-    centered->addWidget(card, 6);
-    centered->addStretch(1);
-    // Equal top and bottom space keeps the mark and button vertically centered.
-    center->setSpacing(0);
-    center->addStretch();
-    center->addLayout(centered);
-    center->addStretch();
     auto* split = new QSplitter(Qt::Horizontal, this);
     split->setChildrenCollapsible(false);
     split->setHandleWidth(1);
@@ -466,8 +503,38 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
     retry->setObjectName("hostCodexRetry");
     retry->hide();
     side->addWidget(retry);
-    auto* end = disconnectButton(sidebar);
-    side->addWidget(end, 0, Qt::AlignRight);
+    // The home button only changes the visible page. Both providers retain
+    // their subscriptions, views and drafts until explicitly disconnected.
+    auto* bar = tree_->connectorToolbar();
+    auto* header = new QHBoxLayout(bar);
+    header->setContentsMargins(0, 0, 0, 0);
+    auto* home = new QPushButton(bar);
+    home->setObjectName("connectorHome");
+    home->setAccessibleName(tr("管理连接"));
+    home->setToolTip(home->accessibleName());
+    home->setCursor(Qt::PointingHandCursor);
+    home->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    home->setProperty("connectorAction", true);
+    header->addWidget(home);
+    auto* icons = new QHBoxLayout(home);
+    icons->setContentsMargins(UiZoom::s(18), 0, UiZoom::s(18), 0);
+    icons->setSpacing(UiZoom::s(12));
+    auto* plug = new QLabel(home);
+    plug->setPixmap(connectorMark(Mark::Plug, UiZoom::s(24)));
+    icons->addWidget(plug);
+    icons->addStretch();
+    icons->addWidget(codexCard.dot);
+    icons->addWidget(googleCard.dot);
+    auto* arrow = new QLabel(QStringLiteral("›"), home);
+    UiZoom::setStyle(arrow, "font-size:24px;color:#87919b;");
+    icons->addWidget(arrow);
+    for (auto* icon : {plug, codexCard.dot, googleCard.dot, arrow})
+        icon->setAttribute(Qt::WA_TransparentForMouseEvents);
+    auto* codexPlus = tree_->addConnectorGroup("host-codex", "Codex", QIcon(connectorMark(Mark::Codex, UiZoom::s(24))));
+    auto* googlePlus = tree_->addConnectorGroup("host-antigravity", "Google Antigravity", QIcon(connectorMark(Mark::Google, UiZoom::s(24))));
+    codexPlus->setObjectName("connectorAddCodex");
+    googlePlus->setObjectName("connectorAddGoogle");
+    tree_->refresh();
     auto* detail = new QWidget(split);
     auto* body = new QVBoxLayout(detail);
     body->setContentsMargins(0, 0, 0, 0);
@@ -479,11 +546,6 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
     body->addWidget(notice);
     auto* pages = pages_ = new QStackedWidget(detail);
     body->addWidget(pages, 1);
-    auto* empty = new QLabel(tr("选择 MaiChat 创建的会话，或新建对话"), pages);
-    empty->setAlignment(Qt::AlignCenter);
-    empty->setWordWrap(true);
-    empty->setObjectName("connectorHint");
-    pages->addWidget(empty);
     split->addWidget(sidebar);
     split->addWidget(detail);
     split->setStretchFactor(1, 1);
@@ -496,23 +558,33 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
     sidebar->hide();
     refreshSidebar_ = [=] {
         sidebar->setVisible(connection->ready() || google->hasRows() || hasRemoteDevices_ || hasRemoteRows_);
-        mark->setVisible(!connection->ready());
-        googleButton->setText(google->hasRows() ? tr("Google Antigravity") : tr("连接 Google Antigravity"));
-        addCodex->setVisible(connection->ready());
-        start->setVisible(!connection->ready());
-        end->setVisible(connection->ready());
+        const bool ready = connection->ready();
+        const bool online = google->connected();
+        codexCard.showConnection(Mark::Codex, ready);
+        googleCard.showConnection(Mark::Google, online);
+        if (ready) {
+            start->setText(tr("＋ 新建会话"));
+            start->setAccessibleName(tr("新建 Codex 会话"));
+        }
+        start->setAccessibleDescription(ready ? QString() : description);
+        start->setToolTip(ready ? QString() : description);
+        googleButton->setText(online ? tr("＋ 新建会话") : tr("连接"));
+        googleButton->setAccessibleName(online ? tr("新建 Google Antigravity 会话") : tr("连接 Google Antigravity"));
+        home->setAccessibleDescription(codexCard.logo->toolTip() + "，" + googleCard.logo->toolTip());
     };
+    refreshSidebar_();
     const auto showNotice = [notice](const QString& message) {
         notice->setText(message);
         notice->setVisible(!message.isEmpty());
     };
     google->notice = showNotice;
     google->catalogChanged = [this] { projectCatalog(); refreshSidebar_(); };
-    google->selected = [tree = tree_,notice](const QString& id) { tree->setCurrentCodex(id); notice->hide(); };
+    google->selected = [tree = tree_, notice](const QString& id) { tree->setCurrentCodex(id); notice->hide(); };
     google->back = [=] { pages->setCurrentWidget(welcome); };
     connect(googleButton, &QPushButton::clicked, this, [=] {
         if (account.isEmpty()) return showStatus(tr("请先登录 MaiChat"));
         notice->hide();
+        tree_->setCurrent({});
         google->configure();
     });
     if (google->hasRows()) google->catalogChanged();
@@ -520,7 +592,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
         if (!recent_.isEmpty()) return connection->selectThread(recent_.front());
         tree_->setCurrent({});
         notice->hide();
-        pages->setCurrentWidget(connection->ready() ? static_cast<QWidget*>(empty) : welcome);
+        pages->setCurrentWidget(welcome);
     };
     // Never put a remote ID in the local CLI catalog. Each row is tied to
     // a device login and a room, including when the local CLI is disconnected.
@@ -627,11 +699,20 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
 
     connection->openLoginUrl = [](const QUrl& url) { return QDesktopServices::openUrl(url); };
     connect(connection, &HostCodexConnection::loginPending, this, [=] {
-        card->setEnabled(true);
+        start->setEnabled(true);
         showStatus(tr("请在浏览器中完成 Codex 登录，成功后会自动连接。"));
         start->setText(tr("取消登录"));
+        start->setAccessibleName(tr("取消 Codex 登录"));
     });
     connect(start, &QPushButton::clicked, this, [=] {
+        if (connection->ready()) {
+            const QPointer<HostCodexConnection> owner(connection);
+            const auto initial = connection->defaultWorkspace();
+            auto dir = QFileDialog::getExistingDirectory(this, tr("选择工作目录"),
+                                                         initial.isEmpty() ? QDir::homePath() : initial);
+            if (!dir.isEmpty() && owner) owner->createThread(dir);
+            return;
+        }
         if (connection->awaitingLogin()) return connection->disconnectHost();
         if (account.isEmpty()) return showStatus(tr("请先登录 MaiChat"));
         const auto path = HostCodexTransport::locate();
@@ -645,18 +726,28 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
             return;
         }
         showStatus({});
-        card->setEnabled(false);
+        start->setEnabled(false);
         start->setText(tr("正在连接…"));
         // Always launch the managed process in the current account's profile.
         connection->connectHost(path, false);
     });
     connect(end, &QPushButton::clicked, this, [=] {
+        const QPointer<HostCodexPage> owner(this);
+        if (!disconnectRequested(end, tr("断开本机 Codex 连接")) || !owner || !connection->ready()) return;
+        if (connection->hasActiveThreads()) return showNotice(tr("请先停止正在执行的任务。"));
+        for (const auto* view : std::as_const(views_))
+            if (view->hasDraftText()) return showNotice(tr("请先处理 Codex 会话中的草稿。"));
         connection->disconnectHost();
         resetAction();
     });
+    connect(googleCard.menu, &QPushButton::clicked, this,[=] {
+        const QPointer<HostCodexPage> owner(this);
+        if (disconnectRequested(googleCard.menu, tr("断开 Google Antigravity 连接")) && owner)
+            google->disconnectSessions();
+    });
     connect(connection, &HostCodexConnection::connectedChanged, this, [=](bool ready, const QString& reason) {
         revokeShares();
-        card->setEnabled(true);
+        start->setEnabled(true);
         resetAction();
         if (!ready) showStatus(reason);
         notice->hide();
@@ -671,7 +762,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
         pages->setEnabled(true);
         if (pages->currentWidget() != remote_ && !google->owns(pages->currentWidget())) {
             tree_->setCurrent({});
-            pages->setCurrentWidget(ready ? static_cast<QWidget*>(empty) : welcome);
+            pages->setCurrentWidget(welcome);
         }
         for (auto* view : std::as_const(views_)) {
             view->detachSource();
@@ -801,18 +892,15 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
                 projectCatalog();
                 syncRows();
             });
-    connect(tree_, &AgentSessionList::newSessionRequested, this, [=] {
+    connect(home, &QPushButton::clicked, this, [=] {
         tree_->setCurrent({});
         notice->hide();
         pages->setCurrentWidget(welcome);
     });
-    connect(addCodex, &QPushButton::clicked,this,[=] {
-        if (!connection->ready()) return;
-        const QPointer<HostCodexConnection> owner(connection);
-        const auto initial = connection->defaultWorkspace();
-        auto dir = QFileDialog::getExistingDirectory(this, tr("选择工作目录"),
-                                                     initial.isEmpty() ? QDir::homePath() : initial);
-        if (!dir.isEmpty() && owner) owner->createThread(dir);
+    connect(googlePlus, &QPushButton::clicked, googleButton, &QPushButton::click);
+    connect(codexPlus, &QPushButton::clicked, this,[=] {
+        if (!connection->ready()) home->click();
+        if (!connection->awaitingLogin()) start->click();
     });
     connect(tree_, &AgentSessionList::codexSelected, this, [=](const QString& id) {
         if (id.startsWith("agy:")) return google->select(id);
@@ -876,19 +964,19 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
             inactive->deleteLater();
         }
     });
-    UiZoom::setStyle(card, QStringLiteral(R"(
+    UiZoom::setStyle(welcome, QStringLiteral(R"(
+        #connectorCard { background:#ffffff; border:1px solid #dce2e9; border-radius:18px; }
+        #connectorName { color:#191d23; font-size:18px; font-weight:600; }
         #hostCodexStatus { color:#b54708; font-size:14px; }
-        #antigravityConnect { border:1px solid #b6cbe2; border-radius:11px; padding:12px; color:#1677df; font-size:16px; font-weight:600; }
-        #antigravityConnect:hover { background:rgba(22,119,223,0.08); }
-        #connectorCreateCodex, #hostCodexConnect { border:none; border-radius:11px; padding:12px; background:#1677df; color:white; font-size:16px; font-weight:600; }
-        #hostCodexConnect:hover { background:#1467c7; }
-        #hostCodexConnect:pressed { background:#115cb5; }
+        #antigravityConnect, #hostCodexConnect { border:none; border-radius:10px; min-height:41px; background:#0783f5; color:white; font-size:15px; font-weight:600; }
+        #antigravityConnect:hover, #hostCodexConnect:hover { background:#1473d3; }
+        #antigravityConnect:pressed, #hostCodexConnect:pressed { background:#115cb5; }
         #hostCodexConnect:disabled { background:#729ecd; }
+        QPushButton[connectorAction="true"] { color:#848b95; font-size:14px; }
     )"));
     UiPalette::setStyleSheet(this, QStringLiteral(R"(
         #hostCodexPage { background:#ffffff; }
         #hostCodexSidebar { background:#fafafa; }
-        #connectorHint { color:#707070; font-size:14px; }
         #hostCodexNotice { color:#b54708; padding:6px; }
         QPushButton[connectorAction="true"] { border:none; border-radius:7px; background:transparent; padding:0; }
         QPushButton[connectorAction="true"]:hover, QPushButton[connectorAction="true"]:focus { background:#eaeaea; }

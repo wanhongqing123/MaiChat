@@ -14,6 +14,7 @@
 #include "MaiConversationProtocol.h"
 
 class AgentController;
+class QPushButton;
 
 // AI 助手的会话列表。
 //
@@ -47,7 +48,11 @@ public:
     void setRemoteSessions(const QJsonArray& sessions);
     void setRemoteDevices(const QJsonArray& devices);
     // Ordinary backend catalog values; no native JSON/store/credentials enter this list.
-    struct Indicator { QIcon icon; QString description; };
+    struct Indicator { QIcon icon; QString description; QString group; };
+    // Only the connector page supplies groups. The Creator and remote
+    // device trees retain their own buttons and flat session ordering.
+    QWidget* connectorToolbar() const;
+    QPushButton* addConnectorGroup(const QString& key, const QString& name, const QIcon& icon);
     void setCodexSessions(const std::vector<MaiConversationSessionInfo>& sessions, bool hasMore = false,
                           const QHash<QString, Indicator>& indicators = {});
     void setCurrentCodex(const QString& originalThreadId);
