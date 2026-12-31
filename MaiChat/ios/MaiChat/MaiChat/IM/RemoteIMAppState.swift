@@ -572,7 +572,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             let page = try await historyPersistence.loadGroupConversationPage(sdkAppID: 1, ownerUserID: owner,
                 groupID: group, before: nil, limit: 40)
             guard page.messages.count == 40, !page.hasEarlierMessages else { return "database-count=\(page.messages.count),more=\(page.hasEarlierMessages)" }
-            chatState.mergeMessages(page.messages)
+            chatState.mergeMessages(page.messages, historyPage: true)
             groupHistoryStateByID[group] = ConversationHistoryState(hasLoadedInitialPage: true, isLoading: false,
                 hasEarlierMessages: false, oldestLoadedCursor: page.messages.first.map {
                     LocalChatHistoryCursor(createdAt: $0.createdAt, messageID: $0.id)
@@ -2190,7 +2190,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                   historyAccountGeneration == accountGeneration,
                   chatState.ownerUserID == account.ownerUserID,
                   chatHistorySDKAppID == account.sdkAppID else { return [] }
-            chatState.mergeMessages(page.messages)
+            chatState.mergeMessages(page.messages, historyPage: true)
             return page.messages
         } catch {
             recordHistoryLoadFailure(error, operation: "host-tool-group-messages")
@@ -2307,7 +2307,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             )
             guard remoteDiagnosticsIdentity == identity, groupHistoryStateByID[groupID]?.groupRequestID == requestID,
                   groups.contains(where: { $0.groupID == groupID }) else { return }
-            chatState.mergeMessages(page.messages)
+            chatState.mergeMessages(page.messages, historyPage: true)
             state.hasLoadedInitialPage = true
             state.isLoading = false
             state.groupRequestID = nil
@@ -2365,7 +2365,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                 guard remoteDiagnosticsIdentity == identity, reserveGeneration == activation,
                       groupHistoryStateByID[groupID]?.groupRequestID == requestID,
                       groups.contains(where: { $0.groupID == groupID }) else { return }
-                chatState.mergeMessages(page.messages)
+                chatState.mergeMessages(page.messages, historyPage: true)
                 state.hasEarlierMessages = page.hasEarlierMessages
                 state.oldestLoadedCursor = page.messages.first.map {
                     LocalChatHistoryCursor(createdAt: $0.createdAt, messageID: $0.id)
@@ -2652,7 +2652,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                   chatState.ownerUserID == account.ownerUserID,
                   chatHistorySDKAppID == account.sdkAppID
             else { return [] }
-            chatState.mergeMessages(page.messages)
+            chatState.mergeMessages(page.messages, historyPage: true)
             return page.messages
         } catch {
             recordHistoryLoadFailure(error, operation: "host-tool-messages")
@@ -2788,7 +2788,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                 "duration_ms": historyReadDuration,
                 "message_count": String(page.messages.count), "operation": "page-await"
             ])
-            chatState.mergeMessages(page.messages)
+            chatState.mergeMessages(page.messages, historyPage: true)
             conversationHistoryStateByUserID[cleanUserID] = ConversationHistoryState(
                 hasLoadedInitialPage: true,
                 isLoading: false,
@@ -2884,7 +2884,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
 #if DEBUG && targetEnvironment(simulator)
             let ownedMergeStart = ProcessInfo.processInfo.systemUptime
 #endif
-            chatState.mergeMessages(page.messages)
+            chatState.mergeMessages(page.messages, historyPage: true)
             let nextLimit = visibleLimit + RemoteIMToolTimelineProjection.rowCount(page.messages[...])
             visibleTimelineLimitByUserID[cleanUserID] = nextLimit
             state.isLoading = false

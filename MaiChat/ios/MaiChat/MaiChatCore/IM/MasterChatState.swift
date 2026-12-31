@@ -2408,7 +2408,7 @@ public struct MasterChatState: Equatable {
 
     /// 将有界历史页或会话摘要合并到内存工作集。
     /// 已有消息优先，因为实时投递更新可能比先前启动的异步 SQLite 查询更新。
-    public mutating func mergeMessages(_ incomingMessages: [RemoteIMMessage]) {
+    public mutating func mergeMessages(_ incomingMessages: [RemoteIMMessage], historyPage: Bool = false) {
         let normalizedIncoming = Self.normalizedMessages(
             incomingMessages,
             ownerUserID: ownerUserID
@@ -2439,7 +2439,18 @@ public struct MasterChatState: Equatable {
             messages.append(message)
         }
 
-        messages.sort(by: Self.messageIsEarlier)
+        // A page is ordered oldest first, including rows already present as
+        // summaries. Keep their positions but retain the live message values.
+        var positions: [UUID: Int] = [:]
+        if historyPage {
+            for (offset, row) in normalizedIncoming.enumerated() where positions[row.id] == nil {
+                positions[row.id] = offset
+            }
+        }
+        messages.sort {
+            if $0.createdAt != $1.createdAt { return $0.createdAt < $1.createdAt }
+            return (positions[$0.id] ?? .max) < (positions[$1.id] ?? .max)
+        }
         Self.addMissingContacts(from: messages, ownerUserID: ownerUserID, contacts: &contacts)
         rebuildMessageIndexes()
     }
@@ -3115,7 +3126,8 @@ public struct MasterChatState: Equatable {
         }
 
         for conversationID in Array(conversationMessagesByID.keys) {
-            conversationMessagesByID[conversationID]?.sort(by: Self.messageIsEarlier)
+            // Stable sort retains database/arrival order within a timestamp.
+            conversationMessagesByID[conversationID]?.sort { $0.createdAt < $1.createdAt }
         }
     }
 
@@ -3183,7 +3195,7 @@ public struct MasterChatState: Equatable {
         conversationID: RemoteIMConversationID
     ) {
         if let lastMessage = conversationMessagesByID[conversationID]?.last,
-           Self.messageIsEarlier(lastMessage, message)
+           messageIsEarlier(lastMessage, message)
         {
             conversationMessagesByID[conversationID]?.append(message)
             return
@@ -3198,7 +3210,7 @@ public struct MasterChatState: Equatable {
         var upperBound = conversation.count
         while lowerBound < upperBound {
             let midpoint = (lowerBound + upperBound) / 2
-            if Self.messageIsEarlier(conversation[midpoint], message) {
+            if messageIsEarlier(conversation[midpoint], message) {
                 lowerBound = midpoint + 1
             } else {
                 upperBound = midpoint
@@ -3227,12 +3239,14 @@ public struct MasterChatState: Equatable {
         return .direct(peerUserID)
     }
 
-    private static func messageIsEarlier(
+    // A receipt can replace millisecond precision with a whole second.
+    // Reinsert by the original arrival index, never a random UUID.
+    private func messageIsEarlier(
         _ left: RemoteIMMessage,
         _ right: RemoteIMMessage
     ) -> Bool {
         if left.createdAt == right.createdAt {
-            return left.id.uuidString < right.id.uuidString
+            return (messageIndexByID[left.id] ?? .max) < (messageIndexByID[right.id] ?? .max)
         }
         return left.createdAt < right.createdAt
     }

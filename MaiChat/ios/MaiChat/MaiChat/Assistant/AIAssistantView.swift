@@ -909,15 +909,34 @@ struct AIAssistantView: View {
         }
     }
 
+    // Match desktop CreatorSurface origins. The 16 pt glyph and 8 pt gap
+    // use the original leading inset, keeping room for titles and badges.
+    private func sessionOriginIcon(slot: String, selected: Bool, online: Bool) -> some View {
+        let symbol: String
+        switch slot {
+        case "": symbol = selected ? "message.fill" : "message"
+        case "ios_phone", "android_phone": symbol = "smartphone"
+        case "tablet": symbol = "ipad"
+        default: symbol = "desktopcomputer"
+        }
+        let idle = slot.isEmpty ? AppAppearance.secondary : Color.teal
+        return Image(systemName: symbol)
+            .font(AppTypography.symbol(size: 16, weight: selected ? .semibold : .regular))
+            .foregroundStyle(online ? (selected ? AppAppearance.accent : idle) : AppAppearance.secondary)
+            .frame(width: 16)
+            .accessibilityHidden(true)
+    }
+
     private func emptyDraftRow() -> some View {
         Button {
             guard !sessionActionsBlocked else { return }
             closeSessionDrawer()
             Task { await model.selectConversation("") }
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Image(systemName: "square.and.pencil")
                     .font(AppTypography.symbol(size: 14)).foregroundStyle(AppAppearance.accent)
+                    .frame(width: 16).accessibilityHidden(true)
                 AppText("未发送草稿").font(AppTypography.body)
                 Spacer(minLength: 8)
                 if model.selected.isEmpty && model.selectedRemote == nil {
@@ -925,7 +944,7 @@ struct AIAssistantView: View {
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-            .padding(.leading, 34).padding(.trailing, 12)
+            .padding(.leading, 10).padding(.trailing, 12)
             .background(model.selected.isEmpty && model.selectedRemote == nil
                         ? AppAppearance.accentSoft : Color.clear,
                         in: RoundedRectangle(cornerRadius: 10))
@@ -945,6 +964,7 @@ struct AIAssistantView: View {
             } label: {
                 HStack(spacing: 8) {
                     // 会话名称属于普通主文字，和正文共用所选家族及基准字号。
+                    sessionOriginIcon(slot: "", selected: selected, online: true)
                     AppText(session.displayTitle)
                         .font(AppTypography.conversationTitle)
                         .lineLimit(1)
@@ -980,7 +1000,7 @@ struct AIAssistantView: View {
             .accessibilityLabel("更多操作：\(session.displayTitle)")
         }
         .foregroundStyle(AppAppearance.text)
-        .padding(.leading, 34).padding(.trailing, 4)
+        .padding(.leading, 10).padding(.trailing, 4)
         .background(selected ? AppAppearance.accentSoft : Color.clear,
                     in: RoundedRectangle(cornerRadius: 10))
     }
@@ -995,6 +1015,7 @@ struct AIAssistantView: View {
             } label: {
                 HStack(spacing: 8) {
                     // 会话名称属于普通主文字，和正文共用所选家族及基准字号。
+                    sessionOriginIcon(slot: session.deviceSlot, selected: selected, online: session.online)
                     AppText(session.drawerTitle)
                         .font(selected ? AppTypography.emphasizedBody : AppTypography.conversationTitle)
                         .lineLimit(1)
@@ -1062,7 +1083,7 @@ struct AIAssistantView: View {
             .accessibilityIdentifier(session.isConnector ? "connector-rename-\(session.id)" : "ai-remote-delete-\(session.id)")
         }
         .foregroundStyle(AppAppearance.text)
-        .padding(.leading, 34).padding(.trailing, 4)
+        .padding(.leading, 10).padding(.trailing, 4)
         .background(selected ? AppAppearance.accentSoft : Color.clear,
                     in: RoundedRectangle(cornerRadius: 10))
         .opacity(session.online ? 1 : 0.8)

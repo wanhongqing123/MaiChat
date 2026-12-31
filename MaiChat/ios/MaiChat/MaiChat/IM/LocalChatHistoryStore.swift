@@ -1152,7 +1152,14 @@ final class LocalChatHistoryStore {
             id = group
             filter = "group_id = ?"
         }
-        let earlier = cursor == nil ? "" : "AND (created_at < ? OR (created_at = ? AND id < ?))"
+        // Tencent timestamps can have only second precision. The persisted
+        // insertion order survives UPSERT and keeps a reply after its input.
+        // Resolve the stable cursor UUID again instead of caching a rowid.
+        let earlier = cursor == nil ? "" : """
+            AND (created_at < ? OR (created_at = ? AND rowid < COALESCE(
+                (SELECT rowid FROM messages WHERE sdk_app_id = ?1 AND owner_user_id = ?2 AND id = ?6),
+                9223372036854775807)))
+            """
         let statement = try prepare(database, sql: """
             SELECT id, remote_id, from_user, to_user, text, direction, status, created_at,
                    voice_attachment, image_attachment, file_attachment, video_attachment,
@@ -1160,7 +1167,7 @@ final class LocalChatHistoryStore {
             FROM messages
             WHERE sdk_app_id = ? AND owner_user_id = ? AND \(filter)
               \(earlier)
-            ORDER BY created_at DESC, id DESC
+            ORDER BY created_at DESC, rowid DESC
             LIMIT ?
             """)
         defer { sqlite3_finalize(statement) }
@@ -1237,7 +1244,7 @@ final class LocalChatHistoryStore {
                        approval_request, approval_decision, caption_above, quote, media_caption, group_id, tool_card_json
                 FROM messages
                 WHERE sdk_app_id = ? AND owner_user_id = ? AND peer_user_id = ? AND group_id IS NULL
-                ORDER BY created_at DESC, id DESC
+                ORDER BY created_at DESC, rowid DESC
                 LIMIT 1
                 """
             )
@@ -1302,7 +1309,7 @@ final class LocalChatHistoryStore {
                        approval_request, approval_decision, caption_above, quote, media_caption, group_id, tool_card_json
                 FROM messages
                 WHERE sdk_app_id = ? AND owner_user_id = ? AND group_id = ?
-                ORDER BY created_at DESC, id DESC
+                ORDER BY created_at DESC, rowid DESC
                 LIMIT 1
                 """)
             defer { sqlite3_finalize(statement) }
@@ -1430,7 +1437,7 @@ final class LocalChatHistoryStore {
                   AND group_id IS NULL
                   AND text <> ''
                   AND instr(lower(text), lower(?)) > 0
-                ORDER BY created_at DESC, id DESC
+                ORDER BY created_at DESC, rowid DESC
                 LIMIT ?
                 """
             )
@@ -1538,7 +1545,7 @@ final class LocalChatHistoryStore {
                 FROM messages
                 WHERE sdk_app_id = ? AND owner_user_id = ?
                   AND peer_user_id = ? AND (remote_id = ? OR tool_card_key = ?) AND group_id IS NULL
-                ORDER BY created_at DESC, id DESC
+                ORDER BY created_at DESC, rowid DESC
                 LIMIT 1
                 """
             )
@@ -2359,16 +2366,18 @@ final class LocalChatHistoryStore {
     }
 
     private static func deduplicatedMessages(_ messages: [RemoteIMMessage]) -> [RemoteIMMessage] {
-        var messagesByID: [UUID: RemoteIMMessage] = [:]
+        // Keep the first occurrence's position and the last occurrence's
+        // contents. Dictionary iteration would already scramble same-second rows.
+        var index: [UUID: Int] = [:]
+        var ordered: [RemoteIMMessage] = []
         for message in messages {
-            messagesByID[message.id] = message
-        }
-        return messagesByID.values.sorted {
-            if $0.createdAt != $1.createdAt {
-                return $0.createdAt < $1.createdAt
+            if let offset = index[message.id] { ordered[offset] = message }
+            else {
+                index[message.id] = ordered.count
+                ordered.append(message)
             }
-            return $0.id.uuidString < $1.id.uuidString
         }
+        return ordered.sorted { $0.createdAt < $1.createdAt }
     }
 
     private static func defaultBaseDirectoryURL(fileManager: FileManager) -> URL {

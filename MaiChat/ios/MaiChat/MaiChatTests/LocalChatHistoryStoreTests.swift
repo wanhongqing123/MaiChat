@@ -1420,6 +1420,36 @@ final class LocalChatHistoryStoreTests: XCTestCase {
 
     /// 验证会话历史按稳定游标分页加载。
     /// 相邻页无重复、无遗漏，末页正确终止。
+    func testVoicePrecedesImmediateReplyAcrossReceiptAndHistoryPage() throws {
+        let root = makeTemporaryDirectoryURL()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LocalChatHistoryStore(baseDirectoryURL: root)
+        let second = Date(timeIntervalSince1970: 300)
+        var voice = RemoteIMMessage(id: UUID(uuidString: "ffffffff-ffff-4fff-bfff-ffffffffffff")!,
+            fromUserID: "ios-master", toUserID: "peer-a", text: "[语音消息 2s]",
+            direction: .outgoing, status: .pending, createdAt: second.addingTimeInterval(0.75))
+        let reply = RemoteIMMessage(id: UUID(uuidString: "00000000-0000-4000-8000-000000000001")!,
+            fromUserID: "peer-a", toUserID: "ios-master", text: "语音下载地址无效",
+            direction: .incoming, status: .received, createdAt: second)
+        var live = MasterChatState(ownerUserID: "ios-master", contacts: [], messages: [voice])
+        _ = live.receiveText(reply.text, fromUserID: "peer-a", now: second)
+        try live.updateMessageDelivery(id: voice.id, remoteID: "receipt", createdAt: second)
+        XCTAssertEqual(live.messages(with: "peer-a").first?.id, voice.id)
+        try persist([voice], in: store)
+        try persist([reply], in: store)
+        voice.status = .sent
+        voice.createdAt = second
+        try persist([voice], in: store)
+        let newest = try store.loadConversationPage(sdkAppID: 1_600_148_979, ownerUserID: "ios-master",
+            peerUserID: "peer-a", before: nil, limit: 1)
+        XCTAssertEqual(newest.messages.map(\.id), [reply.id])
+        let older = try store.loadConversationPage(sdkAppID: 1_600_148_979, ownerUserID: "ios-master",
+            peerUserID: "peer-a", before: .init(createdAt: second, messageID: reply.id), limit: 1)
+        var restored = MasterChatState(ownerUserID: "ios-master", contacts: [], messages: newest.messages)
+        restored.mergeMessages(older.messages, historyPage: true)
+        XCTAssertEqual(restored.messages(with: "peer-a").map(\.id), [voice.id, reply.id])
+    }
+
     func testLoadsConversationHistoryInStableCursorPages() async throws {
         let directoryURL = makeTemporaryDirectoryURL()
         defer { try? FileManager.default.removeItem(at: directoryURL) }
