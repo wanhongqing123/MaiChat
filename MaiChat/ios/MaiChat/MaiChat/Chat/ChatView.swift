@@ -2861,6 +2861,7 @@ private struct WindowFrameActionButton: UIViewRepresentable {
 struct ConversationPageHeader<Trailing: View>: View {
     let title: String
     var studioAvatar: StudioDeviceAvatar? = nil
+    var backLabel = "返回会话列表"
     let back: () -> Void
     @ViewBuilder let trailing: Trailing
 
@@ -2873,7 +2874,7 @@ struct ConversationPageHeader<Trailing: View>: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(AppNavigationIconStyle.gradient)
-            .accessibilityLabel("返回会话列表")
+            .accessibilityLabel(backLabel)
             // Keep the session mark and truncated title centered as one unit.
             HStack(spacing: 6) {
                 if let studioAvatar {

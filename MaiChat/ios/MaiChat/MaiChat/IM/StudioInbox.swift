@@ -1275,6 +1275,9 @@ final class StudioInbox: ObservableObject {
             replaceDevices(devices + [offline])
             saveDeviceIndex()
         }
+        // A complete authenticated snapshot supersedes the older request.
+        // Its timeout and any late "end" must not mutate this directory.
+        if catalogs[id] != nil { catalogs[id] = nil }
         let known = directoryVersions[id] != nil
         directoryVersions[id] = entry.revision
         if known, sessions[id] == entry.titles, directoryCounts[id] == entry.titles.count, errors[id] == nil,
@@ -1445,7 +1448,11 @@ final class StudioInbox: ObservableObject {
             let epoch = generation
             Task {
                 do { try await refreshDirectory() }
-                catch { if generation == epoch { errors[device] = "暂时无法更新，已保留本机历史。" } }
+                catch {
+                    guard generation == epoch, !hasServerDirectory(device),
+                          devices.contains(where: { $0.sameAuthorization(peer) && !$0.active }) else { return }
+                    errors[device] = "暂时无法更新，已保留本机历史。"
+                }
             }
             return
         }
@@ -1459,7 +1466,10 @@ final class StudioInbox: ObservableObject {
             } catch { /* 发送异常与超时都允许重新请求。 */ }
             guard catalogs[device]?.id == frame.id else { return }
             catalogs[device] = nil
-            errors[device] = "未收到会话列表，请确认电脑在线后重新进入。"
+            // A cached or history-only room is still usable after refresh fails.
+            if displaySessions(device).isEmpty {
+                errors[device] = "未收到会话列表，请确认电脑在线后重新进入。"
+            }
         }
     }
 
@@ -1684,6 +1694,7 @@ final class StudioInbox: ObservableObject {
                 publishUnread()
                 directoryCounts[a.device] = catalog.entries.count
                 sessions[a.device] = catalog.entries
+                errors[a.device] = nil
                 catalogs[a.device] = nil
             } else {
                 catalogs[a.device]?.entries[a.session] = String(frame.text.prefix(100))

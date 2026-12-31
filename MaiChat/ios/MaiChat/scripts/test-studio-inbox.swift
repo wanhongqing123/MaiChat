@@ -708,7 +708,35 @@ struct StudioInboxTest {
         precondition(cold.turns.isEmpty && cold.unread[room] == 3)
     }
 
+    // A pushed snapshot may arrive while the legacy list request is still
+    // sending. Neither a late send failure nor a stale end may supersede it.
+    static func directoryOvertakesRequest() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let box = StudioInbox(storageRoot: root)
+        let peer = StudioRoster.Device(deviceId: "desk", deviceName: "Desk", platform: "mac",
+            imUserId: "ms_host", expires: 4_000_000_000_000, transport: "maiim", grantId: "original")
+        try box.install(.init(appId: "maistudio", ownerId: "test", human: "human", devices: [peer], mock: nil),
+                        owner: "test", login: "human")
+        var request: String?
+        box.send = { [weak box] _, _, data in
+            request = try StudioSessionFrame.decode(data).id
+            box?.applyDirectory(.init(deviceId: peer.id, imUserId: peer.imUserId,
+                deviceName: "Desk", platform: "mac", revision: 2, titles: ["room": "mac-u3player"]), owner: "test")
+            throw URLError(.timedOut)
+        }
+        box.list(peer.id)
+        await Task.yield()
+        precondition(request != nil && box.hasServerDirectory(peer.id))
+        precondition(!box.loading(peer.id) && box.errors[peer.id] == nil, "stale error over valid sessions")
+        box.receive(login: "human", sender: peer.imUserId, frame: .init(ns: StudioSessionFrame.namespace,
+            v: 1, id: UUID().uuidString, kind: "end", from: .init(device: peer.id, session: "catalog"),
+            to: StudioSessionFrame.phone, text: "", replyTo: request))
+        precondition(box.displaySessions(peer.id) == ["room": "mac-u3player"])
+    }
+
     static func main() async throws {
+        try await directoryOvertakesRequest()
         try resumeDesktopHistory()
         try await retryDelivery()
         try await durableDelivery()

@@ -192,6 +192,7 @@ private struct StudioSessionsView: View {
     @State private var revoking = false
     @State private var revokeError = false
     @EnvironmentObject private var appState: RemoteIMAppState
+    @Environment(\.dismiss) private var dismiss
     @State private var selected: String?
     @State private var visit = UUID()
 
@@ -207,18 +208,21 @@ private struct StudioSessionsView: View {
     }
 
     private var directory: some View {
-        List {
+        let titles = inbox.displaySessions(device.id)
+        return List {
             if !online {
-                Text(inbox.errors[device.id] ?? (inbox.hasServerDirectory(device.id)
-                    ? "MaiStudio 离线，显示上次同步的会话。" : "正在显示本机历史，MaiStudio 登录后同步。"))
-            } else if inbox.loading(device.id) && inbox.sessions[device.id] == nil {
-                ProgressView("正在获取会话").accessibilityIdentifier("studio-loading")
-            } else if let error = inbox.errors[device.id] {
-                Text(error)
-            } else if inbox.displaySessions(device.id).isEmpty {
-                Text("请先在电脑上新建会话。")
+                Text(inbox.hasServerDirectory(device.id)
+                    ? "MaiStudio 离线，显示上次同步的会话。" : "正在显示本机历史，MaiStudio 登录后同步。")
+            } else if titles.isEmpty {
+                if inbox.loading(device.id) {
+                    ProgressView("正在获取会话").accessibilityIdentifier("studio-loading")
+                } else if let error = inbox.errors[device.id] {
+                    Text(error)
+                } else {
+                    Text("请先在电脑上新建会话。")
+                }
             }
-            ForEach(inbox.displaySessions(device.id).keys.sorted(), id: \.self) { key in
+            ForEach(titles.keys.sorted(), id: \.self) { key in
                 let address = StudioSessionFrame.Address(device: device.id, session: key)
                 let count = inbox.unread[address] ?? 0
                 Button {
@@ -260,6 +264,12 @@ private struct StudioSessionsView: View {
                 }
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            ConversationPageHeader(title: inbox.friendName(device, nickname: nickname),
+                                   backLabel: "返回好友列表", back: { dismiss() }) {
+                Color.clear.frame(width: 36, height: 34).accessibilityHidden(true)
+            }
+        }
         .alert("退出这台电脑的 MaiStudio？", isPresented: Binding(
             get: { confirmLogout != nil }, set: { if !$0 { confirmLogout = nil } }),
             presenting: confirmLogout) { source in
@@ -278,14 +288,15 @@ private struct StudioSessionsView: View {
     var body: some View {
         ChatNavigationHost(root: AnyView(directory), detail: detail, selectionID: selected,
                            onPop: { selected = nil })
-        // Match the ordinary IM navigation canvas behind the status bar.
+        // Keep one full-height canvas throughout the inner UIKit push/pop.
+        // Toggling the outer navigation bar resizes the incoming composer
+        // again at the end of the transition. Each page owns its own header.
+        .ignoresSafeArea(.container, edges: .bottom)
         .background(AppAppearance.page, ignoresSafeAreaEdges: [.top, .bottom])
-        .toolbar(selected == nil ? .visible : .hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .navigationBar)
         .onChange(of: inbox.displaySessions(device.id)) { titles in
             if let selected, titles[selected] == nil { self.selected = nil }
         }
-        .navigationTitle(inbox.friendName(device, nickname: nickname))
-        .navigationBarTitleDisplayMode(.inline)
         // Live snapshots update in place. Only request a missing directory on entry.
         .onAppear { inbox.list(device.id) }
     }
