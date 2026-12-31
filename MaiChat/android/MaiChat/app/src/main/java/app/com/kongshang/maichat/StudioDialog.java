@@ -381,12 +381,13 @@ final class StudioDialog extends Dialog {
                         turn.created, StudioRecent.seconds(turn.input), "发送失败".equals(turn.status));
                     break;
                 case STEP:
-                    if (rows.getChildCount() > 0) separator(rows);
                     StudioCommentary.Paragraph step = row.steps.get(0);
                     if (step.tool != null && step.tool.file != null) {
                         fileChange(turn, step);
                         break;
                     }
+                    // File cards already have their own outline and spacing.
+                    if (rows.getChildCount() > 0) separator(rows);
                     StudioMessages actions = new StudioMessages(this, room, turn.input.id, null, playback);
                     rows.addView(actions.renderSteps(device, row), -1, -2);
                     break;
@@ -419,6 +420,8 @@ final class StudioDialog extends Dialog {
         String key = turn.turnId()+"/"+step.key;
         boolean expanded = target.openFiles.contains(key);
         boolean readable = live(target) && StudioToolDetail.allowed(device,step);
+        LinearLayout.LayoutParams cardLayout = new LinearLayout.LayoutParams(-1,-2);
+        cardLayout.setMargins(0,dp(5),0,dp(5));
         rows.addView(new StudioFileCard(host, step, expanded, readable, () -> {
             if (!readableRoom(target)) return;
             if (!target.openFiles.remove(key)) {
@@ -435,7 +438,7 @@ final class StudioDialog extends Dialog {
                 }
             }
             refreshView();
-        }), -1, -2);
+        }), cardLayout);
     }
 
     private void submit() {

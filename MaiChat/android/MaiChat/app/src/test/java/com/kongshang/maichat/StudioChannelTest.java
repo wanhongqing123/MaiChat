@@ -306,7 +306,7 @@ public class StudioChannelTest {
         collectFiles(root,open);
         assertEquals(4,open.size());
         for (StudioFileCard card:open)
-            assertTrue(card.getChildAt(2) instanceof android.widget.HorizontalScrollView);
+            assertTrue(card.getChildAt(2).findViewWithTag("studio-source") instanceof android.widget.HorizontalScrollView);
         assertEquals(0,detailReads);
         assertTrue(sent.isEmpty());
         View list=(View)open.get(0).getParent();
@@ -360,8 +360,43 @@ public class StudioChannelTest {
         assertEquals(2,taps[0]);
         assertNotNull(find(card,"App/Login.swift"));
         assertNotNull(find(card,"内容已截断"));
-        card.setBackgroundColor(0xffffffff);
+        assertNull(find(card,"修改"));
+        assertTrue(card.getChildAt(0).getContentDescription().toString().contains("修改"));
+        assertNotNull(card.findViewWithTag("studio-action-update"));
+        TextView source=card.findViewWithTag("studio-code");
+        assertEquals("context\nold\nnew\nsecond",source.getText().toString());
         snapshot(card,"file-card",360,800,View.MeasureSpec.AT_MOST,System.getenv("MAICHAT_STUDIO_CAPTURE"));
+
+        // Use real protocol fields for a narrow screen and a literal source
+        // containing diff markers. Counts must not displace the action icon.
+        android.widget.LinearLayout stack=new android.widget.LinearLayout(activity);
+        stack.setOrientation(android.widget.LinearLayout.VERTICAL);
+        stack.setPadding(10,10,10,10);
+        stack.setBackgroundColor(0xffffffff);
+        for (String action : new String[]{"add","update","rename","delete"}) {
+            String name=action.equals("add") ? "AntigravityPanel.h" : action.equals("update")
+                    ? "AntigravityPanel.cpp" : action.equals("rename") ? "NewPanel.h" : "LegacyView.cpp";
+            JSONObject example=StudioInboxTest.fileStep(turn,id,1,"MaiChat/desktop/src/connector/"+name);
+            JSONObject file=example.getJSONArray("parts").getJSONObject(0).getJSONObject("file");
+            file.put("action",action);
+            if (action.equals("rename")) file.put("oldPath","OldPanel.h");
+            StudioCommentary.Paragraph paragraph=new StudioCommentary.Paragraph(
+                StudioCommentary.Piece.parse(example.toString(),"s",turn));
+            String text=action.equals("add") ? "#pragma once\n\n#include <QPointer>\n#include <QStackedWidget>"
+                : "@@ -17,3 +17,4 @@\n void Panel::open() {\n-    connect();\n+    detect();\n+    render();\n }";
+            paragraph.received=read.parse(new StudioPhone.Reply(200,
+                read.request().put("ok",true).put("content",text).put("truncated",false)));
+            StudioFileCard exampleCard=new StudioFileCard(activity,paragraph,
+                action.equals("add") || action.equals("update"),true,()->{});
+            assertNotNull(exampleCard.findViewWithTag("studio-action-"+action));
+            assertNull(find(exampleCard,paragraph.tool.file.label()));
+            android.widget.LinearLayout.LayoutParams row=new android.widget.LinearLayout.LayoutParams(-1,-2);
+            row.bottomMargin=10;
+            stack.addView(exampleCard,row);
+        }
+        snapshot(stack,"file-actions",360,1200,View.MeasureSpec.AT_MOST,System.getenv("MAICHAT_STUDIO_CAPTURE"));
+        for (int i=0;i<stack.getChildCount();i++)
+            assertTrue(stack.getChildAt(i).getMeasuredWidth()<=340);
     }
 
     @Test public void commandSavedBeforeDisclosureCanBeRestoredOnlyInTheSameGrant() throws Exception {

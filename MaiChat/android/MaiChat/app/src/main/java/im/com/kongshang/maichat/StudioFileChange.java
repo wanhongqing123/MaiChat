@@ -58,7 +58,7 @@ final class StudioFileChange {
     }
     boolean patch() { return action.equals("update") || action.equals("rename"); }
 
-    interface Line { void append(long number, char sign, String text); }
+    interface Line { void append(long oldNumber, long newNumber, char sign, String text); }
 
     // Parse only actual hunks. Source lines starting with +, - or @@ in a
     // whole-file snapshot are literal, including a missing trailing newline.
@@ -70,7 +70,7 @@ final class StudioFileChange {
             String text=lines[i];
             if (i==lines.length-1 && text.isEmpty()) break;
             if (text.endsWith("\r")) text=text.substring(0,text.length()-1);
-            if (!patch()) { sink.append(after++,' ',text); continue; }
+            if (!patch()) { sink.append(0,after++,' ',text); continue; }
             Matcher m=HUNK.matcher(text);
             if (m.matches()) {
                 before=Long.parseLong(m.group(1));
@@ -80,11 +80,11 @@ final class StudioFileChange {
             }
             if (!hunk && (text.startsWith("--- ") || text.startsWith("+++ "))) continue;
             if (!hunk || text.isEmpty() || " +-".indexOf(text.charAt(0))<0) {
-                sink.append(0,' ',text);
+                sink.append(0,0,' ',text);
                 continue;
             }
             char sign=text.charAt(0);
-            sink.append(sign=='-' ? before : after,sign,text.substring(1));
+            sink.append(sign=='+' ? 0 : before,sign=='-' ? 0 : after,sign,text.substring(1));
             if (sign!='+') before++;
             if (sign!='-') after++;
         }

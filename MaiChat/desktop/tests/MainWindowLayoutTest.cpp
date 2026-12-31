@@ -367,6 +367,7 @@ private slots:
     void remoteImShellDisclosureKeepsViewport();
     void remoteImSingleToolSummaryAndThreeDetailFields();
     void studioFileCards();
+    void studioFileLayout();
     void studioFileSnapshotOnReopen();
     void studioFileArchive_data();
     void studioFileArchive();
@@ -11465,7 +11466,7 @@ void MainWindowLayoutTest::studioFileSnapshotOnReopen() {
         if (operation!="detail") return done(404,{});
         if (++reads==1) return done(404,{});
         query["ok"]=true;
-        query["content"]="snapshot line";
+        query["content"]="struct Code {\n    let text = \"snapshot line\"\n}\n";
         query["truncated"]=false;
         done(200,query);
     });
@@ -11520,6 +11521,66 @@ void MainWindowLayoutTest::studioFileSnapshotOnReopen() {
     QTest::mouseClick(current()->disclosureButton(),Qt::LeftButton);
     QCOMPARE(reads,2);
     QVERIFY(current()->findChild<QPlainTextEdit*>()->toPlainText().contains("snapshot line"));
+    const auto capture = qEnvironmentVariable("MAICHAT_STUDIO_CAPTURE");
+    if (!capture.isEmpty()) {
+        QTest::qWait(100);
+        QVERIFY(window.grab().save(capture + "/inbox.png"));
+    }
+}
+
+// The file header and its snapshot share a single frame. Paths, line
+// numbers and decorations must never become part of copied source.
+void MainWindowLayoutTest::studioFileLayout() {
+    QWidget page;
+    auto* layout = new QVBoxLayout(&page);
+    layout->setAlignment(Qt::AlignTop);
+    const auto path = QStringLiteral(".cache/agy31/src/MaiChat/desktop/src/connector/AntigravityPanel.h");
+    const auto source = QStringLiteral("#pragma once\n\n#include \"connector/AntigravitySession.h\"\n"
+        "#include \"ui/ConversationMessageView.h\"\n#include \"MaiConversationSession.h\"\n"
+        "#include <QPointer>\n#include <QStackedWidget>\n#include <QJsonArray>\n\n"
+        "class ConversationSourceView;\nclass QLineEdit;\nclass QLabel;\nclass QCheckBox;\n");
+    const auto make = [&](QString action, QString name, QString text) {
+        const auto id = QString::number(layout->count()+1).rightJustified(64,'0');
+        const QJsonObject file{{"action",action},{"path",name},{"additions",2},{"deletions",1}};
+        const QJsonObject item{{"file",file},{"content",text},{"truncated",false}};
+        const QJsonObject data{{"scopeKey","[\"studio\",\"p\",\"s\"]"},{"item",item},
+                               {"toolType","fileChange"},{"itemId",id},{"phase","completed"}};
+        auto* card = new RemoteIMToolCardWidget(id,&page);
+        card->setPreparedCard(prepareRemoteIMToolCardPresentation(
+            QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact))));
+        layout->addWidget(card);
+        return card;
+    };
+    auto* first = make("add",path,source);
+    auto* second = make("update","src/connector/AntigravityPanel.cpp",
+        "@@ -17,3 +17,4 @@\n void Panel::open() {\n-    connect();\n+    detect();\n+    render();\n }");
+    make("update","src/connector/AntigravitySession.cpp","");
+    page.resize(880,730);
+    page.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&page));
+    QTest::mouseClick(first->disclosureButton(), Qt::LeftButton);
+    QTest::mouseClick(second->disclosureButton(), Qt::LeftButton);
+    auto* raw = first->findChild<QPlainTextEdit*>();
+    QVERIFY(raw);
+    QTRY_VERIFY(raw->isVisible());
+    const auto capture = qEnvironmentVariable("MAICHAT_STUDIO_CAPTURE");
+    const auto shot = [&](QString name) {
+        QTest::qWait(100);
+        if (!capture.isEmpty()) QVERIFY(page.grab().save(capture+"/"+name+".png"));
+    };
+    shot("wide");
+    page.resize(355,760);
+    shot("narrow");
+    QCOMPARE(raw->toPlainText(),source);
+    QVERIFY(raw->horizontalScrollBar()->maximum()>0);
+    auto* gutter = raw->findChild<QWidget*>("studioLineNumbers");
+    QVERIFY(gutter && gutter->isVisible());
+    const auto x = gutter->x();
+    raw->horizontalScrollBar()->setValue(raw->horizontalScrollBar()->maximum());
+    QCOMPARE(gutter->x(),x);
+    QVERIFY(raw->viewport()->geometry().left() >= gutter->geometry().right());
+    QVERIFY(first->width() <= 355);
+    QVERIFY(second->isExpanded());
 }
 
 void MainWindowLayoutTest::studioFileCards() {
@@ -11563,9 +11624,12 @@ void MainWindowLayoutTest::studioFileCards() {
     auto* diff=update->findChild<QPlainTextEdit*>();
     auto* raw=added->findChild<QPlainTextEdit*>();
     QVERIFY(diff && raw && raw->isReadOnly() && update->isExpanded());
-    QCOMPARE(diff->toPlainText().count("4 - old"),1);
-    QVERIFY(diff->toPlainText().contains("5 + second"));
-    QVERIFY(raw->toPlainText().contains("1   +++ literal"));
+    QCOMPARE(diff->toPlainText(),QStringLiteral("context\nold\nfirst\nsecond"));
+    QCOMPARE(diff->extraSelections().size(),3);
+    QVERIFY(raw->toPlainText().startsWith("+++ literal\n@@ -1 +1 @@\n"));
+    QVERIFY(added->disclosureButton()->accessibleName().contains("新增"));
+    QVERIFY(added->findChild<QWidget*>("studioFileAction"));
+    QVERIFY(!denied->findChild<QWidget*>("studioFileAction"));
     QVERIFY(raw->extraSelections().isEmpty());
     QTRY_VERIFY(raw->horizontalScrollBar()->maximum()>0);
     click(removed);
@@ -11578,6 +11642,7 @@ void MainWindowLayoutTest::studioFileCards() {
         for (auto* label:w->findChildren<QLabel*>()) text.append(label->text());
         return text;
     };
+    QVERIFY(!labels(added).contains("新增") && !labels(update).contains("修改"));
     QVERIFY(labels(renamed).contains("App/Old.swift → App/New.swift"));
     QVERIFY(labels(denied).contains("已拒绝") && !labels(denied).contains("已删除"));
     QVERIFY(labels(removed).contains("内容已截断"));

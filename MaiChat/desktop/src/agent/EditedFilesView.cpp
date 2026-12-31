@@ -8,6 +8,8 @@
 #include <QHBoxLayout>
 #include <climits>
 #include <QPlainTextEdit>
+#include <QPainter>
+#include <QScrollBar>
 #include <QRegularExpression>
 #include <QTextBlock>
 #include <QToolButton>
@@ -52,9 +54,102 @@ QList<Change> changes(const QString& raw) {
     return files;
 }
 
+// Keep line numbers outside the selectable text. The gutter follows the
+// editor's visible blocks, including when the source is scrolled horizontally.
+class PublishedSource final : public QPlainTextEdit {
+public:
+    struct Row { qint64 oldNumber, newNumber; char sign; };
+    explicit PublishedSource(QWidget* parent) : QPlainTextEdit(parent), gutter_(new QWidget(this)) {
+        gutter_->setObjectName("studioLineNumbers");
+        gutter_->installEventFilter(this);
+        connect(this,&QPlainTextEdit::updateRequest,gutter_,[this] { gutter_->update(); });
+    }
+    void setup(QList<Row> rows, bool patch) {
+        rows_ = std::move(rows);
+        patch_ = patch;
+        qint64 maxNumber = 1;
+        for (const auto& r : rows_) maxNumber = std::max({maxNumber,r.oldNumber,r.newNumber});
+        digits_ = qMax(2,int(QString::number(maxNumber).size()));
+        auto mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+        mono.setFamilies({"Menlo","Consolas",mono.family()});
+        mono.setStyleHint(QFont::TypeWriter);
+        UiZoom::setFont(this,UiZoom::TextRole::Detail,mono);
+        const bool dark = palette().color(QPalette::Base).lightness()<128;
+        UiZoom::setStyle(this,QStringLiteral(
+            "QPlainTextEdit{color:%1;background:%2;border:0;border-top:1px solid %3;}")
+            .arg(dark?"#ebeff9":"#202838",dark?"#191e29":"#ffffff",dark?"#414b5f":"#dce3ee"));
+        refresh();
+    }
+private:
+    QWidget* gutter_;
+    QList<Row> rows_;
+    int digits_ = 2, column_ = 0;
+    bool patch_ = false;
+
+    void refresh() {
+        const int space = fontMetrics().horizontalAdvance(QChar('0'));
+        setTabStopDistance(4*space);
+        column_ = digits_*space + UiZoom::s(18);
+        setViewportMargins(patch_ ? 2*column_+UiZoom::s(22) : column_+UiZoom::s(8),UiZoom::s(4),0,0);
+        document()->setDocumentMargin(0);
+        setFixedHeight(qBound(1,blockCount(),16)*qCeil(QFontMetricsF(font()).height())+UiZoom::s(9)
+                       +(horizontalScrollBar()->maximum()>0 ? horizontalScrollBar()->sizeHint().height() : 0));
+    }
+    void changeEvent(QEvent* event) override {
+        QPlainTextEdit::changeEvent(event);
+        if (event->type()==QEvent::FontChange && !rows_.isEmpty()) refresh();
+    }
+    void resizeEvent(QResizeEvent* e) override {
+        QPlainTextEdit::resizeEvent(e);
+        const auto view=viewport()->geometry();
+        gutter_->setGeometry(0,view.top(),view.left(),view.height());
+        if (!rows_.isEmpty()) refresh();
+    }
+    bool eventFilter(QObject* object,QEvent* e) override {
+        if (object!=gutter_ || e->type()!=QEvent::Paint) return QPlainTextEdit::eventFilter(object,e);
+        const bool dark = palette().color(QPalette::Base).lightness()<128;
+        QPainter p(gutter_);
+        p.setFont(font());
+        const auto base = dark ? QColor("#222a39") : QColor("#f6f8fc");
+        const auto ink = dark ? QColor("#b6c2d5") : QColor("#68758a");
+        p.fillRect(gutter_->rect(),base);
+        const int edge = patch_ ? 2*column_ : column_;
+        p.fillRect(edge,0,gutter_->width()-edge,gutter_->height(),palette().base());
+        for (auto block = firstVisibleBlock();block.isValid();block=block.next()) {
+            const int i=block.blockNumber();
+            const int top=qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
+            if (top>=gutter_->height() || i>=rows_.size()) break;
+            const auto& row=rows_.at(i);
+            const int h=qRound(blockBoundingRect(block).height());
+            const int y=top+fontMetrics().ascent();
+            if (row.sign=='+' || row.sign=='-') {
+                const bool plus = row.sign=='+';
+                p.fillRect(0,top,gutter_->width(),h,plus ? QColor(dark?"#183b29":"#e2f4e6") :
+                           QColor(dark?"#4f252a":"#ffe6e5"));
+                p.setPen(plus ? QColor(dark?"#60d88a":"#147437") : QColor(dark?"#ff8d91":"#bd252c"));
+                p.drawText(2*column_+UiZoom::s(6),y,plus ? "+" : "−");
+            }
+            p.setPen(ink);
+            const auto number=[&](int end,qint64 n) {
+                if (n<=0) return;
+                const auto text=QString::number(n);
+                p.drawText(end-UiZoom::s(9)-fontMetrics().horizontalAdvance(text),y,text);
+            };
+            if (patch_) number(column_,row.oldNumber);
+            number(patch_ ? 2*column_ : column_,row.newNumber);
+        }
+        p.setPen(QColor(dark?"#414b5f":"#dce3ee"));
+        for (int n=1;n<=(patch_?2:1);++n)
+            p.drawLine(n*column_-1,0,n*column_-1,gutter_->height());
+        return true;
+    }
+};
+
 // FC1 whole files are literal snapshots, even when their text looks like a hunk.
 QPlainTextEdit* sourceView(QWidget* parent,const Change& file,bool published,int& added,int& removed) {
-    auto* code=new QPlainTextEdit(parent);
+    auto* snapshot=published ? new PublishedSource(parent) : nullptr;
+    QPlainTextEdit* code=snapshot ? snapshot : new QPlainTextEdit(parent);
+    QList<PublishedSource::Row> numbers;
     code->setObjectName("editedFileDiff");
     code->setReadOnly(true);
     code->setFrameShape(QFrame::NoFrame);
@@ -71,14 +166,15 @@ QPlainTextEdit* sourceView(QWidget* parent,const Change& file,bool published,int
     for (auto line:source) {
         if (line.endsWith('\r')) line.chop(1);
         if (raw) {
-            lines<<QString("%1   ").arg(after++,5)+line;
+            numbers.append({0,after++,' '});
+            lines<<line;
             colors<<' ';
             continue;
         }
         const auto match=hunk.match(line);
         if (match.hasMatch()) {
             const auto start=match.captured(2).toLongLong();
-            if (start>after) {
+            if (!published && start>after) {
                 lines<<QObject::tr("    …  %1 行未修改").arg(start-after);
                 colors<<'@';
             }
@@ -89,6 +185,7 @@ QPlainTextEdit* sourceView(QWidget* parent,const Change& file,bool published,int
         }
         if (!numbered && (line.startsWith("--- ")||line.startsWith("+++ "))) continue;
         if (published && (!numbered || line.isEmpty() || !QStringLiteral(" +-").contains(line.front()))) {
+            numbers.append({0,0,' '});
             lines<<line; colors<<' '; continue;
         }
         char sign=' ';
@@ -100,15 +197,18 @@ QPlainTextEdit* sourceView(QWidget* parent,const Change& file,bool published,int
             colors<<'@';lines<<line;continue;
         }
         const auto n=sign=='-'?before:after;
+        if (published) numbers.append({sign=='+'?0:before,sign=='-'?0:after,sign});
         if (sign=='+') ++added;
         if (sign=='-') ++removed;
         if (sign!='-' && after<INT_MAX) ++after;
         if (sign!='+' && before<INT_MAX) ++before;
-        lines<<QString("%1 %2 ").arg(numbered?QString::number(n):QString(),5).arg(QChar::fromLatin1(sign))+line;
+        if (published) lines<<line;
+        else lines<<QString("%1 %2 ").arg(numbered?QString::number(n):QString(),5).arg(QChar::fromLatin1(sign))+line;
         colors<<sign;
     }
     const bool dark=code->palette().color(QPalette::Base).lightness()<128;
-    code->setPlainText(lines.join('\n'));
+    code->setPlainText(raw ? file.diff : lines.join('\n'));
+    if (snapshot) snapshot->setup(std::move(numbers),!raw);
     QList<QTextEdit::ExtraSelection> highlights;
 
     auto block=code->document()->firstBlock();
@@ -125,7 +225,7 @@ QPlainTextEdit* sourceView(QWidget* parent,const Change& file,bool published,int
         block=block.next();
     }
     code->setExtraSelections(highlights);
-    code->setFixedHeight(qBound(2,int(lines.size()),15)*code->fontMetrics().lineSpacing()+UiZoom::s(25));
+    if (!published) code->setFixedHeight(qBound(2,int(lines.size()),15)*code->fontMetrics().lineSpacing()+UiZoom::s(25));
     return code;
 }
 

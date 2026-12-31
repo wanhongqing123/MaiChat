@@ -677,11 +677,11 @@ public class StudioInboxTest {
         StudioCommentary.Piece denied=StudioCommentary.Piece.parse(packet.toString(),"s",input.id);
         assertFalse(StudioToolDetail.allowed(owner,new StudioCommentary.Paragraph(denied)));
         java.util.List<String> lines=new java.util.ArrayList<>();
-        denied.tool.file.render("+++ raw\n@@ -1 +2 @@\n",(n,s,t)->lines.add(n+":"+s+t));
-        assertEquals(java.util.List.of("1: +++ raw","2: @@ -1 +2 @@"),lines);
+        denied.tool.file.render("+++ raw\n@@ -1 +2 @@\n",(old,n,s,t)->lines.add(old+":"+n+":"+s+t));
+        assertEquals(java.util.List.of("0:1: +++ raw","0:2: @@ -1 +2 @@"),lines);
         lines.clear();
-        step.tool.file.render("--- x\n+++ y\n@@ -3 +4 @@\n-old\n+new\n next",(n,s,t)->lines.add(n+":"+s+t));
-        assertEquals(java.util.List.of("3:-old","4:+new","5: next"),lines);
+        step.tool.file.render("--- x\n+++ y\n@@ -3 +4 @@\n-old\n+new\n next",(old,n,s,t)->lines.add(old+":"+n+":"+s+t));
+        assertEquals(java.util.List.of("3:0:-old","0:4:+new","4:5: next"),lines);
     }
 
     @Test public void detailEchoAndByteLimitAreStrictAndRetryIsExplicit() throws Exception {
