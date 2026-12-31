@@ -13,8 +13,9 @@ int main(void) {
         NSData *expected = [@"abcdef" dataUsingEncoding:NSUTF8StringEncoding];
 
         MCRecordedSpeechSource *late = [[MCRecordedSpeechSource alloc] initForCapture];
-        assert(late.firstFrameUptime == 0);
+        assert(late.firstFrameUptime == 0 && late.meterLevel == 0);
         assert([late appendPCM:a]);
+        assert(late.meterLevel > 0 && late.meterLevel <= 1);
         double first = late.firstFrameUptime;
         assert(first > 0 && [late appendPCM:b] && late.firstFrameUptime == first);
         assert([late readData:4] == nil);

@@ -80,7 +80,7 @@ final class RealtimeSpeechRecognizer: ObservableObject {
         let provider = SpeechRecognitionProvider.selected()
         let generation = sequence
         let pcm = try await RemoteIMBackgroundWork.file {
-            // NativeVoiceRecorder writes 16 kHz mono AAC. Give the SDKs
+            // VoiceRecordingFormat writes 16 kHz mono AAC. Give the SDKs
             // decoded PCM, never the M4A container or a second microphone.
             let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatInt16, interleaved: true)
             let format = file.processingFormat

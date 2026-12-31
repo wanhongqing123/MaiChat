@@ -48,6 +48,22 @@
         return _useSnapshot;
     }
 }
+// Sample only the latest 20 ms for the low-rate waveform. Do not walk
+// the entire recording or dispatch UI work from a capture callback.
+- (double)meterLevel {
+    int16_t samples[320];
+    NSUInteger n;
+    @synchronized(self) {
+        n = MIN(_pcm.length / sizeof(int16_t), 320);
+        if (!n) return 0;
+        [_pcm getBytes:samples range:NSMakeRange(_pcm.length - n * 2, n * 2)];
+    }
+    double power = 0;
+    for (NSUInteger i = 0; i < n; i++) power += (double)samples[i] * samples[i];
+    if (!power) return 0;
+    double db = 10 * log10(power / (n * 32768.0 * 32768.0));
+    return MAX(0.0, MIN(1.0, (db + 55) / 50));
+}
 - (double)firstFrameUptime { @synchronized(self) { return _firstFrameUptime; } }
 - (NSData *)sealedPCM {
     @synchronized(self) {

@@ -1,6 +1,7 @@
 // 文件作用：用阿里官方 NUI SDK 实现实时转文字，麦克风 PCM 与 SDK 控制留在音频工作线程。
 // 账号只下发短期 NLS token；事件回调不调用 SDK 控制接口、不记录凭据或音频。
 @preconcurrency import AVFoundation
+import AudioToolbox
 import Combine
 import Foundation
 
@@ -67,12 +68,55 @@ private enum SpeechMicrophone {
     }
 }
 
+// A 16 kHz mono 16-bit queue delivers 320 samples per 20 ms buffer.
+// Avoid the larger minimum packet of an AVAudioEngine tap. Some audio
+// routes cannot open this format, so retain the hardware-rate converter.
+private enum HoldAudioQueue {
+    private static let callbacks = DispatchQueue(label: "MaiChat.HoldAudio", qos: .userInitiated)
+
+    static func open(source: MCRecordedSpeechSource,
+                     cancellation: RemoteIMBackgroundWork.Cancellation,
+                     onFailure: @escaping @MainActor @Sendable (String) -> Void) -> AudioQueueRef? {
+        var format = AudioStreamBasicDescription(
+            mSampleRate: 16_000, mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
+            mBytesPerPacket: 2, mFramesPerPacket: 1, mBytesPerFrame: 2,
+            mChannelsPerFrame: 1, mBitsPerChannel: 16, mReserved: 0)
+        var pending: AudioQueueRef?
+        let bytes: UInt32 = 640
+        let status = AudioQueueNewInputWithDispatchQueue(&pending, &format, 0, callbacks) {
+            queue, buffer, _, _, _ in
+            guard (try? cancellation.check()) != nil else { return }
+            let count = Int(buffer.pointee.mAudioDataByteSize)
+            guard source.append(Data(bytes: buffer.pointee.mAudioData, count: count)),
+                  AudioQueueEnqueueBuffer(queue, buffer, 0, nil) == noErr else {
+                Task { @MainActor in onFailure("录音已中断，请重试") }
+                return
+            }
+        }
+        guard status == noErr, let queue = pending else { return nil }
+        var started = false
+        defer { if !started { AudioQueueDispose(queue, true) } }
+        for _ in 0..<3 {
+            var buffer: AudioQueueBufferRef?
+            guard AudioQueueAllocateBuffer(queue, bytes, &buffer) == noErr, let buffer,
+                  AudioQueueEnqueueBuffer(queue, buffer, 0, nil) == noErr else { return nil }
+        }
+        guard (try? cancellation.check()) != nil, AudioQueueStart(queue, nil) == noErr else { return nil }
+        started = true
+        return queue
+    }
+}
+
 // Only this worker owns the microphone. It must never queue behind a slow
 // SDK start/stop. The source rejects new samples synchronously on touch-up.
 final class HoldSpeechInput: @unchecked Sendable {
     private static let worker = RemoteIMAudioWorkQueue()
     private let cancellation = RemoteIMBackgroundWork.Cancellation()
     private var engine: AVAudioEngine?
+    private var queue: AudioQueueRef?
+    private let mode: String
+    init(voice: Bool = false) { mode = voice ? "voice" : "transcription" }
     let source = MCRecordedSpeechSource.makeCapture()
     let provider = SpeechRecognitionProvider.selected()
 
@@ -98,24 +142,32 @@ final class HoldSpeechInput: @unchecked Sendable {
                 }
                 try cancellation.check()
                 let activate = ProcessInfo.processInfo.systemUptime
-                try audio.setCategory(.record, mode: .measurement)
+                if audio.category != .record || audio.mode != .measurement {
+                    try audio.setCategory(.record, mode: .measurement)
+                }
                 try audio.setActive(true)
                 let activated = ProcessInfo.processInfo.systemUptime
                 do {
                     try cancellation.check()
                     let source = source
-                    engine = try SpeechMicrophone.start(append: { source.append($0) }) { event in
-                        guard let error = event.error else { return }
-                        Task { @MainActor in onFailure(error) }
+                    queue = HoldAudioQueue.open(source: source, cancellation: cancellation, onFailure: onFailure)
+                    if queue == nil {
+                        try cancellation.check()
+                        engine = try SpeechMicrophone.start(append: { source.append($0) }) { event in
+                            guard let error = event.error else { return }
+                            Task { @MainActor in onFailure(error) }
+                        }
                     }
                 } catch {
                     try? audio.setActive(false, options: .notifyOthersOnDeactivation)
                     throw error
                 }
                 let ready = ProcessInfo.processInfo.systemUptime
-                Task { @MainActor [requested] in
+                let path = queue == nil ? "tap" : "queue"
+                Task { @MainActor [requested, mode] in
                     AppDiagnosticLog.shared.record(level: .info, category: "asr", event: "local-capture-ready",
-                        fields: ["wait_ms": String(Int((activate - requested) * 1000)),
+                        fields: ["mode": mode, "capture": path,
+                                 "wait_ms": String(Int((activate - requested) * 1000)),
                                  "activation_ms": String(Int((activated - activate) * 1000)),
                                  "engine_ms": String(Int((ready - activated) * 1000))])
                     onReady()
@@ -133,7 +185,7 @@ final class HoldSpeechInput: @unchecked Sendable {
         let first = source.firstFrameUptime
         guard first > 0 else { return }
         AppDiagnosticLog.shared.record(level: .info, category: "asr", event: "local-first-frame",
-            fields: ["duration_ms": String(Int((first - requested) * 1000))])
+            fields: ["mode": mode, "duration_ms": String(Int((first - requested) * 1000))])
     }
 
     @discardableResult
@@ -141,10 +193,15 @@ final class HoldSpeechInput: @unchecked Sendable {
         cancellation.cancel()
         let useSnapshot = source.seal(streaming: streaming)
         Self.worker.async { [self] in
-            guard let engine else { return }
-            engine.stop()
-            engine.inputNode.removeTap(onBus: 0)
-            self.engine = nil
+            if let queue {
+                AudioQueueStop(queue, true)
+                AudioQueueDispose(queue, true)
+                self.queue = nil
+            } else if let engine {
+                engine.stop()
+                engine.inputNode.removeTap(onBus: 0)
+                self.engine = nil
+            } else { return }
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
         return useSnapshot

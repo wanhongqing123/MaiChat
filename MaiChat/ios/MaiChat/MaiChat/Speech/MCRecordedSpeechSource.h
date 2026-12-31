@@ -17,6 +17,7 @@ NS_SWIFT_SENDABLE
 @property(nonatomic, readonly, copy) NSData *sealedPCM;
 // Monotonic time of the first converted microphone frame. No samples logged.
 @property(nonatomic, readonly) double firstFrameUptime;
+@property(nonatomic, readonly) double meterLevel;
 - (void)beginReading;
 // NUI may pull the complete file before StartTranscription is acknowledged.
 // Open this clock only after the service's TranscriptionStarted event.

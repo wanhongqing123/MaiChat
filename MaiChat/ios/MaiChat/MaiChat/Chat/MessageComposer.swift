@@ -226,11 +226,10 @@ struct MessageComposer: View {
     let attachmentPanel: ComposerAttachmentPanel
     @State private var voiceOwner = ""
     @State private var finishing = false
-    @State private var recordingStart: Task<Void, Never>?
-    @StateObject private var voiceRecorder = VoiceMessageRecorder()
+    @State private var meterTask: Task<Void, Never>?
     @StateObject private var realtimeSpeechRecognizer = RealtimeSpeechRecognizer()
     @State private var holdID: UUID?
-    @State private var conversion: Task<Void, Never>?
+    @State private var convertingVoice = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var isPressingVoice = false
     @State private var isCancellingVoice = false
@@ -255,7 +254,7 @@ struct MessageComposer: View {
                 quoteBar
 
                 // A slow final result must never hold the full-screen gesture UI.
-                if (finishing && !sendsAudio) || conversion != nil {
+                if finishing && (!sendsAudio || convertingVoice) {
                     HStack {
                         ProgressView().controlSize(.small)
                         Text("正在转文字…").font(AppTypography.metadata)
@@ -538,7 +537,7 @@ struct MessageComposer: View {
         location: CGPoint? = nil,
         eventTime: Date? = nil
     ) {
-        guard canRecordVoice, conversion == nil, !finishing else { return }
+        guard canRecordVoice, !finishing else { return }
         // Give both recording and hold-to-transcribe gestures the same
         // priority as edits. Never defer the actual gesture or its result.
         ComposerInteraction.note()
@@ -590,10 +589,7 @@ struct MessageComposer: View {
                 transcriptionPresentation.reset()
                 transcriptionPresentation.recordingLevels = levels
                 transcriptionPresentation.target = .send
-                recordingStart = Task {
-                    guard holdID == id, isPressingVoice else { return }
-                    await startVoiceRecording(levels: levels, id: id)
-                }
+                startVoiceRecording(levels: levels, id: id)
             }
         }
         if showsTranscriptionHighlight {
@@ -607,7 +603,7 @@ struct MessageComposer: View {
             }
         } else {
             let target = recordingTarget(translation, location)
-            isCancellingVoice = target == .cancel
+            if isCancellingVoice != (target == .cancel) { isCancellingVoice = target == .cancel }
             transcriptionPresentation.target = target
         }
     }
@@ -645,7 +641,9 @@ struct MessageComposer: View {
         // Seal the microphone on the release callback, even while the SDK
         // is waiting for credentials. Only one route may deliver this hold.
         let input = speechInput
-        let snapshot = input?.end(streaming: realtimeSpeechRecognizer.isRecognizing) ?? false
+        meterTask?.cancel()
+        meterTask = nil
+        let snapshot = input?.end(streaming: !sendsVoiceDirectly && realtimeSpeechRecognizer.isRecognizing) ?? false
         speechInput = nil
         input?.recordFirstFrameTiming()
         if snapshot {
@@ -659,6 +657,7 @@ struct MessageComposer: View {
             appState.showTransientError("未采集到声音，本次未发送")
             return
         }
+        convertingVoice = sendsVoiceDirectly && target == .edit
         finishing = true
         speechFinish = Task { @MainActor in
             guard holdID == id else { return }
@@ -679,54 +678,23 @@ struct MessageComposer: View {
             }
         }
 
-        // 直接语音与转写是两条独立链路；直接语音取消不能触发文本发送。
-        if sendsVoiceDirectly {
-            guard canRecordVoice, voiceRecorder.isRecording else {
-                cancelVoiceLongPress()
-                return
-            }
-            guard let recording = await voiceRecorder.stop() else {
-                if holdID == id { cancelVoiceLongPress() }
-                return
-            }
-            guard holdID == id, voiceOwner == currentOwner() else {
-                voiceRecorder.discard(recording.fileURL)
-                if holdID == id { cancelVoiceLongPress() }
-                return
-            }
-            if target == .edit {
-                conversion = Task { @MainActor in
-                    defer {
-                        voiceRecorder.discard(recording.fileURL)
-                        if holdID == id {
-                            holdID = nil
-                            conversion = nil
-                            transcriptionPresentation.reset()
-                        }
-                    }
-                    do {
-                        let text = try await realtimeSpeechRecognizer.transcribeRecording(recording.fileURL,
-                            sentenceCredentialProvider: { try await appState.asrCredential(sentence: true) },
-                            tencentCredentialProvider: { try await appState.asrCredential() },
-                            aliyunCredentialProvider: { try await appState.aliyunASRCredential() }
-                        ).trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard holdID == id, voiceOwner == currentOwner(), !Task.isCancelled else { return }
-                        guard !text.isEmpty else {
-                            appState.showTransientError("没有识别到文字，未发送")
-                            return
-                        }
-                        conversion = nil
-                        setVoiceMode(false)
-                        self.text += (self.text.isEmpty ? "" : " ") + text
-                        composerFocusRequestGeneration &+= 1
-                    } catch {
-                        guard holdID == id, voiceOwner == currentOwner(), !Task.isCancelled else { return }
-                        appState.showTransientError("语音转文字失败，未发送：" + error.localizedDescription)
-                    }
+        // Never start ASR while holding the original-voice button. Only
+        // the explicit edit target may submit that recording for conversion.
+        if sendsVoiceDirectly && target != .edit {
+            guard canRecordVoice else { return }
+            do {
+                let recording = try await voiceRecording(input)
+                guard holdID == id, voiceOwner == currentOwner(), !Task.isCancelled else {
+                    RemoteIMBackgroundWork.audioQueue.async { try? FileManager.default.removeItem(at: recording.fileURL) }
+                    return
                 }
-            } else {
+                finishing = false
+                speechFinish = nil
                 holdID = nil
                 await sendRecording(recording, voiceOwner)
+            } catch {
+                guard holdID == id, voiceOwner == currentOwner(), !Task.isCancelled else { return }
+                appState.showTransientError("无法保存录音，未发送")
             }
             return
         }
@@ -756,6 +724,14 @@ struct MessageComposer: View {
                 } else {
                     result = try await realtimeSpeechRecognizer.finishStream(input.source)
                 }
+            } else if sendsVoiceDirectly {
+                // The isolated UI fixture supplies a synthetic recording.
+                let recording = try await voiceRecording(nil)
+                defer { RemoteIMBackgroundWork.audioQueue.async { try? FileManager.default.removeItem(at: recording.fileURL) } }
+                result = try await realtimeSpeechRecognizer.transcribeRecording(recording.fileURL,
+                    sentenceCredentialProvider: { try await appState.asrCredential(sentence: true) },
+                    tencentCredentialProvider: { try await appState.asrCredential() },
+                    aliyunCredentialProvider: { try await appState.aliyunASRCredential() })
             } else {
                 result = try await realtimeSpeechRecognizer.stop()
             }
@@ -813,9 +789,9 @@ struct MessageComposer: View {
         speechInput = nil
         speechFinish?.cancel()
         speechFinish = nil
-        conversion?.cancel(); conversion = nil
-        recordingStart?.cancel(); recordingStart = nil
-        voiceRecorder.cancel()
+        meterTask?.cancel()
+        meterTask = nil
+        convertingVoice = false
         transcriptionPresentation.reset()
         isPressingVoice = false
         isCancellingVoice = false
@@ -849,17 +825,57 @@ struct MessageComposer: View {
         }
     }
 
-    private func startVoiceRecording(levels: VoiceLevels, id: UUID) async {
-        do {
-            try await voiceRecorder.start(levels: levels)
-        } catch {
-            if error is CancellationError || holdID != id { return }
-            holdID = nil
-            transcriptionPresentation.reset()
-            isPressingVoice = false
-            isCancellingVoice = false
-            appState.errorMessage = error.localizedDescription
+    private func startVoiceRecording(levels: VoiceLevels, id: UUID) {
+        #if DEBUG && targetEnvironment(simulator)
+        if VoiceHoldFixture.enabled {
+            meterTask = Task {
+                while !Task.isCancelled {
+                    for value in VoiceHoldFixture.levels {
+                        guard !Task.isCancelled else { return }
+                        levels.push(value)
+                        try? await Task.sleep(for: .milliseconds(70))
+                    }
+                }
+            }
+            return
         }
+        #endif
+        let input = HoldSpeechInput(voice: true)
+        speechInput = input
+        input.start(onReady: {
+            guard holdID == id, isPressingVoice else { return }
+            levels.ready()
+            meterTask = Task { [source = input.source] in
+                while !Task.isCancelled && holdID == id {
+                    levels.push(CGFloat(source.meterLevel))
+                    try? await Task.sleep(for: .milliseconds(70))
+                }
+            }
+        }, onFailure: { message in
+            guard holdID == id, isPressingVoice else { return }
+            cancelVoiceLongPress()
+            appState.showTransientError(message)
+        })
+    }
+
+    private func voiceRecording(_ input: HoldSpeechInput?) async throws -> RemoteIMVoiceRecording {
+        #if DEBUG && targetEnvironment(simulator)
+        if VoiceHoldFixture.enabled { return try VoiceHoldFixture.recording() }
+        #endif
+        guard let input else { throw VoiceRecorderError.startFailed }
+        let task = Task.detached(priority: .userInitiated) {
+            let url = RemoteIMMediaStorage.fileURL(category: .outgoingVoices,
+                stem: "remote-im-voice-\(UUID().uuidString)", pathExtension: "m4a")
+            do {
+                try VoiceRecordingFormat.encode(input.source.sealedPCM, to: url)
+                return RemoteIMVoiceRecording(fileURL: url,
+                    durationSeconds: max(1, Int(input.source.durationSeconds.rounded())))
+            } catch {
+                try? FileManager.default.removeItem(at: url)
+                throw error
+            }
+        }
+        return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
     }
 
 }
@@ -1294,180 +1310,31 @@ private struct VoiceTranscriptionHighlight: View {
 
 }
 
-private struct AudioRecorderReference: @unchecked Sendable {
-    let value: AVAudioRecorder
-    let url: URL?
-}
-
-// IM, Studio and remote Codex use the same 16 kHz mono AAC recording.
+// Keep the wire format shared with IM. Only an explicit audio send pays
+// for AAC encoding, after the last frame has been sealed on release.
 enum VoiceRecordingFormat {
     static var settings: [String: Any] {
         [AVFormatIDKey: Int(kAudioFormatMPEG4AAC), AVSampleRateKey: 16_000,
          AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 32_000]
     }
-}
 
-private final class NativeVoiceRecorder: @unchecked Sendable {
-    private var recorder: AVAudioRecorder?
-    private var recordingURL: URL?
-    private var sessionID: UUID?
-    deinit {
-        guard let recorder else { return }
-        let reference = AudioRecorderReference(value: recorder, url: recordingURL)
-        RemoteIMBackgroundWork.audioQueue.async {
-            reference.value.stop()
-            if let url = reference.url { try? FileManager.default.removeItem(at: url) }
-        }
-    }
-
-    @MainActor
-    func start(id: UUID, cancellation: RemoteIMBackgroundWork.Cancellation) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            RemoteIMBackgroundWork.audioQueue.async { [self] in
-                var pendingURL: URL?
-                var pendingRecorder: AVAudioRecorder?
-                do {
-                    try cancellation.check()
-                    let session = AVAudioSession.sharedInstance()
-                    try session.setCategory(.playAndRecord, mode: .spokenAudio, options: [.defaultToSpeaker])
-                    try session.setActive(true)
-                    try cancellation.check()
-                    let url = RemoteIMMediaStorage.fileURL(category: .outgoingVoices,
-                        stem: "remote-im-voice-\(UUID().uuidString)", pathExtension: "m4a")
-                    pendingURL = url
-                    let next = try AVAudioRecorder(url: url, settings: VoiceRecordingFormat.settings)
-                    next.isMeteringEnabled = true
-                    pendingRecorder = next
-                    next.prepareToRecord()
-                    guard next.record() else { throw VoiceRecorderError.startFailed }
-                    try cancellation.check()
-                    recorder = next; recordingURL = url
-                    sessionID = id
-                    continuation.resume()
-                } catch {
-                    pendingRecorder?.stop()
-                    if let url = pendingURL { try? FileManager.default.removeItem(at: url) }
-                    continuation.resume(throwing: error)
-                }
+    static func encode(_ pcm: Data, to url: URL) throws {
+        guard !pcm.isEmpty, pcm.count.isMultiple(of: 2) else { throw CocoaError(.fileWriteUnknown) }
+        let file = try AVAudioFile(forWriting: url, settings: settings,
+                                   commonFormat: .pcmFormatInt16, interleaved: true)
+        guard let chunk = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 8192),
+              let samples = chunk.int16ChannelData?[0] else { throw CocoaError(.fileWriteUnknown) }
+        let capacity = Int(chunk.frameCapacity) * 2
+        try pcm.withUnsafeBytes { bytes in
+            guard let base = bytes.baseAddress else { throw CocoaError(.fileWriteUnknown) }
+            for offset in stride(from: 0, to: pcm.count, by: capacity) {
+                try Task.checkCancellation()
+                let count = min(capacity, pcm.count - offset)
+                chunk.frameLength = AVAudioFrameCount(count / 2)
+                memcpy(samples, base.advanced(by: offset), count)
+                try file.write(from: chunk)
             }
         }
-    }
-
-    func level(id: UUID) async -> CGFloat {
-        await withCheckedContinuation { result in
-            RemoteIMBackgroundWork.audioQueue.async { [self] in
-                guard sessionID == id, let recorder else { result.resume(returning: 0); return }
-                recorder.updateMeters()
-                result.resume(returning: CGFloat((recorder.averagePower(forChannel: 0) + 55) / 50))
-            }
-        }
-    }
-
-    @MainActor
-    func stop(id: UUID) async -> RemoteIMVoiceRecording? {
-        await withCheckedContinuation { continuation in
-            RemoteIMBackgroundWork.audioQueue.async { [self] in
-                guard sessionID == id, let recorder, let url = recordingURL else {
-                    continuation.resume(returning: nil); return
-                }
-                // Match the encoded duration shown after download. Permission
-                // prompts and delayed stop callbacks must not count as speech.
-                let duration = max(1, Int(recorder.currentTime.rounded()))
-                recorder.stop()
-                self.recorder = nil; recordingURL = nil; sessionID = nil
-                continuation.resume(returning: RemoteIMVoiceRecording(fileURL: url, durationSeconds: duration))
-            }
-        }
-    }
-
-    @MainActor
-    func cancel(id: UUID) {
-        RemoteIMBackgroundWork.audioQueue.async { [self] in
-            guard sessionID == id else { return }
-            recorder?.stop(); recorder = nil; sessionID = nil
-            if let url = recordingURL { try? FileManager.default.removeItem(at: url) }
-            recordingURL = nil
-        }
-    }
-}
-
-@MainActor
-private final class VoiceMessageRecorder: ObservableObject {
-    @Published private(set) var isRecording = false
-    private let native = NativeVoiceRecorder()
-    private var sessionID: UUID?
-    private var cancellation: RemoteIMBackgroundWork.Cancellation?
-
-    private var meterTask: Task<Void, Never>?
-
-    func discard(_ url: URL) {
-        RemoteIMBackgroundWork.audioQueue.async { try? FileManager.default.removeItem(at: url) }
-    }
-
-    private func meter(id: UUID, levels: VoiceLevels) {
-        meterTask = Task { [weak self] in
-            while !Task.isCancelled, let self, self.sessionID == id {
-                let level = await self.native.level(id: id)
-                guard self.sessionID == id else { return }
-                levels.push(level)
-                try? await Task.sleep(for: .milliseconds(70))
-            }
-        }
-    }
-    func start(levels: VoiceLevels) async throws {
-        guard sessionID == nil else { return }
-        let id = UUID(), cancellation = RemoteIMBackgroundWork.Cancellation()
-        sessionID = id; self.cancellation = cancellation
-        #if DEBUG && targetEnvironment(simulator)
-        if VoiceHoldFixture.enabled {
-            isRecording = true
-            meterTask = Task {
-                while !Task.isCancelled {
-                    for value in VoiceHoldFixture.levels {
-                        guard !Task.isCancelled else { return }
-                        levels.push(value)
-                        try? await Task.sleep(for: .milliseconds(70))
-                    }
-                }
-            }
-            return
-        }
-        #endif
-        do {
-            let granted = await withCheckedContinuation { continuation in
-                AVAudioSession.sharedInstance().requestRecordPermission { continuation.resume(returning: $0) }
-            }
-            guard granted else { throw VoiceRecorderError.microphonePermissionDenied }
-            try cancellation.check(); try Task.checkCancellation()
-            try await native.start(id: id, cancellation: cancellation)
-            guard sessionID == id, !Task.isCancelled else { native.cancel(id: id); throw CancellationError() }
-            isRecording = true
-            levels.ready()
-            meter(id: id, levels: levels)
-        } catch {
-            native.cancel(id: id)
-            if sessionID == id { sessionID = nil; self.cancellation = nil; isRecording = false }
-            throw error
-        }
-    }
-
-    func stop() async -> RemoteIMVoiceRecording? {
-        guard let id = sessionID else { return nil }
-        cancellation?.cancel(); cancellation = nil
-        sessionID = nil; isRecording = false
-        meterTask?.cancel(); meterTask = nil
-        #if DEBUG && targetEnvironment(simulator)
-        if VoiceHoldFixture.enabled { return try? VoiceHoldFixture.recording() }
-        #endif
-        return await native.stop(id: id)
-    }
-
-    func cancel() {
-        meterTask?.cancel(); meterTask = nil
-        cancellation?.cancel(); cancellation = nil
-        guard let id = sessionID else { return }
-        sessionID = nil; isRecording = false
-        native.cancel(id: id)
     }
 }
 
