@@ -260,11 +260,15 @@ bool DesktopCodexSyncHost::ownerActive() const {
 QString DesktopCodexSyncHost::share(const std::shared_ptr<MaiConversationSession>& session, const QString& name) {
     if (!valid() || !canShare() || !session ||
         session->identity().accountId != sync_.conversationOwner_.cloudAccountId.toStdString() ||
-        session->identity().backendId != "host-codex" || session->identity().conversationId.empty())
+        session->identity().conversationId.empty())
+        return {};
+    const bool google = session->identity().backendId == "host-antigravity";
+    if (google ? session->identity().conversationId.rfind("agy:",0) != 0 :
+        (session->identity().backendId != "host-codex" || session->identity().conversationId.rfind("agy:",0) == 0))
         return {};
 
     auto title = directoryTitle(name, 96);
-    title = QStringLiteral("Codex · ") + (title.isEmpty() ? tr("新对话") : title);
+    title = (google ? QStringLiteral("Google · ") : QStringLiteral("Codex · ")) + (title.isEmpty() ? tr("新对话") : title);
     const auto threadId = text(session->identity().conversationId);
     const auto existing = sharedBySession_.value(threadId);
     if (auto entry = shared_.value(existing); entry && entry->session.lock() == session) {
@@ -359,7 +363,8 @@ void DesktopCodexSyncHost::relayCommand(const QString& id) {
     if (kind == "connector_command") {
         // This is an authenticated account operation, never a friend action.
         // Resolve the native ID from the live grant, not from the payload.
-        if (!sync_.connectorCommand_ || pending.friendReceipt)
+        // No Codex commands or workspace lookup may target a Google room.
+        if (channel->scope.identity.backendId != "host-codex" || !sync_.connectorCommand_ || pending.friendReceipt)
             return finish(id, failure(tr("当前连接器不可用")));
         QPointer<DesktopCodexSyncHost> guard(this);
         sync_.connectorCommand_(channel->threadId, op["name"].toString(), op["argument"].toString(),
@@ -1344,7 +1349,7 @@ void DesktopCodexSyncHost::dispatchCommand(const QString& id) {
             return finish(id, failure(tr("无法读取会话附件")));
         const auto currentWorkspace = [this, thread] {
             const auto channel = shared_.value(thread);
-            return channel && sync_.connectorWorkspace_ ? sync_.connectorWorkspace_(channel->threadId) : QString();
+            return channel && channel->scope.identity.backendId == "host-codex" && sync_.connectorWorkspace_ ? sync_.connectorWorkspace_(channel->threadId) : QString();
         };
         const auto workspace = command.friendReceipt ? QString() : currentWorkspace();
         struct Files { std::vector<std::string> media; QPair<QJsonArray, QString> files; };

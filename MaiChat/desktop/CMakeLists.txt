@@ -607,6 +607,9 @@ add_library(remote_im_desktop_ui
   src/ui/FriendSessionsDialog.h
   src/connector/HostCodexPage.h
   src/connector/HostCodexPage.cpp
+  src/connector/AntigravityInstall.cpp
+  src/connector/AntigravitySession.cpp
+  src/connector/AntigravityPanel.cpp
   src/connector/HostCodexTools.cpp
   src/connector/HostCodexTools.h
   src/MaiChatTools/DesktopRemoteSessionTools.h

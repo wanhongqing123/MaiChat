@@ -1,3 +1,7 @@
+#include "connector/AntigravityInstall.h"
+#include "connector/AntigravitySession.h"
+#include <QScopeGuard>
+#include <iostream>
 #include <QPainter>
 #include "../../Conversation/MaiConversationWire.h"
 #include "ui/DesktopStorageDialog.h"
@@ -372,6 +376,8 @@ private slots:
     void remoteImToolGroupsRespectTextTurnAndPeerBoundaries();
     void remoteImToolGroupExpansionMaterializesTheKnownRun();
     void clickingQuoteExpandsAndFindsAHiddenToolGroupMember();
+    void antigravitySetup();
+    void antigravityProtocol();
     void connectorHasIndependentDesktopEntry();
     void connectorImageUsesImPreview();
     void desktopOnlyOpensNativeThreads();
@@ -5115,6 +5121,246 @@ void MainWindowLayoutTest::connectorImageUsesImPreview() {
     QCOMPARE(editor->toPlainText(), QString("Next draft"));
 }
 
+// No network or credentials. Use a real child process to cover split frames,
+// approval routing, cancellation and a separate replay on session/load.
+static int acpFixture() {
+    std::string line;
+    QJsonValue prompt;
+    const auto send = [](QJsonObject f) {
+        f["jsonrpc"] = "2.0";
+        const auto data = QJsonDocument(f).toJson(QJsonDocument::Compact);
+        std::cout << data.left(6).toStdString() << std::flush << data.mid(6).toStdString() << std::endl;
+    };
+    const auto chunk = [&](QString session, QString type, QString text) {
+        QJsonObject content{{"type","text"},{"text",text}};
+        QJsonObject update{{"sessionUpdate",type},{"content",content}};
+        send({{"method","session/update"},{"params",QJsonObject{{"sessionId",session},{"update",update}}}});
+    };
+    while (std::getline(std::cin,line)) {
+        auto f = QJsonDocument::fromJson(QByteArray::fromStdString(line)).object();
+        const auto method = f["method"].toString();
+        const auto params = f["params"].toObject();
+        auto id = f["id"].toVariant().toInt();
+        QJsonObject result;
+        if (method == "initialize") {
+            result = {{"protocolVersion",1},{"agentCapabilities",QJsonObject{{"loadSession",true}}}};
+        } else if (method == "session/new") {
+            result = {{"sessionId","fixture-one"}};
+        } else if (method == "session/load") {
+            chunk("fixture-one","user_message_chunk","Earlier");
+            chunk("fixture-one","agent_message_chunk","Restored");
+        } else if (method == "session/prompt") {
+            prompt = id;
+            const auto text = params["prompt"].toArray().first().toObject()["text"].toString();
+            if (text == "wait") continue;
+            if (text == "ask") {
+                QJsonArray options{QJsonObject{{"kind","allow_once"},{"optionId","ok"}},
+                                   QJsonObject{{"kind","reject_once"},{"optionId","no"}}};
+                send({{"id",88},{"method","session/request_permission"},
+                      {"params",QJsonObject{{"sessionId","fixture-one"},{"options",options}}}});
+                continue;
+            }
+            chunk("foreign","agent_message_chunk","wrong");
+            chunk("fixture-one","agent_message_chunk","Hello ");
+            chunk("fixture-one","agent_message_chunk","from Google");
+            result = {{"stopReason","end_turn"}};
+        } else if (method == "session/cancel") {
+            id = prompt.toInt();
+            result = {{"stopReason","cancelled"}};
+        } else if (id == 88 && f["result"].toObject()["outcome"].toObject()["optionId"] == "no") {
+            id = prompt.toInt();
+            result = {{"stopReason","end_turn"}};
+        } else return 2;
+        send({{"id",id},{"result",result}});
+    }
+    return 0;
+}
+
+void MainWindowLayoutTest::antigravityProtocol() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    AntigravitySession source;
+    bool ready = false;
+    source.opened = [&]{ ready = true; };
+    source.start(QCoreApplication::applicationFilePath(),folder.path());
+    QTRY_VERIFY(ready);
+    MaiConversationScope scope{{"host-antigravity","test","fixture-one"},1};
+    QString text;
+    std::string ask;
+    int completed = 0;
+    int canceled = 0;
+    source.open(scope,[&](MaiConversationEvent ev) {
+        if (auto* row = std::get_if<MaiConversationMessage>(&ev.body); row && row->role == MaiConversationRole::Assistant)
+            text = QString::fromStdString(row->parts.front().text);
+        if (auto* delta = std::get_if<MaiConversationTextDelta>(&ev.body)) text += QString::fromStdString(delta->text);
+        if (auto* a = std::get_if<MaiConversationApproval>(&ev.body)) ask = a->permissionId;
+        if (auto* r = std::get_if<MaiConversationTurnOutcome>(&ev.body)) {
+            if (r->state == MaiConversationTurnState::Completed) ++completed;
+            if (r->state == MaiConversationTurnState::Canceled) ++canceled;
+        }
+    });
+    source.dispatch({scope,"send",MaiConversationSend{"hi"}});
+    QTRY_COMPARE(completed,1);
+    QCOMPARE(text,QStringLiteral("Hello from Google"));
+    source.dispatch({scope,"approval",MaiConversationSend{"ask"}});
+    QTRY_VERIFY(!ask.empty());
+    source.dispatch({scope,"decline",MaiConversationPermissionDecision{ask,"deny"}});
+    QTRY_COMPARE(completed,2);
+    source.dispatch({scope,"stop",MaiConversationSend{"wait"}});
+    source.dispatch({scope,"cancel",MaiConversationInterrupt{}});
+    QTRY_COMPARE(canceled,1);
+    AntigravitySession load;
+    load.start(QCoreApplication::applicationFilePath(),folder.path(),source.id());
+    QTRY_VERIFY(load.connected());
+    int rows = 0;
+    load.open(scope,[&](MaiConversationEvent ev) {
+        if (auto* page = std::get_if<MaiConversationHistoryResult>(&ev.body)) rows = int(page->messages.size());
+    });
+    load.dispatch({scope,"history",MaiConversationHistoryRead{}});
+    QCOMPARE(rows,2);
+}
+
+void MainWindowLayoutTest::antigravitySetup() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const auto previous = qgetenv("PATH");
+    const auto restore = qScopeGuard([&] { qputenv("PATH",previous); });
+    const auto dir = folder.path();
+    if (!qEnvironmentVariableIsSet("MAICHAT_TEST_AGY_DOWNLOAD")) qputenv("PATH",dir.toUtf8());
+    RemoteIMApplication app("agy-test", std::make_unique<FakeRemoteIMClient>());
+    MainWindow window(app);
+    const auto account = QUuid::createUuid().toString();
+    window.setMaiChatAccountIdProvider([account] { return account; });
+    window.resize(1120, 760);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    window.findChild<QPushButton*>("connectorNavButton")->click();
+    QJsonArray published;
+    DesktopSessionSyncCoordinator sync(
+        [&](const QString& endpoint, const QByteArray&, const QJsonObject& body, DesktopSessionSyncCoordinator::Completion done) {
+            if (endpoint == "session-sync/presence") published = body["sessions"].toArray();
+            done({{"login_session_id", "owned-login"}}, {});
+        }, [] { return nullptr; }, nullptr, "fixture-desktop", "Fixture");
+    window.setSessionSyncCoordinator(&sync);
+    const auto detach = qScopeGuard([&] { window.setSessionSyncCoordinator(nullptr); });
+    sync.start();
+    sync.connectionReady();
+    auto* google = window.findChild<QPushButton*>("antigravityConnect");
+    QVERIFY(google && google->isVisible());
+    google->click();
+    auto* install = window.findChild<QPushButton*>("antigravityInstall");
+    auto* start = window.findChild<QPushButton*>("antigravityStart");
+    auto* back = window.findChild<QPushButton*>("antigravityBack");
+    QVERIFY(install && start && back);
+    const auto capture = qEnvironmentVariable("MAICHAT_AGY_SHOTS");
+    if (qEnvironmentVariableIsSet("MAICHAT_TEST_AGY_DOWNLOAD")) QVERIFY(AntigravityInstall::locate().isEmpty());
+    if (AntigravityInstall::locate().isEmpty() && !AntigravityInstall::managed().isEmpty()) {
+        QVERIFY(install->isVisible());
+        QVERIFY(!start->isVisible());
+        if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/download.png"));
+        // Explicit opt-in only. This path uses a disposable application-data
+        // directory and stops before login or any paid inference.
+        if (qEnvironmentVariableIsSet("MAICHAT_TEST_AGY_DOWNLOAD")) {
+            const auto root = qEnvironmentVariable("MAICHAT_TEST_AGY_DOWNLOAD");
+            QVERIFY(!root.isEmpty() && AntigravityInstall::managed().startsWith(root+"/"));
+            install->click();
+            QTRY_VERIFY_WITH_TIMEOUT(start->isVisible() || install->isVisible(),600000);
+            QVERIFY2(start->isVisible(),qPrintable(window.findChild<QLabel*>("antigravityStatus")->text()));
+            QVERIFY(QFileInfo(AntigravityInstall::managed()).isExecutable());
+            window.findChild<QLineEdit*>("antigravityWorkspace")->setText(dir);
+            start->click();
+            QTRY_COMPARE_WITH_TIMEOUT(start->text(),QStringLiteral("使用 Google 登录"),35000);
+            if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/installed.png"));
+            back->click();
+            return;
+        }
+    }
+    back->click();
+    QVERIFY(google->isVisible());
+#ifdef Q_OS_WIN
+    const auto binary = dir + "/agy.exe";
+#else
+    const auto binary = dir + "/agy";
+#endif
+    const auto real = qEnvironmentVariable("MAICHAT_TEST_AGY_OFFICIAL");
+    if (!real.isEmpty()) {
+#ifdef Q_OS_WIN
+        // Exercise the same verifier and staged publication as a real download.
+        QVERIFY(QFile::copy(real,dir + "/payload"));
+        QVERIFY(AntigravityInstall::unpack(dir).isEmpty());
+        QVERIFY(QFile::rename(dir + "/verified",binary));
+#else
+        QVERIFY(QFile::copy(real,binary));
+#endif
+    }
+    if (real.isEmpty()) {
+        QFile invalid(dir + "/payload");
+        QVERIFY(invalid.open(QIODevice::WriteOnly));
+        invalid.write("invalid");
+        invalid.close();
+        QVERIFY(!AntigravityInstall::unpack(dir).isEmpty());
+        QVERIFY(!QFileInfo::exists(dir + "/verified"));
+        QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(),binary));
+    }
+    if (real.isEmpty()) QVERIFY(!AntigravityInstall::verified(binary));
+    if (AntigravityInstall::locate() != binary) QSKIP("User has a preferred installation");
+    qputenv("PATH",dir.toUtf8()+QDir::listSeparator().toLatin1()+previous);
+    google->click();
+    QVERIFY(start->isVisible() && !install->isVisible());
+    auto* path = window.findChild<QLineEdit*>("antigravityWorkspace");
+    path->setText(dir);
+    window.findChild<QLineEdit*>("antigravityName")->setText("Google test");
+    if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/found.png"));
+    if (real.isEmpty()) {
+        auto* sharing = window.findChild<QCheckBox*>("antigravityShare");
+        QVERIFY(sharing && !sharing->isChecked());
+        sharing->click();
+    }
+    start->click();
+    if (!real.isEmpty()) {
+        QTRY_COMPARE_WITH_TIMEOUT(start->text(),QStringLiteral("使用 Google 登录"),35000);
+        if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/login.png"));
+        back->click();
+        // Windows can release the CLI image just after the process handle.
+        QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(binary) || QFile::remove(binary),5000);
+        return;
+    }
+    auto* panel = window.findChild<QWidget*>("hostCodexPage");
+    QTRY_VERIFY(panel->findChild<ConversationSourceView*>());
+    auto* view = panel->findChild<ConversationSourceView*>();
+    auto* editor = view->findChild<ComposerTextEdit*>("conversationSourceComposer");
+    auto* send = view->findChild<QPushButton*>("conversationSourceSend");
+    QVERIFY(editor && send);
+    editor->setPlainText("Hello");
+    QTRY_VERIFY(send->isEnabled());
+    send->click();
+    QTRY_VERIFY(editor->toPlainText().isEmpty());
+    QTRY_VERIFY(send->isVisible());
+    QTest::qWait(250);
+    if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/chat.png"));
+    QTRY_COMPARE(published.size(),1);
+    QVERIFY(published.first().toObject()["title"].toString().contains("Google"));
+    const auto room = published.first().toObject()["id"].toString();
+    QVERIFY(room.startsWith("hcx_") && sync.isShared(room));
+    panel->findChild<QPushButton*>("agentLocalCreateSessionButton")->click();
+    QVERIFY(google->isVisible());
+    QVERIFY(panel->findChild<QPushButton*>("hostCodexConnect")->isVisible());
+    google->click();
+    auto* disconnectButton = panel->findChild<QPushButton*>("antigravityDisconnect");
+    QVERIFY(disconnectButton && disconnectButton->isVisible());
+    disconnectButton->click();
+    QTRY_VERIFY(!sync.isShared(room));
+    auto* list = panel->findChild<QListWidget*>("agentSessionEntries");
+    QVERIFY(list && list->count() >= 2);
+    QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(1)).center());
+    QTRY_VERIFY(start->isVisible());
+    QVERIFY(!panel->findChild<QCheckBox*>("antigravityShare")->isChecked());
+    start->click();
+    QTRY_VERIFY(panel->findChild<ConversationSourceView*>());
+    QTest::qWait(250);
+    if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/restored.png"));
+}
+
 void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
     const auto previous = UiZoom::factor();
     const auto restore = qScopeGuard([previous] { UiZoom::setFactor(previous); });
@@ -5184,7 +5430,7 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
     };
     QVERIFY(qAbs(centerOf(mark).x() - centerOf(start).x()) <= 1);
     QVERIFY(centerOf(mark).y() < centerOf(start).y());
-    QCOMPARE(start->text(), QStringLiteral("连接"));
+    QCOMPARE(start->text(), QStringLiteral("连接 Codex"));
     for (auto* label : panel->findChildren<QLabel*>()) {
         if (!label->isVisible()) continue;
         QVERIFY(label->text() != QStringLiteral("本机 Codex"));
@@ -5755,7 +6001,7 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         QTRY_VERIFY_WITH_TIMEOUT(QCoreApplication::instance()->findChildren<QProcess*>().empty(),5000);
         return;
     }
-    QCOMPARE(start->text(), QString("连接"));
+    QCOMPARE(start->text(), QString("连接 Codex"));
     contacts->click();
     QVERIFY(!connector->property("selected").toBool());
     QVERIFY(!panel->isVisible());
@@ -12603,6 +12849,7 @@ void MainWindowLayoutTest::attachmentTimestampsStayInsideAndLocalVideoRepairsAnO
 }
 
 int main(int argc, char* argv[]) {
+    if (argc == 3 && std::string(argv[1]) == "acp") return acpFixture();
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     QApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
     QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);

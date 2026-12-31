@@ -18,6 +18,7 @@ class AgentSessionList;
 class ConversationSourceView;
 class RemoteAgentPanel;
 class HostCodexConnection;
+class AntigravityPanel;
 
 // Construct lazily. Opening the page never starts an external program.
 class HostCodexPage final : public QWidget {
@@ -56,6 +57,7 @@ class HostCodexPage final : public QWidget {
     void revokeShares();
     void bindCreation();
     void runCommand(const QString& id, const QString& name, const QString& arg, std::function<void(QJsonObject)> reply);
+    AntigravityPanel* google_ = nullptr;
     HostCodexTools* tools_ = nullptr;
     HostCodexConnection* connection_ = nullptr;
     QLabel* notice_ = nullptr;

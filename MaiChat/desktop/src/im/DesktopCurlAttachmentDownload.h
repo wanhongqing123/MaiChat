@@ -26,5 +26,6 @@ public:
     // Proxy discovery is performed here on this worker, including every redirect.
     static DesktopCurlAttachmentResult perform(const QUrl& url, const QString& targetPath, qint64 maximumBytes,
                                                const QByteArray& certificatePem,
-                                               const std::shared_ptr<MaiDownloadCancel>& canceled);
+                                               const std::shared_ptr<MaiDownloadCancel>& canceled,
+                                               int timeoutMs = 0);
 };

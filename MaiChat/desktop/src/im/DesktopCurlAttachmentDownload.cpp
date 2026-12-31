@@ -51,7 +51,8 @@ DesktopCurlAttachmentResult::Status statusFrom(MaiDownloadStatus status) {
 DesktopCurlAttachmentResult DesktopCurlAttachmentDownload::perform(const QUrl& url, const QString& targetPath,
                                                                    qint64 maximumBytes,
                                                                    const QByteArray& certificatePem,
-                                                                   const std::shared_ptr<MaiDownloadCancel>& canceled) {
+                                                                   const std::shared_ptr<MaiDownloadCancel>& canceled,
+                                               int timeoutMs) {
     DesktopCurlAttachmentResult output;
     if (maximumBytes <= 0 || targetPath.isEmpty()) {
         output.status = DesktopCurlAttachmentResult::Status::InvalidUrl;
@@ -73,6 +74,8 @@ DesktopCurlAttachmentResult DesktopCurlAttachmentDownload::perform(const QUrl& u
     MaiDownloadOptions options{};
     options.url_utf8 = encodedUrl.constData();
     options.target_path_utf8 = encodedPath.constData();
+    // Large opt-in runtime downloads may outlast the standard attachment timeout.
+    options.transfer_timeout_ms = timeoutMs;
     options.max_bytes = static_cast<uint64_t>(maximumBytes);
     options.ca_pem = trustedRoots.isEmpty() ? nullptr : trustedRoots.constData();
     options.ca_pem_length = static_cast<size_t>(trustedRoots.size());

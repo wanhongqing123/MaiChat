@@ -1,4 +1,5 @@
 #include "connector/HostCodexPage.h"
+#include "connector/AntigravityPanel.h"
 #include "connector/HostCodexSource.h"
 #include "connector/HostCodexTools.h"
 #include "agent/DesktopSessionSyncCoordinator.h"
@@ -240,6 +241,23 @@ void HostCodexPage::projectCatalog() {
             indicators.insert(id, sessionIndicator(source->status()));
         rows.push_back({id.toStdString(), titles_.value(id).toStdString(), directories_.value(id).toStdString()});
     }
+    if (google_) {
+        google_->appendRows(rows);
+        // A stable provider glyph is independent of filenames and user titles.
+        QPixmap icon(48,48);
+        icon.fill(Qt::transparent);
+        QPainter glyph(&icon);
+        glyph.setPen(QColor("#3579d4"));
+        auto font = glyph.font();
+        font.setBold(true);
+        font.setPixelSize(42);
+        glyph.setFont(font);
+        glyph.drawText(icon.rect(), Qt::AlignCenter, QStringLiteral("G"));
+        glyph.end();
+        for (const auto& row : rows)
+            if (row.id.rfind("agy:",0) == 0)
+                indicators.insert(QString::fromStdString(row.id), {QIcon(icon), tr("Google Antigravity")});
+    }
     tree_->setCodexSessions(rows, false, indicators);
 }
 
@@ -346,6 +364,7 @@ void HostCodexPage::setSessionSync(DesktopSessionSyncCoordinator* sync) {
     revokeShares();
     pendingRenames_.clear();
     sync_ = sync;
+    google_->setSync(sync);
     if (tools_) tools_->setSync(sync);
     bindCreation();
     setRemoteDevices(sync_ ? sync_->remoteDevices() : QJsonArray{});
@@ -368,7 +387,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
     auto* form = new QVBoxLayout(card);
     form->setContentsMargins(0, 0, 0, 0);
     form->setSpacing(UiZoom::s(12));
-    // Use the standalone OpenAI mark without an app tile or wordmark.
+    // Each provider has an independent connect action. Preserve the existing Codex mark.
     auto* mark = new QLabel(card);
     mark->setObjectName("hostCodexMark");
     mark->setAccessibleName(tr("Codex"));
@@ -400,13 +419,27 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
     start->setToolTip(description);
     start->setCursor(Qt::PointingHandCursor);
     form->addWidget(start);
+    auto* separator = new QLabel(tr("或"), card);
+    separator->setAlignment(Qt::AlignCenter);
+    UiZoom::setStyle(separator,"color:#78818c;font-size:@detail;");
+    form->addWidget(separator);
+    auto* googleButton = new QPushButton(card);
+    googleButton->setObjectName("antigravityConnect");
+    googleButton->setCursor(Qt::PointingHandCursor);
+    googleButton->setAccessibleDescription(tr("优先使用本机安装，未安装时可下载 Google 官方 CLI。"));
+    googleButton->setText(tr("连接 Google Antigravity"));
+    form->addWidget(googleButton);
+    auto* addCodex = new QPushButton(tr("新建 Codex 会话"), card);
+    addCodex->setObjectName("connectorCreateCodex");
+    addCodex->hide();
+    form->insertWidget(form->indexOf(start),addCodex);
     const auto showStatus = [status](const QString& message) {
         status->setText(message);
         status->setVisible(!message.isEmpty());
     };
     const auto resetAction = [=] {
         showStatus({});
-        start->setText(tr("连接"));
+        start->setText(tr("连接 Codex"));
     };
     resetAction();
     auto* centered = new QHBoxLayout;
@@ -458,15 +491,31 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
     layout->addWidget(split);
     pages->addWidget(welcome);
     pages->setCurrentWidget(welcome);
+    auto* google = google_ = new AntigravityPanel(account, pages, localHost);
+    pages->addWidget(google);
     sidebar->hide();
     refreshSidebar_ = [=] {
-        sidebar->setVisible(connection->ready() || hasRemoteDevices_ || hasRemoteRows_);
+        sidebar->setVisible(connection->ready() || google->hasRows() || hasRemoteDevices_ || hasRemoteRows_);
+        mark->setVisible(!connection->ready());
+        googleButton->setText(google->hasRows() ? tr("Google Antigravity") : tr("连接 Google Antigravity"));
+        addCodex->setVisible(connection->ready());
+        start->setVisible(!connection->ready());
         end->setVisible(connection->ready());
     };
     const auto showNotice = [notice](const QString& message) {
         notice->setText(message);
         notice->setVisible(!message.isEmpty());
     };
+    google->notice = showNotice;
+    google->catalogChanged = [this] { projectCatalog(); refreshSidebar_(); };
+    google->selected = [tree = tree_,notice](const QString& id) { tree->setCurrentCodex(id); notice->hide(); };
+    google->back = [=] { pages->setCurrentWidget(welcome); };
+    connect(googleButton, &QPushButton::clicked, this, [=] {
+        if (account.isEmpty()) return showStatus(tr("请先登录 MaiChat"));
+        notice->hide();
+        google->configure();
+    });
+    if (google->hasRows()) google->catalogChanged();
     const auto showLocal = [=] {
         if (!recent_.isEmpty()) return connection->selectThread(recent_.front());
         tree_->setCurrent({});
@@ -506,6 +555,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
         end->setEnabled(tree_->isEnabled() && !connection->hasActiveThreads());
     };
     connect(tree_, &AgentSessionList::connectorDeleteRequested, this, [=](const QString& id) {
+        if (id.startsWith("agy:")) return google->forget(id);
         const auto source = connection->source(id);
         if (!source || !titles_.contains(id)) return;
         if (source->busy()) return showNotice(tr("请等待对话空闲后再删除"));
@@ -536,6 +586,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
     });
     connect(tree_, &AgentSessionList::connectorRenameRequested, this,
             [=](QString id, QJsonObject remote) {
+        if (id.startsWith("agy:")) return google->rename(id);
         const auto source = connection->source(id);
         const auto coordinator = sync_;
         if (id.isEmpty() ? !coordinator : !source) return;
@@ -616,9 +667,9 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
         pendingRows_ = {};
         retry->hide();
         tree_->setConnectorReady(ready);
-        tree_->setCodexSessions({});
+        projectCatalog();
         pages->setEnabled(true);
-        if (pages->currentWidget() != remote_) {
+        if (pages->currentWidget() != remote_ && !google->owns(pages->currentWidget())) {
             tree_->setCurrent({});
             pages->setCurrentWidget(ready ? static_cast<QWidget*>(empty) : welcome);
         }
@@ -751,13 +802,22 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
                 syncRows();
             });
     connect(tree_, &AgentSessionList::newSessionRequested, this, [=] {
-        if (!connection->ready()) return showLocal();
+        tree_->setCurrent({});
+        notice->hide();
+        pages->setCurrentWidget(welcome);
+    });
+    connect(addCodex, &QPushButton::clicked,this,[=] {
+        if (!connection->ready()) return;
+        const QPointer<HostCodexConnection> owner(connection);
         const auto initial = connection->defaultWorkspace();
         auto dir = QFileDialog::getExistingDirectory(this, tr("选择工作目录"),
                                                      initial.isEmpty() ? QDir::homePath() : initial);
-        if (!dir.isEmpty()) connection->createThread(dir);
+        if (!dir.isEmpty() && owner) owner->createThread(dir);
     });
-    connect(tree_, &AgentSessionList::codexSelected, connection, &HostCodexConnection::selectThread);
+    connect(tree_, &AgentSessionList::codexSelected, this, [=](const QString& id) {
+        if (id.startsWith("agy:")) return google->select(id);
+        connection->selectThread(id);
+    });
     connect(connection, &HostCodexConnection::selected, this, [=](const QString& id, const QString& title) {
         const auto src = connection->source(id);
         if (!src) return;
@@ -818,7 +878,9 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
     });
     UiZoom::setStyle(card, QStringLiteral(R"(
         #hostCodexStatus { color:#b54708; font-size:14px; }
-        #hostCodexConnect { border:none; border-radius:11px; padding:12px; background:#1677df; color:white; font-size:16px; font-weight:600; }
+        #antigravityConnect { border:1px solid #b6cbe2; border-radius:11px; padding:12px; color:#1677df; font-size:16px; font-weight:600; }
+        #antigravityConnect:hover { background:rgba(22,119,223,0.08); }
+        #connectorCreateCodex, #hostCodexConnect { border:none; border-radius:11px; padding:12px; background:#1677df; color:white; font-size:16px; font-weight:600; }
         #hostCodexConnect:hover { background:#1467c7; }
         #hostCodexConnect:pressed { background:#115cb5; }
         #hostCodexConnect:disabled { background:#729ecd; }

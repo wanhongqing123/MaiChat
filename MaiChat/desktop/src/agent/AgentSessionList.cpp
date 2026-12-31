@@ -481,7 +481,7 @@ void AgentSessionList::showSessionMenu(const QPoint& position) {
         MessageContextMenu::applyStyle(popup);
         auto* rename = popup.addAction(tr("重命名对话"));
         // A remote room is not a local CLI thread. Never offer deletion there.
-        auto* remove = thread.isEmpty() ? nullptr : popup.addAction(tr("删除对话"));
+        auto* remove = thread.isEmpty() ? nullptr : popup.addAction(thread.startsWith("agy:") ? tr("移除会话") : tr("删除对话"));
         const auto* chosen = popup.exec(global);
         if (!guard || !chosen) return;
         if (chosen == rename) emit connectorRenameRequested(thread, remote);
@@ -755,7 +755,8 @@ void AgentSessionList::refresh() {
 
 void AgentSessionList::setConnectorReady(bool ready) {
     runtime_->connector = true;
-    const auto label = ready ? tr("新建本机 Codex 对话") : tr("连接本机 Codex");
+    Q_UNUSED(ready);
+    const auto label = tr("选择本机连接器");
     runtime_->localCreate->setToolTip(label);
     runtime_->localCreate->setAccessibleName(label);
 }
