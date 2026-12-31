@@ -6678,7 +6678,9 @@ void MainWindowLayoutTest::remoteDesktopAgentAndConnectorGroups() {
     QVERIFY(tree);
     list = tree->findChild<QListWidget*>("agentSessionEntries");
     QVERIFY(list && rowFor(pc) && rowFor("device:mac:mac"));
-    QCOMPARE(list->count(), 5);
+    // Local device and two provider headers, plus two remote device/session pairs.
+    QVERIFY(rowFor("local") && rowFor("host-codex") && rowFor("host-antigravity"));
+    QCOMPARE(list->count(), 7);
     QCOMPARE(rowFor(pc)->data(Qt::UserRole + 5).toInt(), 1);
     QCOMPARE(rowFor("device:mac:mac")->data(Qt::UserRole + 5).toInt(), 1);
     auto* child = list->item(list->row(rowFor(pc)) + 1);
