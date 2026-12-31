@@ -252,6 +252,16 @@ struct MessageComposer: View {
 
                 quoteBar
 
+                // A slow final result must never hold the full-screen gesture UI.
+                if (finishing && !sendsAudio) || conversion != nil {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text("正在转文字…").font(AppTypography.metadata)
+                        Spacer()
+                        Button("取消", action: cancelVoiceLongPress)
+                    }
+                    .accessibilityIdentifier("voice-transcription-pending")
+                }
                 composerInputRow
             }
             .padding(.horizontal, 16)
@@ -269,10 +279,7 @@ struct MessageComposer: View {
         .onAppear { [transcriptionPresentation] in
             transcriptionPresentation.onCancel = cancelVoiceLongPress
             transcriptionPresentation.onEdit = {
-                Task {
-                    await handleVoicePressEnded(translation: .zero, sendsVoiceDirectly: false,
-                                               explicitTarget: .edit)
-                }
+                handleVoicePressEnded(translation: .zero, sendsVoiceDirectly: false, explicitTarget: .edit)
             }
             realtimeSpeechRecognizer.onLiveTextUpdate = {
                 [weak transcriptionPresentation] text, sessionID in
@@ -353,10 +360,8 @@ struct MessageComposer: View {
                             showsTranscriptionHighlight: !sendsAudio, location: drag.location, eventTime: drag.time)
                     },
                     onEnded: { drag in
-                        Task {
-                            await handleVoicePressEnded(translation: drag.translation,
-                                sendsVoiceDirectly: sendsAudio, location: drag.location)
-                        }
+                        handleVoicePressEnded(translation: drag.translation,
+                            sendsVoiceDirectly: sendsAudio, location: drag.location)
                     }
                 )
             } else {
@@ -424,13 +429,7 @@ struct MessageComposer: View {
                     )
                 },
                 onVoiceLongPressEnded: { translation, location in
-                    Task {
-                        await handleVoicePressEnded(
-                            translation: translation,
-                            sendsVoiceDirectly: false,
-                            location: location
-                        )
-                    }
+                    handleVoicePressEnded(translation: translation, sendsVoiceDirectly: false, location: location)
                 },
                 onVoiceLongPressCancelled: cancelVoiceLongPress,
                 allowsEmptySubmit: allowsEmptySubmit,
@@ -560,7 +559,10 @@ struct MessageComposer: View {
                     fields: ["mode": "transcription"].merging(transcriptionPresentation.diagnosticFields) {
                         _, context in context
                     })
-                realtimeStartTask = Task { await startRealtimeTranscription() }
+                realtimeStartTask = Task { @MainActor in
+                    guard holdID == id, isPressingVoice, !Task.isCancelled else { return false }
+                    return await startRealtimeTranscription()
+                }
             } else {
                 let levels = VoiceLevels(eventTime: eventTime)
                 ConversationVoicePlayback.shared.stop()
@@ -597,30 +599,53 @@ struct MessageComposer: View {
     }
 
     /// 录音与实时听写共用一次按住手势，松开时只允许投递给按下时的会话。
-    /// 转写完成后先收起顶层悬浮层，再把文本交给 IM 状态层；失败时保留聊天内容。
+    /// 松手先同步确定目标并收起浮层。网络收尾不参与手势，迟到的结果仍受会话和手势标识约束。
     private func handleVoicePressEnded(
         translation: CGSize,
         sendsVoiceDirectly: Bool,
         location: CGPoint? = nil,
         explicitTarget: VoiceTranscriptionTarget? = nil
-    ) async {
+    ) {
         guard isPressingVoice, let id = holdID else { return }
         ComposerInteraction.note()
-        guard voiceOwner == currentOwner() else { cancelVoiceLongPress(); return }
+        let target = explicitTarget ?? (sendsVoiceDirectly
+            ? recordingTarget(translation, location)
+            : transcriptionTarget(for: translation, location: location))
+        let diagnosticFields = transcriptionPresentation.diagnosticFields
+        let releasedAt = ProcessInfo.processInfo.systemUptime
+        if !sendsVoiceDirectly { transcriptionPresentation.markRelease() }
+        transcriptionPresentation.reset()
         isPressingVoice = false
+        isCancellingVoice = false
+        guard target != .cancel, voiceOwner == currentOwner() else {
+            cancelVoiceLongPress()
+            return
+        }
+        // Do not open the microphone after the finger has already lifted.
+        if !sendsVoiceDirectly && !realtimeSpeechRecognizer.isRecognizing {
+            cancelVoiceLongPress()
+            appState.showTransientError("录音还未就绪，未发送，请重试")
+            return
+        }
         finishing = true
+        Task { @MainActor in
+            guard holdID == id else { return }
+            guard voiceOwner == currentOwner() else { cancelVoiceLongPress(); return }
+            await finishVoicePress(id: id, sendsVoiceDirectly: sendsVoiceDirectly, target: target,
+                                   diagnosticFields: diagnosticFields, releasedAt: releasedAt)
+        }
+    }
+
+    private func finishVoicePress(id: UUID, sendsVoiceDirectly: Bool, target: VoiceTranscriptionTarget,
+                                  diagnosticFields: [String: String], releasedAt: TimeInterval) async {
         defer { if holdID == id || holdID == nil { finishing = false } }
 
         // 直接语音与转写是两条独立链路；直接语音取消不能触发文本发送。
         if sendsVoiceDirectly {
-            let target = recordingTarget(translation, location)
-            isCancellingVoice = false
-            guard target != .cancel, canRecordVoice, voiceRecorder.isRecording else {
+            guard canRecordVoice, voiceRecorder.isRecording else {
                 cancelVoiceLongPress()
                 return
             }
-            if target == .edit { transcriptionPresentation.target = .finishingEdit }
-            else { transcriptionPresentation.reset() }
             guard let recording = await voiceRecorder.stop() else {
                 if holdID == id { cancelVoiceLongPress() }
                 return
@@ -667,55 +692,22 @@ struct MessageComposer: View {
             return
         }
 
-        let diagnosticFields = transcriptionPresentation.diagnosticFields
-        let releasedAt = ProcessInfo.processInfo.systemUptime
-        let releaseTarget = explicitTarget ?? transcriptionTarget(for: translation, location: location)
-        isCancellingVoice = false
-        // 取消立即结束识别并收起浮层；编辑和发送都要等待最终转写回调。
-        if releaseTarget == .cancel {
-            AppDiagnosticLog.shared.record(
-                level: .info,
-                category: "asr",
-                event: "gesture-ended",
-                fields: ["action": "cancel"].merging(diagnosticFields) { _, context in context }
-            )
-            realtimeStartTask?.cancel()
-            realtimeStartTask = nil
-            realtimeSpeechRecognizer.cancel()
-            transcriptionPresentation.reset()
-            return
-        }
-
         // Switching to dictation while typing must preserve the existing
         // draft. Append the transcript for review instead of sending it alone.
-        let shouldEdit = releaseTarget == .edit || !self.text.isEmpty
+        let shouldEdit = target == .edit || !self.text.isEmpty
         AppDiagnosticLog.shared.record(
             level: .info,
             category: "asr",
             event: "gesture-ended",
             fields: ["action": shouldEdit ? "edit" : "send"].merging(diagnosticFields) { _, context in context }
         )
-        transcriptionPresentation.target = shouldEdit ? .finishingEdit : .finishingSend
-        let didStart = await realtimeStartTask?.value ?? realtimeSpeechRecognizer.isRecognizing
-        guard holdID == id else { return }
-        guard voiceOwner == currentOwner() else { cancelVoiceLongPress(); return }
         realtimeStartTask = nil
-        guard didStart, realtimeSpeechRecognizer.isRecognizing else {
-            transcriptionPresentation.reset()
-            return
-        }
+        guard realtimeSpeechRecognizer.isRecognizing else { return }
         do {
             let text = try await realtimeSpeechRecognizer.stop()
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard holdID == id else { return }
             guard voiceOwner == currentOwner() else { cancelVoiceLongPress(); return }
-            // 保留最终文字一小段时间让用户看清，再撤掉独立悬浮层；消息列表不参与该动画。
-            if !text.isEmpty {
-                transcriptionPresentation.showFinalTranscript(text)
-                try? await Task.sleep(for: .milliseconds(240))
-            }
-            guard holdID == id else { return }
-            transcriptionPresentation.reset()
             guard !text.isEmpty else {
                 AppDiagnosticLog.shared.record(level: .info, category: "asr",
                     event: "transcription-empty", fields: diagnosticFields)
@@ -723,7 +715,7 @@ struct MessageComposer: View {
                 return
             }
             guard holdID == id, voiceOwner == currentOwner() else { return }
-            if shouldEdit {
+            if shouldEdit || !self.text.isEmpty {
                 setVoiceMode(false)
                 self.text += (self.text.isEmpty ? "" : " ") + text
                 composerFocusRequestGeneration &+= 1
@@ -886,14 +878,12 @@ final class VoiceTranscriptionOverlayState: ObservableObject {
 
     func show(_ presentation: VoiceTranscriptionPresentation) {
         guard activePresentation !== presentation else { return }
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-            activePresentation = presentation
-        }
+        activePresentation = presentation
     }
 
     func hide(_ presentation: VoiceTranscriptionPresentation) {
         guard activePresentation === presentation else { return }
-        withAnimation(.easeOut(duration: 0.16)) { activePresentation = nil }
+        activePresentation = nil
     }
 }
 
@@ -917,6 +907,19 @@ final class VoiceTranscriptionPresentation: ObservableObject {
     }
     var liveText: String { state.liveText }
     private var firstLoggedSessionID: UInt64?
+    private var overlayStart: TimeInterval?
+    private var overlayRelease: TimeInterval?
+
+    // Time only the overlay lifecycle. Never record audio or transcript content.
+    func markRelease() { overlayRelease = CACurrentMediaTime() }
+
+    func markOverlay(visible: Bool) {
+        guard let start = visible ? overlayStart : overlayRelease else { return }
+        let ms = Int((CACurrentMediaTime() - start) * 1000)
+        AppDiagnosticLog.shared.record(level: .info, category: "asr",
+            event: visible ? "overlay-shown" : "overlay-hidden", fields: ["duration_ms": String(ms)])
+        if visible { overlayStart = nil } else { overlayRelease = nil }
+    }
 
     var onCancel: (() -> Void)?
     var onEdit: (() -> Void)?
@@ -926,6 +929,8 @@ final class VoiceTranscriptionPresentation: ObservableObject {
     /// 在按下输入框时记录手指起点；悬浮层只读取一次，不回写底层页面布局。
     func prepareForNewSession(account: String, peer: String, gestureOrigin: CGPoint? = nil) {
         VoiceTranscriptionOverlayState.shared.hide(self)
+        overlayStart = CACurrentMediaTime()
+        overlayRelease = nil
         self.gestureOrigin = gestureOrigin
         actionFrames = [:]
         diagnosticFields = ["account": account,
@@ -951,12 +956,6 @@ final class VoiceTranscriptionPresentation: ObservableObject {
             )
         }
         state.liveText = text
-    }
-
-    /// 识别结束后显示最终结果；发送前保留短暂可读时间，避免最后一段文字闪退。
-    func showFinalTranscript(_ text: String) {
-        ComposerInteraction.note()
-        if state.liveText != text { state.liveText = text }
     }
 
     func reset() {
@@ -1112,9 +1111,8 @@ struct VoiceTranscriptionHighlightHost: View {
                     onCancel: { presentation.onCancel?() },
                     onEdit: { presentation.onEdit?() }
                 )
-                .transition(.asymmetric(
-                    insertion: .opacity.combined(with: .scale(scale: 0.94)),
-                    removal: .opacity))
+                .onAppear { presentation.markOverlay(visible: true) }
+                .onDisappear { presentation.markOverlay(visible: false) }
                 .onPreferenceChange(VoiceActionFramesKey.self) { presentation.actionFrames = $0 }
             }
         }

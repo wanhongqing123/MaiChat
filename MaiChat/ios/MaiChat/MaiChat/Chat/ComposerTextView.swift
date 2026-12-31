@@ -395,7 +395,8 @@ struct ComposerTextView: UIViewRepresentable {
             target: context.coordinator,
             action: #selector(Coordinator.handleVoiceLongPress(_:))
         )
-        voiceLongPress.minimumPressDuration = 0.35
+        // Keep ordinary taps for editing, but acknowledge a deliberate hold promptly.
+        voiceLongPress.minimumPressDuration = 0.22
         voiceLongPress.allowableMovement = 400
         voiceLongPress.cancelsTouchesInView = true
         voiceLongPress.delegate = context.coordinator
@@ -751,8 +752,8 @@ struct ComposerTextView: UIViewRepresentable {
                 editTapBeganWhileFocused = false
                 parent.onEditMenuDismissed()
                 voiceLongPressOrigin = location
-                gesture.view?.resignFirstResponder()
                 parent.onVoiceLongPressChanged(.zero, location)
+                gesture.view?.resignFirstResponder()
             case .changed:
                 guard let origin = voiceLongPressOrigin else { return }
                 parent.onVoiceLongPressChanged(
