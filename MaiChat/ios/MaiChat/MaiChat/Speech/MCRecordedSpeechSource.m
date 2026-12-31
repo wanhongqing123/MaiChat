@@ -2,6 +2,9 @@
 
 @implementation MCRecordedSpeechSource {
     NSData *_pcm;
+    NSMutableData *_capture;
+    BOOL _accepting;
+    BOOL _useSnapshot;
     NSUInteger _offset;
     BOOL _running;
     NSTimeInterval _started;
@@ -12,12 +15,48 @@
     if (self) _pcm = [pcm copy];
     return self;
 }
++ (instancetype)captureSource { return [[self alloc] initForCapture]; }
+- (instancetype)initForCapture {
+    self = [super init];
+    if (self) {
+        _capture = [NSMutableData data];
+        _pcm = _capture;
+        _accepting = YES;
+    }
+    return self;
+}
+- (BOOL)appendPCM:(NSData *)data {
+    @synchronized(self) {
+        // A late audio tap after release is harmless. Bound the input to
+        // the same 20 minutes as recorded speech, with no file on disk.
+        if (!_accepting) return YES;
+        if (data.length % 2 || data.length > 32000 * 1200 - _pcm.length) return NO;
+        [_capture appendData:data];
+        return YES;
+    }
+}
+- (BOOL)sealCaptureForStreaming:(BOOL)streaming {
+    @synchronized(self) {
+        if (_accepting) {
+            _accepting = NO;
+            // No SDK has pulled a real sample yet. Skip opening a remote
+            // stream just to replay the entire utterance after release.
+            _useSnapshot = !streaming || _offset == 0;
+        }
+        return _useSnapshot;
+    }
+}
+- (NSData *)sealedPCM {
+    @synchronized(self) {
+        return _accepting ? [NSData data] : [_pcm copy];
+    }
+}
 - (NSString *)audioFilePath { return @""; }
 - (BOOL)running { @synchronized(self) { return _running; } }
 - (void)setRunning:(BOOL)running { @synchronized(self) { _running = running; } }
 - (BOOL)recording { return self.running; }
-- (double)durationSeconds { return _pcm.length / 32000.0; }
-- (BOOL)exhausted { @synchronized(self) { return _offset == _pcm.length; } }
+- (double)durationSeconds { @synchronized(self) { return _pcm.length / 32000.0; } }
+- (BOOL)exhausted { @synchronized(self) { return !_accepting && _offset == _pcm.length; } }
 - (void)beginReading { self.running = YES; }
 - (void)beginRealtimeReading {
     @synchronized(self) {
@@ -31,7 +70,7 @@
 // Keep real samples at offset zero until TranscriptionStarted arrives.
 - (NSData *)readNuiFrame:(NSInteger)length {
     @synchronized(self) {
-        if (length <= 0) return nil;
+        if (length <= 0 || _useSnapshot) return nil;
         if (!_started) {
             NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
             if (now < _nextSilence) return nil;
@@ -51,7 +90,8 @@
 
 - (NSData *)readData:(NSInteger)expectLength {
     @synchronized(self) {
-        if (!_running || expectLength <= 0 || _offset >= _pcm.length) return nil;
+        if (!_running || _useSnapshot || expectLength <= 0 || _offset >= _pcm.length) return nil;
+        if (_accepting && _pcm.length - _offset < (NSUInteger)expectLength) return nil;
         // Like the microphone buffer, return no data while the next sample
         // is not due. Do not sleep or call SDK control APIs on a pull thread.
         if (_started > 0 && NSProcessInfo.processInfo.systemUptime - _started < _offset / 32000.0)

@@ -23,6 +23,111 @@ typealias AliyunSpeechEngineFactory = @Sendable (
     MaiChatAliyunASRCredential, @escaping AliyunSpeechEventHandler
 ) throws -> any AliyunSpeechControlling
 
+// Both providers use the same hardware conversion. Install the tap once,
+// independently of STS, provider connections and SDK shutdown callbacks.
+private enum SpeechMicrophone {
+    static func start(append: @escaping @Sendable (Data) -> Bool,
+                      event: @escaping AliyunSpeechEventHandler) throws -> AVAudioEngine {
+        let engine = AVAudioEngine()
+        let input = engine.inputNode
+        let sourceFormat = input.outputFormat(forBus: 0)
+        guard sourceFormat.sampleRate > 0, sourceFormat.channelCount > 0,
+              let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000,
+                                        channels: 1, interleaved: true),
+              let converter = AVAudioConverter(from: sourceFormat, to: target) else {
+            throw SpeechRecognitionError.service("无法创建语音录音格式")
+        }
+        input.installTap(onBus: 0, bufferSize: 1024, format: sourceFormat) { buffer, _ in
+            // 硬件常为 44.1/48kHz Float；显式转换，不能把 AAC 或硬件原始帧当作 NUI PCM。
+            let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * 16_000 / sourceFormat.sampleRate)) + 32
+            guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
+            var supplied = false
+            var conversionError: NSError?
+            let status = converter.convert(to: output, error: &conversionError) { _, state in
+                if supplied { state.pointee = .noDataNow; return nil }
+                supplied = true
+                state.pointee = .haveData
+                return buffer
+            }
+            guard status != .error, conversionError == nil else {
+                event(AliyunSpeechEvent(json: nil, sentenceFinal: false, completed: false,
+                                       error: "语音录音转换失败"))
+                return
+            }
+            guard output.frameLength > 0, let pointer = output.audioBufferList.pointee.mBuffers.mData else { return }
+            if !append(Data(bytes: pointer, count: Int(output.frameLength) * 2)) {
+                event(AliyunSpeechEvent(json: nil, sentenceFinal: false, completed: false,
+                                       error: "录音过长，请分段重试"))
+            }
+        }
+        engine.prepare()
+        do { try engine.start() }
+        catch { engine.inputNode.removeTap(onBus: 0); throw error }
+        return engine
+    }
+}
+
+// Only this worker owns the microphone. It must never queue behind a slow
+// SDK start/stop. The source rejects new samples synchronously on touch-up.
+final class HoldSpeechInput: @unchecked Sendable {
+    private static let worker = RemoteIMAudioWorkQueue()
+    private let cancellation = RemoteIMBackgroundWork.Cancellation()
+    private var engine: AVAudioEngine?
+    let source = MCRecordedSpeechSource.makeCapture()
+    let provider = SpeechRecognitionProvider.selected()
+
+    @MainActor
+    func start(onFailure: @escaping @MainActor @Sendable (String) -> Void) async throws {
+        let session = AVAudioSession.sharedInstance()
+        if session.recordPermission != .granted {
+            let granted = await withCheckedContinuation { permission in
+                session.requestRecordPermission { permission.resume(returning: $0) }
+            }
+            guard granted else { throw SpeechRecognitionError.service("没有麦克风权限") }
+        }
+        try cancellation.check()
+        try Task.checkCancellation()
+        try await withCheckedThrowingContinuation { (result: CheckedContinuation<Void, Error>) in
+            Self.worker.async { [self] in
+                do {
+                    try cancellation.check()
+                    let audio = AVAudioSession.sharedInstance()
+                    try audio.setCategory(.record, mode: .measurement)
+                    try audio.setActive(true)
+                    do {
+                        try cancellation.check()
+                        let source = source
+                        engine = try SpeechMicrophone.start(append: { source.append($0) }) { event in
+                            guard let error = event.error else { return }
+                            Task { @MainActor in onFailure(error) }
+                        }
+                    } catch {
+                        try? audio.setActive(false, options: .notifyOthersOnDeactivation)
+                        throw error
+                    }
+                    result.resume()
+                } catch { result.resume(throwing: error) }
+            }
+        }
+        try cancellation.check()
+        try Task.checkCancellation()
+    }
+
+    @discardableResult
+    func end(streaming: Bool) -> Bool {
+        cancellation.cancel()
+        let useSnapshot = source.seal(streaming: streaming)
+        Self.worker.async { [self] in
+            guard let engine else { return }
+            engine.stop()
+            engine.inputNode.removeTap(onBus: 0)
+            self.engine = nil
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+        return useSnapshot
+    }
+}
+
 /// 若创建期间取消使返回值被工作队列丢弃，仍把 native 资源交回音频线程释放。
 private struct AliyunSpeechCleanup: @unchecked Sendable {
     let nui: NeoNui?
@@ -153,45 +258,10 @@ private final class AliyunSpeechEngine: NSObject, @unchecked Sendable, NeoNuiSdk
     private func startCapture() throws {
         RemoteIMBackgroundWork.audioQueue.assertCurrent()
         guard !closed, !stopping, audioActivated, audioEngine == nil else { return }
-        let engine = AVAudioEngine()
-        let input = engine.inputNode
-        let sourceFormat = input.outputFormat(forBus: 0)
-        guard sourceFormat.sampleRate > 0, sourceFormat.channelCount > 0,
-              let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000,
-                                        channels: 1, interleaved: true),
-              let converter = AVAudioConverter(from: sourceFormat, to: target) else {
-            throw SpeechRecognitionError.service("无法创建阿里云语音录音格式")
-        }
-        let pcm = pcm, event = event
+        let pcm = pcm
         pcm.beginInput()
-        input.installTap(onBus: 0, bufferSize: 1024, format: sourceFormat) { buffer, _ in
-            // 硬件常为 44.1/48kHz Float；显式转换，不能把 AAC 或硬件原始帧当作 NUI PCM。
-            let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * 16_000 / sourceFormat.sampleRate)) + 32
-            guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
-            var supplied = false
-            var conversionError: NSError?
-            let status = converter.convert(to: output, error: &conversionError) { _, state in
-                if supplied { state.pointee = .noDataNow; return nil }
-                supplied = true
-                state.pointee = .haveData
-                return buffer
-            }
-            guard status != .error, conversionError == nil else {
-                event(AliyunSpeechEvent(json: nil, sentenceFinal: false, completed: false,
-                                       error: "阿里云语音录音转换失败"))
-                return
-            }
-            guard output.frameLength > 0, let pointer = output.audioBufferList.pointee.mBuffers.mData else { return }
-            if !pcm.append(Data(bytes: pointer, count: Int(output.frameLength) * 2)) {
-                event(AliyunSpeechEvent(json: nil, sentenceFinal: false, completed: false,
-                                       error: "阿里云语音供音超时，请重试"))
-            }
-        }
-        audioEngine = engine
+        audioEngine = try SpeechMicrophone.start(append: { pcm.append($0) }, event: event)
         tapInstalled = true
-        engine.prepare()
-        do { try engine.start() }
-        catch { stopCapture(); throw error }
     }
 
     private func stopCapture() {

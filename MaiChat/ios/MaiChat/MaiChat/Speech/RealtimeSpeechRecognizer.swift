@@ -108,6 +108,21 @@ final class RealtimeSpeechRecognizer: ObservableObject {
                 tencentCredentialProvider: tencentCredentialProvider, aliyunCredentialProvider: aliyunCredentialProvider)
         }
         #endif
+        return try await transcribePCM(pcm, provider: provider,
+            sentenceCredentialProvider: sentenceCredentialProvider,
+            tencentCredentialProvider: tencentCredentialProvider,
+            aliyunCredentialProvider: aliyunCredentialProvider)
+    }
+
+    // A released hold with no remote reader is already a complete recording.
+    // Reuse the recorded-speech route without opening a second microphone.
+    func transcribePCM(_ pcm: Data, provider: SpeechRecognitionProvider,
+                       sentenceCredentialProvider: @MainActor () async throws -> MaiChatASRCredential,
+                       tencentCredentialProvider: @MainActor () async throws -> MaiChatASRCredential,
+                       aliyunCredentialProvider: @MainActor () async throws -> MaiChatAliyunASRCredential
+    ) async throws -> String {
+        try Task.checkCancellation()
+        let generation = sequence
         let destination: RecordedSpeechRequest.Provider
         switch provider {
         case .aliyun:
@@ -139,6 +154,10 @@ final class RealtimeSpeechRecognizer: ObservableObject {
         try await start(diagnosticFields: ["mode": "recorded"], provider: provider, recording: source,
                         tencentCredentialProvider: tencentCredentialProvider,
                         aliyunCredentialProvider: aliyunCredentialProvider)
+        return try await finishStream(source)
+    }
+
+    func finishStream(_ source: MCRecordedSpeechSource) async throws -> String {
         let current = sequence
         defer {
             source.stop()

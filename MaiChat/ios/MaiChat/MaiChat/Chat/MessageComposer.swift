@@ -234,7 +234,9 @@ struct MessageComposer: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var isPressingVoice = false
     @State private var isCancellingVoice = false
-    @State private var realtimeStartTask: Task<Bool, Never>?
+    @State private var realtimeStartTask: Task<Void, Never>?
+    @State private var speechInput: HoldSpeechInput?
+    @State private var speechFinish: Task<Void, Never>?
     @State private var composerEditingController = ComposerTextEditingController()
     @State private var composerEditMenuState: ComposerEditMenuState?
 
@@ -559,9 +561,17 @@ struct MessageComposer: View {
                     fields: ["mode": "transcription"].merging(transcriptionPresentation.diagnosticFields) {
                         _, context in context
                     })
+                let input: HoldSpeechInput?
+                #if DEBUG && targetEnvironment(simulator)
+                input = StudioContactUITest.enabled ? nil : HoldSpeechInput()
+                #else
+                input = HoldSpeechInput()
+                #endif
+                speechInput = input
+                let fields = transcriptionPresentation.diagnosticFields
                 realtimeStartTask = Task { @MainActor in
-                    guard holdID == id, isPressingVoice, !Task.isCancelled else { return false }
-                    return await startRealtimeTranscription()
+                    guard holdID == id, isPressingVoice, !Task.isCancelled else { return }
+                    await startRealtimeTranscription(id: id, input: input, diagnosticFields: fields)
                 }
             } else {
                 let levels = VoiceLevels(eventTime: eventTime)
@@ -621,24 +631,41 @@ struct MessageComposer: View {
             cancelVoiceLongPress()
             return
         }
-        // Do not open the microphone after the finger has already lifted.
-        if !sendsVoiceDirectly && !realtimeSpeechRecognizer.isRecognizing {
+        // Seal the microphone on the release callback, even while the SDK
+        // is waiting for credentials. Only one route may deliver this hold.
+        let input = speechInput
+        let snapshot = input?.end(streaming: realtimeSpeechRecognizer.isRecognizing) ?? false
+        speechInput = nil
+        if snapshot {
+            realtimeStartTask?.cancel()
+            realtimeSpeechRecognizer.cancel()
+        }
+        realtimeStartTask = nil
+        if let input, input.source.durationSeconds == 0 {
             cancelVoiceLongPress()
-            appState.showTransientError("录音还未就绪，未发送，请重试")
+            AppDiagnosticLog.shared.record(level: .info, category: "asr", event: "released-before-first-frame")
+            appState.showTransientError("按住时间太短，请按住说完后再松手")
             return
         }
         finishing = true
-        Task { @MainActor in
+        speechFinish = Task { @MainActor in
             guard holdID == id else { return }
             guard voiceOwner == currentOwner() else { cancelVoiceLongPress(); return }
             await finishVoicePress(id: id, sendsVoiceDirectly: sendsVoiceDirectly, target: target,
-                                   diagnosticFields: diagnosticFields, releasedAt: releasedAt)
+                                   diagnosticFields: diagnosticFields, releasedAt: releasedAt,
+                                   input: input, snapshot: snapshot)
         }
     }
 
     private func finishVoicePress(id: UUID, sendsVoiceDirectly: Bool, target: VoiceTranscriptionTarget,
-                                  diagnosticFields: [String: String], releasedAt: TimeInterval) async {
-        defer { if holdID == id || holdID == nil { finishing = false } }
+                                  diagnosticFields: [String: String], releasedAt: TimeInterval,
+                                  input: HoldSpeechInput?, snapshot: Bool) async {
+        defer {
+            if holdID == id || holdID == nil {
+                finishing = false
+                speechFinish = nil
+            }
+        }
 
         // 直接语音与转写是两条独立链路；直接语音取消不能触发文本发送。
         if sendsVoiceDirectly {
@@ -701,11 +728,26 @@ struct MessageComposer: View {
             event: "gesture-ended",
             fields: ["action": shouldEdit ? "edit" : "send"].merging(diagnosticFields) { _, context in context }
         )
-        realtimeStartTask = nil
-        guard realtimeSpeechRecognizer.isRecognizing else { return }
         do {
-            let text = try await realtimeSpeechRecognizer.stop()
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let result: String
+            if let input {
+                AppDiagnosticLog.shared.record(level: .info, category: "asr", event: "hold-audio-sealed",
+                    fields: ["mode": snapshot ? "recorded" : "stream",
+                             "duration_ms": String(Int(input.source.durationSeconds * 1000))])
+                if snapshot {
+                    let pcm = try await RemoteIMBackgroundWork.file { input.source.sealedPCM }
+                    guard holdID == id, voiceOwner == currentOwner(), !Task.isCancelled else { return }
+                    result = try await realtimeSpeechRecognizer.transcribePCM(pcm, provider: input.provider,
+                        sentenceCredentialProvider: { try await appState.asrCredential(sentence: true) },
+                        tencentCredentialProvider: { try await appState.asrCredential() },
+                        aliyunCredentialProvider: { try await appState.aliyunASRCredential() })
+                } else {
+                    result = try await realtimeSpeechRecognizer.finishStream(input.source)
+                }
+            } else {
+                result = try await realtimeSpeechRecognizer.stop()
+            }
+            let text = result.trimmingCharacters(in: .whitespacesAndNewlines)
             guard holdID == id else { return }
             guard voiceOwner == currentOwner() else { cancelVoiceLongPress(); return }
             guard !text.isEmpty else {
@@ -715,7 +757,13 @@ struct MessageComposer: View {
                 return
             }
             guard holdID == id, voiceOwner == currentOwner() else { return }
-            if shouldEdit || !self.text.isEmpty {
+            // Release the progress control before handing the message off
+            // to the transport. A new gesture must not cancel a sent message.
+            let edit = shouldEdit || !self.text.isEmpty
+            finishing = false
+            speechFinish = nil
+            holdID = nil
+            if edit {
                 setVoiceMode(false)
                 self.text += (self.text.isEmpty ? "" : " ") + text
                 composerFocusRequestGeneration &+= 1
@@ -728,7 +776,7 @@ struct MessageComposer: View {
                 event: "transcription-applied",
                 fields: [
                     "duration_ms": String(Int((ProcessInfo.processInfo.systemUptime - releasedAt) * 1000)),
-                    "action": shouldEdit ? "edit" : "send",
+                    "action": edit ? "edit" : "send",
                     "characters": String(text.count),
                 ].merging(diagnosticFields) { _, context in context }
             )
@@ -749,6 +797,10 @@ struct MessageComposer: View {
         if holdID != nil { ComposerInteraction.note() }
         holdID = nil
         finishing = false
+        speechInput?.end(streaming: false)
+        speechInput = nil
+        speechFinish?.cancel()
+        speechFinish = nil
         conversion?.cancel(); conversion = nil
         recordingStart?.cancel(); recordingStart = nil
         voiceRecorder.cancel()
@@ -766,35 +818,35 @@ struct MessageComposer: View {
             editFrame: transcriptionPresentation.actionFrames[.edit])
     }
 
-    private func startRealtimeTranscription() async -> Bool {
-        let diagnosticFields = transcriptionPresentation.diagnosticFields
+    private func startRealtimeTranscription(id: UUID, input: HoldSpeechInput?,
+                                            diagnosticFields: [String: String]) async {
+        do {
+            try await input?.start { message in
+                guard holdID == id, isPressingVoice else { return }
+                cancelVoiceLongPress()
+                appState.showTransientError(message)
+            }
+        } catch {
+            guard holdID == id, isPressingVoice, !Task.isCancelled else { return }
+            cancelVoiceLongPress()
+            appState.showTransientError(error.localizedDescription)
+            return
+        }
+        guard holdID == id, isPressingVoice, !Task.isCancelled else { return }
+        AppDiagnosticLog.shared.record(level: .info, category: "asr", event: "local-capture-ready")
         do {
             try await realtimeSpeechRecognizer.start(
-                diagnosticFields: diagnosticFields,
+                diagnosticFields: diagnosticFields, provider: input?.provider ?? .selected(),
+                recording: input?.source,
                 tencentCredentialProvider: { try await appState.asrCredential() },
                 aliyunCredentialProvider: { try await appState.aliyunASRCredential() }
             )
-            guard !Task.isCancelled else { return false }
-            return true
-        } catch is CancellationError {
-            // 手势取消已同步关闭本轮会话；旧凭据请求迟到时不能再次取消新一轮识别。
-            return false
         } catch {
-            guard !Task.isCancelled else { return false }
-            transcriptionPresentation.reset()
-            isPressingVoice = false
-            isCancellingVoice = false
-            appState.errorMessage = error.localizedDescription
-            AppDiagnosticLog.shared.record(
-                level: .warning,
-                category: "asr",
-                event: "session-start-failed",
-                fields: [
-                    "error_domain": (error as NSError).domain,
-                    "code": String((error as NSError).code),
-                ].merging(diagnosticFields) { _, context in context }
-            )
-            return false
+            // A slow or unavailable live service must not close the local
+            // microphone. On release use the recorded-speech route instead.
+            guard holdID == id, isPressingVoice, !Task.isCancelled else { return }
+            AppDiagnosticLog.shared.record(level: .warning, category: "asr",
+                event: "live-start-unavailable", fields: ["code": String((error as NSError).code)])
         }
     }
 
