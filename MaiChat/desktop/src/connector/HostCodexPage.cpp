@@ -329,6 +329,7 @@ void HostCodexPage::projectCatalog() {
             const auto id = QString::fromStdString(rows[i].id);
             auto indicator = sessionIndicator(google_->status(id));
             indicator.group = "host-antigravity";
+            if (google_->canShare(id)) indicator.sharing = google_->sharing(id);
             indicators.insert(id, indicator);
         }
     }
@@ -554,10 +555,10 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
     pages->addWidget(welcome);
     pages->setCurrentWidget(welcome);
     auto* google = google_ = new AntigravityPanel(account, pages, localHost);
-    pages->addWidget(google);
+    connect(tree_, &AgentSessionList::connectorSharingRequested, google, &AntigravityPanel::setSharing);
     sidebar->hide();
     refreshSidebar_ = [=] {
-        sidebar->setVisible(connection->ready() || google->hasRows() || hasRemoteDevices_ || hasRemoteRows_);
+        sidebar->setVisible(connection->ready() || google->connected() || google->hasRows() || hasRemoteDevices_ || hasRemoteRows_);
         const bool ready = connection->ready();
         const bool online = google->connected();
         codexCard.showConnection(Mark::Codex, ready);
@@ -568,8 +569,10 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
         }
         start->setAccessibleDescription(ready ? QString() : description);
         start->setToolTip(ready ? QString() : description);
-        googleButton->setText(online ? tr("＋ 新建会话") : tr("连接"));
-        googleButton->setAccessibleName(online ? tr("新建 Google Antigravity 会话") : tr("连接 Google Antigravity"));
+        googleButton->setText(google->actionTitle());
+        googleButton->setAccessibleName(googleButton->text() + " · Google Antigravity");
+        googleCard.menu->setVisible(!google->working());
+        googlePlus->setEnabled(!google->working());
         home->setAccessibleDescription(codexCard.logo->toolTip() + "，" + googleCard.logo->toolTip());
     };
     refreshSidebar_();
@@ -580,12 +583,14 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
     google->notice = showNotice;
     google->catalogChanged = [this] { projectCatalog(); refreshSidebar_(); };
     google->selected = [tree = tree_, notice](const QString& id) { tree->setCurrentCodex(id); notice->hide(); };
-    google->back = [=] { pages->setCurrentWidget(welcome); };
+    google->back = [=] {
+        tree_->setCurrent({});
+        pages->setCurrentWidget(welcome);
+    };
     connect(googleButton, &QPushButton::clicked, this, [=] {
         if (account.isEmpty()) return showStatus(tr("请先登录 MaiChat"));
         notice->hide();
-        tree_->setCurrent({});
-        google->configure();
+        google->activate();
     });
     if (google->hasRows()) google->catalogChanged();
     const auto showLocal = [=] {
@@ -740,10 +745,21 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
         connection->disconnectHost();
         resetAction();
     });
-    connect(googleCard.menu, &QPushButton::clicked, this,[=] {
+    connect(googleCard.menu, &QPushButton::clicked, this, [=] {
         const QPointer<HostCodexPage> owner(this);
-        if (disconnectRequested(googleCard.menu, tr("断开 Google Antigravity 连接")) && owner)
-            google->disconnectSessions();
+        ActionPopup popup(googleCard.menu);
+        MessageContextMenu::applyStyle(popup);
+        const bool online = google->connected();
+        auto* action = popup.addAction(online ? tr("断开 Google Antigravity 连接") : tr("选择已有安装…"));
+        auto* terms = popup.addAction(tr("Google 服务条款"));
+        const auto* choice = popup.exec(googleCard.menu->mapToGlobal(QPoint(0, googleCard.menu->height())));
+        if (!owner || !choice) return;
+        if (choice == terms) QDesktopServices::openUrl(QUrl("https://antigravity.google/terms/"));
+        else if (choice == action && online == google->connected()) {
+            notice->hide();
+            if (online) google->disconnectSessions();
+            else google->browse();
+        }
     });
     connect(connection, &HostCodexConnection::connectedChanged, this, [=](bool ready, const QString& reason) {
         revokeShares();
@@ -897,7 +913,10 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
         notice->hide();
         pages->setCurrentWidget(welcome);
     });
-    connect(googlePlus, &QPushButton::clicked, googleButton, &QPushButton::click);
+    connect(googlePlus, &QPushButton::clicked, this, [=] {
+        if (!google->connected()) home->click();
+        googleButton->click();
+    });
     connect(codexPlus, &QPushButton::clicked, this,[=] {
         if (!connection->ready()) home->click();
         if (!connection->awaitingLogin()) start->click();

@@ -11,6 +11,7 @@
 #include <QStringList>
 #include <QWidget>
 #include <memory>
+#include <optional>
 #include "MaiConversationProtocol.h"
 
 class AgentController;
@@ -48,7 +49,13 @@ public:
     void setRemoteSessions(const QJsonArray& sessions);
     void setRemoteDevices(const QJsonArray& devices);
     // Ordinary backend catalog values; no native JSON/store/credentials enter this list.
-    struct Indicator { QIcon icon; QString description; QString group; };
+    struct Indicator {
+        QIcon icon;
+        QString description;
+        QString group;
+        // No sharing action for closed rows or providers that manage it separately.
+        std::optional<bool> sharing;
+    };
     // Only the connector page supplies groups. The Creator and remote
     // device trees retain their own buttons and flat session ordering.
     QWidget* connectorToolbar() const;
@@ -71,6 +78,7 @@ signals:
     void remoteSelected(const QJsonObject& session);
     void deleteSessionRequested(const QString& sessionId);
     void remoteCreateRequested(const QJsonObject& device);
+    void connectorSharingRequested(const QString& thread, bool enabled);
     void connectorDeleteRequested(const QString& thread);
     void connectorRenameRequested(const QString& thread, const QJsonObject& remote);
     void remoteEditRequested(const QJsonObject& session, bool workspace);

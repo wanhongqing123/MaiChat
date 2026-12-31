@@ -557,11 +557,14 @@ void AgentSessionList::showSessionMenu(const QPoint& position) {
         ActionPopup popup(this);
         MessageContextMenu::applyStyle(popup);
         auto* rename = popup.addAction(tr("重命名对话"));
+        const auto sharing = runtime_->indicators.value(thread).sharing;
+        auto* share = sharing ? popup.addAction(*sharing ? tr("停止共享此会话") : tr("允许我的其他设备访问此会话")) : nullptr;
         // A remote room is not a local CLI thread. Never offer deletion there.
         auto* remove = thread.isEmpty() ? nullptr : popup.addAction(thread.startsWith("agy:") ? tr("移除会话") : tr("删除对话"));
         const auto* chosen = popup.exec(global);
         if (!guard || !chosen) return;
         if (chosen == rename) emit connectorRenameRequested(thread, remote);
+        else if (chosen == share && sharing) emit connectorSharingRequested(thread, !*sharing);
         else if (chosen == remove) emit connectorDeleteRequested(thread);
         return;
     }

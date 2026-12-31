@@ -8,17 +8,12 @@
 #include <QJsonArray>
 
 class ConversationSourceView;
-class QLineEdit;
-class QLabel;
-class QCheckBox;
-class QProgressBar;
 class DesktopSessionSyncCoordinator;
-class QPushButton;
 struct MaiDownloadCancel;
 
 // Provider-local UI state and account-scoped catalog. Only IDs explicitly
 // created here are eligible for restore, never all sessions on the computer.
-class AntigravityPanel final : public QWidget {
+class AntigravityPanel final : public QObject {
 public:
     AntigravityPanel(const QString& account, QStackedWidget* pages, ConversationMessageView::HostBinder binder);
     ~AntigravityPanel() override;
@@ -26,7 +21,15 @@ public:
     std::function<void(QString)> selected;
     std::function<void(QString)> notice;
     void setSync(DesktopSessionSyncCoordinator* sync);
-    void configure(const QString& key = {});
+    // The card handles install, login and creation without a setup page.
+    void activate();
+    void browse();
+    bool installed() const;
+    bool working() const { return auth_ || cancel_ || opening_; }
+    QString actionTitle() const;
+    bool canShare(const QString& key) const;
+    bool sharing(const QString& key) const { return rooms_.contains(key); }
+    void setSharing(const QString& key, bool enabled);
     void select(const QString& key);
     void rename(const QString& key);
     void forget(const QString& key);
@@ -37,15 +40,17 @@ public:
     bool hasRows() const { return !catalog_.isEmpty(); }
     void appendRows(std::vector<MaiConversationSessionInfo>& rows) const;
 private:
+    enum class Auth { Check, Login, Verify };
+    void authenticate(Auth step);
     void render(const QString& error = {});
     void download();
-    void launch();
+    void launch(const QString& directory, const QString& key = {});
     void cancel();
     void updateShares();
     void save();
     void release(const QString& key);
     bool anyBusy() const;
-    QString account_, key_, program_, store_;
+    QString account_, program_, store_;
     QStackedWidget* pages_;
     ConversationMessageView::HostBinder binder_;
     QJsonArray catalog_;
@@ -53,13 +58,10 @@ private:
     QHash<QString, ConversationSourceView*> views_;
     std::shared_ptr<AntigravitySession> opening_;
     std::shared_ptr<MaiDownloadCancel> cancel_;
-    QCheckBox* share_;
-    QProgressBar* progress_;
+    QProcess* auth_ = nullptr;
+    bool signedIn_ = false;
+    bool loggingIn_ = false;
     QPointer<DesktopSessionSyncCoordinator> sync_;
     QHash<QString, std::shared_ptr<MaiConversationSession>> channels_;
     QHash<QString, QString> rooms_;
-    QLineEdit *directory_, *title_;
-    QLabel *status_, *path_;
-    QPushButton *install_, *browse_, *choose_, *connect_, *disconnect_, *cancelButton_;
-    bool login_ = false;
 };

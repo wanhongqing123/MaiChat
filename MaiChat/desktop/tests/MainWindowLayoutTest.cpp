@@ -5269,36 +5269,25 @@ void MainWindowLayoutTest::antigravitySetup() {
     sync.connectionReady();
     auto* google = window.findChild<QPushButton*>("antigravityConnect");
     QVERIFY(google && google->isVisible());
-    google->click();
-    auto* install = window.findChild<QPushButton*>("antigravityInstall");
-    auto* start = window.findChild<QPushButton*>("antigravityStart");
-    auto* back = window.findChild<QPushButton*>("antigravityBack");
-    QVERIFY(install && start && back);
+    QVERIFY(!window.findChild<QLineEdit*>("antigravityWorkspace"));
+    QVERIFY(!window.findChild<QLineEdit*>("antigravityName"));
+    QVERIFY(!window.findChild<QPushButton*>("antigravityStart"));
     const auto capture = qEnvironmentVariable("MAICHAT_AGY_SHOTS");
     if (qEnvironmentVariableIsSet("MAICHAT_TEST_AGY_DOWNLOAD")) QVERIFY(AntigravityInstall::locate().isEmpty());
     if (AntigravityInstall::locate().isEmpty() && !AntigravityInstall::managed().isEmpty()) {
-        QVERIFY(install->isVisible());
-        QVERIFY(!start->isVisible());
+        QCOMPARE(google->text(),QString("下载安装"));
         if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/download.png"));
-        // Explicit opt-in only. This path uses a disposable application-data
-        // directory and stops before login or any paid inference.
         if (qEnvironmentVariableIsSet("MAICHAT_TEST_AGY_DOWNLOAD")) {
             const auto root = qEnvironmentVariable("MAICHAT_TEST_AGY_DOWNLOAD");
             QVERIFY(!root.isEmpty() && AntigravityInstall::managed().startsWith(root+"/"));
-            install->click();
-            QTRY_VERIFY_WITH_TIMEOUT(start->isVisible() || install->isVisible(),600000);
-            QVERIFY2(start->isVisible(),qPrintable(window.findChild<QLabel*>("antigravityStatus")->text()));
+            google->click();
+            QCOMPARE(google->text(),QString("取消下载"));
+            QTRY_COMPARE_WITH_TIMEOUT(google->text(),QString("连接"),600000);
             QVERIFY(QFileInfo(AntigravityInstall::managed()).isExecutable());
-            window.findChild<QLineEdit*>("antigravityWorkspace")->setText(dir);
-            start->click();
-            QTRY_COMPARE_WITH_TIMEOUT(start->text(),QStringLiteral("使用 Google 登录"),35000);
             if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/installed.png"));
-            back->click();
             return;
         }
     }
-    back->click();
-    QVERIFY(google->isVisible());
 #ifdef Q_OS_WIN
     const auto binary = dir + "/agy.exe";
 #else
@@ -5327,27 +5316,68 @@ void MainWindowLayoutTest::antigravitySetup() {
     if (real.isEmpty()) QVERIFY(!AntigravityInstall::verified(binary));
     if (AntigravityInstall::locate() != binary) QSKIP("User has a preferred installation");
     qputenv("PATH",dir.toUtf8()+QDir::listSeparator().toLatin1()+previous);
-    google->click();
-    QVERIFY(start->isVisible() && !install->isVisible());
-    auto* path = window.findChild<QLineEdit*>("antigravityWorkspace");
-    path->setText(dir);
-    window.findChild<QLineEdit*>("antigravityName")->setText("Google test");
-    if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/found.png"));
-    if (real.isEmpty()) {
-        auto* sharing = window.findChild<QCheckBox*>("antigravityShare");
-        QVERIFY(sharing && !sharing->isChecked());
-        sharing->click();
-    }
-    start->click();
     if (!real.isEmpty()) {
-        QTRY_COMPARE_WITH_TIMEOUT(start->text(),QStringLiteral("使用 Google 登录"),35000);
-        if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/login.png"));
-        back->click();
-        // Windows can release the CLI image just after the process handle.
+        // Stop before any external browser or account interaction.
+        QProcess status;
+        status.setStandardOutputFile(QProcess::nullDevice());
+        status.setStandardErrorFile(QProcess::nullDevice());
+        status.start(binary, {"login", "--status"});
+        QVERIFY(status.waitForFinished(30000));
+        QCOMPARE(status.exitStatus(), QProcess::NormalExit);
+        QVERIFY(status.exitCode() == 0 || status.exitCode() == 1);
         QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(binary) || QFile::remove(binary),5000);
         return;
     }
     auto* panel = window.findChild<QWidget*>("hostCodexPage");
+    auto* googleMark = panel->findChild<QLabel*>("antigravityMark");
+    auto* list = panel->findChild<QListWidget*>("agentSessionEntries");
+    auto* googlePlus = panel->findChild<QPushButton*>("connectorAddGoogle");
+    QVERIFY(googleMark && list && googlePlus);
+    const bool nativeDisabled = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    const auto cleanup = qScopeGuard([&] {
+        QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, nativeDisabled);
+        qunsetenv("MAICHAT_AGY_AUTH_FIXTURE");
+        qunsetenv("MAICHAT_AGY_LOGIN_RESULT");
+    });
+    qputenv("MAICHAT_AGY_AUTH_FIXTURE",dir.toUtf8());
+    qputenv("MAICHAT_AGY_LOGIN_RESULT","wait");
+    google->click();
+    QTRY_COMPARE(google->text(),QString("取消登录"));
+    QVERIFY(google->isVisible());
+    if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/login.png"));
+    google->click();
+    QCOMPARE(google->text(),QString("连接"));
+    QVERIFY(!googleMark->property("online").toBool());
+    qputenv("MAICHAT_AGY_LOGIN_RESULT","fail");
+    google->click();
+    QTRY_COMPARE(google->text(),QString("连接"));
+    QVERIFY(panel->findChild<QLabel*>("hostCodexNotice")->isVisible());
+    QVERIFY(!googleMark->property("online").toBool());
+    qputenv("MAICHAT_AGY_LOGIN_RESULT","ok");
+    google->click();
+    QTRY_VERIFY(googleMark->property("online").toBool());
+    QTRY_COMPARE(list->count(),3);
+    QVERIFY(!panel->findChild<ConversationSourceView*>());
+    if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/found.png"));
+    chooseDisconnect(panel, "antigravityDisconnectMenu");
+    qputenv("MAICHAT_AGY_LOGIN_RESULT","fail");
+    google->click(); // Already signed in, launching login again would fail.
+    QTRY_VERIFY(googleMark->property("online").toBool());
+    QVERIFY(QDir(dir).mkdir("Google test"));
+    const auto pick = [&](bool accept) {
+        QTimer::singleShot(0, &window, [&, accept] {
+            auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            if (!accept) return dialog->reject();
+            dialog->setDirectory(dir + "/Google test");
+            static_cast<QDialog*>(dialog)->accept();
+        });
+        QTest::mouseClick(accept ? googlePlus : google,Qt::LeftButton);
+    };
+    pick(false);
+    QCOMPARE(list->count(),3);
+    pick(true);
     QTRY_VERIFY(panel->findChild<ConversationSourceView*>());
     auto* view = panel->findChild<ConversationSourceView*>();
     auto* editor = view->findChild<ComposerTextEdit*>("conversationSourceComposer");
@@ -5360,17 +5390,25 @@ void MainWindowLayoutTest::antigravitySetup() {
     QTRY_VERIFY(send->isVisible());
     QTest::qWait(250);
     if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/chat.png"));
+    QVERIFY(published.isEmpty());
+    QTRY_COMPARE(list->count(),4);
+    QCOMPARE(list->item(3)->text(),QString("Google test"));
+    QTimer::singleShot(60, panel, [] {
+        auto* popup = QApplication::activePopupWidget();
+        if (!popup) return;
+        for (auto* button : popup->findChildren<QToolButton*>())
+            if (button->text().contains("允许我的其他设备")) return button->click();
+        popup->close();
+    });
+    list->viewport()->customContextMenuRequested(list->visualItemRect(list->item(3)).center());
     QTRY_COMPARE(published.size(),1);
     QVERIFY(published.first().toObject()["title"].toString().contains("Google"));
     const auto room = published.first().toObject()["id"].toString();
     QVERIFY(room.startsWith("hcx_") && sync.isShared(room));
     auto* home = panel->findChild<QPushButton*>("connectorHome");
     auto* codexPlus = panel->findChild<QPushButton*>("connectorAddCodex");
-    auto* googlePlus = panel->findChild<QPushButton*>("connectorAddGoogle");
-    auto* list = panel->findChild<QListWidget*>("agentSessionEntries");
     auto* mark = panel->findChild<QLabel*>("hostCodexMark");
-    auto* googleMark = panel->findChild<QLabel*>("antigravityMark");
-    QVERIFY(home && codexPlus && googlePlus && list && mark && googleMark);
+    QVERIFY(home && codexPlus && mark);
     const auto click = [list](int index) {
         QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(index)).center());
     };
@@ -5420,18 +5458,13 @@ void MainWindowLayoutTest::antigravitySetup() {
     QVERIFY(googleMark->property("online").toBool() && sync.isShared(room));
     QCOMPARE(editor->toPlainText(), QString("Google draft"));
     editor->clear();
-    googlePlus->click();
-    auto* disconnectButton = panel->findChild<QPushButton*>("antigravityDisconnect");
-    QVERIFY(disconnectButton && disconnectButton->isVisible());
-    disconnectButton->click();
+    chooseDisconnect(panel, "antigravityDisconnectMenu");
     QTRY_VERIFY(!sync.isShared(room));
     QVERIFY(!googleMark->property("online").toBool());
     QCOMPARE(mark->property("online").toBool(),dual);
     click(list->count()-1);
-    QTRY_VERIFY(start->isVisible());
-    QVERIFY(!panel->findChild<QCheckBox*>("antigravityShare")->isChecked());
-    start->click();
-    QTRY_VERIFY(googleMark->property("online").toBool() && !start->isVisible());
+    QTRY_VERIFY(googleMark->property("online").toBool() && !google->isVisible());
+    QVERIFY(!sync.isShared(room));
     QTest::qWait(250);
     if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/restored.png"));
     if (dual) {
@@ -5441,7 +5474,7 @@ void MainWindowLayoutTest::antigravitySetup() {
         QVERIFY(googleMark->property("online").toBool());
         QTRY_COMPARE(list->count(),4);
         click(3);
-        QTRY_VERIFY(!google->isVisible() && !start->isVisible());
+        QTRY_VERIFY(!google->isVisible());
         home->click();
         chooseDisconnect(panel, "antigravityDisconnectMenu");
         QTRY_VERIFY(!googleMark->property("online").toBool());
@@ -13009,6 +13042,18 @@ void MainWindowLayoutTest::attachmentTimestampsStayInsideAndLocalVideoRepairsAnO
 
 int main(int argc, char* argv[]) {
     if (argc == 3 && std::string(argv[1]) == "acp") return acpFixture();
+    // Simulate only the documented CLI exit codes. No browser or account.
+    if (argc >= 2 && std::string(argv[1]) == "login") {
+        const auto dir = qEnvironmentVariable("MAICHAT_AGY_AUTH_FIXTURE");
+        if (dir.isEmpty()) return 2;
+        if (argc == 3 && std::string(argv[2]) == "--status")
+            return QFile::exists(dir + "/signed-in") ? 0 : 1;
+        if (argc != 2) return 2;
+        const auto mode = qgetenv("MAICHAT_AGY_LOGIN_RESULT");
+        if (mode == "wait") QThread::sleep(15);
+        if (mode == "ok") return QFile(dir + "/signed-in").open(QIODevice::WriteOnly) ? 0 : 2;
+        return 1;
+    }
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     QApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
     QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
