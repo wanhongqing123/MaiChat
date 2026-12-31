@@ -909,24 +909,6 @@ struct AIAssistantView: View {
         }
     }
 
-    // Match desktop CreatorSurface origins. The 16 pt glyph and 8 pt gap
-    // use the original leading inset, keeping room for titles and badges.
-    private func sessionOriginIcon(slot: String, selected: Bool, online: Bool) -> some View {
-        let symbol: String
-        switch slot {
-        case "": symbol = selected ? "message.fill" : "message"
-        case "ios_phone", "android_phone": symbol = "smartphone"
-        case "tablet": symbol = "ipad"
-        default: symbol = "desktopcomputer"
-        }
-        let idle = slot.isEmpty ? AppAppearance.secondary : Color.teal
-        return Image(systemName: symbol)
-            .font(AppTypography.symbol(size: 16, weight: selected ? .semibold : .regular))
-            .foregroundStyle(online ? (selected ? AppAppearance.accent : idle) : AppAppearance.secondary)
-            .frame(width: 16)
-            .accessibilityHidden(true)
-    }
-
     private func emptyDraftRow() -> some View {
         Button {
             guard !sessionActionsBlocked else { return }
@@ -964,7 +946,7 @@ struct AIAssistantView: View {
             } label: {
                 HStack(spacing: 8) {
                     // 会话名称属于普通主文字，和正文共用所选家族及基准字号。
-                    sessionOriginIcon(slot: "", selected: selected, online: true)
+                    SessionOriginIcon(slot: "", selected: selected, online: true)
                     AppText(session.displayTitle)
                         .font(AppTypography.conversationTitle)
                         .lineLimit(1)
@@ -1015,7 +997,7 @@ struct AIAssistantView: View {
             } label: {
                 HStack(spacing: 8) {
                     // 会话名称属于普通主文字，和正文共用所选家族及基准字号。
-                    sessionOriginIcon(slot: session.deviceSlot, selected: selected, online: session.online)
+                    SessionOriginIcon(slot: session.deviceSlot, selected: selected, online: session.online)
                     AppText(session.drawerTitle)
                         .font(selected ? AppTypography.emphasizedBody : AppTypography.conversationTitle)
                         .lineLimit(1)
@@ -1176,6 +1158,95 @@ struct AIAssistantView: View {
                 .overlay(alignment: .bottom) { RemoteIMBarSeparator() }
             }
         .background(AppAppearance.page, ignoresSafeAreaEdges: [])
+    }
+}
+
+// Follow CreatorSurface's device slots in a fixed 16 pt box. Draw both
+// states from identical paths so selection never reflows a title or badge.
+private struct SessionOriginIcon: View {
+    let slot: String
+    let selected: Bool
+    let online: Bool
+
+    private struct Glyph {
+        var outline = Path()
+        var detail = Path()
+        var base = Path()
+    }
+
+    private static let bubble: Glyph = {
+        var glyph = Glyph()
+        var path = Path()
+        path.move(to: CGPoint(x: 5.6, y: 12.5))
+        path.addLine(to: CGPoint(x: 2.3, y: 14.25))
+        path.addLine(to: CGPoint(x: 3.1, y: 11.15))
+        path.addCurve(to: CGPoint(x: 1.25, y: 7.1), control1: CGPoint(x: 1.9, y: 10.1),
+                      control2: CGPoint(x: 1.25, y: 8.9))
+        path.addCurve(to: CGPoint(x: 8, y: 1.5), control1: CGPoint(x: 1.25, y: 3.7),
+                      control2: CGPoint(x: 4.1, y: 1.5))
+        path.addCurve(to: CGPoint(x: 14.75, y: 7.1), control1: CGPoint(x: 11.9, y: 1.5),
+                      control2: CGPoint(x: 14.75, y: 3.7))
+        path.addCurve(to: CGPoint(x: 5.6, y: 12.5), control1: CGPoint(x: 14.75, y: 11.2),
+                      control2: CGPoint(x: 10.5, y: 13.65))
+        path.closeSubpath()
+        glyph.outline = path
+        glyph.detail.move(to: CGPoint(x: 5.1, y: 5.8))
+        glyph.detail.addLine(to: CGPoint(x: 10.9, y: 5.8))
+        glyph.detail.move(to: CGPoint(x: 5.1, y: 8.65))
+        glyph.detail.addLine(to: CGPoint(x: 8.8, y: 8.65))
+        return glyph
+    }()
+
+    private static let laptop: Glyph = {
+        var glyph = Glyph()
+        glyph.outline.addRoundedRect(in: CGRect(x: 2.25, y: 2.5, width: 11.5, height: 8.6),
+                                     cornerSize: CGSize(width: 1.6, height: 1.6))
+        glyph.base.move(to: CGPoint(x: 1, y: 13.3))
+        glyph.base.addLine(to: CGPoint(x: 15, y: 13.3))
+        return glyph
+    }()
+
+    private static func handheld(width: CGFloat) -> Glyph {
+        var glyph = Glyph()
+        glyph.outline.addRoundedRect(in: CGRect(x: 8 - width / 2, y: 1, width: width, height: 14),
+                                     cornerSize: CGSize(width: 2.1, height: 2.1))
+        glyph.detail.move(to: CGPoint(x: 6.6, y: 12.65))
+        glyph.detail.addLine(to: CGPoint(x: 9.4, y: 12.65))
+        return glyph
+    }
+    private static let phone = handheld(width: 8.5)
+    private static let tablet = handheld(width: 11.5)
+
+    private var glyph: Glyph {
+        switch slot {
+        case "": return Self.bubble
+        case "ios_phone", "android_phone": return Self.phone
+        case "tablet": return Self.tablet
+        default: return Self.laptop
+        }
+    }
+
+    var body: some View {
+        let shape = glyph
+        let filled = selected && online
+        let neutral = AppAppearance.secondary.opacity(online ? 1 : 0.58)
+        let stroke = StrokeStyle(lineWidth: 1.35, lineCap: .round, lineJoin: .round)
+        ZStack {
+            if filled {
+                shape.outline.fill(AppNavigationIconStyle.gradient)
+                shape.base.stroke(AppNavigationIconStyle.bottom, style: stroke)
+                if !shape.base.isEmpty {
+                    // Keep the laptop's hinge legible on a solid display.
+                    Capsule().fill(.white).frame(width: 3.5, height: 1).offset(y: 1.5)
+                }
+            } else {
+                shape.outline.stroke(neutral, style: stroke)
+                shape.base.stroke(neutral, style: stroke)
+            }
+            shape.detail.stroke(filled ? Color.white : neutral, style: stroke)
+        }
+        .frame(width: 16, height: 16)
+        .accessibilityHidden(true)
     }
 }
 
