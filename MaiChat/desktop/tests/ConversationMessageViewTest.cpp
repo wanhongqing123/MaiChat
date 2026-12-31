@@ -81,6 +81,7 @@ private slots:
     void menuOrderAndOwnerLifetimeAreShared();
     void clipboardPreparationUsesOwnedFiles();
     void voiceTimePrecedesBothBubbles();
+    void voiceStripFitsShortAndLongRecordings();
     void lateCaptionKeepsTheAttachmentAndTimestamp();
     void retainedOwnerCannotInvokeActionsForAnOldSource();
     void asynchronousCopiesRecheckTheSource_data();
@@ -284,12 +285,13 @@ void ConversationMessageViewTest::localFileReferenceNativeRenderEvidence() {
     QCOMPARE(body->markdown(), source);
 }
 
-static bool writeSilentVoice(const QString& path) {
+static bool writeSilentVoice(const QString& path, quint32 seconds = 5) {
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly)) return false;
     QDataStream stream(&file);
     stream.setByteOrder(QDataStream::LittleEndian);
-    constexpr quint32 rate = 8000, bytes = rate * 5 * 2;
+    constexpr quint32 rate = 8000;
+    const quint32 bytes = rate * seconds * 2;
     stream.writeRawData("RIFF", 4);
     stream << quint32(36 + bytes);
     stream.writeRawData("WAVEfmt ", 8);
@@ -320,9 +322,38 @@ void ConversationMessageViewTest::inlineVoiceOwnsTheExistingPlayback() {
     QVERIFY(duration && !progress);
     QTRY_COMPARE(duration->text(), QStringLiteral("0:05"));
     QCOMPARE(playback->state(), DesktopAudioPlayback::State::Stopped);
-    button->click();
+    row.resize(420, row.sizeHint().height());
+    row.setAvailableWidth(row.width());
+    row.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&row));
+    auto capture = [&](const QString& phase) {
+        const auto prefix = qEnvironmentVariable("MAICHAT_VOICE_SHOT");
+        if (!prefix.isEmpty()) QVERIFY(row.grab().save(prefix + "-" + phase + ".png"));
+    };
+    capture("idle");
+    QVERIFY(button->text().isEmpty());
+    QVERIFY(button->accessibleName().contains("播放"));
+    QVERIFY(!button->toolTip().isEmpty());
+    const auto geometry = button->geometry();
+    // The time label is part of the same hit area as the waveform.
+    const QPoint timePoint = duration->mapTo(button, duration->rect().center());
+    QVERIFY(!button->childAt(timePoint));
+    QTest::mouseClick(button, Qt::LeftButton, {}, timePoint);
     QTRY_VERIFY(playback->state() == DesktopAudioPlayback::State::Playing && playback->positionUs() > 150000);
     QCOMPARE(duration->text(), QStringLiteral("0:05"));
+    QVERIFY(button->text().isEmpty());
+    QVERIFY(button->accessibleName().contains("暂停"));
+    QCOMPARE(button->geometry(), geometry);
+    QVERIFY(playback->seek(2500000));
+    QTRY_VERIFY(playback->positionUs() >= 2300000);
+    capture("playing");
+    QTest::mouseClick(button, Qt::LeftButton);
+    QTRY_COMPARE(playback->state(), DesktopAudioPlayback::State::Paused);
+    QCOMPARE(button->geometry(), geometry);
+    QVERIFY(button->accessibleName().contains("继续"));
+    capture("paused");
+    button->click();
+    QTRY_COMPARE(playback->state(), DesktopAudioPlayback::State::Playing);
     ConversationMessageView::Permission permission;
     permission.targetId = QStringLiteral("owned-late-permission");
     permission.choices = {{ConversationMessageView::PermissionChoiceKind::Reject, "denied", "拒绝"}};
@@ -625,6 +656,10 @@ void ConversationMessageViewTest::lateAttachmentValuesKeepTheirRow() {
     } else {
         QVERIFY(time);
     }
+    if (kind == 1) {
+        QVERIFY(qobject_cast<QPushButton*>(control)->text().isEmpty());
+        QVERIFY(control->accessibleName().contains("正在加载"));
+    }
     const auto lease = row.actionLease();
     QVERIFY(row.updateAttachment(ready, ConversationMessageView::AttachmentState::Ready));
     QCOMPARE(row.findChild<QWidget*>(object), control);
@@ -668,7 +703,11 @@ void ConversationMessageViewTest::lateAttachmentValuesKeepTheirRow() {
     QCOMPARE(row.findChild<QLabel*>(QStringLiteral("messageTimeLabel")), time);
     if (kind == 0)
         QCOMPARE(qobject_cast<QLabel*>(control)->text(), QStringLiteral("图片加载失败"));
-    else if (kind == 2)
+    else if (kind == 1) {
+        QVERIFY(qobject_cast<QPushButton*>(control)->text().isEmpty());
+        QVERIFY(control->accessibleName().contains("重试"));
+        QVERIFY(control->toolTip().contains("加载失败"));
+    } else if (kind == 2)
         QVERIFY(control->toolTip().contains(QStringLiteral("视频加载失败")));
     else
         QVERIFY(qobject_cast<QPushButton*>(control)->text().contains(QStringLiteral("加载失败")));
@@ -1548,6 +1587,55 @@ void ConversationMessageViewTest::toolRunKeepsRealPartRoutingAndLazyDetails() {
     foreign[2].partId = foreign[1].partId;
     QVERIFY(!row.updateToolRun(foreign));
     QCOMPARE(card->detailCount(), 6);
+}
+
+void ConversationMessageViewTest::voiceStripFitsShortAndLongRecordings() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QWidget transcript;
+    auto palette = transcript.palette();
+    palette.setColor(QPalette::Window, Qt::white);
+    transcript.setPalette(palette);
+    auto* column = new QVBoxLayout(&transcript);
+    column->setContentsMargins(16, 18, 16, 18);
+    column->setSpacing(16);
+    ConversationMessageView::Actions actions;
+    actions.isCurrent = [] { return true; };
+    QList<QPushButton*> controls;
+    for (int seconds : {1, 12}) {
+        const auto path = directory.filePath(QString::number(seconds) + ".wav");
+        QVERIFY(writeSilentVoice(path, seconds));
+        auto value = textPresentation();
+        value.timestamp = seconds == 1 ? QStringLiteral("昨天 23:25") : QStringLiteral("00:37");
+        value.message.text.clear();
+        value.message.hasVoice = true;
+        value.message.voice = {path, seconds};
+        auto* row = new ConversationMessageView(value, actions, &transcript);
+        column->addWidget(row);
+        row->setAvailableWidth(300);
+        auto* button = row->findChild<QPushButton*>("messageVoiceButton");
+        QVERIFY(button && button->text().isEmpty());
+        controls.append(button);
+    }
+    transcript.setFixedWidth(332);
+    transcript.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&transcript));
+    QVERIFY(controls.last()->width() > controls.first()->width());
+    auto* audio = controls.last()->findChild<DesktopAudioPlayback*>();
+    QVERIFY(audio);
+    controls.last()->click();
+    QTRY_COMPARE(audio->state(), DesktopAudioPlayback::State::Playing);
+    QVERIFY(audio->seek(5200000));
+    QTRY_VERIFY(audio->positionUs() >= 5000000);
+    for (auto* button : controls) {
+        const auto* label = button->findChild<QLabel*>("messageVoiceDuration");
+        QVERIFY(label && button->rect().contains(label->geometry()));
+        QVERIFY(transcript.rect().contains(button->mapTo(&transcript, button->rect().bottomRight())));
+    }
+    const auto prefix = qEnvironmentVariable("MAICHAT_VOICE_SHOT");
+    if (!prefix.isEmpty()) QVERIFY(transcript.grab().save(prefix + "-strip.png"));
+    controls.first()->click();
+    QTRY_COMPARE(audio->state(), DesktopAudioPlayback::State::Stopped);
 }
 
 void ConversationMessageViewTest::voiceTimePrecedesBothBubbles() {

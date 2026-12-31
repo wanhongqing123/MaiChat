@@ -18,7 +18,7 @@ class QLabel;
 class QPushButton;
 class QTimer;
 class QHideEvent;
-class DesktopAudioPlayback;
+class VoiceMessageButton;
 
 // Canonical IM message row. Local/remote Creator adapters supply the same DTO
 // and callbacks; the renderer knows no SDK, Core, session controller or storage.
@@ -187,11 +187,9 @@ private:
     quint64 attachmentEpoch_ = 1;
     AttachmentState attachmentState_ = AttachmentState::Pending;
     QLabel* image_ = nullptr;
-    QPushButton* voice_ = nullptr;
-    QLabel* voiceDuration_ = nullptr;
+    VoiceMessageButton* voice_ = nullptr;
     QLabel* voiceTime_ = nullptr;
     QTimer* voiceOwnerTimer_ = nullptr;
-    DesktopAudioPlayback* voicePlayback_ = nullptr;
     bool videoPreparationPending_ = false;
     QPushButton* video_ = nullptr;
     QPushButton* file_ = nullptr;

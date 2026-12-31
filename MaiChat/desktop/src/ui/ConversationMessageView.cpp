@@ -35,7 +35,7 @@
 #include "ui/AppMessageDialog.h"
 #include "ui/ConversationMessageActions.h"
 #include "ui/DesktopRasterImage.h"
-#include "ui/DesktopAudioPlayback.h"
+#include "ui/VoiceMessageButton.h"
 #include "ui/MessageContextMenu.h"
 #include "ui/MessageImageLoader.h"
 #include "ui/UiPalette.h"
@@ -592,73 +592,28 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
             contentRow->addWidget(imageLabel);
         }
     } else if (message.hasVoice) {
-        // One inline backend for IM and Creator, including duration
-        // and retained-session pause. No OS association or second player path.
-        auto* voiceCard = new QWidget(bubble);
-        auto* voiceLayout = new QVBoxLayout(voiceCard);
-        voiceLayout->setContentsMargins(0, 0, 0, 0);
-        voiceLayout->setSpacing(UiZoom::s(6));
-        auto* voiceLine = new QHBoxLayout;
-        auto* voiceButton = new QPushButton(voiceCard);
-        voice_ = voiceButton;
-        voiceButton->setObjectName(QStringLiteral("messageVoiceButton"));
-        voiceButton->setCursor(Qt::PointingHandCursor);
-        const int seconds = qMax(1, message.voice.durationSeconds);
-        voiceButton->setText(QStringLiteral("🔊 语音 %1\"").arg(seconds));
-        voiceButton->setMinimumWidth(UiZoom::s(120 + qMin(seconds, 30) * 4));
-        voiceButton->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-        UiZoom::setStyle(voiceButton, QStringLiteral(R"(
-            QPushButton#messageVoiceButton {
-                background: #fafafa;
-                border: 1px solid #dedede;
-                border-radius: 8px;
-                color: #171717;
-                font-size: @detail;
-                padding: 10px 14px;
-                text-align: left;
-            }
-            QPushButton#messageVoiceButton:hover {
-                border-color: #171717;
-                background: #f5f5f5;
-            }
-        )"));
-        voiceDuration_ = new QLabel(voiceCard);
-        voiceDuration_->setObjectName(QStringLiteral("messageVoiceDuration"));
-        UiZoom::setStyle(voiceDuration_, QStringLiteral("color:#737373;font-size: @metadata;"));
-        // Let a short recording keep its natural width on a wide desktop.
-        // Captions or permissions can still use the full available row.
-        voiceCard->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+        // Keep the original media owner and the row's scope checks. Group
+        // conversations use the same icon, progress and duration button.
+        voice_ = new VoiceMessageButton(bubble);
         if (!hasQuote && !hasPermission && !hasAttachmentCaption(message))
             bubble->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-        voiceLine->addWidget(voiceButton);
-        voiceLine->addWidget(voiceDuration_);
-        voiceLayout->addLayout(voiceLine);
-        voicePlayback_ = new DesktopAudioPlayback(voiceCard);
-        voicePlayback_->setObjectName(QStringLiteral("messageAudioPlayback"));
-        voiceOwnerTimer_ = new QTimer(voiceCard);
+        voiceOwnerTimer_ = new QTimer(voice_);
         voiceOwnerTimer_->setInterval(50);
         connect(voiceOwnerTimer_, &QTimer::timeout, this, [this] {
             if (!isCurrent()) pauseMedia();
         });
-        connect(voicePlayback_, &DesktopAudioPlayback::stateChanged, this, [this] { refreshVoicePlayback(); });
-        connect(voicePlayback_, &DesktopAudioPlayback::durationChanged, this, [this] { refreshVoicePlayback(); });
-        connect(voicePlayback_, &DesktopAudioPlayback::errorOccurred, this, [this](const QString& error) {
-            voice_->setToolTip(error);
-            refreshVoicePlayback();
+        connect(voice_->playback(), &DesktopAudioPlayback::stateChanged, this, [this] {
+            if (voice_->playing()) voiceOwnerTimer_->start();
+            else voiceOwnerTimer_->stop();
         });
-        connect(voiceButton, &QPushButton::clicked, this, [this] {
-            if (!activateAttachment()) return;
-            if (voicePlayback_->state() == DesktopAudioPlayback::State::Playing ||
-                voicePlayback_->state() == DesktopAudioPlayback::State::Starting)
-                voicePlayback_->pause();
-            else
-                voicePlayback_->play();
+        connect(voice_, &QPushButton::clicked, this, [this] {
+            if (activateAttachment()) voice_->togglePlayback();
         });
-        voiceButton->setContextMenuPolicy(Qt::CustomContextMenu);
-        connect(voiceButton, &QWidget::customContextMenuRequested, this, [this, voiceButton](const QPoint& position) {
-            showMediaMenu(voiceButton, position, MediaKind::Voice);
+        voice_->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(voice_, &QWidget::customContextMenuRequested, this, [this](const QPoint& position) {
+            showMediaMenu(voice_, position, MediaKind::Voice);
         });
-        contentRow->addWidget(voiceCard, 0, outgoing ? Qt::AlignRight : Qt::AlignLeft);
+        contentRow->addWidget(voice_, 0, outgoing ? Qt::AlignRight : Qt::AlignLeft);
     } else if (message.hasVideo) {
         // 视频气泡：封面 + 中心播放角标，点击开播。封面拿不到（老消息、或生成失败）
         // 时退化成深色底 + 角标，仍然可点——不能因为没有封面就让视频打不开。
@@ -1335,9 +1290,7 @@ void ConversationMessageView::rebuildPermissionControls() {
 
 void ConversationMessageView::pauseMedia() {
     if (voiceOwnerTimer_) voiceOwnerTimer_->stop();
-    if (voicePlayback_ && (voicePlayback_->state() == DesktopAudioPlayback::State::Playing ||
-                           voicePlayback_->state() == DesktopAudioPlayback::State::Starting))
-        voicePlayback_->pause();
+    if (voice_ && voice_->playing()) voice_->playback()->pause();
 }
 
 void ConversationMessageView::hideEvent(QHideEvent* event) {
@@ -1346,23 +1299,13 @@ void ConversationMessageView::hideEvent(QHideEvent* event) {
 }
 
 void ConversationMessageView::refreshVoicePlayback() {
-    if (!voicePlayback_ || !voice_) return;
-    const auto state = voicePlayback_->state();
-    const bool playing = state == DesktopAudioPlayback::State::Playing || state == DesktopAudioPlayback::State::Starting;
-    if (playing) {
-        if (!voiceOwnerTimer_->isActive()) voiceOwnerTimer_->start();
-    } else voiceOwnerTimer_->stop();
-    const bool ready = attachmentState_ == AttachmentState::Ready;
-    if (ready) {
-        voice_->setText(playing ? QStringLiteral("Ⅱ 暂停语音") : QStringLiteral("▶ 播放语音"));
-        voice_->setAccessibleName(playing ? QStringLiteral("暂停音频") : QStringLiteral("播放音频"));
-        if (state != DesktopAudioPlayback::State::Error) voice_->setToolTip({});
-    }
-    const qint64 duration = voicePlayback_->durationUs() > 0
-                                ? voicePlayback_->durationUs() / 1000000
-                                : qMax(0, presentation_.message.voice.durationSeconds);
-    // Keep the duration and the row size stable across play and pause.
-    voiceDuration_->setText(QStringLiteral("%1:%2").arg(duration / 60).arg(duration % 60, 2, 10, QLatin1Char('0')));
+    if (!voice_) return;
+    using Availability = VoiceMessageButton::Availability;
+    const auto status = attachmentState_ == AttachmentState::Ready ? Availability::Ready
+                      : attachmentState_ == AttachmentState::Pending ? Availability::Loading
+                      : actions_.retryAttachment ? Availability::Retry : Availability::Unavailable;
+    const auto& voice = presentation_.message.voice;
+    voice_->setRecording(voice.localPath, voice.durationSeconds, status);
 }
 
 void ConversationMessageView::updateActions(Actions actions) {
@@ -1603,21 +1546,7 @@ void ConversationMessageView::refreshAttachment() {
                 });
         }
     }
-    if (voice_) {
-        voice_->setCursor(cursor);
-        const int seconds = qMax(1, message.voice.durationSeconds);
-        voice_->setText(ready    ? QStringLiteral("🔊 语音 %1\"").arg(seconds)
-                        : failed ? QStringLiteral("语音加载失败")
-                                 : QStringLiteral("正在加载语音…"));
-        voice_->setMinimumWidth(UiZoom::s(120 + qMin(seconds, 30) * 4));
-        if (ready) {
-            if (voicePlayback_->source() != path) voicePlayback_->setSource(path);
-        } else {
-            pauseMedia();
-            voicePlayback_->setSource({});
-        }
-        refreshVoicePlayback();
-    }
+    if (voice_) refreshVoicePlayback();
     if (file_) {
         file_->setCursor(cursor);
         file_->setText(ready

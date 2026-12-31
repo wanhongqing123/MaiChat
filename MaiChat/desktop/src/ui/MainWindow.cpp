@@ -135,7 +135,7 @@
 #include "ui/AddContactDialog.h"
 #include "ui/AppMessageDialog.h"
 #include "ui/DesktopStorageDialog.h"
-#include "ui/DesktopAudioPlayback.h"
+#include "ui/VoiceMessageButton.h"
 #include "ui/AppTextInputDialog.h"
 #include "ui/SlashCommandDefinitions.h"
 #include "ui/BroadcastDialog.h"
@@ -4512,27 +4512,22 @@ QWidget* MainWindow::createGroupMessageRow(const RemoteIMGroupMessage& message) 
     bubbleLayout->addWidget(senderLabel);
     row->setProperty("groupMedia",message.mediaPath);
     if (!message.mediaPath.isEmpty()) {
-        const bool voice=message.mediaKind=="voice";
-        auto* open=new QPushButton(voice ? tr("播放语音 %1 秒").arg(message.durationSeconds) :
-            message.mediaKind=="image" ? tr("查看图片") : tr("查看附件"),bubble);
-        open->setObjectName("groupOpenMedia");
-        bubbleLayout->addWidget(open);
-        if (voice) {
-            auto* audio=new DesktopAudioPlayback(open);
-            audio->setSource(message.mediaPath);
-            connect(open,&QPushButton::clicked,audio,[audio] {
-                if (audio->state()==DesktopAudioPlayback::State::Playing) audio->pause();
-                else audio->play();
+        if (message.mediaKind == "voice") {
+            auto* voice = new VoiceMessageButton(bubble);
+            voice->setObjectName("groupOpenMedia");
+            voice->setRecording(message.mediaPath, message.durationSeconds);
+            bubbleLayout->addWidget(voice);
+            connect(voice, &QPushButton::clicked, voice, &VoiceMessageButton::togglePlayback);
+        } else {
+            auto* open = new QPushButton(message.mediaKind == "image" ? tr("查看图片") : tr("查看附件"), bubble);
+            open->setObjectName("groupOpenMedia");
+            bubbleLayout->addWidget(open);
+            connect(open, &QPushButton::clicked, this, [this, message, open] {
+                if (message.mediaKind == "image") openImagePreview(message.mediaPath, open);
+                else openFilePreview({message.mediaPath, message.mediaName, QStringLiteral("application/octet-stream"),
+                                      QFileInfo(message.mediaPath).size()});
             });
-            connect(audio,&DesktopAudioPlayback::stateChanged,open,[open,audio,message] {
-                open->setText(audio->state()==DesktopAudioPlayback::State::Playing ? tr("暂停语音") :
-                              tr("播放语音 %1 秒").arg(message.durationSeconds));
-            });
-        } else connect(open,&QPushButton::clicked,this,[this,message,open] {
-            if (message.mediaKind=="image") openImagePreview(message.mediaPath,open);
-            else openFilePreview({message.mediaPath,message.mediaName,QStringLiteral("application/octet-stream"),
-                                  QFileInfo(message.mediaPath).size()});
-        });
+        }
     }
     if (app_.usesMaiIM() && message.fromSelf && message.id.startsWith("mi_")) {
         body->setContextMenuPolicy(Qt::CustomContextMenu);
