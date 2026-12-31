@@ -476,7 +476,8 @@ QPushButton* AgentSessionList::addConnectorGroup(const QString& key, const QStri
     create->setCursor(Qt::PointingHandCursor);
     UiZoom::setStyle(create, QStringLiteral(
         "QPushButton{background:transparent;color:#545963;font-size:21px;border:none;border-radius:6px;}"
-        "QPushButton:hover, QPushButton:focus{background:#e8eaed;color:#147bef;}"));
+        "QPushButton:hover, QPushButton:focus{background:#e8eaed;color:#147bef;}"
+        "QPushButton:disabled{background:transparent;color:#bfc3ca;}"));
     create->hide();
     runtime_->groups.append(Runtime::Group{key, name, icon, create});
     return create;

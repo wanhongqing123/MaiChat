@@ -5225,21 +5225,13 @@ void MainWindowLayoutTest::antigravityProtocol() {
     QCOMPARE(rows,2);
 }
 
-// Exercise the real provider menu, including its nested popup event loop.
-static void chooseDisconnect(QWidget* panel, const char* menuName) {
-    auto* menu = panel->findChild<QPushButton*>(menuName);
-    QVERIFY(menu && menu->isVisible() && menu->isEnabled());
-    QObject lifetime;
-    QTimer::singleShot(80, &lifetime, [] {
-        if (auto* popup = QApplication::activePopupWidget()) {
-            if (auto* button = popup->findChild<QToolButton*>("messageActionPopupItem")) button->click();
-            else popup->close();
-        }
-    });
-    QTimer::singleShot(3000, &lifetime, [] {
-        if (auto* popup = QApplication::activePopupWidget()) popup->close();
-    });
-    menu->click();
+// A connected card manages the provider. Only the sidebar plus may open
+// a workspace picker, including immediately after the first connection.
+static void disconnectCard(QWidget* panel, const char* actionName) {
+    auto* action = panel->findChild<QPushButton*>(actionName);
+    QVERIFY(action && action->isVisible() && action->isEnabled());
+    QCOMPARE(action->text(), QString("断开连接"));
+    QTest::mouseClick(action, Qt::LeftButton);
 }
 
 void MainWindowLayoutTest::antigravitySetup() {
@@ -5358,9 +5350,12 @@ void MainWindowLayoutTest::antigravitySetup() {
     google->click();
     QTRY_VERIFY(googleMark->property("online").toBool());
     QTRY_COMPARE(list->count(),3);
+    QCOMPARE(google->text(), QString("断开连接"));
+    QVERIFY(googlePlus->isVisible() && googlePlus->isEnabled());
     QVERIFY(!panel->findChild<ConversationSourceView*>());
     if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/found.png"));
-    chooseDisconnect(panel, "antigravityDisconnectMenu");
+    disconnectCard(panel, "antigravityConnect");
+    QVERIFY(!googlePlus->isEnabled());
     qputenv("MAICHAT_AGY_LOGIN_RESULT","fail");
     google->click(); // Already signed in, launching login again would fail.
     QTRY_VERIFY(googleMark->property("online").toBool());
@@ -5373,7 +5368,7 @@ void MainWindowLayoutTest::antigravitySetup() {
             dialog->setDirectory(dir + "/Google test");
             static_cast<QDialog*>(dialog)->accept();
         });
-        QTest::mouseClick(accept ? googlePlus : google,Qt::LeftButton);
+        QTest::mouseClick(googlePlus, Qt::LeftButton);
     };
     pick(false);
     QCOMPARE(list->count(),3);
@@ -5421,8 +5416,24 @@ void MainWindowLayoutTest::antigravitySetup() {
     QVERIFY(panel->findChild<QPushButton*>("hostCodexConnect")->isVisible());
     const bool dual = !qEnvironmentVariableIsEmpty("MAICHAT_CONNECTOR_TEST_FIXTURE");
     if (dual) {
-        codexPlus->click();
+        auto* codex = panel->findChild<QPushButton*>("hostCodexConnect");
+        QVERIFY(codex && !codexPlus->isEnabled());
+        codex->click();
         QTRY_COMPARE(list->count(),6);
+        QCOMPARE(codex->text(), QString("断开连接"));
+        QCOMPARE(google->text(), QString("断开连接"));
+        QVERIFY(codexPlus->isEnabled() && googlePlus->isEnabled());
+        bool picked = false;
+        QObject lifetime;
+        QTimer::singleShot(0, &lifetime, [&picked] {
+            if (auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+                picked = true;
+                dialog->reject();
+            }
+        });
+        QTest::mouseClick(codexPlus, Qt::LeftButton);
+        QVERIFY(picked);
+        QCOMPARE(list->count(), 6);
         QVERIFY(mark->property("online").toBool() && googleMark->property("online").toBool());
         QVERIFY(sync.isShared(room));
         click(1);
@@ -5451,17 +5462,25 @@ void MainWindowLayoutTest::antigravitySetup() {
         click(2);
         QTRY_VERIFY(visibleEditor() && visibleEditor() != editor);
         QCOMPARE(visibleEditor()->toPlainText(),QString("Codex draft"));
+        home->click();
+        disconnectCard(panel, "hostCodexConnect");
+        QVERIFY(mark->property("online").toBool());
+        click(2);
+        QTRY_VERIFY(visibleEditor() && visibleEditor() != editor);
+        QCOMPARE(visibleEditor()->toPlainText(),QString("Codex draft"));
         visibleEditor()->clear();
     }
     home->click();
-    chooseDisconnect(panel, "antigravityDisconnectMenu");
+    disconnectCard(panel, "antigravityConnect");
     QVERIFY(googleMark->property("online").toBool() && sync.isShared(room));
     QCOMPARE(editor->toPlainText(), QString("Google draft"));
     editor->clear();
-    chooseDisconnect(panel, "antigravityDisconnectMenu");
+    disconnectCard(panel, "antigravityConnect");
     QTRY_VERIFY(!sync.isShared(room));
     QVERIFY(!googleMark->property("online").toBool());
     QCOMPARE(mark->property("online").toBool(),dual);
+    QVERIFY(!googlePlus->isEnabled());
+    QCOMPARE(codexPlus->isEnabled(), dual);
     click(list->count()-1);
     QTRY_VERIFY(googleMark->property("online").toBool() && !google->isVisible());
     QVERIFY(!sync.isShared(room));
@@ -5469,14 +5488,14 @@ void MainWindowLayoutTest::antigravitySetup() {
     if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/restored.png"));
     if (dual) {
         home->click();
-        chooseDisconnect(panel, "hostCodexDisconnectMenu");
+        disconnectCard(panel, "hostCodexConnect");
         QTRY_VERIFY(!mark->property("online").toBool());
         QVERIFY(googleMark->property("online").toBool());
         QTRY_COMPARE(list->count(),4);
         click(3);
         QTRY_VERIFY(!google->isVisible());
         home->click();
-        chooseDisconnect(panel, "antigravityDisconnectMenu");
+        disconnectCard(panel, "antigravityConnect");
         QTRY_VERIFY(!googleMark->property("online").toBool());
         QCOMPARE(list->count(),4); // Saved Google history is still available.
     }
@@ -5737,9 +5756,10 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         clickRow(0);
         QCOMPARE(list->count(), 5);
         {
-            auto* action = panel->findChild<QPushButton*>("hostCodexDisconnectMenu");
-            QVERIFY(action && action->isVisible() && !action->text().isEmpty());
-            QVERIFY(!action->accessibleName().isEmpty() && action->accessibleName() == action->toolTip());
+            QCOMPARE(start->text(), QString("断开连接"));
+            QVERIFY(start->accessibleName().contains("断开"));
+            QVERIFY(panel->findChild<QPushButton*>("connectorAddCodex")->isEnabled());
+            QVERIFY(!panel->findChild<QPushButton*>("connectorAddGoogle")->isEnabled());
             QVERIFY(!panel->findChild<QPushButton*>("agentLocalCreateSessionButton")->isVisible());
             QCOMPARE(list->item(1)->text(),QString("Codex"));
             QCOMPARE(list->item(4)->text(),QString("Google Antigravity"));
@@ -6113,7 +6133,7 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         for (int i = 0; i < list->count(); ++i)
             QVERIFY(list->item(i)->data(Qt::UserRole + 10) != "host-thread");
         add->click();
-        chooseDisconnect(panel, "hostCodexDisconnectMenu");
+        disconnectCard(panel, "hostCodexConnect");
         QTRY_VERIFY(start->isVisible() && !mark->property("online").toBool());
         repeat["id"] = 13;
         repeat["client_message_id"] = "disconnected-create";

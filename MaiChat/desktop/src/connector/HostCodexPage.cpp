@@ -26,6 +26,7 @@
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QSvgRenderer>
+#include <QStyle>
 #include <QVBoxLayout>
 #include <utility>
 
@@ -133,16 +134,19 @@ struct ProviderCard {
     void showConnection(Mark provider, bool connected) const {
         if (!logo->pixmap().isNull() && logo->property("online").toBool() == connected) return;
         logo->setProperty("online", connected);
+        // Give disconnect a quieter treatment than the primary connect action.
+        action->setProperty("online", connected);
+        action->style()->unpolish(action);
+        action->style()->polish(action);
         logo->setPixmap(connectorMark(provider, UiZoom::s(84), connected ? Badge::Check : Badge::None));
         dot->setPixmap(connectorMark(provider, UiZoom::s(24), connected ? Badge::Online : Badge::Offline));
-        menu->setVisible(connected);
         const auto state = connected ? QObject::tr("已连接") : QObject::tr("未连接");
         logo->setAccessibleDescription(state);
         logo->setToolTip(logo->accessibleName() + " · " + state);
     }
 };
 
-ProviderCard providerCard(QWidget* parent, const QString& name, const QString& prefix) {
+ProviderCard providerCard(QWidget* parent, const QString& name, const QString& prefix, bool hasOptions = false) {
     auto* frame = new QWidget(parent);
     frame->setObjectName("connectorCard");
     frame->setAttribute(Qt::WA_StyledBackground);
@@ -167,26 +171,22 @@ ProviderCard providerCard(QWidget* parent, const QString& name, const QString& p
     action->setObjectName(prefix + "Connect");
     action->setCursor(Qt::PointingHandCursor);
     column->addWidget(action);
-    auto* menu = new QPushButton(QStringLiteral("•••"), frame);
-    menu->setObjectName(prefix + "DisconnectMenu");
-    menu->setAccessibleName(QObject::tr("管理 %1").arg(name));
-    menu->setToolTip(menu->accessibleName());
-    menu->setCursor(Qt::PointingHandCursor);
-    menu->setProperty("connectorAction", true);
-    menu->setFixedSize(UiZoom::s(34), UiZoom::s(28));
-    // Overlay the menu so a connection change never moves the logo or button.
-    auto* overlay = new QHBoxLayout;
-    overlay->setContentsMargins(0, UiZoom::s(8), UiZoom::s(8), 0);
-    overlay->addWidget(menu, 0, Qt::AlignRight);
-    grid->addLayout(overlay, 0, 0, Qt::AlignTop | Qt::AlignRight);
+    QPushButton* menu = nullptr;
+    if (hasOptions) {
+        menu = new QPushButton(QStringLiteral("•••"), frame);
+        menu->setObjectName(prefix + "Options");
+        menu->setAccessibleName(QObject::tr("管理 %1").arg(name));
+        menu->setToolTip(menu->accessibleName());
+        menu->setCursor(Qt::PointingHandCursor);
+        menu->setProperty("connectorAction", true);
+        menu->setFixedSize(UiZoom::s(34), UiZoom::s(28));
+        // Overlay the menu so a connection change never moves the logo or button.
+        auto* overlay = new QHBoxLayout;
+        overlay->setContentsMargins(0, UiZoom::s(8), UiZoom::s(8), 0);
+        overlay->addWidget(menu, 0, Qt::AlignRight);
+        grid->addLayout(overlay, 0, 0, Qt::AlignTop | Qt::AlignRight);
+    }
     return {frame, logo, menu, action, new QLabel(frame)};
-}
-
-bool disconnectRequested(QPushButton* button, const QString& text) {
-    ActionPopup popup(button);
-    MessageContextMenu::applyStyle(popup);
-    auto* action = popup.addAction(text);
-    return popup.exec(button->mapToGlobal(QPoint(0, button->height()))) == action;
 }
 
 // Both the Creator and connector tabs send the same request. Validate the
@@ -458,7 +458,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
     auto* welcome = new QWidget(this);
     auto* center = new QVBoxLayout(welcome);
     const auto codexCard = providerCard(welcome, "Codex", "hostCodex");
-    const auto googleCard = providerCard(welcome, "Google Antigravity", "antigravity");
+    const auto googleCard = providerCard(welcome, "Google Antigravity", "antigravity", true);
     auto* centered = new QHBoxLayout;
     centered->setSpacing(UiZoom::s(22));
     centered->addStretch();
@@ -475,10 +475,8 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
     center->addWidget(status);
     center->addStretch();
     auto* start = codexCard.action;
-    auto* end = codexCard.menu;
     const auto description = tr("连接内置 Codex。新会话可使用 MaiChat 工具，联系人、群名和工具结果可能发给模型，发送消息需逐次确认。");
     auto* googleButton = googleCard.action;
-    googleButton->setAccessibleDescription(tr("优先使用本机安装，未安装时可下载 Google 官方 CLI。"));
     const auto showStatus = [status](const QString& message) {
         status->setText(message);
         status->setVisible(!message.isEmpty());
@@ -564,15 +562,22 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
         codexCard.showConnection(Mark::Codex, ready);
         googleCard.showConnection(Mark::Google, online);
         if (ready) {
-            start->setText(tr("＋ 新建会话"));
-            start->setAccessibleName(tr("新建 Codex 会话"));
+            start->setText(tr("断开连接"));
+            start->setAccessibleName(tr("断开 Codex 连接"));
         }
         start->setAccessibleDescription(ready ? QString() : description);
         start->setToolTip(ready ? QString() : description);
         googleButton->setText(google->actionTitle());
+        googleButton->setAccessibleDescription(online || google->working() ? QString()
+            : tr("优先使用本机安装，未安装时可下载 Google 官方 CLI。"));
         googleButton->setAccessibleName(googleButton->text() + " · Google Antigravity");
-        googleCard.menu->setVisible(!google->working());
-        googlePlus->setEnabled(!google->working());
+        googleCard.menu->setVisible(!online && !google->working());
+        // The sidebar never starts a login, download or disconnect. Its
+        // buttons only create sessions on an already connected provider.
+        codexPlus->setEnabled(ready);
+        googlePlus->setEnabled(online && !google->working());
+        codexPlus->setToolTip(ready ? codexPlus->accessibleName() : tr("请先连接 Codex"));
+        googlePlus->setToolTip(online ? googlePlus->accessibleName() : tr("请先连接 Google Antigravity"));
         home->setAccessibleDescription(codexCard.logo->toolTip() + "，" + googleCard.logo->toolTip());
     };
     refreshSidebar_();
@@ -629,7 +634,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
         refreshSidebar_();
     };
     const auto updateDisconnect = [=] {
-        end->setEnabled(tree_->isEnabled() && !connection->hasActiveThreads());
+        if (connection->ready()) start->setEnabled(tree_->isEnabled() && !connection->hasActiveThreads());
     };
     connect(tree_, &AgentSessionList::connectorDeleteRequested, this, [=](const QString& id) {
         if (id.startsWith("agy:")) return google->forget(id);
@@ -711,12 +716,10 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
     });
     connect(start, &QPushButton::clicked, this, [=] {
         if (connection->ready()) {
-            const QPointer<HostCodexConnection> owner(connection);
-            const auto initial = connection->defaultWorkspace();
-            auto dir = QFileDialog::getExistingDirectory(this, tr("选择工作目录"),
-                                                         initial.isEmpty() ? QDir::homePath() : initial);
-            if (!dir.isEmpty() && owner) owner->createThread(dir);
-            return;
+            if (connection->hasActiveThreads()) return showNotice(tr("请先停止正在执行的任务。"));
+            for (const auto* view : std::as_const(views_))
+                if (view->hasDraftText()) return showNotice(tr("请先处理 Codex 会话中的草稿。"));
+            return connection->disconnectHost();
         }
         if (connection->awaitingLogin()) return connection->disconnectHost();
         if (account.isEmpty()) return showStatus(tr("请先登录 MaiChat"));
@@ -736,30 +739,16 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
         // Always launch the managed process in the current account's profile.
         connection->connectHost(path, false);
     });
-    connect(end, &QPushButton::clicked, this, [=] {
-        const QPointer<HostCodexPage> owner(this);
-        if (!disconnectRequested(end, tr("断开本机 Codex 连接")) || !owner || !connection->ready()) return;
-        if (connection->hasActiveThreads()) return showNotice(tr("请先停止正在执行的任务。"));
-        for (const auto* view : std::as_const(views_))
-            if (view->hasDraftText()) return showNotice(tr("请先处理 Codex 会话中的草稿。"));
-        connection->disconnectHost();
-        resetAction();
-    });
     connect(googleCard.menu, &QPushButton::clicked, this, [=] {
         const QPointer<HostCodexPage> owner(this);
         ActionPopup popup(googleCard.menu);
         MessageContextMenu::applyStyle(popup);
-        const bool online = google->connected();
-        auto* action = popup.addAction(online ? tr("断开 Google Antigravity 连接") : tr("选择已有安装…"));
+        auto* action = popup.addAction(tr("选择已有安装…"));
         auto* terms = popup.addAction(tr("Google 服务条款"));
         const auto* choice = popup.exec(googleCard.menu->mapToGlobal(QPoint(0, googleCard.menu->height())));
         if (!owner || !choice) return;
         if (choice == terms) QDesktopServices::openUrl(QUrl("https://antigravity.google/terms/"));
-        else if (choice == action && online == google->connected()) {
-            notice->hide();
-            if (online) google->disconnectSessions();
-            else google->browse();
-        }
+        else if (choice == action) google->browse();
     });
     connect(connection, &HostCodexConnection::connectedChanged, this, [=](bool ready, const QString& reason) {
         revokeShares();
@@ -790,7 +779,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
         refreshSidebar_();
         bindCreation();
         tree_->setEnabled(true);
-        end->setEnabled(true);
+        updateDisconnect();
     });
     connect(connection, &HostCodexConnection::notice, this, showNotice);
     connect(connection, &HostCodexConnection::titleChanged, this, [=](const QString& id, const QString& title) {
@@ -913,13 +902,14 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
         notice->hide();
         pages->setCurrentWidget(welcome);
     });
-    connect(googlePlus, &QPushButton::clicked, this, [=] {
-        if (!google->connected()) home->click();
-        googleButton->click();
-    });
-    connect(codexPlus, &QPushButton::clicked, this,[=] {
-        if (!connection->ready()) home->click();
-        if (!connection->awaitingLogin()) start->click();
+    connect(googlePlus, &QPushButton::clicked, google, &AntigravityPanel::createSession);
+    connect(codexPlus, &QPushButton::clicked, this, [=] {
+        if (!connection->ready()) return;
+        const QPointer<HostCodexConnection> owner(connection);
+        const auto initial = connection->defaultWorkspace();
+        const auto dir = QFileDialog::getExistingDirectory(this, tr("选择工作目录"),
+                                                          initial.isEmpty() ? QDir::homePath() : initial);
+        if (owner && owner->ready() && !dir.isEmpty()) owner->createThread(dir);
     });
     connect(tree_, &AgentSessionList::codexSelected, this, [=](const QString& id) {
         if (id.startsWith("agy:")) return google->select(id);
@@ -990,6 +980,9 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
         #antigravityConnect, #hostCodexConnect { border:none; border-radius:10px; min-height:41px; background:#0783f5; color:white; font-size:15px; font-weight:600; }
         #antigravityConnect:hover, #hostCodexConnect:hover { background:#1473d3; }
         #antigravityConnect:pressed, #hostCodexConnect:pressed { background:#115cb5; }
+        #antigravityConnect[online="true"], #hostCodexConnect[online="true"] { background:#eff1f4; color:#353c46; }
+        #antigravityConnect[online="true"]:hover, #hostCodexConnect[online="true"]:hover { background:#ffeceb; color:#bd3332; }
+        #hostCodexConnect[online="true"]:disabled { background:#f5f5f5; color:#a0a0a0; }
         #hostCodexConnect:disabled { background:#729ecd; }
         QPushButton[connectorAction="true"] { color:#848b95; font-size:14px; }
     )"));

@@ -23,6 +23,7 @@ public:
     void setSync(DesktopSessionSyncCoordinator* sync);
     // The card handles install, login and creation without a setup page.
     void activate();
+    void createSession();
     void browse();
     bool installed() const;
     bool working() const { return auth_ || cancel_ || opening_; }

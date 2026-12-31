@@ -45,7 +45,7 @@ bool AntigravityPanel::installed() const {
 QString AntigravityPanel::actionTitle() const {
     if (cancel_) return tr("取消下载");
     if (auth_ || opening_) return loggingIn_ ? tr("取消登录") : tr("取消连接");
-    if (connected()) return tr("＋ 新建会话");
+    if (connected()) return tr("断开连接");
     return installed() ? tr("连接") : tr("下载安装");
 }
 
@@ -119,14 +119,18 @@ void AntigravityPanel::activate() {
         cancel();
         return render();
     }
+    if (connected()) return disconnectSessions();
     if (store_.isEmpty()) return render(tr("请先登录 MaiChat。"));
     if (!installed()) program_ = AntigravityInstall::locate();
     if (!installed()) {
         signedIn_ = false;
         return download();
     }
-    if (!connected()) return authenticate(Auth::Check);
+    authenticate(Auth::Check);
+}
 
+void AntigravityPanel::createSession() {
+    if (!connected() || working()) return;
     QPointer<AntigravityPanel> guard(this);
     const auto path = QFileDialog::getExistingDirectory(pages_, tr("选择工作目录"), QDir::homePath());
     if (guard && !path.isEmpty() && !working() && connected()) launch(path);
