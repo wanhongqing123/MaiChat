@@ -1298,7 +1298,10 @@ public struct RemoteIMFileChange: Equatable, Sendable {
 
     public struct Line: Sendable {
         public enum Kind: Sendable { case neutral, addition, deletion, header }
-        public let number: Int?
+        // A context line can move between revisions. Keep both coordinates
+        // and expose the original single-column projection for plain source.
+        public let oldNumber, newNumber: Int?
+        public var number: Int? { newNumber ?? oldNumber }
         public let text: Substring
         public let kind: Kind
     }
@@ -1310,7 +1313,10 @@ public struct RemoteIMFileChange: Equatable, Sendable {
         var rows = content.split(omittingEmptySubsequences:false,whereSeparator:{ $0.isNewline })
         if rows.last?.isEmpty == true { rows.removeLast() }
         if file.action == .add || file.action == .delete {
-            return rows.enumerated().map { Line(number:$0.offset+1,text:$0.element,kind:.neutral) }
+            return rows.enumerated().map { index, text in
+                Line(oldNumber: file.action == .delete ? index + 1 : nil,
+                     newNumber: file.action == .add ? index + 1 : nil, text: text, kind: .neutral)
+            }
         }
         var old = 0, new = 0, inHunk = false
         func start(_ token: Substring, sign: Character) -> Int? {
@@ -1326,20 +1332,20 @@ public struct RemoteIMFileChange: Equatable, Sendable {
                    let a = start(fields[1],sign:"-"), let b = start(fields[2],sign:"+") {
                     old = a; new = b; inHunk = true
                 }
-                return Line(number:nil,text:row,kind:.header)
+                return Line(oldNumber: nil, newNumber: nil, text: row, kind: .header)
             }
-            guard inHunk else { return Line(number:nil,text:row,kind:.header) }
+            guard inHunk else { return Line(oldNumber: nil, newNumber: nil, text: row, kind: .header) }
             switch row.first {
             case "-":
                 defer { old += 1 }
-                return Line(number:old,text:row,kind:.deletion)
+                return Line(oldNumber: old, newNumber: nil, text: row, kind: .deletion)
             case "+":
                 defer { new += 1 }
-                return Line(number:new,text:row,kind:.addition)
+                return Line(oldNumber: nil, newNumber: new, text: row, kind: .addition)
             case " ":
                 defer { old += 1; new += 1 }
-                return Line(number:new,text:row,kind:.neutral)
-            default: return Line(number:nil,text:row,kind:.header)
+                return Line(oldNumber: old, newNumber: new, text: row, kind: .neutral)
+            default: return Line(oldNumber: nil, newNumber: nil, text: row, kind: .header)
             }
         }
     }

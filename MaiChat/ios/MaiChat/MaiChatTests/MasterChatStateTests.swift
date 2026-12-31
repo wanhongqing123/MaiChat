@@ -506,6 +506,9 @@ final class MasterChatStateTests: XCTestCase {
         XCTAssertTrue(change.truncated && change.succeeded)
         let rows = change.lines()
         XCTAssertEqual(rows.map(\.number),[nil,nil,nil,7,3,8,nil,40,51])
+        // Different hunk offsets must survive even on unchanged context lines.
+        XCTAssertEqual(rows.map(\.oldNumber),[nil,nil,nil,2,3,nil,nil,40,nil])
+        XCTAssertEqual(rows.map(\.newNumber),[nil,nil,nil,7,nil,8,nil,nil,51])
         XCTAssertEqual(rows.map(\.kind),[.header,.header,.header,.neutral,.deletion,.addition,.header,.deletion,.addition])
         let raw = "+source\r\n\r\n-\tline\r\n"
         for action in ["add","delete"] {
@@ -513,6 +516,8 @@ final class MasterChatStateTests: XCTestCase {
             let lines = try XCTUnwrap(file.fileChange).lines()
             XCTAssertEqual(lines.map { String($0.text) },["+source","","-\tline"])
             XCTAssertEqual(lines.map(\.number),[1,2,3])
+            XCTAssertEqual(lines.map(\.oldNumber), action == "delete" ? [1,2,3] : [nil,nil,nil])
+            XCTAssertEqual(lines.map(\.newNumber), action == "add" ? [1,2,3] : [nil,nil,nil])
             XCTAssertTrue(lines.allSatisfy { $0.kind == .neutral })
             let messages = [ownedToolMessage(update),ownedToolMessage(file)]
             XCTAssertEqual(RemoteIMToolTimelineProjection.items(messages).count,2)

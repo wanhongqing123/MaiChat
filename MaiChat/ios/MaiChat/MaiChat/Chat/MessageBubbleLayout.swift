@@ -1273,6 +1273,22 @@ final class ChatNavigationController: UINavigationController,
         }
     }
 
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard gestureRecognizer === fullScreenBackGesture else { return true }
+        // A nested scroller must be able to return to the beginning of a long
+        // code line. At its leading edge the usual full-screen back swipe wins.
+        var target = touch.view
+        while let current = target, current !== view {
+            if let scroll = current as? UIScrollView, scroll.isScrollEnabled,
+               scroll.contentSize.width > scroll.bounds.width + 0.5,
+               scroll.contentOffset.x + scroll.adjustedContentInset.left > 0.5 {
+                return false
+            }
+            target = current.superview
+        }
+        return true
+    }
+
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard viewControllers.count > 1, transitionCoordinator == nil,
               presentedViewController == nil else { return false }

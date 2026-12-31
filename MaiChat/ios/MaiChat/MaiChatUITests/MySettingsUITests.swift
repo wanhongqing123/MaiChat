@@ -970,10 +970,14 @@ final class MySettingsUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS '已收到新消息'")).firstMatch.waitForExistence(timeout:5))
         XCTAssertEqual(add.value as? String,"expanded")
         XCTAssertEqual(update.value as? String,"expanded")
+        // A new reply can scroll the first header under the navigation bar.
+        add.swipeDown()
         capture(app,"studio-fc1-expanded")
         let source = app.scrollViews["studio-file-source-App/Login.swift"]
         source.swipeLeft()
         capture(app,"studio-fc1-scroll")
+        source.swipeRight()
+        XCTAssertEqual(update.value as? String,"expanded")
         update.tap()
         add.tap()
         delete.tap()
@@ -982,6 +986,18 @@ final class MySettingsUITests: XCTestCase {
         rename.tap()
         XCTAssertTrue(app.staticTexts["App/Before.swift → App/New.swift"].waitForExistence(timeout:4))
         capture(app,"studio-fc1-rename")
+        // The icon replaces the visible verb, but VoiceOver still identifies the action.
+        XCTAssertTrue(add.label.contains("新增"))
+        XCTAssertTrue(update.label.contains("修改"))
+        XCTAssertTrue(delete.label.contains("已删除"))
+        XCTAssertTrue(rename.label.contains("改名"))
+        for button in [add, delete, rename, app.buttons["studio-file-Denied.swift"], app.buttons["studio-file-Failed.swift"]] {
+            XCTAssertFalse(button.label.contains("+"))
+            XCTAssertFalse(button.label.contains("−"))
+        }
+        // The navigation gesture remains available outside the scrolled source.
+        app.swipeRight()
+        XCTAssertTrue(app.buttons["studio-session-owned"].waitForExistence(timeout: 4))
     }
 
     @MainActor func testStudioSystemBanner() throws {

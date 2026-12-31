@@ -674,63 +674,102 @@ private struct ConversationPatch: View {
 // A published file owns the same per-message disclosure as other tools.
 // The view never resolves a path, reads a workspace or interprets HTML.
 private struct FileChangeCard: View {
-    // The general success color follows a neutral theme. Diff additions
-    // need a distinct, readable green in both appearances.
-    static let addition = AppAppearance.color(0x116c36,0x68db91)
+    static let addition = AppAppearance.color(0x116C36, 0x68DB91)
+    static let border = AppAppearance.color(0xD6E0ED, 0x39495D)
+    private static let header = AppAppearance.color(0xF3F7FC, 0x202C3C)
     let change: RemoteIMFileChange
     let tool: ConversationMessagePresentation.Tool
     @Binding var state: ConversationToolCardState
     let isCurrent: @MainActor () -> Bool
 
-    private var label: String {
-        guard change.succeeded else { return tool.status }
+    // Keep the spoken action and its symbol together. The caller only presents
+    // this action for a completed change, never for a rejected or failed tool.
+    private var action: (label: String, symbol: String, tint: Color) {
         switch change.file.action {
-        case .add: return "新增"
-        case .delete: return "已删除"
-        case .rename: return "改名"
-        case .update: return "修改"
+        case .add: return ("新增", "plus", Self.addition)
+        case .delete: return ("已删除", "minus", AppAppearance.danger)
+        case .rename: return ("改名", "arrow.right", AppAppearance.color(0x7442BD, 0xC9A8FF))
+        case .update: return ("修改", "pencil", AppAppearance.color(0x2164BC, 0x89BFFF))
         }
     }
+
     var body: some View {
         let file = change.file
-        let name = file.path.split(separator:"/").last.map(String.init) ?? file.path
-        let counts = change.succeeded && (file.action == .update || file.action == .rename)
-        VStack(alignment:.leading,spacing:6) {
+        let name = file.path.split(separator: "/").last.map(String.init) ?? file.path
+        let counts = change.succeeded && file.action == .update
+        let label = change.succeeded ? action.label : tool.status
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        VStack(alignment: .leading, spacing: 0) {
             Button {
                 if isCurrent() { state.showsDetails.toggle() }
             } label: {
-                HStack(spacing:7) {
-                    Image(systemName:"doc.text").foregroundStyle(AppAppearance.secondary)
-                    Text(verbatim:name).lineLimit(1).truncationMode(.middle).font(AppTypography.detail)
-                    Spacer(minLength:0)
-                    Text(label).foregroundStyle(change.succeeded ? AppAppearance.secondary : AppAppearance.danger)
-                    if counts {
-                        Text(verbatim:"+\(file.additions)").foregroundStyle(Self.addition)
-                        Text(verbatim:"−\(file.deletions)").foregroundStyle(AppAppearance.danger)
+                HStack(spacing: 7) {
+                    Image(systemName: "doc")
+                        .font(AppTypography.symbol(size: 19, weight: .medium))
+                        .overlay {
+                            HStack(spacing: 1) {
+                                Image(systemName: "chevron.left")
+                                Image(systemName: "chevron.right")
+                            }
+                            .font(AppTypography.symbol(size: 7, weight: .bold)).offset(y: 2)
+                        }
+                        .foregroundStyle(AppAppearance.color(0x516A89, 0xADC5E2))
+                    Text(verbatim: name).lineLimit(1).truncationMode(.middle)
+                        .font(AppTypography.detail.weight(.semibold))
+                    if change.succeeded {
+                        Image(systemName: action.symbol)
+                            .font(AppTypography.symbol(size: 13, weight: .bold))
+                            .foregroundStyle(action.tint)
+                            .frame(width: 21, height: 21)
+                            .background(action.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                    } else {
+                        Text(verbatim: label).foregroundStyle(AppAppearance.danger).fixedSize()
                     }
-                    ToolDisclosureIndicator(expanded:state.showsDetails,identifier:"file-chevron-" + tool.partID)
+                    if counts {
+                        Text(verbatim: "+\(file.additions)").foregroundStyle(Self.addition).fixedSize()
+                        Text(verbatim: "−\(file.deletions)").foregroundStyle(AppAppearance.danger).fixedSize()
+                    }
+                    Spacer(minLength: 0)
+                    ToolDisclosureIndicator(expanded: state.showsDetails, identifier: "file-chevron-" + tool.partID)
+                        .scaleEffect(0.65)
                 }
-                .font(AppTypography.metadata).frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+                .font(AppTypography.metadata.weight(.semibold).monospacedDigit())
+                .padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 46)
+                .background(Self.header)
+                .overlay(alignment: .bottom) {
+                    if state.showsDetails { Self.border.frame(height: 0.5) }
+                }
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain).accessibilityIdentifier("studio-file-" + name)
             .accessibilityLabel(name + "，" + label + (counts ? "，+\(file.additions) −\(file.deletions)" : ""))
             .accessibilityValue(state.showsDetails ? "expanded" : "collapsed")
             if state.showsDetails {
-                Text(verbatim:(file.oldPath.map { $0 + " → " } ?? "") + file.path)
-                    .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
-                    .fixedSize(horizontal:false,vertical:true)
+                note((file.oldPath.map { $0 + " → " } ?? "") + file.path)
                 if change.succeeded {
-                    if change.content != nil {
-                        if change.content?.isEmpty == true {
-                            Text(file.action == .rename ? "内容未变" : "内容为空").font(AppTypography.metadata)
-                        } else { FileChangeSource(change:change) }
-                        if change.truncated { Text("内容已截断").font(AppTypography.metadata) }
+                    Self.border.frame(height: 0.5)
+                    if let content = change.content {
+                        if content.isEmpty {
+                            note(file.action == .rename ? "内容未变" : "内容为空")
+                        } else {
+                            FileChangeSource(change: change)
+                        }
+                        if change.truncated { note("内容已截断") }
                     } else if let error = tool.fields[.input]?.error {
-                        Text(error).font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
-                    } else { ProgressView("正在读取详情") }
+                        note(error)
+                    } else {
+                        ProgressView("正在读取详情").padding(10)
+                    }
                 }
             }
         }
+        .background(AppAppearance.panel).clipShape(shape)
+        .overlay { shape.strokeBorder(Self.border, lineWidth: 1).allowsHitTesting(false) }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(verbatim: text).font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
+            .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 12).padding(.vertical, 7)
     }
 }
 
@@ -738,44 +777,67 @@ private struct FileChangeSource: View {
     let change: RemoteIMFileChange
     @State private var rows: [RemoteIMFileChange.Line] = []
     @State private var page = 0
+    @State private var viewport: CGFloat = 0
     // Bound the number of SwiftUI rows even for a very large archived file.
     private let size = 120
 
     var body: some View {
-        VStack(alignment:.leading,spacing:4) {
+        let visible = rows.indices.dropFirst(page * size).prefix(size)
+        // One width per page keeps the code aligned across hunk boundaries.
+        let largest = visible.reduce(0) { max($0, rows[$1].oldNumber ?? 0, rows[$1].newNumber ?? 0) }
+        let digits = String(repeating: "0", count: max(2, String(largest).count))
+        VStack(alignment: .leading, spacing: 0) {
             ScrollView(.horizontal) {
-                VStack(alignment:.leading,spacing:0) {
-                    ForEach(rows.indices.dropFirst(page * size).prefix(size),id:\.self) { index in
-                        line(rows[index])
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(visible, id: \.self) { index in
+                        line(rows[index], digits: digits)
                     }
                 }
-                .fixedSize(horizontal:true,vertical:true)
+                .fixedSize(horizontal: true, vertical: true)
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewport = $0 }
             .accessibilityIdentifier("studio-file-source-" + change.file.path)
-            .background(AppAppearance.codeBackground,in:RoundedRectangle(cornerRadius:6))
             if rows.count > size {
                 HStack {
                     Button("上一页") { page -= 1 }.disabled(page == 0)
                     Text("\(page + 1) / \((rows.count + size - 1) / size)")
                     Button("下一页") { page += 1 }.disabled((page + 1) * size >= rows.count)
-                }.font(AppTypography.metadata)
+                }.font(AppTypography.metadata).padding(10)
             }
         }
-        .task(id:change) {
+        .task(id: change) {
             let result = try? await RemoteIMBackgroundWork.parse { change.lines() }
             if !Task.isCancelled, let result { page = 0; rows = result }
         }
     }
 
-    private func line(_ row: RemoteIMFileChange.Line) -> some View {
-        let tint = row.kind == .addition ? FileChangeCard.addition : row.kind == .deletion ? AppAppearance.danger : Color.clear
-        return HStack(spacing:10) {
-            Text(verbatim:row.number.map(String.init) ?? "").foregroundStyle(AppAppearance.secondary)
-                .frame(minWidth:36,alignment:.trailing)
-            Text(verbatim:String(row.text)).foregroundStyle(row.kind == .header ? AppAppearance.secondary :
-                row.kind == .neutral ? RemoteIMStyle.textPrimary : tint)
+    private func column(_ number: Int?, digits: String) -> some View {
+        Text(verbatim: digits).hidden()
+            .overlay(alignment: .trailing) { Text(verbatim: number.map(String.init) ?? "") }
+            .foregroundStyle(AppAppearance.secondary)
+            .padding(.horizontal, 7).padding(.vertical, 2)
+            .background(AppAppearance.color(0xF5F7FA, 0x222831))
+            .overlay(alignment: .trailing) { FileChangeCard.border.frame(width: 0.5) }
+    }
+
+    private func line(_ row: RemoteIMFileChange.Line, digits: String) -> some View {
+        let tint = row.kind == .addition ? FileChangeCard.addition :
+            row.kind == .deletion ? AppAppearance.danger : Color.clear
+        return HStack(spacing: 0) {
+            if change.file.action == .update || change.file.action == .rename {
+                column(row.oldNumber, digits: digits)
+                column(row.newNumber, digits: digits)
+            } else {
+                column(row.number, digits: digits)
+            }
+            Text(verbatim: String(row.text))
+                .foregroundStyle(row.kind == .header ? AppAppearance.secondary : RemoteIMStyle.textPrimary)
+                .fixedSize().padding(.horizontal, 8)
         }
-        .font(AppTypography.detailMonospaced).padding(.vertical,2).padding(.horizontal,6)
-        .frame(maxWidth:.infinity,alignment:.leading).background(tint.opacity(0.11))
+        .font(AppTypography.detailMonospaced)
+        // Extend the tint through the gutter and the full scrollable width,
+        // including the unused width of a short patch.
+        .frame(minWidth: viewport, maxWidth: .infinity, alignment: .leading)
+        .overlay(tint.opacity(0.11).allowsHitTesting(false))
     }
 }
