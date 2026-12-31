@@ -132,7 +132,7 @@ private slots:
         QVERIFY(local->icon().pixmap(24).toImage() != list->item(3)->icon().pixmap(24).toImage());
         const auto* selected = list->item(4);
         QVERIFY(!selected->icon().isNull());
-        // The selected desktop monitor is filled. Its frame stays transparent inside at rest.
+        // The selected laptop is filled. Its frame stays transparent inside at rest.
         const auto bubble = [&](QIcon::Mode mode) {
             return selected->icon().pixmap(QSize(20, 20), 1.0, mode).toImage();
         };
@@ -144,7 +144,19 @@ private slots:
         QCOMPARE(muted.pixelColor(10, 10).alpha(), 0);
         QCOMPARE(active.pixelColor(10, 10).alpha(), 255);
         QCOMPARE(active.pixelColor(0, 0).alpha(), 0);
-        QVERIFY(idle != muted);
+        // The source changes the silhouette, never the navigation tint.
+        for (const auto* item : {local, selected}) {
+            for (auto mode : {QIcon::Normal, QIcon::Selected, QIcon::Disabled}) {
+                const auto image = item->icon().pixmap(QSize(24, 24), 1.0, mode).toImage();
+                const QColor expected(mode == QIcon::Disabled ? "#b4b4b4" :
+                                      mode == QIcon::Selected ? "#0984e3" : "#737373");
+                const auto sample = image.pixelColor(12, mode == QIcon::Selected ? 6 : 3);
+                QVERIFY(sample.alpha() > 230);
+                QVERIFY(qAbs(sample.red() - expected.red()) <= 1);
+                QVERIFY(qAbs(sample.green() - expected.green()) <= 1);
+                QVERIFY(qAbs(sample.blue() - expected.blue()) <= 1);
+            }
+        }
         QCOMPARE(selected->text(), QStringLiteral("桌面端播放器"));
         QVERIFY(list->item(5)->toolTip().contains(list->item(5)->text()));
         QCOMPARE(list->item(5)->data(Qt::UserRole + 2).toJsonObject()["unread_count"].toInt(), 105);

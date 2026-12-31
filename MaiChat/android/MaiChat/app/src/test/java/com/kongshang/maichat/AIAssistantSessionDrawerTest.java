@@ -114,10 +114,31 @@ public final class AIAssistantSessionDrawerTest {
         assertEquals("未发送的草稿", panel.composer.getText().toString());
     }
 
+    @Test public void drawerKeepsTheTitleColumnAndSelectsOnlyTheCurrentSource() {
+        for (String title : new String[]{"本机对话", "电脑上的对话"}) {
+            View heading = text(panel, title);
+            ViewGroup row = (ViewGroup) heading.getParent();
+            View icon = row.getChildAt(0);
+            assertTrue(icon instanceof SessionOriginIcon);
+            assertEquals("本机对话".equals(title), icon.isSelected());
+            assertFalse(icon.isClickable());
+            assertEquals(16, icon.getLayoutParams().width);
+            assertEquals(8, ((ViewGroup.MarginLayoutParams) icon.getLayoutParams()).getMarginEnd());
+            assertEquals(34, heading.getLeft());
+        }
+        assertEquals(SessionOriginIcon.Source.LOCAL, SessionOriginIcon.sourceFor(null));
+        assertEquals(SessionOriginIcon.Source.PHONE, SessionOriginIcon.sourceFor("android_phone"));
+        assertEquals(SessionOriginIcon.Source.PHONE, SessionOriginIcon.sourceFor("ios_phone"));
+        assertEquals(SessionOriginIcon.Source.TABLET, SessionOriginIcon.sourceFor("tablet"));
+        assertEquals(SessionOriginIcon.Source.COMPUTER, SessionOriginIcon.sourceFor("windows"));
+        assertEquals(SessionOriginIcon.Source.COMPUTER, SessionOriginIcon.sourceFor("mac"));
+        assertEquals(SessionOriginIcon.Source.COMPUTER, SessionOriginIcon.sourceFor("desktop"));
+    }
+
     @Test public void toolbarOpensTheSameDrawerWithCollapsibleDeviceGroupsAndDirectRemoteCreation() {
         named(panel, "打开对话列表").performClick();
         settle(); layout();
-        View local = named(panel, "这台 Android，本机，1 个对话");
+        View local = named(panel, "Android，本机，1 个对话");
         View desktop = named(panel, "我的电脑，在线，1 个对话");
         assertNotNull(local); assertNotNull(desktop);
         assertNotNull(named(panel, "在我的电脑上新建对话"));

@@ -7,6 +7,7 @@
 #include <QFrame>
 #include <QLabel>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPushButton>
 #include <QScreen>
 #include <QVBoxLayout>
@@ -24,30 +25,50 @@ Origin sessionOrigin(const QString& slot) {
 
 QIcon makeSessionIcon(Origin origin) {
     QIcon result;
-    const bool local = origin == Origin::Local;
+    // Match the navigation rail. Shape carries the source even in monochrome.
     for (auto mode : {QIcon::Normal, QIcon::Selected, QIcon::Disabled}) {
         const bool filled = mode == QIcon::Selected;
-        const auto ink = mode == QIcon::Disabled ? QColor("#adb3bb") : filled ? QColor("#0984e3")
-            : local ? QColor("#72899e") : QColor("#23847f");
-        QPixmap image(80, 80);
+        const QColor ink(mode == QIcon::Disabled ? "#b4b4b4" : filled ? "#0984e3" : "#737373");
+        QPixmap image(96, 96);
         image.fill(Qt::transparent);
         QPainter painter(&image);
-        if (origin == Origin::Phone || origin == Origin::Tablet) {
-            painter.setRenderHint(QPainter::Antialiasing);
-            painter.setWindow(0, 0, 24, 24);
-            painter.setPen(QPen(ink, 2, Qt::SolidLine, Qt::RoundCap));
-            if (filled) painter.setBrush(ink);
-            const int side = origin == Origin::Phone ? 6 : 4;
-            painter.drawRoundedRect(QRectF(side, 2, 24 - 2*side, 20), 3, 3);
-            if (filled) painter.setCompositionMode(QPainter::CompositionMode_Clear);
-            painter.drawLine(10, 18, 14, 18);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setWindow(0, 0, 24, 24);
+        painter.setPen(QPen(ink, 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        if (filled) painter.setBrush(ink);
+        QPainterPath detail;
+        if (origin == Origin::Local) {
+            QPainterPath bubble;
+            bubble.moveTo(8, 19);
+            bubble.lineTo(3, 21);
+            bubble.lineTo(4.3, 16.6);
+            bubble.cubicTo(-1, 10.4, 4.2, 3, 12, 3);
+            bubble.cubicTo(17.7, 3, 22, 6.7, 22, 11.5);
+            bubble.cubicTo(22, 17.6, 15.2, 21.7, 8, 19);
+            bubble.closeSubpath();
+            painter.drawPath(bubble);
+            detail.moveTo(8, 9.5);
+            detail.lineTo(16, 9.5);
+            detail.moveTo(8, 13.5);
+            detail.lineTo(10, 13.5);
+        } else if (origin == Origin::Computer) {
+            painter.drawRoundedRect(QRectF(4, 4, 16, 13), 2.5, 2.5);
+            painter.setBrush(ink);
+            painter.setPen(Qt::NoPen);
+            painter.drawRoundedRect(QRectF(1, 17, 22, 3), 1.5, 1.5);
+            detail.moveTo(10, 17);
+            detail.lineTo(14, 17);
         } else {
-            const QString name = local ? QStringLiteral("message-circle") : QStringLiteral("device-desktop");
-            const QIcon source(QStringLiteral(":/maichat/icons/") + name + (filled ? "-filled.svg" : ".svg"));
-            source.paint(&painter, image.rect());
-            painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
-            painter.fillRect(image.rect(), ink);
+            const int side = origin == Origin::Phone ? 6 : 4;
+            painter.drawRoundedRect(QRectF(side, 2, 24 - 2 * side, 20), 3, 3);
+            detail.moveTo(10, 18);
+            detail.lineTo(14, 18);
         }
+        // Knock out the marks so the selected row or header shows through.
+        if (filled) painter.setCompositionMode(QPainter::CompositionMode_Clear);
+        painter.setPen(QPen(ink, 1.8, Qt::SolidLine, Qt::RoundCap));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawPath(detail);
         painter.end();
         result.addPixmap(image, mode);
     }
@@ -56,7 +77,7 @@ QIcon makeSessionIcon(Origin origin) {
 } // namespace
 
 QIcon sessionIcon(const QString& deviceSlot) {
-    // Local-only surfaces can be embedded without the desktop artwork resource.
+    // Cache all three states per shape for scrolling and header updates.
     switch (sessionOrigin(deviceSlot)) {
         case Origin::Phone: {
             static const auto icon = makeSessionIcon(Origin::Phone);

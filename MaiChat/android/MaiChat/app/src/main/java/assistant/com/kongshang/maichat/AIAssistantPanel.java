@@ -2492,7 +2492,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             // Match iOS's header aggregation without changing the command-owner lease.
             displayPresence.put(key, displayPresence.getOrDefault(key, false) || session.optBoolean("online"));
         }
-        addSessionDeviceHeader(sessionDrawerList, "这台 Android", "local", local.size() + (blankDraft ? 1 : 0), null, false, false, false);
+        addSessionDeviceHeader(sessionDrawerList, "Android", "local", local.size() + (blankDraft ? 1 : 0), null, false, false, false);
         if (!collapsedSessionDevices.contains("local")) {
             if (blankDraft) sessionDrawerList.addView(sessionDrawerRow("未发送草稿", "",
                 selected.isEmpty() && state.remoteSession == null, v -> {
@@ -2649,7 +2649,9 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             android.text.format.DateUtils.isToday(updated) ? "HH:mm" : "M月d日", java.util.Locale.CHINA)
             .format(new java.util.Date(updated));
         int unread = remote ? session.optInt("unread_count") : 0;
-        View row = sessionDrawerRow(title, detail, chosen, busy, unread, v -> {
+        boolean online = !remote || session.optBoolean("online");
+        View row = sessionDrawerRow(title, detail, chosen, busy, unread,
+            remote ? session.optString("device_slot") : null, online, v -> {
             if (sessionActionsBlocked()) return;
             settleSessionDrawer(false);
             if (remote) requestRemoteConversation(session); else requestConversation(id);
@@ -2660,7 +2662,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             }
             confirmDeleteConversation(session);
         });
-        row.setAlpha(remote && !session.optBoolean("online") ? .8f : 1f);
+        row.setAlpha(online ? 1f : .8f);
         LayoutParams rowParams = matchWrap();
         rowParams.topMargin = dp(2);
         list.addView(row, rowParams);
@@ -3658,18 +3660,22 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
     }
     private View sessionDrawerRow(String title, String detail, boolean selected,
                                   OnClickListener action) {
-        return sessionDrawerRow(title, detail, selected, false, 0, action, null);
+        return sessionDrawerRow(title, detail, selected, false, 0, null, true, action, null);
     }
     private View sessionDrawerRow(String title, String detail, boolean selected, boolean busy, int unread,
-                                  OnClickListener action, OnClickListener delete) {
+                                  String deviceSlot, boolean online, OnClickListener action, OnClickListener delete) {
         LinearLayout row = row();
         row.setMinimumHeight(dp(48));
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(34), 0, dp(4), 0);
+        row.setPaddingRelative(dp(10), 0, dp(4), 0);
         row.setBackground(MaiChatTheme.rounded(
             selected ? MaiChatTheme.ACCENT_SOFT : Color.TRANSPARENT, 10, activity));
         row.setOnClickListener(action);
         row.setFocusable(true);
+        // Fit the source into the existing 34dp indent. Select after adding the icon so it inherits the state.
+        LayoutParams origin = new LayoutParams(dp(16), dp(16));
+        origin.setMarginEnd(dp(8));
+        row.addView(new SessionOriginIcon(activity, deviceSlot, online), origin);
         row.setSelected(selected);
         TextView heading = text(title, MaiChatTypographyTokens.Role.BODY, MaiChatTheme.TEXT);
         heading.setTypeface(MaiChatTypography.normal());

@@ -172,10 +172,9 @@ public:
             font.setBold(true);
             painter->setFont(font);
             painter->setPen(UiPalette::resolveColor(QColor(QStringLiteral("#171717"))));
-            // Keep the remote marker visible when the device name is elided.
-            const auto prefix = remote ? tr("远端 · ") : QString();
+            // The row icons identify the source. Keep the header width for the device name.
             painter->drawText(title, Qt::AlignVCenter | Qt::AlignLeft,
-                              painter->fontMetrics().elidedText(prefix + index.data(Qt::UserRole + 4).toString(),
+                              painter->fontMetrics().elidedText(index.data(Qt::UserRole + 4).toString(),
                                                                  Qt::ElideRight, title.width()));
         } else {
             const bool selected = option.state & QStyle::State_Selected;
@@ -218,7 +217,7 @@ public:
                 const auto mode = offline ? QIcon::Disabled :
                                   originIcon && selected ? QIcon::Selected : QIcon::Normal;
                 icon.paint(painter, slot.adjusted(-pad, -pad, pad, pad), Qt::AlignCenter, mode);
-                title.setLeft(title.left() + size + UiZoom::s(7));
+                title.setLeft(title.left() + size + UiZoom::s(8));
             }
             // Keep the actual title unchanged for rename and selection.
             const int unread = session["unread_count"].toInt();
@@ -709,9 +708,9 @@ void AgentSessionList::refresh() {
         root->setToolTip(tr("展开或收起本机连接器"));
     } else {
 #ifdef Q_OS_WIN
-        addHeader(localGroup, QStringLiteral("这台 Windows 电脑"), localCount, false);
+        addHeader(localGroup, QStringLiteral("Windows 电脑"), localCount, false);
 #else
-        addHeader(localGroup, QStringLiteral("这台 Mac"), localCount, false);
+        addHeader(localGroup, QStringLiteral("Mac"), localCount, false);
 #endif
     }
     if (!runtime_->collapsedDevices.contains(localGroup)) {
