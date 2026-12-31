@@ -1228,23 +1228,14 @@ private struct SessionOriginIcon: View {
 
     var body: some View {
         let shape = glyph
-        let filled = selected && online
         // 离线行整体已有 0.8 透明度。浅色页面合成后约为 #C4C4C4，深色保留轮廓对比度。
         let neutral = online ? AppAppearance.color(0xa3a3a3, 0xa3a3a3) : AppAppearance.color(0xb6b6b6, 0x999999)
-        let stroke = StrokeStyle(lineWidth: 1.35, lineCap: .round, lineJoin: .round)
+        // 选中只改变线宽。外框、气泡短线和设备底座共用同一条描边，离线时也保留选中状态。
+        let stroke = StrokeStyle(lineWidth: selected ? 1.9 : 1.35, lineCap: .round, lineJoin: .round)
         ZStack {
-            if filled {
-                shape.outline.fill(AppNavigationIconStyle.gradient)
-                shape.base.stroke(AppNavigationIconStyle.bottom, style: stroke)
-                if !shape.base.isEmpty {
-                    // Keep the laptop's hinge legible on a solid display.
-                    Capsule().fill(.white).frame(width: 3.5, height: 1).offset(y: 1.5)
-                }
-            } else {
-                shape.outline.stroke(neutral, style: stroke)
-                shape.base.stroke(neutral, style: stroke)
-            }
-            shape.detail.stroke(filled ? Color.white : neutral, style: stroke)
+            shape.outline.stroke(neutral, style: stroke)
+            shape.base.stroke(neutral, style: stroke)
+            shape.detail.stroke(neutral, style: stroke)
         }
         .frame(width: 16, height: 16)
         .accessibilityHidden(true)
