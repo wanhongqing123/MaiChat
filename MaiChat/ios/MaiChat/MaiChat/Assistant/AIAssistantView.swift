@@ -93,6 +93,22 @@ private struct AISessionDrawerDrag {
     var translation: CGFloat = 0
 }
 
+// 只缩放抽屉右侧的画面。普通 scaleEffect 会让 ScrollView 在动画结束时
+// 重新接管上下安全区，造成消息先偏离底部、下一帧再被校正。
+private struct AISessionCardScale: GeometryEffect {
+    var scale: CGFloat
+
+    var animatableData: CGFloat {
+        get { scale }
+        set { scale = newValue }
+    }
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        // 与原有左边中点锚定一致，水平位移仍由外层跟手手势控制。
+        ProjectionTransform(CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
+                                              tx: 0, ty: size.height * (1 - scale) / 2))
+    }
+}
 
 struct AIAssistantView: View {
     @EnvironmentObject private var appState: RemoteIMAppState
@@ -439,7 +455,7 @@ struct AIAssistantView: View {
                 card.fill(AppAppearance.page)
                     .shadow(color: .black.opacity(0.15 * progress), radius: 18, x: -5, y: 0)
             }
-            .scaleEffect(1 - 0.05 * progress, anchor: .leading)
+            .modifier(AISessionCardScale(scale: 1 - 0.05 * progress).ignoredByLayout())
             .offset(x: distance)
             .padding(.top, -safeAreaInsets.top)
             .padding(.bottom, -safeAreaInsets.bottom)
