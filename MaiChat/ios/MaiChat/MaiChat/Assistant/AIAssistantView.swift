@@ -1084,9 +1084,9 @@ struct AIAssistantView: View {
             ScrollView {
                 LazyVStack(spacing: 16) {
                     VStack(spacing: 2) {
+                        // 分组标题只显示设备名，来源由会话图标和读屏状态说明。
                         sessionDeviceHeader(
-                            UIDevice.current.userInterfaceIdiom == .pad
-                                ? "这台 iPad" : "这台 iPhone",
+                            UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone",
                             id: "local",
                             count: model.sessions.count + (model.hasEmptyDraft ? 1 : 0)
                         )
