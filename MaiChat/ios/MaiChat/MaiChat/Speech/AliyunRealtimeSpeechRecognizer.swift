@@ -76,41 +76,64 @@ final class HoldSpeechInput: @unchecked Sendable {
     let source = MCRecordedSpeechSource.makeCapture()
     let provider = SpeechRecognitionProvider.selected()
 
-    @MainActor
-    func start(onFailure: @escaping @MainActor @Sendable (String) -> Void) async throws {
-        let session = AVAudioSession.sharedInstance()
-        if session.recordPermission != .granted {
-            let granted = await withCheckedContinuation { permission in
-                session.requestRecordPermission { permission.resume(returning: $0) }
+    private let requested = ProcessInfo.processInfo.systemUptime
+
+    // Submit the microphone job directly from the accepted hold. No main
+    // actor task, credential request or keyboard transition precedes it.
+    func start(onReady: @escaping @MainActor @Sendable () -> Void,
+               onFailure: @escaping @MainActor @Sendable (String) -> Void) {
+        Self.worker.async { [self] in
+            guard (try? cancellation.check()) != nil else { return }
+            let audio = AVAudioSession.sharedInstance()
+            if audio.recordPermission == .undetermined {
+                audio.requestRecordPermission { [weak self] granted in
+                    if granted { self?.start(onReady: onReady, onFailure: onFailure) }
+                    else { Task { @MainActor in onFailure("没有麦克风权限") } }
+                }
+                return
             }
-            guard granted else { throw SpeechRecognitionError.service("没有麦克风权限") }
-        }
-        try cancellation.check()
-        try Task.checkCancellation()
-        try await withCheckedThrowingContinuation { (result: CheckedContinuation<Void, Error>) in
-            Self.worker.async { [self] in
+            do {
+                guard audio.recordPermission == .granted else {
+                    throw SpeechRecognitionError.service("没有麦克风权限")
+                }
+                try cancellation.check()
+                let activate = ProcessInfo.processInfo.systemUptime
+                try audio.setCategory(.record, mode: .measurement)
+                try audio.setActive(true)
+                let activated = ProcessInfo.processInfo.systemUptime
                 do {
                     try cancellation.check()
-                    let audio = AVAudioSession.sharedInstance()
-                    try audio.setCategory(.record, mode: .measurement)
-                    try audio.setActive(true)
-                    do {
-                        try cancellation.check()
-                        let source = source
-                        engine = try SpeechMicrophone.start(append: { source.append($0) }) { event in
-                            guard let error = event.error else { return }
-                            Task { @MainActor in onFailure(error) }
-                        }
-                    } catch {
-                        try? audio.setActive(false, options: .notifyOthersOnDeactivation)
-                        throw error
+                    let source = source
+                    engine = try SpeechMicrophone.start(append: { source.append($0) }) { event in
+                        guard let error = event.error else { return }
+                        Task { @MainActor in onFailure(error) }
                     }
-                    result.resume()
-                } catch { result.resume(throwing: error) }
+                } catch {
+                    try? audio.setActive(false, options: .notifyOthersOnDeactivation)
+                    throw error
+                }
+                let ready = ProcessInfo.processInfo.systemUptime
+                Task { @MainActor [requested] in
+                    AppDiagnosticLog.shared.record(level: .info, category: "asr", event: "local-capture-ready",
+                        fields: ["wait_ms": String(Int((activate - requested) * 1000)),
+                                 "activation_ms": String(Int((activated - activate) * 1000)),
+                                 "engine_ms": String(Int((ready - activated) * 1000))])
+                    onReady()
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                Task { @MainActor in onFailure(error.localizedDescription) }
             }
         }
-        try cancellation.check()
-        try Task.checkCancellation()
+    }
+
+    @MainActor
+    func recordFirstFrameTiming() {
+        let first = source.firstFrameUptime
+        guard first > 0 else { return }
+        AppDiagnosticLog.shared.record(level: .info, category: "asr", event: "local-first-frame",
+            fields: ["duration_ms": String(Int((first - requested) * 1000))])
     }
 
     @discardableResult

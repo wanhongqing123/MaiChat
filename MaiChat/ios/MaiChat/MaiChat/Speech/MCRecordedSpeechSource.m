@@ -4,6 +4,7 @@
     NSData *_pcm;
     NSMutableData *_capture;
     BOOL _accepting;
+    NSTimeInterval _firstFrameUptime;
     BOOL _useSnapshot;
     NSUInteger _offset;
     BOOL _running;
@@ -31,6 +32,7 @@
         // the same 20 minutes as recorded speech, with no file on disk.
         if (!_accepting) return YES;
         if (data.length % 2 || data.length > 32000 * 1200 - _pcm.length) return NO;
+        if (!_firstFrameUptime && data.length) _firstFrameUptime = NSProcessInfo.processInfo.systemUptime;
         [_capture appendData:data];
         return YES;
     }
@@ -46,6 +48,7 @@
         return _useSnapshot;
     }
 }
+- (double)firstFrameUptime { @synchronized(self) { return _firstFrameUptime; } }
 - (NSData *)sealedPCM {
     @synchronized(self) {
         return _accepting ? [NSData data] : [_pcm copy];

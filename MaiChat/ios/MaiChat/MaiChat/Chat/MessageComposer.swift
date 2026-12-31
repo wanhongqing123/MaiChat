@@ -569,9 +569,20 @@ struct MessageComposer: View {
                 #endif
                 speechInput = input
                 let fields = transcriptionPresentation.diagnosticFields
-                realtimeStartTask = Task { @MainActor in
-                    guard holdID == id, isPressingVoice, !Task.isCancelled else { return }
-                    await startRealtimeTranscription(id: id, input: input, diagnosticFields: fields)
+                let connect: @MainActor @Sendable () -> Void = {
+                    guard holdID == id, isPressingVoice else { return }
+                    realtimeStartTask = Task { @MainActor in
+                        await startRealtimeTranscription(id: id, input: input, diagnosticFields: fields)
+                    }
+                }
+                if let input {
+                    input.start(onReady: connect) { message in
+                        guard holdID == id, isPressingVoice else { return }
+                        cancelVoiceLongPress()
+                        appState.showTransientError(message)
+                    }
+                } else {
+                    connect()
                 }
             } else {
                 let levels = VoiceLevels(eventTime: eventTime)
@@ -636,6 +647,7 @@ struct MessageComposer: View {
         let input = speechInput
         let snapshot = input?.end(streaming: realtimeSpeechRecognizer.isRecognizing) ?? false
         speechInput = nil
+        input?.recordFirstFrameTiming()
         if snapshot {
             realtimeStartTask?.cancel()
             realtimeSpeechRecognizer.cancel()
@@ -644,7 +656,7 @@ struct MessageComposer: View {
         if let input, input.source.durationSeconds == 0 {
             cancelVoiceLongPress()
             AppDiagnosticLog.shared.record(level: .info, category: "asr", event: "released-before-first-frame")
-            appState.showTransientError("按住时间太短，请按住说完后再松手")
+            appState.showTransientError("未采集到声音，本次未发送")
             return
         }
         finishing = true
@@ -820,20 +832,7 @@ struct MessageComposer: View {
 
     private func startRealtimeTranscription(id: UUID, input: HoldSpeechInput?,
                                             diagnosticFields: [String: String]) async {
-        do {
-            try await input?.start { message in
-                guard holdID == id, isPressingVoice else { return }
-                cancelVoiceLongPress()
-                appState.showTransientError(message)
-            }
-        } catch {
-            guard holdID == id, isPressingVoice, !Task.isCancelled else { return }
-            cancelVoiceLongPress()
-            appState.showTransientError(error.localizedDescription)
-            return
-        }
         guard holdID == id, isPressingVoice, !Task.isCancelled else { return }
-        AppDiagnosticLog.shared.record(level: .info, category: "asr", event: "local-capture-ready")
         do {
             try await realtimeSpeechRecognizer.start(
                 diagnosticFields: diagnosticFields, provider: input?.provider ?? .selected(),

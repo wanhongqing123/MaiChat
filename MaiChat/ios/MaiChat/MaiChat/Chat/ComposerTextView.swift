@@ -3,6 +3,7 @@ import AVFoundation
 import MaiChatCore
 import SwiftUI
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 enum ComposerEditAction: CaseIterable, Identifiable {
     case paste
@@ -239,6 +240,103 @@ enum ComposerInteraction {
     }
 }
 
+// An empty editor has one hold owner. Use the original touch timestamps,
+// not the interval between UIKit delivering two target/action callbacks.
+// A common-mode timer keeps running while the keyboard tracks the finger.
+@MainActor
+fileprivate final class ComposerHoldRecognizer: UIGestureRecognizer {
+    weak var owner: ComposerTextView.Coordinator?
+    private weak var finger: UITouch?
+    private var timer: Timer?
+    private var downAt: TimeInterval = 0
+    private var firedAt: TimeInterval?
+    private var origin = CGPoint.zero
+    private static let threshold: TimeInterval = 0.22
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard finger == nil, touches.count == 1, let touch = touches.first,
+              owner?.canDictate == true else { abandon(); return }
+        finger = touch
+        downAt = touch.timestamp
+        origin = touch.location(in: view?.window)
+        ComposerInteraction.note()
+        let delay = max(0, Self.threshold - (ProcessInfo.processInfo.systemUptime - downAt))
+        let pending = Timer(fireAt: Date(timeIntervalSinceNow: delay), interval: 0, target: self,
+                            selector: #selector(beginHold), userInfo: nil, repeats: false)
+        timer = pending
+        RunLoop.main.add(pending, forMode: .common)
+    }
+
+    @objc private func beginHold() {
+        timer = nil
+        guard state == .possible, let touch = finger,
+              touch.phase == .began || touch.phase == .stationary || touch.phase == .moved,
+              view?.window != nil, owner?.canDictate == true else { abandon(); return }
+        state = .began
+        guard state == .began, let owner else { abandon(); return }
+        let now = ProcessInfo.processInfo.systemUptime
+        firedAt = now
+        owner.beginDictation(at: origin)
+        AppDiagnosticLog.shared.record(level: .info, category: "asr", event: "touch-to-hold",
+            fields: ["duration_ms": String(Int((now - downAt) * 1000))])
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let touch = finger, touches.contains(touch) else { return }
+        let point = touch.location(in: view?.window)
+        let delta = CGSize(width: point.x - origin.x, height: point.y - origin.y)
+        guard firedAt != nil else {
+            // A swipe that begins before the threshold is not dictation.
+            if abs(delta.width) > 20 || abs(delta.height) > 20 { abandon() }
+            return
+        }
+        state = .changed
+        owner?.parent.onVoiceLongPressChanged(delta, point)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let touch = finger, touches.contains(touch) else { return }
+        timer?.invalidate()
+        timer = nil
+        finger = nil
+        guard let began = firedAt else { state = .failed; return }
+        firedAt = nil
+        let point = touch.location(in: view?.window)
+        let now = ProcessInfo.processInfo.systemUptime
+        let duration = touch.timestamp - downAt
+        owner?.parent.onVoiceLongPressEnded(
+            CGSize(width: point.x - origin.x, height: point.y - origin.y), point)
+        AppDiagnosticLog.shared.record(level: .info, category: "asr", event: "touch-ended",
+            fields: ["duration_ms": String(Int(duration * 1000)),
+                     "elapsed_ms": String(Int((now - began) * 1000))])
+        state = .ended
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { abandon() }
+
+    func abandon() {
+        let active = firedAt != nil
+        clearTracking()
+        if state == .possible { state = .failed }
+        else if active { state = .cancelled }
+    }
+
+    private func clearTracking() {
+        timer?.invalidate()
+        timer = nil
+        finger = nil
+        if firedAt != nil {
+            firedAt = nil
+            owner?.parent.onVoiceLongPressCancelled()
+        }
+    }
+
+    override func reset() {
+        clearTracking()
+        super.reset()
+    }
+}
+
 final class GrowingComposerUITextView: UITextView {
     // Native edit operations can start after shouldChange (notably for an
     // IME). Keep the two intervals separate. No text or ranges are recorded.
@@ -391,13 +489,8 @@ struct ComposerTextView: UIViewRepresentable {
         textView.accessibilityLabel = accessibilityLabel
         editingController.textView = textView
         registerTextView(textView)
-        let voiceLongPress = UILongPressGestureRecognizer(
-            target: context.coordinator,
-            action: #selector(Coordinator.handleVoiceLongPress(_:))
-        )
-        // Keep ordinary taps for editing, but acknowledge a deliberate hold promptly.
-        voiceLongPress.minimumPressDuration = 0.22
-        voiceLongPress.allowableMovement = 400
+        let voiceLongPress = ComposerHoldRecognizer(target: nil, action: nil)
+        voiceLongPress.owner = context.coordinator
         voiceLongPress.cancelsTouchesInView = true
         voiceLongPress.delegate = context.coordinator
         textView.addGestureRecognizer(voiceLongPress)
@@ -462,6 +555,7 @@ struct ComposerTextView: UIViewRepresentable {
         _ textView: GrowingComposerUITextView,
         coordinator: Coordinator
     ) {
+        coordinator.voiceLongPressGesture?.abandon()
         textView.delegate = nil
         textView.onContentHeightChange = nil
         if coordinator.parent.editingController.textView === textView {
@@ -506,10 +600,9 @@ struct ComposerTextView: UIViewRepresentable {
             if pendingEdit?.marked == nil { pendingEdit?.marked = time }
         }
 
-        private var voiceLongPressOrigin: CGPoint?
         private var editTapBeganWhileFocused = false
         private var editTapInitialSelection: NSRange?
-        weak var voiceLongPressGesture: UILongPressGestureRecognizer?
+        fileprivate weak var voiceLongPressGesture: ComposerHoldRecognizer?
         weak var editTapGesture: UITapGestureRecognizer?
         weak var editLongPressGesture: UILongPressGestureRecognizer?
         var lastFocusRequestGeneration: Int
@@ -666,7 +759,7 @@ struct ComposerTextView: UIViewRepresentable {
 
         // Check the live field at gesture start. A draft no longer has to
         // rebuild this representable to switch between dictation and editing.
-        private var canDictate: Bool {
+        fileprivate var canDictate: Bool {
             guard let editor = voiceLongPressGesture?.view as? UITextView else { return false }
             return parent.voiceTranscriptionEnabled && editor.text.isEmpty
         }
@@ -744,36 +837,12 @@ struct ComposerTextView: UIViewRepresentable {
             }
         }
 
-        @objc func handleVoiceLongPress(_ gesture: UILongPressGestureRecognizer) {
-            let location = gesture.location(in: gesture.view?.window)
-            switch gesture.state {
-            case .began:
-                guard canDictate else { return }
-                editTapBeganWhileFocused = false
-                parent.onEditMenuDismissed()
-                voiceLongPressOrigin = location
-                parent.onVoiceLongPressChanged(.zero, location)
-                gesture.view?.resignFirstResponder()
-            case .changed:
-                guard let origin = voiceLongPressOrigin else { return }
-                parent.onVoiceLongPressChanged(
-                    CGSize(width: location.x - origin.x, height: location.y - origin.y), location
-                )
-            case .ended:
-                guard let origin = voiceLongPressOrigin else { return }
-                voiceLongPressOrigin = nil
-                parent.onVoiceLongPressEnded(
-                    CGSize(width: location.x - origin.x, height: location.y - origin.y), location
-                )
-            case .cancelled, .failed:
-                voiceLongPressOrigin = nil
-                parent.onVoiceLongPressCancelled()
-            case .possible:
-                break
-            @unknown default:
-                voiceLongPressOrigin = nil
-                parent.onVoiceLongPressCancelled()
-            }
+        fileprivate func beginDictation(at location: CGPoint) {
+            // Keep focus stable throughout the hold. Resigning here can move
+            // the input view and invalidate a touch already being tracked.
+            editTapBeganWhileFocused = false
+            parent.onEditMenuDismissed()
+            parent.onVoiceLongPressChanged(.zero, location)
         }
 
         func scheduleContentHeightRefresh(for textView: UITextView) {

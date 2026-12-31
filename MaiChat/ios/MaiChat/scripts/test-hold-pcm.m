@@ -13,7 +13,10 @@ int main(void) {
         NSData *expected = [@"abcdef" dataUsingEncoding:NSUTF8StringEncoding];
 
         MCRecordedSpeechSource *late = [[MCRecordedSpeechSource alloc] initForCapture];
-        assert([late appendPCM:a] && [late appendPCM:b]);
+        assert(late.firstFrameUptime == 0);
+        assert([late appendPCM:a]);
+        double first = late.firstFrameUptime;
+        assert(first > 0 && [late appendPCM:b] && late.firstFrameUptime == first);
         assert([late readData:4] == nil);
         assert([late sealCaptureForStreaming:NO]);
         assert([[late sealedPCM] isEqualToData:expected]);
@@ -39,6 +42,7 @@ int main(void) {
         MCRecordedSpeechSource *empty = [[MCRecordedSpeechSource alloc] initForCapture];
         assert([empty sealCaptureForStreaming:NO]);
         assert([empty appendPCM:a] && empty.sealedPCM.length == 0);
+        assert(empty.firstFrameUptime == 0);
 
         MCRecordedSpeechSource *file = [[MCRecordedSpeechSource alloc] initWithPCM:a];
         [file beginReading];

@@ -15,6 +15,8 @@ NS_SWIFT_SENDABLE
 - (BOOL)appendPCM:(NSData *)data NS_SWIFT_NAME(append(_:));
 - (BOOL)sealCaptureForStreaming:(BOOL)streaming NS_SWIFT_NAME(seal(streaming:));
 @property(nonatomic, readonly, copy) NSData *sealedPCM;
+// Monotonic time of the first converted microphone frame. No samples logged.
+@property(nonatomic, readonly) double firstFrameUptime;
 - (void)beginReading;
 // NUI may pull the complete file before StartTranscription is acknowledged.
 // Open this clock only after the service's TranscriptionStarted event.
