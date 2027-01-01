@@ -290,7 +290,7 @@ public:
     void sendVideo(const QString& localPath, const QString& text = QString(), bool captionAbove = false);
     bool sendVideoTo(const QString& peerId, const QString& localPath,
                      const QString& text = QString(), bool captionAbove = false);
-    void sendVoicePlaceholder();
+    bool sendVoiceTo(const QString& peerId, const QString& path, int seconds);
 
 signals:
     void selfProfileChanged();

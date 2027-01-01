@@ -211,9 +211,9 @@ void FakeRemoteIMClient::sendImageWithText(const QString& peerId, const QString&
     completeSend(std::move(completion));
 }
 
-void FakeRemoteIMClient::sendVoice(const QString&, const QString&, int, RemoteIMCompletion completion) {
+void FakeRemoteIMClient::sendVoice(const QString&, const QString&, int, RemoteIMSendCompletion completion) {
     recordMessageMetadata(RemoteIMMessageOrigin::Human, {}, false, {}, false);
-    complete(std::move(completion));
+    completeSend(std::move(completion));
 }
 
 void FakeRemoteIMClient::sendFile(const QString& peerId, const QString& localPath, const QString& fileName,

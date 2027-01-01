@@ -2,6 +2,9 @@
 // 安全边界：校验服务端证书与域名，不跟随重定向、不自动重试或重放 POST。
 // 资源边界：响应正文上限 1 MiB、响应头上限 16 KiB；请求完成即释放连接。
 #include "auth/DesktopCurlAuthTransport.h"
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <algorithm>
 
 #ifdef Q_OS_WIN
 #include "network/DesktopServiceRoute.h"
@@ -124,9 +127,14 @@ DesktopCurlAuthResult performWithRoute(
 #elif defined(Q_OS_MACOS)
     MacAuthRoute route,
 #endif
-    int probeTimeoutMs) {
+    int probeTimeoutMs, const QByteArray& speechToken = {}) {
     DesktopCurlAuthResult result;
-    if (!cancelled || !validRequest(url, method, body, bearer)) {
+    const bool speech = !speechToken.isEmpty();
+    const bool valid = speech ? (url.scheme() == "https" && url.host() == "nls-gateway-cn-shanghai.aliyuncs.com" &&
+        url.port() == -1 && url.userInfo().isEmpty() && url.path() == "/stream/v1/asr" &&
+        bearer.isEmpty() && method == "POST" && !body.isEmpty() && body.size() <= 1920000)
+        : validRequest(url, method, body, bearer);
+    if (!cancelled || !valid) {
         result.error = QStringLiteral("账号请求参数无效");
         return result;
     }
@@ -269,7 +277,9 @@ DesktopCurlAuthResult performWithRoute(
     curl_slist* headers = nullptr;
     bool ready = addHeader(&headers, "Accept: application/json") && addHeader(&headers, "Cache-Control: no-store") &&
                  addHeader(&headers, "Expect:");
-    if (method == "POST") ready = ready && addHeader(&headers, "Content-Type: application/json");
+    if (speech) ready = ready && addHeader(&headers, "Content-Type: application/octet-stream") &&
+                       addHeader(&headers, "X-NLS-Token: " + speechToken);
+    else if (method == "POST") ready = ready && addHeader(&headers, "Content-Type: application/json");
     if (!bearer.isEmpty()) ready = ready && addHeader(&headers, "Authorization: Bearer " + bearer);
     if (ready) set(CURLOPT_HTTPHEADER, headers);
     if (!ready || setup != CURLE_OK) {
@@ -426,4 +436,34 @@ DesktopCurlAuthResult DesktopCurlAuthTransport::perform(
 #else
     return performWithRoute(url, method, body, bearer, cancelled, 0);
 #endif
+}
+
+// Only this entry point can select the speech upload branch. It constructs
+// the full HTTPS endpoint here; neither a caller nor a redirect chooses it.
+DesktopSpeech::Result DesktopCurlAuthTransport::recognizeSpeech(
+    const QByteArray& pcm, const QString& appKey, const QByteArray& token, const DesktopSpeech::Cancel& cancelled) {
+    const auto valid = [](const QByteArray& value, int limit) {
+        return !value.isEmpty() && value.size() <= limit &&
+            std::all_of(value.cbegin(), value.cend(), [](char c) { return c >= 33 && c <= 126; });
+    };
+    if (!valid(appKey.toUtf8(), 256) || !valid(token, 8192))
+        return {{}, QStringLiteral("语音识别凭据不可用")};
+    const QUrl url = QUrl::fromEncoded(
+        "https://nls-gateway-cn-shanghai.aliyuncs.com/stream/v1/asr?appkey=" + QUrl::toPercentEncoding(appKey) +
+        "&format=pcm&sample_rate=16000&enable_punctuation_prediction=true&enable_inverse_text_normalization=true");
+    return DesktopSpeech::recognize(pcm, cancelled, [&](const QByteArray& part) -> DesktopSpeech::Result {
+        const auto reply = performWithRoute(url, "POST", part, {}, cancelled,
+#ifdef Q_OS_WIN
+            nullptr,
+#elif defined(Q_OS_MACOS)
+            MacAuthRoute::System,
+#endif
+            0, token);
+        if (reply.status != 200 || !reply.error.isEmpty() || reply.body.size() > 128 * 1024)
+            return {{}, QStringLiteral("语音识别服务连接失败")};
+        const auto result = QJsonDocument::fromJson(reply.body).object();
+        if (result["status"].toInt() != 20000000 || !result["result"].isString())
+            return {{}, QStringLiteral("语音识别失败")};
+        return {result["result"].toString(), {}};
+    });
 }

@@ -60,7 +60,7 @@ public:
                               RemoteIMSendCompletion completion) override;
     void sendImage(const QString& peerId, const QString& localPath, RemoteIMSendCompletion completion) override;
     void sendVoice(const QString& peerId, const QString& localPath, int durationSeconds,
-                   RemoteIMCompletion completion) override;
+                   RemoteIMSendCompletion completion) override;
     void sendFile(const QString& peerId, const QString& localPath, const QString& fileName,
                   RemoteIMSendCompletion completion) override;
     void sendVideo(const QString& peerId, const RemoteIMVideoPayload& video,

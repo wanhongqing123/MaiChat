@@ -136,6 +136,7 @@
 #include "ui/AppMessageDialog.h"
 #include "ui/DesktopStorageDialog.h"
 #include "ui/VoiceMessageButton.h"
+#include "voice/DesktopVoiceInput.h"
 #include "ui/AppTextInputDialog.h"
 #include "ui/SlashCommandDefinitions.h"
 #include "ui/BroadcastDialog.h"
@@ -1920,6 +1921,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
 }
 
 MainWindow::~MainWindow() {
+  if (voiceInput_) voiceInput_->cancel();
   saveStudioDraft();
   if (studioMode_) app_.chatState().setPeerViewSuspended(false);
   // 原生视频句柄归独立窗口所有，先停止接收回调，再释放其渲染表面。
@@ -1934,6 +1936,7 @@ MainWindow::~MainWindow() {
 
 void MainWindow::prepareForAccountDisconnect(std::function<void()> completion) {
   accountDisconnectPending_ = true;
+  if (voiceInput_) voiceInput_->cancel();
   delete connectorPage_;
   connectorPage_ = nullptr;
   if (sharedTools_) sharedTools_->revoke();
@@ -2557,6 +2560,26 @@ void MainWindow::buildUi() {
       "QPushButton:pressed{background:#dedede;}"));
   static_cast<ComposerTextEdit *>(messageEditor_)
       ->setLeadingAction(commandButton_);
+  // Direct chat and Studio share this editor. Never mix a voice send with
+  // the editor's pending text, attachments or quote.
+  DesktopVoiceInput::Actions voice;
+  voice.scope = [this]() -> QString {
+    const auto peer = displayedPeer();
+    if (peer.isEmpty() || peer != composerPeerId_ || accountDisconnectPending_) return {};
+    return peer + "|" + app_.chatState().ownerUserId() + "|" + QString::number(app_.connectionGeneration());
+  };
+  voice.send = [this](const QString& path, int seconds) -> QString {
+    if (studioMode_) return studio_->sendVoice(path);
+    if (app_.sendVoiceTo(displayedPeer(), path, seconds)) return {};
+    return tr("暂时无法发送语音，请检查连接");
+  };
+  voice.recognize = [this](QByteArray pcm, DesktopSpeech::Cancel token, DesktopSpeech::Reply done) {
+    if (!recognizeSpeech_) return done({}, tr("语音识别服务暂不可用"));
+    recognizeSpeech_(std::move(pcm), std::move(token), std::move(done));
+  };
+  voice.notice = [this](const QString& error) { showToast(error, 14, 3200); };
+  voiceInput_ = new DesktopVoiceInput(static_cast<ComposerTextEdit*>(messageEditor_),
+                                     commandButton_, sendButton_, std::move(voice));
   commandMenu_ = new QMenu(commandButton_);
   commandMenu_->setObjectName(QStringLiteral("composerCommandMenu"));
   applyMessageContextMenuStyle(*commandMenu_);
@@ -6244,6 +6267,7 @@ void MainWindow::updateConnectionIndicator() {
 void MainWindow::syncComposerPeer(const QString &peerId) {
   if (!messageEditor_ || composerPeerId_ == peerId)
     return;
+  if (voiceInput_) voiceInput_->cancel();
   // Opening a different conversation invalidates a previously shown menu.
   commandMenu_->hide();
   commandMenu_->setProperty("peerId", QString());
@@ -8424,6 +8448,7 @@ QWidget *MainWindow::createSettingsRow(const QString &title, QLabel *valueLabel,
 }
 
 void MainWindow::sendCurrentText() {
+  if (voiceInput_ && voiceInput_->active()) return;
   const QString peerId = displayedPeer();
   if (peerId.isEmpty())
     return;
@@ -8483,6 +8508,7 @@ void MainWindow::sendCurrentText() {
 }
 
 void MainWindow::updateComposerState() {
+  if (voiceInput_) voiceInput_->refresh();
   const bool hasPeer = !displayedPeer().isEmpty();
   const bool hasText = messageEditor_ && !messageEditor_->toPlainText().trimmed().isEmpty();
   const bool hasAttachments = !composerAttachments_.isEmpty();
@@ -8652,6 +8678,7 @@ void MainWindow::applyScaledFixedGeometry() {
     commandButton_->setFixedSize(UiZoom::s(30), UiZoom::s(30));
     commandButton_->setIconSize(QSize(UiZoom::s(18), UiZoom::s(18)));
   }
+  if (voiceInput_) voiceInput_->updateMetrics();
   if (sendButton_) {
     sendButton_->setFixedSize(UiZoom::s(36), UiZoom::s(36));
     sendButton_->setIconSize(QSize(UiZoom::s(18), UiZoom::s(18)));

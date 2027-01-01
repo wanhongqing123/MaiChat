@@ -56,6 +56,7 @@ class DesktopSessionSyncCoordinator;
 class DesktopScreenCaptureControl;
 class RemoteAgentPanel;
 class RemoteDesktopViewPanel;
+class DesktopVoiceInput;
 class QButtonGroup;
 class QCheckBox;
 class QDialog;
@@ -140,6 +141,7 @@ public:
         const QString& provider, quint64 generation) const;
     void setMediaServiceAccessProvider(std::function<QPair<QString, QString>()> provider);
     void setVideoCircleAccessProvider(std::function<DesktopVideoCircleAccess()> provider);
+    void setSpeechRecognizer(DesktopSpeech::Recognize recognize) { recognizeSpeech_ = std::move(recognize); }
     void setStudioRelay(StudioSessions::Relay relay) { studio_->setRelay(std::move(relay)); }
     void setStudioDevicesProvider(StudioSessions::Loader loader);
     void acceptStudioDirectory(const QString& owner, const QJsonObject& entry) { studio_->acceptDirectory(owner,entry); }
@@ -629,6 +631,8 @@ private:
     QPushButton* sendButton_ = nullptr;
     QTextEdit* messageEditor_ = nullptr;
     QPushButton* commandButton_ = nullptr;
+    DesktopVoiceInput* voiceInput_ = nullptr;
+    DesktopSpeech::Recognize recognizeSpeech_;
     QMenu* commandMenu_ = nullptr;
     // 「保存到本地」上次使用的目录：同一会话内多次保存不必每次从下载目录重新翻。
     QString lastAttachmentSaveDir_;

@@ -1100,7 +1100,7 @@ void TimSdkRemoteIMClientTest::unsupportedMachineMediaNeverFallsBackToHumanSend(
         void deleteContact(const QString&, RemoteIMCompletion) override {}
         void sendText(const QString&, const QString&, RemoteIMSendCompletion) override { ++humanCalls; }
         void sendImage(const QString&, const QString&, RemoteIMSendCompletion) override { ++humanCalls; }
-        void sendVoice(const QString&, const QString&, int, RemoteIMCompletion) override { ++humanCalls; }
+        void sendVoice(const QString&, const QString&, int, RemoteIMSendCompletion) override { ++humanCalls; }
     } client;
     int failures = 0;
     auto failure = [&](bool ok, const QString& error, const RemoteIMSendReceipt&) {

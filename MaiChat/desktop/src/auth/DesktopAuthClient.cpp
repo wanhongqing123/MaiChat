@@ -277,6 +277,7 @@ void DesktopAuthClient::clearLocalSession() {
 }
 
 void DesktopAuthClient::clearModelCredentials() {
+    speechTicket_ = {};
     arkAccessDenied_ = false;
     bailianAccessDenied_ = false;
     QMutexLocker lock(&modelCredentials_->mutex);
@@ -1084,6 +1085,7 @@ void DesktopAuthClient::fetchAccountModelKeys(AccountModelKeysCompletion complet
 
 void DesktopAuthClient::advanceAccountGeneration() {
     ++accountGeneration_;
+    speechTicket_ = {};
     {
         QMutexLocker lock(&accountAccess_->mutex);
         accountAccess_->generation = accountGeneration_;
@@ -1485,4 +1487,42 @@ void DesktopAuthClient::fetchRemoteDesktopCredential(const QString &deviceId,
                 completion(credential, {});
         },
         true, accountGeneration_);
+}
+
+// The account service issues a short-lived token only. PCM goes straight
+// from this client to the speech provider after the explicit text action.
+void DesktopAuthClient::transcribeVoice(QByteArray pcm, DesktopSpeech::Cancel cancelled, DesktopSpeech::Reply done) {
+    const auto generation = accountGeneration_;
+    auto recognize = [this, generation, pcm = std::move(pcm), cancelled, done](const HttpResult& r) {
+        if (cancelled->load()) return;
+        if (r.status != 200 || generation != accountGeneration_ || loggingOut_ ||
+            r.body["expires_at"].toInteger() <= QDateTime::currentSecsSinceEpoch() + 30) {
+            done({}, tr("语音识别服务暂不可用"));
+            return;
+        }
+        speechTicket_ = r.body;
+        auto* task = new QFutureWatcher<DesktopSpeech::Result>(this);
+        connect(task, &QFutureWatcherBase::finished, this, [this, task, generation, cancelled, done] {
+            const auto result = task->result();
+            task->deleteLater();
+            if (cancelled->load()) return;
+            if (generation != accountGeneration_ || loggingOut_) return done({}, tr("登录已变更"));
+            if (!result.error.isEmpty() && result.text.isEmpty()) speechTicket_ = {};
+            done(result.text, result.error);
+        });
+        const auto key = r.body["app_key"].toString();
+        const auto token = r.body["token"].toString().toUtf8();
+        task->setFuture(QtConcurrent::run([pcm, key, token, cancelled] {
+            return DesktopCurlAuthTransport::recognizeSpeech(pcm, key, token, cancelled);
+        }));
+    };
+    if (!loggingOut_ && !userId_.isEmpty() &&
+        speechTicket_["expires_at"].toInteger() > QDateTime::currentSecsSinceEpoch() + 90) {
+        HttpResult ready;
+        ready.status = 200;
+        ready.body = speechTicket_;
+        recognize(ready);
+        return;
+    }
+    authorizedRequest(QStringLiteral("asr/aliyun-credential"), "POST", {}, std::move(recognize), true, generation);
 }

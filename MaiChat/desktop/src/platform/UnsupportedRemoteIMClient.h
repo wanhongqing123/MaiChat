@@ -17,7 +17,7 @@ public:
     void sendText(const QString& peerId, const QString& text, RemoteIMSendCompletion completion) override;
     void sendImage(const QString& peerId, const QString& localPath, RemoteIMSendCompletion completion) override;
     void sendVoice(const QString& peerId, const QString& localPath, int durationSeconds,
-                   RemoteIMCompletion completion) override;
+                   RemoteIMSendCompletion completion) override;
 
 protected:
     void fail(RemoteIMCompletion completion, const QString& action) const;

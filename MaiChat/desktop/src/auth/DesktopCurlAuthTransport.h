@@ -3,6 +3,7 @@
 // 安全边界：仅允许正式 HTTPS 账号地址或本机测试地址；失败不重试 POST。
 #pragma once
 
+#include "voice/DesktopSpeech.h"
 #include <QByteArray>
 #include <QString>
 #include <QUrl>
@@ -19,6 +20,8 @@ struct DesktopCurlAuthResult {
 
 class DesktopCurlAuthTransport final {
 public:
+    static DesktopSpeech::Result recognizeSpeech(const QByteArray& pcm, const QString& appKey,
+        const QByteArray& token, const DesktopSpeech::Cancel& cancelled);
     // 发送一次 GET/POST；返回的状态码与响应正文仅属于此次调用。
     // cancelled 可在对象关闭时由调用方置位，未收到确认的 POST 不会重放。
     static DesktopCurlAuthResult perform(const QUrl& url, const QByteArray& method, const QByteArray& body,

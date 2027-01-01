@@ -37,7 +37,7 @@ public:
         if (holdText) pendingText = std::move(done); else done(true, {}, {});
     }
     void sendImage(const QString&, const QString&, RemoteIMSendCompletion done) override { done(false, {}, {}); }
-    void sendVoice(const QString&, const QString&, int, RemoteIMCompletion done) override { done(false, {}); }
+    void sendVoice(const QString&, const QString&, int, RemoteIMSendCompletion done) override { done(false, {}, {}); }
     void sendFile(const QString& peer, const QString& path, const QString&, RemoteIMSendCompletion done) override {
         QFile file(path); QVERIFY(file.open(QIODevice::ReadOnly));
         reportTargets.append(peer); reportPaths.append(path); reports.append(file.readAll());

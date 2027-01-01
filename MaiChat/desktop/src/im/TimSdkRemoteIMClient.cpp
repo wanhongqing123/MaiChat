@@ -526,6 +526,8 @@ TimSdkCompletion mediaSendCompletion(int element, RemoteIMSendCompletion complet
         if (code == 7005) {
             if (element == kElemImage)
                 error = QStringLiteral("图片发送失败，腾讯 IM 单张图片上限为 28 MB。请压缩图片或改用文件发送。（7005）");
+            else if (element == kElemSound)
+                error = QStringLiteral("语音发送失败，单条语音上限为 28 MB。（7005）");
             else if (element == kElemVideo)
                 error = QStringLiteral("视频发送失败，腾讯 IM 单个视频上限为 100 MB。请压缩或分段后重试。（7005）");
             else
@@ -1585,8 +1587,23 @@ void TimSdkRemoteIMClient::sendVideoWithOrigin(const QString& peerId, const Remo
                       mediaSendCompletion(kElemVideo, std::move(completion)));
 }
 
-void TimSdkRemoteIMClient::sendVoice(const QString&, const QString&, int, RemoteIMCompletion completion) {
-    if (completion) completion(false, QStringLiteral("桌面端语音消息还未接入原生录音与 SDK 声音元素"));
+void TimSdkRemoteIMClient::sendVoice(const QString& peerId, const QString& localPath, int seconds,
+                                    RemoteIMSendCompletion completion) {
+    // A real sound element owns the media receipt. Do not send the local
+    // display label or a file element as a second message.
+    const QFileInfo file(localPath);
+    const qint64 bytes = file.size();
+    if (peerId.trimmed().isEmpty() || !file.isFile() || bytes <= 0 || bytes > 28 * 1024 * 1024 ||
+        seconds <= 0 || seconds > 1200) {
+        if (completion) completion(false, tr("录音文件或时长无效"), {});
+        return;
+    }
+    const QJsonObject sound{{"elem_type", kElemSound}, {"sound_elem_file_path", file.absoluteFilePath()},
+                            {"sound_elem_file_size", int(bytes)}, {"sound_elem_file_time", seconds}};
+    QJsonObject message{{"message_elem_array", QJsonArray{sound}}};
+    setMessageMetadata(message, RemoteIMMessageOrigin::Human);
+    api_->sendMessage(peerId.trimmed(), kConversationTypeC2C, compactJson(message),
+                      mediaSendCompletion(kElemSound, std::move(completion)));
 }
 
 void TimSdkRemoteIMClient::syncInitialData() {

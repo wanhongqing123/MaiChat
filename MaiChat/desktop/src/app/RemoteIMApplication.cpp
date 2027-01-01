@@ -3201,8 +3201,23 @@ bool RemoteIMApplication::sendVideoTo(const QString& peerId, const QString& loca
     return true;
 }
 
-void RemoteIMApplication::sendVoicePlaceholder() {
-    emit errorMessage(QStringLiteral("语音消息需要接入桌面端原生录音与 IM SDK 后启用"));
+bool RemoteIMApplication::sendVoiceTo(const QString& peerId, const QString& path, int seconds) {
+    const QFileInfo file(path);
+    if (!connected_ || peerId.isEmpty() || peerId != state_.selectedPeerId() || !file.isFile() ||
+        file.size() <= 0 || file.size() > 28 * 1024 * 1024 || seconds < 1 || seconds > 1200) return false;
+    const auto row = state_.queueOutgoingVoiceTo(peerId, path, seconds);
+    persistMessage(row);
+    emit stateChanged();
+    ConversationSender(*im_).sendMessage(row, [self = QPointer<RemoteIMApplication>(this), id = row.id](
+        bool ok, const QString& error, const RemoteIMSendReceipt& receipt) {
+        if (!self) return;
+        const auto effective = self->adoptRemoteMessageId(id, ok ? receipt.remoteMessageId : QString());
+        if (effective.isEmpty()) return;
+        if (ok) self->updateMessageTime(effective, receipt.createdAtMillis);
+        self->markMessage(effective, ok ? RemoteIMMessageStatus::Sent : RemoteIMMessageStatus::Failed);
+        if (!ok) emit self->errorMessage(error.isEmpty() ? tr("语音发送失败") : error);
+    });
+    return true;
 }
 
 void RemoteIMApplication::markMessage(const QString& messageId, RemoteIMMessageStatus status) {

@@ -50,6 +50,8 @@ inline Manager::Transport chat(RemoteIMClient& client) {
             return client.sendCustomMessage(to, QByteArray::fromStdString(draft.data), done);
         if (draft.kind == Kind::Text) return client.sendTextWithQuote(to, text, quote, quoted, done);
         const auto path = QString::fromStdString(draft.path);
+        if (draft.kind == Kind::Sound && text.isEmpty() && draft.duration > 0)
+            return client.sendVoice(to, path, int(draft.duration), done);
         if (draft.kind == Kind::Image) {
             if (text.isEmpty()) return client.sendImage(to, path, done);
             return client.sendImageWithText(to, path, text, draft.captionAbove, done);

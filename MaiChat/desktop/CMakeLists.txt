@@ -528,6 +528,7 @@ target_link_libraries(maichat_conversation_presentation PRIVATE mai_sqlite)
 
 add_library(remote_im_desktop_app
   src/auth/DesktopAuthClient.h
+  src/voice/DesktopSpeech.cpp
   src/auth/DesktopAuthClient.cpp
   src/auth/DesktopCurlAuthTransport.h
   src/auth/DesktopCurlAuthTransport.cpp
@@ -658,6 +659,20 @@ target_sources(remote_im_desktop_ui PRIVATE
   "${MAICHAT_QUIRC_DIR}/version_db.c")
 target_include_directories(remote_im_desktop_ui PRIVATE "${MAICHAT_QUIRC_DIR}"
   ../MaiChatTools ../../MaiAgent/third_party/nlohmann)
+# Speech recording is opt-in. Capture is platform-specific; both products
+# use the same PCM contract, AAC muxer and composer state machine.
+target_sources(remote_im_desktop_ui PRIVATE
+  src/platform/DesktopMicrophone.h src/voice/DesktopVoiceAudio.cpp
+  src/voice/DesktopVoiceInput.cpp src/voice/DesktopVoiceInput.h)
+if(APPLE)
+  target_sources(remote_im_desktop_ui PRIVATE src/platform/DesktopMicrophoneMac.mm)
+  set_source_files_properties(src/platform/DesktopMicrophoneMac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  target_link_libraries(remote_im_desktop_ui PRIVATE "-framework AVFoundation" "-framework CoreMedia")
+elseif(WIN32)
+  target_sources(remote_im_desktop_ui PRIVATE src/platform/DesktopMicrophoneWin.cpp)
+  target_link_libraries(remote_im_desktop_ui PRIVATE ole32)
+endif()
+
 target_include_directories(remote_im_desktop_ui PUBLIC src)
 target_link_libraries(remote_im_desktop_ui PUBLIC remote_im_desktop_app remote_im_core
   maichat_conversation_protocol
@@ -2214,6 +2229,17 @@ add_executable(add_contact_dialog_test tests/AddContactDialogTest.cpp)
 target_link_libraries(add_contact_dialog_test PRIVATE remote_im_desktop_ui remote_im_desktop_app remote_im_core Qt6::Widgets Qt6::Test)
 target_compile_definitions(add_contact_dialog_test PRIVATE
   MAICHAT_FRIEND_QR_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/maichat-friend-qr.png")
+
+if(WIN32)
+  # This synthetic test includes the implementation for COM injection.
+  add_executable(desktop_microphone_win_test tests/DesktopMicrophoneWinTest.cpp)
+  target_include_directories(desktop_microphone_win_test PRIVATE src)
+  target_link_libraries(desktop_microphone_win_test PRIVATE Qt6::Core ole32)
+  add_test(NAME desktop_microphone_win_test COMMAND desktop_microphone_win_test)
+endif()
+add_executable(desktop_voice_input_test tests/DesktopVoiceInputTest.cpp)
+target_link_libraries(desktop_voice_input_test PRIVATE remote_im_desktop_ui Qt6::Widgets Qt6::Test)
+add_test(NAME desktop_voice_input_test COMMAND desktop_voice_input_test)
 
 add_executable(main_window_layout_test tests/MainWindowLayoutTest.cpp)
 target_include_directories(main_window_layout_test PRIVATE ../../MaiAgent/third_party/httplib)

@@ -61,8 +61,8 @@ public:
     void sendImage(const QString&, const QString&, RemoteIMSendCompletion done) override {
         if (done) done(false, QStringLiteral("unused_owned_transport_operation"), {});
     }
-    void sendVoice(const QString&, const QString&, int, RemoteIMCompletion done) override {
-        if (done) done(false, QStringLiteral("unused_owned_transport_operation"));
+    void sendVoice(const QString&, const QString&, int, RemoteIMSendCompletion done) override {
+        if (done) done(false, QStringLiteral("unused_owned_transport_operation"), {});
     }
     void sendMachineTextWithQuote(const QString&, const QString&, const RemoteIMQuote&, bool,
                                   RemoteIMSendCompletion done) override {

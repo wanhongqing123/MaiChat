@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "auth/SecureRefreshTokenStore.h"
+#include "voice/DesktopSpeech.h"
 #include "auth/DesktopVideoCircleAccess.h"
 
 struct DesktopLoginRequest {
@@ -104,6 +105,7 @@ public:
     void decideFriendRequest(const QString& requestId, bool accept, Completion completion);
     void removeFriend(const QString& account, Completion completion);
     void fetchImCredential(Completion completion);
+    void transcribeVoice(QByteArray pcm, DesktopSpeech::Cancel cancelled, DesktopSpeech::Reply done);
     // Per-installation media access is never an IM login credential.
     struct RemoteMediaCredential {
         QString userId;
@@ -214,6 +216,7 @@ private:
     quint64 accountGeneration_ = 1;
     QDateTime accessRefreshAt_;
     DesktopImCredential imCredential_;
+    QJsonObject speechTicket_;
     QTimer refreshTimer_;
     QTimer credentialTimer_;
     QTimer livenessTimer_;

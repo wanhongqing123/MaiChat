@@ -198,8 +198,8 @@ public:
     void sendImage(const QString&, const QString&, RemoteIMSendCompletion done) override {
         if (done) done(false, QStringLiteral("owned unsupported image"), {});
     }
-    void sendVoice(const QString&, const QString&, int, RemoteIMCompletion done) override {
-        if (done) done(false, QStringLiteral("owned unsupported voice"));
+    void sendVoice(const QString&, const QString&, int, RemoteIMSendCompletion done) override {
+        if (done) done(false, QStringLiteral("owned unsupported voice"), {});
     }
     void incoming(QString id, QString text, RemoteIMMessageOrigin origin = RemoteIMMessageOrigin::Human,
                   QString peer = QStringLiteral("friend"), bool live = true) {

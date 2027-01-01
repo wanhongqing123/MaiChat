@@ -11,11 +11,13 @@ public:
 
     void sendMessage(const RemoteIMMessage& row, RemoteIMSendCompletion done,
                      const QString& captionText = {}, const RemoteIMVideoPayload* video = nullptr) const {
-        if (row.hasImage + row.hasVideo + row.hasFile > 1 || row.hasVoice ||
-            (row.hasVideo && !video) || (row.hasQuote && (row.hasImage || row.hasFile || row.hasVideo)))
+        const int attachments = row.hasImage + row.hasVideo + row.hasFile + row.hasVoice;
+        if (attachments > 1 || (row.hasVoice && (!captionText.isEmpty() || row.voice.durationSeconds <= 0)) ||
+            (row.hasVideo && !video) || (row.hasQuote && attachments > 0))
             return unsupported(done);
         const bool caption = !captionText.trimmed().isEmpty();
-        auto draft = row.hasVideo ? Manager::CreateVideoMessage(video->videoPath.toStdString(),
+        auto draft = row.hasVoice ? Manager::CreateSoundMessage(row.voice.localPath.toStdString(), row.voice.durationSeconds)
+            : row.hasVideo ? Manager::CreateVideoMessage(video->videoPath.toStdString(),
                 video->videoType.toStdString(), video->durationSeconds, video->coverPath.toStdString())
             : row.hasImage ? Manager::CreateImageMessage(row.image.localPath.toStdString())
             : row.hasFile ? Manager::CreateFileMessage(row.file.localPath.toStdString(), row.file.fileName.toStdString())

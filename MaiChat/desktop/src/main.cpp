@@ -285,6 +285,9 @@ int main(int argc, char* argv[]) {
         auth.fetchFriendQr(std::move(completion));
     });
     window.setMaiChatAccountIdProvider([&auth] { return auth.maiChatAccountId(); });
+    window.setSpeechRecognizer([&auth](QByteArray pcm, DesktopSpeech::Cancel token, DesktopSpeech::Reply done) {
+        auth.transcribeVoice(std::move(pcm), std::move(token), std::move(done));
+    });
     window.setStudioRelay([&auth](QString action,QJsonObject body,auto done){
         auth.studioRequest(action,body,std::move(done));
     });

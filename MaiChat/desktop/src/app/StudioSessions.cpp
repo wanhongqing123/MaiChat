@@ -1186,6 +1186,16 @@ QString StudioSessions::send(QString text, const QString& path, bool image) {
 }
 
 QString StudioSessions::send(QString text, const QList<ComposerAttachment>& files) {
+    return submit(std::move(text), files, true);
+}
+
+QString StudioSessions::sendVoice(const QString& path) {
+    // The same envelope as mobile, with no pending text, quote or attachments.
+    if (!voiceDuration({{"kind", "file"}, {"name", QFileInfo(path).fileName()}})) return tr("录音文件无效");
+    return submit({}, {{ComposerAttachment::Kind::File, path}}, false);
+}
+
+QString StudioSessions::submit(QString text, const QList<ComposerAttachment>& files, bool consumeDraft) {
     if (!active(device_) || !rooms_.contains(selected_) || rooms_[selected_]["archived"].toBool())
         return tr("会话或授权已失效，请从通讯录重新选择");
     const auto k = selected_, session = rooms_[k]["session"].toString();
@@ -1249,7 +1259,7 @@ QString StudioSessions::send(QString text, const QList<ComposerAttachment>& file
         text.clear(); // Only the first packet carries the user's caption.
     }
     rooms_[k]["rows"] = rows;
-    const auto previousDraft = drafts_.take(k);
+    const auto previousDraft = consumeDraft ? drafts_.take(k) : QJsonObject{};
     if (!persist(k)) {
         rooms_[k] = previous;
         if (!previousDraft.isEmpty()) drafts_.insert(k, previousDraft);

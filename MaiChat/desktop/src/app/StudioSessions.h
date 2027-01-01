@@ -33,6 +33,7 @@ class StudioSessions final : public QObject {
     void leave();
     QString send(QString text, const QString& path, bool image);
     QString send(QString text, const QList<ComposerAttachment>& files);
+    QString sendVoice(const QString& path);
     void saveDraft(const QString& text, const QList<ComposerAttachment>& files, const QString& quote = {});
     QJsonObject draft() const;
     QString selected() const { return selected_; }
@@ -78,6 +79,7 @@ class StudioSessions final : public QObject {
     void problem(const QString& message);
 
   private:
+    QString submit(QString text, const QList<ComposerAttachment>& files, bool consumeDraft);
     using Device = WorkstationChannel::Device;
     using Submission = WorkstationChannel::Submission;
     using Outcome = WorkstationChannel::Outcome;

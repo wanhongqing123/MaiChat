@@ -82,7 +82,7 @@ public:
                                   bool hasQuote, RemoteIMSendCompletion completion) override;
     void sendImage(const QString& peerId, const QString& localPath, RemoteIMSendCompletion completion) override;
     void sendVoice(const QString& peerId, const QString& localPath, int durationSeconds,
-                   RemoteIMCompletion completion) override;
+                   RemoteIMSendCompletion completion) override;
     void sendCustomMessage(const QString&, const QByteArray&, RemoteIMSendCompletion) override;
     void sendStudio(const QString&, const QByteArray&, const QString&, const QString&, RemoteIMCompletion) override;
     void downloadStudio(const QString&, const QString&, qint64, RemoteIMCompletion) override;

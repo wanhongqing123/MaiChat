@@ -29,8 +29,8 @@ void UnsupportedRemoteIMClient::sendImage(const QString&, const QString&, Remote
     }, QStringLiteral("发送图片"));
 }
 
-void UnsupportedRemoteIMClient::sendVoice(const QString&, const QString&, int, RemoteIMCompletion completion) {
-    fail(std::move(completion), QStringLiteral("发送语音"));
+void UnsupportedRemoteIMClient::sendVoice(const QString&, const QString&, int, RemoteIMSendCompletion completion) {
+    if (completion) completion(false, QStringLiteral("当前平台不支持发送语音"), {});
 }
 
 void UnsupportedRemoteIMClient::fail(RemoteIMCompletion completion, const QString& action) const {
