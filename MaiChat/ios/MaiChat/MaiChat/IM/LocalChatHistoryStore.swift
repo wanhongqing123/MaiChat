@@ -529,6 +529,7 @@ struct LocalChatHistoryMutation: Sendable {
 struct LocalChatIncomingMetadataResult: Sendable {
     let message: RemoteIMMessage
     let inserted: Bool
+    var recalled = false
 }
 
 struct LocalChatToolFrameResult: Sendable {
@@ -869,12 +870,14 @@ final class LocalChatHistoryStore {
                     return LocalChatIncomingMetadataResult(message: stored, inserted: false)
                 }
                 guard step == SQLITE_DONE else { throw databaseError(database) }
-                try insertMessages([message], into: database, sdkAppID: sdkAppID, ownerUserID: ownerUserID, updateExisting: false)
+                let recalled = try insertMessages([message], into: database, sdkAppID: sdkAppID,
+                    ownerUserID: ownerUserID, updateExisting: false) != 0
                 guard sqlite3_changes(database) == 1 else {
                     throw LocalChatMessageQueryError.invalid("Incoming local message ID conflicts with a stored row.")
                 }
                 try execute(database, sql: "COMMIT")
-                return LocalChatIncomingMetadataResult(message: message, inserted: true)
+                return LocalChatIncomingMetadataResult(message: recalled ? message.redacted() : message,
+                    inserted: true, recalled: recalled)
             } catch { try? execute(database, sql: "ROLLBACK"); throw error }
         }
     }
@@ -1079,6 +1082,10 @@ final class LocalChatHistoryStore {
                 guard sqlite3_step(deletion) == SQLITE_DONE else {
                     throw databaseError(database)
                 }
+                let recallDeletion = try prepare(database, sql: "DELETE FROM im_recalls WHERE owner_user_id=?")
+                defer { sqlite3_finalize(recallDeletion) }
+                try bindText(owner, to: recallDeletion, at: 1, database: database)
+                guard sqlite3_step(recallDeletion) == SQLITE_DONE else { throw databaseError(database) }
                 let groupDeletion = try prepare(database,
                     sql: "DELETE FROM groups WHERE owner_user_id=?")
                 defer { sqlite3_finalize(groupDeletion) }
@@ -1469,20 +1476,34 @@ final class LocalChatHistoryStore {
         }
     }
 
-    // Update unloaded messages too. A receipt must wait for this write.
+    // A callback can precede a delayed attachment, a send receipt or a history
+    // page. Remember only the account-scoped ID and redact existing rows atomically.
     func redact(remoteID: String, sdkAppID: Int?, owner: String) throws {
-        guard remoteID.hasPrefix("mi_"), !owner.isEmpty else { throw LocalChatMessageQueryError.invalid("Invalid address") }
+        guard !remoteID.isEmpty, !owner.isEmpty else { throw LocalChatMessageQueryError.invalid("Invalid address") }
         try withDatabase { database in
-            let statement = try prepare(database, sql: """
-                UPDATE messages SET text='消息已撤回',voice_attachment=NULL,image_attachment=NULL,
-                    file_attachment=NULL,video_attachment=NULL,media_caption=NULL,quote=NULL
-                WHERE sdk_app_id=? AND owner_user_id=? AND remote_id=? AND tool_card_json IS NULL
-                """)
-            defer { sqlite3_finalize(statement) }
-            try bindText(accountKey(for: sdkAppID), to: statement, at: 1, database: database)
-            try bindText(owner, to: statement, at: 2, database: database)
-            try bindText(remoteID, to: statement, at: 3, database: database)
-            guard sqlite3_step(statement)==SQLITE_DONE else { throw databaseError(database) }
+            try execute(database, sql: "BEGIN IMMEDIATE TRANSACTION")
+            do {
+                for sql in [
+                    "INSERT OR IGNORE INTO im_recalls(sdk_app_id,owner_user_id,remote_id) VALUES (?,?,?)",
+                    """
+                    UPDATE messages SET text='消息已撤回',voice_attachment=NULL,image_attachment=NULL,
+                        file_attachment=NULL,video_attachment=NULL,media_caption=NULL,quote=NULL,
+                        caption_above=0,approval_request=NULL,approval_decision=NULL
+                    WHERE sdk_app_id=? AND owner_user_id=? AND remote_id=? AND tool_card_json IS NULL
+                    """
+                ] {
+                    let statement = try prepare(database, sql: sql)
+                    defer { sqlite3_finalize(statement) }
+                    try bindText(accountKey(for: sdkAppID), to: statement, at: 1, database: database)
+                    try bindText(owner, to: statement, at: 2, database: database)
+                    try bindText(remoteID, to: statement, at: 3, database: database)
+                    guard sqlite3_step(statement) == SQLITE_DONE else { throw databaseError(database) }
+                }
+                try execute(database, sql: "COMMIT")
+            } catch {
+                try? execute(database, sql: "ROLLBACK")
+                throw error
+            }
         }
     }
 
@@ -1717,13 +1738,17 @@ final class LocalChatHistoryStore {
 
     /// 把消息正文和附件元数据写入本地 SQLite。
     /// 稳定消息标识用于覆盖更新；失败时整个批次回滚，避免半条消息。
+    // Return the number suppressed by prior recalls. The single-row ingress
+    // path needs this to avoid starting a download or notifying for stale data.
+    @discardableResult
     private func insertMessages(
         _ messages: [RemoteIMMessage],
         into database: OpaquePointer,
         sdkAppID: Int?,
         ownerUserID: String,
         updateExisting: Bool = true
-    ) throws {
+    ) throws -> Int {
+        var redactedCount = 0
         let conflictClause = updateExisting
             ? """
               DO UPDATE SET
@@ -1770,7 +1795,26 @@ final class LocalChatHistoryStore {
         )
         defer { sqlite3_finalize(statement) }
 
-        for message in messages {
+        // Reuse the lookup for the batch. Do not allow a late upsert to
+        // restore a revoked message, even after restarting the app.
+        let recall = try prepare(database, sql: """
+            SELECT 1 FROM im_recalls WHERE sdk_app_id=? AND owner_user_id=? AND remote_id=?
+            """)
+        defer { sqlite3_finalize(recall) }
+        try bindText(accountKey(for: sdkAppID), to: recall, at: 1, database: database)
+        try bindText(ownerUserID, to: recall, at: 2, database: database)
+        for var message in messages {
+            if let id = message.remoteID, !id.isEmpty, message.toolCard == nil {
+                sqlite3_reset(recall)
+                try bindText(id, to: recall, at: 3, database: database)
+                switch sqlite3_step(recall) {
+                case SQLITE_ROW:
+                    message = message.redacted()
+                    redactedCount += 1
+                case SQLITE_DONE: break
+                default: throw databaseError(database)
+                }
+            }
             if let card = message.toolCard {
                 guard card.scopeKey == Self.toolScopeKey(sdkAppID: sdkAppID, ownerUserID: ownerUserID),
                       card.peerID == message.fromUserID, message.toUserID == ownerUserID,
@@ -1875,6 +1919,7 @@ final class LocalChatHistoryStore {
                 try advanceToolRevision(database, scope: Self.toolScopeKey(sdkAppID: sdkAppID, ownerUserID: ownerUserID))
             }
         }
+        return redactedCount
     }
 
     /// 从数据库行还原完整 IM 消息及附件引用。
@@ -2164,6 +2209,12 @@ final class LocalChatHistoryStore {
             ON messages(sdk_app_id, owner_user_id, group_id, created_at DESC, id DESC)
             """
         )
+        try execute(database, sql: """
+            CREATE TABLE IF NOT EXISTS im_recalls (
+                sdk_app_id TEXT NOT NULL, owner_user_id TEXT NOT NULL, remote_id TEXT NOT NULL,
+                PRIMARY KEY(sdk_app_id,owner_user_id,remote_id)
+            ) WITHOUT ROWID
+            """)
         if previousSchemaVersion < 11 {
             try execute(database, sql: "PRAGMA user_version = 11")
         }

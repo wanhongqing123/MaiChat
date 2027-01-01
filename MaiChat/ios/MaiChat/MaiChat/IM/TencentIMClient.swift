@@ -110,10 +110,11 @@ private final class IMProfileAccountSnapshot: @unchecked Sendable {
 }
 
 // SDK 可能晚回调或不回调；取消、超时及 SDK 完成只能恢复同一 continuation 一次。
-private final class AvatarSDKCompletion: @unchecked Sendable {
+private final class VoidSDKCompletion: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Void, Error>?
     init(_ continuation: CheckedContinuation<Void, Error>) { self.continuation = continuation }
+    var isPending: Bool { lock.lock(); defer { lock.unlock() }; return continuation != nil }
     @discardableResult func finish(_ result: Result<Void, Error>) -> Bool {
         lock.lock()
         let pending = continuation
@@ -145,6 +146,7 @@ final class TencentIMClient:
     V2TIMGroupListener,
     V2TIMAPNSListener
 {
+    var onMessageRevoked: ((String, String) -> Void)?
     var onStudioFile: IncomingStudioFile?
     var onStudioFrame: ((String, String, StudioSessionFrame) -> Void)?
     var onIncomingMetadata: ((IncomingRemoteIMMetadata) async -> RemoteIMMetadataReceipt?)?
@@ -402,7 +404,7 @@ final class TencentIMClient:
         let session = profileAccountSnapshot.load()
         guard session.userID == expectedUserID else { throw MaiChatAvatarError.accountChanged }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            let completion = AvatarSDKCompletion(continuation)
+            let completion = VoidSDKCompletion(continuation)
             request.whenCanceled { completion.finish(.failure(CancellationError())) }
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 15) {
                 if completion.finish(.failure(MaiChatAvatarError.sdkRejected)) { request.cancel() }
@@ -609,6 +611,64 @@ final class TencentIMClient:
                     ))
                 })
             }
+        }
+    }
+
+    // Use the SDK's original message, never a reconstructed payload or a
+    // local delete. Recheck the login and room after the asynchronous lookup.
+    func revokeMessage(_ message: RemoteIMMessage) async throws {
+        let login = profileAccountSnapshot.load()
+        guard let owner = login.userID, message.fromUserID == owner,
+              message.direction == .outgoing, message.status == .sent,
+              let id = Self.nonEmpty(message.remoteID) else { throw CancellationError() }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let completion = VoidSDKCompletion(continuation)
+            Self.sdkQueue.asyncAfter(deadline: .now() + 20) {
+                completion.finish(.failure(RemoteIMClientError.operationFailed(code: -1, description: "撤回超时")))
+            }
+            Self.sdkQueue.async {
+                guard let manager = V2TIMManager.sharedInstance(),
+                      self.profileAccountSnapshot.load() == login, manager.getLoginUser() == owner else {
+                    completion.finish(.failure(CancellationError()))
+                    return
+                }
+                manager.findMessages(messageIDList: [id], succ: { values in
+                    let result = SDKCallbackValue(value: values ?? [])
+                    Self.sdkQueue.async {
+                        guard completion.isPending else { return }
+                        guard let sdk = V2TIMManager.sharedInstance(),
+                              self.profileAccountSnapshot.load() == login, sdk.getLoginUser() == owner else {
+                            completion.finish(.failure(CancellationError()))
+                            return
+                        }
+                        guard let original = result.value.first(where: { $0.msgID == id }),
+                              original.isSelf, original.sender == owner,
+                              Self.nonEmpty(original.groupID) == message.groupID,
+                              message.groupID != nil || original.userID == message.toUserID else {
+                            completion.finish(.failure(RemoteIMClientError.operationFailed(
+                                code: -1, description: "未找到原消息")))
+                            return
+                        }
+                        sdk.revokeMessage(msg: original, succ: { completion.finish(.success(())) },
+                            fail: { code, reason in
+                                completion.finish(.failure(RemoteIMClientError.operationFailed(
+                                    code: code, description: reason ?? "撤回失败")))
+                            })
+                    }
+                }, fail: { code, reason in
+                    completion.finish(.failure(RemoteIMClientError.operationFailed(
+                        code: code, description: reason ?? "未找到原消息")))
+                })
+            }
+        }
+    }
+
+    nonisolated func onRecvMessageRevoked(msgID: String, operateUser: V2TIMUserFullInfo, reason: String?) {
+        let login = profileAccountSnapshot.load()
+        guard let owner = login.userID, let id = Self.nonEmpty(msgID) else { return }
+        Task { @MainActor [weak self] in
+            guard let self, self.profileAccountSnapshot.load() == login else { return }
+            self.onMessageRevoked?(owner, id)
         }
     }
 

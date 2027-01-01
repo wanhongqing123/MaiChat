@@ -623,6 +623,95 @@ final class LocalChatHistoryStoreTests: XCTestCase {
         } catch {}
     }
 
+    func testRecallKeepsOriginalPositionAndRejectsStaleMedia() throws {
+        let timestamp = Date(timeIntervalSince1970: 1234)
+        let row = RemoteIMMessage(remoteID: "sdk-voice", fromUserID: "me", toUserID: "friend", text: "voice",
+            voiceAttachment: .init(localFilePath: "clip.m4a", durationSeconds: 3),
+            direction: .outgoing, status: .sent, createdAt: timestamp)
+        XCTAssertTrue(row.canRecall(owner: "me", nativeChat: false))
+        XCTAssertFalse(row.canRecall(owner: "friend", nativeChat: false))
+        XCTAssertFalse(row.canRecall(owner: "me", nativeChat: true))
+        var other = row
+        other.status = .failed
+        XCTAssertFalse(other.canRecall(owner: "me", nativeChat: false))
+        other.status = .pending
+        XCTAssertFalse(other.canRecall(owner: "me", nativeChat: false))
+        other.status = .sent
+        other.remoteID = "mi_test"
+        XCTAssertTrue(other.canRecall(owner: "me", nativeChat: true))
+
+        var chat = MasterChatState(ownerUserID: "me", contacts: [], messages: [row])
+        chat.redactChatMessage(remoteID: "sdk-voice")
+        chat.redactChatMessage(remoteID: "sdk-voice")
+        chat.mergeMessages([row], historyPage: true)
+        let saved = try XCTUnwrap(chat.message(id: row.id))
+        XCTAssertEqual(saved.text, "消息已撤回")
+        XCTAssertEqual(saved.createdAt, timestamp)
+        XCTAssertNil(saved.voiceAttachment)
+        XCTAssertFalse(saved.canRecall(owner: "me", nativeChat: false))
+        XCTAssertEqual(chat.messages(with: "friend").map(\.id), [row.id])
+
+        chat.redactChatMessage(remoteID: "group-early")
+        _ = chat.receiveGroupText("old", groupID: "g", fromUserID: "friend", remoteID: "group-early")
+        XCTAssertEqual(chat.messages(inGroup: "g").first?.text, "消息已撤回")
+        chat.redactChatMessage(remoteID: "video")
+        for _ in 0..<2 {
+            _ = chat.receiveVideo(filePath: "movie.mp4", coverFilePath: nil, durationSeconds: 1,
+                width: 8, height: 8, sizeBytes: 200, fromUserID: "friend", remoteID: "video")
+        }
+        XCTAssertNil(chat.message(remoteID: "video")?.videoAttachment)
+        XCTAssertEqual(chat.message(remoteID: "video")?.text, "消息已撤回")
+    }
+
+    func testRecallBeforeGroupReceiptCannotRestoreMessage() throws {
+        var chat = MasterChatState(ownerUserID: "me", contacts: [], messages: [])
+        let pending = try chat.queueOutgoingGroupText(to: "group", text: "outgoing")
+        XCTAssertFalse(pending.canRecall(owner: "me", nativeChat: false))
+        chat.redactChatMessage(remoteID: "group-receipt")
+        try chat.reconcileOutgoingGroupDelivery(id: pending.id, remoteID: "group-receipt", createdAt: nil)
+        let messages = chat.messages(inGroup: "group")
+        XCTAssertEqual(messages.map(\.id), [pending.id])
+        XCTAssertEqual(messages.map(\.text), ["消息已撤回"])
+        XCTAssertFalse(try XCTUnwrap(messages.first).canRecall(owner: "me", nativeChat: false))
+    }
+
+    func testSDKRecallSurvivesReopenAndDoesNotCrossAccounts() throws {
+        let root = makeTemporaryDirectoryURL()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let row = RemoteIMMessage(remoteID: "sdk-replay", fromUserID: "friend", toUserID: "me",
+            text: "original", mediaCaption: "caption", captionAbove: true,
+            voiceAttachment: .init(localFilePath: "clip.m4a", durationSeconds: 3),
+            direction: .incoming, status: .received, createdAt: Date(timeIntervalSince1970: 2000))
+        let store = LocalChatHistoryStore(baseDirectoryURL: root)
+        _ = try store.insertIncomingMetadata(row, sdkAppID: 42, ownerUserID: "me")
+        try store.redact(remoteID: "sdk-replay", sdkAppID: 42, owner: "me")
+        let reopened = LocalChatHistoryStore(baseDirectoryURL: root)
+        _ = try reopened.applyMutations([.upsert([row], sdkAppID: 42, ownerUserID: "me")])
+        let page = try reopened.loadConversationPage(sdkAppID: 42, ownerUserID: "me", peerUserID: "friend",
+            before: nil, limit: 5)
+        XCTAssertEqual(page.messages.map(\.text), ["消息已撤回"])
+        XCTAssertEqual(page.messages.first?.id, row.id)
+        XCTAssertNil(page.messages.first?.voiceAttachment)
+        XCTAssertNil(page.messages.first?.mediaCaption)
+        XCTAssertFalse(page.messages.first?.captionAbove ?? true)
+        let different = try reopened.insertIncomingMetadata(row, sdkAppID: 43, ownerUserID: "me")
+        XCTAssertEqual(different.message.text, "original")
+        let other = RemoteIMMessage(remoteID: "sdk-replay", fromUserID: "friend", toUserID: "other", text: "other",
+            direction: .incoming, status: .received, createdAt: Date())
+        let independent = try reopened.insertIncomingMetadata(other, sdkAppID: 42, ownerUserID: "other")
+        XCTAssertEqual(independent.message.text, "other")
+        let late = RemoteIMMessage(remoteID: "sdk-before", fromUserID: "friend", toUserID: "me", text: "too late",
+            direction: .incoming, status: .received, createdAt: Date())
+        try reopened.redact(remoteID: "sdk-before", sdkAppID: 42, owner: "me")
+        let early = try reopened.insertIncomingMetadata(late, sdkAppID: 42, ownerUserID: "me")
+        XCTAssertTrue(early.recalled)
+        XCTAssertEqual(early.message.text, "消息已撤回")
+        try reopened.purgeAccount(ownerUserID: "me", sdkAppID: 42)
+        let fresh = try reopened.insertIncomingMetadata(late, sdkAppID: 42, ownerUserID: "me")
+        XCTAssertFalse(fresh.recalled)
+        XCTAssertEqual(fresh.message.text, late.text)
+    }
+
     func testRawMetadataWriterUsesActualDatabaseMembershipAcrossUIReload() async throws {
         let root = makeTemporaryDirectoryURL()
         defer { try? FileManager.default.removeItem(at: root) }

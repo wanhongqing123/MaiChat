@@ -147,6 +147,17 @@ struct ConversationMessageView: View {
                 .background((value.outgoing || voiceOnly) && media?.kind != .image && media?.kind != .video
                             ? RemoteIMStyle.outgoingBubbleBackground : .clear,
                             in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                // Anchor actions to the bubble, excluding the full-width alignment
+                // frame, timestamp and optional retry control.
+                .background {
+                    GeometryReader { geometry in
+                        Color.clear.onAppear {
+                            frameReader = { geometry.frame(in: .named(RemoteIMImagePreviewLayout.coordinateSpaceName)) }
+                            frame = frameReader?() ?? .zero
+                        }.onDisappear { frameReader = nil }
+                        .onChange(of: pressing) { _ in frame = frameReader?() ?? frame }
+                    }
+                }
                 if value.deliveryFailed || actions.deliveryUnconfirmed {
                     // Keep the small status glyph, but restore the full retry touch target.
                     Button { if actions.isCurrent() { actions.retry?() } } label: {
@@ -180,15 +191,6 @@ struct ConversationMessageView: View {
         // text as accessibility children; row actions must not flatten them.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("conversation-message-" + value.id)
-        .background {
-            GeometryReader { geometry in
-                Color.clear.onAppear {
-                    frameReader = { geometry.frame(in: .named(RemoteIMImagePreviewLayout.coordinateSpaceName)) }
-                    frame = frameReader?() ?? .zero
-                }.onDisappear { frameReader = nil }
-                .onChange(of: pressing) { _ in frame = frameReader?() ?? frame }
-            }
-        }
         .onLongPressGesture(minimumDuration: 0.42) {
             guard !selectingText, actions.isCurrent() else { return }
             actions.showMenu?(frameReader?() ?? frame)

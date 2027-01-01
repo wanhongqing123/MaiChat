@@ -1673,6 +1673,20 @@ public enum ConversationToolSummary {
 }
 
 public struct RemoteIMMessage: Identifiable, Codable, Equatable, Sendable {
+    // A recall is a replacement at the same position, never a new chat event.
+    public func redacted() -> Self {
+        Self(id: id, remoteID: remoteID, fromUserID: fromUserID, toUserID: toUserID,
+             groupID: groupID, text: "消息已撤回", direction: direction, status: status, createdAt: createdAt)
+    }
+
+    public func canRecall(owner: String, nativeChat: Bool) -> Bool {
+        guard direction == .outgoing, status == .sent, !owner.isEmpty, fromUserID == owner,
+              let remoteID, !remoteID.isEmpty, remoteID.hasPrefix("mi_") == nativeChat,
+              toolCard == nil, approvalRequest == nil, approvalDecision == nil else { return false }
+        return text != "消息已撤回" || voiceAttachment != nil || imageAttachment != nil ||
+            videoAttachment != nil || fileAttachment != nil
+    }
+
     public let id: UUID
     public var remoteID: String?
     public let fromUserID: String
@@ -2007,6 +2021,13 @@ public struct MasterChatState: Equatable {
     private var conversationMessagesByID: [RemoteIMConversationID: [RemoteIMMessage]]
     private var messageIndexByID: [UUID: Int]
     private var messageIDByRemoteID: [String: UUID]
+    // A queued history page or media completion may race the SDK callback.
+    private var recalledIDs = Set<String>()
+
+    private func applyingRecall(_ message: RemoteIMMessage) -> RemoteIMMessage {
+        guard let id = message.remoteID, recalledIDs.contains(id), message.toolCard == nil else { return message }
+        return message.redacted()
+    }
 
     public static func == (left: MasterChatState, right: MasterChatState) -> Bool {
         left.ownerUserID == right.ownerUserID &&
@@ -2424,7 +2445,8 @@ public struct MasterChatState: Equatable {
             }
         }
 
-        for message in normalizedIncoming {
+        for incoming in normalizedIncoming {
+            let message = applyingRecall(incoming)
             if indexByID[message.id] != nil { continue }
             if let remoteID = message.remoteID,
                !remoteID.isEmpty,
@@ -2949,6 +2971,7 @@ public struct MasterChatState: Equatable {
            let index = messageIndexByID[existing.id]
         {
             let previousMessage = messages[index]
+            if let id = previousMessage.remoteID, recalledIDs.contains(id) { return previousMessage }
             let previousAttachment = previousMessage.videoAttachment
             messages[index].videoAttachment = RemoteIMVideoAttachment(
                 localPath: cleanFilePath.isEmpty
@@ -3042,10 +3065,11 @@ public struct MasterChatState: Equatable {
 
     // Redaction keeps timeline identity and removes all displayable media.
     public mutating func redactChatMessage(remoteID: String) {
-        guard let previous = existingMessage(remoteID: remoteID), let index = messageIndexByID[previous.id] else { return }
-        let next = RemoteIMMessage(id: previous.id, remoteID: remoteID, fromUserID: previous.fromUserID,
-            toUserID: previous.toUserID, groupID: previous.groupID, text: "消息已撤回",
-            direction: previous.direction, status: previous.status, createdAt: previous.createdAt)
+        guard !remoteID.isEmpty else { return }
+        recalledIDs.insert(remoteID)
+        guard let previous = existingMessage(remoteID: remoteID), previous.toolCard == nil,
+              let index = messageIndexByID[previous.id] else { return }
+        let next = previous.redacted()
         messages[index] = next
         replaceCachedMessage(previous: previous, updated: next)
     }
@@ -3074,6 +3098,7 @@ public struct MasterChatState: Equatable {
         messages[index].status = .sent
         if let remoteID, !remoteID.isEmpty {
             messages[index].remoteID = remoteID
+            messages[index] = applyingRecall(messages[index])
         }
         if let createdAt {
             messages[index].createdAt = createdAt
@@ -3131,7 +3156,8 @@ public struct MasterChatState: Equatable {
         }
     }
 
-    private mutating func appendMessage(_ message: RemoteIMMessage) {
+    private mutating func appendMessage(_ original: RemoteIMMessage) {
+        let message = applyingRecall(original)
         guard let conversationID = conversationID(for: message) else { return }
         messageIndexByID[message.id] = messages.count
         messages.append(message)

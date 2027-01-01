@@ -258,6 +258,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     private var historyCommittedSequence: UInt64 = 0
     private var historySaveTask: Task<Void, Never>?
     private var pendingIncomingRemoteIDs = Set<String>()
+    private var pendingRecalls = Set<UUID>()
     private var replyPreparationTask: Task<Void, Never>?
     private var videoMetadataChecks: [String: UInt64] = [:]
     private var videoMetadataSequence: UInt64 = 0
@@ -440,6 +441,20 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         self.client.onIncomingToolFrame = { [weak self] event in
             guard let self else { return RemoteIMToolFrameReceipt(recognized: false, persisted: false) }
             return await self.receiveToolFrame(event)
+        }
+        self.client.onMessageRevoked = { [weak self] owner, id in
+            guard let self, !self.nativeChat, self.chatState.ownerUserID == owner else { return }
+            let generation = self.accountAuthenticationGeneration
+            Task { @MainActor [weak self] in
+                guard let self, self.accountAuthenticationGeneration == generation else { return }
+                do {
+                    if try await !self.persistRecall(id), self.accountAuthenticationGeneration == generation {
+                        self.showTransientError("撤回状态未能保存，请稍后重试")
+                    }
+                } catch {
+                    if self.accountAuthenticationGeneration == generation { self.showTransientError("撤回状态未能保存") }
+                }
+            }
         }
         self.client.onIncomingText = { [weak self] event in
             Task { @MainActor in
@@ -4722,6 +4737,10 @@ extension RemoteIMAppState {
             guard remoteDiagnosticsIdentity == identity, chatHistorySDKAppID == sdk else { return nil }
             if result.inserted {
                 chatState.mergeMessages([result.message])
+                if result.recalled {
+                    return RemoteIMMetadataReceipt(localID: result.message.id, wasInserted: false,
+                        persisted: true, createdAt: result.message.createdAt, message: result.message)
+                }
                 updateUnreadAfterReceiving(from: result.message.fromUserID, wasInserted: true)
                 settingsStore.save(currentStoredSettings())
                 Task { @MainActor [weak self] in
@@ -4955,23 +4974,47 @@ extension RemoteIMAppState {
 
     private func persistRecall(_ id: String) async throws -> Bool {
         let epoch = accountAuthenticationGeneration
-        guard id.hasPrefix("mi_"), await flushHistoryPersistence(), epoch == accountAuthenticationGeneration else { return false }
-        try await historyPersistence.redact(remoteID:id,sdkAppID:chatHistorySDKAppID,owner:chatState.ownerUserID)
-        guard epoch == accountAuthenticationGeneration else { return false }
-        chatState.redactChatMessage(remoteID:id)
+        let owner = chatState.ownerUserID, sdk = chatHistorySDKAppID
+        guard !id.isEmpty, id.hasPrefix("mi_") == nativeChat, !owner.isEmpty else { return false }
+        // Hide confirmed content immediately. Persist after pending message writes
+        // so a late send receipt cannot overwrite the replacement on disk.
+        chatState.redactChatMessage(remoteID: id)
         mediaFileRevision &+= 1
-        return true
+        guard await flushHistoryPersistence(), epoch == accountAuthenticationGeneration,
+              owner == chatState.ownerUserID, sdk == chatHistorySDKAppID else { return false }
+        try await historyPersistence.redact(remoteID: id, sdkAppID: sdk, owner: owner)
+        return epoch == accountAuthenticationGeneration
+    }
+
+    func canRecall(_ message: RemoteIMMessage) -> Bool {
+        message.canRecall(owner: chatState.ownerUserID, nativeChat: nativeChat)
     }
 
     func recallMessage(_ message: RemoteIMMessage) async {
-        guard nativeChat, message.fromUserID == chatState.ownerUserID,
-              let id = message.remoteID, id.hasPrefix("mi_") else { return }
+        guard let current = chatState.message(id: message.id), current.remoteID == message.remoteID,
+              canRecall(current), let id = current.remoteID, pendingRecalls.insert(current.id).inserted else { return }
+        defer { pendingRecalls.remove(current.id) }
         let epoch = accountAuthenticationGeneration
         do {
-            try await accountAuth.changeChat("recall",fields:["id":id])
+            if nativeChat {
+                try await accountAuth.changeChat("recall", fields: ["id": id])
+            } else {
+                try await client.revokeMessage(current)
+            }
+        } catch {
             guard epoch == accountAuthenticationGeneration else { return }
-            if try await !persistRecall(id) { showTransientError("撤回已提交，等待同步") }
-        } catch { if epoch == accountAuthenticationGeneration { showTransientError("未能撤回，请检查网络和发送时间") } }
+            if case RemoteIMClientError.operationFailed(let code, _) = error,
+               [6223, 20016, 10031].contains(code) {
+                showTransientError("已超过可撤回时间")
+            } else {
+                showTransientError("未能撤回，请检查网络和发送时间")
+            }
+            return
+        }
+        guard epoch == accountAuthenticationGeneration else { return }
+        if (try? await persistRecall(id)) != true, epoch == accountAuthenticationGeneration {
+            showTransientError("撤回已提交，等待同步")
+        }
     }
 
     func groupMembers(_ group: String) async -> [String] {

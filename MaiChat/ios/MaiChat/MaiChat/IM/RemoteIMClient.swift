@@ -210,6 +210,9 @@ typealias IncomingStudioFile = (String, String, StudioFileEnvelope, @escaping St
 
 @MainActor
 protocol RemoteIMClient: AnyObject {
+    // SDK confirmations can also arrive on the recipient's other devices.
+    var onMessageRevoked: ((_ owner: String, _ remoteID: String) -> Void)? { get set }
+    func revokeMessage(_ message: RemoteIMMessage) async throws
     var onRelayPacket: ((String, Data) -> Void)? { get set }
     func sendRelayPacket(login: String, peer: String, data: Data) async throws
     var onStudioFile: IncomingStudioFile? { get set }
@@ -282,6 +285,11 @@ protocol RemoteIMClient: AnyObject {
 }
 
 extension RemoteIMClient {
+    var onMessageRevoked: ((String, String) -> Void)? { get { nil } set {} }
+    func revokeMessage(_ message: RemoteIMMessage) async throws {
+        throw RemoteIMClientError.sdkNotIntegrated
+    }
+
     var onRelayPacket: ((String, Data) -> Void)? { get { nil } set {} }
     func sendRelayPacket(login: String, peer: String, data: Data) async throws {
         throw RemoteIMClientError.operationFailed(code: -1, description: "当前线路不支持会话转交")

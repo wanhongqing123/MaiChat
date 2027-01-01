@@ -1495,6 +1495,7 @@ private struct GroupConversationRow: View {
 }
 
 private struct GroupChatDetailView: View {
+    @State private var actionTarget: PresentedMessageActions?
     @State private var selectingFile = false
     @State private var showingMembers = false
     let group: RemoteIMGroup
@@ -1541,13 +1542,10 @@ private struct GroupChatDetailView: View {
                 }
             },
             row: { message in
-                GroupChatMessageRow(message: message, senderName: appState.profile(for: message.fromUserID).displayName)
-                    .contextMenu {
-                        if appState.nativeChat, message.direction == .outgoing,
-                           message.remoteID?.hasPrefix("mi_") == true, message.text != "消息已撤回" {
-                            Button("撤回",role:.destructive) { Task { await appState.recallMessage(message) } }
-                        }
-                    }
+                GroupChatMessageRow(message: message, senderName: appState.profile(for: message.fromUserID).displayName) { frame in
+                    composerFocused = false
+                    actionTarget = PresentedMessageActions(message: message, sourceFrame: frame)
+                }
             },
             footer: { EmptyView() },
             overlay: { _ in
@@ -1560,6 +1558,22 @@ private struct GroupChatDetailView: View {
         .safeAreaInset(edge: .top, spacing: 0) { header }
         .safeAreaInset(edge: .bottom, spacing: 0) { composer }
         .background(RemoteIMStyle.panelBackground, ignoresSafeAreaEdges: [])
+        .coordinateSpace(name: RemoteIMImagePreviewLayout.coordinateSpaceName)
+        .overlay {
+            if let target = actionTarget, let message = rows.first(where: { $0.id == target.id }) {
+                MessageActionDialog(sourceFrame: target.sourceFrame, dismiss: { actionTarget = nil },
+                    reply: nil, selectCopy: nil, forward: nil,
+                    copyAll: {
+                        RemoteIMClipboard.writeText(RemoteIMMessageCopyPolicy.fullText(for: message))
+                        actionTarget = nil
+                    }, canReport: false, report: nil,
+                    recall: appState.canRecall(message) ? {
+                        actionTarget = nil
+                        Task { await appState.recallMessage(message) }
+                    } : nil)
+            }
+        }
+        .onChange(of: group.groupID) { _ in actionTarget = nil }
         .onAppear {
             if appState.selectedGroupID != group.groupID {
                 appState.selectGroup(groupID: group.groupID)
@@ -1688,6 +1702,7 @@ private struct GroupChatMessageRow: View {
     @State private var preview: URL?
     let message: RemoteIMMessage
     let senderName: String
+    let showMenu: (CGRect) -> Void
 
     var body: some View {
         // 群聊沿用纯文本选择、成员名与发送状态。气泡边距和正文由通用渲染器排版。
@@ -1714,7 +1729,7 @@ private struct GroupChatMessageRow: View {
             }
             ConversationMessageView(value: value,
                 actions: ConversationMessageActions(bindingID: value.id, isCurrent: { true },
-                    mediaOwnerID:"group/" + (message.groupID ?? ""),
+                    mediaOwnerID:"group/" + (message.groupID ?? ""), showMenu: showMenu,
                     previewImage: { _,_,_,_ in if let path=message.imageAttachment?.localFilePath { preview=URL(fileURLWithPath:path) } },
                     previewVideo: { if let path=message.videoAttachment?.localPath { preview=URL(fileURLWithPath:path) } },
                     previewFile: { if let path=message.fileAttachment?.localFilePath { preview=URL(fileURLWithPath:path) } }),
@@ -2675,9 +2690,7 @@ private struct ChatDetailView: View {
                         reportingMessage = messageActionTarget.message
                         self.messageActionTarget = nil
                     },
-                    recall: appState.nativeChat && messageActionTarget.message.direction == .outgoing &&
-                        messageActionTarget.message.remoteID?.hasPrefix("mi_") == true &&
-                        messageActionTarget.message.text != "消息已撤回" ? {
+                    recall: appState.canRecall(messageActionTarget.message) ? {
                             self.messageActionTarget = nil
                             Task { await appState.recallMessage(messageActionTarget.message) }
                         } : nil
@@ -3925,63 +3938,81 @@ struct MessageActionDialog: View {
     var copyRaw: (() -> Void)? = nil
     var recall: (() -> Void)? = nil
 
+    private struct Item {
+        let title: String
+        let symbol: String
+        let perform: () -> Void
+    }
+
+    // Every source supplies only the actions it actually implements. A short
+    // row shrinks to its contents rather than leaving empty or disabled cells.
+    private var items: [Item] {
+        var result: [Item] = []
+        func add(_ title: String, _ symbol: String, _ action: (() -> Void)?) {
+            if let action { result.append(Item(title: title, symbol: symbol, perform: action)) }
+        }
+        add("复制", "doc.on.doc.fill", copyAll)
+        add("转发", "arrowshape.turn.up.right.fill", forward)
+        add("撤回", "arrow.uturn.backward", recall)
+        add("引用", "quote.bubble.fill", reply)
+        add("选择", "text.cursor", selectCopy)
+        add("原文", "doc.text.fill", copyRaw)
+        if canReport { add("举报", "exclamationmark.bubble.fill", report) }
+        return result
+    }
+
+    private let fill = Color(white: 0.295)
+
     var body: some View {
         GeometryReader { geometry in
-            let panelWidth = min(CGFloat(344), max(268, geometry.size.width - 48))
-            let showAbove = sourceFrame.minY > 116
-            let centerX = min(
-                max(sourceFrame.midX, panelWidth / 2 + 16),
-                geometry.size.width - panelWidth / 2 - 16
-            )
-            let centerY = showAbove
-                ? max(58, sourceFrame.minY - 50)
-                : min(geometry.size.height - 58, sourceFrame.maxY + 50)
-
-            ZStack {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture(perform: dismiss)
-
-                VStack(spacing: 0) {
-                    if !showAbove {
-                        MessageActionPointer()
-                            .fill(AppAppearance.panel)
-                            .frame(width: 20, height: 9)
-                            .rotationEffect(.degrees(180))
-                    }
-
-                    HStack(spacing: 0) {
-                        if let reply { actionButton(title: "引用", systemImage: "quote.opening", action: reply) }
-                        if let selectCopy { actionButton(title: "选择", systemImage: "text.cursor", action: selectCopy) }
-                        if let forward { actionButton(title: "转发", systemImage: "arrowshape.turn.up.right", action: forward) }
-                        if let copyAll { actionButton(title: "复制", systemImage: "doc.on.doc", action: copyAll) }
-                        if let copyRaw { actionButton(title: "原文", systemImage: "doc.text", action: copyRaw) }
-                        if let recall { actionButton(title:"撤回",systemImage:"arrow.uturn.backward",action:recall) }
-                        if canReport, let report {
-                            actionButton(
-                                title: "举报",
-                                systemImage: "exclamationmark.bubble",
-                                action: report
-                            )
+            let actions = items
+            let width = max(1, geometry.size.width - 24)
+            let columns = min(5, max(1, min(actions.count, Int(width / 54))))
+            let rows = (actions.count + columns - 1) / columns
+            let panelWidth = min(width, CGFloat(columns) * 58 + 16)
+            let panelHeight = CGFloat(rows) * 62 + 8
+            let left = min(max(12, sourceFrame.midX - panelWidth / 2), geometry.size.width - panelWidth - 12)
+            let top = geometry.safeAreaInsets.top + 6
+            let bottom = geometry.size.height - geometry.safeAreaInsets.bottom - 6
+            let above = sourceFrame.minY - top
+            let below = bottom - sourceFrame.maxY
+            let showAbove = above >= panelHeight + 10 || above > below
+            let idealY = showAbove ? sourceFrame.minY - panelHeight - 10 : sourceFrame.maxY + 10
+            let arrowX = min(max(18, sourceFrame.midX - left), panelWidth - 18)
+            ZStack(alignment: .topLeading) {
+                Color.clear.contentShape(Rectangle()).onTapGesture(perform: dismiss)
+                if !actions.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(0..<rows, id: \.self) { row in
+                            HStack(spacing: 0) {
+                                ForEach(0..<columns, id: \.self) { column in
+                                    let index = row * columns + column
+                                    if index < actions.count {
+                                        actionButton(actions[index])
+                                    } else {
+                                        Color.clear.allowsHitTesting(false)
+                                    }
+                                }
+                            }
+                            .frame(height: 62)
+                            .overlay(alignment: .top) {
+                                if row > 0 {
+                                    Rectangle().fill(Color.white.opacity(0.14)).frame(height: 0.5).padding(.horizontal, 8)
+                                }
+                            }
                         }
                     }
-                    .frame(width: panelWidth, height: 74)
-                    .background(
-                        AppAppearance.panel,
-                        in: RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(14), style: .continuous)
-                    )
-                    .overlay(RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(14), style: .continuous)
-                        .strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth)
-                        .allowsHitTesting(false).accessibilityHidden(true))
-
-                    if showAbove {
-                        MessageActionPointer()
-                            .fill(AppAppearance.panel)
-                            .frame(width: 20, height: 9)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .frame(width: panelWidth, height: panelHeight)
+                    .background(fill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(alignment: .topLeading) {
+                        MessageActionPointer().fill(fill).frame(width: 16, height: 8)
+                            .rotationEffect(.degrees(showAbove ? 0 : 180))
+                            .offset(x: arrowX - 8, y: showAbove ? panelHeight - 0.5 : -7.5)
                     }
+                    .offset(x: left, y: max(top, min(idealY, bottom - panelHeight)))
                 }
-                .shadow(color: AppAppearance.popupShadow, radius: 14, y: 5)
-                .position(x: centerX, y: centerY)
             }
         }
         .accessibilityElement(children: .contain)
@@ -3989,24 +4020,21 @@ struct MessageActionDialog: View {
         .accessibilityAction(.escape, dismiss)
     }
 
-    private func actionButton(
-        title: String,
-        systemImage: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            VStack(spacing: 6) {
-                Image(systemName: systemImage)
-                    .font(AppTypography.symbol(size: 18, weight: .semibold))
-                Text(title)
-                    .font(AppTypography.detail.weight(.medium))
+    private func actionButton(_ item: Item) -> some View {
+        Button(action: item.perform) {
+            VStack(spacing: 5) {
+                Image(systemName: item.symbol)
+                    .font(AppTypography.symbol(size: 16, weight: .semibold))
+                    .frame(height: 19)
+                Text(item.title).font(.system(size: 14, weight: .medium))
+                    .lineLimit(1).minimumScaleFactor(0.85)
             }
-            .foregroundStyle(AppAppearance.text)
+            .foregroundStyle(.white)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(title)
+        .accessibilityLabel(item.title)
     }
 }
 
