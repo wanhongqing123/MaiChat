@@ -1,4 +1,6 @@
 #include "connector/AntigravitySession.h"
+#include "connector/ConnectorTools.h"
+#include "connector/ConnectorMcp.h"
 #include "agent/DesktopTextCapsule.h"
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -31,6 +33,7 @@ AntigravitySession::AntigravitySession() {
 
 AntigravitySession::~AntigravitySession() {
     stopped_ = true;
+    unbindTools();
     process_.disconnect(this);
     process_.closeWriteChannel();
     if (process_.state() != QProcess::NotRunning && !process_.waitForFinished(350)) {
@@ -60,6 +63,11 @@ void AntigravitySession::login() {
 
 void AntigravitySession::begin() {
     QJsonObject params{{"cwd", QDir::toNativeSeparators(workspace_)}, {"mcpServers", QJsonArray{}}};
+    if (tools_ && mcp_) {
+        const auto route = attachTools();
+        attached_ = !route.isEmpty();
+        if (attached_) params["mcpServers"] = QJsonArray{route};
+    }
     if (!session_.isEmpty()) params["sessionId"] = session_;
     timeout_.start(30000);
     opening_ = request(session_.isEmpty() ? "session/new" : "session/load", params);
@@ -116,6 +124,8 @@ void AntigravitySession::handle(const QJsonObject& frame) {
     if (id == init_) {
         init_ = 0;
         if (result["protocolVersion"] != 1) return fail(tr("当前版本不支持 ACP 1。"));
+        // HTTP is optional in ACP. Older CLIs can still chat without host tools.
+        if (!result["agentCapabilities"].toObject()["mcpCapabilities"].toObject()["http"].toBool()) mcp_.clear();
         for (const auto& auth : result["authMethods"].toArray())
             if (auth.toObject()["id"] == "oauth-personal") loginAvailable_ = true;
         if (!session_.isEmpty() && !result["agentCapabilities"].toObject()["loadSession"].toBool())
@@ -348,6 +358,8 @@ void AntigravitySession::update(const QJsonObject& update) {
 
 void AntigravitySession::finish(MaiConversationTurnState state) {
     timeout_.stop();
+    if (tools_) tools_->cancel(this);
+    if (mcp_) mcp_->cancelPending(this);
     prompt_ = 0;
     outcome_ = state == MaiConversationTurnState::Completed ? ConnectorStatus::Completed :
                state == MaiConversationTurnState::Canceled ? ConnectorStatus::Stopped : ConnectorStatus::Failed;
@@ -379,6 +391,7 @@ void AntigravitySession::fail(const QString& reason) {
     timeout_.stop();
     if (setting_) settingsResult({}, false);
     if (prompt_) finish(MaiConversationTurnState::Failed);
+    unbindTools();
     publish(capabilities());
     if (process_.state() != QProcess::NotRunning) process_.kill();
     if (failed) failed(reason);
@@ -446,6 +459,8 @@ void AntigravitySession::dispatch(MaiConversationCommand cmd) {
         prompt_ = request("session/prompt", {{"sessionId",session_},
             {"prompt",QJsonArray{QJsonObject{{"type","text"},{"text",text}}}}});
         if (prompt_) {
+            delegated_ = cmd.requestId.rfind("mct-",0) == 0;
+            interrupting_ = false;
             turn_ = uniqueId().toStdString();
             publish(MaiConversationActivity{turn_,true,QDateTime::currentMSecsSinceEpoch()});
             publish(MaiConversationInputTurn{cmd.requestId,turn_});
@@ -458,6 +473,9 @@ void AntigravitySession::dispatch(MaiConversationCommand cmd) {
     }
     if (auto* stop = std::get_if<MaiConversationInterrupt>(&cmd.body);
         stop && prompt_ && (stop->turnId.empty() || stop->turnId == turn_)) {
+        interrupting_ = true;
+        if (tools_) tools_->cancel(this);
+        if (mcp_) mcp_->cancelPending(this);
         write({{"method","session/cancel"},{"params",QJsonObject{{"sessionId",session_}}}});
         for (const auto& key : pending_.keys()) {
             write({{"id",pending_.take(key).rpc},{"result",canceled()}});
@@ -469,6 +487,12 @@ void AntigravitySession::dispatch(MaiConversationCommand cmd) {
     }
     if (auto* answer = std::get_if<MaiConversationPermissionDecision>(&cmd.body)) {
         const auto key = QString::fromStdString(answer->permissionId);
+        if (decisions_.contains(key) && (answer->choiceKey == "accept" || answer->choiceKey == "decline")) {
+            auto decide = decisions_.take(key);
+            publish(MaiConversationApprovalRemoved{answer->permissionId});
+            if (changed) changed();
+            return decide(answer->choiceKey == "accept");
+        }
         const auto option = pending_.value(key).choices.value(QString::fromStdString(answer->choiceKey));
         if (!option.isEmpty()) {
             const QJsonObject selected{{"outcome","selected"},{"optionId",option}};
@@ -479,4 +503,84 @@ void AntigravitySession::dispatch(MaiConversationCommand cmd) {
         }
     }
     publish(MaiConversationFailure{cmd.requestId,"unavailable",tr("Google 会话未连接、忙碌或不支持此操作。").toStdString()});
+}
+
+void AntigravitySession::bindTools(ConnectorTools* tools,ConnectorMcp* mcp) {
+    tools_ = tools;
+    mcp_ = mcp;
+}
+
+void AntigravitySession::unbindTools() {
+    if (tools_) tools_->cancel(this);
+    if (mcp_) mcp_->detach(this);
+    tools_.clear();
+    mcp_.clear();
+    attached_ = false;
+}
+
+// Only an admitted call on a live turn can run a host tool. ACP presentation
+// notifications and replayed history never enter this path.
+QJsonObject AntigravitySession::attachTools() {
+    if (!tools_->authorized()) return {};
+    return mcp_->attach(this,[this] { return tools_ ? tools_->catalog() : QJsonArray{}; },
+        [this](QJsonValue id,QString name,QJsonValue args,ConnectorMcp::Reply reply) {
+            if (!tools_ || !sink_ || !ready_ || !prompt_ || interrupting_ ||
+                scope_.identity.conversationId != ("agy:" + session_).toStdString())
+                return reply(false,tr("此会话当前没有可用的工具调用"));
+            ConnectorTools::Origin origin;
+            origin.backend = "host-antigravity";
+            origin.owner = this;
+            origin.thread = "agy:" + session_;
+            origin.workspace = workspace_;
+            origin.turn = currentTurn();
+            origin.model = model_.current;
+            origin.delegated = delegated_;
+            origin.live = [this,turn = turn_] { return ready_ && sink_ && prompt_ && !interrupting_ && turn == turn_; };
+            origin.ask = [this](MaiConversationApproval approval,auto decide) {
+                decisions_.insert(QString::fromStdString(approval.permissionId),std::move(decide));
+                publish(std::move(approval));
+                if (changed) changed();
+            };
+            origin.dismiss = [this](QString ticket) {
+                if (!decisions_.remove(ticket)) return;
+                publish(MaiConversationApprovalRemoved{ticket.toStdString()});
+                if (changed) changed();
+            };
+            origin.reply = std::move(reply);
+            tools_->invoke(std::move(origin),id,uniqueId(),name,args);
+        },[this](QJsonValue id) { if (tools_) tools_->cancel(this,id); });
+}
+
+// Paginate only the current session and exclude tool payloads, private
+// reasoning and in-flight assistant output, as in the Codex projection.
+QJsonObject AntigravitySession::readHistory(const QJsonObject& args,QString& error) const {
+    const auto turn = args["turn_id"].toString();
+    const bool status = args["status"].toBool();
+    const auto cursor = args["cursor"].toString();
+    const auto search = args["search"].toString();
+    const int limit = args["max_messages"].toInt(20);
+    bool found = cursor.isEmpty();
+    int budget = 190 * 1024;
+    QJsonArray messages;
+    QString next;
+    for (auto i = history_.rbegin();i != history_.rend();++i) {
+        if (!found) { found = i->id == cursor.toStdString(); if (!found) continue; }
+        if (status) {
+            if (turn.toStdString() == i->turnId)
+                return {{"turn_id",turn},{"status",turn_ == i->turnId && prompt_ ? "running" : "ended"}};
+            continue;
+        }
+        const bool user = i->role == MaiConversationRole::User;
+        if (i->parts.empty() || i->parts.front().kind != MaiConversationPartKind::Text ||
+            (!user && prompt_ && i->turnId == turn_)) continue;
+        auto body = QString::fromStdString(i->parts.front().text);
+        if (body.isEmpty() || !body.contains(search,Qt::CaseInsensitive)) continue;
+        budget -= body.left(12000).toUtf8().size();
+        if (budget < 0 || messages.size() >= limit) { next = QString::fromStdString(i->id); break; }
+        messages.append(QJsonObject{{"role",user ? "user" : "assistant"},{"message_id",QString::fromStdString(i->id)},
+            {"turn_id",QString::fromStdString(i->turnId)},{"text",body.left(12000)},{"truncated",body.size() > 12000}});
+    }
+    if (!found) error = tr("历史游标无效或已过期");
+    if (status) return {{"turn_id",turn},{"status","unknown"}};
+    return {{"messages",messages},{"next_cursor",next}};
 }

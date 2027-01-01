@@ -42,6 +42,18 @@ async function fixture(t) {
   return {phone,host,route,invoke,resolve,presence,observe:send=>service.observe({accountId:"a",slot:"ios_phone",loginSessionId:"ios_phoneLogin"},send),get db(){return db;},restart,take,advance:ms=>clock+=ms};
 }
 
+test('connector creation retains the requested provider and rejects unknown providers',async t=>{
+  const f=await fixture(t);
+  await f.presence([]);
+  for (const backend of ['host-codex','host-antigravity']) {
+    const op={action:'session_create',backend};
+    assert.equal((await f.invoke(f.route(null,backend),op)).body.state,'accepted');
+    assert.deepEqual((await f.take())[0].payload,op);
+  }
+  assert.equal((await f.invoke(f.route(null,'unknown'),{action:'session_create',backend:'unknown'})).statusCode,400);
+  assert.deepEqual(await f.take(),[]);
+});
+
 test('device-bound create survives empty directory and cannot be executed twice', async t=>{
   const f=await fixture(t);
   await f.presence([]);

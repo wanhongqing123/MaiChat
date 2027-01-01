@@ -495,7 +495,7 @@ Qt、Android 和 iOS 以 `presence.maiim_version=1` 和 `maiim_actions=1` 声明
 
 | 操作 | 目标和代次 |
 |---|---|
-| `session_create` | `session_lifecycle` 和设备代次。允许首个会话，连接器指定 `backend=host-codex` |
+| `session_create` | `session_lifecycle` 和设备代次。允许首个会话，连接器指定 `backend=host-codex` 或 `backend=host-antigravity` |
 | `session_delete`、`session_set_workspace` | `session_lifecycle`、`target_session_id` 和原目标会话的代次 |
 | `rename`、`get_session`、`set_model` | 原生会话。模型资格、推理选项和忙闲限制由所属端校验 |
 | `steer`、`get_tool_detail`、`prepare_image` | 会话代次，补充输入绑定轮次，详情按消息、部件、字段与字节范围读取 |

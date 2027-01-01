@@ -610,6 +610,11 @@ add_library(remote_im_desktop_ui
   src/connector/AntigravityInstall.cpp
   src/connector/AntigravitySession.cpp
   src/connector/AntigravityPanel.cpp
+  src/connector/ConnectorTools.cpp
+  src/connector/ConnectorTaskResult.h
+  src/connector/ConnectorTools.h
+  src/connector/ConnectorMcp.cpp
+  src/connector/ConnectorMcp.h
   src/connector/HostCodexTools.cpp
   src/connector/HostCodexTools.h
   src/MaiChatTools/DesktopRemoteSessionTools.h
@@ -659,6 +664,8 @@ target_link_libraries(remote_im_desktop_ui PUBLIC remote_im_desktop_app remote_i
   maichat_agent maichat_conversation_presentation Qt6::Widgets Qt6::Svg
   maichat_pdf_preview)
 target_link_libraries(remote_im_desktop_ui PRIVATE MaiIM::MaiIM Qt6::Concurrent CURL::libcurl maichat_host_connector)
+# Existing bundled HTTP implementation, scoped to the desktop CLI adapter.
+target_include_directories(remote_im_desktop_ui PRIVATE ../../MaiAgent/third_party/httplib)
 # The local Antigravity journal uses the same SQLite target as the Codex connector.
 target_link_libraries(remote_im_desktop_ui PRIVATE maichat_image_presentation mai_sqlite)
 target_link_libraries(remote_im_desktop_ui PRIVATE mai_video_circle_client
@@ -2209,6 +2216,11 @@ target_compile_definitions(add_contact_dialog_test PRIVATE
   MAICHAT_FRIEND_QR_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/maichat-friend-qr.png")
 
 add_executable(main_window_layout_test tests/MainWindowLayoutTest.cpp)
+target_include_directories(main_window_layout_test PRIVATE ../../MaiAgent/third_party/httplib)
+# The isolated ACP fixture instantiates HTTP client templates in this large translation unit.
+if(MSVC)
+  target_compile_options(main_window_layout_test PRIVATE /bigobj)
+endif()
 target_link_libraries(main_window_layout_test PRIVATE remote_im_desktop_ui remote_im_desktop_app remote_im_core Qt6::Widgets Qt6::Test)
 
 # Only the legacy regression fixture instantiates the old IM relay.

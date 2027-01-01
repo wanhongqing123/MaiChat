@@ -369,7 +369,10 @@ void DesktopSessionSyncCoordinator::sendRemoteCommand(const QJsonObject& session
         QString::fromLatin1(QCryptographicHash::hash(fingerprintData, QCryptographicHash::Sha256).toHex());
     const QString requestId = payload.value(QStringLiteral("requestId")).toString();
     const QRegularExpression validRequest(QStringLiteral("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"));
-    if (!requestId.isEmpty() && !validRequest.match(requestId).hasMatch()) {
+    // Only delegated connector prompts carry the one-hop marker. Keep the
+    // original UUID validation for every other operation and for the suffix.
+    const bool delegated = id.startsWith("hcx_") && payload["action"] == "prompt" && requestId.startsWith("mct-");
+    if (!requestId.isEmpty() && !validRequest.match(delegated ? requestId.mid(4) : requestId).hasMatch()) {
         completion({}, QStringLiteral("Invalid command request identity"));
         return;
     }
@@ -636,7 +639,11 @@ void DesktopSessionSyncCoordinator::createLocalConnector(const QString& director
         !QDir::isAbsolutePath(path) || path.startsWith(':') || QDir(path).isRoot() || !QFileInfo(path).isDir())
         return done({}, tr("请选择这台电脑上已有的非根目录，使用绝对路径"));
     const QPointer<DesktopSessionSyncCoordinator> owner(this);
-    connectorCreate_(path, [owner, account = conversationOwner_.cloudAccountId, login = localLoginSession_,
+    const auto create = connectorCreate_;
+    create("host-codex", path, false, [owner, login = localLoginSession_] {
+        return owner && owner->localLoginSession_ == login && owner->connected_ &&
+               owner->conversationCurrent_ && owner->conversationCurrent_();
+    }, [owner, account = conversationOwner_.cloudAccountId, login = localLoginSession_,
                             done = std::move(done)](const QString& room) {
         if (!owner || owner->conversationOwner_.cloudAccountId != account || owner->localLoginSession_ != login ||
             !owner->connected_ || !owner->conversationCurrent_ || !owner->conversationCurrent_() ||
@@ -936,8 +943,8 @@ void DesktopSessionSyncCoordinator::handleEnvelope(const QJsonObject& received) 
     DesktopSessionSyncHost* current = host();
     // An explicitly targeted create must never fall through to the native agent.
     if (kind == "command" && session == "session_lifecycle" && !codex_ &&
-        envelope["payload"].toObject()["backend"] == "host-codex") {
-        respondToCommand(envelope, {{"ok", false}, {"error", tr("请先在所属电脑连接 Codex")}});
+        envelope["payload"].toObject().contains("backend")) {
+        respondToCommand(envelope, {{"ok", false}, {"error", tr("请先在所属电脑连接对应的服务")}});
         return;
     }
     if (kind == QStringLiteral("command") && codex_) {

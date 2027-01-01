@@ -44,7 +44,9 @@ public:
     ~DesktopSessionSyncCoordinator() override;
 
     void setCodexBackend(DesktopCodexBackend* backend);
-    using ConnectorCreate = std::function<void(const QString&, std::function<void(QString)>)>;
+    // Preserve the selected backend all the way to the owning desktop.
+    using ConnectorCreate = std::function<void(const QString& backend, const QString& directory,
+                                               bool remote, std::function<bool()> current, std::function<void(QString)>)>;
     using ConnectorCommand = std::function<void(QString, QString, QString, std::function<void(QJsonObject)>)>;
     using ConnectorWorkspace = std::function<QString(const QString&)>;
     void setConnectorCreateHandler(ConnectorCreate handler, ConnectorCommand commands = {}, ConnectorWorkspace workspace = {},

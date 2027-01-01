@@ -867,6 +867,7 @@ void HostCodexSource::dispatch(MaiConversationCommand cmd) {
             deferred_ = DeferredInput{turn_, std::move(cmd)};
             return;
         }
+        if (!steer) delegated_ = request.rfind("mct-",0) == 0;
         pendingInput_ = text(request);
         notice_.clear();
         changed();

@@ -1,71 +1,16 @@
 #pragma once
-
-#include <QCache>
-#include <QHash>
-#include <QJsonArray>
-#include <QJsonObject>
-#include <QObject>
-#include <QPointer>
-#include <QSet>
-#include <QTimer>
-#include <QThreadPool>
-#include <functional>
-#include <memory>
-
+#include "connector/ConnectorTools.h"
 class HostCodexConnection;
 class HostCodexSource;
-class DesktopSessionSyncCoordinator;
-class MaiSharedToolService;
-class MaiSessionScheduleStore;
-class MaiToolRegistry;
 
-// Owner-thread bridge for the bundled CLI. The CLI receives declarations only.
-// Only this account's live client can admit a request and respond to its RPC.
-class HostCodexTools final : public QObject {
-  public:
-    using Current = std::function<bool()>;
-    HostCodexTools(HostCodexConnection* host, std::shared_ptr<MaiSharedToolService> service, Current current,
-                   QObject* parent);
+// Only the Codex wire adapter knows thread RPCs and dynamicTools.
+class HostCodexTools final : public ConnectorTools {
+public:
+    HostCodexTools(HostCodexConnection*, std::shared_ptr<MaiSharedToolService>, Current, QObject*);
     ~HostCodexTools() override;
-    std::function<QString(const QString&)> groupName;
-    void setSync(DesktopSessionSyncCoordinator* sync);
-    void receiveResult(const QJsonObject& session, const QJsonObject& payload);
-
-  private:
-    struct Call;
-    struct Input;
-    using Job = std::shared_ptr<Call>;
+private:
     QPointer<HostCodexConnection> host_;
-    QPointer<DesktopSessionSyncCoordinator> sync_;
-    std::shared_ptr<MaiSharedToolService> service_;
-    std::shared_ptr<MaiToolRegistry> accountTools_;
-    Current current_;
-    QString settingsKey_;
-    QJsonArray specs_;
-    QHash<QString, QJsonObject> schemas_;
-    QHash<QString, Job> jobs_;
-    QHash<QString, std::shared_ptr<Input>> inputs_;
-    QCache<QString, QJsonObject> processed_{512};
-    QCache<QString, QJsonObject> historyPages_{128};
-    bool reserve(const Job& job);
-    QTimer timer_;
-    QThreadPool scheduler_;
-    quint64 epoch_ = 0;
-    bool polling_ = false;
-    bool catalogReady_ = false;
-    std::shared_ptr<MaiSessionScheduleStore> store_;
-    bool active() const;
-    bool privateRoom(const QString& thread) const;
-    void start(const QJsonObject& request, HostCodexSource* source);
-    void cancel(HostCodexSource* source, const QJsonValue& request);
-    bool live(const Job& job) const;
-    void finish(const Job& job, const QJsonObject& result, const QString& error = {});
-    void fail(const Job& job, const QString& error);
-    void approve(const Job& job);
-    void execute(const Job& job);
-    void sessionCommand(const Job& job);
-    void remoteCommand(const Job& job);
-    void submit(const QString& thread, const QString& message, const Job& job, const QString& task = {});
-    void poll();
-    void reset();
+    bool privateRoom(const QString&) const;
+    void start(const QJsonObject&, HostCodexSource*);
+    void history(QJsonObject args, std::function<void(QJsonObject,QString)> finish);
 };

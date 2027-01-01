@@ -1,3 +1,4 @@
+#include <QComboBox>
 #include "connector/HostCodexPage.h"
 #include "connector/AntigravityPanel.h"
 #include "connector/HostCodexSource.h"
@@ -199,6 +200,11 @@ public:
         : AppTextInputDialog(options(device), tree), tree_(tree), sync_(sync), device_(device) {
         setObjectName("remoteCodexDialog");
         setAttribute(Qt::WA_DeleteOnClose);
+        provider_ = new QComboBox(this);
+        provider_->setObjectName("remoteConnectorProvider");
+        provider_->addItem("Codex","host-codex");
+        provider_->addItem("Google Antigravity","host-antigravity");
+        panelLayout_->insertWidget(panelLayout_->indexOf(input_),provider_);
         auto* choices = new QHBoxLayout;
         auto* standard = new QRadioButton(tr("默认目录"), this);
         standard->setObjectName("remoteCodexDefault");
@@ -227,7 +233,7 @@ public:
 private:
     static Options options(const QJsonObject& device) {
         Options options;
-        options.title = tr("新建 Codex 对话");
+        options.title = tr("新建连接器对话");
         const bool windows = device["device_slot"] == "windows";
         const auto name = device["device_name"].toString(windows ? "Windows" : "Mac");
         options.description = tr("在“%1”上创建。创建后无法更换工作目录。").arg(name);
@@ -262,7 +268,7 @@ private:
 
     void accept() override {
         if (!sync_ || pending_ || (custom_->isChecked() && !validPath())) return;
-        QJsonObject payload{{"action", "session_create"}, {"backend", "host-codex"}};
+        QJsonObject payload{{"action", "session_create"}, {"backend", provider_->currentData().toString()}};
         if (custom_->isChecked()) payload.insert("workspace_path", text().trimmed());
         pending_ = true;
         setEnabled(false);
@@ -280,13 +286,14 @@ private:
                 }
                 self->setEnabled(true);
                 self->confirm_->setText(tr("新建"));
-                self->updateControls(error.isEmpty() ? tr("未确认 Codex 会话，请先查看所属电脑的会话列表") : error);
+                self->updateControls(error.isEmpty() ? tr("未确认连接器会话，请先查看所属电脑的会话列表") : error);
             });
     }
 
     AgentSessionList* tree_;
     QPointer<DesktopSessionSyncCoordinator> sync_;
     QJsonObject device_;
+    QComboBox* provider_ = nullptr;
     QRadioButton* custom_ = nullptr;
     QLabel* error_ = nullptr;
     bool pending_ = false;
@@ -312,6 +319,7 @@ void HostCodexPage::setToolService(std::shared_ptr<MaiSharedToolService> service
     tools_ = new HostCodexTools(connection_, std::move(service), std::move(current), this);
     tools_->groupName = std::move(groupName);
     tools_->setSync(sync_);
+    google_->setTools(tools_);
 }
 
 void HostCodexPage::showEvent(QShowEvent* event) {
@@ -394,11 +402,36 @@ void HostCodexPage::openRemoteSession(const QJsonObject& row) {
 
 void HostCodexPage::bindCreation() {
     if (!sync_) return;
-    if (!connection_->ready()) return sync_->setConnectorCreateHandler({});
+    if (!connection_->ready() && !google_->connected()) return sync_->setConnectorCreateHandler({});
     const QPointer<HostCodexPage> owner(this);
-    sync_->setConnectorCreateHandler([owner](const QString& dir, std::function<void(QString)> done) {
-        if (!owner || !owner->sync_) return done({});
+    sync_->setConnectorCreateHandler([owner](const QString& backend, const QString& dir,
+                                            bool remote, std::function<bool()> current, std::function<void(QString)> done) {
+        if (!owner || !owner->sync_ || !current()) return done({});
         const auto sync = owner->sync_;
+        // The owner authorizes this specific provider and workspace. A
+        // delayed response cannot publish a grant under a replacement login.
+        const bool google = backend == "host-antigravity";
+        if (google ? (!owner->tools_ || !owner->google_->connected()) :
+                     (backend != "host-codex" || !owner->connection_->ready())) return done({});
+        if (remote) {
+            const auto service = google ? QStringLiteral("Google Antigravity") : QStringLiteral("Codex");
+            if (!AppMessageDialog::confirm(owner,tr("新建并共享会话"),
+                    tr("允许同账号设备在以下目录创建并共享 %1 会话？\n%2").arg(service,dir),tr("允许"),false) ||
+                !owner || !sync || owner->sync_ != sync || !current()) return done({});
+        }
+        if (google) {
+            if (!owner->tools_ || !owner->google_->connected()) return done({});
+            owner->tools_->create(backend,dir,{},[owner,sync,current,done = std::move(done)](QString id) {
+                if (!owner || !sync || owner->sync_ != sync || id.isEmpty() ||
+                    !owner->tools_ || !owner->tools_->authorized() || !current()) return done({});
+                owner->google_->setSharing(id,true);
+                const auto room = owner->google_->room(id);
+                if (room.isEmpty()) owner->google_->setSharing(id,false);
+                done(room);
+            });
+            return;
+        }
+        if (backend != "host-codex" || !owner->connection_->ready()) return done({});
         owner->connection_->createThread(dir, [owner, sync, done = std::move(done)](const QString& id) {
             // The creation signal registers the very same session before this
             // callback. A replaced account cannot publish the old request.
@@ -600,7 +633,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
         notice->setVisible(!message.isEmpty());
     };
     google->notice = showNotice;
-    google->catalogChanged = [this] { projectCatalog(); refreshSidebar_(); };
+    google->catalogChanged = [this] { bindCreation(); projectCatalog(); refreshSidebar_(); };
     google->selected = [tree = tree_, notice](const QString& id) { tree->setCurrentCodex(id); notice->hide(); };
     google->back = [=] {
         tree_->setCurrent({});

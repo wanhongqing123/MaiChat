@@ -16,6 +16,7 @@
 // 文件作用：验证桌面端主窗口消息、视频封面和状态提示的布局行为。
 // 运行边界：由测试进程驱动实际组件或替身，不作为正式 App 的用户入口。
 #include <httplib.h>
+#include "connector/ConnectorTools.h"
 #include "MaiSqliteStore.h"
 #include "MaiMemoryStore.h"
 #include "markdown/TypographyTokens.h"
@@ -5345,6 +5346,59 @@ static int acpFixture() {
     std::string line;
     QJsonValue prompt;
     QString model = "flash", effort = "low", mode = "default";
+    QJsonObject server;
+    // Use the actual session-scoped loopback endpoint, never a user's MCP config.
+    const auto probe = [&](const QString& promptText) -> QString {
+        const QUrl url(server["url"].toString());
+        if (server["type"] != "http" || url.host() != "127.0.0.1" || url.port() < 1) return "Missing tool endpoint";
+        httplib::Client client("127.0.0.1",url.port());
+        client.set_read_timeout(6);
+        httplib::Headers headers{{"Accept","application/json, text/event-stream"}};
+        int serial = 0;
+        const auto post = [&](QString method, QJsonObject params) {
+            QJsonObject frame{{"jsonrpc","2.0"},{"method",method},{"id",++serial},{"params",params}};
+            auto result = client.Post(url.path().toStdString(),headers,
+                QJsonDocument(frame).toJson(QJsonDocument::Compact).toStdString(),"application/json");
+            if (!result) return QJsonObject{};
+            if (result->status == 401 || result->status == 403) return QJsonObject{{"denied",true}};
+            return QJsonDocument::fromJson(QByteArray::fromStdString(result->body)).object()["result"].toObject();
+        };
+        if (!post("tools/list",{})["denied"].toBool()) return "Missing access check";
+        for (const auto& h : server["headers"].toArray())
+            headers.emplace(h.toObject()["name"].toString().toStdString(),h.toObject()["value"].toString().toStdString());
+        if (!post("initialize",{{"protocolVersion","2025-06-18"}}).contains("capabilities")) return "No handshake";
+        QSet<QString> names;
+        for (const auto& tool : post("tools/list",{})["tools"].toArray()) names.insert(tool.toObject()["name"].toString());
+        for (auto name : {"session_list","session_history","maichat_remote_session_send_input","maichat_send_text",
+                          "maichat_session_task_create","maichat_list_contacts"})
+            if (!names.contains(name)) return "Missing " + QString(name);
+        if (names.contains("maichat_change_password")) return "Unexpected tool";
+        if (!post("tools/call",{{"name","session_list"},{"arguments",QJsonObject{{"account","other"}}}})["isError"].toBool())
+            return "Invalid arguments accepted";
+        const auto result = post("tools/call",{{"name","session_list"},{"arguments",QJsonObject{}}});
+        const auto body = result["content"].toArray().first().toObject()["text"].toString();
+        if (!body.contains("agy:fixture-one")) return "No current session";
+        if (promptText == "Hello") return "Hello from Google";
+        const auto call = [&](QString name,QJsonObject args) {
+            const auto r = post("tools/call",{{"name",name},{"arguments",args}});
+            const auto content = r["content"].toArray().first().toObject()["text"].toString();
+            return QJsonDocument::fromJson(content.toUtf8()).object();
+        };
+        QString target;
+        for (auto entry : QJsonDocument::fromJson(body.toUtf8()).object()["sessions"].toArray())
+            if (entry.toObject()["backend"] == "host-codex") target = entry.toObject()["session_id"].toString();
+        if (target.isEmpty()) return "No Codex session";
+        const auto receipt = call("session_send_input",{{"session_id",target},{"text","image-echo-fixture"},
+                                                       {"request_id","google-to-codex"}});
+        if (promptText == "delegated") return receipt.isEmpty() ? "Blocked onward" : "Forwarded";
+        if (!receipt["accepted"].toBool() || receipt["summary"].isString()) return "No target receipt";
+        for (int retry = 0; retry < 40; ++retry) {
+            const auto status = call("session_status",{{"task_ref",receipt["task_ref"]}});
+            if (status["status"] == "completed") return status["summary"].toString();
+            QThread::msleep(25);
+        }
+        return "Missing target outcome";
+    };
     const auto config = [&] {
         const auto option = [](QString id, QString value, QStringList choices) {
             QJsonArray options;
@@ -5376,8 +5430,10 @@ static int acpFixture() {
         auto id = f["id"].toVariant().toInt();
         QJsonObject result;
         if (method == "initialize") {
-            result = {{"protocolVersion",1},{"agentCapabilities",QJsonObject{{"loadSession",true}}}};
+            result = {{"protocolVersion",1},{"agentCapabilities",QJsonObject{{"loadSession",true},
+                      {"mcpCapabilities",QJsonObject{{"http",true}}}}}};
         } else if (method == "session/new") {
+            server = params["mcpServers"].toArray().first().toObject();
             result = {{"sessionId","fixture-one"},{"configOptions",config()}};
         } else if (method == "session/set_config_option" && params["sessionId"] == "fixture-one") {
             const auto key = params["configId"].toString(), value = params["value"].toString();
@@ -5390,6 +5446,7 @@ static int acpFixture() {
             }
             result = {{"configOptions",config()}};
         } else if (method == "session/load") {
+            server = params["mcpServers"].toArray().first().toObject();
             // Older agents expose session modes/models instead of configOptions.
             result["models"] = QJsonObject{{"currentModelId","legacy"},
                 {"availableModels",QJsonArray{QJsonObject{{"modelId","legacy"},{"name","Legacy"}}}}};
@@ -5413,6 +5470,11 @@ static int acpFixture() {
                 continue;
             }
             chunk("foreign","agent_message_chunk","wrong");
+            if ((text == "Hello" || text == "cross" || text == "delegated") && !qEnvironmentVariableIsEmpty("MAICHAT_AGY_AUTH_FIXTURE")) {
+                chunk("fixture-one","agent_message_chunk",probe(text));
+                send({{"id",id},{"result",QJsonObject{{"stopReason","end_turn"}}}});
+                continue;
+            }
             chunk("fixture-one","agent_message_chunk","Hello ");
             chunk("fixture-one","agent_message_chunk","from Google");
             result = {{"stopReason","end_turn"}};
@@ -5684,7 +5746,7 @@ void MainWindowLayoutTest::antigravitySetup() {
     QTRY_VERIFY(view->findChild<QListWidget*>("capsuleMessages"));
     auto* saved = view->findChild<QListWidget*>("capsuleMessages");
     QCOMPARE(saved->count(), 2);
-    QVERIFY(saved->item(0)->text().contains("Hello from Google"));
+    QVERIFY2(saved->item(0)->text().contains("Hello from Google"),qPrintable(saved->item(0)->text()));
     saved->item(0)->setCheckState(Qt::Checked);
     auto* insert = view->findChild<QPushButton*>("capsuleInsert");
     QVERIFY(insert && insert->isEnabled());
@@ -5753,6 +5815,55 @@ void MainWindowLayoutTest::antigravitySetup() {
         QCOMPARE(list->count(),6);
         QTest::qWait(120);
         if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/dual.png"));
+        // Exercise the ACP transport against the other live connector, then
+        // route a synthetic Codex caller back to the original Google session.
+        click(5);
+        QTRY_VERIFY(editor->isVisible());
+        editor->setPlainText("cross");
+        QTRY_VERIFY(send->isEnabled());
+        send->click();
+        QTRY_VERIFY(editor->toPlainText().isEmpty());
+        QTRY_VERIFY(send->isVisible());
+        editor->setPlainText("Google draft");
+        ConnectorTools* tools = nullptr;
+        for (auto* child : panel->children())
+            if (auto* candidate = dynamic_cast<ConnectorTools*>(child)) tools = candidate;
+        QVERIFY(tools);
+        ConnectorTools::Origin caller;
+        caller.owner = panel;
+        caller.backend = "host-antigravity";
+        caller.thread = "agy:fixture-one";
+        caller.turn = "test-turn";
+        caller.live = [] { return true; };
+        QJsonObject result;
+        bool success = false;
+        caller.reply = [&](bool ok,QString output) {
+            success = ok;
+            result = QJsonDocument::fromJson(output.toUtf8()).object();
+        };
+        const auto hasReply = [&](QString expected) {
+            tools->invoke(caller,3,"history","session_history",QJsonObject{});
+            const auto messages = result.value("messages").toArray();
+            return !messages.isEmpty() && messages.first().toObject()["text"].toString().contains(expected);
+        };
+        QTRY_VERIFY2(hasReply("Image received"),qPrintable(QString::fromUtf8(QJsonDocument(result).toJson()).left(180)));
+        caller.backend = "host-codex";
+        caller.thread = "second-thread";
+        success = false;
+        tools->invoke(caller,1,"cross","session_send_input",QJsonObject{
+            {"session_id","agy:fixture-one"},{"text","delegated"},{"request_id","codex-to-google"}});
+        QTRY_VERIFY(success && result["accepted"].toBool());
+        const auto ref = result.value("task_ref");
+        QVERIFY(ref.isString());
+        const auto finished = [&] {
+            tools->invoke(caller,2,"status","session_status",QJsonObject{{"task_ref",ref}});
+            return result["status"] == "completed";
+        };
+        QTRY_VERIFY(finished());
+        QCOMPARE(result["summary"].toString(),QString("Blocked onward"));
+        QCOMPARE(editor->toPlainText(),QString("Google draft"));
+        caller.thread = "other";
+        QVERIFY(!finished() && !success);
         click(2);
         const auto visibleEditor = [panel]() -> ComposerTextEdit* {
             for (auto* field : panel->findChildren<ComposerTextEdit*>("conversationSourceComposer"))
@@ -5811,6 +5922,32 @@ void MainWindowLayoutTest::antigravitySetup() {
         QTRY_COMPARE(list->count(),4);
         click(3);
         QTRY_VERIFY(!google->isVisible());
+        auto* resumedEditor = restored->findChild<ComposerTextEdit*>("conversationSourceComposer");
+        auto* resumedSend = restored->findChild<QPushButton*>("conversationSourceSend");
+        resumedEditor->setPlainText("Hello");
+        QTRY_VERIFY(resumedSend->isEnabled());
+        resumedSend->click();
+        QTRY_VERIFY(resumedEditor->toPlainText().isEmpty() && resumedSend->isVisible());
+        ConnectorTools* activeTools = nullptr;
+        for (auto* child : panel->children())
+            if (auto* candidate = dynamic_cast<ConnectorTools*>(child)) activeTools = candidate;
+        QVERIFY(activeTools);
+        ConnectorTools::Origin resumed;
+        resumed.backend = "host-antigravity";
+        resumed.owner = panel;
+        resumed.thread = "agy:fixture-one";
+        resumed.turn = "after-resume";
+        resumed.live = [] { return true; };
+        QString last;
+        resumed.reply = [&](bool,QString output) {
+            const auto rows = QJsonDocument::fromJson(output.toUtf8()).object()["messages"].toArray();
+            if (!rows.isEmpty()) last = rows.first().toObject()["text"].toString();
+        };
+        const auto resumedReply = [&] {
+            activeTools->invoke(resumed,4,"history","session_history",QJsonObject{});
+            return last == "Hello from Google";
+        };
+        QTRY_VERIFY2(resumedReply(),qPrintable(last.left(100)));
         home->click();
         disconnectCard(panel, "antigravityConnect");
         QTRY_VERIFY(!googleMark->property("online").toBool());
@@ -5991,6 +6128,9 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
                           QPoint(header.right() - UiZoom::s(105), header.center().y()));
         auto* dialog = panel->findChild<QDialog*>("remoteCodexDialog");
         QVERIFY(dialog && dialog->isVisible() && outgoingCreate.isEmpty());
+        auto* provider = dialog->findChild<QComboBox*>("remoteConnectorProvider");
+        QVERIFY(provider && provider->currentData().toString() == "host-codex");
+        provider->setCurrentIndex(provider->findData("host-antigravity"));
         auto* submitCreate = dialog->findChild<QPushButton*>("appTextInputConfirm");
         QVERIFY(submitCreate && submitCreate->isEnabled());
         submitCreate->click();
@@ -6001,7 +6141,7 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
             {"payload", QJsonObject{{"type","command_result"}, {"command_id", outgoingCreate["client_message_id"]},
                                     {"result",QJsonObject{{"ok",true},{"session_id","hcx_pc"}}}}}}});
         QTRY_VERIFY(!panel->findChild<QDialog*>("remoteCodexDialog"));
-        QCOMPARE(outgoingCreate["payload"].toObject()["backend"].toString(), QString("host-codex"));
+        QCOMPARE(outgoingCreate["payload"].toObject()["backend"].toString(), QString("host-antigravity"));
         QCOMPARE(outgoingCreate["payload"].toObject()["action"].toString(), QString("session_create"));
         auto connectorRoom = remote;
         connectorRoom["invoke_epoch"] = "pc-invocation";
@@ -6301,8 +6441,20 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         const QJsonObject create{{"kind","command"},{"session_id","session_lifecycle"},{"id",11},
             {"from_slot","ios_phone"},{"from_login_session_id","owned-mobile"},{"client_message_id","create-phone"},
             {"payload",QJsonObject{{"action","session_create"},{"backend","host-codex"}}}};
+        // A request from another device requires local consent once.
+        bool consented = false;
+        QTimer consent;
+        connect(&consent,&QTimer::timeout,panel,[&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog || dialog->objectName() != "appMessageDialog") return;
+            consented = true;
+            dialog->accept();
+        });
+        consent.start(25);
         sync.acceptInbox({create});
         QTRY_VERIFY_WITH_TIMEOUT(!createResult.isEmpty(),5000);
+        QVERIFY(consented);
+        consent.stop();
         QVERIFY2(createResult["ok"].toBool(),qPrintable(createResult["error"].toString()));
         const auto phoneRoom = createResult["session_id"].toString();
         QVERIFY(phoneRoom.startsWith("hcx_") && sync.isShared(phoneRoom));

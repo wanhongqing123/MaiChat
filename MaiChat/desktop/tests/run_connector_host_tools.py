@@ -46,6 +46,8 @@ def run(test, codex):
                                                        text="remote task", request_id="once"), "accepted-by-pc"),
             ("maichat_remote_session_send_input", dict(device_slot="windows", session_id="hcx_fixture",
                                                        text="remote task", request_id="once"), "accepted-by-pc"),
+            ("session_status", dict(task_ref="remote"), "remote-complete"),
+            ("session_status", dict(task_ref="local"), "finished"),
             ("maichat_session_task_create", dict(title="Deferred", instruction="future task"), "task_id"),
             ("maichat_session_task_list", {}, "Deferred"),
             ("maichat_session_task_update", dict(title="Updated", expected_revision=1), "Updated"),
@@ -99,12 +101,18 @@ def run(test, codex):
                             output = output[0]["text"]
                         print("reply", last, flush=True)
                         assert expected in output, (last, expected)
+                        if last.endswith("send_input") and "task_ref" in output:
+                            key = "remote" if last.startswith("maichat_") else "local"
+                            ref = json.loads(output)["task_ref"]
+                            assert state.setdefault(key+"_ref",ref) == ref
                         if last == "session_create":
                             state["target"] = json.loads(output)["session_id"]
                         if last == "maichat_session_task_create":
                             state["task"] = json.loads(output)["task_id"]
                     if i < len(steps):
                         name, args, _ = steps[i]
+                        if name == "session_status" and "task_ref" in args:
+                            args["task_ref"] = state[args["task_ref"]+"_ref"]
                         if name == "session_send_input":
                             args["session_id"] = state["target"]
                         if name.endswith(("task_update", "task_cancel")):

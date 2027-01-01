@@ -1,4 +1,5 @@
 #pragma once
+#include "connector/ConnectorTaskResult.h"
 
 #include "MaiConversationSession.h"
 #include <QHash>
@@ -58,6 +59,8 @@ private:
         };
         QCache<QString, ShellTarget> shells{4096};
         QHash<QString,QString> inputs;
+        // Revocation destroys all observations together with the grant.
+        QCache<QString,ConnectorTaskResult> tasks{128};
     };
     QHash<QString,std::shared_ptr<Shared>> shared_;
     QHash<QString,QString> sharedBySession_;

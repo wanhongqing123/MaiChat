@@ -132,6 +132,8 @@ class HostCodexSource final : public QObject, public MaiConversationSource {
     QString workspace_, collaborationMode_, provider_, threadName_, catalogTitle_, instructions_, summaries_;
     QString turn_, pendingInput_, model_, effort_, notice_;
     Status outcome_ = Status::Idle;
+    // Tool-dispatched work is one hop. A user steer cannot promote its privileges.
+    bool delegated_ = false;
     bool deleting_ = false;
     bool fresh_, needsTitle_;
     // A previously loaded thread on an external server can ignore resume overrides.

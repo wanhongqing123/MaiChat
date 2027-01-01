@@ -5,6 +5,9 @@
 #include <QJsonObject>
 #include <QHash>
 #include <QProcess>
+#include <QPointer>
+class ConnectorTools;
+class ConnectorMcp;
 #include <QTimer>
 
 // One ACP stdio stream per open conversation. Credentials and native
@@ -15,6 +18,12 @@ public:
     ~AntigravitySession() override;
     void start(const QString& program, const QString& workspace, const QString& resumeId = {});
     void login();
+    void bindTools(ConnectorTools*,ConnectorMcp*);
+    void unbindTools();
+    QJsonObject readHistory(const QJsonObject& args,QString& error) const;
+    bool toolsAttached() const { return attached_; }
+    QString workspace() const { return workspace_; }
+    QString currentTurn() const { return QString::fromStdString(turn_); }
     bool busy() const { return prompt_ != 0 || setting_ != 0; }
     // ACP modes include planning and are not Codex sandbox policies. Only
     // the local session owner can pick one of the modes offered by the CLI.
@@ -23,7 +32,7 @@ public:
     std::function<void()> modeRejected;
     void selectMode(const QString& value);
     ConnectorStatus status() const {
-        if (!pending_.isEmpty()) return ConnectorStatus::Approval;
+        if (!pending_.isEmpty() || !decisions_.isEmpty()) return ConnectorStatus::Approval;
         return busy() ? ConnectorStatus::Running : outcome_;
     }
     bool connected() const { return ready_; }
@@ -36,6 +45,11 @@ public:
     void dispatch(MaiConversationCommand) override;
     void close() override;
 private:
+    QPointer<ConnectorTools> tools_;
+    QPointer<ConnectorMcp> mcp_;
+    QHash<QString,std::function<void(bool)>> decisions_;
+    bool delegated_ = false, interrupting_ = false, attached_ = false;
+    QJsonObject attachTools();
     void receive();
     void handle(const QJsonObject&);
     void update(const QJsonObject&);

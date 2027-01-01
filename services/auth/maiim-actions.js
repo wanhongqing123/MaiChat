@@ -54,7 +54,8 @@ function validOperation(body,validId,validWorkspacePath) {
     if (name!=='session_create' && (!validId(op.target_session_id) || op.target_session_id===LIFE)) return false;
     if ((name==='session_set_workspace' || op.workspace_path!==undefined) &&
         !validWorkspacePath(op.workspace_path)) return false;
-    return op.backend===undefined || op.backend==='host-codex';
+    // Keep provider choice explicit across the lifecycle mailbox.
+    return op.backend===undefined || ['host-codex','host-antigravity'].includes(op.backend);
   }
   const text=(v,max)=>typeof v==='string' && v.trim().length && Buffer.byteLength(v)<=max;
   const integer=(v,min=0)=>Number.isSafeInteger(v) && v>=min;

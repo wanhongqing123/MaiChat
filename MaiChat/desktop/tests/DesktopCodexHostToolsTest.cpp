@@ -288,7 +288,8 @@ void sharedConnectorOverWss() {
     sync.setConversationOwner({"owned", "updated-im-route"}, [] { return true; });
     QVERIFY(sync.isShared(id));
     sync.setConversationOwner({"owned", "owner-im"}, [] { return true; });
-    const QString promptId = "8f51cc85-5d45-4683-91ab-51c5019a0101";
+    const QString promptId = config["sameAccountOnly"].toBool() ?
+        "mct-8f51cc85-5d45-4683-91ab-51c5019a0101" : "8f51cc85-5d45-4683-91ab-51c5019a0101";
     const QString approvalId = "8f51cc85-5d45-4683-91ab-51c5019a0102";
     // The IM owner and the cloud account are distinct even for one login.
     DesktopVideoCircleAccess access;
@@ -366,6 +367,19 @@ void sharedConnectorOverWss() {
     QVERIFY(localMedia);
     QCOMPARE(answers, 1);
     QCOMPARE(remoteReplies, 1);
+    if (promptId.startsWith("mct-")) {
+        // The status lookup has its own command ID, distinct from all input attempts.
+        const auto query = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        viewer.sendRemoteCommand(room,{{"action","connector_command"},{"requestId",query},
+            {"name","task_result"},{"argument",promptId}},accepted);
+        QTRY_VERIFY_WITH_TIMEOUT(results.contains(query),10000);
+        const auto task = results.value(query).toObject();
+        QVERIFY2(task["ok"].toBool(), qPrintable(task["error"].toString()));
+        QCOMPARE(task["status"].toString(),QString("completed"));
+        QVERIFY(!task["turn_id"].toString().isEmpty());
+        QVERIFY(task["summary"].toString().startsWith("A finished"));
+        QVERIFY(task["summary"].toString().size() <= 2048);
+    }
     if (config["doc"].isString()) QVERIFY(chunks > 1);
     else QCOMPARE(chunks, 0);
     QVERIFY(!premature);
@@ -480,7 +494,10 @@ void sharedConnectorOverWss() {
     QVERIFY(workspace.isValid());
     sync.setDefaultWorkspaceDirectory(workspace.filePath("embedded-agent"));
     const auto connectorWorkspace = workspace.filePath("connector/workspace");
-    sync.setConnectorCreateHandler([&](const QString& path, std::function<void(QString)> done) {
+    sync.setConnectorCreateHandler([&](const QString& backend, const QString& path, bool remote, auto current, auto done) {
+        QVERIFY(remote && current());
+        if (backend == "host-antigravity") return done({});
+        QCOMPARE(backend, "host-codex");
         QCOMPARE(path, connectorWorkspace);
         host.createThread(path, [&, done = std::move(done)](const QString& native) {
             done(sync.shareConversation(host.session(native), "From phone"));
@@ -509,6 +526,12 @@ void sharedConnectorOverWss() {
     QTRY_VERIFY_WITH_TIMEOUT(viewer.remoteSessions().size() == 1 &&
         viewer.remoteSessions().first().toObject()["id"] == createdId, 10000);
     sync.unshareConversation(createdId);
+    // An unavailable Google provider must never create a Codex or embedded chat.
+    created = {};
+    viewer.sendRemoteLifecycle(currentHost,{{"action","session_create"},{"backend","host-antigravity"}},
+        [&](const QJsonObject& result,const QString& error) { created = result; createError = error; });
+    QTRY_VERIFY_WITH_TIMEOUT(!created.isEmpty() || !createError.isEmpty(),10000);
+    QVERIFY(!created["ok"].toBool() && !created.contains("session_id"));
     host.disconnectHost();
     // Let the connector retire its pipe before the Qt event loop exits.
     QTRY_VERIFY_WITH_TIMEOUT(QCoreApplication::instance()->findChildren<QProcess*>().isEmpty(), 5000);
@@ -684,6 +707,7 @@ void DesktopCodexHostToolsTest::connectorPhaseOne() {
     HostCodexConnection host("test");
     HostCodexTools tools(&host, fixture.tools, [] { return true; }, nullptr);
     bool created = false, forwarded = false;
+    QString delegatedRequest;
     QJsonObject remote{{"device_slot", "windows"}, {"device_id", "owned-pc"}, {"login_session_id", "fixture-login"},
                        {"id", "hcx_fixture"},      {"online", true},          {"device_name", "Test PC"},
                        {"title", "Fixture"}};
@@ -711,7 +735,15 @@ void DesktopCodexHostToolsTest::connectorPhaseOne() {
                     {"payload", QJsonObject{{"type", "command_result"},
                                             {"command_id", body["client_message_id"]},
                                             {"result", QJsonObject{{"ok", true}, {"session_id", "hcx_fixture"}}}}}}});
+            } else if (action["action"] == "connector_command") {
+                QVERIFY(invoke && forwarded && target == "hcx_fixture" && action["name"] == "task_result");
+                QCOMPARE(action["argument"].toString(),delegatedRequest);
+                tools.receiveResult(remote,{{"type","command_result"},{"command_id",body["callback_id"]},
+                    {"result",QJsonObject{{"ok",true},{"turn_id","remote-turn"},{"status","completed"},
+                                          {"summary","remote-complete"}}}});
             } else {
+                delegatedRequest = action["requestId"].toString();
+                QVERIFY(delegatedRequest.startsWith("mct-"));
                 QVERIFY(!forwarded && target == "hcx_fixture" && action["action"] == "prompt" &&
                         action["text"] == "remote task");
                 forwarded = true;
@@ -731,7 +763,7 @@ void DesktopCodexHostToolsTest::connectorPhaseOne() {
                     {"payload",
                      QJsonObject{{"type", "command_result"},
                                  {"command_id", body["callback_id"]},
-                                 {"result", QJsonObject{{"ok", true}, {"user_message_id", "accepted-by-pc"}}}}}}});
+                                 {"result", QJsonObject{{"ok", true}, {"user_message_id", "accepted-by-pc"},{"turnId","remote-turn"}}}}}}});
             }
         },
         [] { return nullptr; }, nullptr, "isolate", "Test Mac");
@@ -1283,7 +1315,9 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             QSignalSpy catalog(&external, &HostCodexConnection::catalogPage);
             external.connectHost(exe, false);
             QTRY_VERIFY(!catalog.empty());
-            localSync.setConnectorCreateHandler([&](const QString& path, auto done) {
+            localSync.setConnectorCreateHandler([&](const QString& backend, const QString& path, bool remote, auto current, auto done) {
+                QVERIFY(!remote && current());
+                QCOMPARE(backend, "host-codex");
                 ++starts;
                 QCOMPARE(path, project.path());
                 external.createThread(path, [&, done = std::move(done)](const QString& native) {

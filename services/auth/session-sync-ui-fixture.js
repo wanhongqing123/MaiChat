@@ -206,7 +206,7 @@ async function fakeMacLoop() {
         if (envelope.payload.action === 'session_create') {
           // The virtual Mac has one project outside its default workspace.
           // Record which branch the phone requested without probing host files.
-          const connector = envelope.payload.backend === 'host-codex';
+          const connector = ['host-codex','host-antigravity'].includes(envelope.payload.backend);
           const folder = envelope.payload.workspace_path;
           if (connector && folder !== undefined && folder !== '/work/project') {
             lifecycleResult = { ok: false, error: '请选择所属电脑上已有的工作目录' };

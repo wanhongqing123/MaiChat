@@ -1,3 +1,5 @@
+#include "connector/ConnectorTools.h"
+#include "connector/ConnectorMcp.h"
 #include "connector/AntigravityPanel.h"
 #include "connector/AntigravityInstall.h"
 #include "MaiCurlDownload.h"
@@ -92,6 +94,7 @@ void AntigravityPanel::cancel() {
     if (cancel_) mai_download_cancel_request(cancel_.get());
     cancel_.reset();
     opening_.reset();
+    if (created_) std::exchange(created_, {})({});
     loggingIn_ = false;
     if (auto* process = std::exchange(auth_, nullptr)) {
         // kill() is asynchronous on Windows. Drop the callbacks immediately
@@ -111,6 +114,10 @@ void AntigravityPanel::cancel() {
 }
 
 void AntigravityPanel::render(const QString& error) {
+    if (tools_ && toolsOnline_ != connected()) {
+        toolsOnline_ = connected();
+        tools_->stateChanged("host-antigravity");
+    }
     catalogChanged();
     if (!error.isEmpty()) notice(error);
 }
@@ -201,7 +208,11 @@ void AntigravityPanel::download() {
     watcher->setFuture(QtConcurrent::run([token,temp]{ return AntigravityInstall::stage(token,temp->path()); }));
 }
 
-void AntigravityPanel::launch(const QString& directoryPath, const QString& resume) {
+void AntigravityPanel::launch(const QString& directoryPath, const QString& resume,
+                              std::function<void(QString)> created, const QString& title) {
+    // Background requests must complete even when local validation fails.
+    if (created && (working() || store_.isEmpty() || !installed() || !connected()))
+        return created({});
     if (working()) return notice(tr("请等待 Google 连接完成或在首页取消。"));
     notice({});
     if (store_.isEmpty()) return render(tr("请先登录 MaiChat。"));
@@ -214,15 +225,18 @@ void AntigravityPanel::launch(const QString& directoryPath, const QString& resum
     const QFileInfo directory(directoryPath);
     const auto path = directory.canonicalFilePath();
     if (!directory.isAbsolute() || !directory.isDir() || path.isEmpty() || QDir(path).isRoot())
-        return render(tr("请选择已有的非根目录。"));
-    const auto name = directory.fileName().left(96);
+        return created ? created({}) : render(tr("请选择已有的非根目录。"));
+    created_ = std::move(created);
+    const auto name = (title.simplified().isEmpty() ? directory.fileName() : title.simplified()).left(96);
     const QPointer<QWidget> origin(pages_->currentWidget());
     auto session = opening_ = std::make_shared<AntigravitySession>();
     render();
     auto* source = session.get();
+    if (tools_ && mcp_) source->bindTools(tools_,mcp_);
     // A saved session may need fresh authorization since the last status check.
     source->loginRequired = [this, source] {
         if (opening_.get() != source) return;
+        if (created_) return source->failed(tr("请先在本机登录 Google。"));
         signedIn_ = false;
         loggingIn_ = true;
         render();
@@ -242,7 +256,7 @@ void AntigravityPanel::launch(const QString& directoryPath, const QString& resum
                 const auto room = rooms_.take("agy:" + guard->id());
                 if (sync_ && !room.isEmpty()) sync_->unshareConversation(room);
                 if (pages_->currentWidget() == views_.value("agy:" + guard->id())) notice(reason);
-                catalogChanged();
+                render();
             }
         });
     };
@@ -283,8 +297,9 @@ void AntigravityPanel::launch(const QString& directoryPath, const QString& resum
         view->setSource(channel->port(MaiConversationSession::Access::Local),identity);
         view->setTitle("Google Antigravity");
         render();
-        if (origin && pages_->currentWidget() == origin) select(key);
+        if (!created_ && origin && pages_->currentWidget() == origin) select(key);
         if (resume.isEmpty()) save();
+        if (created_) std::exchange(created_, {})(key);
     };
     session->start(program_, path, resume.mid(4));
 }
@@ -313,6 +328,8 @@ void AntigravityPanel::select(const QString& key) {
         if (sessions_[key]->connected()) {
             pages_->setCurrentWidget(view);
             selected(key);
+            if (tools_ && !sessions_[key]->toolsAttached())
+                notice(tr("当前 Google 会话未启用 MaiChat 工具，请检查 CLI 的 HTTP 工具支持和账号状态。"));
             return;
         }
         if (view->hasDraftText()) {
@@ -343,6 +360,7 @@ void AntigravityPanel::release(const QString& key) {
     }
     const auto room = rooms_.take(key);
     if (sync_ && !room.isEmpty()) sync_->unshareConversation(room);
+    if (auto source = sessions_.value(key)) source->unbindTools();
     channels_.remove(key);
     sessions_.remove(key);
 }
@@ -356,6 +374,41 @@ void AntigravityPanel::appendRows(std::vector<MaiConversationSessionInfo>& rows)
         rows.push_back({key.toStdString(), obj["name"].toString().toStdString(),
             ("Google Antigravity · " + state + "\n" + obj["cwd"].toString()).toStdString()});
     }
+}
+
+// Only expose live, account-owned channels. Stored rows never grant access.
+void AntigravityPanel::setTools(ConnectorTools* tools) {
+    if (!tools || tools_) return;
+    tools_ = tools;
+    mcp_ = new ConnectorMcp(tools);
+    toolsOnline_ = connected();
+    ConnectorTools::Provider provider;
+    provider.ready = [guard = QPointer(this)] { return guard && guard->connected(); };
+    provider.ids = [this] { return channels_.keys(); };
+    provider.known = [this](QString id) { return channels_.contains(id); };
+    provider.find = [this](QString id) -> ConnectorTools::Target {
+        auto source = sessions_.value(id);
+        if (!source || !source->connected()) return {};
+        QString name;
+        for (const auto& row : std::as_const(catalog_))
+            if (rowKey(row) == id) name = row.toObject()["name"].toString();
+        return {channels_.value(id),name,source->workspace(),source->currentTurn(),source->busy(),source->busy()};
+    };
+    provider.create = [this](QString path, QString title, auto done) {
+        launch(path,{},std::move(done),title);
+    };
+    provider.rename = [this](QString id, QString title, auto done) {
+        renameTo(id,title);
+        done({});
+    };
+    provider.history = [this](QJsonObject args, auto done) {
+        auto source = sessions_.value(args["thread"].toString());
+        if (!source) return done({},tr("会话不可用。"));
+        QString error;
+        const auto result = source->readHistory(args,error);
+        done(result,error);
+    };
+    tools->addProvider("host-antigravity",std::move(provider));
 }
 
 void AntigravityPanel::setSync(DesktopSessionSyncCoordinator* sync) {
@@ -398,6 +451,10 @@ void AntigravityPanel::rename(const QString& key) {
     bool ok = false;
     const auto name = AppTextInputDialog::getText(pages_, options, &ok).simplified();
     if (!guard || !ok || name.isEmpty()) return;
+    renameTo(key,name);
+}
+
+void AntigravityPanel::renameTo(const QString& key, const QString& name) {
     for (qsizetype i = 0; i < catalog_.size(); ++i) {
         auto obj = catalog_[i].toObject();
         if (rowKey(obj) != key) continue;
@@ -418,6 +475,7 @@ void AntigravityPanel::forget(const QString& key) {
     if (!AppMessageDialog::confirm(pages_,tr("移除会话"),tr("从 MaiChat 移除会话和草稿？Google CLI 中的历史仍会保留。"),
                                    tr("移除"),true) || !guard || opening_ || anyBusy()) return;
     const bool active = pages_->currentWidget() == views_.value(key);
+    if (tools_) tools_->forget(key);
     release(key);
     DesktopTextCapsule::erase({"host-antigravity", account_.toStdString(), key.toStdString()});
     for (qsizetype i = 0; i < catalog_.size(); ++i)

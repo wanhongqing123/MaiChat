@@ -7,6 +7,8 @@
 #include <QStackedWidget>
 #include <QJsonArray>
 
+class ConnectorTools;
+class ConnectorMcp;
 class ConversationSourceView;
 class DesktopSessionSyncCoordinator;
 struct MaiDownloadCancel;
@@ -20,6 +22,7 @@ public:
     std::function<void()> catalogChanged, back;
     std::function<void(QString)> selected;
     std::function<void(QString)> notice;
+    void setTools(ConnectorTools* tools);
     void setSync(DesktopSessionSyncCoordinator* sync);
     // The card handles install, login and creation without a setup page.
     void activate();
@@ -29,6 +32,7 @@ public:
     bool working() const { return auth_ || cancel_ || opening_; }
     QString actionTitle() const;
     bool canShare(const QString& key) const;
+    QString room(const QString& key) const { return rooms_.value(key); }
     bool sharing(const QString& key) const { return rooms_.contains(key); }
     void setSharing(const QString& key, bool enabled);
     void select(const QString& key);
@@ -45,7 +49,13 @@ private:
     void authenticate(Auth step);
     void render(const QString& error = {});
     void download();
-    void launch(const QString& directory, const QString& key = {});
+    void launch(const QString& directory, const QString& key = {},
+                std::function<void(QString)> created = {}, const QString& title = {});
+    void renameTo(const QString& key, const QString& name);
+    QPointer<ConnectorTools> tools_;
+    QPointer<ConnectorMcp> mcp_;
+    bool toolsOnline_ = false;
+    std::function<void(QString)> created_;
     void cancel();
     void updateShares();
     void save();

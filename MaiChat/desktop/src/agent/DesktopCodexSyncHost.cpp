@@ -363,6 +363,16 @@ void DesktopCodexSyncHost::relayCommand(const QString& id) {
     if (kind == "connector_command") {
         // This is an authenticated account operation, never a friend action.
         // Resolve the native ID from the live grant, not from the payload.
+        if (op["name"] == "task_result") {
+            const auto* task = channel->tasks.object(op["argument"].toString());
+            if (!task || task->sender != pending.envelope["from_login_session_id"].toString() ||
+                task->slot != pending.envelope["from_slot"].toString() ||
+                !currentSender(sync_.remoteDevices_,pending.envelope))
+                return finish(id,failure(tr("未找到此设备发起的任务")));
+            auto result = task->result();
+            result["ok"] = true;
+            return finish(id,result);
+        }
         // No Codex commands or workspace lookup may target a Google room.
         if (channel->scope.identity.backendId != "host-codex" || !sync_.connectorCommand_ || pending.friendReceipt)
             return finish(id, failure(tr("当前连接器不可用")));
@@ -389,6 +399,9 @@ void DesktopCodexSyncHost::relayCommand(const QString& id) {
         body = std::move(read);
     } else if (kind == "send") {
         request = pending.envelope["payload"].toObject()["requestId"].toString();
+        if (request.startsWith("mct-") && (!rooms_[pending.room].turn.isEmpty() ||
+            !channel->inputs.isEmpty() || channel->tasks.contains(request)))
+            return finish(id,failure(tr("请核对目标会话，未重复投递任务")));
         if (channel->inputs.contains(request)) return finish(id, failure(tr("消息仍在处理中")));
         channel->inputs.insert(request, id);
         QString prompt = op["text"].toString();
@@ -457,6 +470,9 @@ void DesktopCodexSyncHost::relayEvent(const QString& room, MaiConversationEvent 
     const auto channel = shared_.value(room);
     if (!channel || !channel->binding.deliver(event) || !canShare()) return;
     auto& body = event.body;
+    if (std::holds_alternative<MaiConversationMessage>(body) ||
+        std::holds_alternative<MaiConversationTurnOutcome>(body))
+        for (const auto& key : channel->tasks.keys()) channel->tasks.object(key)->observe(body);
     if (const auto* model = std::get_if<MaiConversationModelState>(&body)) {
         channel->model = text(model->modelId);
         channel->effort = text(model->effort);
@@ -513,8 +529,17 @@ void DesktopCodexSyncHost::relayEvent(const QString& room, MaiConversationEvent 
         const auto ticket = channel->inputs.value(text(receipt->requestId));
         if (ticket.isEmpty()) return;
         const auto* result = channel->receipts.object(text(receipt->messageId));
-        if (result && pending_.contains(ticket))
-            rememberInput(pending_[ticket], result->value("user_message_id").toString());
+        if (result && pending_.contains(ticket)) {
+            const auto& command = pending_[ticket];
+            rememberInput(command,result->value("user_message_id").toString());
+            if (receipt->requestId.rfind("mct-",0) == 0 && !result->value("turnId").toString().isEmpty()) {
+                auto* task = new ConnectorTaskResult;
+                task->turn = result->value("turnId").toString();
+                task->sender = command.envelope["from_login_session_id"].toString();
+                task->slot = command.envelope["from_slot"].toString();
+                channel->tasks.insert(text(receipt->requestId),task);
+            }
+        }
         return finish(ticket, result ? *result : failure(tr("未找到输入回执，请查看会话")));
     }
     // Live updates share the same bounded projection and publication queues
@@ -700,7 +725,7 @@ void DesktopCodexSyncHost::handle(const QJsonObject& envelope, Receipt receipt) 
     const auto payload = envelope.value("payload").toObject();
     const auto action = payload.value("action").toString();
     const bool lifecycle = channel == "session_lifecycle";
-    const bool connectorCreate = lifecycle && action == "session_create" && payload["backend"] == "host-codex";
+    const bool connectorCreate = lifecycle && action == "session_create" && payload.contains("backend");
     const bool target = action == "session_delete" || action == "session_set_workspace";
     const auto thread = target ? payload.value("target_session_id").toString() : channel;
     if (lifecycle != (target || action == "session_create") || thread.isEmpty())
@@ -734,8 +759,8 @@ void DesktopCodexSyncHost::handle(const QJsonObject& envelope, Receipt receipt) 
         if (!payload["quoteMessageId"].toString().isEmpty())
             return reject(tr("连接器暂不支持引用消息"));
     } else if (connectorCreate) {
-        if (!canShare() || receipt || !sync_.connectorCreate_)
-            return reject(tr("请先在所属电脑连接 Codex"));
+        if (!canShare() || receipt || !sync_.connectorCreate_ || !payload["backend"].isString())
+            return reject(tr("请先在所属电脑连接对应的服务"));
         if (!currentSender(sync_.remoteDevices_, envelope)) return reject(tr("请重新连接所属设备"));
     } else if (!ownerActive()) {
         if (backend_ && backend_->configuration_.hostToolsOwnerValid &&
@@ -782,7 +807,7 @@ void DesktopCodexSyncHost::handle(const QJsonObject& envelope, Receipt receipt) 
         if (!QDir::isAbsolutePath(dir) || QDir(dir).isRoot() ||
             (path.isEmpty() && !QDir().mkpath(dir)) || !QFileInfo(dir).isDir())
             return reject(tr("请选择所属电脑上已有的工作目录"));
-        operation = {{"command", "connector_create"}, {"workspace", dir}};
+        operation = {{"command", "connector_create"}, {"backend", payload["backend"]}, {"workspace", dir}};
     } else if (create) {
         if (payload.contains("backend")) return reject(tr("此设备不支持所选会话类型"));
         operation = {{"command", "start"}, {"request_id", id}};
@@ -976,7 +1001,8 @@ void DesktopCodexSyncHost::finish(const QString& id, const QJsonObject& result) 
         return;
     }
     if (command.key.isEmpty()) return;
-    if (command.operation["command"] == "connector_command" && command.operation["name"] == "status" &&
+    if (command.operation["command"] == "connector_command" &&
+        (command.operation["name"] == "status" || command.operation["name"] == "task_result") &&
         result["ok"].toBool()) {
         // The optional account and quota reads are asynchronous. Authorize
         // again before queuing private output to the original requesting login.
@@ -1324,11 +1350,20 @@ void DesktopCodexSyncHost::dispatchCommand(const QString& id) {
     if (command.operation["command"] == "connector_create") {
         // Return only a new, published room bound to this account and login.
         const QPointer<DesktopCodexSyncHost> guard(this);
-        sync_.connectorCreate_(command.operation["workspace"].toString(), [guard, id](const QString& room) {
+        const auto create = sync_.connectorCreate_;
+        // Consent and opening a CLI session can outlive the requesting login.
+        const auto current = [guard,id] {
+            if (!guard || !guard->valid() || !guard->canShare()) return false;
+            const auto it = guard->pending_.constFind(id);
+            return it != guard->pending_.cend() && it->login == guard->sync_.localLoginSession_ &&
+                   currentSender(guard->sync_.remoteDevices_,it->envelope);
+        };
+        if (!create || !current()) return finish(id,failure(tr("设备连接已变更")));
+        create(command.operation["backend"].toString(),command.operation["workspace"].toString(),true,current,
+               [guard,id,current](const QString& room) {
             if (!guard || !guard->pending_.contains(id)) return;
             auto& pending = guard->pending_[id];
-            if (!guard->valid() || !guard->canShare() || pending.login != guard->sync_.localLoginSession_ ||
-                !guard->isShared(room)) return guard->finish(id, failure(tr("连接器新建对话失败，请检查连接和工作目录")));
+            if (!current() || !guard->isShared(room)) return guard->finish(id, failure(tr("连接器新建对话失败，请检查连接和工作目录")));
             pending.createdThread = room;
             guard->publishPresence();
         });
