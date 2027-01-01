@@ -564,9 +564,10 @@ public enum RemoteIMTimestampTextPolicy {
 
 public enum RemoteIMMessageCopyPolicy {
     public static func selectionText(for message: RemoteIMMessage) -> String {
-        let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !text.isEmpty {
-            return text
+        // Copy only the source text. Trimming is an emptiness check, not
+        // a transformation of code indentation or the final line break.
+        if !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return message.text
         }
 
         if let attachment = message.videoAttachment {

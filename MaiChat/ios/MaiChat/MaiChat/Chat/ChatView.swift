@@ -1564,7 +1564,7 @@ private struct GroupChatDetailView: View {
                 MessageActionDialog(sourceFrame: target.sourceFrame, dismiss: { actionTarget = nil },
                     reply: nil, selectCopy: nil, forward: nil,
                     copyAll: {
-                        RemoteIMClipboard.writeText(RemoteIMMessageCopyPolicy.fullText(for: message))
+                        RemoteIMClipboard.writeText(RemoteIMMessageCopyPolicy.selectionText(for: message))
                         actionTarget = nil
                     }, canReport: false, report: nil,
                     recall: appState.canRecall(message) ? {
@@ -2533,7 +2533,7 @@ struct StudioIMDetail<Header: View>: View {
                     selectCopy: { selecting = current.id; self.selected = nil },
                     forward: { forwarding = current; self.selected = nil; selecting = nil },
                     copyAll: {
-                        RemoteIMClipboard.writeText(RemoteIMMessageCopyPolicy.fullText(for: current))
+                        RemoteIMClipboard.writeText(RemoteIMMessageCopyPolicy.selectionText(for: current))
                         self.selected = nil
                         selecting = nil
                     }, canReport: false, report: nil)
@@ -2680,7 +2680,7 @@ private struct ChatDetailView: View {
                     },
                     copyAll: {
                         RemoteIMClipboard.writeText(
-                            RemoteIMMessageCopyPolicy.fullText(for: messageActionTarget.message)
+                            RemoteIMMessageCopyPolicy.selectionText(for: messageActionTarget.message)
                         )
                         self.messageActionTarget = nil
                         selectingMessageID = nil

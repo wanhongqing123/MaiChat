@@ -2270,6 +2270,15 @@ final class MasterChatStateTests: XCTestCase {
         XCTAssertTrue(fullText.contains("附件：report.md，text/markdown，2048 字节"))
     }
 
+    func testMessageCopyPreservesWhitespaceAndUnicodeWithoutEnvelope() {
+        let source = "    你好 👩🏽‍💻\n\tprint(42)  \n"
+        for group in [nil, "group"] {
+            let message = RemoteIMMessage(fromUserID: "sender", toUserID: group ?? "owner", groupID: group,
+                text: source, direction: .incoming, status: .received, createdAt: Date())
+            XCTAssertEqual(RemoteIMMessageCopyPolicy.selectionText(for: message), source)
+        }
+    }
+
     func testMessageCopyPolicyPreservesMarkdownSource() {
         let markdown = """
         ## 标题

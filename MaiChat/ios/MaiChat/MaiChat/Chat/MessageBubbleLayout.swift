@@ -4,7 +4,6 @@
 // 本文件不读写消息数据库；可见消息与分页边界由上层状态对象提供。
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 enum MessageBubbleMetrics {
     static let horizontalInset: CGFloat = 12
@@ -22,14 +21,12 @@ enum RemoteIMActivityDurationFormatter {
     }
 }
 
+@MainActor
 enum RemoteIMClipboard {
     static func writeText(_ text: String, to pasteboard: UIPasteboard = .general) {
-        pasteboard.setItems(
-            [[
-                UTType.utf8PlainText.identifier: text,
-                UTType.plainText.identifier: text,
-            ]]
-        )
+        // Let UIKit publish the standard string representations for other
+        // apps. A copy never needs to read the previous clipboard contents.
+        pasteboard.string = text
     }
 }
 

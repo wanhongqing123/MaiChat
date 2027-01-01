@@ -212,20 +212,29 @@ final class MarkdownPresentationTests: XCTestCase {
         XCTAssertEqual(RemoteIMActivityDurationFormatter.text(seconds: 417), "6分57秒")
     }
 
-    func testMessageClipboardPublishesPlainTextForComposerPaste() {
+    @MainActor
+    func testMessageClipboardPublishesPlainTextForOtherApps() async throws {
+        // Exercise the same item-provider API as a receiving editor without
+        // reading or replacing anything on the user's general pasteboard.
         let name = UIPasteboard.Name(rawValue: "maichat-clipboard-test-\(UUID())")
-        guard let pasteboard = UIPasteboard(name: name, create: true) else {
-            XCTFail("Could not create a private test pasteboard")
-            return
-        }
+        let pasteboard = try XCTUnwrap(UIPasteboard(name: name, create: true))
         defer { UIPasteboard.remove(withName: name) }
-        let copied = "第一行\n第二行"
+        pasteboard.string = "previous"
+        let copied = "    第一行 👩🏽‍💻\n\t第二行  \n"
         RemoteIMClipboard.writeText(copied, to: pasteboard)
 
-        XCTAssertEqual(pasteboard.string, copied)
-        let types = Set(pasteboard.types)
-        XCTAssertTrue(types.contains(UTType.utf8PlainText.identifier))
-        XCTAssertTrue(types.contains(UTType.plainText.identifier))
+        XCTAssertTrue(pasteboard.hasStrings)
+        XCTAssertEqual(pasteboard.strings, [copied])
+        XCTAssertEqual(pasteboard.itemProviders.count, 1)
+        let provider = try XCTUnwrap(pasteboard.itemProviders.first)
+        XCTAssertTrue(provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier))
+        XCTAssertTrue(provider.canLoadObject(ofClass: NSString.self))
+        let loaded: String? = await withCheckedContinuation { continuation in
+            provider.loadObject(ofClass: NSString.self) { value, _ in
+                continuation.resume(returning: value as? String)
+            }
+        }
+        XCTAssertEqual(loaded, copied)
     }
 
     @MainActor
