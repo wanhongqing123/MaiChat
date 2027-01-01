@@ -2431,6 +2431,16 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         QVERIFY(studio->messages().last().hasFile);
         QVERIFY(studio->messages().at(2).hasImage);
         shot("attachments");
+        // Received images and unsent drafts should open the same viewer.
+        auto* received = window.findChild<QLabel*>("messageImageLabel");
+        QVERIFY(received);
+        QTRY_VERIFY(received->isVisible() && !received->pixmap().isNull());
+        QTest::mouseClick(received, Qt::LeftButton);
+        QPointer<ImagePreviewDialog> opened = window.findChild<ImagePreviewDialog*>("imagePreviewDialog");
+        QVERIFY(opened && opened->isVisible());
+        QCOMPARE(opened->sourceImage().size(), image.size());
+        QTest::keyClick(opened, Qt::Key_Escape);
+        QTRY_VERIFY(!opened);
         for (const auto& source : {imagePath, path}) {
             editor->clear();
             QMimeData data;
@@ -2502,6 +2512,23 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         const auto chosen = studio->draft()["attachments"].toArray();
         QCOMPARE(chosen.size(), 3);
         shot("studio-mixed-draft");
+        const auto sentBeforePreview = fixture->sentAttachments.size();
+        const auto thumbnails = strip->findChildren<QLabel*>("draftImageThumbnail");
+        auto* second = thumbnails.last();
+        QTRY_VERIFY(!second->pixmap().isNull());
+        QTest::mouseClick(second, Qt::LeftButton);
+        QPointer<ImagePreviewDialog> preview = window.findChild<ImagePreviewDialog*>("imagePreviewDialog");
+        QVERIFY(preview && preview->isVisible());
+        QCOMPARE(preview->sourceImage().size(), QImage(chosen.at(2).toObject()["path"].toString()).size());
+        if (!capture.isEmpty()) {
+            QTest::qWait(300);
+            QVERIFY(preview->grab().save(capture + "/studio-draft-preview.png"));
+        }
+        QTest::keyClick(preview, Qt::Key_Escape);
+        QTRY_VERIFY(!preview);
+        QCOMPARE(studio->draft()["attachments"].toArray(), chosen);
+        QCOMPARE(editor->toPlainText(), "一起看这两张图和文件");
+        QCOMPARE(fixture->sentAttachments.size(), sentBeforePreview);
         fixture->sentAttachments.clear();
         send->click();
         QTRY_COMPARE(fixture->sentAttachments.size(), 3);
@@ -3847,6 +3874,31 @@ void MainWindowLayoutTest::droppingAnImageFileSendsTheOriginalFileAsAnImage() {
     auto* thumb = editor->parentWidget()->findChild<QLabel*>("draftImageThumbnail");
     QVERIFY(thumb && thumb->isVisible());
     QTRY_VERIFY(!thumb->pixmap().isNull());
+    QTest::mouseClick(thumb, Qt::LeftButton);
+    QPointer<ImagePreviewDialog> preview = window.findChild<ImagePreviewDialog*>("imagePreviewDialog");
+    QVERIFY(preview && preview->isVisible());
+    QCOMPARE(preview->sourceImage().size(), image.size());
+    QTest::keyClick(preview, Qt::Key_Escape);
+    QTRY_VERIFY(!preview);
+    QVERIFY(fakeClient->lastImagePath().isEmpty());
+
+    // The thumbnail can outlive its original. Keep a recoverable draft
+    // instead of passing off thumbnail pixels as the full-size image.
+    const auto moved = dir.filePath("moved.png");
+    QVERIFY(QFile::rename(imagePath, moved));
+    QTest::mouseClick(thumb, Qt::LeftButton);
+    preview = window.findChild<ImagePreviewDialog*>("imagePreviewDialog");
+    QVERIFY(preview && preview->isVisible() && preview->sourceImage().isNull());
+    QCOMPARE(preview->findChild<QLabel*>("imagePreviewCanvas")->text(), QStringLiteral("图片无法加载"));
+    QTest::keyClick(preview, Qt::Key_Escape);
+    QTRY_VERIFY(!preview);
+    QVERIFY(QFile::rename(moved, imagePath));
+    auto* remove = thumb->findChild<QPushButton*>("removeDraftImage");
+    QVERIFY(remove && remove->isVisible());
+    QTest::mouseClick(remove, Qt::LeftButton);
+    QVERIFY(!window.findChild<ImagePreviewDialog*>("imagePreviewDialog"));
+    QVERIFY(!editor->parentWidget()->findChild<QScrollArea*>("creatorImageStrip")->isVisible());
+    dropOnComposer(editor, &mime);
     sendButton->click();
 
     QCOMPARE(fakeClient->lastImagePeerId(), QStringLiteral("phone-user"));
@@ -5072,6 +5124,15 @@ void MainWindowLayoutTest::connectorImageUsesImPreview() {
     view->appendFiles({imagePath});
     QTRY_VERIFY(send->isEnabled());
     editor->setPlainText("image-echo-fixture");
+    auto* draft = view->findChild<QLabel*>("draftImageThumbnail");
+    QVERIFY(draft && draft->isVisible());
+    QTest::mouseClick(draft, Qt::LeftButton);
+    QPointer<ImagePreviewDialog> unsent = window.findChild<ImagePreviewDialog*>("imagePreviewDialog");
+    QVERIFY(unsent && unsent->isVisible());
+    QCOMPARE(unsent->sourceImage().size(), sample.size());
+    QTest::keyClick(unsent, Qt::Key_Escape);
+    QTRY_VERIFY(!unsent);
+    QCOMPARE(editor->toPlainText(), "image-echo-fixture");
     send->click();
     // Before processing the connector reply only the composer pixels exist.
     // The preview must outlive the provisional row it animates from.

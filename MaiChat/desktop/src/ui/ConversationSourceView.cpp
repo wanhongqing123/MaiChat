@@ -1066,12 +1066,11 @@ void ConversationSourceView::refreshAttachments() {
         });
     }
     for (qsizetype i = 0; i < state_->attachments.images.size(); ++i) {
-        auto* preview = state_->attachmentStrip->addItem(tr("第 %1 张图片").arg(i + 1), [this, i] {
+        state_->attachmentStrip->addImage(tr("第 %1 张图片").arg(i + 1), state_->attachments.images.at(i), [this, i] {
             state_->attachments.images.removeAt(i);
             ++state_->attachmentRevision;
             refreshAttachments();
         });
-        DraftAttachmentStrip::showImage(preview, state_->attachments.images.at(i));
     }
     refreshComposer();
 }

@@ -33,6 +33,7 @@
 #include "markdown/MarkdownLabel.h"
 #include "markdown/MarkdownView.h"
 #include "ui/AppMessageDialog.h"
+#include "ui/ClickableImageLabel.h"
 #include "ui/ConversationMessageActions.h"
 #include "ui/DesktopRasterImage.h"
 #include "ui/VoiceMessageButton.h"
@@ -121,33 +122,6 @@ QString fileAttachmentText(const RemoteIMFileAttachment& attachment) {
         .arg(displayName.isEmpty() ? QStringLiteral("file") : displayName)
         .arg(subtitle);
 }
-
-class ClickableImageLabel final : public QLabel {
-public:
-    explicit ClickableImageLabel(QString imagePath, std::function<void(const QString&, QWidget*)> onClick,
-                                 QWidget* parent = nullptr)
-        : QLabel(parent), imagePath_(std::move(imagePath)), onClick_(std::move(onClick)) {
-        setCursor(Qt::PointingHandCursor);
-    }
-
-    void setImagePath(const QString& path) {
-        imagePath_ = path;
-    }
-
-protected:
-    void mouseReleaseEvent(QMouseEvent* event) override {
-        if (event->button() == Qt::LeftButton && onClick_) {
-            onClick_(imagePath_, this);
-            event->accept();
-            return;
-        }
-        QLabel::mouseReleaseEvent(event);
-    }
-
-private:
-    QString imagePath_;
-    std::function<void(const QString&, QWidget*)> onClick_;
-};
 
 class ElidedLabel : public QLabel {
 public:

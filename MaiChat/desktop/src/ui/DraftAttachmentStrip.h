@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ui/ClickableImageLabel.h"
 #include "ui/UiZoom.h"
 #include "ui/UiPalette.h"
 #include "ui/MessageImageLoader.h"
@@ -53,7 +54,7 @@ public:
             addFile(path, std::move(removeItem));
             return;
         }
-        auto* preview = addItem(tr("图片"), std::move(removeItem));
+        auto* preview = addItem(tr("图片"), std::move(removeItem), path);
         preview->setText(tr("加载中…"));
         MessageImageLoader::instance().load(path, preview->size() * 2, preview,
             [preview](const QPixmap& pixmap) { showImage(preview, pixmap.toImage()); },
@@ -64,7 +65,7 @@ public:
         const QFileInfo file(path);
         const auto full = QDir::toNativeSeparators(path);
         const auto name = file.fileName().isEmpty() ? full : file.fileName();
-        auto* preview = addItem(name, std::move(removeItem), false);
+        auto* preview = addItem(name, std::move(removeItem));
         preview->setToolTip(full.toHtmlEscaped());
         preview->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         preview->setContentsMargins(UiZoom::s(39), 0, UiZoom::s(22), UiZoom::s(18));
@@ -101,8 +102,26 @@ public:
         icon->setPixmap(pixels);
     }
 
-    QLabel* addItem(const QString& label, std::function<void()> removeItem, bool image = true) {
-        auto* preview = new QLabel(widget());
+    // Creator and connector drafts already own the pixels. QImage shares
+    // their storage until a write, so no file or full-size pixmap is needed.
+    void addImage(const QString& label, const QImage& pixels, std::function<void()> removeItem) {
+        showImage(addItem(label, std::move(removeItem), {}, pixels), pixels);
+    }
+
+private:
+    QLabel* addItem(const QString& label, std::function<void()> removeItem,
+                    const QString& path = {}, const QImage& pixels = {}) {
+        const bool image = !path.isEmpty() || !pixels.isNull();
+        const auto open = [this, revision = revision_, pixels](const QString& original, QWidget* source) {
+            // A removed thumbnail can still receive a release before deleteLater.
+            if (revision != revision_ || !source->isVisible()) return;
+            auto* host = dynamic_cast<ImagePreviewHost*>(source->window());
+            if (!host) return;
+            if (!original.isEmpty()) return host->openImagePreview(original, source, nullptr);
+            const auto pixmap = QPixmap::fromImage(pixels);
+            host->openImagePreview({}, source, &pixmap);
+        };
+        QLabel* preview = image ? new ClickableImageLabel(path, open, widget()) : new QLabel(widget());
         preview->setTextFormat(Qt::PlainText);
         preview->setObjectName(image ? "draftImageThumbnail" : "draftFileThumbnail");
         preview->setFixedSize(UiZoom::s(image ? 76 : 216), UiZoom::s(64));
@@ -127,7 +146,6 @@ public:
         preview->setPixmap(QPixmap::fromImage(std::move(scaled)));
     }
 
-private:
     QHBoxLayout* row_ = nullptr;
     quint64 revision_ = 0;
 };
