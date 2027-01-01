@@ -5344,6 +5344,21 @@ void MainWindowLayoutTest::connectorImageUsesImPreview() {
 static int acpFixture() {
     std::string line;
     QJsonValue prompt;
+    QString model = "flash", effort = "low", mode = "default";
+    const auto config = [&] {
+        const auto option = [](QString id, QString value, QStringList choices) {
+            QJsonArray options;
+            for (const auto& item : choices) {
+                const QString name = item == "flash" ? "Gemini Flash" : item == "pro" ? "Gemini Pro" :
+                                     item == "restricted" ? "Gemini Preview" : item;
+                options.append(QJsonObject{{"value",item},{"name",name}});
+            }
+            return QJsonObject{{"type","select"},{"id",id},{"currentValue",value},{"options",options}};
+        };
+        return QJsonArray{option("model",model,{"flash","pro","restricted"}),
+                          option("thought_level",effort,{"low","high"}),
+                          option("mode",mode,{"default","plan"})};
+    };
     const auto send = [](QJsonObject f) {
         f["jsonrpc"] = "2.0";
         const auto data = QJsonDocument(f).toJson(QJsonDocument::Compact);
@@ -5363,10 +5378,29 @@ static int acpFixture() {
         if (method == "initialize") {
             result = {{"protocolVersion",1},{"agentCapabilities",QJsonObject{{"loadSession",true}}}};
         } else if (method == "session/new") {
-            result = {{"sessionId","fixture-one"}};
+            result = {{"sessionId","fixture-one"},{"configOptions",config()}};
+        } else if (method == "session/set_config_option" && params["sessionId"] == "fixture-one") {
+            const auto key = params["configId"].toString(), value = params["value"].toString();
+            if (key == "model" && value == "pro") model = value;
+            else if (key == "thought_level" && value == "high") effort = value;
+            else if (key == "mode" && value == "plan") mode = value;
+            else {
+                send({{"id",id},{"error",QJsonObject{{"code",-32602},{"message","declined"}}}});
+                continue;
+            }
+            result = {{"configOptions",config()}};
         } else if (method == "session/load") {
+            // Older agents expose session modes/models instead of configOptions.
+            result["models"] = QJsonObject{{"currentModelId","legacy"},
+                {"availableModels",QJsonArray{QJsonObject{{"modelId","legacy"},{"name","Legacy"}}}}};
+            result["modes"] = QJsonObject{{"currentModeId","default"},
+                {"availableModes",QJsonArray{QJsonObject{{"id","default"}},QJsonObject{{"id","plan"}}}}};
             chunk("fixture-one","user_message_chunk","Earlier");
             chunk("fixture-one","agent_message_chunk","Restored");
+        } else if (method == "session/set_mode") {
+            if (params["modeId"] != "plan" || params["sessionId"] != "fixture-one") return 1;
+            send({{"method","session/update"},{"params",QJsonObject{{"sessionId","fixture-one"},
+                  {"update",QJsonObject{{"sessionUpdate","current_mode_update"},{"currentModeId","plan"}}}}}});
         } else if (method == "session/prompt") {
             prompt = id;
             const auto text = params["prompt"].toArray().first().toObject()["text"].toString();
@@ -5435,9 +5469,19 @@ void MainWindowLayoutTest::antigravityProtocol() {
     load.start(QCoreApplication::applicationFilePath(),folder.path(),source.id());
     QTRY_VERIFY(load.connected());
     int rows = 0;
+    QString mode, model;
+    load.modesChanged = [&](const QString& selected, const auto&) { mode = selected; };
     load.open(scope,[&](MaiConversationEvent ev) {
+        if (auto* state = std::get_if<MaiConversationModelState>(&ev.body))
+            model = QString::fromStdString(state->modelId);
         if (auto* page = std::get_if<MaiConversationHistoryResult>(&ev.body)) rows = int(page->messages.size());
     });
+    QCOMPARE(model, QString("legacy"));
+    QCOMPARE(mode, QString("default"));
+    load.selectMode("unknown");
+    QVERIFY(!load.busy());
+    load.selectMode("plan");
+    QTRY_COMPARE(mode, QString("plan"));
     load.dispatch({scope,"history",MaiConversationHistoryRead{}});
     QCOMPARE(rows,2);
 }
@@ -5595,6 +5639,38 @@ void MainWindowLayoutTest::antigravitySetup() {
     auto* editor = view->findChild<ComposerTextEdit*>("conversationSourceComposer");
     auto* send = view->findChild<QPushButton*>("conversationSourceSend");
     QVERIFY(editor && send);
+    auto* more = view->findChild<QPushButton*>("conversationSourceMore");
+    QVERIFY(more && more->isVisible() && more->isEnabled());
+    more->click();
+    auto* settings = view->findChild<QFrame*>("conversationSourceActions");
+    auto* model = view->findChild<QPushButton*>("conversationModelPicker");
+    auto* effort = view->findChild<QPushButton*>("conversationEffortPicker");
+    auto* mode = view->findChild<QPushButton*>("conversationModePicker");
+    auto* capsule = view->findChild<QPushButton*>("agentTimeCapsule");
+    QVERIFY(settings && model && effort && mode && capsule);
+    QTRY_VERIFY(model->isVisible() && effort->isVisible() && mode->isVisible() && capsule->isVisible());
+    QVERIFY(!view->findChild<QPushButton*>("conversationPolicyPicker")->isVisible());
+    if (!capture.isEmpty()) QVERIFY(settings->grab().save(capture + "/google-settings.png"));
+    const auto choose = [&](QPushButton* field, const char* name) {
+        if (!settings->isVisible()) more->click();
+        // Native mode notifications can precede the queued capabilities receipt.
+        QTRY_VERIFY2(field->isVisible() && field->isEnabled(), name);
+        field->click();
+        auto* option = settings->findChild<QPushButton*>(name);
+        QVERIFY2(option && option->isVisible(), name);
+        if (field == model && !capture.isEmpty() && model->property("selectedValue") == "flash")
+            QVERIFY(settings->grab().save(capture + "/google-models.png"));
+        option->click();
+    };
+    choose(model, "conversationModelOption-pro");
+    QTRY_COMPARE(model->property("selectedValue").toString(), QString("pro"));
+    choose(effort, "conversationEffortOption-high");
+    QTRY_COMPARE(effort->property("selectedValue").toString(), QString("high"));
+    choose(mode, "conversationModeOption-plan");
+    QTRY_COMPARE(mode->property("selectedValue").toString(), QString("plan"));
+    choose(model, "conversationModelOption-restricted");
+    QTRY_VERIFY(model->isEnabled());
+    QCOMPARE(model->property("selectedValue").toString(), QString("pro"));
     editor->setPlainText("Hello");
     QTRY_VERIFY(send->isEnabled());
     send->click();
@@ -5602,6 +5678,19 @@ void MainWindowLayoutTest::antigravitySetup() {
     QTRY_VERIFY(send->isVisible());
     QTest::qWait(250);
     if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/chat.png"));
+    if (!settings->isVisible()) more->click();
+    QTRY_VERIFY(capsule->isVisible() && capsule->isEnabled());
+    capsule->click();
+    QTRY_VERIFY(view->findChild<QListWidget*>("capsuleMessages"));
+    auto* saved = view->findChild<QListWidget*>("capsuleMessages");
+    QCOMPARE(saved->count(), 2);
+    QVERIFY(saved->item(0)->text().contains("Hello from Google"));
+    saved->item(0)->setCheckState(Qt::Checked);
+    auto* insert = view->findChild<QPushButton*>("capsuleInsert");
+    QVERIFY(insert && insert->isEnabled());
+    insert->click();
+    QTRY_VERIFY(editor->toPlainText().contains("Hello from Google"));
+    editor->clear();
     QVERIFY(published.isEmpty());
     QTRY_COMPARE(list->count(),4);
     QCOMPARE(list->item(3)->text(),QString("Google test"));
@@ -5703,6 +5792,17 @@ void MainWindowLayoutTest::antigravitySetup() {
     QVERIFY(!sync.isShared(room));
     QTest::qWait(250);
     if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/restored.png"));
+    // The resumed CLI has a different model and no thought-level capability.
+    // A hidden Codex view can precede the newly restored Google view.
+    ConversationSourceView* restored = nullptr;
+    for (auto* page : panel->findChildren<ConversationSourceView*>())
+        if (page->isVisible()) restored = page;
+    QVERIFY(restored);
+    restored->findChild<QPushButton*>("conversationSourceMore")->click();
+    auto* restoredModel = restored->findChild<QPushButton*>("conversationModelPicker");
+    QTRY_VERIFY(restoredModel->isVisible() && restoredModel->property("selectedValue") == "legacy");
+    QVERIFY(!restored->findChild<QPushButton*>("conversationEffortPicker")->isVisible());
+    restored->findChild<QFrame*>("conversationSourceActions")->hide();
     if (dual) {
         home->click();
         disconnectCard(panel, "hostCodexConnect");

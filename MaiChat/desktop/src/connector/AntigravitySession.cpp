@@ -1,4 +1,6 @@
 #include "connector/AntigravitySession.h"
+#include "agent/DesktopTextCapsule.h"
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QJsonArray>
@@ -132,13 +134,121 @@ void AntigravitySession::handle(const QJsonObject& frame) {
         if (!error.isEmpty() || !frame["result"].isObject()) return fail(tr("Google 未能打开会话，请检查登录及工作目录。"));
         if (session_.isEmpty()) session_ = result["sessionId"].toString();
         if (session_.isEmpty() || session_.size() > 512) return fail(tr("Google 未返回有效会话。"));
+        readSettings(result);
         ready_ = true;
         if (opened) opened();
+    } else if (id == setting_) {
+        settingsResult(result, error.isEmpty() && frame["result"].isObject());
     } else if (id == prompt_) {
         const auto reason = result["stopReason"].toString();
         finish(!error.isEmpty() || reason.isEmpty() ? MaiConversationTurnState::Failed :
                reason == "cancelled" ? MaiConversationTurnState::Canceled : MaiConversationTurnState::Completed);
     }
+}
+
+bool AntigravitySession::Setting::accepts(const QString& value) const {
+    return std::any_of(choices.begin(), choices.end(), [&](const auto& item) { return item.first == value; });
+}
+
+void AntigravitySession::readSettings(const QJsonObject& result) {
+    // Each ACP config list replaces the previous one. Changing model can
+    // remove thought_level entirely or change every available level.
+    const auto read = [](const QJsonObject& item, bool legacy, bool model) {
+        Setting option;
+        option.legacy = legacy;
+        option.id = legacy ? (model ? "model" : "mode") : item["id"].toString();
+        option.current = item[legacy ? (model ? "currentModelId" : "currentModeId") : "currentValue"].toString();
+        const auto add = [&](const QJsonObject& choice) {
+            const auto value = choice[legacy ? (model ? "modelId" : "id") : "value"].toString();
+            if (value.isEmpty() || option.accepts(value)) return;
+            const auto title = choice["name"].toString();
+            option.choices.append({value, title.isEmpty() ? value : title});
+        };
+        for (const auto& entry : item[legacy ? (model ? "availableModels" : "availableModes") : "options"].toArray()) {
+            const auto group = entry.toObject();
+            if (group["options"].isArray()) {
+                for (const auto& child : group["options"].toArray()) add(child.toObject());
+            } else add(group);
+        }
+        return !option.id.isEmpty() && !option.choices.isEmpty() ? option : Setting{};
+    };
+    if (result["configOptions"].isArray()) {
+        model_ = effort_ = mode_ = {};
+        for (const auto& entry : result["configOptions"].toArray()) {
+            const auto item = entry.toObject();
+            if (item["type"] != "select") continue;
+            auto kind = item["category"].toString();
+            if (kind != "model" && kind != "mode" && kind != "thought_level")
+                kind = item["id"].toString();
+            if (kind == "model") model_ = read(item, false, true);
+            else if (kind == "thought_level") effort_ = read(item, false, false);
+            else if (kind == "mode") mode_ = read(item, false, false);
+        }
+    } else {
+        if (result["models"].isObject()) model_ = read(result["models"].toObject(), true, true);
+        if (result["modes"].isObject()) mode_ = read(result["modes"].toObject(), true, false);
+    }
+}
+
+void AntigravitySession::publishSettings(const std::string& request) {
+    publish(capabilities());
+    MaiConversationModelState state{request, model_.current.toStdString(), effort_.current.toStdString(), {}};
+    for (const auto& [id, name] : model_.choices) {
+        MaiConversationModelOption choice;
+        choice.id = id.toStdString();
+        choice.title = name.toStdString();
+        if (id == model_.current)
+            for (const auto& level : effort_.choices) choice.efforts.push_back(level.first.toStdString());
+        state.choices.push_back(std::move(choice));
+    }
+    if (!state.choices.empty() || !request.empty()) publish(std::move(state));
+    if (modesChanged) modesChanged(mode_.current, mode_.choices);
+}
+
+bool AntigravitySession::select(Setting& option, const QString& value, const std::string& requestId) {
+    if (!ready_ || busy() || !pending_.isEmpty() || !option.accepts(value)) return false;
+    QJsonObject params{{"sessionId",session_}};
+    QString method;
+    if (option.legacy) {
+        const bool model = &option == &model_;
+        method = model ? "session/set_model" : "session/set_mode";
+        params[model ? "modelId" : "modeId"] = value;
+    } else {
+        method = "session/set_config_option";
+        params["configId"] = option.id;
+        params["value"] = value;
+    }
+    setting_ = request(method, params);
+    if (!setting_) return false;
+    option_ = option.id;
+    value_ = value;
+    modelRequest_ = requestId;
+    timeout_.start(30000);
+    publish(capabilities());
+    return true;
+}
+
+void AntigravitySession::selectMode(const QString& value) {
+    if (!select(mode_, value, {}) && modeRejected) modeRejected();
+}
+
+void AntigravitySession::settingsResult(const QJsonObject& result, bool success) {
+    timeout_.stop();
+    setting_ = 0;
+    const auto requestId = std::exchange(modelRequest_, {});
+    const bool mode = requestId.empty();
+    auto& option = mode ? mode_ : (option_ == model_.id ? model_ : effort_);
+    if (success) {
+        // Legacy setters acknowledge with an empty object. Config setters
+        // instead return a new snapshot or notify it before the receipt.
+        if (option.legacy && option.accepts(value_)) option.current = value_;
+        readSettings(result);
+        success = option.id == option_ && option.current == value_;
+    }
+    if (!success && !mode)
+        publish(MaiConversationFailure{requestId,"config_rejected",tr("Google 未确认模型设置。").toStdString()});
+    publishSettings(success ? requestId : std::string{});
+    if (!success && mode && modeRejected) modeRejected();
 }
 
 void AntigravitySession::question(const QJsonObject& frame) {
@@ -201,7 +311,11 @@ void AntigravitySession::append(const QString& text, bool user, bool reasoning) 
 void AntigravitySession::update(const QJsonObject& update) {
     const auto type = update["sessionUpdate"].toString();
     const auto content = update["content"].toObject();
-    if (type == "user_message_chunk" && opening_) {
+    if (type == "config_option_update" || type == "current_mode_update") {
+        if (type == "config_option_update") readSettings(update);
+        else if (mode_.accepts(update["currentModeId"].toString())) mode_.current = update["currentModeId"].toString();
+        if (ready_ && !setting_) publishSettings();
+    } else if (type == "user_message_chunk" && opening_) {
         turn_ = uniqueId().toStdString();
         append(content["text"].toString(), true);
     } else if (type == "agent_message_chunk" || type == "agent_thought_chunk") {
@@ -252,6 +366,7 @@ void AntigravitySession::finish(MaiConversationTurnState state) {
         write({{"id",pending_.take(key).rpc},{"result",canceled()}});
         publish(MaiConversationApprovalRemoved{key.toStdString()});
     }
+    archiveText();
     publish(MaiConversationActivity{turn_,false});
     publish(MaiConversationTurnOutcome{turn_,state,state == MaiConversationTurnState::Failed ? "google_failed" : ""});
     if (changed) changed();
@@ -262,21 +377,43 @@ void AntigravitySession::fail(const QString& reason) {
     stopped_ = true;
     ready_ = false;
     timeout_.stop();
-    if (busy()) finish(MaiConversationTurnState::Failed);
+    if (setting_) settingsResult({}, false);
+    if (prompt_) finish(MaiConversationTurnState::Failed);
     publish(capabilities());
     if (process_.state() != QProcess::NotRunning) process_.kill();
     if (failed) failed(reason);
 }
 
 MaiConversationCapabilities AntigravitySession::capabilities() const {
-    return {ready_,ready_,true,ready_};
+    MaiConversationCapabilities caps{ready_ && !setting_, ready_, true, ready_};
+    caps.modelSelection = ready_ && !model_.choices.isEmpty();
+    return caps;
+}
+
+void AntigravitySession::archiveText() {
+    // A load replays chunks without durable message IDs. Use the occurrence
+    // of each completed text within this session, never a partial delta or
+    // a regenerated row UUID. Identical messages in one chat remain distinct.
+    if (!DesktopTextCapsule::local(scope_.identity)) return;
+    MaiConversationHistoryResult page;
+    for (; archived_ < history_.size(); ++archived_) {
+        const auto& row = history_[archived_];
+        if (row.parts.empty() || row.parts.front().kind != MaiConversationPartKind::Text) continue;
+        auto& copy = page.messages.emplace_back(row);
+        const auto role = row.role == MaiConversationRole::User ? "user:" : "assistant:";
+        const auto digest = QCryptographicHash::hash(role + QByteArray::fromStdString(row.parts.front().text),
+                                                    QCryptographicHash::Sha256).toHex();
+        copy.id = digest.toStdString() + "-" + std::to_string(++occurrences_[digest]);
+    }
+    if (!page.messages.empty()) DesktopTextCapsule::record(scope_.identity, std::move(page));
 }
 
 void AntigravitySession::open(const MaiConversationScope& scope, EventHandler handler) {
     scope_ = scope;
     sequence_ = 0;
     sink_ = std::move(handler);
-    publish(capabilities());
+    archiveText();
+    publishSettings();
 }
 
 void AntigravitySession::close() { sink_ = {}; }
@@ -297,6 +434,12 @@ void AntigravitySession::dispatch(MaiConversationCommand cmd) {
         return publish(MaiConversationHistoryResult{cmd.requestId,
             {history_.begin()+start, history_.begin()+end},start ? std::to_string(start) : "",start != 0});
     }
+    if (const auto* change = std::get_if<MaiConversationModelSelect>(&cmd.body)) {
+        const auto model = QString::fromStdString(change->modelId);
+        if (change->effort) {
+            if (model == model_.current && select(effort_, QString::fromStdString(*change->effort), cmd.requestId)) return;
+        } else if (select(model_, model, cmd.requestId)) return;
+    }
     if (const auto* send = std::get_if<MaiConversationSend>(&cmd.body);
         send && ready_ && !busy() && send->attachmentIds.empty() && !send->text.empty()) {
         const auto text = QString::fromStdString(send->text);
@@ -307,13 +450,14 @@ void AntigravitySession::dispatch(MaiConversationCommand cmd) {
             publish(MaiConversationActivity{turn_,true,QDateTime::currentMSecsSinceEpoch()});
             publish(MaiConversationInputTurn{cmd.requestId,turn_});
             append(text,true);
+            archiveText();
             publish(MaiConversationInputReceipt{cmd.requestId,history_.back().id});
             if (changed) changed();
             return;
         }
     }
     if (auto* stop = std::get_if<MaiConversationInterrupt>(&cmd.body);
-        stop && busy() && (stop->turnId.empty() || stop->turnId == turn_)) {
+        stop && prompt_ && (stop->turnId.empty() || stop->turnId == turn_)) {
         write({{"method","session/cancel"},{"params",QJsonObject{{"sessionId",session_}}}});
         for (const auto& key : pending_.keys()) {
             write({{"id",pending_.take(key).rpc},{"result",canceled()}});

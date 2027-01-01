@@ -23,7 +23,7 @@ struct Row {
 using Scope = MaiConversationIdentity;
 
 inline bool local(const Scope& s) {
-    return (s.backendId == "codex" || s.backendId == "host-codex") &&
+    return (s.backendId == "codex" || s.backendId == "host-codex" || s.backendId == "host-antigravity") &&
            !s.accountId.empty() && !s.conversationId.empty();
 }
 

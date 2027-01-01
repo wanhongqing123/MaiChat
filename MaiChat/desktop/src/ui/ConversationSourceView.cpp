@@ -178,6 +178,9 @@ struct ConversationSourceView::State {
     QAction* attach = nullptr;
     MaiConversationModelState modelState;
     std::string pendingModel;
+    QPushButton* mode = nullptr;
+    QWidget* modeOptions = nullptr;
+    QLabel* modeValue = nullptr;
     QPushButton* policy = nullptr;
     AgentTaskButton* tasks = nullptr;
     AgentSessionTaskDialog::Request taskRequest;
@@ -436,6 +439,7 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
             state_->modelScroll->hide();
             state_->effortOptions->hide();
             state_->policyOptions->hide();
+            state_->modeOptions->hide();
             options->setVisible(expand);
             CreatorSurface::position(state_->panel, state_->more->isHidden() ? state_->commands : state_->more);
         });
@@ -469,6 +473,9 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
     addPolicy(Policy::Assisted, "assisted", tr("帮我批准"), tr("允许沙盒内操作。普通文件修改可按文件授权到本次会话。"));
     addPolicy(Policy::FullAccess, "full", tr("完全访问"), tr("允许当前会话在沙盒外执行命令、读写文件和联网，重开后仍生效。"));
     divider(state_->policy);
+    state_->mode = section("conversationModePicker", tr("工作模式"), &state_->modeValue, &state_->modeOptions);
+    state_->mode->hide();
+    divider(state_->mode);
     state_->capsule = new QPushButton(tr("时光胶囊"), panel);
     state_->capsule->setObjectName("agentTimeCapsule");
     state_->capsule->setFixedHeight(UiZoom::s(42));
@@ -547,6 +554,7 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
         state_->modelScroll->hide();
         state_->effortOptions->hide();
         state_->policyOptions->hide();
+        state_->modeOptions->hide();
         CreatorSurface::position(state_->panel, state_->more->isHidden() ? state_->commands : state_->more);
         state_->panel->show();
         state_->panel->raise();
@@ -745,6 +753,39 @@ void ConversationSourceView::enableConnectorCommands(ConnectorCommandButton::Han
     state_->commands->bind(text(state_->scope.identity.conversationId), std::move(handler), state_->more);
 }
 
+void ConversationSourceView::setConnectorModes(const QString& current,
+        const QList<QPair<QString, QString>>& choices, std::function<void(const QString&)> select) {
+    if (state_->scope.identity.backendId != "host-antigravity") return;
+    // As on the Codex connector, leave the center clear instead of showing
+    // an indefinite context-usage placeholder when no metrics are provided.
+    state_->title->parentWidget()->hide();
+    auto* layout = state_->modeOptions->layout();
+    while (auto* item = layout->takeAt(0)) { delete item->widget(); delete item; }
+    state_->mode->setProperty("selectedValue", current);
+    state_->modeValue->setText(current);
+    state_->mode->setVisible(!choices.isEmpty());
+    for (const auto& [id, name] : choices) {
+        const auto label = id == "default" ? tr("默认") : id == "plan" ? tr("计划") :
+                           id == "auto" ? tr("自动") :
+                           id == "acceptEdits" || id == "accept_edits" || id == "accept-edits" ? tr("接受修改") : name;
+        if (id == current) state_->modeValue->setText(label);
+        auto* option = new QPushButton(label, state_->modeOptions);
+        option->setObjectName("conversationModeOption-" + id);
+        option->setCheckable(true);
+        option->setChecked(id == current);
+        option->setFixedHeight(UiZoom::s(38));
+        layout->addWidget(option);
+        connect(option, &QPushButton::clicked, this, [this, option, id, current, select] {
+            option->setChecked(id == current);
+            if (!state_->mode->isEnabled() || !option->isVisible()) return;
+            state_->panel->hide();
+            if (id != current) select(id);
+        });
+    }
+    state_->mode->setAccessibleName(tr("工作模式，%1").arg(state_->modeValue->text()));
+    refreshComposer();
+}
+
 void ConversationSourceView::refreshComposer() {
     const bool clearing = !state_->clearingThread.isEmpty() &&
                           state_->clearingThread == text(state_->scope.identity.conversationId);
@@ -784,18 +825,21 @@ void ConversationSourceView::refreshComposer() {
     state_->model->setEnabled(models && state_->modelOptions->layout()->count() > 0);
     state_->effort->setEnabled(models && state_->providerValue->text() == state_->activeProvider &&
                                state_->effortOptions->layout()->count() > 0);
+    state_->mode->setEnabled(idle && !state_->mode->isHidden() && state_->approvalRows.isEmpty() && !answering);
+    if (!state_->mode->isEnabled()) state_->modeOptions->hide();
     const bool capsule = state_->source && !state_->draftMode && DesktopTextCapsule::local(state_->scope.identity);
     state_->capsule->setVisible(capsule);
     state_->capsule->setEnabled(capsule && !clearing && state_->prompts.isEmpty());
     state_->clear->setVisible(!state_->catalog.empty());
     state_->clear->setEnabled(canClearHistory());
     bool next = capsule || !state_->clear->isHidden();
-    for (auto* button : {state_->policy, state_->effort, state_->model, state_->provider}) {
+    for (auto* button : {state_->mode, state_->policy, state_->effort, state_->model, state_->provider}) {
         auto* line = state_->dividers.value(button);
         line->setVisible(next && !button->isHidden());
         next |= !button->isHidden();
     }
-    state_->more->setEnabled(state_->capsule->isEnabled() || state_->model->isEnabled() || state_->policy->isEnabled() || state_->clear->isEnabled());
+    state_->more->setEnabled(state_->capsule->isEnabled() || state_->model->isEnabled() ||
+                             state_->mode->isEnabled() || state_->policy->isEnabled() || state_->clear->isEnabled());
     if (!state_->more->isEnabled()) state_->panel->hide();
 }
 void ConversationSourceView::showUsage(const MaiConversationUsage& usage) {
@@ -1190,6 +1234,8 @@ void ConversationSourceView::closeBinding() {
     state_->modelScroll->hide();
     state_->effortOptions->hide();
     state_->policyOptions->hide();
+    state_->modeOptions->hide();
+    state_->mode->hide();
     if (state_->welcome) state_->welcome->hide();
     state_->providerOptions->hide();
     state_->provider->setEnabled(false);
@@ -2064,12 +2110,15 @@ void ConversationSourceView::showModelState(const MaiConversationModelState& val
     for (const auto& choice : value.choices) {
         models.append({text(choice.id), choice.title.empty() ? text(choice.id) : text(choice.title)});
         if (choice.id != value.modelId || state_->draftMode) continue;
-        efforts.append({QString(), tr("默认强度")});
-        for (const auto& level : choice.efforts) {
+        // ACP requires one of the CLI's advertised values, including for "none".
+        if (state_->scope.identity.backendId != "host-antigravity") efforts.append({QString(), tr("默认强度")});
+        for (const auto& raw : choice.efforts) {
+            const auto level = text(raw).toLower();
             const auto title = level == "low" ? tr("低") : level == "medium" ? tr("中") :
                                level == "high" ? tr("高") : level == "xhigh" ? tr("超高") :
-                               level == "max" ? tr("最高") : text(level);
-            efforts.append({text(level), title});
+                               level == "max" ? tr("最高") : level == "extra" ? tr("超高") :
+                               level == "none" ? tr("无") : text(raw);
+            efforts.append({text(raw), title});
         }
     }
     QString provider;

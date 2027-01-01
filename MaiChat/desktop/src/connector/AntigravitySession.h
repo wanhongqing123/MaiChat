@@ -15,7 +15,13 @@ public:
     ~AntigravitySession() override;
     void start(const QString& program, const QString& workspace, const QString& resumeId = {});
     void login();
-    bool busy() const { return prompt_ != 0; }
+    bool busy() const { return prompt_ != 0 || setting_ != 0; }
+    // ACP modes include planning and are not Codex sandbox policies. Only
+    // the local session owner can pick one of the modes offered by the CLI.
+    using Choices = QList<QPair<QString, QString>>;
+    std::function<void(const QString&, const Choices&)> modesChanged;
+    std::function<void()> modeRejected;
+    void selectMode(const QString& value);
     ConnectorStatus status() const {
         if (!pending_.isEmpty()) return ConnectorStatus::Approval;
         return busy() ? ConnectorStatus::Running : outcome_;
@@ -35,6 +41,23 @@ private:
     void update(const QJsonObject&);
     void question(const QJsonObject&);
     void begin();
+    struct Setting {
+        QString id, current;
+        Choices choices;
+        bool legacy = false;
+        bool accepts(const QString& value) const;
+    };
+    Setting model_, effort_, mode_;
+    int setting_ = 0;
+    QString option_, value_;
+    std::string modelRequest_;
+    void readSettings(const QJsonObject& result);
+    void publishSettings(const std::string& request = {});
+    bool select(Setting&, const QString& value, const std::string& request);
+    void settingsResult(const QJsonObject& result, bool success);
+    void archiveText();
+    size_t archived_ = 0;
+    QHash<QByteArray, int> occurrences_;
     void fail(const QString&);
     void finish(MaiConversationTurnState);
     bool write(QJsonObject frame);

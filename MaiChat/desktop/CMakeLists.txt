@@ -659,7 +659,8 @@ target_link_libraries(remote_im_desktop_ui PUBLIC remote_im_desktop_app remote_i
   maichat_agent maichat_conversation_presentation Qt6::Widgets Qt6::Svg
   maichat_pdf_preview)
 target_link_libraries(remote_im_desktop_ui PRIVATE MaiIM::MaiIM Qt6::Concurrent CURL::libcurl maichat_host_connector)
-target_link_libraries(remote_im_desktop_ui PRIVATE maichat_image_presentation)
+# The local Antigravity journal uses the same SQLite target as the Codex connector.
+target_link_libraries(remote_im_desktop_ui PRIVATE maichat_image_presentation mai_sqlite)
 target_link_libraries(remote_im_desktop_ui PRIVATE mai_video_circle_client
   mai_cloud_drive_client mai_curl_download mai_cloud_vod)
 if(APPLE AND TARGET maiagent_embedded_fftools)

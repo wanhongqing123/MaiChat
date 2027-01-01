@@ -8,6 +8,7 @@
 #include <QDir>
 #include <QTemporaryDir>
 #include "agent/DesktopSessionSyncCoordinator.h"
+#include "agent/DesktopTextCapsule.h"
 #include <QFileDialog>
 #include <QFutureWatcher>
 #include <QJsonDocument>
@@ -263,6 +264,18 @@ void AntigravityPanel::launch(const QString& directoryPath, const QString& resum
         view->setConversationHostBinder(binder_);
         views_[key] = view;
         pages_->addWidget(view);
+        // Keep native modes local to this owner. A late update must not
+        // change the settings of a replacement view with the same key.
+        source->modesChanged = [guard = QPointer(view), session = QPointer(source)](
+                const QString& current, const AntigravitySession::Choices& modes) {
+            if (guard) guard->setConnectorModes(current, modes, [session](const QString& value) {
+                if (session) session->selectMode(value);
+            });
+        };
+        source->modeRejected = [this, key, source] {
+            if (sessions_.value(key).get() == source && pages_->currentWidget() == views_.value(key))
+                notice(tr("Google 未确认工作模式，请重试。"));
+        };
         // Provider-prefixed IDs keep history and grants disjoint from Codex.
         MaiConversationIdentity identity{"host-antigravity",account_.toStdString(),key.toStdString()};
         auto channel = std::make_shared<MaiConversationSession>(identity,sessions_[key]);
@@ -406,6 +419,7 @@ void AntigravityPanel::forget(const QString& key) {
                                    tr("移除"),true) || !guard || opening_ || anyBusy()) return;
     const bool active = pages_->currentWidget() == views_.value(key);
     release(key);
+    DesktopTextCapsule::erase({"host-antigravity", account_.toStdString(), key.toStdString()});
     for (qsizetype i = 0; i < catalog_.size(); ++i)
         if (rowKey(catalog_[i]) == key) { catalog_.removeAt(i); break; }
     save();
