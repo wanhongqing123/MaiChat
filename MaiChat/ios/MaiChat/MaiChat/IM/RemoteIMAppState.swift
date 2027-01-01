@@ -4992,7 +4992,13 @@ extension RemoteIMAppState {
 
     func recallMessage(_ message: RemoteIMMessage) async {
         guard let current = chatState.message(id: message.id), current.remoteID == message.remoteID,
-              canRecall(current), let id = current.remoteID, pendingRecalls.insert(current.id).inserted else { return }
+              let id = current.remoteID else { return }
+        // A menu opened just before expiry can remain on screen beyond it.
+        guard canRecall(current) else {
+            showTransientError("消息已无法撤回，请检查发送时间")
+            return
+        }
+        guard pendingRecalls.insert(current.id).inserted else { return }
         defer { pendingRecalls.remove(current.id) }
         let epoch = accountAuthenticationGeneration
         do {

@@ -1679,10 +1679,13 @@ public struct RemoteIMMessage: Identifiable, Codable, Equatable, Sendable {
              groupID: groupID, text: "消息已撤回", direction: direction, status: status, createdAt: createdAt)
     }
 
-    public func canRecall(owner: String, nativeChat: Bool) -> Bool {
+    public func canRecall(owner: String, nativeChat: Bool, now: Date = Date()) -> Bool {
         guard direction == .outgoing, status == .sent, !owner.isEmpty, fromUserID == owner,
               let remoteID, !remoteID.isEmpty, remoteID.hasPrefix("mi_") == nativeChat,
               toolCard == nil, approvalRequest == nil, approvalDecision == nil else { return false }
+        // Match the Android and Qt Tencent menus. MaiIM keeps its existing
+        // server-side decision, and the SDK still confirms every actual recall.
+        if !nativeChat && !(0...120).contains(now.timeIntervalSince(createdAt)) { return false }
         return text != "消息已撤回" || voiceAttachment != nil || imageAttachment != nil ||
             videoAttachment != nil || fileAttachment != nil
     }
@@ -2971,21 +2974,19 @@ public struct MasterChatState: Equatable {
            let index = messageIndexByID[existing.id]
         {
             let previousMessage = messages[index]
-            if let id = previousMessage.remoteID, recalledIDs.contains(id) { return previousMessage }
-            let previousAttachment = previousMessage.videoAttachment
+            // A progressive update may only complete an existing video from this
+            // peer. After a reload a recalled row no longer has an attachment,
+            // even though the in-memory set of recalled IDs starts out empty.
+            guard previousMessage.direction == .incoming, previousMessage.groupID == nil,
+                  previousMessage.fromUserID == fromUserID.trimmingCharacters(in: .whitespacesAndNewlines),
+                  let previousAttachment = previousMessage.videoAttachment else { return previousMessage }
             messages[index].videoAttachment = RemoteIMVideoAttachment(
-                localPath: cleanFilePath.isEmpty
-                    ? previousAttachment?.localPath ?? ""
-                    : cleanFilePath,
-                coverPath: cleanCoverPath?.isEmpty == false
-                    ? cleanCoverPath
-                    : previousAttachment?.coverPath,
-                durationSeconds: durationSeconds > 0
-                    ? durationSeconds
-                    : previousAttachment?.durationSeconds ?? 0,
-                width: width > 0 ? width : previousAttachment?.width ?? 0,
-                height: height > 0 ? height : previousAttachment?.height ?? 0,
-                sizeBytes: sizeBytes > 0 ? sizeBytes : previousAttachment?.sizeBytes ?? 0
+                localPath: cleanFilePath.isEmpty ? previousAttachment.localPath : cleanFilePath,
+                coverPath: cleanCoverPath?.isEmpty == false ? cleanCoverPath : previousAttachment.coverPath,
+                durationSeconds: durationSeconds > 0 ? durationSeconds : previousAttachment.durationSeconds,
+                width: width > 0 ? width : previousAttachment.width,
+                height: height > 0 ? height : previousAttachment.height,
+                sizeBytes: sizeBytes > 0 ? sizeBytes : previousAttachment.sizeBytes
             )
             if let cleanCaption, !cleanCaption.isEmpty {
                 messages[index].text = cleanCaption
