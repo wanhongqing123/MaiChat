@@ -4191,6 +4191,109 @@ struct ForwardMessageDialog: View {
     }
 }
 
+// While selecting, the original SwiftUI blocks remain the sole visible text.
+// Only the selected row publishes its rendered text bounds, excluding dates,
+// quote previews and other controls. UIKit supplies the selection and handles.
+private struct MessageSelectionActive: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var collectingMessageSelection: Bool {
+        get { self[MessageSelectionActive.self] }
+        set { self[MessageSelectionActive.self] = newValue }
+    }
+}
+
+struct MessageSelectionBlock {
+    let content: AttributedString
+    let bounds: Anchor<CGRect>
+    let font: UIFont
+    let gap: CGFloat
+}
+
+struct MessageSelectionBlocks: PreferenceKey {
+    static let defaultValue: [MessageSelectionBlock] = []
+    static func reduce(value: inout [MessageSelectionBlock], nextValue: () -> [MessageSelectionBlock]) {
+        value += nextValue()
+    }
+}
+
+private struct MessageSelectionSource: ViewModifier {
+    @Environment(\.collectingMessageSelection) private var active
+    @Environment(\.appFontFamily) private var family
+    @Environment(\.appTextScale) private var scale
+    @Environment(\.appTextStyle) private var style
+    @Environment(\.lineSpacing) private var gap
+    let text: () -> AttributedString
+    let code: Bool
+
+    init(text: @autoclosure @escaping () -> AttributedString, code: Bool = false) {
+        self.text = text
+        self.code = code
+    }
+
+    func body(content: Content) -> some View {
+        content.background {
+            if active {
+                Color.clear.anchorPreference(key: MessageSelectionBlocks.self, value: .bounds) { bounds in
+                    let text = text()
+                    guard !text.characters.isEmpty else { return [] }
+                    let font = AppTypography.uiFont(code ? .detail : style.role,
+                        weight: AppTypography.uiWeight(style.fontWeight), scale: scale,
+                        monospaced: code, family: family)
+                    return [MessageSelectionBlock(content: text, bounds: bounds, font: font, gap: gap)]
+                }
+            }
+        }
+    }
+}
+
+struct MessageSelectionToolbar: PreferenceKey {
+    struct Request {
+        let bounds: Anchor<CGRect>
+        let copy: () -> Void
+        let finish: () -> Void
+    }
+    static var defaultValue: Request? { nil }
+    static func reduce(value: inout Request?, nextValue: () -> Request?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+// Position the controls in the scroll viewport. A row-local overlay either
+// obscures the first line or scrolls out of reach on a long message.
+struct MessageSelectionControls: View {
+    let request: MessageSelectionToolbar.Request
+    var body: some View {
+        GeometryReader { geometry in
+            let rect = geometry[request.bounds]
+            let above = rect.minY - 36
+            let below = rect.maxY + 36
+            let top = geometry.safeAreaInsets.top + 24
+            let bottom = max(top, geometry.size.height - geometry.safeAreaInsets.bottom - 24)
+            let y = above >= top ? min(above, bottom) : min(max(top, below), bottom)
+            HStack(spacing: 0) {
+                Button(action: request.copy) {
+                    Label("复制", systemImage: "doc.on.doc.fill")
+                        .font(.system(size: 14, weight: .medium))
+                        .frame(width: 80, height: 44)
+                        .contentShape(Rectangle())
+                }
+                Rectangle().fill(Color.white.opacity(0.22)).frame(width: 0.5, height: 22)
+                Button(action: request.finish) {
+                    Image(systemName: "checkmark").font(.system(size: 15, weight: .semibold))
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }.accessibilityLabel("完成选择")
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.white)
+            .background(Color(white: 0.295), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .position(x: min(max(74, rect.midX), max(74, geometry.size.width - 74)), y: y)
+        }
+    }
+}
+
 private final class MenuSuppressingTextView: UITextView {
     override func addInteraction(_ interaction: any UIInteraction) {
         guard !(interaction is UIEditMenuInteraction) else { return }
@@ -4222,6 +4325,9 @@ final class MessageTextSelectionController {
               range.length > 0,
               NSMaxRange(range) <= fullText.length
         else { return fallback }
+        // Full selection preserves original paragraph breaks and indentation.
+        // A partial range belongs to the visible string, not the Markdown source.
+        if range.location == 0, range.length == fullText.length { return fallback }
         return fullText.substring(with: range)
     }
 }
@@ -4231,6 +4337,9 @@ struct SelectableMessageTextView: UIViewRepresentable {
     @Environment(\.appTextScale) private var textScale
     let text: String
     let selectionController: MessageTextSelectionController
+    let blocks: [MessageSelectionBlock]
+    let geometry: GeometryProxy
+    var rendersOriginal = true
 
     func makeCoordinator() -> Coordinator {
         Coordinator(selectionController: selectionController)
@@ -4243,39 +4352,70 @@ struct SelectableMessageTextView: UIViewRepresentable {
         textView.isScrollEnabled = false
         textView.alwaysBounceVertical = false
         textView.backgroundColor = .clear
-        textView.font = AppTypography.uiFont(.body, scale: textScale, family: fontFamily)
         textView.adjustsFontForContentSizeCategory = false
-        textView.textColor = UIColor(RemoteIMStyle.textPrimary)
         textView.textContainerInset = .zero
         textView.textContainer.lineFragmentPadding = 0
         textView.textContainer.widthTracksTextView = true
         textView.textContainer.heightTracksTextView = false
         textView.textContainer.lineBreakMode = .byWordWrapping
-        textView.clipsToBounds = true
         textView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         textView.setContentHuggingPriority(.defaultLow, for: .horizontal)
         textView.delegate = context.coordinator
-        textView.text = text
-        textView.selectedRange = NSRange(location: 0, length: (text as NSString).length)
-        selectionController.textView = textView
+        textView.tintColor = .systemBlue
+        textView.accessibilityIdentifier = "selectable-message-copy-text"
+        textView.accessibilityLabel = "可选择的消息正文"
         DispatchQueue.main.async { [weak textView] in
             guard let textView, textView.window != nil else { return }
             textView.becomeFirstResponder()
-            textView.selectedRange = NSRange(location: 0, length: (textView.text as NSString).length)
+            textView.selectedRange = NSRange(location: 0, length: textView.textStorage.length)
         }
-        textView.accessibilityIdentifier = "selectable-message-copy-text"
-        textView.accessibilityLabel = "可选择的消息正文"
         return textView
     }
 
     func updateUIView(_ textView: UITextView, context: Context) {
         selectionController.textView = textView
-        textView.font = AppTypography.uiFont(.body, scale: textScale, family: fontFamily)
-        guard textView.text != text else { return }
-        textView.text = text
-        // 选择模式只承载一条不可编辑的消息快照；它不会在展示期间被服务端改写。
-        // 若视图因复用拿到另一条文本，重置为全选比保留上一条消息的 NSRange 更安全。
-        textView.selectedRange = NSRange(location: 0, length: (text as NSString).length)
+        let content = NSMutableAttributedString()
+        var previousEnd: CGFloat = 0
+        for block in blocks {
+            let frame = geometry[block.bounds]
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = block.gap
+            paragraph.firstLineHeadIndent = max(0, frame.minX)
+            paragraph.headIndent = paragraph.firstLineHeadIndent
+            paragraph.paragraphSpacingBefore = max(0, frame.minY - previousEnd)
+            previousEnd = frame.maxY
+            if content.length > 0 {
+                let attributes = content.attributes(at: content.length - 1, effectiveRange: nil)
+                content.append(NSAttributedString(string: "\n", attributes: attributes))
+            }
+            // Use the displayed characters, without Markdown markers. Transparent
+            // glyphs still need the same font metrics to align the drag handles.
+            for run in block.content.runs {
+                let intent = run.inlinePresentationIntent
+                var font = block.font
+                if intent?.contains(.code) == true {
+                    font = AppTypography.uiFont(.detail, scale: textScale, monospaced: true, family: fontFamily)
+                } else if intent?.contains(.stronglyEmphasized) == true,
+                          let descriptor = font.fontDescriptor.withSymbolicTraits(.traitBold) {
+                    font = UIFont(descriptor: descriptor, size: font.pointSize)
+                }
+                content.append(NSAttributedString(string: String(block.content[run.range].characters),
+                    attributes: [.font: font, .paragraphStyle: paragraph, .foregroundColor: UIColor.clear]))
+            }
+        }
+        if content.length == 0 {
+            // Plain sources without Markdown blocks retain their text selection.
+            content.append(NSAttributedString(string: text, attributes: [
+                .font: AppTypography.uiFont(.body, scale: textScale, family: fontFamily),
+                .foregroundColor: rendersOriginal ? UIColor.clear : UIColor(RemoteIMStyle.textPrimary)
+            ]))
+        }
+        guard !textView.attributedText.isEqual(to: content) else { return }
+        let oldRange = textView.selectedRange
+        let sameText = textView.text == content.string
+        textView.attributedText = content
+        textView.selectedRange = sameText && NSMaxRange(oldRange) <= content.length
+            ? oldRange : NSRange(location: 0, length: content.length)
     }
 
     static func dismantleUIView(
@@ -5197,8 +5337,7 @@ struct MarkdownLikeText: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         // 普通态长按统一交给 MessageActionDialog。这里启用系统选择会优先弹出
-        // Copy / Share…，绕过 MaiChat 的自绘菜单；需要选字时由“选择”动作切换到
-        // 不触发系统菜单的文本视图 MenuSuppressingTextView。
+        // Copy / Share…，绕过自绘菜单。选字时保留此正文，只叠加系统选区和手柄。
     }
 }
 
@@ -5310,6 +5449,7 @@ private struct MarkdownInlineText: View {
             rendered.append(date)
         }
         return Text(rendered)
+            .modifier(MessageSelectionSource(text: text.attributed))
             .lineLimit(nil)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
@@ -5463,6 +5603,7 @@ private struct MarkdownCodeBlock: View {
             .background(AppAppearance.tableHeader)
 
             let source = Text(verbatim: displayCode.isEmpty ? " " : displayCode)
+                .modifier(MessageSelectionSource(text: AttributedString(displayCode), code: true))
                 .font(MarkdownCodeTypography.font(size: AppTypography.uiFont(.detail).pointSize))
                 .lineSpacing(4)
                 .foregroundStyle(RemoteIMStyle.textPrimary)

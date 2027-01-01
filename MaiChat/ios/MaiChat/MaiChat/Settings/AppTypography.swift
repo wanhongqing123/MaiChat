@@ -91,7 +91,7 @@ enum AppTypography {
         return font
     }
 
-    private static func uiWeight(_ weight: Font.Weight) -> UIFont.Weight {
+    static func uiWeight(_ weight: Font.Weight) -> UIFont.Weight {
         switch weight {
         case .ultraLight: return .ultraLight
         case .thin: return .thin

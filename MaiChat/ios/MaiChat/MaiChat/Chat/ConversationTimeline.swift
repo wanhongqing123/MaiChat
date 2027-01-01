@@ -70,6 +70,9 @@ struct ConversationTimeline<Item: Identifiable, Header: View, Row: View, Footer:
                 .scrollDismissesKeyboard(.interactively)
                 .scrollDisabled(blocksScrolling)
                 .overlay { overlay(proxy) }
+                .overlayPreferenceValue(MessageSelectionToolbar.self) { request in
+                    if let request { MessageSelectionControls(request: request) }
+                }
                 .onChange(of: intent.latestRequest) { _ in
                     // 主动发送/返回最新时行数可能没变，末行 ID 也可能来自上一帧。
                     // 仅在这些显式请求时使用容器锚点，普通流式刷新只走几何校正。

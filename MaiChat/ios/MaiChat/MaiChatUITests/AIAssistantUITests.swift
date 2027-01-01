@@ -246,6 +246,7 @@ final class AIAssistantUITests: XCTestCase {
         defer { app.terminate() }
         let body = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "OWNED VISIBLE ANSWER")).firstMatch
         XCTAssertTrue(body.waitForExistence(timeout: 5))
+        let originalFrame = body.frame
         XCTAssertFalse(app.buttons["复制回复"].exists)
         XCTAssertFalse(app.buttons["引用这条消息"].exists)
         body.press(forDuration: 0.65)
@@ -258,10 +259,17 @@ final class AIAssistantUITests: XCTestCase {
         let selected = app.textViews["selectable-message-copy-text"]
         XCTAssertTrue(selected.waitForExistence(timeout: 3))
         XCTAssertEqual(selected.value as? String, "OWNED VISIBLE ANSWER")
-        XCTAssertTrue(app.buttons["完成选择"].exists)
-        app.buttons["完成选择"].tap()
+        let done = app.buttons["完成选择"]
+        XCTAssertTrue(done.waitForExistence(timeout: 3))
+        // On this short answer the toolbar fits outside the entire text rect.
+        XCTAssertTrue(done.frame.maxY <= selected.frame.minY || done.frame.minY >= selected.frame.maxY)
+        let selection = XCTAttachment(screenshot: app.screenshot())
+        selection.name = "creator-shared-selection"; selection.lifetime = .keepAlways; add(selection)
+        done.tap()
         XCTAssertFalse(selected.exists)
         XCTAssertTrue(body.exists)
+        XCTAssertEqual(body.frame.height, originalFrame.height, accuracy: 1)
+        XCTAssertEqual(body.frame.minY, originalFrame.minY, accuracy: 1)
     }
 
     @MainActor func testVoiceBubbleWidths() {

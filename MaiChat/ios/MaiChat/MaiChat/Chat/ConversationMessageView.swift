@@ -133,11 +133,25 @@ struct ConversationMessageView: View {
                         Text(notice).font(AppTypography.metadata).foregroundStyle(RemoteIMStyle.textSecondary)
                     }
                 }
-                .opacity(selectingText ? 0 : 1).allowsHitTesting(!selectingText)
-                .overlay(alignment: .topLeading) {
+                .environment(\.collectingMessageSelection, selectingText && inlineTime)
+                .opacity(selectingText && !inlineTime ? 0 : 1)
+                .allowsHitTesting(!selectingText)
+                .accessibilityHidden(selectingText)
+                .overlayPreferenceValue(MessageSelectionBlocks.self) { blocks in
                     if selectingText {
-                        SelectableMessageTextView(text: value.selectionText ?? value.originalText, selectionController: selection)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).clipped()
+                        GeometryReader { geometry in
+                            SelectableMessageTextView(text: value.selectionText ?? value.originalText,
+                                selectionController: selection, blocks: blocks, geometry: geometry, rendersOriginal: inlineTime)
+                                .frame(width: geometry.size.width, height: geometry.size.height)
+                                .anchorPreference(key: MessageSelectionToolbar.self, value: .bounds) { bounds in
+                                    .init(bounds: bounds, copy: {
+                                        guard actions.isCurrent() else { return }
+                                        RemoteIMClipboard.writeText(selection.selectedText(
+                                            fallback: value.selectionText ?? value.originalText))
+                                        finishSelecting()
+                                    }, finish: finishSelecting)
+                                }
+                        }
                     }
                 }
                 // 工具组标题、展开行和详情共用正文的左右边距。只让发出的图片和视频贴合气泡。
@@ -170,21 +184,6 @@ struct ConversationMessageView: View {
                         .accessibilityHint(actions.retry == nil ? "" : "轻点重试")
                         .accessibilityIdentifier("im-message-retry-" + value.id)
                 }
-            }
-        }
-        .overlay(alignment: .topTrailing) {
-            if selectingText {
-                HStack(spacing: 2) {
-                    Button {
-                        guard actions.isCurrent() else { return }
-                        RemoteIMClipboard.writeText(selection.selectedText(fallback: value.selectionText ?? value.originalText))
-                        finishSelecting()
-                    } label: { Label("复制", systemImage: "doc.on.doc").font(AppTypography.metadata.weight(.semibold)).padding(.horizontal, 9).frame(height: 30) }
-                    Button(action: finishSelecting) {
-                        Image(systemName: "checkmark").font(AppTypography.symbol(size: 12, weight: .bold)).frame(width: 30, height: 30)
-                    }.accessibilityLabel("完成选择")
-                }.buttonStyle(.plain).foregroundStyle(.white).background(Color(white: 0.25), in: Capsule())
-                    .shadow(color: .black.opacity(0.18), radius: 8, y: 3).padding(5)
             }
         }
         // Preserve the native image/audio buttons and individually selectable
