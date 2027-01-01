@@ -231,17 +231,6 @@ struct AIAssistantView: View {
                             .accessibilityIdentifier("ai-creator-preparing")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
-                        if let pending = model.pendingRemoteSelection {
-                            HStack(spacing: 8) {
-                                ProgressView()
-                                Text("正在读取 \(pending.deviceName) 的对话…")
-                                    .font(AppTypography.metadata)
-                                    .foregroundStyle(AppAppearance.secondary)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .accessibilityIdentifier("ai-remote-session-loading")
-                        }
                         CreatorConversationMessages(
                             model: model,
                             modelID: ObjectIdentifier(model),
@@ -264,6 +253,14 @@ struct AIAssistantView: View {
                         .frame(maxWidth: .infinity)
                         // The transcript and composer share a white light surface.
                         .background(AppAppearance.color(0xffffff, AppTypographyTokens.pageDarkColor))
+                        // 插入一行加载提示会改变 ScrollView 接管的顶部安全区，
+                        // 导致换页时先偏移一个标题栏，再被底部定位拉回。
+                        .overlay(alignment: .top) {
+                            if let pending = model.pendingRemoteSelection {
+                                AIRemoteSelectionNotice(deviceName: pending.deviceName)
+                                    .id(pending.id)
+                            }
+                        }
                     }
                 }
                 // Attach above the composer so keyboard, draft and attachment
@@ -1427,6 +1424,40 @@ private struct AICreatorExecutionLine: View {
             .frame(height: 42)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityIdentifier("ai-execution-progress")
+    }
+}
+
+// 快速切换无需在抽屉收起途中闪出提示。只延迟提示，读取和展示消息不等待。
+private struct AIRemoteSelectionNotice: View {
+    let deviceName: String
+    @State private var visible = false
+
+    var body: some View {
+        VStack {
+            if visible {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("正在读取 \(deviceName) 的对话…")
+                        .font(AppTypography.metadata)
+                        .foregroundStyle(AppAppearance.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(AppAppearance.panel, in: Capsule())
+                .accessibilityIdentifier("ai-remote-session-loading")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .allowsHitTesting(false)
+        .task {
+            do { try await Task.sleep(for: .milliseconds(250)) }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            visible = true
+        }
     }
 }
 
