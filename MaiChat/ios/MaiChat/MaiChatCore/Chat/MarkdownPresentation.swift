@@ -14,15 +14,34 @@ private final class ConversationPreviewCache: @unchecked Sendable {
 public enum MarkdownConversationPreview {
     private static let cache = ConversationPreviewCache()
 
-    public static func text(for message: RemoteIMMessage?) -> String {
-        guard let message else { return "暂无消息" }
-        // 保留附件标题和占位内容，不把文件名当作 Markdown 语法解析。
-        if message.imageAttachment != nil || message.fileAttachment != nil
-            || message.videoAttachment != nil || message.voiceAttachment != nil {
-            return message.text
+    // Parse only message bodies. Literal media and tool labels must retain
+    // filenames, underscores and other punctuation exactly as supplied.
+    public enum Source: Hashable, Sendable {
+        case markdown(String)
+        case literal(String)
+
+        public init(message: RemoteIMMessage?) {
+            guard let message else { self = .literal("暂无消息"); return }
+            if message.imageAttachment != nil || message.fileAttachment != nil ||
+                message.videoAttachment != nil || message.voiceAttachment != nil || message.toolCard != nil {
+                self = .literal(message.text)
+            } else {
+                self = .markdown(message.text)
+            }
         }
-        let preview = plainText(message.text)
-        return preview.isEmpty ? "新消息" : preview
+
+        public var summary: String {
+            switch self {
+            case .literal(let text): return text
+            case .markdown(let text):
+                let result = MarkdownConversationPreview.plainText(text)
+                return result.isEmpty ? "新消息" : result
+            }
+        }
+    }
+
+    public static func text(for message: RemoteIMMessage?) -> String {
+        Source(message: message).summary
     }
 
     /// 从 Markdown 结构提取适合通知和摘要展示的纯文本。

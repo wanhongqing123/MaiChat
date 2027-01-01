@@ -194,9 +194,8 @@ struct ConversationMessageView: View {
                                 .frame(width: geometry.size.width, height: geometry.size.height)
                                 .anchorPreference(key: MessageSelectionToolbar.self, value: .bounds) { bounds in
                                     .init(bounds: bounds, copy: {
-                                        guard actions.isCurrent() else { return }
-                                        RemoteIMClipboard.writeText(selection.selectedText(
-                                            fallback: value.selectionText ?? value.originalText))
+                                        guard actions.isCurrent(), let selected = selection.selectedText() else { return }
+                                        RemoteIMClipboard.writeText(selected)
                                         finishSelecting()
                                     }, finish: finishSelecting)
                                 }

@@ -1331,6 +1331,15 @@ final class MarkdownPresentationTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(probe.frames[-50]).minY, 0, accuracy: 2)
     }
 
+    func testStudioPreviewParsesBeforeTruncationAndPreservesFileLabels() {
+        typealias Source = MarkdownConversationPreview.Source
+        XCTAssertEqual(Source.markdown("**协作方发来的任务**，进入 `main`，查看 [更新](https://example.invalid)").summary,
+                       "协作方发来的任务，进入 main，查看 更新")
+        XCTAssertEqual(Source.literal("[文件] **raw**.md").summary, "[文件] **raw**.md")
+        XCTAssertEqual(Source.markdown("**" + String(repeating: "长", count: 200) + "**").summary,
+                       String(repeating: "长", count: 160) + "…")
+    }
+
     func testConversationPreviewUsesReadableMarkdownText() {
         let cases: [(String, String)] = [
             ("## 标题\n\n**重点** 与 `code`", "标题 重点 与 code"),

@@ -139,7 +139,7 @@ struct StudioRecent: Identifiable {
     let device: StudioRoster.Device
     let sessionCount: Int
     let title: String
-    let preview: String
+    let preview: MarkdownConversationPreview.Source
     let date: Date
     let unread: Int
     var id: String { "studio/" + address.device + "/" + address.session }
@@ -155,7 +155,13 @@ extension StudioInbox {
             let text = latest.preview
             let computer = friend.device.deviceName.isEmpty ? friend.device.platform : friend.device.deviceName
             let title = displayTitle(address) + " · " + computer
-            let preview = String(text.prefix(160)).split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+            // Truncating before parsing can leave an unmatched emphasis marker.
+            let preview: MarkdownConversationPreview.Source
+            if latest.file == nil && latest.pending == nil && latest.card == nil {
+                preview = .markdown(text)
+            } else {
+                preview = .literal(String(text.prefix(160)).split(whereSeparator: { $0.isWhitespace }).joined(separator: " "))
+            }
             return StudioRecent(address: address, device: friend.device, sessionCount: friend.sessionCount,
                 title: title, preview: preview, date: date, unread: unread[address] ?? 0)
         }

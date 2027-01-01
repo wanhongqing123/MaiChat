@@ -1333,7 +1333,7 @@ private struct ConversationListView: View {
                 StudioDeviceAvatar(platform: item.device.avatarPlatform, sessionCount: item.sessionCount, online: item.device.active)
                     .frame(width: 42, height: 42)
                 ConversationLabels(title: item.title, date: item.date, unreadCount: item.unread) {
-                    Text(verbatim: item.preview)
+                    ConversationPreviewText(source: item.preview)
                 }
             }
             .padding(.horizontal, 16)
@@ -1479,7 +1479,7 @@ private struct GroupConversationRow: View {
                     }
                 }
                 HStack(spacing: 8) {
-                    Text(latestMessage?.text ?? "暂无消息")
+                    ConversationPreviewText(source: .init(message: latestMessage))
                         .font(ChatTypography.conversationPreview)
                         .foregroundStyle(RemoteIMStyle.textSecondary)
                         .lineLimit(1)
@@ -1807,24 +1807,24 @@ private struct ClearHistoryDialog: View {
 }
 
 private struct ConversationPreviewText: View {
-    let message: RemoteIMMessage?
-    @State private var preparedText: String?
-    @State private var preparedSource: String?
-    private var fallback: String {
-        guard let message else { return "暂无消息" }
-        return String(message.text.prefix(160)).replacingOccurrences(of: "\n", with: " ")
-    }
+    let source: MarkdownConversationPreview.Source
+    @State private var prepared: (source: MarkdownConversationPreview.Source, text: String)?
+
     var body: some View {
-        Text(preparedSource == message?.text ? (preparedText ?? fallback) : fallback)
-            .task(id: message?.text) {
-                let message = message
-                do {
-                let result = try await RemoteIMBackgroundWork.parse { MarkdownConversationPreview.text(for: message) }
-                guard !Task.isCancelled else { return }
-                    preparedSource = message?.text
-                    preparedText = result
-                } catch { }
-            }
+        // Never flash raw syntax or the previous room while waiting for the
+        // shared Markdown parser. A blank line keeps the row height stable.
+        switch source {
+        case .literal(let text):
+            Text(verbatim: text)
+        case .markdown:
+            Text(verbatim: prepared?.source == source ? (prepared?.text ?? " ") : " ")
+                .task(id: source) {
+                    let input = source
+                    guard let result = try? await RemoteIMBackgroundWork.parse({ input.summary }),
+                          !Task.isCancelled else { return }
+                    prepared = (input, result)
+                }
+        }
     }
 }
 
@@ -1845,7 +1845,7 @@ private struct ConversationRow: View {
             )
 
             ConversationLabels(title: contact.displayName, date: latestMessage?.createdAt, unreadCount: unreadCount) {
-                ConversationPreviewText(message: latestMessage)
+                ConversationPreviewText(source: .init(message: latestMessage))
             }
         }
         .padding(.horizontal, 16)
@@ -4291,7 +4291,32 @@ struct MessageSelectionControls: View {
     }
 }
 
-private final class MenuSuppressingTextView: UITextView {
+private final class MenuSuppressingTextView: UITextView, NSLayoutManagerDelegate {
+    // TextKit normally stacks every paragraph. An inline Markdown table has
+    // several independent cells on the same baseline. Anchor each block's
+    // first line to its rendered frame while letting TextKit wrap within it.
+    static let columnBreak = NSAttributedString.Key("MaiChatSelectionColumnBreak")
+    private nonisolated static let blockKey = NSAttributedString.Key("MaiChatSelectionBlock")
+    static func selectionAttributes(frame: CGRect) -> [NSAttributedString.Key:Any] {
+        [blockKey: NSValue(cgRect: frame)]
+    }
+    nonisolated func layoutManager(_ manager: NSLayoutManager, shouldSetLineFragmentRect rect: UnsafeMutablePointer<CGRect>,
+                       lineFragmentUsedRect used: UnsafeMutablePointer<CGRect>,
+                       baselineOffset: UnsafeMutablePointer<CGFloat>, in container: NSTextContainer,
+                       forGlyphRange glyphRange: NSRange) -> Bool {
+        guard glyphRange.length > 0, let storage = manager.textStorage else { return false }
+        let i = manager.characterIndexForGlyph(at: glyphRange.location)
+        guard i < storage.length else { return false }
+        var range = NSRange()
+        guard let frame = storage.attribute(Self.blockKey, at: i, longestEffectiveRange: &range,
+                                            in: NSRange(location: 0, length: storage.length)) as? NSValue,
+              range.location == i else { return false }
+        let offset = frame.cgRectValue.minY - rect.pointee.minY
+        rect.pointee.origin.y += offset
+        used.pointee.origin.y += offset
+        return true
+    }
+
     override func addInteraction(_ interaction: any UIInteraction) {
         guard !(interaction is UIEditMenuInteraction) else { return }
         super.addInteraction(interaction)
@@ -4314,18 +4339,21 @@ private final class MenuSuppressingTextView: UITextView {
 final class MessageTextSelectionController {
     weak var textView: UITextView?
 
-    func selectedText(fallback: String) -> String {
-        guard let textView else { return fallback }
-        let fullText = textView.text as NSString
+    // The offsets belong to the rendered text storage, never the original
+    // Markdown. An empty or detached selection must leave the clipboard intact.
+    func selectedText() -> String? {
+        guard let textView else { return nil }
         let range = textView.selectedRange
-        guard range.location != NSNotFound,
-              range.length > 0,
-              NSMaxRange(range) <= fullText.length
-        else { return fallback }
-        // Full selection preserves original paragraph breaks and indentation.
-        // A partial range belongs to the visible string, not the Markdown source.
-        if range.location == 0, range.length == fullText.length { return fallback }
-        return fullText.substring(with: range)
+        let storage = textView.textStorage
+        guard range.location != NSNotFound, range.length > 0,
+              NSMaxRange(range) <= storage.length else { return nil }
+        let result = NSMutableString(string: (storage.string as NSString).substring(with: range))
+        storage.enumerateAttribute(MenuSuppressingTextView.columnBreak, in: range) { column, part, _ in
+            if column != nil {
+                result.replaceCharacters(in: NSRange(location: part.location - range.location, length: 1), with: "\t")
+            }
+        }
+        return result as String
     }
 }
 
@@ -4343,7 +4371,8 @@ struct SelectableMessageTextView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> UITextView {
-        let textView = MenuSuppressingTextView()
+        let textView = MenuSuppressingTextView(usingTextLayoutManager: false)
+        textView.layoutManager.delegate = textView
         textView.isEditable = false
         textView.isSelectable = true
         textView.isScrollEnabled = false
@@ -4372,19 +4401,24 @@ struct SelectableMessageTextView: UIViewRepresentable {
     func updateUIView(_ textView: UITextView, context: Context) {
         selectionController.textView = textView
         let content = NSMutableAttributedString()
-        var previousEnd: CGFloat = 0
+        var previousFrame: CGRect?
         for block in blocks {
             let frame = geometry[block.bounds]
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineSpacing = block.gap
             paragraph.firstLineHeadIndent = max(0, frame.minX)
             paragraph.headIndent = paragraph.firstLineHeadIndent
-            paragraph.paragraphSpacingBefore = max(0, frame.minY - previousEnd)
-            previousEnd = frame.maxY
-            if content.length > 0 {
-                let attributes = content.attributes(at: content.length - 1, effectiveRange: nil)
+            paragraph.tailIndent = min(0, frame.maxX - geometry.size.width)
+            if let previousFrame, content.length > 0 {
+                let sameRow = abs(previousFrame.minY - frame.minY) < 1 && frame.minX > previousFrame.minX
+                var attributes = content.attributes(at: content.length - 1, effectiveRange: nil)
+                // Each cell is laid out independently, but copying across
+                // columns should keep them on one line in other applications.
+                if sameRow { attributes[MenuSuppressingTextView.columnBreak] = true }
                 content.append(NSAttributedString(string: "\n", attributes: attributes))
             }
+            previousFrame = frame
+            let start = content.length
             // Use the displayed characters, without Markdown markers. Transparent
             // glyphs still need the same font metrics to align the drag handles.
             for run in block.content.runs {
@@ -4399,6 +4433,8 @@ struct SelectableMessageTextView: UIViewRepresentable {
                 content.append(NSAttributedString(string: String(block.content[run.range].characters),
                     attributes: [.font: font, .paragraphStyle: paragraph, .foregroundColor: UIColor.clear]))
             }
+            content.addAttributes(MenuSuppressingTextView.selectionAttributes(frame: frame),
+                                  range: NSRange(location: start, length: content.length - start))
         }
         if content.length == 0 {
             // Plain sources without Markdown blocks retain their text selection.
