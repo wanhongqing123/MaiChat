@@ -43,7 +43,7 @@ private slots:
     void localReferenceSyntaxStaysInsideTheExistingParser();
     void preservesChatSoftBreaks();
     void rendersInlineHtmlBreaksWithoutChangingLiterals();
-    void keepsSourceForCopying();
+    void keepsSourceAfterParsing();
     void plainTextIsOneLine();
     void parsesTables();
     void tablesAfterCaptionsAndNumberedReports();
@@ -470,8 +470,7 @@ void MarkdownDocumentTest::preservesChatSoftBreaks() {
     }
 }
 
-void MarkdownDocumentTest::keepsSourceForCopying() {
-    // IM 的右键菜单有「复制原始数据」，复制的是 Markdown 原文——
+void MarkdownDocumentTest::keepsSourceAfterParsing() {
     // 渲染是有损的，标题、代码围栏、链接目标都还原不回来。
     const QString source = QStringLiteral("# 标题\n\n**粗**");
     const MarkdownDocument document = MarkdownDocument::parse(source);

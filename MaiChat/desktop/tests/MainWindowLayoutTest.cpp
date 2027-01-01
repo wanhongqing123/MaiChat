@@ -10,6 +10,8 @@
 #include "agent/DesktopAgentStoragePreparation.h"
 #include "agent/DesktopAccountModelClient.h"
 #include "connector/HostCodexTransport.h"
+#include "connector/HostCodexPage.h"
+#include <QEnterEvent>
 #include <QToolButton>
 // 文件作用：验证桌面端主窗口消息、视频封面和状态提示的布局行为。
 // 运行边界：由测试进程驱动实际组件或替身，不作为正式 App 的用户入口。
@@ -382,6 +384,7 @@ private slots:
     void antigravitySetup();
     void antigravityProtocol();
     void connectorHasIndependentDesktopEntry();
+    void connectorToolbarRespondsOnlyOnIcons();
     void connectorImageUsesImPreview();
     void desktopOnlyOpensNativeThreads();
     void accountKeysStayInMemoryAndRespectRevocation();
@@ -490,7 +493,7 @@ private slots:
     void restoresSubmittedApprovalStateFromDatabase();
     void authoritativeApprovalResolutionOverridesLateSentDecision();
     void tencentRecallOnlyAfterAcknowledgement();
-    void copiesOriginalMarkdownFromMessageContextMenu();
+    void messageMenuCopiesRenderedTextWithoutDuplicateTips();
     void addContactButtonRemainsVisibleWithoutSearch();
     void conversationHeaderNamesActions();
     void remoteComputerButtonsKeepAccountScope();
@@ -5171,6 +5174,74 @@ void MainWindowLayoutTest::accountKeysStayInMemoryAndRespectRevocation() {
     for (const auto& key : settings.allKeys()) QVERIFY(settings.value(key).toString() != value);
 }
 
+void MainWindowLayoutTest::connectorToolbarRespondsOnlyOnIcons() {
+    RemoteIMApplication app("toolbar-user", std::make_unique<FakeRemoteIMClient>());
+    MainWindow window(app);
+    window.setMaiChatAccountIdProvider([] { return QStringLiteral("toolbar-fixture"); });
+    window.resize(1160, 820);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* tab = window.findChild<QPushButton*>("connectorNavButton");
+    QVERIFY(tab);
+    tab->click();
+    auto* panel = dynamic_cast<HostCodexPage*>(window.findChild<QWidget*>("hostCodexPage"));
+    QVERIFY(panel);
+    // A remote catalog exposes the toolbar without logging in to either provider.
+    panel->setRemoteDevices({QJsonObject{{"device_slot", "mac"}, {"device_id", "test-mac"}}});
+    auto* toolbar = panel->findChild<QWidget*>("agentSessionToolbar");
+    auto* home = panel->findChild<QPushButton*>("connectorHome");
+    auto* rail = window.findChild<QWidget*>("navRail");
+    QVERIFY(toolbar && home && rail);
+    QTRY_VERIFY(toolbar->isVisible());
+    const auto capture = qEnvironmentVariable("MAICHAT_MENU_CAPTURE");
+    QTest::mouseMove(toolbar, toolbar->rect().center());
+    const auto saveHeader = [&](const QString& suffix) {
+        if (capture.isEmpty()) return;
+        const auto pos = toolbar->mapTo(&window, QPoint());
+        const QRect area(pos.x(), 0, toolbar->width(), pos.y() + toolbar->height());
+        QVERIFY(window.grab(area).save(capture + suffix));
+    };
+    saveHeader("-bar.png");
+    QVERIFY(!toolbar->childAt(toolbar->rect().center()));
+    QVERIFY(toolbar->toolTip().isEmpty());
+    QVERIFY(home->width() <= UiZoom::s(36));
+    const auto barColor = [toolbar] {
+        const auto image = toolbar->grab().toImage();
+        return image.pixelColor(image.width() / 2, image.height() / 2);
+    };
+    QCOMPARE(barColor(), rail->palette().color(QPalette::Window));
+#ifdef Q_OS_WIN
+    for (auto type : {QEvent::WindowDeactivate, QEvent::WindowActivate}) {
+        QEvent event(type);
+        QApplication::sendEvent(&window, &event);
+        QCOMPARE(barColor(), rail->palette().color(QPalette::Window));
+    }
+#endif
+    QCOMPARE(toolbar->findChildren<QPushButton*>().size(), 4);
+    int openings = 0;
+    connect(home, &QPushButton::clicked, &window, [&] { ++openings; });
+    QTest::mouseClick(toolbar, Qt::LeftButton);
+    QCOMPARE(openings, 0);
+    for (auto* button : toolbar->findChildren<QPushButton*>()) {
+        const auto pos = button->rect().center();
+        QEnterEvent enter(pos, button->mapTo(&window, pos), button->mapToGlobal(pos));
+        QApplication::sendEvent(button, &enter);
+        // QPushButton checks the hit region on mouse movement after entry.
+        QMouseEvent move(QEvent::MouseMove, pos, button->mapToGlobal(pos),
+                         Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(button, &move);
+        if (button == home) saveHeader("-hover.png");
+        QCOMPARE(barColor(), rail->palette().color(QPalette::Window));
+        QTest::mousePress(button, Qt::LeftButton);
+        if (button == home) saveHeader("-press.png");
+        QCOMPARE(barColor(), rail->palette().color(QPalette::Window));
+        QTest::mouseRelease(button, Qt::LeftButton);
+        QEvent leave(QEvent::Leave);
+        QApplication::sendEvent(button, &leave);
+    }
+    QCOMPARE(openings, 4);
+}
+
 void MainWindowLayoutTest::connectorImageUsesImPreview() {
     const auto fixture = qEnvironmentVariable("MAICHAT_CONNECTOR_TEST_FIXTURE");
     if (fixture.isEmpty()) QSKIP("Requires an isolated connector fixture");
@@ -9352,7 +9423,7 @@ void MainWindowLayoutTest::tencentRecallOnlyAfterAcknowledgement() {
     if (!capture.isEmpty()) QVERIFY(window.grab().save(capture + "-result.png"));
 }
 
-void MainWindowLayoutTest::copiesOriginalMarkdownFromMessageContextMenu() {
+void MainWindowLayoutTest::messageMenuCopiesRenderedTextWithoutDuplicateTips() {
     auto client = std::make_unique<FakeRemoteIMClient>();
     RemoteIMApplication app(QStringLiteral("desktop-user"), std::move(client));
     app.addContact(QStringLiteral("phone-user"), QStringLiteral("iPhone"));
@@ -9366,17 +9437,44 @@ void MainWindowLayoutTest::copiesOriginalMarkdownFromMessageContextMenu() {
 
     MainWindow window(app);
     auto* markdownView = window.findChild<MarkdownLabel*>(QStringLiteral("messageMarkdownView"));
-    auto* copyOriginalAction = window.findChild<QAction*>(QStringLiteral("copyOriginalDataAction"));
-    QVERIFY(markdownView != nullptr);
-    QVERIFY(copyOriginalAction != nullptr);
-    QCOMPARE(copyOriginalAction->text(), QStringLiteral("复制原始数据"));
-    QVERIFY(!markdownView->plainText().contains(QStringLiteral("# 原始标题")));
-    QVERIFY(!markdownView->plainText().contains(QStringLiteral("**加粗**")));
+    QVERIFY(markdownView);
+    window.resize(920, 620);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    const auto rendered = markdownView->plainText();
+    QVERIFY(rendered.contains(QStringLiteral("加粗")));
+    QVERIFY(!rendered.contains(QStringLiteral("**加粗**")));
 
-    QApplication::clipboard()->setText(QStringLiteral("旧剪贴板内容"));
-    copyOriginalAction->trigger();
-
-    QCOMPARE(QApplication::clipboard()->text(), markdown);
+    QStringList names;
+    QStringList duplicateTips;
+    QTimer::singleShot(60, &window, [&] {
+        auto* popup = QApplication::activePopupWidget();
+        if (!popup) return;
+        QToolButton* copy = nullptr;
+        for (auto* button : popup->findChildren<QToolButton*>()) {
+            names << button->text();
+            if (button->text() == QStringLiteral("复制")) copy = button;
+            const auto pos = button->rect().center();
+            QHelpEvent hover(QEvent::ToolTip, pos, button->mapToGlobal(pos));
+            QApplication::sendEvent(button, &hover);
+            if (button->toolTip() == button->text() ||
+                (QToolTip::isVisible() && QToolTip::text() == button->text()))
+                duplicateTips << button->text();
+        }
+        const auto capture = qEnvironmentVariable("MAICHAT_MENU_CAPTURE");
+        if (!capture.isEmpty()) popup->grab().save(capture);
+        QToolTip::hideText();
+        if (copy) copy->click();
+        else popup->close();
+    });
+    const auto pos = QPoint(8, 8);
+    QContextMenuEvent menu(QContextMenuEvent::Mouse, pos, markdownView->mapToGlobal(pos));
+    QApplication::sendEvent(markdownView, &menu);
+    QCOMPARE(QApplication::clipboard()->text(), rendered);
+    QVERIFY2(duplicateTips.isEmpty(), qPrintable(duplicateTips.join(", ")));
+    QCOMPARE(names, QStringList({QStringLiteral("引用"), QStringLiteral("转发"),
+                                 QStringLiteral("复制"), QStringLiteral("全选")}));
+    QVERIFY(!window.findChild<QAction*>(QStringLiteral("copyOriginalDataAction")));
 }
 
 void MainWindowLayoutTest::addContactButtonRemainsVisibleWithoutSearch() {

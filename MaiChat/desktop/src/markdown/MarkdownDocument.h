@@ -159,8 +159,7 @@ public:
         return mBlocks;
     }
 
-    // **原文要留着。** IM 的右键菜单有一条「复制原始数据」，复制的是 Markdown 原文
-    // 而不是渲染结果——渲染是有损的，标题、代码围栏、链接目标都还原不回来。
+    // 保存原文，避免从排版结果反推标题、代码围栏和链接目标。
     const QString& source() const {
         return mSource;
     }

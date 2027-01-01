@@ -154,10 +154,9 @@ inline void applyStyle(ActionPopup& menu) {
 }
 
 // Borrow the renderer's actions; never change its enabled state or callbacks.
-inline void presentMarkdownMenu(ActionPopup& menu, QAction& copy, QAction& selectAll, QAction* copySource, QAction* reply) {
+inline void presentMarkdownMenu(ActionPopup& menu, QAction& copy, QAction& selectAll, QAction* reply) {
     copy.setIcon(icon(Icon::Copy));
     selectAll.setIcon(icon(Icon::SelectAll));
-    if (copySource != nullptr) copySource->setIcon(icon(Icon::Copy));
     if (reply != nullptr) reply->setIcon(icon(Icon::Quote));
     applyStyle(menu);
 }

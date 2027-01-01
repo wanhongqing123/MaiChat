@@ -22,7 +22,6 @@ struct Callbacks {
     std::function<void()> forward;
         std::function<void()> recall;
     std::function<void()> copy;
-    std::function<void()> copySource;
     std::function<void()> copyLink;
     std::function<void()> preview;
     std::function<void()> save;

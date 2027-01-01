@@ -93,9 +93,6 @@ protected:
         auto callbacks = messageActions;
         callbacks.isCurrent = valid;
         callbacks.copy = [this] { QApplication::clipboard()->setText(hasSelectedText() ? selectedText() : text()); };
-        // This is a prepared field slice, potentially normalized or decoded
-        // from invalid UTF-8. Do not mislabel it as original backend bytes.
-        callbacks.copySource = {};
         callbacks.selectAll = [this] { setSelection(0, text().size()); };
         ConversationMessageActions::populate(popup, this, callbacks);
         popup.exec(event->globalPos());

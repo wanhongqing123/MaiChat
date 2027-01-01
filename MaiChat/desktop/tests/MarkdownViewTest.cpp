@@ -987,6 +987,7 @@ void MarkdownViewTest::localFileReferenceMenuRejectsRestoredPageCommands() {
                 const QString actionName = iteration == 0 ? QStringLiteral("messageCopyFilePathAction")
                                                           : QStringLiteral("messageCopyFileReferenceAction");
                 for (auto* button : popup->findChildren<QToolButton*>()) {
+                    QVERIFY(button->text() != QStringLiteral("复制原始数据"));
                     if (!button->defaultAction() || button->defaultAction()->objectName() != actionName) continue;
                     sawAction = true;
                     if (iteration == 2) {

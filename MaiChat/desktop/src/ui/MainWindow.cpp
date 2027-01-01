@@ -1869,8 +1869,11 @@ void MainWindow::updateWindowChromeBackground(bool active) {
   const char *color =
       active ? kActiveWindowChromeBackground : kInactiveWindowChromeBackground;
   if (windowTopInset_) setSolidWindowBackground(windowTopInset_, color);
-  if (navRail_ != nullptr)
+  if (navRail_ != nullptr) {
     setSolidWindowBackground(navRail_, color);
+    if (connectorPage_)
+      connectorPage_->setToolbarBackground(navRail_->palette().color(QPalette::Window));
+  }
   if (windowBoundaryOutline_)
     static_cast<WindowBoundaryOutline*>(windowBoundaryOutline_)->setActive(active);
 #else
@@ -4081,6 +4084,8 @@ void MainWindow::bindSignals() {
         wireRemoteAgentPanel(panel);
         return panel;
       };
+      // The page is created lazily, possibly after the window was activated.
+      connectorPage_->setToolbarBackground(navRail_->palette().color(QPalette::Window));
       connectorPage_->setSessionSync(sessionSync_);
       contentStack_->addWidget(connectorPage_);
     }

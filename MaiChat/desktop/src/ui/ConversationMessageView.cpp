@@ -191,12 +191,6 @@ public:
                     MessageContextMenu::applyStyle(popup);
                     popup.exec(position);
                 });
-
-        resetOriginalAction();
-    }
-    void setInteractionGuard(std::function<bool()> current) override {
-        MarkdownLabel::setInteractionGuard(std::move(current));
-        resetOriginalAction();
     }
     void setTimestamp(const QString& timestamp) {
         setProperty("messageTimestamp", timestamp);
@@ -247,7 +241,6 @@ protected:
             else
                 QApplication::clipboard()->setText(plainText());
         };
-        actions.copySource = [this] { QApplication::clipboard()->setText(markdown()); };
         if (!anchor.isEmpty()) actions.copyLink = [anchor] { QApplication::clipboard()->setText(anchor); };
         actions.selectAll = [this] { selectAll(); };
         ConversationMessageActions::populate(popup, this, actions);
@@ -281,20 +274,6 @@ private:
         add(QStringLiteral("复制文件路径"), "messageCopyFilePathAction", reference.path);
     }
 
-    void resetOriginalAction() {
-        if (copyOriginalDataAction_) {
-            copyOriginalDataAction_->setEnabled(false);
-            copyOriginalDataAction_->setObjectName(QStringLiteral("expiredCopyOriginalDataAction"));
-            copyOriginalDataAction_->deleteLater();
-        }
-        copyOriginalDataAction_ = new QAction(QStringLiteral("复制原始数据"), this);
-        copyOriginalDataAction_->setObjectName(QStringLiteral("copyOriginalDataAction"));
-        const auto current = interactionGuardSnapshot();
-        connect(copyOriginalDataAction_, &QAction::triggered, this, [this, current] {
-            if (current()) QApplication::clipboard()->setText(markdown());
-        });
-    }
-    QAction* copyOriginalDataAction_ = nullptr;
     std::function<void()> replyHandler_;
     std::function<void()> forwardHandler_;
     std::function<void()> recallHandler_;

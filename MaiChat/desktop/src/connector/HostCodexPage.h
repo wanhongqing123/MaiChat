@@ -26,6 +26,7 @@ class HostCodexPage final : public QWidget {
     explicit HostCodexPage(const QString& account, QWidget* parent = nullptr,
                            ConversationMessageView::HostBinder localHost = {});
     ~HostCodexPage() override;
+    void setToolbarBackground(const QColor& color);
     void setToolService(std::shared_ptr<MaiSharedToolService> service, std::function<bool()> current,
                         std::function<QString(const QString&)> groupName);
     void setSessionSync(DesktopSessionSyncCoordinator* sync);

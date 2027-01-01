@@ -45,6 +45,7 @@
 #include <QSignalSpy>
 #include "ui/ConversationMessageActions.h"
 #include "widgets/ActionPopup.h"
+#include <QToolButton>
 
 class OwnedFileUrlReceiver final : public QObject {
     Q_OBJECT
@@ -874,7 +875,6 @@ void ConversationMessageViewTest::rebindExpiresOldActionsAndCopies() {
     auto* body = row.findChild<MarkdownLabel*>();
     body->selectAll();
     const QString selection = body->selectedText();
-    const QPointer<QAction> oldRaw = row.findChild<QAction*>(QStringLiteral("copyOriginalDataAction"));
     const auto oldLease = row.actionLease();
     ActionPopup oldMenu(&row);
     ConversationMessageActions::Callbacks oldCallbacks;
@@ -915,14 +915,7 @@ void ConversationMessageViewTest::rebindExpiresOldActionsAndCopies() {
     oldReply->trigger();
     QCOMPARE(oldReplies, 0);
     QCOMPARE(newReplies, 0);
-    if (oldRaw) oldRaw->trigger();
     QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("owned sentinel"));
-    auto* raw = row.findChild<QAction*>(QStringLiteral("copyOriginalDataAction"));
-    QVERIFY(raw);
-    QVERIFY(raw != oldRaw.data());
-    raw->trigger();
-    QCOMPARE(QApplication::clipboard()->text(), textPresentation().message.text);
-    QApplication::clipboard()->setText(QStringLiteral("owned sentinel"));
     release.release();
     QTRY_VERIFY(row.findChildren<QFutureWatcherBase*>().isEmpty());
     QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("owned sentinel"));
@@ -1111,11 +1104,7 @@ void ConversationMessageViewTest::retainedOwnerCannotInvokeActionsForAnOldSource
     ConversationMessageView::Actions actions;
     sourceGuard(actions, [&] { return current; });
     ConversationMessageView row(value, actions);
-    auto* original = row.findChild<QAction*>(QStringLiteral("copyOriginalDataAction"));
-    QVERIFY(original);
     QApplication::clipboard()->setText(QStringLiteral("owned sentinel"));
-    original->trigger();
-    QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("owned sentinel"));
     auto* body = row.findChild<MarkdownLabel*>();
     QVERIFY(body);
     current = true;
@@ -1268,10 +1257,6 @@ void ConversationMessageViewTest::textKeepsItsIdentityRawSourceAndInlineTime() {
     row.updateText(updated);
     QCOMPARE(row.findChild<MarkdownLabel*>(QStringLiteral("messageMarkdownView")), body);
     QCOMPARE(body->markdown(), updated);
-    auto* original = body->findChild<QAction*>(QStringLiteral("copyOriginalDataAction"));
-    QVERIFY(original);
-    original->trigger();
-    QCOMPARE(QApplication::clipboard()->text(), updated);
     row.setAvailableWidth(340);
     QVERIFY(bubble->maximumWidth() <= 340);
 }
@@ -1846,7 +1831,6 @@ void ConversationMessageViewTest::menuOrderAndOwnerLifetimeAreShared() {
     callbacks.isCurrent = [] { return true; };
     callbacks.forward = [] {};
     callbacks.copy = [] {};
-    callbacks.copySource = [] {};
     callbacks.copyLink = [] {};
     callbacks.selectAll = [] {};
     ConversationMessageActions::populate(popup, owner, callbacks);
@@ -1854,8 +1838,16 @@ void ConversationMessageViewTest::menuOrderAndOwnerLifetimeAreShared() {
     QStringList names;
     for (const auto* action : actions) names.append(action->objectName());
     QCOMPARE(names, QStringList({"messageReplyAction", "messageForwardAction", "messageCopyAction",
-                                 "copyOriginalDataAction", "messageCopyLinkAction", "messageSelectAllAction"}));
+                                 "messageCopyLinkAction", "messageSelectAllAction"}));
     QVERIFY(!actions.first()->icon().isNull());
+    // Updating a default action makes Qt reapply its tooltip to the button.
+    auto* button = popup.findChild<QToolButton*>();
+    QVERIFY(button && button->defaultAction() == actions.first());
+    QVERIFY(button->toolTip().isEmpty());
+    actions.first()->setToolTip(QStringLiteral("Keep a distinct hint"));
+    QCOMPARE(button->toolTip(), QStringLiteral("Keep a distinct hint"));
+    actions.first()->setToolTip({});
+    QVERIFY(button->toolTip().isEmpty());
     actions.first()->trigger();
     QCOMPARE(replies, 1);
     delete owner;

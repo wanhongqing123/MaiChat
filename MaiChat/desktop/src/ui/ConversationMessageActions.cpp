@@ -84,13 +84,11 @@ void ConversationMessageActions::populate(ActionPopup& popup, QWidget* owner, co
         actions.reply);
     add(QStringLiteral("转发"), icon(Icon::Forward), "messageForwardAction", actions.forward);
     add(QStringLiteral("撤回"), icon(Icon::Recall), "messageRecallAction", actions.recall);
-    if ((actions.reply || actions.forward) && (actions.copy || actions.copySource || actions.copyLink ||
+    if ((actions.reply || actions.forward) && (actions.copy || actions.copyLink ||
                                                actions.preview || actions.save || actions.selectAll))
         popup.addSeparator();
     add(QStringLiteral("复制"), MessageContextMenu::icon(MessageContextMenu::Icon::Copy), "messageCopyAction",
         actions.copy);
-    add(QStringLiteral("复制原始数据"), MessageContextMenu::icon(MessageContextMenu::Icon::Copy),
-        "copyOriginalDataAction", actions.copySource);
     add(QStringLiteral("复制链接"), icon(Icon::Link), "messageCopyLinkAction", actions.copyLink);
     add(QStringLiteral("预览"), icon(Icon::Preview), "messagePreviewAction", actions.preview);
     if (actions.save) {

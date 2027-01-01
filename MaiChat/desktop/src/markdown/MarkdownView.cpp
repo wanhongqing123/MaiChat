@@ -1010,8 +1010,8 @@ void MarkdownView::showContextMenuAt(const QPoint& position, const QPoint& globa
     const auto reference = item != nullptr ? item->layout.fileReferenceAt(local)
                                             : std::optional<MarkdownFileReference>();
     // Streaming or switching a page can replace the clicked item while the
-    // popup waits. Retain its source, never its borrowed item pointer, for copy.
-    const QString source = item != nullptr ? item->source : QString();
+    // popup waits. Only file-reference actions need a source snapshot.
+    const QString source = reference ? item->source : QString();
     const ReplyAction replyHandler = item != nullptr && runtime_->replyResolver
                                          ? runtime_->replyResolver(item->id) : ReplyAction{};
     QAction* reply = nullptr;
@@ -1021,12 +1021,6 @@ void MarkdownView::showContextMenuAt(const QPoint& position, const QPoint& globa
     }
     QAction* copy = menu.addAction(QStringLiteral("复制"));
     copy->setEnabled(!selectedText().isEmpty());
-    QAction* copySource = nullptr;
-    if (!source.isEmpty()) {
-        // 渲染是有损的：标题、代码围栏、链接目标都还原不回来，
-        // 所以「复制原始数据」复制的是 Markdown 原文。IM 那边一直有这一条。
-        copySource = menu.addAction(QStringLiteral("复制原始数据"));
-    }
     QAction* copyReference = nullptr;
     QAction* copyPath = nullptr;
     if (reference) {
@@ -1040,7 +1034,7 @@ void MarkdownView::showContextMenuAt(const QPoint& position, const QPoint& globa
     menu.addSeparator();
     QAction* all = menu.addAction(QStringLiteral("全选"));
     if (runtime_->contextMenuPresentation) {
-        runtime_->contextMenuPresentation(menu, *copy, *all, copySource, reply);
+        runtime_->contextMenuPresentation(menu, *copy, *all, reply);
     }
 
     const QPointer<MarkdownView> guard(this);
@@ -1057,8 +1051,6 @@ void MarkdownView::showContextMenuAt(const QPoint& position, const QPoint& globa
         copySelection();
     } else if (chosen == all) {
         selectAll();
-    } else if (chosen == copySource) {
-        QApplication::clipboard()->setText(source);
     } else if (chosen == copyReference) {
         QApplication::clipboard()->setText(reference->reference);
     } else if (chosen == copyPath) {

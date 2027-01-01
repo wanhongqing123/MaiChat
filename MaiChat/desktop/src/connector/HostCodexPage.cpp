@@ -129,7 +129,7 @@ struct ProviderCard {
     QLabel* logo;
     QPushButton* menu;
     QPushButton* action;
-    QLabel* dot;
+    QPushButton* dot;
 
     void showConnection(Mark provider, bool connected) const {
         if (!logo->pixmap().isNull() && logo->property("online").toBool() == connected) return;
@@ -139,10 +139,12 @@ struct ProviderCard {
         action->style()->unpolish(action);
         action->style()->polish(action);
         logo->setPixmap(connectorMark(provider, UiZoom::s(84), connected ? Badge::Check : Badge::None));
-        dot->setPixmap(connectorMark(provider, UiZoom::s(24), connected ? Badge::Online : Badge::Offline));
+        dot->setIcon(QIcon(connectorMark(provider, UiZoom::s(24), connected ? Badge::Online : Badge::Offline)));
         const auto state = connected ? QObject::tr("已连接") : QObject::tr("未连接");
         logo->setAccessibleDescription(state);
         logo->setToolTip(logo->accessibleName() + " · " + state);
+        dot->setToolTip(logo->toolTip());
+        dot->setAccessibleDescription(state);
     }
 };
 
@@ -186,7 +188,7 @@ ProviderCard providerCard(QWidget* parent, const QString& name, const QString& p
         overlay->addWidget(menu, 0, Qt::AlignRight);
         grid->addLayout(overlay, 0, 0, Qt::AlignTop | Qt::AlignRight);
     }
-    return {frame, logo, menu, action, new QLabel(frame)};
+    return {frame, logo, menu, action, new QPushButton(frame)};
 }
 
 // Both the Creator and connector tabs send the same request. Validate the
@@ -294,6 +296,14 @@ private:
 HostCodexPage::~HostCodexPage() {
     setSessionSync(nullptr);
     delete tools_;
+}
+
+void HostCodexPage::setToolbarBackground(const QColor& color) {
+    auto* bar = tree_->connectorToolbar();
+    auto palette = bar->palette();
+    palette.setColor(QPalette::Window, color);
+    bar->setPalette(palette);
+    bar->setAutoFillBackground(true);
 }
 
 void HostCodexPage::setToolService(std::shared_ptr<MaiSharedToolService> service, std::function<bool()> current,
@@ -506,29 +516,33 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent,
     // their subscriptions, views and drafts until explicitly disconnected.
     auto* bar = tree_->connectorToolbar();
     auto* header = new QHBoxLayout(bar);
-    header->setContentsMargins(0, 0, 0, 0);
+    // Empty space belongs to the toolbar. Only the four glyphs open management,
+    // so hovering a gap cannot highlight the row or show a provider tooltip.
+    header->setContentsMargins(UiZoom::s(12), 0, UiZoom::s(10), 0);
+    header->setSpacing(UiZoom::s(4));
     auto* home = new QPushButton(bar);
     home->setObjectName("connectorHome");
+    home->setIcon(QIcon(connectorMark(Mark::Plug, UiZoom::s(24))));
     home->setAccessibleName(tr("管理连接"));
     home->setToolTip(home->accessibleName());
-    home->setCursor(Qt::PointingHandCursor);
-    home->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    home->setProperty("connectorAction", true);
-    header->addWidget(home);
-    auto* icons = new QHBoxLayout(home);
-    icons->setContentsMargins(UiZoom::s(18), 0, UiZoom::s(18), 0);
-    icons->setSpacing(UiZoom::s(12));
-    auto* plug = new QLabel(home);
-    plug->setPixmap(connectorMark(Mark::Plug, UiZoom::s(24)));
-    icons->addWidget(plug);
-    icons->addStretch();
-    icons->addWidget(codexCard.dot);
-    icons->addWidget(googleCard.dot);
-    auto* arrow = new QLabel(QStringLiteral("›"), home);
+    auto* arrow = new QPushButton(QStringLiteral("›"), bar);
+    arrow->setObjectName("connectorHomeArrow");
+    arrow->setAccessibleName(home->accessibleName());
+    arrow->setToolTip(home->accessibleName());
     UiZoom::setStyle(arrow, "font-size:24px;color:#87919b;");
-    icons->addWidget(arrow);
-    for (auto* icon : {plug, codexCard.dot, googleCard.dot, arrow})
-        icon->setAttribute(Qt::WA_TransparentForMouseEvents);
+    codexCard.dot->setAccessibleName(tr("管理 Codex 连接"));
+    googleCard.dot->setAccessibleName(tr("管理 Google Antigravity 连接"));
+    for (auto* button : {home, codexCard.dot, googleCard.dot, arrow}) {
+        button->setCursor(Qt::PointingHandCursor);
+        button->setFixedSize(UiZoom::s(32), UiZoom::s(32));
+        button->setIconSize(QSize(UiZoom::s(24), UiZoom::s(24)));
+        button->setProperty("connectorAction", true);
+        // Keep one keyboard stop for the shared command, without sticky mouse focus.
+        button->setFocusPolicy(button == home ? Qt::TabFocus : Qt::NoFocus);
+        header->addWidget(button);
+        if (button == home) header->addStretch();
+        else connect(button, &QPushButton::clicked, home, &QPushButton::click);
+    }
     auto* codexPlus = tree_->addConnectorGroup("host-codex", "Codex", QIcon(connectorMark(Mark::Codex, UiZoom::s(24))));
     auto* googlePlus = tree_->addConnectorGroup("host-antigravity", "Google Antigravity", QIcon(connectorMark(Mark::Google, UiZoom::s(24))));
     codexPlus->setObjectName("connectorAddCodex");

@@ -361,7 +361,7 @@ void MarkdownLabelTest::plainTextDropsMarkup() {
     QVERIFY(!label.plainText().contains(QStringLiteral("# 标题")));
     QVERIFY(!label.plainText().contains(QStringLiteral("**")));
     QVERIFY(label.plainText().contains(QStringLiteral("加粗")));
-    // 原文要原样留着：「复制原始数据」复制的是它。
+    // 排版不应改写消息原文。
     QCOMPARE(label.markdown(), QStringLiteral("# 标题\n\n**加粗**与 `代码`"));
 }
 

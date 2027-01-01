@@ -60,13 +60,19 @@ public:
         auto* button = new QToolButton(this);
         button->setDefaultAction(action);
         button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        // Qt copies the action title into the tooltip on every action change.
+        // Keep distinct help text and leave the shared action itself untouched.
+        const auto clearDuplicateTip = [button] {
+            if (button->toolTip() == button->text()) button->setToolTip({});
+        };
+        clearDuplicateTip();
+        connect(action, &QAction::changed, button, clearDuplicateTip);
         button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
         button->setObjectName(QStringLiteral("messageActionPopupItem"));
         button->installEventFilter(this);
         layout_->addWidget(button);
         buttons_.append(button);
-        // QToolButton triggers the borrowed QAction once, preserving existing
-        // action connections (notably IM's original-Markdown copy action).
+        // QToolButton triggers the borrowed QAction once. Only record the choice here.
         const QPointer<QAction> borrowed(action);
         connect(action, &QObject::destroyed, button, [button] { button->setEnabled(false); });
         connect(button, &QToolButton::clicked, this, [this, borrowed] {
