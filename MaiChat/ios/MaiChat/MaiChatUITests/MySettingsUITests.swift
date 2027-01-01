@@ -505,26 +505,30 @@ final class MySettingsUITests: XCTestCase {
         else { return XCTFail("需要正文真实文字像素作为对齐基准") }
         XCTAssertEqual(incoming.frame.minX, textX, accuracy: 1.5,
                        "接收缩略图边沿应与正文文字共用边距")
-        // 发送图片旁有独立日期，保持其原排布；不能把日期占宽误判成缩略图偏移。
-        XCTAssertGreaterThanOrEqual(outgoing.frame.minX, app.frame.minX)
-        XCTAssertLessThan(outgoing.frame.maxX, app.frame.maxX)
+        // The date may grow across days, but the outgoing image must always
+        // end at the same 12-point timeline inset as a sent text bubble.
+        let timestamp = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH %@", "image-time-"))
+            .firstMatch
+        XCTAssertTrue(timestamp.waitForExistence(timeout: 3))
+        XCTAssertLessThan(timestamp.frame.maxX, outgoing.frame.minX)
+        XCTAssertEqual(outgoing.frame.maxX, app.scrollViews["im-message-timeline"].frame.maxX - 12, accuracy: 1)
         XCTAssertEqual(incoming.frame.width, outgoing.frame.width, accuracy: 0.1)
         XCTAssertEqual(incoming.frame.height, outgoing.frame.height, accuracy: 0.1)
-        for index in 0..<2 {
-            let source = incoming.frame
-            incoming.tap()
+        for (index, thumbnail) in [incoming, outgoing, incoming].enumerated() {
+            let source = thumbnail.frame
+            thumbnail.tap()
             let preview = app.images["remote-im-image-preview"]
             XCTAssertTrue(preview.waitForExistence(timeout: 5))
             capture(app, "im-media-aligned-preview-\(index)")
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.93)).tap()
             let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: preview)
             XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed)
-            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: incoming)
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: thumbnail)
             XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
-            XCTAssertEqual(incoming.frame.minX, source.minX, accuracy: 1)
-            XCTAssertEqual(incoming.frame.minY, source.minY, accuracy: 1)
-            XCTAssertEqual(incoming.frame.width, source.width, accuracy: 0.1)
-            XCTAssertEqual(incoming.frame.height, source.height, accuracy: 0.1)
+            XCTAssertEqual(thumbnail.frame.minX, source.minX, accuracy: 1)
+            XCTAssertEqual(thumbnail.frame.minY, source.minY, accuracy: 1)
+            XCTAssertEqual(thumbnail.frame.width, source.width, accuracy: 0.1)
+            XCTAssertEqual(thumbnail.frame.height, source.height, accuracy: 0.1)
         }
         capture(app, "im-media-preview-returned-to-aligned-thumbnail")
     }

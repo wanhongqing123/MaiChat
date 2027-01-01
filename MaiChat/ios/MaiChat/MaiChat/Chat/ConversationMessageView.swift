@@ -122,15 +122,17 @@ struct ConversationMessageView: View {
         if case .permission(let permission) = value.content { return permission }
         return value.permission
     }
-    // 收发语音的时间统一放在气泡外左侧，播放按钮保留完整的点击范围。
     private var isVoice: Bool { media?.kind == .audio }
-    @ViewBuilder private var voiceTime: some View {
-        if isVoice, let timestamp = value.timestamp, !timestamp.isEmpty {
+    private var isOutgoingImage: Bool { value.outgoing && media?.kind == .image }
+    // 发送图片与语音共用左侧时间，让日期向左延伸，不挤动缩略图或改变预览锚点。
+    private var timePrecedesBubble: Bool { isVoice || isOutgoingImage }
+    @ViewBuilder private var leadingTime: some View {
+        if timePrecedesBubble, let timestamp = value.timestamp, !timestamp.isEmpty {
             Text(verbatim: timestamp)
                 .font(ChatTypography.metadata)
                 .foregroundStyle(RemoteIMStyle.textSecondary)
                 .lineLimit(1).minimumScaleFactor(0.75)
-                .accessibilityIdentifier("voice-time-" + value.id)
+                .accessibilityIdentifier((isVoice ? "voice-time-" : "image-time-") + value.id)
         }
     }
 
@@ -147,8 +149,8 @@ struct ConversationMessageView: View {
         MessageBubbleLayout(isOutgoing: value.outgoing, showsHeader: false) { EmptyView() }
         metadata: { EmptyView() } content: {
             HStack(alignment: isVoice ? .center : .bottom, spacing: 10) {
-                voiceTime
-                VStack(alignment: .leading, spacing: 8) {
+                leadingTime
+                VStack(alignment: isOutgoingImage ? .trailing : .leading, spacing: 8) {
                     if let quote = value.quote {
                         Button {
                             if actions.isCurrent() { actions.openQuote?(quote.targetID) }
@@ -168,7 +170,7 @@ struct ConversationMessageView: View {
                     if case .permission = value.content { content }
                     // Tool records already carry execution time and outcome.
                     // Keep the message clock on adjoining text and media only.
-                    else if isVoice || tool != nil || inlineTime { content }
+                    else if timePrecedesBubble || tool != nil || inlineTime { content }
                     else { MarkdownTrailingDate(timestamp: value.timestamp) { content } }
                     if let permission = value.permission { permissionView(permission) }
                     ForEach(actions.additional) { action in
