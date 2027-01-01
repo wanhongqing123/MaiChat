@@ -2312,11 +2312,11 @@ struct AIMessageRow: View, Equatable {
             actions.copyAll = { if current() { RemoteIMClipboard.writeText(fragment.value.originalText) } }
             actions.copyRaw = { if current() { RemoteIMClipboard.writeText(fragment.value.originalText) } }
         }
-        actions.showMenu = { frame in
+        actions.showMenu = { _ in
             guard current() else { return }
             var menu = rowActions(fragment, owner: owner)
             menu.showMenu = nil
-            presentMenu?(ConversationMenuRequest(value: fragment.value, actions: menu, frame: frame))
+            presentMenu?(ConversationMenuRequest(value: fragment.value, actions: menu))
         }
         actions.previewImage = { size, snapshot, image, sourceID in
             guard current(), case .media(let media) = fragment.value.content, let image else { return }

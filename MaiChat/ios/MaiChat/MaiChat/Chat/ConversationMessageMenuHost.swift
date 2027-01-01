@@ -15,7 +15,6 @@ struct ConversationMenuRequest: Identifiable {
     let id = UUID()  // popup lifecycle only, never an SDK/Core source identity
     let value: ConversationMessagePresentation
     let actions: ConversationMessageActions
-    let frame: CGRect
 }
 
 struct ConversationMessageMenuHost: ViewModifier {
@@ -34,9 +33,9 @@ struct ConversationMessageMenuHost: ViewModifier {
     func body(content: Content) -> some View {
         content
             .coordinateSpace(name: RemoteIMImagePreviewLayout.coordinateSpaceName)
-            .overlay {
+            .messageActionOverlay(for: request?.actions.bindingID) { rect in
                 if let request {
-                    MessageActionDialog(sourceFrame: request.frame,
+                    MessageActionDialog(sourceFrame: rect,
                         dismiss: { self.request = nil },
                         reply: request.actions.reply.map { callback in guarded(request) { callback() } },
                         selectCopy: request.actions.select.map { callback in guarded(request) { callback() } },
@@ -44,8 +43,9 @@ struct ConversationMessageMenuHost: ViewModifier {
                         copyAll: request.actions.copyAll.map { callback in guarded(request) { callback() } },
                         canReport: false, report: nil,
                         copyRaw: request.actions.copyRaw.map { callback in guarded(request) { callback() } })
-                    .zIndex(60)
                 }
+            }
+            .overlay {
                 if let preparing {
                     ZStack {
                         Color.clear.contentShape(Rectangle()).onTapGesture { self.preparing = nil }

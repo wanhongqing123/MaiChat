@@ -1542,9 +1542,9 @@ private struct GroupChatDetailView: View {
                 }
             },
             row: { message in
-                GroupChatMessageRow(message: message, senderName: appState.profile(for: message.fromUserID).displayName) { frame in
+                GroupChatMessageRow(message: message, senderName: appState.profile(for: message.fromUserID).displayName) { bindingID in
                     composerFocused = false
-                    actionTarget = PresentedMessageActions(message: message, sourceFrame: frame)
+                    actionTarget = PresentedMessageActions(message: message, bindingID: bindingID)
                 }
             },
             footer: { EmptyView() },
@@ -1559,9 +1559,9 @@ private struct GroupChatDetailView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) { composer }
         .background(RemoteIMStyle.panelBackground, ignoresSafeAreaEdges: [])
         .coordinateSpace(name: RemoteIMImagePreviewLayout.coordinateSpaceName)
-        .overlay {
+        .messageActionOverlay(for: actionTarget?.bindingID) { rect in
             if let target = actionTarget, let message = rows.first(where: { $0.id == target.id }) {
-                MessageActionDialog(sourceFrame: target.sourceFrame, dismiss: { actionTarget = nil },
+                MessageActionDialog(sourceFrame: rect, dismiss: { actionTarget = nil },
                     reply: nil, selectCopy: nil, forward: nil,
                     copyAll: {
                         RemoteIMClipboard.writeText(RemoteIMMessageCopyPolicy.selectionText(for: message))
@@ -1702,7 +1702,7 @@ private struct GroupChatMessageRow: View {
     @State private var preview: URL?
     let message: RemoteIMMessage
     let senderName: String
-    let showMenu: (CGRect) -> Void
+    let showMenu: (String) -> Void
 
     var body: some View {
         // 群聊沿用纯文本选择、成员名与发送状态。气泡边距和正文由通用渲染器排版。
@@ -2164,7 +2164,7 @@ final class RemoteIMImagePresentationController: UIViewController {
 
 private struct PresentedMessageActions: Identifiable {
     let message: RemoteIMMessage
-    let sourceFrame: CGRect
+    let bindingID: String
 
     var id: UUID { message.id }
 }
@@ -2490,9 +2490,9 @@ struct StudioIMDetail<Header: View>: View {
                             image = PresentedRemoteIMImage(item: item, imageSize: size, sourceSnapshot: source,
                                 thumbnailImage: thumbnail, sequence: MaiMediaSequence(selected: chosen,
                                     items: MaiConversationMedia.items(in: messages)))
-                        }, showMessageActions: { message, frame in
+                        }, showMessageActions: { message, bindingID in
                             dismissKeyboard()
-                            selected = PresentedMessageActions(message: message, sourceFrame: frame)
+                            selected = PresentedMessageActions(message: message, bindingID: bindingID)
                         },
                         replyToMessage: quote, openQuote: { _ in }, loadEarlierMessages: { loadEarlier() },
                         returnToLatestMessages: showLatest)
@@ -2525,9 +2525,9 @@ struct StudioIMDetail<Header: View>: View {
         .background { RemoteIMImagePresentationHost(presentation: $image, close: { image = nil }) }
         // Reuse IM geometry and callbacks. An owned workstation is not
         // a reportable friend and does not support message recall.
-        .overlay {
+        .messageActionOverlay(for: selected?.bindingID) { rect in
             if let selected, let current = messages.first(where: { $0.id == selected.id }) {
-                MessageActionDialog(sourceFrame: selected.sourceFrame,
+                MessageActionDialog(sourceFrame: rect,
                     dismiss: { self.selected = nil },
                     reply: { quote(current) },
                     selectCopy: { selecting = current.id; self.selected = nil },
@@ -2539,6 +2539,8 @@ struct StudioIMDetail<Header: View>: View {
                     }, canReport: false, report: nil)
                 .transition(.opacity)
             }
+        }
+        .overlay {
             if let forwarding {
                 ForwardMessageDialog(message: forwarding,
                     contacts: appState.chatState.contacts.filter { appState.acceptedFriendIMIDs.contains($0.userID) },
@@ -2595,11 +2597,11 @@ private struct ChatDetailView: View {
                     finishSelectingText: { selectingMessageID = nil },
                     dismissAttachmentPanel: { isAttachmentPanelPresented = false },
                     presentImagePreview: presentImagePreview,
-                    showMessageActions: { message, sourceFrame in
+                    showMessageActions: { message, bindingID in
                         dismissKeyboard()
                         messageActionTarget = PresentedMessageActions(
                             message: message,
-                            sourceFrame: sourceFrame
+                            bindingID: bindingID
                         )
                     },
                     replyToMessage: { message in
@@ -2656,14 +2658,35 @@ private struct ChatDetailView: View {
                     transcriptionPresentation: transcriptionPresentation
                 )
                 }
-            // 临时语音层不能参与聊天页的尺寸计算；作为同层 ZStack 子视图时，
-            // 它的最小高度曾撑大消息列表，并在收起后破坏原有滚动位置。
-            .overlay {
-            }
+            ConversationScreenshotQuickSend(bottomInset: 78, keepsSentFile: true,
+                send: { await appState.sendImageFile($0, to: contact.userID) },
+                report: { appState.errorMessage = $0 })
+                .id(contact.userID)
+                .zIndex(25)
 
+            if let forwardingMessage {
+                ForwardMessageDialog(
+                    message: forwardingMessage,
+                    contacts: appState.chatState.contacts.filter {
+                        appState.acceptedFriendIMIDs.contains($0.userID)
+                    },
+                    accountIDForIM: { appState.maiChatAccountId(forIMUserID: $0) },
+                    cancel: { self.forwardingMessage = nil },
+                    forward: { contact in
+                        self.forwardingMessage = nil
+                        Task {
+                            _ = await appState.forwardMessage(forwardingMessage, to: contact)
+                        }
+                    }
+                )
+                .transition(.opacity.combined(with: .scale(scale: 0.97)))
+                .zIndex(40)
+            }
+        }
+        .messageActionOverlay(for: messageActionTarget?.bindingID) { rect in
             if let messageActionTarget {
                 MessageActionDialog(
-                    sourceFrame: messageActionTarget.sourceFrame,
+                    sourceFrame: rect,
                     dismiss: { self.messageActionTarget = nil },
                     reply: {
                         self.messageActionTarget = nil
@@ -2696,32 +2719,6 @@ private struct ChatDetailView: View {
                         } : nil
                 )
                 .transition(.opacity)
-                .zIndex(30)
-            }
-
-            ConversationScreenshotQuickSend(bottomInset: 78, keepsSentFile: true,
-                send: { await appState.sendImageFile($0, to: contact.userID) },
-                report: { appState.errorMessage = $0 })
-                .id(contact.userID)
-                .zIndex(25)
-
-            if let forwardingMessage {
-                ForwardMessageDialog(
-                    message: forwardingMessage,
-                    contacts: appState.chatState.contacts.filter {
-                        appState.acceptedFriendIMIDs.contains($0.userID)
-                    },
-                    accountIDForIM: { appState.maiChatAccountId(forIMUserID: $0) },
-                    cancel: { self.forwardingMessage = nil },
-                    forward: { contact in
-                        self.forwardingMessage = nil
-                        Task {
-                            _ = await appState.forwardMessage(forwardingMessage, to: contact)
-                        }
-                    }
-                )
-                .transition(.opacity.combined(with: .scale(scale: 0.97)))
-                .zIndex(40)
             }
         }
         .coordinateSpace(name: RemoteIMImagePreviewLayout.coordinateSpaceName)
@@ -3225,7 +3222,7 @@ private struct IMConversationMessages: View, Equatable {
     let finishSelectingText: () -> Void
     let dismissAttachmentPanel: () -> Void
     let presentImagePreview: (RemoteIMImagePreviewItem, CGSize, WindowFrameSnapshot?, UIImage?) -> Void
-    let showMessageActions: (RemoteIMMessage, CGRect) -> Void
+    let showMessageActions: (RemoteIMMessage, String) -> Void
     let replyToMessage: (RemoteIMMessage) -> Void
     let openQuote: (RemoteIMQuote) -> Void
     let loadEarlierMessages: () async -> Void
@@ -3548,8 +3545,8 @@ private struct IMConversationMessages: View, Equatable {
             },
             isSelectingText: selectingMessageID == message.id,
             finishSelectingText: finishSelectingText,
-            showActions: { sourceFrame in
-                showMessageActions(message, sourceFrame)
+            showActions: { bindingID in
+                showMessageActions(message, bindingID)
             },
             reply: { replyToMessage(message) },
             openQuote: openQuote
@@ -3771,7 +3768,7 @@ private struct MessageBubbleView: View {
     let previewFile: () -> Void
     let isSelectingText: Bool
     let finishSelectingText: () -> Void
-    let showActions: (CGRect) -> Void
+    let showActions: (String) -> Void
     let reply: () -> Void
     let openQuote: (RemoteIMQuote) -> Void
     // Only old or incomplete deliveries need a read on expansion. Successful

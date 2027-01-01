@@ -729,6 +729,36 @@ final class MySettingsUITests: XCTestCase {
         }
     }
 
+    @MainActor func testMessageActionsFollowBubbleWhenKeyboardCloses() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--markdown-breaks-ui-test", "--markdown-copy-status-ui-test",
+                               "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        let peer = app.buttons["im-conversation-bars-peer-34"]
+        XCTAssertTrue(peer.waitForExistence(timeout: 15))
+        peer.tap()
+        let row = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "OWNED STATUS received")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        app.textViews["message-composer-text-view"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        let before = row.frame
+        row.press(forDuration: 0.65)
+        let quote = app.buttons["引用"].firstMatch
+        XCTAssertTrue(quote.waitForExistence(timeout: 3))
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
+                                               object: app.keyboards.firstMatch)
+        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 4), .completed)
+        // Compare against the live row, not the rectangle at touch-down.
+        XCTAssertGreaterThan(row.frame.midY - before.midY, 80)
+        XCTAssertLessThan(quote.frame.maxY, row.frame.minY)
+        XCTAssertLessThan(row.frame.minY - quote.frame.maxY, 50)
+        capture(app, "message-menu-after-keyboard")
+    }
+
     @MainActor func testImageMessageActionsStayBesideTheVisibleImage() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait

@@ -14,7 +14,7 @@ struct ConversationMessageActions {
     var bindingID: String
     var isCurrent: @MainActor () -> Bool
     var mediaOwnerID = ""
-    var showMenu: ((CGRect) -> Void)?
+    var showMenu: ((String) -> Void)?
     var reply: (() -> Void)?
     var select: (() -> Void)?
     var copyAll: (() -> Void)?
@@ -43,6 +43,56 @@ struct ConversationMessageActions {
     }
 }
 
+// Message menu anchors follow the pressed bubble through keyboard and timeline
+// layout changes. Only the active row publishes geometry, not every scroll tick.
+private struct ActiveMessageMenu: EnvironmentKey {
+    static let defaultValue: String? = nil
+}
+
+private extension EnvironmentValues {
+    var activeMessageMenu: String? {
+        get { self[ActiveMessageMenu.self] }
+        set { self[ActiveMessageMenu.self] = newValue }
+    }
+}
+
+private struct MessageMenuBounds: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+struct MessageMenuAnchor: ViewModifier {
+    let id: String
+    @Environment(\.activeMessageMenu) private var activeID
+
+    func body(content: Content) -> some View {
+        content.background {
+            if activeID == id {
+                Color.clear.anchorPreference(key: MessageMenuBounds.self, value: .bounds) { $0 }
+            }
+        }
+    }
+}
+
+extension View {
+    func messageActionOverlay<Menu: View>(for id: String?,
+        @ViewBuilder menu: @escaping (CGRect) -> Menu) -> some View {
+        environment(\.activeMessageMenu, id)
+            .overlayPreferenceValue(MessageMenuBounds.self) { anchor in
+                if id != nil, let anchor {
+                    GeometryReader { geometry in
+                        let rect = geometry[anchor]
+                        if rect.intersects(CGRect(origin: .zero, size: geometry.size)) {
+                            menu(rect)
+                        }
+                    }
+                }
+            }
+    }
+}
+
 struct ConversationMessageView: View {
     let value: ConversationMessagePresentation
     let actions: ConversationMessageActions
@@ -56,9 +106,6 @@ struct ConversationMessageView: View {
     var selectingText = false
     var finishSelecting: () -> Void = {}
     @State private var imageSourceID = UUID() // animation only, never a message/part identity
-    @State private var frame: CGRect = .zero
-    @State private var frameReader: (() -> CGRect)?
-    @State private var pressing = false
     @State private var selection = MessageTextSelectionController()
     @State private var permissionPending: String?
     @State private var permissionSent = false
@@ -163,15 +210,7 @@ struct ConversationMessageView: View {
                             in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 // Anchor actions to the bubble, excluding the full-width alignment
                 // frame, timestamp and optional retry control.
-                .background {
-                    GeometryReader { geometry in
-                        Color.clear.onAppear {
-                            frameReader = { geometry.frame(in: .named(RemoteIMImagePreviewLayout.coordinateSpaceName)) }
-                            frame = frameReader?() ?? .zero
-                        }.onDisappear { frameReader = nil }
-                        .onChange(of: pressing) { _ in frame = frameReader?() ?? frame }
-                    }
-                }
+                .modifier(MessageMenuAnchor(id: actions.bindingID))
                 if value.deliveryFailed || actions.deliveryUnconfirmed {
                     // Keep the small status glyph, but restore the full retry touch target.
                     Button { if actions.isCurrent() { actions.retry?() } } label: {
@@ -192,10 +231,10 @@ struct ConversationMessageView: View {
         .accessibilityIdentifier("conversation-message-" + value.id)
         .onLongPressGesture(minimumDuration: 0.42) {
             guard !selectingText, actions.isCurrent() else { return }
-            actions.showMenu?(frameReader?() ?? frame)
-        } onPressingChanged: { pressing = $0 }
+            actions.showMenu?(actions.bindingID)
+        }
         .accessibilityAction(named: "消息操作") {
-            if actions.isCurrent() { actions.showMenu?(frameReader?() ?? frame) }
+            if actions.isCurrent() { actions.showMenu?(actions.bindingID) }
         }
         .accessibilityAction(named: "引用回复") { if actions.isCurrent() { actions.reply?() } }
         .onChange(of: actions.bindingID) { _ in
