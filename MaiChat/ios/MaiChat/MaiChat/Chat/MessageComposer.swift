@@ -229,7 +229,6 @@ struct MessageComposer: View {
     @State private var meterTask: Task<Void, Never>?
     @StateObject private var realtimeSpeechRecognizer = RealtimeSpeechRecognizer()
     @State private var holdID: UUID?
-    @State private var convertingVoice = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var isPressingVoice = false
     @State private var isCancellingVoice = false
@@ -253,16 +252,8 @@ struct MessageComposer: View {
 
                 quoteBar
 
-                // A slow final result must never hold the full-screen gesture UI.
-                if finishing && (!sendsAudio || convertingVoice) {
-                    HStack {
-                        ProgressView().controlSize(.small)
-                        Text("正在转文字…").font(AppTypography.metadata)
-                        Spacer()
-                        Button("取消", action: cancelVoiceLongPress)
-                    }
-                    .accessibilityIdentifier("voice-transcription-pending")
-                }
+                // Recognition can finish after release. Keep the row at its
+                // resting height so the message list never shifts while waiting.
                 composerInputRow
             }
             .padding(.horizontal, 16)
@@ -657,7 +648,6 @@ struct MessageComposer: View {
             appState.showTransientError("未采集到声音，本次未发送")
             return
         }
-        convertingVoice = sendsVoiceDirectly && target == .edit
         finishing = true
         speechFinish = Task { @MainActor in
             guard holdID == id else { return }
@@ -745,8 +735,8 @@ struct MessageComposer: View {
                 return
             }
             guard holdID == id, voiceOwner == currentOwner() else { return }
-            // Release the progress control before handing the message off
-            // to the transport. A new gesture must not cancel a sent message.
+            // End this hold before handing the message to the transport.
+            // A new gesture must not cancel a sent message.
             let edit = shouldEdit || !self.text.isEmpty
             finishing = false
             speechFinish = nil
@@ -791,7 +781,6 @@ struct MessageComposer: View {
         speechFinish = nil
         meterTask?.cancel()
         meterTask = nil
-        convertingVoice = false
         transcriptionPresentation.reset()
         isPressingVoice = false
         isCancellingVoice = false
