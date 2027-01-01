@@ -350,6 +350,7 @@ private slots:
     void sendsTextToExplicitPeerWithoutChangingSelection();
     void sendsStructuredApprovalDecisionAndMarksSent();
     void sendsFileThroughClientAndMarksSent();
+    void voiceStaysInSelectedConversation();
     void sendsVideoWithParsedMetadataAndGeneratedCover();
     void refusesUnsupportedVideoContainers();
     void receivesIncomingTextIntoSelectedConversation();
@@ -1064,6 +1065,27 @@ void RemoteIMApplicationTest::sendsStructuredApprovalDecisionAndMarksSent() {
     QVERIFY(messages.first().hasApprovalDecision);
     QCOMPARE(messages.first().approvalDecision.token, QStringLiteral("approval-desktop-1"));
     QCOMPARE(messages.first().approvalDecision.action, RemoteIMApprovalAction::ApprovePrefix);
+}
+
+void RemoteIMApplicationTest::voiceStaysInSelectedConversation() {
+    RemoteIMApplication app("desktop-user", std::make_unique<FakeRemoteIMClient>());
+    app.connectToService(123456, "test-sig");
+    app.addContact("phone-user", "iPhone");
+    app.selectPeer("phone-user");
+    QTemporaryDir dir;
+    QFile voice(dir.filePath("studio-voice-3s.m4a"));
+    QVERIFY(voice.open(QIODevice::WriteOnly));
+    voice.write("fixture");
+    voice.close();
+    QVERIFY(!app.sendVoiceTo("other", voice.fileName(), 3));
+    QVERIFY(!app.sendVoiceTo("phone-user", voice.fileName(), 0));
+    QVERIFY(app.sendVoiceTo("phone-user", voice.fileName(), 3));
+    const auto rows = app.chatState().messagesWith("phone-user");
+    QCOMPARE(rows.size(), 1);
+    QVERIFY(rows.first().hasVoice && !rows.first().hasFile);
+    QCOMPARE(rows.first().voice.durationSeconds, 3);
+    QCOMPARE(rows.first().voice.localPath, voice.fileName());
+    QCOMPARE(rows.first().status, RemoteIMMessageStatus::Sent);
 }
 
 void RemoteIMApplicationTest::sendsFileThroughClientAndMarksSent() {

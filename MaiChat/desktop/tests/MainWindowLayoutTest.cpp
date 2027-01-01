@@ -1699,6 +1699,16 @@ void MainWindowLayoutTest::studioAttachmentOnlyInput() {
     QList<ComposerAttachment> files{{Kind::File, doc.fileName()}, {Kind::File, tmp.filePath("missing.txt")}};
     studio.saveDraft(literal, files);
     const auto draft = studio.draft();
+    // Sending audio alone preserves pending text and even unsendable draft files.
+    const auto recording = tmp.filePath("studio-voice-3s.m4a");
+    QVERIFY(QFile::copy(doc.fileName(), recording));
+    QVERIFY(studio.sendVoice(recording).isEmpty());
+    QVERIFY(fixture->sent["text"].toString().isEmpty());
+    QVERIFY(studio.messages().last().hasVoice);
+    QCOMPARE(studio.messages().last().voice.durationSeconds, 3);
+    QCOMPARE(studio.draft(), draft);
+    QVERIFY(QFile::remove(recording));
+    QVERIFY(QFileInfo::exists(studio.messages().last().voice.localPath));
     const auto before = fixture->sentCount;
     const auto rowCount = studio.messages().size();
     QVERIFY(!studio.send(literal, files).isEmpty());
@@ -4640,6 +4650,13 @@ void MainWindowLayoutTest::commandButtonStaysAvailableWithoutLegacyBinding() {
     QCOMPARE(command->parentWidget(), editor);
     QVERIFY(command->isVisible());
     QVERIFY(editor->rect().contains(command->geometry()));
+    // Verify the production editor at its real size without starting capture.
+    auto* mic = editor->findChild<QPushButton*>("voiceInputButton");
+    QVERIFY(mic && mic->isVisible());
+    QVERIFY(editor->rect().contains(mic->geometry()));
+    QVERIFY(mic->x() > command->geometry().right());
+    if (const auto dir = qEnvironmentVariable("MAICHAT_VOICE_SHOT"); !dir.isEmpty())
+        QVERIFY(editor->grab().save(dir + "/idle.png"));
     const QString draft = QStringLiteral("Owned draft stays in this conversation.");
     editor->setPlainText(draft);
     QCOMPARE(editor->toPlainText(), draft);

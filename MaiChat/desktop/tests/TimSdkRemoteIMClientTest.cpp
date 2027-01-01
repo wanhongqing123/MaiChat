@@ -650,6 +650,23 @@ void TimSdkRemoteIMClientTest::connectsThroughSdkAndSendsTextAndImage() {
     QCOMPARE(metadata.value(QStringLiteral("version")).toInt(), 2);
     QCOMPARE(metadata.value(QStringLiteral("origin")).toString(), QStringLiteral("human"));
 
+    // Voice owns one real sound element and a normal stable receipt.
+    QTemporaryDir audioDir;
+    QFile recording(audioDir.filePath("voice.m4a"));
+    QVERIFY(recording.open(QIODevice::WriteOnly));
+    QCOMPARE(recording.write("fixture"), 7);
+    recording.close();
+    RemoteIMSendReceipt audioReceipt;
+    client.sendVoice("phone-user", recording.fileName(), 3,
+        [&](bool ok, const QString&, const RemoteIMSendReceipt& r) { if (ok) audioReceipt = r; });
+    QCOMPARE(audioReceipt.remoteMessageId, QStringLiteral("sdk-sent-1#0"));
+    const auto sound = firstElement(fake->lastJsonMessage);
+    QCOMPARE(sound["elem_type"].toInt(), 2);
+    QCOMPARE(sound["sound_elem_file_size"].toInt(), 7);
+    QCOMPARE(sound["sound_elem_file_time"].toInt(), 3);
+    QCOMPARE(sound["sound_elem_file_path"].toString(), recording.fileName());
+    QCOMPARE(QJsonDocument::fromJson(fake->lastJsonMessage.toUtf8()).object()["message_elem_array"].toArray().size(), 1);
+
     // 远程桌面和控制帧复用文本传输，但 AICLI 接收方不能把它们误作用户聊天输入。
     client.sendMachineText(QStringLiteral("phone-user"), QStringLiteral("protocol-frame"), {});
     metadata = messageMetadata(fake->lastJsonMessage);
