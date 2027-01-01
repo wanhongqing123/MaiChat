@@ -1126,19 +1126,28 @@ public final class RemoteIMSessionController {
         }));
     }
 
-    // Both the local confirmation and a later server event use the same
-    // replacement transaction. Replays cannot create extra unread bubbles.
+    boolean supportsRecall() { return !destroyed && chat != null && chat.supportsRecall(); }
+
+    // The action can outlive its popup. Check age, route and login again on dispatch and completion.
     void recall(String peer, String group, String id, long created) {
-        ChatRooms route = rooms();
+        ChatTransport route = chat;
         long now = System.currentTimeMillis();
-        if (route == null || id.isEmpty() || created > now || now - created > 120000) {
+        if (!supportsRecall() || id.isEmpty() || peer.isEmpty() == group.isEmpty()
+                || created > now || now - created > 120000) {
             reportError("仅能撤回两分钟内本人已发送的消息"); return;
         }
+        int generation = accountGeneration;
         String self = chatState.ownerUserId();
-        editRoom(route.recall(id), () -> events.recall(self, peer, group, id, self, created,
-            () -> rooms() == route && !destroyed).whenComplete((ok, failure) -> {
-                if (failure != null && rooms() == route) reportError("撤回已确认，正在等待本地记录更新");
-            }));
+        java.util.function.BooleanSupplier current = () -> !destroyed && route == chat
+            && generation == accountGeneration && self.equals(chatState.ownerUserId());
+        route.recallMessage(peer, group, id).whenComplete((unused, failure) -> runOnMain(() -> {
+            if (!current.getAsBoolean()) return;
+            if (failure != null) { reportError("未能撤回消息，请检查网络和发送时间"); return; }
+            events.recall(self, peer, group, id, self, created, current).whenComplete((ok, error) -> {
+                if (current.getAsBoolean() && (error != null || !Boolean.TRUE.equals(ok)))
+                    reportError("撤回已确认，正在等待本地记录更新");
+            });
+        }));
     }
 
     // Directory callbacks can arrive once per watch batch. Keep only one
@@ -3439,6 +3448,22 @@ public final class RemoteIMSessionController {
         }
 
         @Override public boolean acceptsOrdinary() { return !destroyed && chat == client; }
+        @Override public void onOrdinaryRecall(String owner, String id, java.util.function.BooleanSupplier valid) {
+            int generation = accountGeneration;
+            java.util.function.BooleanSupplier current = () -> valid.getAsBoolean() && acceptsOrdinary()
+                && generation == accountGeneration && owner.equals(chatState.ownerUserId());
+            ioExecutor.execute(() -> {
+                if (!current.getAsBoolean()) return;
+                try {
+                    historyStore.resolveRecall(owner, id, (peer, group, sender, created) ->
+                        recall(owner, peer, group, id, sender, created, current).whenComplete((ok, error) -> {
+                            if (error != null && current.getAsBoolean()) reportError("撤回消息未能保存");
+                        }));
+                } catch (RuntimeException error) {
+                    if (current.getAsBoolean()) reportError("撤回消息未能保存");
+                }
+            });
+        }
         @Override public void onStudio(String login, String sender, StudioFrame frame, StudioInbox.Download download) {
             int generation = accountGeneration;
             runOnMain(() -> {
@@ -3515,7 +3540,8 @@ public final class RemoteIMSessionController {
                 } else {
                     enqueueIO(() -> {
                         RemoteIMMessage stored = historyStore.messageWithRemoteId(recipient, sender, remoteId);
-                        if (stored != null)
+                        // Never restore a video after recall has removed its attachment metadata.
+                        if (stored != null && stored.videoAttachment() != null)
                             historyStore.upsertMessage(recipient, stored.withVideoAttachment(attachment));
                     });
                 }

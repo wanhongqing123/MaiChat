@@ -88,6 +88,21 @@ public class AndroidIMIngressTest {
         }
     }
 
+    @Test public void lateAttachmentCannotUndoRecall() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            RemoteIMIngress.Scope scope = new RemoteIMIngress.Scope(123, "owner", 1);
+            RemoteIMMessage file = initial(fixture.context, "original", "sdk");
+            RemoteIMIngress.Metadata metadata = new RemoteIMIngress.Metadata(scope, 1, file);
+            RemoteIMIngress.Stored stored = fixture.writer.initial(metadata, () -> true).get(2, TimeUnit.SECONDS);
+            fixture.store.recallDirect("owner", "peer", "sdk", "peer", 100);
+            RemoteIMMessage ready = fixture.writer.enrich(metadata, stored, file, () -> true).get(2, TimeUnit.SECONDS);
+            assertEquals("消息已撤回", ready.text());
+            assertNull(ready.fileAttachment());
+            assertEquals("消息已撤回", fixture.store.loadConversationSummaries("owner").get(0).text());
+            assertEquals(1, fixture.count());
+        }
+    }
+
     @Test public void completedBenignDuplicateBeforeFenceCaptureIsPersistenceSuccess() throws Exception {
         try (Fixture fixture = new Fixture()) {
             RemoteIMIngress.Scope scope = new RemoteIMIngress.Scope(123, "owner", 1);

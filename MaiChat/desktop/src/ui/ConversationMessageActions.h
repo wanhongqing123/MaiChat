@@ -13,7 +13,7 @@ class ActionPopup;
 // Building a menu does not open it. Callbacks execute only on explicit action;
 // the owner suppresses delivery after its row/page has been destroyed.
 namespace ConversationMessageActions {
-enum class Icon { Forward, Link, Preview, Download };
+enum class Icon { Forward, Recall, Link, Preview, Download };
 QIcon icon(Icon kind, const QColor& color = {});
 struct Callbacks {
     // Required for business actions; a retained QWidget is not a source lease.

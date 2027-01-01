@@ -27,6 +27,12 @@ QIcon ConversationMessageActions::icon(Icon kind, const QColor& color) {
                         Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     painter.setBrush(Qt::NoBrush);
     switch (kind) {
+        case Icon::Recall: {
+            // Circular undo arrow, distinct from the straight reply arrow.
+            painter.drawArc(QRectF(9, 9, 30, 30), 150 * 16, -295 * 16);
+            painter.drawPolyline(QPolygonF({QPointF(11, 7), QPointF(11, 17), QPointF(21, 17)}));
+            break;
+        }
         case Icon::Forward: {
             painter.drawPolyline(QPolygonF({QPointF(27, 10), QPointF(40, 22), QPointF(27, 34)}));
             painter.drawLine(QPointF(39, 22), QPointF(20, 22));
@@ -77,7 +83,7 @@ void ConversationMessageActions::populate(ActionPopup& popup, QWidget* owner, co
     add(QStringLiteral("引用"), MessageContextMenu::icon(MessageContextMenu::Icon::Quote), "messageReplyAction",
         actions.reply);
     add(QStringLiteral("转发"), icon(Icon::Forward), "messageForwardAction", actions.forward);
-    add(QStringLiteral("撤回"), {}, "messageRecallAction", actions.recall);
+    add(QStringLiteral("撤回"), icon(Icon::Recall), "messageRecallAction", actions.recall);
     if ((actions.reply || actions.forward) && (actions.copy || actions.copySource || actions.copyLink ||
                                                actions.preview || actions.save || actions.selectAll))
         popup.addSeparator();

@@ -179,6 +179,22 @@ public:
         return deleteConversationCode;
     }
 
+    TimSdkReceiveMessagesCallback recallCallback;
+    QJsonObject revoked;
+    int revokeCode = 0;
+    bool hasRecallAPI() const override { return true; }
+    void setRecallCallback(TimSdkReceiveMessagesCallback callback) override { recallCallback = std::move(callback); }
+    int recallRequest(RecallOperation op, const QString& room, int type, const QString& json,
+                      TimSdkCompletion completion) override {
+        if (op == RecallOperation::Locate) {
+            completion(0, {}, QString::fromUtf8(QJsonDocument(found).toJson()));
+        } else {
+            revoked = QJsonDocument::fromJson(json.toUtf8()).object();
+            if (revoked["message_conv_id"] != room || revoked["message_conv_type"] != type) revokeCode = -1;
+            completion(revokeCode, {}, {});
+        }
+        return 0;
+    }
     bool receiptAvailable = false;
     QJsonArray found, receiptRows, receiptsSent;
     TimSdkCompletion heldLookup;
@@ -318,6 +334,7 @@ private slots:
     void studioPacketsBypassOrdinaryHistory();
     void customC2CUsesAuthenticatedSenderAndBypassesChat();
     void commonQueriesAreScopedAndNeverDeliverHistory();
+    void recallResolvesTheOriginalSdkObjectAndRejectsOldLogins();
     void receiptsStayInOneConversationAndLogin();
     void sendsImageWithTextAsSingleMultiElemMessage();
     void explainsTencentMediaSizeErrors();
@@ -2405,6 +2422,51 @@ void TimSdkRemoteIMClientTest::customC2CUsesAuthenticatedSenderAndBypassesChat()
     QCOMPARE(custom.first()[0].toString(),"peer");
     QCOMPARE(custom.first()[1].toByteArray(),data);
     QVERIFY(chat.isEmpty());
+}
+
+void TimSdkRemoteIMClientTest::recallResolvesTheOriginalSdkObjectAndRejectsOldLogins() {
+    auto api = std::make_unique<FakeTimSdkApi>();
+    auto* fake = api.get();
+    TimSdkRemoteIMClient client(std::move(api));
+    client.connectToService(123456, "owner", "test-sig", {});
+    QTRY_VERIFY(client.supportsRecall());
+    QJsonObject row{{"message_conv_id","peer"},{"message_conv_type",1},{"message_status",2},
+                    {"message_sender","owner"},{"message_is_from_self",true},{"message_msg_id","id"},
+                    {"message_elem_array",QJsonArray{QJsonObject{{"elem_type",0},{"text_elem_content","hello"}}}}};
+    fake->found = {row};
+    int success = 0, failures = 0;
+    const auto done = [&](bool ok, const QString&) { ok ? ++success : ++failures; };
+    client.recallMessage("other", {}, "id#0", done);
+    QTRY_COMPARE(failures, 1);
+    QVERIFY(fake->revoked.isEmpty());
+    client.recallMessage("peer", {}, "id#0", done);
+    QTRY_COMPARE(success, 1);
+    QCOMPARE(fake->revoked, row);
+    row["message_conv_type"] = 2;
+    row["message_conv_id"] = "group";
+    fake->found = {row};
+    fake->revokeCode = 20016;
+    client.recallMessage({}, "group", "id#0", done);
+    QTRY_COMPARE(failures, 2);
+    QCOMPARE(fake->revoked, row);
+    QSignalSpy recalled(&client, &RemoteIMClient::messageRecalled);
+    const auto callback = fake->recallCallback;
+    const auto locator = QStringLiteral(R"([{"message_locator_conv_id":"group","message_locator_conv_type":2,"message_locator_seq":2}])");
+    callback(locator);
+    QTRY_COMPARE(recalled.size(), 1);
+    QCOMPARE(recalled.first().at(0).toString(), QStringLiteral("id#0"));
+    QCOMPARE(recalled.first().at(2).toString(), QStringLiteral("group"));
+    fake->holdLookup = true;
+    client.recallMessage({}, "group", "id#0", done);
+    QVERIFY(fake->heldLookup);
+    client.disconnectFromService({});
+    client.connectToService(123456, "another", "test-sig", {});
+    fake->heldLookup(0, {}, QString::fromUtf8(QJsonDocument(fake->found).toJson()));
+    callback(locator);
+    QCoreApplication::processEvents();
+    QCOMPARE(recalled.size(), 1);
+    QCOMPARE(failures, 2);
+    QCOMPARE(success, 1);
 }
 
 void TimSdkRemoteIMClientTest::receiptsStayInOneConversationAndLogin() {

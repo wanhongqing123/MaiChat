@@ -4297,7 +4297,9 @@ void MainWindow::refreshGroupConversation() {
   for (const auto& message : messages) {
       ids.insert(message.id);
       auto* row = groupRows_.value(message.id);
-      if (row && row->property("groupMedia").toString()!=message.mediaPath) {
+      // A recall also invalidates the copy handler that captured the previous body.
+      if (row && (row->property("groupMedia").toString()!=message.mediaPath ||
+                  row->property("canRecall").toBool()!=app_.canRecall(message))) {
           groupMessageLayout_->removeWidget(row);
           row->hide();
           row->deleteLater();
@@ -4434,6 +4436,7 @@ QWidget* MainWindow::createGroupMessageRow(const RemoteIMGroupMessage& message) 
     auto *row = new QWidget(groupMessageContainer_);
     row->setObjectName(QStringLiteral("groupMessageRow"));
     row->setProperty("groupMessageId", message.id);
+    row->setProperty("canRecall", app_.canRecall(message));
     auto *rowLayout = new QHBoxLayout(row);
     rowLayout->setContentsMargins(0, 0, 0, 0);
     rowLayout->setSpacing(0);
@@ -4492,17 +4495,18 @@ QWidget* MainWindow::createGroupMessageRow(const RemoteIMGroupMessage& message) 
             });
         }
     }
-    if (app_.usesMaiIM() && message.fromSelf && message.id.startsWith("mi_")) {
+    if (app_.canRecall(message)) {
         body->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(body,&QWidget::customContextMenuRequested,this,[this,body,message](QPoint pos) {
+            if (body->text() != message.text || !app_.canRecall(message)) return;
             ActionPopup popup(body);
             auto* copy=popup.addAction(tr("复制"));
-            auto* revoke=popup.addAction(tr("撤回"));
+            auto* revoke=popup.addAction(ConversationMessageActions::icon(ConversationMessageActions::Icon::Recall), tr("撤回"));
             QPointer<MainWindow> guard(this);
             const auto chosen=popup.exec(body->mapToGlobal(pos));
             if (!guard || activeGroupId_!=message.groupId) return;
             if (chosen==copy) QApplication::clipboard()->setText(message.text);
-            if (chosen==revoke) app_.recallNative(message.id,message.groupId);
+            if (chosen==revoke) app_.recallMessage(message.id, {}, message.groupId);
         });
     }
     bubbleLayout->addWidget(body);
@@ -6429,6 +6433,7 @@ void MainWindow::rebuildMessageList(const QString &peerId,
     delete child;
   renderedMessageIds_.clear();
   messageRowById_.clear();
+  renderedTextById_.clear();
   renderedStatusById_.clear();
   renderedApprovalStateById_.clear();
   activityBubble_ = nullptr;
@@ -6963,6 +6968,7 @@ void MainWindow::applyIncrementalMessageUpdate(
       messageLayout_->removeWidget(row);
       row->deleteLater();
     }
+    renderedTextById_.remove(id);
     renderedStatusById_.remove(id);
     renderedApprovalStateById_.remove(id);
   }
@@ -7026,7 +7032,9 @@ void MainWindow::applyIncrementalMessageUpdate(
         }
       }
       const ApprovalDisplayState approvalState = approvalDisplayState(message);
-      if ((studioMode_ && studioRenderedText_.value(message.id) != message.text) ||
+      // Recall preserves ID, timestamp and delivery status. Replace the affected
+      // bubble and its captured menu actions when the body changes in either chat.
+      if (renderedTextById_.value(message.id) != message.text ||
           renderedStatusById_.value(message.id) != message.status ||
           renderedApprovalStateById_.value(message.id) != approvalState) {
         // 状态徽标在气泡内部：原位替换单个气泡，代价 O(1)。
@@ -8032,7 +8040,7 @@ void MainWindow::jumpToQuotedMessage(const QString &sdkMsgId) {
 
 // IM 源适配：准备展示值与宿主动作；消息行、附件、时间和菜单统一由共用类组装。
 QWidget* MainWindow::createMessageBubble(const RemoteIMMessage& message) {
-    if (studioMode_) studioRenderedText_[message.id] = message.text;
+    renderedTextById_[message.id] = message.text;
     auto presentation = atomicConversationPresentation(message, messageTimeText(message));
     presentation.toolExpanded = expandedToolCards_.value(message.id, false);
     if (message.hasApprovalRequest && message.approvalRequest.isValid()) {
@@ -8066,9 +8074,11 @@ QWidget* MainWindow::createMessageBubble(const RemoteIMMessage& message) {
     if (!studioMode_ || !message.hasToolCard) actions.reply = [owner, message] {
         if (owner) owner->beginReplyTo(message);
     };
-    if (app_.usesMaiIM() && !studioMode_ && message.direction==RemoteIMMessageDirection::Outgoing &&
-        message.id.startsWith("mi_") && message.text!=tr("消息已撤回")) {
-      actions.recall=[owner,id=message.id] { if (owner) owner->app_.recallNative(id); };
+    // The active ordinary transport decides eligibility, including the Tencent time window.
+    if (!studioMode_ && app_.canRecall(message)) {
+        actions.recall = [owner, actionPeer, id = message.id, current = actions.isCurrent] {
+            if (owner && current()) owner->app_.recallMessage(id, actionPeer, {});
+        };
     }
     const QString peer = displayedPeer();
     actions.openQuote = [owner, peer](const QString& id) {
@@ -9700,7 +9710,6 @@ void MainWindow::closeStudio() {
   studioMode_ = false;
   app_.chatState().setPeerViewSuspended(false);
   studio_->leave();
-  studioRenderedText_.clear();
   studioFromRecent_ = false;
   setStudioDirectoryVisible(false);
   refreshContacts();

@@ -99,6 +99,7 @@ private slots:
     void metadataReceiptPrecedesReadyAndEnrichesSameRow();
     void metadataFailureIsNotReportedAsDuplicate();
     void insertsAndDeduplicatesById();
+    void recallReplacesAllElementsInOnlyOneRoom();
     void persistsAcrossReopen();
     void loadsMessagesSortedByTime();
     void correctsExistingMessageTimeFromSdkDuplicate();
@@ -495,6 +496,46 @@ void LocalMessageDatabaseTest::insertsAndDeduplicatesById() {
     db.loadInto(state);
     QCOMPARE(state.messages().size(), 1);
     QCOMPARE(state.messages().first().id, QStringLiteral("sdk-1#0"));
+}
+
+void LocalMessageDatabaseTest::recallReplacesAllElementsInOnlyOneRoom() {
+    QTemporaryDir directory;
+    const auto path = directory.filePath("recall.sqlite");
+    {
+        LocalMessageDatabase db(path);
+        for (const auto& id : {"tx_1#0", "tx_1#1", "tx_10#0", "txX1#0"}) {
+            auto item = makeTextMessage(id, "peer", "owner", RemoteIMMessageDirection::Incoming, 1234, "hello");
+            item.hasQuote = true;
+            item.quote.msgId = "quote";
+            item.quote.digest = "quoted text";
+            item.hasImage = true;
+            item.image.localPath = "image.png";
+            QVERIFY(db.insertMessageIfAbsent(item, "peer"));
+        }
+        RemoteIMGroupMessage group;
+        group.id = "tx_1#0";
+        group.groupId = "room";
+        group.text = "group text";
+        group.senderId = "sender";
+        group.createdAtMillis = 1234;
+        QVERIFY(db.insertGroupMessageIfAbsent(group));
+        QVERIFY(db.redactMessage("tx_1#0", {}, "other"));
+        QCOMPARE(db.loadRecentMessages("peer", 10).first().text, QStringLiteral("hello"));
+        QVERIFY(db.redactMessage("tx_1#0", {}, "peer"));
+        QVERIFY(db.redactMessage("tx_1#0", {}, "peer"));
+        QCOMPARE(db.groupMessagesBefore("room", 2000, "~", 5).first().text, group.text);
+        QVERIFY(db.redactMessage("tx_1#0", "room"));
+    }
+    LocalMessageDatabase reopened(path);
+    const auto rows = reopened.loadRecentMessages("peer", 10);
+    QCOMPARE(rows.size(), 4);
+    for (const auto& row : rows) {
+        const bool removed = row.id.startsWith("tx_1#");
+        QCOMPARE(row.text, removed ? QStringLiteral("消息已撤回") : QStringLiteral("hello"));
+        QCOMPARE(row.hasImage, !removed);
+        QCOMPARE(row.hasQuote, !removed);
+    }
+    QCOMPARE(reopened.groupMessagesBefore("room", 2000, "~", 5).first().text, QStringLiteral("消息已撤回"));
 }
 
 void LocalMessageDatabaseTest::persistsAcrossReopen() {

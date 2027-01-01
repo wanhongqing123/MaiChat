@@ -103,6 +103,9 @@ DynamicTimSdkApi::DynamicTimSdkApi(QString libraryPath) : library_(std::move(lib
     deleteConversation_ = resolve<DeleteConversationFn>("TIMConvDelete");
     // Optional symbols must not set the startup diagnostic for legacy SDKs.
     findMessages_ = reinterpret_cast<JsonOperationFn>(library_.resolve("TIMMsgFindMessages"));
+    revoke_ = reinterpret_cast<GetMessageListFn>(library_.resolve("TIMMsgRevoke"));
+    locate_ = reinterpret_cast<GetMessageListFn>(library_.resolve("TIMMsgFindByMsgLocatorList"));
+    setRecall_ = reinterpret_cast<SetSelfInfoUpdatedFn>(library_.resolve("TIMSetMsgRevokeCallback"));
     sendReceipts_ = reinterpret_cast<JsonOperationFn>(library_.resolve("TIMMsgSendMessageReadReceipts"));
     getReceipts_ = reinterpret_cast<JsonOperationFn>(library_.resolve("TIMMsgGetMessageReadReceipts"));
     getMessageList_ = resolve<GetMessageListFn>("TIMMsgGetMsgList");
@@ -111,6 +114,7 @@ DynamicTimSdkApi::DynamicTimSdkApi(QString libraryPath) : library_(std::move(lib
 }
 
 DynamicTimSdkApi::~DynamicTimSdkApi() {
+    setRecallCallback({});
     setConversationEventCallback({});
     setSelfInfoUpdatedCallback({});
     removeReceiveMessageCallback();
@@ -373,9 +377,30 @@ int DynamicTimSdkApi::getMessageList(const QString& conversationId,
                                      int conversationType,
                                      const QString& jsonRequest,
                                      TimSdkCompletion completion) {
-    if (!getMessageList_) return completeIfImmediateFailure(-1, std::move(completion));
+    return roomRequest(getMessageList_, conversationId, conversationType, jsonRequest, std::move(completion));
+}
+
+void DynamicTimSdkApi::setRecallCallback(TimSdkReceiveMessagesCallback callback) {
+    recallCallback_ = std::move(callback);
+    if (!setRecall_) return;
+    if (!recallCallback_) { setRecall_(nullptr, nullptr); return; }
+    setRecall_([](const char* json, const void* data) {
+        auto* api = static_cast<const DynamicTimSdkApi*>(data);
+        if (api && api->recallCallback_) api->recallCallback_(textFromC(json));
+    }, this);
+}
+
+int DynamicTimSdkApi::recallRequest(RecallOperation op, const QString& id, int type,
+                                    const QString& json, TimSdkCompletion done) {
+    return roomRequest(op == RecallOperation::Locate ? locate_ : revoke_, id, type, json, std::move(done));
+}
+
+// All three C APIs have the same signature and callback ownership rules.
+int DynamicTimSdkApi::roomRequest(GetMessageListFn operation, const QString& conversationId,
+                                  int conversationType, const QString& jsonRequest, TimSdkCompletion completion) {
+    if (!operation) return completeIfImmediateFailure(-1, std::move(completion));
     auto* heapCompletion = new TimSdkCompletion(std::move(completion));
-    const int result = getMessageList_(conversationId.toUtf8().constData(),
+    const int result = operation(conversationId.toUtf8().constData(),
                                       conversationType,
                                       jsonRequest.toUtf8().constData(),
                                       completeOnce,

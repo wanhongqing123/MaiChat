@@ -82,6 +82,14 @@ public:
                                    int conversationType,
                                    TimSdkCompletion completion) = 0;
     // Optional SDK symbols. Legacy runtimes still support ordinary chat.
+    // Recall and locator lookup are optional on older desktop SDKs.
+    enum class RecallOperation { Locate, Revoke };
+    virtual bool hasRecallAPI() const { return false; }
+    virtual void setRecallCallback(TimSdkReceiveMessagesCallback) {}
+    virtual int recallRequest(RecallOperation, const QString&, int, const QString&, TimSdkCompletion done) {
+        if (done) done(-1, QStringLiteral("Recall unavailable"), {});
+        return -1;
+    }
     enum class ReceiptOperation { Find, Send, Query };
     virtual bool hasReceiptAPI() const { return false; }
     virtual int receiptRequest(ReceiptOperation, const QString&, TimSdkCompletion completion) {

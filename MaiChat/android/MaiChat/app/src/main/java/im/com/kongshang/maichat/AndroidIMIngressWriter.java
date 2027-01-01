@@ -29,6 +29,14 @@ final class AndroidIMIngressWriter {
                 ready.imageAttachment(), ready.voiceAttachment(), ready.fileAttachment(), ready.videoAttachment(),
                 ready.origin(), ready.approvalRequest(), ready.approvalDecision());
             canonical.setCaptionAbove(ready.captionAbove()); canonical.setQuote(ready.quote());
+            // Recall and enrichment share this serial writer. A late download must return the
+            // replacement to the UI, never put the old attachment or caption back on disk.
+            RemoteIMMessage existing = store.messageWithRemoteId(metadata.scope.ownerId,
+                initial.fromUserId(), stored.remoteId);
+            if (existing != null && existing.id().equals(stored.sourceRowId)
+                    && "消息已撤回".equals(existing.text()) && existing.imageAttachment() == null
+                    && existing.fileAttachment() == null && existing.voiceAttachment() == null
+                    && existing.videoAttachment() == null) return existing;
             store.upsertMessage(metadata.scope.ownerId, canonical);
             return canonical;
         });

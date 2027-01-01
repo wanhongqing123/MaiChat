@@ -12,6 +12,21 @@ import java.util.Map;
 import java.util.function.Function;
 
 final class RemoteIMMessagePresentation {
+    // Only ordinary chat owns the transport ID. Creator and Studio actions stay separate.
+    static MessagePresentation withRecall(MessagePresentation value) {
+        if ((value.source.scope.channel != MessagePresentation.Channel.PRIVATE_IM
+                    && value.source.scope.channel != MessagePresentation.Channel.GROUP_IM)
+                || value.direction != MessagePresentation.Direction.OUTGOING
+                || value.delivery != MessagePresentation.Delivery.NONE || value.source.transportMessageId.isEmpty()
+                || "消息已撤回".equals(value.copyBody)) return value;
+        long age = System.currentTimeMillis() - value.createdAtMillis;
+        if (age < 0 || age > 120000) return value;
+        EnumMap<MessagePresentation.Action,Boolean> actions = new EnumMap<>(MessagePresentation.Action.class);
+        actions.putAll(value.actions);
+        actions.put(MessagePresentation.Action.RECALL, true);
+        return value.withActions(actions);
+    }
+
     static MessagePresentation groupSummary(MessagePresentation.Scope scope, ChatMessageRows.Group group,
             Function<RemoteIMMessage, String> copyInfo) {
         MessagePresentation.Source source = source(scope, group.members.get(0), null);

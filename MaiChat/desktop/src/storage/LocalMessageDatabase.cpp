@@ -1426,19 +1426,27 @@ bool LocalMessageDatabase::adoptMessageId(const QString& oldId, const QString& n
     return transaction.commit();
 }
 
-bool LocalMessageDatabase::redactMessage(const QString& id,const QString& group) {
-    if (!isOpen() || !id.startsWith("mi_")) return false;
-    Statement query(db_);
-    if (group.isEmpty()) {
-        query.prepare(QStringLiteral("UPDATE messages SET text=?,has_image=0,image_path='',has_voice=0,voice_path='',"
+bool LocalMessageDatabase::redactMessage(const QString& id, const QString& group, const QString& peer) {
+    if (!isOpen() || id.isEmpty()) return false;
+    // Match a literal SDK prefix, including '#'. LIKE would treat '_' in a server ID as a wildcard.
+    const int split = id.lastIndexOf('#');
+    const bool tim = split > 0;
+    if (tim ? group.isEmpty() == peer.isEmpty() : !id.startsWith("mi_")) return false;
+    const auto key = tim ? id.left(split + 1) : id;
+    QString sql = group.isEmpty()
+        ? QStringLiteral("UPDATE messages SET text=?,has_image=0,image_path='',has_voice=0,voice_path='',"
             "has_file=0,file_path='',file_name='',has_video=0,video_path='',video_name='',video_cover='',"
-            "quote_msg_id='',quote_digest='',quote_sender='',quote_kind='' WHERE id=?"));
-    } else {
-        query.prepare(QStringLiteral("UPDATE im_group_messages SET text=?,media_path='',media_name='',media_kind='',media_duration=0 WHERE id=? AND group_id=?"));
-    }
+            "approval_token='',approval_actions='',quote_msg_id='',quote_digest='',quote_sender='',quote_kind='' WHERE ")
+        : QStringLiteral("UPDATE im_group_messages SET text=?,media_path='',media_name='',media_kind='',media_duration=0 WHERE ");
+    sql += tim ? QStringLiteral("instr(id,?)=1") : QStringLiteral("id=?");
+    if (!group.isEmpty()) sql += QStringLiteral(" AND group_id=?");
+    else if (tim) sql += QStringLiteral(" AND peer=?");
+    Statement query(db_);
+    query.prepare(sql);
     query.addBindValue(QStringLiteral("消息已撤回"));
-    query.addBindValue(id);
+    query.addBindValue(key);
     if (!group.isEmpty()) query.addBindValue(group);
+    else if (tim) query.addBindValue(peer);
     return query.exec();
 }
 

@@ -55,6 +55,31 @@ public class TencentIMActivityAndMediaTest {
     private static void set(Object owner, String name, Object value) throws Exception {
         Field field = owner.getClass().getDeclaredField(name); field.setAccessible(true); field.set(owner, value);
     }
+    @Test public void recallCallbackKeepsIdAndExpiresWithTheLogin() throws Exception {
+        java.util.List<java.util.function.BooleanSupplier> guards = new java.util.ArrayList<>();
+        Listener listener = new Listener() {
+            @Override public void onOrdinaryRecall(String owner, String id, java.util.function.BooleanSupplier current) {
+                assertEquals(OWNER, owner);
+                assertEquals("confirmed", id);
+                guards.add(current);
+            }
+        };
+        TencentIMClient client = client(new Transport(), listener);
+        try {
+            Field field = TencentIMClient.class.getDeclaredField("messageListener");
+            field.setAccessible(true);
+            V2TIMAdvancedMsgListener sdk = (V2TIMAdvancedMsgListener) field.get(client);
+            sdk.onRecvMessageRevoked("confirmed");
+            sdk.onRecvMessageRevoked("confirmed", null, "");
+            sdk.onRecvMessageRevoked("");
+            assertEquals(2, guards.size());
+            assertTrue(guards.get(0).getAsBoolean());
+            set(client, "currentUserId", "other");
+            assertFalse(guards.get(0).getAsBoolean());
+            assertFalse(guards.get(1).getAsBoolean());
+        } finally { client.destroy(); }
+    }
+
     @Test public void explicitTypingUsesTheExistingActivityWire() throws Exception {
         Transport sdk = new Transport();
         TencentIMClient client = client(sdk, new Listener());

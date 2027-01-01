@@ -37,6 +37,9 @@ public:
     void createGroup(const QString& name, const QStringList& memberIds,
                      RemoteIMGroupCompletion completion) override;
     void queryHistory(const IM::HistoryOption&, IM::ValueCallback<IM::Page<IM::ReceivedMessage>>) override;
+    bool supportsRecall() const override;
+    void recallMessage(const QString& peer, const QString& group, const QString& id,
+                       RemoteIMCompletion done) override;
     bool supportsReadReceipt(const std::string&) const override;
     void sendReadReceipts(const std::string&, const std::string&, const std::string&, IM::ValueCallback<bool>) override;
     void queryReadReceipts(const std::vector<std::string>&,
@@ -119,6 +122,8 @@ private:
     void handleConversationListPayload(const QString& jsonPayload, bool includeDirectChats = true);
     qint64 orderedMessageTime(const QString& peerId, qint64 sdkTimeMillis);
     QString sdkConfigJson() const;
+    void locateRecalledMessages(const QString& payload);
+    void notifyRecalled(const QJsonObject& message);
     bool handleIncomingMessages(const QString& jsonMessages);
     void handleIncomingMessage(const QJsonObject& message);
     static RemoteIMGroupMessage groupTextMessage(const QJsonObject& message, const QString& groupId,

@@ -115,6 +115,9 @@ public:
     bool pinned(const QString& room) const { return pinnedRooms_.contains(room); }
     bool muted(const QString& room) const { return mutedRooms_.contains(room); }
     void changePreference(const QString& id, bool group, bool pin);
+    bool canRecall(const RemoteIMMessage& row) const;
+    bool canRecall(const RemoteIMGroupMessage& row) const;
+    void recallMessage(const QString& id, const QString& peer, const QString& group);
     void recallNative(const QString& id, const QString& group = {});
     bool connectionReady() const { return connected_ && !disconnecting_; }
     quint64 connectionGeneration() const { return connectionGeneration_; }
@@ -345,7 +348,9 @@ private:
     void finishIMMetadataBatch(quint64 sequence, bool parsed, quint64 generation);
     std::function<AccountProfile()> accountProfileProvider_;
     std::function<AvatarAccess()> avatarAccessProvider_;
-    void applyRecall(const QString& id, const QString& group, std::function<void(bool)> saved);
+    bool recallEligible(const QString& id, const QString& text, qint64 created) const;
+    void applyRecall(const QString& id, const QString& group, std::function<void(bool)> saved,
+                     const QString& peer = {});
     void refreshNativePreferences();
     void refreshNativeUnread(quint64 generation, std::string cursor = {});
     QElapsedTimer unreadRefresh_;

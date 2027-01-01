@@ -45,6 +45,9 @@ public:
     int deleteConversation(const QString& conversationId,
                            int conversationType,
                            TimSdkCompletion completion) override;
+    bool hasRecallAPI() const override { return findMessages_ && revoke_ && locate_ && setRecall_; }
+    void setRecallCallback(TimSdkReceiveMessagesCallback) override;
+    int recallRequest(RecallOperation, const QString&, int, const QString&, TimSdkCompletion) override;
     bool hasReceiptAPI() const override { return findMessages_ && sendReceipts_ && getReceipts_; }
     int receiptRequest(ReceiptOperation, const QString&, TimSdkCompletion) override;
     int getMessageList(const QString& conversationId,
@@ -130,7 +133,12 @@ private:
     JsonOperationFn findMessages_ = nullptr;
     JsonOperationFn sendReceipts_ = nullptr;
     JsonOperationFn getReceipts_ = nullptr;
+    int roomRequest(GetMessageListFn, const QString&, int, const QString&, TimSdkCompletion);
     GetMessageListFn getMessageList_ = nullptr;
+    GetMessageListFn revoke_ = nullptr;
+    GetMessageListFn locate_ = nullptr;
+    SetSelfInfoUpdatedFn setRecall_ = nullptr;
+    TimSdkReceiveMessagesCallback recallCallback_;
     AddReceiveMessagesFn addReceiveMessages_ = nullptr;
     RemoveReceiveMessagesFn removeReceiveMessages_ = nullptr;
     TimSdkReceiveMessagesCallback receiveMessagesCallback_;

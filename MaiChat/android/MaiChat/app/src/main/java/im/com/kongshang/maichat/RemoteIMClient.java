@@ -33,6 +33,8 @@ public interface RemoteIMClient extends ChatTransport {
     public interface Listener extends ChatTransport.Receiver {
         // Account and Studio events remain active when ordinary chat is switched.
         default boolean acceptsOrdinary() { return true; }
+        // Tencent's notification carries only the server ID. Resolve it within this login's history.
+        default void onOrdinaryRecall(String owner, String id, java.util.function.BooleanSupplier current) {}
         default void onStudio(String login, String sender, StudioFrame frame, StudioInbox.Download download) {}
         void onConnectionStateChanged(ConnectionState state, String detail);
         default void onIncomingActivity(String sender, String recipient, RemoteIMActivitySignal signal) { }

@@ -384,7 +384,7 @@ private:
     bool studioMode_ = false;
     bool studioFromRecent_ = false;
     bool restoringComposer_ = false;
-    QHash<QString,QString> studioRenderedText_;
+    QHash<QString,QString> renderedTextById_;
     int imSdkAppId_ = 0;
     std::function<QPair<QString, QString>()> mediaServiceAccessProvider_;
     std::function<DesktopVideoCircleAccess()> videoCircleAccessProvider_;

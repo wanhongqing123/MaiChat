@@ -3279,6 +3279,10 @@ void RemoteIMApplication::persistMessage(const RemoteIMMessage& message) {
 
 // 作用：连接 IM 客户端信号与应用状态更新入口。
 void RemoteIMApplication::bindClientSignals() {
+    connect(client_.get(), &RemoteIMClient::messageRecalled, this,
+            [this](const QString& id, const QString& peer, const QString& group) {
+        if (!nativeChat_ && peer.isEmpty() != group.isEmpty()) applyRecall(id, group, {}, peer);
+    });
     connect(client_.get(), &RemoteIMClient::selfProfileReceived, this,
             [this](const QString& userId, const QString& name, const QString& avatarUrl) {
         if (userId != state_.ownerUserId()) return;
@@ -3911,6 +3915,49 @@ void RemoteIMApplication::changePreference(const QString& id, bool group, bool p
             }});
 }
 
+bool RemoteIMApplication::recallEligible(const QString& id, const QString& text, qint64 created) const {
+    if (text == tr("消息已撤回")) return false;
+    if (nativeChat_) return id.startsWith("mi_");
+    const auto age = QDateTime::currentMSecsSinceEpoch() - created;
+    return client_->supportsRecall() && id.lastIndexOf('#') > 0 && age >= 0 && age <= 120000;
+}
+
+bool RemoteIMApplication::canRecall(const RemoteIMMessage& row) const {
+    return row.direction == RemoteIMMessageDirection::Outgoing && row.status == RemoteIMMessageStatus::Sent &&
+           row.fromUserId == state_.ownerUserId() && recallEligible(row.id, row.text, row.createdAtMillis);
+}
+
+bool RemoteIMApplication::canRecall(const RemoteIMGroupMessage& row) const {
+    return row.fromSelf && !row.pending && !row.failed && row.senderId == state_.ownerUserId() &&
+           recallEligible(row.id, row.text, row.createdAtMillis);
+}
+
+void RemoteIMApplication::recallMessage(const QString& id, const QString& peer, const QString& group) {
+    // Re-check the canonical row when the popup closes. A stale action must not cross sessions.
+    if (!connectionReady() || peer.isEmpty() == group.isEmpty()) return;
+    bool allowed = false;
+    if (group.isEmpty()) {
+        state_.forEachMessageWith(peer, [&](const auto& row) {
+            if (row.id == id) allowed = canRecall(row);
+        });
+    } else {
+        for (const auto& row : groupMessages_.value(group))
+            if (row.id == id) allowed = canRecall(row);
+    }
+    if (!allowed) {
+        emit errorMessage(tr("未能撤回消息，请检查发送时间"));
+        return;
+    }
+    if (nativeChat_) { recallNative(id, group); return; }
+    const auto generation = connectionGeneration_;
+    const QPointer<RemoteIMApplication> self(this);
+    client_->recallMessage(peer, group, id, [self, generation, id, group, peer](bool ok, const QString&) {
+        if (!self || self->connectionGeneration_ != generation) return;
+        if (ok) self->applyRecall(id, group, {}, peer);
+        else emit self->errorMessage(tr("未能撤回消息，请检查网络和发送时间"));
+    });
+}
+
 void RemoteIMApplication::recallNative(const QString& id,const QString& group) {
     if (!nativeChat_ || !connectionReady() || !id.startsWith("mi_")) return;
     const auto gen=connectionGeneration_;
@@ -3924,18 +3971,28 @@ void RemoteIMApplication::recallNative(const QString& id,const QString& group) {
         }});
 }
 
-void RemoteIMApplication::applyRecall(const QString& id,const QString& group,std::function<void(bool)> saved) {
+void RemoteIMApplication::applyRecall(const QString& id, const QString& group, std::function<void(bool)> saved,
+                                      const QString& peer) {
     const auto gen=connectionGeneration_;
     QPointer<RemoteIMApplication> self(this);
-    queuePrivateMutation([id,group](LocalMessageDatabase& writer){return writer.redactMessage(id,group);},
-        [self,gen,id,group,saved](const auto& result) {
+    // One TIM envelope can span several #element rows. Native IDs remain exact.
+    const auto prefix = nativeChat_ ? QString() : id.left(id.lastIndexOf('#') + 1);
+    if (!nativeChat_ && prefix.isEmpty()) return;
+    queuePrivateMutation([id,group,peer](LocalMessageDatabase& writer){return writer.redactMessage(id,group,peer);},
+        [self,gen,id,group,peer,prefix,saved](const auto& result) {
             if (!self || self->connectionGeneration_!=gen) return;
             if (result.ok) {
                 if (group.isEmpty()) {
-                    self->state_.redactMessage(id);
+                    if (prefix.isEmpty()) self->state_.redactMessage(id);
+                    else {
+                        const auto rows = self->state_.messagesWith(peer);
+                        for (const auto& row : rows)
+                            if (row.id.startsWith(prefix)) self->state_.redactMessage(row.id);
+                    }
                     emit self->stateChanged();
                 } else {
-                    for (auto& row:self->groupMessages_[group]) if (row.id==id) {
+                    for (auto& row:self->groupMessages_[group]) if (row.id == id ||
+                            (!prefix.isEmpty() && row.id.startsWith(prefix))) {
                         row.text=tr("消息已撤回");
                         row.mediaPath.clear(); row.mediaKind.clear(); row.mediaName.clear(); row.durationSeconds=0;
                     }

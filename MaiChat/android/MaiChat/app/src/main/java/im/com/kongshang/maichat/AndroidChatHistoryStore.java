@@ -516,6 +516,22 @@ public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
         } catch (org.json.JSONException malformed) { throw new IllegalArgumentException(malformed); }
     }
 
+    interface RecallTarget {
+        void apply(String peer, String group, String sender, long created);
+    }
+
+    // Never guess from the visible conversation. Unknown IDs may belong to Studio or a tool.
+    void resolveRecall(String owner, String remote, RecallTarget target) {
+        if (owner.isEmpty() || remote.isEmpty()) return;
+        String sql = "SELECT peer_id,'',from_id,created_at FROM messages WHERE owner_id=? AND remote_id=?"
+            + " AND tool_card_scope='' UNION ALL SELECT '',group_id,sender_id,created_at"
+            + " FROM group_messages WHERE owner_id=? AND remote_id=? LIMIT 2";
+        try (Cursor c = getReadableDatabase().rawQuery(sql, new String[]{owner,remote,owner,remote})) {
+            if (c.getCount() == 1 && c.moveToFirst())
+                target.apply(c.getString(0), c.getString(1), c.getString(2), c.getLong(3));
+        }
+    }
+
     // A recall can arrive before its original. Keep a durable tombstone under
     // the same receipt ID and never delete a file shared by another message.
     RemoteIMMessage recallDirect(String owner, String peer, String remote, String sender, long time) {

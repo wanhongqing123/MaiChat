@@ -19,6 +19,15 @@ public interface ChatTransport {
     default boolean ready() { return true; }
     // Optional capabilities are bound to the same ordinary login as send/poll.
     default ChatRooms rooms() { return null; }
+    // Tencent can recall ordinary messages without implementing MaiIM room management.
+    default boolean supportsRecall() { return rooms() != null; }
+    default CompletableFuture<Void> recallMessage(String peer, String group, String id) {
+        ChatRooms nativeRooms = rooms();
+        if (nativeRooms != null) return nativeRooms.recall(id);
+        CompletableFuture<Void> failed = new CompletableFuture<>();
+        failed.completeExceptionally(new UnsupportedOperationException("Recall unavailable"));
+        return failed;
+    }
     // Relay packets have a separate C2C ingress. A missing handler must not
     // acknowledge them, render their JSON or retry through a different SDK.
     default void sendRelay(String owner, String peer, String id, String payload,

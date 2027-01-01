@@ -3290,19 +3290,11 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
 
 
 
-    // 作用：构建聊天详情标题栏与当前联系人的操作入口。
     private MessagePresentation withRecall(MessagePresentation value) {
-        if (session == null || session.rooms() == null || value.direction != MessagePresentation.Direction.OUTGOING
-                || value.delivery != MessagePresentation.Delivery.NONE || value.source.transportMessageId.isEmpty()
-                || "消息已撤回".equals(value.copyBody)) return value;
-        long age = System.currentTimeMillis() - value.createdAtMillis;
-        if (age < 0 || age > 120000) return value;
-        java.util.EnumMap<MessagePresentation.Action,Boolean> actions = new java.util.EnumMap<>(MessagePresentation.Action.class);
-        actions.putAll(value.actions);
-        actions.put(MessagePresentation.Action.RECALL, true);
-        return value.withActions(actions);
+        return session != null && session.supportsRecall() ? RemoteIMMessagePresentation.withRecall(value) : value;
     }
 
+    // 作用：构建聊天详情标题栏与当前联系人的操作入口。
     private View roomButton(boolean group, String id) {
         View button = navigationIcon(R.drawable.ic_ai_more, "会话设置");
         ChatRooms route = session.rooms();

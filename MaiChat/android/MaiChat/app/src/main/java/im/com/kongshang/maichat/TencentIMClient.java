@@ -34,6 +34,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.concurrent.CompletableFuture;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -117,8 +118,17 @@ public final class TencentIMClient implements RemoteIMClient {
         new java.util.concurrent.atomic.AtomicLong();
     private final RemoteIMIngress.Tracker ingress = new RemoteIMIngress.Tracker();
     private final V2TIMAdvancedMsgListener messageListener = new V2TIMAdvancedMsgListener() {
+        // Different SDK versions dispatch one of these overloads. History replacement is idempotent.
+        @Override public void onRecvMessageRevoked(String id) { receivedRecall(id); }
+        @Override public void onRecvMessageRevoked(String id, V2TIMUserFullInfo revoker, String reason) {
+            receivedRecall(id);
+        }
         @Override
         public void onRecvNewMessage(V2TIMMessage message) {
+            if (message != null && message.getStatus() == V2TIMMessage.V2TIM_MSG_STATUS_LOCAL_REVOKED) {
+                receivedRecall(message.getMsgID());
+                return;
+            }
             if (routeRelay(message) || routeStudio(message) || !listener.acceptsOrdinary()) return;
             String owner = currentUserId;
             long epoch = selfProfileEpoch.get();
@@ -137,6 +147,58 @@ public final class TencentIMClient implements RemoteIMClient {
             });
         }
     };
+    private void receivedRecall(String rawID) {
+        String id = clean(rawID), owner = currentUserId;
+        long epoch = selfProfileEpoch.get();
+        if (id.isEmpty() || owner.isEmpty() || !listener.acceptsOrdinary()) return;
+        listener.onOrdinaryRecall(owner, id, () -> !closed && epoch == selfProfileEpoch.get()
+            && owner.equals(currentUserId) && listener.acceptsOrdinary());
+    }
+
+    @Override public boolean supportsRecall() { return true; }
+
+    // V2TIM requires the original SDK object. Never reconstruct it from displayed text or a local UUID.
+    static boolean matchesRecall(V2TIMMessage row, String owner, String peer, String group, String id) {
+        return row != null && !id.isEmpty() && !owner.isEmpty() && peer.isEmpty() != group.isEmpty()
+            && row.isSelf() && owner.equals(row.getSender()) && id.equals(row.getMsgID())
+            && row.getStatus() == V2TIMMessage.V2TIM_MSG_STATUS_SEND_SUCC
+            && group.equals(clean(row.getGroupID())) && (!group.isEmpty() || peer.equals(row.getUserID()));
+    }
+
+    @Override public CompletableFuture<Void> recallMessage(String peer, String group, String id) {
+        CompletableFuture<Void> result = new CompletableFuture<>();
+        String owner = currentUserId;
+        long epoch = selfProfileEpoch.get();
+        java.util.function.BooleanSupplier current = () -> epoch == selfProfileEpoch.get()
+            && isLoggedInAs(owner) && listener.acceptsOrdinary();
+        Runnable failed = () -> result.completeExceptionally(new IllegalStateException("Recall not confirmed"));
+        if (!sdkHandler.post(() -> {
+            if (!current.getAsBoolean()) { failed.run(); return; }
+            try {
+                V2TIMManager.getMessageManager().findMessages(Collections.singletonList(id),
+                    new V2TIMValueCallback<List<V2TIMMessage>>() {
+                        @Override public void onError(int code, String error) { failed.run(); }
+                        @Override public void onSuccess(List<V2TIMMessage> rows) {
+                            if (!current.getAsBoolean() || rows == null || rows.size() != 1
+                                    || !matchesRecall(rows.get(0), owner, peer, group, id)) {
+                                failed.run(); return;
+                            }
+                            try {
+                                V2TIMManager.getMessageManager().revokeMessage(rows.get(0), new V2TIMCallback() {
+                                    @Override public void onSuccess() {
+                                        if (current.getAsBoolean()) result.complete(null);
+                                        else failed.run();
+                                    }
+                                    @Override public void onError(int code, String error) { failed.run(); }
+                                });
+                            } catch (RuntimeException unavailable) { failed.run(); }
+                        }
+                    });
+            } catch (RuntimeException unavailable) { failed.run(); }
+        })) failed.run();
+        return result;
+    }
+
     private final V2TIMGroupListener groupListener = new V2TIMGroupListener() {
         private void changed() { listener.onGroupMembershipChanged(); }
         @Override public void onGroupCreated(String groupId) { changed(); }

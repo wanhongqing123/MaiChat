@@ -81,6 +81,11 @@ public:
     virtual void queryHistory(const IM::HistoryOption&, IM::ValueCallback<IM::Page<IM::ReceivedMessage>> cb) {
         IM::unsupported(cb);
     }
+    // Only a transport that can resolve a confirmed SDK ID can offer ordinary recall.
+    virtual bool supportsRecall() const { return false; }
+    virtual void recallMessage(const QString&, const QString&, const QString&, RemoteIMCompletion done) {
+        if (done) done(false, QStringLiteral("当前通道不支持撤回"));
+    }
     virtual bool supportsReadReceipt(const std::string&) const { return false; }
     virtual void sendReadReceipts(const std::string&, const std::string&, const std::string&,
                                   IM::ValueCallback<bool> cb) { IM::unsupported(cb); }
@@ -275,6 +280,7 @@ signals:
     void contactsReceived(const QList<RemoteIMContact>& contacts);
     void groupsReceived(const QList<RemoteIMGroup>& groups);
     void groupUnreadReceived(const QString& groupId, int unreadCount);
+    void messageRecalled(const QString& messageId, const QString& peerId, const QString& groupId);
     void groupMessagesReceived(const QList<RemoteIMGroupMessage>& messages, bool live);
     void groupMembershipChanged();
     // 漫游/历史恢复通道：消息并入内存与本地库（按 id 去重），不产生未读红点。

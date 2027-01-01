@@ -27,6 +27,7 @@
 #include <QBuffer>
 #include <QAction>
 #include <QApplication>
+#include <QContextMenuEvent>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
@@ -488,6 +489,7 @@ private slots:
     void rendersApprovalButtonsAndSendsStructuredDecision();
     void restoresSubmittedApprovalStateFromDatabase();
     void authoritativeApprovalResolutionOverridesLateSentDecision();
+    void tencentRecallOnlyAfterAcknowledgement();
     void copiesOriginalMarkdownFromMessageContextMenu();
     void addContactButtonRemainsVisibleWithoutSearch();
     void conversationHeaderNamesActions();
@@ -9274,6 +9276,80 @@ void MainWindowLayoutTest::authoritativeApprovalResolutionOverridesLateSentDecis
     auto* resolvedLabel = window.findChild<QLabel*>(QStringLiteral("approvalSentLabel"));
     QVERIFY(resolvedLabel != nullptr);
     QVERIFY(resolvedLabel->text().contains(QStringLiteral("自动拒绝")));
+}
+
+void MainWindowLayoutTest::tencentRecallOnlyAfterAcknowledgement() {
+    class RecallClient final : public FakeRemoteIMClient {
+    public:
+        bool supportsRecall() const override { return true; }
+        void recallMessage(const QString& peer, const QString& group, const QString& id,
+                           RemoteIMCompletion done) override {
+            QCOMPARE(peer, QStringLiteral("peer"));
+            QVERIFY(group.isEmpty());
+            QCOMPARE(id, QStringLiteral("sdk#0"));
+            pending = std::move(done);
+        }
+        RemoteIMCompletion pending;
+    };
+    auto client = std::make_unique<RecallClient>();
+    auto* transport = client.get();
+    RemoteIMApplication app("owner", std::move(client));
+    app.addContact("peer", "Peer");
+    app.connectToService(123456, "test-sig");
+    QTRY_VERIFY(app.connectionReady());
+    RemoteIMMessage sent;
+    sent.id = "sdk#0";
+    sent.fromUserId = "owner";
+    sent.toUserId = "peer";
+    sent.direction = RemoteIMMessageDirection::Outgoing;
+    sent.status = RemoteIMMessageStatus::Sent;
+    sent.createdAtMillis = QDateTime::currentMSecsSinceEpoch();
+    sent.text = QStringLiteral("发错了");
+    app.chatState().appendMessageForRestore(sent);
+    QVERIFY(app.canRecall(sent));
+    auto invalid = sent;
+    invalid.createdAtMillis -= 121000;
+    QVERIFY(!app.canRecall(invalid));
+    invalid = sent;
+    invalid.status = RemoteIMMessageStatus::Pending;
+    QVERIFY(!app.canRecall(invalid));
+    invalid = sent;
+    invalid.direction = RemoteIMMessageDirection::Incoming;
+    QVERIFY(!app.canRecall(invalid));
+    MainWindow window(app);
+    window.resize(940, 640);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* label = window.findChild<MarkdownLabel*>("messageMarkdownView");
+    QVERIFY(label);
+    bool clicked = false;
+    QTimer::singleShot(50, &window, [&] {
+        auto* popup = QApplication::activePopupWidget();
+        if (!popup) return;
+        for (auto* button : popup->findChildren<QToolButton*>()) {
+            if (!button->defaultAction() || button->defaultAction()->objectName() != "messageRecallAction") continue;
+            const auto capture = qEnvironmentVariable("MAICHAT_RECALL_SHOT");
+            if (!capture.isEmpty()) popup->grab().save(capture + "-menu.png");
+            clicked = true;
+            button->click();
+            return;
+        }
+        popup->close();
+    });
+    const auto pos = label->rect().center();
+    QContextMenuEvent menu(QContextMenuEvent::Mouse, pos, label->mapToGlobal(pos));
+    QApplication::sendEvent(label, &menu);
+    QVERIFY(clicked && transport->pending);
+    QCOMPARE(app.chatState().messagesWith("peer").last().text, sent.text);
+    transport->pending(true, {});
+    QTRY_COMPARE(app.chatState().messagesWith("peer").last().text, QStringLiteral("消息已撤回"));
+    QVERIFY(!app.canRecall(app.chatState().messagesWith("peer").last()));
+    emit transport->messageRecalled("sdk#0", "peer", {});
+    QCOMPARE(app.chatState().messagesWith("peer").size(), 1);
+    QTRY_VERIFY(window.findChild<MarkdownLabel*>("messageMarkdownView") &&
+                window.findChild<MarkdownLabel*>("messageMarkdownView")->plainText().contains(QStringLiteral("消息已撤回")));
+    const auto capture = qEnvironmentVariable("MAICHAT_RECALL_SHOT");
+    if (!capture.isEmpty()) QVERIFY(window.grab().save(capture + "-result.png"));
 }
 
 void MainWindowLayoutTest::copiesOriginalMarkdownFromMessageContextMenu() {

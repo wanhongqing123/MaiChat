@@ -38,6 +38,7 @@
 
 namespace {
 
+constexpr int kMessageRevoked = 6; // TIMMsgStatus::kTIMMsg_Revoked
 constexpr int kMessageSendSuccess = 2;  // TIMMsgStatus::kTIMMsg_SendSucc
 constexpr int kConversationTypeC2C = 1;
 constexpr int kConversationTypeGroup = 2;
@@ -576,6 +577,7 @@ qint64 TimSdkRemoteIMClient::orderedMessageTime(const QString& peerId, qint64 sd
 TimSdkRemoteIMClient::~TimSdkRemoteIMClient() {
     mai_download_cancel_request(downloadsCanceled_.get());
     if (api_) {
+        api_->setRecallCallback({});
         api_->setConversationEventCallback({});
         api_->setSelfInfoUpdatedCallback({});
         api_->removeReceiveMessageCallback();
@@ -653,6 +655,12 @@ void TimSdkRemoteIMClient::connectToService(int sdkAppId, const QString& userId,
         }, Qt::QueuedConnection);
     });
     const auto account = currentAccount();
+    api_->setRecallCallback([self, profileSession](const QString& payload) {
+        if (self) QMetaObject::invokeMethod(self, [self, profileSession, payload] {
+            if (self && self->connected_ && self->profileSession_ == profileSession)
+                self->locateRecalledMessages(payload);
+        }, Qt::QueuedConnection);
+    });
     api_->setConversationEventCallback([self, account, profileSession](int event,
                                                                          const QString& payload) {
         if (!self) return;
@@ -688,6 +696,7 @@ void TimSdkRemoteIMClient::connectToService(int sdkAppId, const QString& userId,
                 qWarning().noquote() << QStringLiteral("[im] login failed: code=%1 %2").arg(code).arg(description);
             }
             if (!connected_) {
+                api_->setRecallCallback({});
                 api_->setConversationEventCallback({});
                 api_->setSelfInfoUpdatedCallback({});
                 api_->removeReceiveMessageCallback();
@@ -719,6 +728,7 @@ void TimSdkRemoteIMClient::disconnectFromService(RemoteIMCompletion completion) 
         return;
     }
     api_->removeReceiveMessageCallback();
+    api_->setRecallCallback({});
     api_->setConversationEventCallback({});
     api_->setSelfInfoUpdatedCallback({});
     api_->logout(
@@ -1752,8 +1762,13 @@ void TimSdkRemoteIMClient::handleConversationListPayload(const QString& jsonPayl
         } else if (conversationType == kConversationTypeGroup) {
             emit groupUnreadReceived(conversationId,
                 qMax(0, conversation.value(QStringLiteral("conv_unread_num")).toInt()));
+            const auto last = conversation.value(QStringLiteral("conv_last_msg")).toObject();
+            if (last["message_status"].toInt() == kMessageRevoked) {
+                notifyRecalled(last);
+                continue;
+            }
             const RemoteIMGroupMessage preview = groupTextMessage(
-                conversation.value(QStringLiteral("conv_last_msg")).toObject(),
+                last,
                 conversationId, currentUserId_);
             if (!preview.id.isEmpty()) emit groupMessagesReceived({preview}, false);
         }
@@ -1846,6 +1861,11 @@ void TimSdkRemoteIMClient::handleIncomingMessage(const QJsonObject& message) {
             emit studioReceived(currentUserId_, sender, cloud, file["file_elem_url"].toString(),
                                 file["file_elem_file_name"].toString(), file["file_elem_file_size"].toInteger(-1));
         } else if (custom.size() <= 10000) emit studioReceived(currentUserId_, sender, custom, {}, {}, 0);
+        return;
+    }
+    // A revoked offline item must never re-enter media download or ordinary text dispatch.
+    if (message["message_status"].toInt() == kMessageRevoked) {
+        notifyRecalled(message);
         return;
     }
     if (message["message_need_read_receipt"].toBool()) rememberReceiptTarget(message);
@@ -2430,6 +2450,11 @@ std::optional<IM::ReceivedMessage> historyPreview(const QJsonObject& raw, int ty
     if (type==kConversationTypeGroup) result.groupID=peer.toStdString();
     else result.receiver=(owner==from ? peer : owner).toStdString();
     result.timestampMillis=messageTimeMillis(raw);
+    if (raw["message_status"].toInt() == kMessageRevoked) {
+        result.recalled = true;
+        result.messageID = sdkElemMessageId(id, 0).toStdString();
+        return result;
+    }
     const auto metadata=messageMetadata(raw);
     auto& content=result.content;
     content.captionAbove=metadata.captionAbove;
@@ -2484,6 +2509,84 @@ template<class T>
 void queryFailed(const IM::ValueCallback<T>& cb,IM::SendError error=IM::SendError::Unavailable) {
     if (cb.OnError) cb.OnError(error,error==IM::SendError::InvalidArgument?"invalid_cursor":"query_failed");
 }
+}
+
+bool TimSdkRemoteIMClient::supportsRecall() const {
+    return connected_ && api_->hasRecallAPI();
+}
+
+// The SDK sends a locator, not a message ID. Resolve it in its own conversation
+// without replaying the returned message through the live receive pipeline.
+void TimSdkRemoteIMClient::locateRecalledMessages(const QString& payload) {
+    const auto locators = QJsonDocument::fromJson(payload.toUtf8()).array();
+    const QPointer<TimSdkRemoteIMClient> self(this);
+    const auto generation = profileSession_;
+    for (const auto& value : locators) {
+        const auto locator = value.toObject();
+        const auto room = locator["message_locator_conv_id"].toString();
+        const int type = locator["message_locator_conv_type"].toInt();
+        if (room.isEmpty() || (type != kConversationTypeC2C && type != kConversationTypeGroup)) continue;
+        const auto query = QString::fromUtf8(QJsonDocument(QJsonArray{locator}).toJson(QJsonDocument::Compact));
+        api_->recallRequest(TimSdkApi::RecallOperation::Locate, room, type, query,
+            [self, generation, room, type](int code, const QString&, const QString& data) {
+                if (code || !self) return;
+                QMetaObject::invokeMethod(self, [=] {
+                    if (!self || !self->connected_ || self->profileSession_ != generation) return;
+                    const auto rows = QJsonDocument::fromJson(data.toUtf8()).array();
+                    if (rows.size() != 1) return;
+                    const auto row = rows.first().toObject();
+                    if (row["message_conv_type"] == type && row["message_conv_id"] == room)
+                        self->notifyRecalled(row);
+                }, Qt::QueuedConnection);
+            });
+    }
+}
+
+void TimSdkRemoteIMClient::notifyRecalled(const QJsonObject& row) {
+    const auto room = row["message_conv_id"].toString();
+    const int type = row["message_conv_type"].toInt();
+    const auto id = sdkMessageId(row);
+    if (room.isEmpty() || id.isEmpty() || (type != kConversationTypeGroup && type != kConversationTypeC2C)) return;
+    emit messageRecalled(sdkElemMessageId(id, 0), type == kConversationTypeC2C ? room : QString(),
+                         type == kConversationTypeGroup ? room : QString());
+}
+
+void TimSdkRemoteIMClient::recallMessage(const QString& peer, const QString& group, const QString& id,
+                                       RemoteIMCompletion done) {
+    const auto split = id.lastIndexOf('#');
+    const auto sdkId = id.left(split);
+    const auto room = group.isEmpty() ? peer : group;
+    const int type = group.isEmpty() ? kConversationTypeC2C : kConversationTypeGroup;
+    const auto fail = [done] { if (done) done(false, tr("未能撤回消息，请检查网络和发送时间")); };
+    if (!supportsRecall() || peer.isEmpty() == group.isEmpty() || split <= 0 || split > 512) {
+        fail(); return;
+    }
+    const QPointer<TimSdkRemoteIMClient> self(this);
+    const auto generation = profileSession_;
+    const auto query = QString::fromUtf8(QJsonDocument(QJsonArray{sdkId}).toJson(QJsonDocument::Compact));
+    api_->receiptRequest(TimSdkApi::ReceiptOperation::Find, query, [=](int code, const QString&, const QString& data) {
+        if (!self) return;
+        QMetaObject::invokeMethod(self, [=] {
+            if (!self || !self->connected_ || self->profileSession_ != generation) return;
+            const auto rows = QJsonDocument::fromJson(data.toUtf8()).array();
+            const auto row = rows.size() == 1 ? rows.first().toObject() : QJsonObject();
+            // This is an ordinary message lookup, independent of read-receipt opt-in.
+            if (code || sdkMessageId(row) != sdkId || row["message_conv_type"] != type ||
+                row["message_conv_id"] != room || row["message_sender"] != self->currentUserId_ ||
+                !row["message_is_from_self"].toBool() || row["message_status"].toInt() != kMessageSendSuccess ||
+                !historyPreview(row, type, room, self->currentUserId_)) {
+                fail(); return;
+            }
+            self->api_->recallRequest(TimSdkApi::RecallOperation::Revoke, room, type, compactJson(row),
+                [=](int result, const QString&, const QString&) {
+                    if (self) QMetaObject::invokeMethod(self, [=] {
+                        if (!self || !self->connected_ || self->profileSession_ != generation) return;
+                        if (result) fail();
+                        else if (done) done(true, {});
+                    }, Qt::QueuedConnection);
+                });
+        }, Qt::QueuedConnection);
+    });
 }
 
 void TimSdkRemoteIMClient::rememberReceiptTarget(const QJsonObject& raw) {
