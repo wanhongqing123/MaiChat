@@ -28,6 +28,9 @@ struct StudioSessionFrame: Codable, Equatable, Sendable {
         var fragment: Fragment?
     }
     var conversation: Event?
+    // Optional display metadata on a session listing. Address and authorization
+    // remain independent of the provider, including for unknown future values.
+    var agent: String?
 
     static func list(device: String) -> Self {
         inputFrame(device, "catalog", "list", "sessions")

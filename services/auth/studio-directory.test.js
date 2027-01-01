@@ -23,8 +23,8 @@ function setup(t) {
     return {...owner,device,sender,grant_id:grant,receiver:'studio:'+grant,devices:[info],expires:info.expires};
   };
   const api=(actor,op,b={})=>service.handle(op,b,actor);
-  const send=async (actor,kind,session,replyTo,text='sessions')=>{
-    const frame={ns:'maistudio.session',v:1,id:'event'+(++n),kind,text,from:{device:actor.device,session},
+  const send=async (actor,kind,session,replyTo,text='sessions',agent)=>{
+    const frame={ns:'maistudio.session',v:1,id:'event'+(++n),kind,text,agent,from:{device:actor.device,session},
       to:{device:'owner',session:'inbox'},...(replyTo?{replyTo}:{})};
     assert.equal((await api(actor,'send',{frame})).status,200);
   };
@@ -129,4 +129,20 @@ test('offline input expires, and a different IM identity cannot inherit a queue 
   const other=f.host('g3','desk','replacement');
   await f.publish(other,['one']);
   assert.deepEqual(await f.poll(other),[]);
+});
+
+test('agent icons follow the complete directory, never the title or an unrelated reply',async t=>{
+  const f=setup(t),pc=f.host(),request=await f.begin(pc);
+  await f.send(pc,'session','one',request,'same','codex');
+  await f.send(pc,'session','two',request,'same','antigravity');
+  await f.send(pc,'session','three',request,'same','unknown');
+  await f.send(pc,'end','catalog','unrelated');
+  assert.deepEqual(await f.directory(),[]);
+  await f.send(pc,'end','catalog',request);
+  f.restart();
+  const [entry]=await f.directory();
+  assert.deepEqual(entry.titles,{one:'same',two:'same',three:'same'});
+  assert.deepEqual(entry.agents,{one:'codex',two:'antigravity'});
+  await f.publish(pc,['one']);
+  assert.equal((await f.directory())[0].agents,undefined);
 });

@@ -57,6 +57,7 @@ struct StudioDirectory: Decodable, Sendable {
         let deviceId, imUserId, deviceName, platform: String
         let revision: Int64
         let titles: [String:String]
+        var agents: [String:String]? = nil
     }
     struct Update: Decodable, Sendable {
         let ownerId: String
@@ -845,6 +846,7 @@ final class StudioInbox: ObservableObject {
     private struct Catalog {
         let id: String
         var entries: [String: String] = [:]
+        var agents: [String: String] = [:]
     }
     private(set) var devices: [StudioRoster.Device] = []
 
@@ -866,6 +868,14 @@ final class StudioInbox: ObservableObject {
         }
         devices = updated
         return !unchanged
+    }
+
+    // Display-only, replaced with each complete catalog. Session IDs are local
+    // to a device. Never guess a provider from the name or from another room.
+    enum Agent: String { case codex, antigravity }
+    private var sessionAgents: [String:[String:String]] = [:]
+    func agent(at address: Address) -> Agent? {
+        sessionAgents[address.device]?[address.session].flatMap { Agent(rawValue: $0) }
     }
 
     @Published private(set) var sessions: [String: [String: String]] = [:] {
@@ -907,6 +917,7 @@ final class StudioInbox: ObservableObject {
     private struct Saved: Codable, Sendable {
         var authorization: String?
         var titles: [String:String]
+        var agents: [String:String]? = nil
         var directoryCount: Int?
         var turns: [Address:[Turn]]
         var unread: [Address:Int]
@@ -992,6 +1003,7 @@ final class StudioInbox: ObservableObject {
         let saved = try decoder.decode(Saved.self, from: Data(contentsOf: url))
         authorizations[peer.id] = saved.authorization ?? authorizations[peer.id]
         directoryCounts[peer.id] = saved.directoryCount
+        sessionAgents[peer.id] = saved.agents
         sessions[peer.id] = saved.titles
         for (addr, rows) in saved.turns where addr.device == peer.id {
             turns[addr] = rows.map { original in
@@ -1060,7 +1072,7 @@ final class StudioInbox: ObservableObject {
             return
         }
         let state = Saved(authorization: authorizations[id], titles: sessions[id] ?? [:],
-                          directoryCount: directoryCounts[id], turns: turns.filter { $0.key.device == id },
+                          agents: sessionAgents[id], directoryCount: directoryCounts[id], turns: turns.filter { $0.key.device == id },
                           unread: mailUnread.filter { $0.key.device == id }, seen: seen.filter { $0.key.device == id },
                           drafts: drafts.filter { $0.key.device == id })
         let url = directory.appendingPathComponent("inbox.json", isDirectory: false)
@@ -1136,6 +1148,7 @@ final class StudioInbox: ObservableObject {
         authorizations = [:]
         drafts = [:]
         replaceDevices([])
+        sessionAgents = [:]
         sessions = [:]
         turns = [:]
         mailUnread = [:]
@@ -1163,6 +1176,7 @@ final class StudioInbox: ObservableObject {
             errors[old.id] = nil
             if !current.contains(where: { $0.id == old.id && $0.imUserId != old.imUserId }) { continue }
             // 同名或复用设备编号不能跨 IM 身份展示、接续或保存。
+            sessionAgents[old.id] = nil
             sessions[old.id] = nil
             authorizations[old.id] = nil
             directoryVersions[old.id] = nil
@@ -1280,11 +1294,13 @@ final class StudioInbox: ObservableObject {
         if catalogs[id] != nil { catalogs[id] = nil }
         let known = directoryVersions[id] != nil
         directoryVersions[id] = entry.revision
-        if known, sessions[id] == entry.titles, directoryCounts[id] == entry.titles.count, errors[id] == nil,
+        let agents = (entry.agents ?? [:]).filter { entry.titles[$0.key] != nil && Agent(rawValue: $0.value) != nil }
+        if known, sessionAgents[id] == agents, sessions[id] == entry.titles, directoryCounts[id] == entry.titles.count, errors[id] == nil,
            !mailUnread.keys.contains(where: { $0.device == id && entry.titles[$0.session] == nil }) { return }
         mailUnread = mailUnread.filter { $0.key.device != id || entry.titles[$0.key.session] != nil }
         publishUnread()
         directoryCounts[id] = entry.titles.count
+        sessionAgents[id] = agents
         sessions[id] = entry.titles
         errors[id] = nil
         save(id)
@@ -1693,11 +1709,13 @@ final class StudioInbox: ObservableObject {
                 mailUnread = mailUnread.filter { $0.key.device != a.device || catalog.entries[$0.key.session] != nil }
                 publishUnread()
                 directoryCounts[a.device] = catalog.entries.count
+                sessionAgents[a.device] = catalog.agents
                 sessions[a.device] = catalog.entries
                 errors[a.device] = nil
                 catalogs[a.device] = nil
             } else {
                 catalogs[a.device]?.entries[a.session] = String(frame.text.prefix(100))
+                catalogs[a.device]?.agents[a.session] = frame.agent.flatMap { Agent(rawValue: $0)?.rawValue }
             }
         default:
             guard let key = frame.replyTo, let index = indexOf(key, a) else { return }

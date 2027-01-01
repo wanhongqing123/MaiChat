@@ -96,8 +96,27 @@ struct StudioFriendRows: View {
     }
 }
 
-// Use the Session's wire ID, just as MaiStudio does. Render at the display
-// scale, leaving the title and unread count as the accessible content.
+// Match MaiStudio's own glyphs, retaining the stable robot for older catalogs.
+private struct StudioAgentIcon: View {
+    let agent: StudioInbox.Agent?
+    let sessionID: String
+
+    var body: some View {
+        switch agent {
+        case .codex:
+            Image("StudioCodex").renderingMode(.template).resizable().scaledToFit()
+                .foregroundStyle(.primary).frame(width: 26, height: 26)
+                .frame(width: 36, height: 36).accessibilityLabel("Codex")
+        case .antigravity:
+            Image("StudioAntigravity").renderingMode(.original).resizable().scaledToFit()
+                .frame(width: 26, height: 26).frame(width: 36, height: 36)
+                .accessibilityLabel("Antigravity")
+        case nil:
+            StudioSessionIcon(sessionID: sessionID).accessibilityHidden(true)
+        }
+    }
+}
+
 struct StudioSessionIcon: View {
     let sessionID: String
     var size: CGFloat = 36
@@ -236,7 +255,7 @@ private struct StudioSessionsView: View {
                     selected = key
                 } label: {
                     HStack(spacing: 12) {
-                        StudioSessionIcon(sessionID: key).accessibilityHidden(true)
+                        StudioAgentIcon(agent: inbox.agent(at: address), sessionID: key)
                         Text(verbatim: inbox.displayTitle(address))
                             .font(AppTypography.body)
                             .lineLimit(2)

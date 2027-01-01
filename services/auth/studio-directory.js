@@ -9,6 +9,10 @@ function studioDirectory(db,now,queue,changed,archive) {
       account_id TEXT, device TEXT, installation TEXT NOT NULL, human TEXT NOT NULL,
       name TEXT NOT NULL, platform TEXT NOT NULL, titles TEXT NOT NULL, revision INTEGER NOT NULL,
       PRIMARY KEY(account_id,device));
+    CREATE TABLE IF NOT EXISTS studio_directory_agents(
+      account_id TEXT, device TEXT, revision INTEGER NOT NULL, agents TEXT NOT NULL,
+      PRIMARY KEY(account_id,device),
+      FOREIGN KEY(account_id,device) REFERENCES studio_directory(account_id,device) ON DELETE CASCADE);
     CREATE TABLE IF NOT EXISTS studio_catalog_build(
       account_id TEXT, device TEXT, grant_id TEXT NOT NULL, request TEXT NOT NULL,
       entries TEXT NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY(account_id,device));
@@ -16,7 +20,12 @@ function studioDirectory(db,now,queue,changed,archive) {
       account_id TEXT, device TEXT, installation TEXT NOT NULL, session TEXT NOT NULL, copies TEXT NOT NULL,
       receipt TEXT PRIMARY KEY REFERENCES maiim_pending(receipt) ON DELETE CASCADE);
     CREATE INDEX IF NOT EXISTS studio_waiting_target ON studio_waiting(account_id,device);`);
-  const directory=db.prepare('SELECT * FROM studio_directory WHERE account_id=? ORDER BY device');
+  // Keep the legacy titles column and enqueue membership checks untouched.
+  // A rolling upgrade may read a snapshot published by a pre-agent workstation.
+  const directory=db.prepare(`SELECT d.*,a.agents FROM studio_directory d
+    LEFT JOIN studio_directory_agents a USING(account_id,device,revision)
+    WHERE d.account_id=? ORDER BY d.device`);
+  const saveAgents=db.prepare('INSERT OR REPLACE INTO studio_directory_agents VALUES(?,?,?,?)');
   const previous=db.prepare('SELECT * FROM studio_directory WHERE account_id=? AND device=?');
   const known=db.prepare('SELECT * FROM studio_catalog_build WHERE account_id=? AND device=?');
   const begin=db.prepare('INSERT OR REPLACE INTO studio_catalog_build VALUES(?,?,?,?,?,?)');
@@ -34,7 +43,8 @@ function studioDirectory(db,now,queue,changed,archive) {
   const sweep=db.prepare('DELETE FROM studio_catalog_build WHERE expires<=?');
   function read(account) {
     return directory.all(account).map(r=>({deviceId:r.device,imUserId:r.installation,
-      deviceName:r.name,platform:r.platform,titles:JSON.parse(r.titles),revision:r.revision}));
+      deviceName:r.name,platform:r.platform,titles:JSON.parse(r.titles),revision:r.revision,
+      ...(r.agents?{agents:JSON.parse(r.agents)}:{})}));
   }
   // Never retarget an ordinary input from an expired grant. Only explicitly
   // queued owner messages can be released once, inside the end transaction.
@@ -71,10 +81,12 @@ function studioDirectory(db,now,queue,changed,archive) {
     if (!['session','end'].includes(frame.kind)) return;
     const building=known.get(account,device);
     if (!building || building.request!==frame.replyTo || building.grant_id!==grant || building.expires<=now()) return;
-    const titles=JSON.parse(building.entries);
+    const entries=JSON.parse(building.entries);
     if (frame.kind==='session') {
-      titles[frame.from.session]=Array.from(frame.text).slice(0,100).join('');
-      const bytes=JSON.stringify(titles);
+      const title=Array.from(frame.text).slice(0,100).join('');
+      const agent=frame.agent;
+      entries[frame.from.session]=agent==='codex'||agent==='antigravity'?{title,agent}:title;
+      const bytes=JSON.stringify(entries);
       if (Buffer.byteLength(bytes)>256*1024) finish.run(account,device);
       else append.run(bytes,account,device);
       return;
@@ -82,7 +94,14 @@ function studioDirectory(db,now,queue,changed,archive) {
     finish.run(account,device);
     const old=previous.get(account,device);
     const revision=(old?.revision||0)+1;
-    save.run(account,device,sender,human,self.device_name,self.platform,building.entries,revision);
+    // Publish the complete matching catalog atomically. Legacy entries are strings.
+    const titles=Object.create(null),agents=Object.create(null);
+    for (const [id,value] of Object.entries(entries)) {
+      if (typeof value==='string') titles[id]=value;
+      else { titles[id]=value.title; agents[id]=value.agent; }
+    }
+    save.run(account,device,sender,human,self.device_name,self.platform,JSON.stringify(titles),revision);
+    if (Object.keys(agents).length) saveAgents.run(account,device,revision,JSON.stringify(agents));
     for (const row of waiting.all(account,device,now())) {
       if (row.installation===sender && JSON.parse(row.payload).sender===human &&
           Object.hasOwn(titles,row.session)) {

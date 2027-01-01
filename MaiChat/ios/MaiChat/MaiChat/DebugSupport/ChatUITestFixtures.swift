@@ -638,7 +638,8 @@ enum StudioContactUITest {
             try? inbox.install(.init(appId: "maistudio", ownerId: "tester", human: "human",
                 devices: [device], mock: nil), owner: "tester", login: "human")
             inbox.applyDirectory(.init(deviceId: device.id, imUserId: device.imUserId, deviceName: device.deviceName,
-                platform: device.platform, revision: 1, titles: titles), owner: "tester")
+                platform: device.platform, revision: 1, titles: titles,
+                agents: ["a":"codex", "b":"antigravity", "c":"future"]), owner: "tester")
             let source = StudioHistory.Source(deviceId: device.id, imUserId: device.imUserId, grantId: "grant-a",
                 deviceName: device.deviceName, platform: device.platform, persistent: true)
             var rows: [StudioHistory.Row] = []

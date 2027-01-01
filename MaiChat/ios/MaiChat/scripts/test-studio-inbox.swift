@@ -784,10 +784,11 @@ struct StudioInboxTest {
             outgoing.append(p)
         }
         func reply(_ f: Frame, _ kind: String, _ text: String, _ session: String,
-                   sender: String? = nil, key: String? = nil) throws {
-            let p = Frame(ns: Frame.namespace, v: 1, id: UUID().uuidString, kind: kind,
+                   sender: String? = nil, key: String? = nil, agent: String? = nil) throws {
+            var p = Frame(ns: Frame.namespace, v: 1, id: UUID().uuidString, kind: kind,
                           from: .init(device: f.to.device, session: session), to: Frame.phone,
                           text: text, replyTo: key ?? f.id)
+            p.agent = agent
             let wire = try p.encoded()
             inbox.receive(login: "phone", sender: sender ?? "im-" + f.to.device, frame: try Frame.decode(wire))
         }
@@ -797,12 +798,15 @@ struct StudioInboxTest {
             let request = try require(outgoing.last)
             precondition(request.to.session == "catalog" && request.to.device == device.id)
             try reply(request, "session", "旧目录", "stale", key: "unrelated")
-            try reply(request, "session", "测试", "s1")
+            let address = Frame.Address(device: device.id, session: "s1")
+            try reply(request, "session", "测试", "s1", agent: device.id == "a" ? "codex" : "antigravity")
+            precondition(inbox.agent(at: address) == nil)
             precondition(inbox.sessions[device.id] == nil)
             precondition(inbox.friends.first { $0.id == device.id }?.sessionCount == 0)
             try reply(request, "end", "sessions", "catalog")
             precondition(inbox.friends.first { $0.id == device.id }?.sessionCount == 1)
             precondition(inbox.sessions[device.id] == ["s1":"测试"])
+            precondition(inbox.agent(at: address) == (device.id == "a" ? .codex : .antigravity))
         }
         let text = "第一行\n第二行 🇨🇳\n\n原样保留"
         let a = Frame.Address(device: "a", session: "s1")
@@ -1013,7 +1017,7 @@ struct StudioInboxTest {
         let directory = StudioInbox(storageRoot: root)
         directory.openHistory(owner: "fresh", login: "phone")
         let entry = StudioDirectory.Entry(deviceId: "a", imUserId: "im-a", deviceName: "Desk", platform: "mac",
-                                          revision: 2, titles: ["s1":"latest"])
+                                          revision: 2, titles: ["s1":"latest"], agents: ["s1":"antigravity"])
         directory.applyDirectory(entry, owner: "other")
         precondition(directory.devices.isEmpty)
         directory.applyDirectory(entry, owner: "fresh")
@@ -1021,6 +1025,7 @@ struct StudioInboxTest {
         directory.applyDirectory(.init(deviceId: "a", imUserId: "im-a", deviceName: "Desk",
             platform: "mac", revision: 1, titles: ["s1":"stale"]), owner: "fresh")
         precondition(directory.sessions["a"]?["s1"] == "latest" && directory.devices.first?.active == false)
+        precondition(directory.agent(at: a) == .antigravity)
         var queued: Frame?
         directory.enqueue = { login, installation, frame, _ in
             precondition(login == "phone" && installation == "im-a" && frame.to == a)
@@ -1036,6 +1041,7 @@ struct StudioInboxTest {
         precondition(stored)
         let again = StudioInbox(storageRoot: root)
         again.openHistory(owner: "fresh", login: "phone")
+        precondition(again.agent(at: a) == .antigravity)
         precondition(again.turns[a]?.first?.queuedUntil == 4_000_000_000_000)
         precondition(again.turns[a]?.first?.status == "已发送" && again.lines(at:a).first?.deliveryFailed == false)
         precondition(again.friends.first?.sessionCount == 1)
