@@ -256,7 +256,7 @@ protected:
     }
 
 public:
-    // 「回复」由宿主注入：正文控件本身不知道自己属于哪个消息源，
+    // 「引用」由宿主注入：正文控件本身不知道自己属于哪个消息源，
     // 把消息塞进来会让它依赖整个消息模型，不如只收一个回调。
     void setReplyHandler(std::function<void()> handler) {
         replyHandler_ = std::move(handler);

@@ -49,7 +49,7 @@ bool chooseReply(MarkdownView& view, const QString& id, const std::function<void
         auto* popup = QApplication::activePopupWidget();
         if (!popup) return;
         for (auto* button : popup->findChildren<QToolButton*>()) {
-            if (button->text() != QStringLiteral("回复")) continue;
+            if (button->text() != QStringLiteral("引用")) continue;
             offered = true;
             captured = captureReplyFixture(*popup, QStringLiteral("reply-menu-remote"));
             if (beforeClick) beforeClick();
@@ -232,6 +232,7 @@ private slots:
                  QStringLiteral("内置工具调用 1 次 · 已完成"));
     }
     void replyUsesClickedMessageAndPersistsOwnerCommand();
+    void connectorQuoteUsesTextAfterSwitch();
     void replyCancelAndOwnerChangeKeepDraftWithoutLeakingReference_data();
     void replyCancelAndOwnerChangeKeepDraftWithoutLeakingReference();
     void actualContextUsesOwnerSamplingAndPreservesUnknown();
@@ -261,6 +262,36 @@ private slots:
     void receivedFieldsRejectMissingAuthorityAndRegressingPages();
     void busyAndInvalidUtf8PagesRemainExplicit();
 };
+
+void RemoteToolDetailTest::connectorQuoteUsesTextAfterSwitch() {
+    Fixture f(false);
+    QList<QJsonObject> prompts;
+    f.panel.setCommandHandler([&](const QJsonObject&, const QJsonObject& command, RemoteAgentPanel::Completion done) {
+        if (command["action"] == "prompt") prompts.append(command);
+        done({});
+    });
+    f.current = owner("hcx_test");
+    f.panel.openSession(f.current);
+    f.panel.receivePayload(f.current, "history_page",
+        {{"ok", true}, {"messages", QJsonArray{replyMessage("msg_original", 1)}}});
+    auto* view = f.panel.findChild<MarkdownView*>();
+    auto* editor = f.panel.findChild<QTextEdit*>("remoteAgentComposer");
+    auto* send = f.panel.findChild<QPushButton*>("remoteAgentSendButton");
+    auto* strip = f.panel.findChild<QWidget*>("remoteAgentQuoteStrip");
+    QVERIFY(view && editor && send && strip);
+    editor->setPlainText("question");
+    QVERIFY(chooseReply(*view, "msg_original"));
+    QVERIFY(strip->isVisible());
+    f.panel.openSession(owner("other"));
+    QVERIFY(!strip->isVisible() && editor->toPlainText().isEmpty());
+    f.panel.openSession(f.current);
+    QVERIFY(strip->isVisible());
+    send->click();
+    QTRY_COMPARE(prompts.size(), 1);
+    QVERIFY(!prompts.first().contains("quoteMessageId"));
+    QCOMPARE(prompts.first()["text"].toString(), QStringLiteral("> Owned original msg_original\n\nquestion"));
+    QVERIFY(!strip->isVisible());
+}
 
 void RemoteToolDetailTest::replyUsesClickedMessageAndPersistsOwnerCommand() {
     Fixture f(false);

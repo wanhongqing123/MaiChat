@@ -33,6 +33,7 @@
 #include <QStackedLayout>
 #include "ui/ConversationActivityLine.h"
 #include "ui/UiZoom.h"
+#include "ui/ComposerQuote.h"
 #include "markdown/MarkdownView.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -280,9 +281,16 @@ struct ConversationSourceView::State {
             return body;
         }
     };
+    struct Quote {
+        std::string id;
+        QString excerpt;
+    };
+    ComposerQuote::Strip quoteStrip{};
+    Quote quote, sentQuote;
     struct Draft {
         QString text;
         Attachments attachments;
+        Quote quote;
     };
     std::map<PageKey, Draft> drafts;
     Attachments attachments;
@@ -602,6 +610,12 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
     auto* composer = new QWidget(this);
     auto* composerLayout = new QVBoxLayout(composer);
     composerLayout->setContentsMargins(UiZoom::s(12), UiZoom::s(2), UiZoom::s(12), UiZoom::s(8));
+    state_->quoteStrip = ComposerQuote::create(composer, [this] {
+        state_->quote = {};
+        refreshComposer();
+        state_->editor->setFocus();
+    }, true);
+    composerLayout->addWidget(state_->quoteStrip.bar);
     state_->attachmentStrip = new DraftAttachmentStrip(composer);
     composerLayout->addWidget(state_->attachmentStrip);
     state_->editor = new ComposerTextEdit(composer);
@@ -747,10 +761,13 @@ void ConversationSourceView::refreshComposer() {
     state_->send->setEnabled(cornerStop || canSend);
     if (state_->commands) state_->commands->setEnabled(state_->prompts.isEmpty() && !clearing);
     state_->attach->setEnabled(state_->prompts.isEmpty() && !state_->loadingFiles);
+    const bool quoting = !answering && !state_->quote.excerpt.isEmpty();
+    state_->quoteStrip.bar->setVisible(quoting);
     const bool attachmentsVisible = !state_->attachments.isEmpty() && state_->prompts.isEmpty();
     state_->attachmentStrip->setVisible(attachmentsVisible);
     // Reserve the editor and its action bar even at the lowest splitter position.
-    state_->attachmentStrip->parentWidget()->setMinimumHeight(UiZoom::s(attachmentsVisible ? 204 : 112));
+    state_->attachmentStrip->parentWidget()->setMinimumHeight(UiZoom::s(attachmentsVisible ? 204 : 112) +
+        (quoting ? state_->quoteStrip.bar->sizeHint().height() : 0));
     const bool idle = !clearing && (state_->draftMode || state_->source) && state_->capabilities.send && !state_->running &&
                       state_->pendingInput.empty() && state_->pendingModel.empty() && state_->pendingPolicy.empty();
     const bool models = idle && state_->capabilities.modelSelection;
@@ -1164,7 +1181,7 @@ void ConversationSourceView::closeBinding() {
     state_->editor->setPlaceholderText(state_->placeholder);
     if (state_->draftMode) {
         const auto& id = state_->scope.identity;
-        state_->drafts[{id.backendId, id.accountId, {}}] = {state_->editor->toPlainText(), state_->attachments};
+        state_->drafts[{id.backendId, id.accountId, {}}] = {state_->editor->toPlainText(), state_->attachments, state_->quote};
     }
     state_->draftMode = false;
     state_->firstText.clear();
@@ -1181,7 +1198,7 @@ void ConversationSourceView::closeBinding() {
     if (state_->source) {
         const auto& identity = state_->scope.identity;
         state_->drafts[{identity.backendId, identity.accountId, identity.conversationId}] =
-            {state_->editor->toPlainText(), state_->attachments};
+            {state_->editor->toPlainText(), state_->attachments, state_->quote};
         while (state_->drafts.size() > 8) state_->drafts.erase(state_->drafts.begin());
     }
     if (state_->turnNotice) {
@@ -1191,6 +1208,7 @@ void ConversationSourceView::closeBinding() {
     ++state_->attachmentRevision;
     state_->submittedRevision = state_->attachmentRevision;
     state_->sentAttachments = {};
+    state_->quote = {};
     state_->firstSubmission = false;
     state_->loadingFiles = 0;
     state_->attachments = {};
@@ -1293,6 +1311,7 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
     state_->pendingInput.clear();
     state_->pendingHistory.clear();
     state_->pendingDraft.clear();
+    state_->sentQuote = {};
     state_->running = false;
     state_->activeTurn.clear();
     state_->modelFailure.clear();
@@ -1391,6 +1410,8 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
     const auto draft = state_->drafts[{selected.backendId, selected.accountId, selected.conversationId}];
     state_->editor->setPlainText(draft.text);
     state_->attachments = draft.attachments;
+    state_->quote = draft.quote;
+    state_->quoteStrip.label->setText(ComposerQuote::labelText(draft.quote.excerpt));
     refreshAttachments();
     if (!state_->source) return;
     state_->restoringHistory = false;
@@ -1461,7 +1482,8 @@ std::string ConversationSourceView::dispatch(MaiConversationCommandBody body) {
 // session synchronizer or other viewers. Only the host owns message identity.
 void ConversationSourceView::showInputPreview() {
     const auto& backend = state_->scope.identity.backendId;
-    if (state_->sentAttachments.isEmpty() && backend != "codex" && backend != "host-codex") return;
+    if (state_->sentAttachments.isEmpty() && state_->sentQuote.excerpt.isEmpty() &&
+        backend != "codex" && backend != "host-codex") return;
     // Only a retry of the restored attachment selection replaces the failed rows.
     // A fresh paste or an unrelated draft must not adopt the previous request.
     if (!state_->retryPreviewKeys.isEmpty() && state_->retryAttachmentRevision == state_->attachmentRevision) {
@@ -1475,7 +1497,12 @@ void ConversationSourceView::showInputPreview() {
     message.direction = MaiConversationDirection::Outgoing;
     message.delivery = MaiConversationDelivery::Sending;
     const auto stamp = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm"));
-    const auto previewText = state_->sentAttachments.withFiles(state_->pendingDraft, true);
+    // Native MaiAgent resolves its own ID. Text-only backends receive the
+    // excerpt in the same body that they will echo into history.
+    const auto& quote = state_->sentQuote;
+    if (!quote.id.empty()) message.quote = MaiConversationQuote{quote.id, bytes(quote.excerpt), {}};
+    const auto previewText = state_->sentAttachments.withFiles(
+        quote.id.empty() ? ComposerQuote::compose(state_->pendingDraft, quote.excerpt) : state_->pendingDraft, true);
     const auto& images = state_->sentAttachments.images;
     ConversationImageGroup group;
     if (!previewText.trimmed().isEmpty()) group.addText(0, previewText);
@@ -1530,9 +1557,13 @@ void ConversationSourceView::clearInputPreview(const std::string& confirmedId, b
             return;
         }
     } else {
-        const bool canRestore = state_->attachments.isEmpty() && !state_->loadingFiles &&
+        const bool canRestore = state_->quote.excerpt.isEmpty() && state_->attachments.isEmpty() && !state_->loadingFiles &&
             (state_->prompts.isEmpty() ? state_->editor->toPlainText().isEmpty() : state_->savedDraft.isEmpty());
-        if (canRestore || attachments.isEmpty()) {
+        if (canRestore && !state_->sentQuote.excerpt.isEmpty()) {
+            state_->quote = state_->sentQuote;
+            state_->quoteStrip.label->setText(ComposerQuote::labelText(state_->quote.excerpt));
+        }
+        if (canRestore || (attachments.isEmpty() && state_->quote.excerpt.isEmpty())) {
             if (state_->prompts.isEmpty()) {
                 if (state_->editor->toPlainText().isEmpty()) state_->editor->setPlainText(state_->pendingDraft);
             } else if (state_->savedDraft.isEmpty()) state_->savedDraft = state_->pendingDraft;
@@ -1572,7 +1603,7 @@ void ConversationSourceView::sendText() {
     if (!state_->clearingThread.isEmpty() && state_->clearingThread == text(state_->scope.identity.conversationId))
         return;
     if (!state_->prompts.isEmpty()) return answerQuestion();
-    if (state_->commands->consume(state_->editor->toPlainText())) return;
+    if (state_->quote.excerpt.isEmpty() && state_->commands->consume(state_->editor->toPlainText())) return;
     if (state_->loadingFiles) return;
     state_->firstSubmission = false;
     const auto model = text(state_->modelState.modelId);
@@ -1607,6 +1638,7 @@ void ConversationSourceView::sendText() {
     state_->pendingInputTurn.clear();
     state_->terminalBeforeBinding.clear();
     state_->pendingDraft = value;
+    state_->sentQuote = std::exchange(state_->quote, {});
     // Transfer this selection once. A later paste belongs to the next input,
     // even when it has identical pixels and the same QImage cache key.
     state_->sentAttachments = std::exchange(state_->attachments, {});
@@ -1624,8 +1656,10 @@ void ConversationSourceView::sendText() {
     updateTurnNotice();
     // Reuse the local reference protocol. Images still travel separately
     // and never contribute their private filename to the message body.
-    const auto body = state_->sentAttachments.withFiles(value);
-    MaiConversationCommand command{state_->scope,state_->pendingInput,MaiConversationSend{bytes(body),{}, {}}};
+    const auto& quote = state_->sentQuote;
+    const auto body = state_->sentAttachments.withFiles(
+        quote.id.empty() ? ComposerQuote::compose(value, quote.excerpt) : value);
+    MaiConversationCommand command{state_->scope, state_->pendingInput, MaiConversationSend{bytes(body), {}, quote.id}};
     if (state_->sentAttachments.images.isEmpty()) state_->source->dispatch(std::move(command));
     else if (receiver) receiver->dispatchImages(std::move(command),state_->sentAttachments.images);
     else {
@@ -1869,6 +1903,34 @@ void ConversationSourceView::bindRowActions(ConversationMessageView* row, const 
     actions.loadToolField = [owner, scope](const ConversationToolFieldRequest& request) {
         if (owner && owner->state_->binding.accepts(scope)) owner->loadToolField(request);
     };
+    // Retained pages rebind here too. Read the live row, not the first
+    // streaming fragment or a now-detached row from a previous account.
+    if (!state_->tools.contains(key)) {
+        actions.reply = [owner, scope, key, messageId, view = QPointer<ConversationMessageView>(row)] {
+            if (!owner || !view || !owner->state_->binding.accepts(scope)) return;
+            auto& state = *owner->state_;
+            if (state.rows.value(key) != view || !state.source || !state.capabilities.send ||
+                !state.prompts.isEmpty()) return;
+            const auto excerpt = ComposerQuote::excerpt(view->quoteText());
+            if (excerpt.isEmpty()) return;
+            state.quote = {scope.identity.backendId == "maiagent" ? messageId : std::string{}, excerpt};
+            state.quoteStrip.label->setText(ComposerQuote::labelText(excerpt));
+            owner->refreshComposer();
+            state.editor->setFocus();
+        };
+        actions.openQuote = [owner, scope](const QString& id) {
+            if (!owner || !owner->state_->binding.accepts(scope)) return;
+            auto& state = *owner->state_;
+            for (const auto& key : std::as_const(state.order)) {
+                auto target = state.rows.value(key);
+                if (target && target->logicalMessageId() == id) {
+                    state.timeline->verticalScrollBar()->setValue(qRound(state.timeline->itemRect(key).top()));
+                    return;
+                }
+            }
+            owner->inputNotice(tr("原消息未加载"));
+        };
+    }
     actions.toolExpansionChanged = [owner, scope, key](bool expanded) {
         if (!owner || !owner->state_->binding.accepts(scope)) return;
         auto tool = owner->state_->tools.find(key);
@@ -1935,11 +1997,14 @@ void ConversationSourceView::historyCleared(const QString& thread) {
     // A late receipt can invalidate an inactive page but cannot select it.
     const auto id = state_->scope.identity;
     if (state_->clearingThread == thread) setClearingThread({});
-    state_->pages.erase({id.backendId, id.accountId, bytes(thread)});
+    const State::PageKey key{id.backendId, id.accountId, bytes(thread)};
+    state_->pages.erase(key);
+    if (auto it = state_->drafts.find(key); it != state_->drafts.end()) it->second.quote = {};
     if (id.conversationId != bytes(thread) || !state_->source) return;
     // Discard the visible widgets before reattaching. The ordinary page
     // switch would otherwise restore these rows under the unchanged ID.
     state_->timeline->takePage();
+    state_->quote = {};
     state_->order.clear();
     setSource(state_->source, id);
 }

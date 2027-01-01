@@ -105,7 +105,7 @@ inline bool reply(ConversationMessageView& row) {
         auto* popup = QApplication::activePopupWidget();
         if (popup)
             for (auto* button : popup->findChildren<QToolButton*>())
-                if (button->text() == QStringLiteral("回复")) {
+                if (button->text() == QStringLiteral("引用")) {
                     offered = true;
                     button->click();
                     return;

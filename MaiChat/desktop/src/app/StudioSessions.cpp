@@ -1141,7 +1141,7 @@ void StudioSessions::setReading(bool reading) {
     }
 }
 
-void StudioSessions::saveDraft(const QString& text, const QList<ComposerAttachment>& files) {
+void StudioSessions::saveDraft(const QString& text, const QList<ComposerAttachment>& files, const QString& quote) {
     if (!rooms_.contains(selected_))
         return;
     QJsonArray attachments;
@@ -1152,6 +1152,8 @@ void StudioSessions::saveDraft(const QString& text, const QList<ComposerAttachme
     QJsonObject draft;
     if (!text.isEmpty() || !attachments.isEmpty())
         draft = {{"text", text}, {"attachments", attachments}};
+    // Quote-only drafts belong to the same account and room as the editable text.
+    if (!quote.isEmpty()) draft.insert("quote", quote);
     if (draft == this->draft())
         return;
     if (draft.isEmpty()) drafts_.remove(selected_);

@@ -16,7 +16,7 @@
 
 namespace MessageContextMenu {
 
-enum class Icon { Copy, SelectAll, Reply };
+enum class Icon { Copy, SelectAll, Quote };
 
 // Keep the same 48px source geometry as the existing IM line icons.
 inline QIcon icon(Icon kind, const QColor& color = UiPalette::resolveColor(QColor(QStringLiteral("#525252")))) {
@@ -33,10 +33,11 @@ inline QIcon icon(Icon kind, const QColor& color = UiPalette::resolveColor(QColo
         painter.setPen(pen);
         painter.drawRoundedRect(QRectF(11, 11, 26, 26), 6, 6);
     } else {
-        painter.drawLine(QPointF(20, 12), QPointF(10, 22));
-        painter.drawLine(QPointF(10, 22), QPointF(20, 32));
-        painter.drawLine(QPointF(10, 22), QPointF(30, 22));
-        painter.drawArc(QRectF(22, 22, 16, 20), 0, 90 * 16);
+        // Match the block-quote symbol in the Studio message menu.
+        painter.drawLine(QPointF(7, 9), QPointF(36, 9));
+        painter.drawLine(QPointF(7, 21), QPointF(7, 39));
+        painter.drawLine(QPointF(18, 22), QPointF(40, 22));
+        painter.drawLine(QPointF(18, 35), QPointF(34, 35));
     }
     painter.end();
     return QIcon(pixmap);
@@ -145,7 +146,7 @@ inline void applyStyle(ActionPopup& menu) {
     QPixmap blank(16, 16);
     blank.fill(Qt::transparent);
     for (auto* button : menu.findChildren<QToolButton*>()) {
-        // Reserve the same icon column for text-only commands such as Reply.
+        // Reserve the same icon column for text-only commands such as Quote.
         // Change only the row presentation, never the borrowed QAction icon.
         if (button->icon().isNull()) button->setIcon(QIcon(blank));
         button->setIconSize(QSize(UiZoom::s(16), UiZoom::s(16)));
@@ -157,7 +158,7 @@ inline void presentMarkdownMenu(ActionPopup& menu, QAction& copy, QAction& selec
     copy.setIcon(icon(Icon::Copy));
     selectAll.setIcon(icon(Icon::SelectAll));
     if (copySource != nullptr) copySource->setIcon(icon(Icon::Copy));
-    if (reply != nullptr) reply->setIcon(icon(Icon::Reply));
+    if (reply != nullptr) reply->setIcon(icon(Icon::Quote));
     applyStyle(menu);
 }
 

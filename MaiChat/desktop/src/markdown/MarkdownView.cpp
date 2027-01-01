@@ -1016,7 +1016,7 @@ void MarkdownView::showContextMenuAt(const QPoint& position, const QPoint& globa
                                          ? runtime_->replyResolver(item->id) : ReplyAction{};
     QAction* reply = nullptr;
     if (replyHandler) {
-        reply = menu.addAction(QStringLiteral("回复"));
+        reply = menu.addAction(QStringLiteral("引用"));
         menu.addSeparator();
     }
     QAction* copy = menu.addAction(QStringLiteral("复制"));

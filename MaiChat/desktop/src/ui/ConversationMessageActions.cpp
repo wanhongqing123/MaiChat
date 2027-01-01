@@ -74,7 +74,7 @@ void ConversationMessageActions::populate(ActionPopup& popup, QWidget* owner, co
             if (alive && current && current()) callback();
         });
     };
-    add(QStringLiteral("回复"), MessageContextMenu::icon(MessageContextMenu::Icon::Reply), "messageReplyAction",
+    add(QStringLiteral("引用"), MessageContextMenu::icon(MessageContextMenu::Icon::Quote), "messageReplyAction",
         actions.reply);
     add(QStringLiteral("转发"), icon(Icon::Forward), "messageForwardAction", actions.forward);
     add(QStringLiteral("撤回"), {}, "messageRecallAction", actions.recall);

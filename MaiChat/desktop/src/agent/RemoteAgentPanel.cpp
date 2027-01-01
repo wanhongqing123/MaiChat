@@ -74,6 +74,7 @@
 #include "ui/CreatorSurface.h"
 #include "ui/ComposerResizeSplitter.h"
 #include "ui/UiZoom.h"
+#include "ui/ComposerQuote.h"
 #include "ui/DesktopRasterImage.h"
 #include "agent/DesktopSessionAttachments.h"
 
@@ -559,6 +560,9 @@ struct RemoteAgentPanel::Runtime {
     // pushes by the server attachment ID, never by text or timestamp.
     QCache<QString, QString> uploadedImages{100};
     QHash<QString, QString> drafts;
+    // A quote targets a live binding. Keep it across page switches only,
+    // never across a transport/account replacement or a cleared session.
+    QHash<QString, QPair<QString, QString>> draftQuotes;
     QHash<QString, QStringList> attachmentDrafts;
     QHash<QString, QString> copiedUnknownRequests;
     QHash<QString, QJsonObject> recoveredQuestions;
@@ -864,8 +868,8 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     quoteRow->addWidget(runtime_->quoteLabel, 1);
     auto* cancelReply = new QPushButton(QStringLiteral("×"), runtime_->quoteStrip);
     cancelReply->setObjectName(QStringLiteral("remoteAgentQuoteCancel"));
-    cancelReply->setAccessibleName(QStringLiteral("取消回复"));
-    cancelReply->setToolTip(QStringLiteral("取消回复"));
+    cancelReply->setAccessibleName(QStringLiteral("取消引用"));
+    cancelReply->setToolTip(QStringLiteral("取消引用"));
     cancelReply->setFixedSize(UiZoom::s(28), UiZoom::s(28));
     UiZoom::setStyle(cancelReply, QStringLiteral(
         "QPushButton{border:0;background:transparent;color:#737373;border-radius:6px;}"
@@ -977,6 +981,7 @@ RemoteAgentPanel::~RemoteAgentPanel() {
 void RemoteAgentPanel::setCommandHandler(CommandHandler handler) {
     const bool validatedAccount = runtime_->bindingsValidatedRevision == runtime_->replyScopeRevision;
     ++runtime_->replyScopeRevision;
+    runtime_->draftQuotes.clear();
     clearReply();
     invalidateSessionTasks();
     runtime_->connectorReplies.clear();
@@ -1007,6 +1012,7 @@ void RemoteAgentPanel::setToolDetailScope(const QString& accountId, quint64 gene
     runtime_->historyTrigger->reset();
     ++runtime_->historyScrollRevision;
     ++runtime_->replyScopeRevision;
+    runtime_->draftQuotes.clear();
     clearReply();
     invalidateSessionTasks();
     runtime_->uploadedImages.clear();
@@ -1883,6 +1889,9 @@ void RemoteAgentPanel::bindSession(const QJsonObject& remote, bool cleared) {
     if (previous != next || cleared) {
         runtime_->historyTrigger->reset();
         ++runtime_->replyScopeRevision;
+        if (!previous.isEmpty() && previous != next && !runtime_->quoteMessageId.isEmpty())
+            runtime_->draftQuotes.insert(previous, {runtime_->quoteMessageId, runtime_->quotePreview});
+        if (cleared) runtime_->draftQuotes.remove(next);
         clearReply();
         runtime_->contextModelChanging = false;
         runtime_->contextRefreshPending = false;
@@ -1909,6 +1918,8 @@ void RemoteAgentPanel::bindSession(const QJsonObject& remote, bool cleared) {
         runtime_->editor->setPlainText(runtime_->drafts.value(next));
         runtime_->restoringDraft = false;
         runtime_->attachments = runtime_->attachmentDrafts.value(next);
+        const auto quote = runtime_->draftQuotes.take(next);
+        if (!quote.first.isEmpty()) beginReply(quote.first, quote.second);
         runtime_->messages.clear();
         runtime_->windowUpdates.clear();
         runtime_->windowUpdateOrder.clear();
@@ -2304,8 +2315,10 @@ void RemoteAgentPanel::sendAction(const QJsonObject& requested, bool clearDraft,
     if (!isAnswer && runtime_->latestDisplayTime > entry["created"].toDouble())
         entry.insert("localDisplayFloor", runtime_->latestDisplayTime);
     if (isAnswer) entry.insert(QStringLiteral("question"), question);
-    if (!isAnswer && !runtime_->quoteMessageId.isEmpty())
+    if (!isAnswer && !runtime_->quoteMessageId.isEmpty()) {
         entry.insert(QStringLiteral("replyPreview"), runtime_->quotePreview);
+        entry.insert(QStringLiteral("draftQuoteId"), runtime_->quoteMessageId);
+    }
     runtime_->outbox.append(entry);
     runtime_->drafts.insert(key, {});
     if (isAnswer) runtime_->recoveredQuestions.remove(key);
@@ -2616,8 +2629,7 @@ void RemoteAgentPanel::recoverQueuedDraft(const QString& targetRequest) {
         }
         runtime_->editor->setPlainText(runtime_->drafts.value(key));
         clearReply();
-        const QString quoted = entry.value(QStringLiteral("action")).toObject()
-                                   .value(QStringLiteral("quoteMessageId")).toString();
+        const QString quoted = entry["draftQuoteId"].toString(entry["action"].toObject()["quoteMessageId"].toString());
         if (question.isEmpty() && !quoted.isEmpty())
             beginReply(quoted, entry.value(QStringLiteral("replyPreview")).toString(QStringLiteral("消息")));
         runtime_->attachments = paths;
@@ -2695,12 +2707,19 @@ void RemoteAgentPanel::sendOrStop() {
                    true, question);
         return;
     }
-    if (runtime_->commands->consume(text)) return;
+    if (runtime_->quoteMessageId.isEmpty() && runtime_->commands->consume(text)) return;
     QJsonArray files;
     for (const QString& path : runtime_->attachments) files.append(path);
     QJsonObject prompt{{QStringLiteral("action"), QStringLiteral("prompt")},
                        {QStringLiteral("text"), text}, {QStringLiteral("local_files"), files}};
-    if (!runtime_->quoteMessageId.isEmpty()) prompt.insert(QStringLiteral("quoteMessageId"), runtime_->quoteMessageId);
+    if (!runtime_->quoteMessageId.isEmpty()) {
+        // Shared connector hosts reject quoteMessageId. Send the visible
+        // excerpt as ordinary input, keeping the original draft recoverable.
+        if (runtime_->session["id"].toString().startsWith("hcx_"))
+            prompt["text"] = ComposerQuote::compose(text, runtime_->quotePreview);
+        else
+            prompt.insert(QStringLiteral("quoteMessageId"), runtime_->quoteMessageId);
+    }
     sendAction(prompt, true);
 }
 
@@ -3630,7 +3649,14 @@ void RemoteAgentPanel::bindSharedMessageRow(const QString& itemId) {
             const auto current = panel->runtime_->messages.value(
                 binding.messageId, panel->runtime_->windowUpdates.value(binding.messageId));
             if (current.isEmpty()) return;
-            panel->beginReply(binding.messageId, messageText(current).simplified().left(80));
+            // Only user-visible text can become input. Do not forward an
+            // attachment download URI or a hidden tool/question payload.
+            QStringList parts;
+            for (const auto& value : current["parts"].toArray()) {
+                const auto part = value.toObject();
+                if (part["kind"] == "text") parts.append(part["text"].toString());
+            }
+            panel->beginReply(binding.messageId, ComposerQuote::excerpt(parts.join('\n')));
         };
     if (binding.tool && !binding.partIds.isEmpty()) {
         actions.toolExpansionChanged = [panel, itemId](bool expanded) {
@@ -3821,8 +3847,8 @@ void RemoteAgentPanel::beginReply(const QString& messageId, const QString& previ
     // This selects a message for the ordinary prompt path; it never sends or
     // changes the current text draft. Ownership is captured by the menu action.
     runtime_->quoteMessageId = messageId;
-    runtime_->quotePreview = preview.isEmpty() ? QStringLiteral("消息") : preview.left(80);
-    runtime_->quoteLabel->setText(QStringLiteral("回复：%1").arg(runtime_->quotePreview));
+    runtime_->quotePreview = preview.isEmpty() ? QStringLiteral("消息") : preview;
+    runtime_->quoteLabel->setText(ComposerQuote::labelText(runtime_->quotePreview));
     runtime_->quoteStrip->show();
     runtime_->editor->setFocus(Qt::OtherFocusReason);
 }

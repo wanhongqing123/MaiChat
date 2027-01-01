@@ -108,6 +108,12 @@ public:
     using HostBinder = std::function<void(ConversationMessageView*, Actions, ForwardPreparer)>;
     explicit ConversationMessageView(Presentation presentation, Actions actions, QWidget* parent = nullptr);
     const QString& logicalMessageId() const;
+    // Read the visible caption at action time, after any streaming updates.
+    QString quoteText() const {
+        const auto& message = presentation_.message;
+        if (message.hasImage && message.text.trimmed().isEmpty()) return QStringLiteral("[图片]");
+        return message.text;
+    }
     const QImage& localImagePreview() const { return presentation_.localImagePreview; }
     // Same stable row/part: update streaming text without rebuilding attachments,
     // quote/menu identities or the enclosing scroll container.

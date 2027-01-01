@@ -95,7 +95,7 @@ public:
                std::function<DesktopVideoCircleAccess()> initialVideoAccess = {});
     ~MainWindow() override;
 
-    // 开始回复某条消息：右键菜单调它，测试也直接调它。
+    // 开始引用某条消息：右键菜单调它，测试也直接调它。
     void beginReplyTo(const RemoteIMMessage& message);
 
     // GUI 线程的普通文件预览/另存为入口；IM 和 AI 文件卡片复用同一实现。
@@ -305,7 +305,7 @@ private:
     // 右键菜单入口：弹「另存为」对话框（默认下载目录 + 原文件名），把附件保存到用户选的位置。
     void saveFileAttachmentToLocal(const RemoteIMFileAttachment& attachment);
     QWidget* createMessageBubble(const RemoteIMMessage& message);
-    // 右键「回复」：把目标消息压成快照存进 pendingQuote_，并在输入框上方显示提示条。
+    // 右键「引用」：把目标消息压成快照存进 pendingQuote_，并在输入框上方显示提示条。
 
     void cancelPendingReply();
     void refreshPendingReplyBar();

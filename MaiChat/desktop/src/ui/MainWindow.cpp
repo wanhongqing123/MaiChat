@@ -162,6 +162,7 @@
 #include "ui/ConversationActivityLine.h"
 #include "ui/CreatorSurface.h"
 #include "ui/UiZoom.h"
+#include "ui/ComposerQuote.h"
 
 #include <QFile>
 #include <QJsonArray>
@@ -2567,51 +2568,13 @@ void MainWindow::buildUi() {
         [this, command = definition.command] { sendSlashCommand(command); });
   }
 
-  pendingReplyBar_ = new QWidget(composer);
-  pendingReplyBar_->setObjectName(QStringLiteral("pendingReplyBar"));
-  auto *replyBarLayout = new QHBoxLayout(pendingReplyBar_);
-  replyBarLayout->setContentsMargins(UiZoom::s(10), UiZoom::s(6), UiZoom::s(6),
-                                     UiZoom::s(6));
-  replyBarLayout->setSpacing(UiZoom::s(8));
-  pendingReplyLabel_ = new QLabel(pendingReplyBar_);
-  pendingReplyLabel_->setObjectName(QStringLiteral("pendingReplyLabel"));
-  pendingReplyLabel_->setWordWrap(false);
-  pendingReplyLabel_->setSizePolicy(QSizePolicy::Ignored,
-                                    QSizePolicy::Preferred);
-  auto *cancelReplyButton =
-      new QPushButton(QStringLiteral("×"), pendingReplyBar_);
-  cancelReplyButton->setObjectName(QStringLiteral("cancelReplyButton"));
-  cancelReplyButton->setCursor(Qt::PointingHandCursor);
-  cancelReplyButton->setFixedSize(UiZoom::s(22), UiZoom::s(22));
-  cancelReplyButton->setToolTip(QStringLiteral("取消回复"));
-  cancelReplyButton->setAccessibleName(QStringLiteral("取消回复"));
-  connect(cancelReplyButton, &QPushButton::clicked, this,
-          &MainWindow::cancelPendingReply);
-  replyBarLayout->addWidget(pendingReplyLabel_, 1);
-  replyBarLayout->addWidget(cancelReplyButton);
-  UiZoom::setStyle(pendingReplyBar_, QStringLiteral(R"(
-        #pendingReplyBar {
-            background: #f0f0f0;
-            border: 1px solid #dedede;
-            border-radius: 10px;
-        }
-        #pendingReplyLabel {
-            color: #525252;
-            font-size: @metadata;
-            background: transparent;
-        }
-        QPushButton#cancelReplyButton {
-            background: transparent;
-            border: none;
-            color: #737373;
-            font-size: @body;
-        }
-        QPushButton#cancelReplyButton:hover {
-            background: #dedede;
-            border-radius: 11px;
-        }
-    )"));
-  pendingReplyBar_->hide();
+  const auto quoteStrip = ComposerQuote::create(composer, [this] {
+    cancelPendingReply();
+    saveStudioDraft();
+    messageEditor_->setFocus();
+  });
+  pendingReplyBar_ = quoteStrip.bar;
+  pendingReplyLabel_ = quoteStrip.label;
   composerLayout->addWidget(pendingReplyBar_);
   composerStrip_ = new DraftAttachmentStrip(composer);
   composerLayout->addWidget(composerStrip_);
@@ -6296,6 +6259,9 @@ void MainWindow::syncComposerPeer(const QString &peerId) {
   if (studioMode_) {
     const auto saved = studio_->draft();
     messageEditor_->setPlainText(saved["text"].toString());
+    pendingQuote_.digest = ComposerQuote::excerpt(saved["quote"].toString());
+    hasPendingQuote_ = !pendingQuote_.digest.isEmpty();
+    refreshPendingReplyBar();
     auto files = saved["attachments"].toArray();
     // Single-file drafts written by previous installations had no array.
     if (files.isEmpty() && saved.contains("path")) files.append(saved);
@@ -7617,7 +7583,8 @@ void MainWindow::refreshComposerAttachments() {
   }
   const bool visible = !composerAttachments_.isEmpty();
   composerStrip_->setVisible(visible);
-  composerStrip_->parentWidget()->setMinimumHeight(UiZoom::s(visible ? 204 : 112));
+  composerStrip_->parentWidget()->setMinimumHeight(UiZoom::s(visible ? 204 : 112) +
+      (hasPendingQuote_ ? pendingReplyBar_->sizeHint().height() : 0));
   saveStudioDraft();
   updateComposerState();
 }
@@ -7958,12 +7925,21 @@ void MainWindow::beginReplyTo(const RemoteIMMessage &message) {
   const QString peerId = message.direction == RemoteIMMessageDirection::Incoming
                              ? message.fromUserId
                              : message.toUserId;
-  if (!peerId.isEmpty() && peerId != displayedPeer())
-    return;
-  pendingQuote_ = MessageQuote::quoteFor(message);
+  if (studioMode_) {
+    // Studio row peers are unprefixed room keys, not IM identities. Never
+    // expose internal room IDs or carry local attachment paths into prompts.
+    if (peerId.isEmpty() || peerId != studio_->selected()) return;
+    pendingQuote_ = {};
+    pendingQuote_.digest = message.text.trimmed().isEmpty()
+        ? MessageQuote::digestOf(message) : ComposerQuote::excerpt(message.text);
+  } else {
+    if (!peerId.isEmpty() && peerId != displayedPeer()) return;
+    pendingQuote_ = MessageQuote::quoteFor(message);
+  }
   // 摘要为空说明这条消息压不出可展示的内容，引用它只会得到一个空白块。
   hasPendingQuote_ = !pendingQuote_.digest.isEmpty();
   refreshPendingReplyBar();
+  saveStudioDraft();
   if (hasPendingQuote_ && messageEditor_)
     messageEditor_->setFocus();
 }
@@ -7977,14 +7953,16 @@ void MainWindow::cancelPendingReply() {
 void MainWindow::refreshPendingReplyBar() {
   if (!pendingReplyBar_ || !pendingReplyLabel_)
     return;
+  pendingReplyBar_->parentWidget()->setMinimumHeight(UiZoom::s(composerAttachments_.isEmpty() ? 112 : 204) +
+      (hasPendingQuote_ ? pendingReplyBar_->sizeHint().height() : 0));
   if (!hasPendingQuote_) {
     pendingReplyBar_->hide();
     return;
   }
   const QString sender = pendingQuote_.senderId.trimmed();
   pendingReplyLabel_->setText(
-      sender.isEmpty() ? QStringLiteral("回复：") + pendingQuote_.digest
-                       : QStringLiteral("回复 ") + sender +
+      sender.isEmpty() ? ComposerQuote::labelText(pendingQuote_.digest)
+                       : QStringLiteral("引用 ") + sender +
                              QStringLiteral("：") + pendingQuote_.digest);
   pendingReplyBar_->show();
 }
@@ -8085,7 +8063,7 @@ QWidget* MainWindow::createMessageBubble(const RemoteIMMessage& message) {
         return current.loggedIn == profile.loggedIn && current.accountId == profile.accountId &&
                current.imUserId == profile.imUserId;
     };
-    if (!studioMode_) actions.reply = [owner, message] {
+    if (!studioMode_ || !message.hasToolCard) actions.reply = [owner, message] {
         if (owner) owner->beginReplyTo(message);
     };
     if (app_.usesMaiIM() && !studioMode_ && message.direction==RemoteIMMessageDirection::Outgoing &&
@@ -8443,14 +8421,16 @@ void MainWindow::sendCurrentText() {
     return;
 
   if (studioMode_) {
-    const auto error = studio_->send(text, attachments);
+    const auto error = studio_->send(ComposerQuote::compose(text, pendingQuote_.digest), attachments);
     if (!error.isEmpty()) { showToast(error,14,3400); return; }
     if (composerPeerId_ != peerId) return;
+    // Clearing the editor writes the current draft synchronously. Consume
+    // its quote first so it cannot resurrect a quote-only draft on return.
+    cancelPendingReply();
     composerAttachments_.clear();
     messageEditor_->clear();
     refreshComposerAttachments();
     messageEditor_->setCurrentCharFormat(QTextCharFormat());
-    cancelPendingReply();
     return;
   }
   const bool captionAbove = !attachments.isEmpty() &&
@@ -9677,7 +9657,7 @@ void MainWindow::setStudioDevicesProvider(StudioSessions::Loader loader) {
 }
 void MainWindow::saveStudioDraft() {
   if (!studioMode_ || restoringComposer_ || studio_->selected().isEmpty() || composerPeerId_ != displayedPeer()) return;
-  studio_->saveDraft(messageEditor_->toPlainText(), composerAttachments_);
+  studio_->saveDraft(messageEditor_->toPlainText(), composerAttachments_, pendingQuote_.digest);
 }
 void MainWindow::setStudioDirectoryVisible(bool visible) {
   conversationList_->setVisible(!visible);

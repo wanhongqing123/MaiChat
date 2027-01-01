@@ -33,7 +33,7 @@ class StudioSessions final : public QObject {
     void leave();
     QString send(QString text, const QString& path, bool image);
     QString send(QString text, const QList<ComposerAttachment>& files);
-    void saveDraft(const QString& text, const QList<ComposerAttachment>& files);
+    void saveDraft(const QString& text, const QList<ComposerAttachment>& files, const QString& quote = {});
     QJsonObject draft() const;
     QString selected() const { return selected_; }
     QString currentDevice() const { return device_; }

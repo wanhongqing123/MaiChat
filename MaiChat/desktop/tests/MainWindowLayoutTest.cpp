@@ -129,6 +129,7 @@
 #include "im/FakeRemoteIMClient.h"
 #include "markdown/MarkdownDocument.h"
 #include "markdown/MarkdownLabel.h"
+#include "CreatorMessageRowTestHelpers.h"
 #include "ui/ImagePreviewDialog.h"
 #include "ui/AppMessageDialog.h"
 #include "model/MessageQuote.h"
@@ -387,6 +388,7 @@ private slots:
     void sourcePageSurvivesUnrelatedRegistrarRefresh();
     void registrarRefreshDiscardsADifferentAccountSourcePage();
     void ordinaryImSwitchMeasuresItsOwnRenderingPath();
+    void sourceQuoteFollowsDraft();
     void agentCaptureStopEntryLivesAboveBothConversationPanes();
     void agentCommonCaptureStopSurvivesSessionAndOwnerPageChanges();
     void groupMenuCreatesAndOpensTextConversation();
@@ -2091,7 +2093,7 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         choose("fixture");
         QVERIFY(editor->isVisible());
         if (pass) {
-            QCOMPARE(studio->messages().size(), 9);
+            QCOMPARE(studio->messages().size(), 10);
             const auto restored = studio->messages();
             QVERIFY(restored.at(4).hasImage && restored.at(4).text.isEmpty());
             QVERIFY(restored.at(5).hasFile && restored.at(5).text.isEmpty());
@@ -2424,6 +2426,28 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         QCOMPARE(editor->toPlainText(),"A 草稿");
         QCOMPARE(studio->messages().first().text, QStringLiteral("整理本周进度，列出两个重点。"));
         shot("chat");
+        // Use the actual received row and menu. A Studio key must never
+        // cause a quote to leak to the last selected ordinary IM peer.
+        auto* quoteLabel = editor->parentWidget()->findChild<QLabel*>("pendingReplyLabel");
+        auto* cancelQuote = editor->parentWidget()->findChild<QPushButton*>("cancelReplyButton");
+        QVERIFY(quoteLabel && cancelQuote);
+        const auto quoteProgress = [&]() {
+            for (auto* widget : window.findChildren<QWidget*>())
+                if (auto* row = dynamic_cast<ConversationMessageView*>(widget);
+                    row && row->isVisible() && row->quoteText().startsWith("本周进展"))
+                    return CreatorMessageRowTestHelpers::reply(*row);
+            return false;
+        };
+        QVERIFY(quoteProgress());
+        QTRY_VERIFY(quoteLabel->isVisible() && quoteLabel->text().startsWith("引用：本周进展"));
+        shot("studio-quote");
+        choose("other");
+        QVERIFY(!quoteLabel->isVisible());
+        choose("fixture");
+        QTRY_VERIFY(quoteLabel->isVisible());
+        cancelQuote->click();
+        QCOMPARE(editor->toPlainText(),"A 草稿");
+        QVERIFY(!quoteLabel->isVisible());
         QVERIFY(!activity());
         fixture->receive("attachment","fixture","产品示意图",id,"ms_mac","mac1",imagePath,"image");
         fixture->receive("attachment","fixture","本周交付文件",{},"ms_mac","mac1",path);
@@ -2622,6 +2646,13 @@ void MainWindowLayoutTest::studioSessionsUseOrdinaryComposer() {
         QTRY_COMPARE(editor->toPlainText(),QStringLiteral("从最近消息续写"));
         QCOMPARE(conversations->currentItem(), shortcut);
         QVERIFY(!window.findChild<QAbstractButton*>("studioBack"));
+        window.beginReplyTo(studio->messages().first());
+        QVERIFY(quoteLabel->isVisible());
+        send->click();
+        QCOMPARE(fixture->last["text"].toString(),
+                 QStringLiteral("> 整理本周进度，列出两个重点。\n\n从最近消息续写"));
+        QVERIFY(!quoteLabel->isVisible());
+        QVERIFY(studio->draft().isEmpty());
         editor->setPlainText("A 草稿");
         click("messagesNavButton");
         QCOMPARE(editor->toPlainText(),"普通草稿");
@@ -2893,7 +2924,7 @@ int highlightedRowCount(const QWidget& window) {
 //
 // 这条测的是**渲染路径**，不是摘要那几个纯函数——纯函数全绿也可能一个像素都没画上去：
 // 之前我改过两处只落地了一处，编译通过、单测通过，是靠把界面跑起来才发现的。
-// 「回复」的交互状态：提示条要显示回复对象，发出去之后必须自动清掉。
+// 「引用」的交互状态：提示条要显示回复对象，发出去之后必须自动清掉。
 //
 // 不清掉的后果很隐蔽：用户回复完一条，接着发一句无关的话，那句话会莫名其妙
 // 也带着上一条的引用——而且发送方自己的界面上看着是对的，只有对端能看出不对。
@@ -3494,14 +3525,14 @@ void MainWindowLayoutTest::replyBarShowsTargetAndClearsAfterSending() {
     QVERIFY(replyBar != nullptr);
     QVERIFY(replyLabel != nullptr);
     QVERIFY(editor != nullptr);
-    // 还没点「回复」时提示条不该出现。
+    // 还没点「引用」时提示条不该出现。
     QVERIFY(replyBar->isHidden());
 
     // 直接调菜单动作背后的入口，而不是模拟右键弹窗：QMenu::exec 会阻塞事件循环，
     // 在测试里点它需要额外的定时器配合，测的还是 Qt 自己的菜单而不是我们的逻辑。
     window.beginReplyTo(app.chatState().messages().last());
     QCoreApplication::processEvents();
-    QVERIFY2(!replyBar->isHidden(), "点了回复之后提示条必须出现");
+    QVERIFY2(!replyBar->isHidden(), "点了引用之后提示条必须出现");
     QVERIFY2(replyLabel->text().contains(QStringLiteral("原始消息内容")),
              qPrintable(QStringLiteral("提示条没显示回复对象：") + replyLabel->text()));
 
@@ -4853,7 +4884,14 @@ public:
         sequence = 0;
         handler({scope, ++sequence, capabilities()});
     }
-    void dispatch(MaiConversationCommand) override {}
+    MaiConversationSend sent;
+    std::string request;
+    void dispatch(MaiConversationCommand command) override {
+        if (const auto* input = std::get_if<MaiConversationSend>(&command.body)) {
+            sent = *input;
+            request = command.requestId;
+        }
+    }
     void close() override {
         ++closes;
         handler = {};
@@ -4866,6 +4904,51 @@ public:
     }
 };
 }  // namespace
+void MainWindowLayoutTest::sourceQuoteFollowsDraft() {
+    ConversationSourceView view;
+    view.resize(850, 600);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    auto* editor = view.findChild<QTextEdit*>("conversationSourceComposer");
+    auto* send = view.findChild<QPushButton*>("conversationSourceSend");
+    auto* cancel = view.findChild<QPushButton*>("sourceCancelReplyButton");
+    auto* label = view.findChild<QLabel*>("sourcePendingReplyLabel");
+    QVERIFY(editor && send && cancel && label);
+    for (const std::string backend : {"codex", "maiagent", "host-codex", "host-antigravity"}) {
+        auto source = std::make_shared<OwnedProtocolPageSource>();
+        view.setSource(source, {backend, "owner", "one"});
+        source->body("first");
+        source->body("new\n/status");
+        editor->setPlainText("draft");
+        const auto row = [&]() -> ConversationMessageView* {
+            for (auto* widget : view.findChildren<QWidget*>())
+                if (auto* item = dynamic_cast<ConversationMessageView*>(widget);
+                    item && item->isVisible() && item->quoteText().startsWith("new")) return item;
+            return nullptr;
+        };
+        QTRY_VERIFY(row());
+        QVERIFY(CreatorMessageRowTestHelpers::reply(*row()));
+        QTRY_VERIFY(label->isVisible() && label->text().contains("new /status"));
+        cancel->click();
+        QVERIFY(!label->isVisible());
+        QCOMPARE(editor->toPlainText(), "draft");
+        QVERIFY(CreatorMessageRowTestHelpers::reply(*row()));
+        view.setSource(std::make_shared<OwnedProtocolPageSource>(), {backend, "owner", "two"});
+        QVERIFY(editor->toPlainText().isEmpty() && !label->isVisible());
+        view.setSource(source, {backend, "owner", "one"});
+        QTRY_VERIFY(label->isVisible() && send->isEnabled());
+        QCOMPARE(editor->toPlainText(), "draft");
+        send->click();
+        QTRY_VERIFY(!source->request.empty());
+        QVERIFY(!label->isVisible());
+        QVERIFY(source->sent.text == (backend == "maiagent" ? "draft" : "> new\n> /status\n\ndraft"));
+        QVERIFY(source->sent.quotedMessageId == (backend == "maiagent" ? "owned-original-message" : ""));
+        source->handler({source->scope, ++source->sequence, MaiConversationFailure{source->request, "failed", "failed"}});
+        QTRY_COMPARE(editor->toPlainText(), "draft");
+        QTRY_VERIFY(label->isVisible());
+    }
+}
+
 void MainWindowLayoutTest::agentCaptureStopEntryLivesAboveBothConversationPanes() {
     RemoteIMApplication app("creation-public-capture", std::make_unique<FakeRemoteIMClient>());
     MainWindow window(app);
