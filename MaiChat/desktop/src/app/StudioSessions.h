@@ -76,6 +76,8 @@ class StudioSessions final : public QObject {
     void changed();
     // Only the live indicator changed. No directory, preview or message row did.
     void activityChanged();
+    // Background attempt completed, distinct from an edit in memory.
+    void draftWriteFinished(const QString& room, bool saved);
     void problem(const QString& message);
 
   private:
@@ -130,7 +132,7 @@ class StudioSessions final : public QObject {
     QString key(const QString& device, const QString& session) const;
     bool persist(const QString& key);
     void queueDraftWrites();
-    void finishDraftWrite(const QString& id);
+    void finishDraftWrite(const QString& id, bool canRetry = false);
     void flushDrafts();
     void updateRoster(const WorkstationChannel::Roster& devices, const QString& error);
     Outcome receive(const WorkstationChannel::Delivery& delivery);
@@ -154,6 +156,7 @@ class StudioSessions final : public QObject {
     // Drafts share the room's on-disk transaction, but never its display cache.
     QMap<QString, QJsonObject> drafts_;
     QSet<QString> dirtyDrafts_;
+    QSet<QString> retryDrafts_;
     QMap<QString, QFutureWatcher<bool>*> draftWrites_;
     QTimer draftTimer_;
     // Only live acknowledgements drive the spinner. History and restored

@@ -1571,8 +1571,12 @@ void MainWindowLayoutTest::studioDraftKeepsHistory() {
         studio.saveDraft("second", {});
         QVERIFY(studio.select(key("room"), "pc"));
         QCOMPARE(studio.draft()["text"].toString(), QString(24,'x'));
-        QTRY_COMPARE(draftText("room"), QString(24,'x'));
-        QTRY_COMPARE(draftText("other"), QString("second"));
+        // Polling QFile while QSaveFile commits can deny the Windows rename.
+        // Wait for both background writes, then inspect the actual files.
+        QSignalSpy writes(&studio, &StudioSessions::draftWriteFinished);
+        QTRY_COMPARE(writes.size(), 2);
+        QCOMPARE(draftText("room"), QString(24,'x'));
+        QCOMPARE(draftText("other"), QString("second"));
         QCOMPARE(read("room")["draft"].toObject()["attachments"].toArray().first().toObject()["position"].toInt(), 2);
         QVERIFY(studio.messages().isSharedWith(messages));
         // A live update must refresh its own preview, without rebuilding
@@ -1601,15 +1605,36 @@ void MainWindowLayoutTest::studioDraftKeepsHistory() {
         QVERIFY(QFile::rename(path, path + ".bak"));
         QVERIFY(QDir().mkdir(path));
         QSignalSpy errors(&studio, &StudioSessions::problem);
+        // A brief write failure must recover without another keystroke.
+        writes.clear();
+        studio.saveDraft("recover", files);
+        QTRY_COMPARE(writes.size(), 1);
+        QCOMPARE(writes.first().first().toString(), key("room"));
+        QVERIFY(!writes.first().last().toBool());
+        QVERIFY(QDir().rmdir(path));
+        QVERIFY(QFile::rename(path + ".bak", path));
+        QTRY_COMPARE(writes.size(), 2);
+        QVERIFY(writes.last().last().toBool());
+        QCOMPARE(draftText("room"), QString("recover"));
+        QCOMPARE(errors.size(), 0);
+        QVERIFY(QFile::rename(path, path + ".bak"));
+        QVERIFY(QDir().mkdir(path));
+        writes.clear();
         studio.saveDraft("retry", files);
         QTRY_COMPARE(errors.size(), 1);
+        QCOMPARE(writes.size(), 2);
         QVERIFY(!studio.send("failed", QList<ComposerAttachment>{}).isEmpty());
         QCOMPARE(fixture->sentCount, 0);
         QCOMPARE(studio.draft()["text"].toString(), QString("retry"));
         QVERIFY(QDir().rmdir(path));
         QVERIFY(QFile::rename(path + ".bak", path));
+        writes.clear();
         studio.saveDraft({}, {});
-        QTRY_VERIFY(!read("room").contains("draft"));
+        QTRY_COMPARE(writes.size(), 1);
+        QVERIFY(writes.first().last().toBool());
+        const auto cleared = read("room");
+        QCOMPARE(cleared["session"].toString(), QString("room"));
+        QVERIFY(!cleared.contains("draft"));
         QVERIFY(studio.draft().isEmpty());
         studio.saveDraft("sent", {});
         QVERIFY(studio.send("sent", QList<ComposerAttachment>{}).isEmpty());

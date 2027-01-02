@@ -208,6 +208,7 @@ void StudioSessions::configure(QString owner, QString human, Loader loader) {
     flushDrafts();
     drafts_.clear();
     dirtyDrafts_.clear();
+    retryDrafts_.clear();
     ++generation_;
     outgoing_.clear();
     pendingCommands_.clear();
@@ -894,6 +895,7 @@ void StudioSessions::updateRoster(const WorkstationChannel::Roster& fresh, const
             // Finish the old authorization's snapshot before dropping its key.
             finishDraftWrite(it.key());
             if (dirtyDrafts_.remove(it.key())) persist(it.key());
+            retryDrafts_.remove(it.key());
             drafts_.remove(it.key());
             it = rooms_.erase(it);
         } else
@@ -937,6 +939,7 @@ bool StudioSessions::persist(const QString& id) {
     finishDraftWrite(id);
     if (writeRoom(root_ + "/" + id + ".json", rooms_.value(id), drafts_.value(id))) {
         dirtyDrafts_.remove(id);
+        retryDrafts_.remove(id);
         return true;
     }
     emit problem(tr("无法保存 MaiStudio 本地会话，请检查磁盘空间"));
@@ -950,10 +953,11 @@ void StudioSessions::queueDraftWrites() {
             continue;
         }
         dirtyDrafts_.remove(id);
+        const bool canRetry = !retryDrafts_.remove(id);
         auto* watcher = new QFutureWatcher<bool>(this);
         draftWrites_.insert(id, watcher);
-        connect(watcher, &QFutureWatcher<bool>::finished, this, [this, id, watcher] {
-            if (draftWrites_.value(id) == watcher) finishDraftWrite(id);
+        connect(watcher, &QFutureWatcher<bool>::finished, this, [this, id, watcher, canRetry] {
+            if (draftWrites_.value(id) == watcher) finishDraftWrite(id, canRetry);
         });
         // Pass implicitly shared values only. No worker reads UI state.
         watcher->setFuture(QtConcurrent::run(writeRoom, root_ + "/" + id + ".json",
@@ -961,16 +965,25 @@ void StudioSessions::queueDraftWrites() {
     }
 }
 
-void StudioSessions::finishDraftWrite(const QString& id) {
+void StudioSessions::finishDraftWrite(const QString& id, bool canRetry) {
     auto* watcher = draftWrites_.take(id);
     if (!watcher) return;
     watcher->waitForFinished();
     const bool saved = watcher->result();
     watcher->deleteLater();
-    if (!saved) {
+    if (!saved && !dirtyDrafts_.contains(id)) {
         dirtyDrafts_.insert(id);
-        emit problem(tr("无法保存 MaiStudio 本地会话，请检查磁盘空间"));
+        // A Windows reader can briefly prevent atomic replacement. Use the
+        // existing timer once, taking a fresh snapshot. Explicit commits and
+        // shutdown already wait for pending writes and must not queue timers.
+        if (canRetry) {
+            retryDrafts_.insert(id);
+            if (!draftTimer_.isActive()) draftTimer_.start();
+        } else {
+            emit problem(tr("无法保存 MaiStudio 本地会话，请检查磁盘空间"));
+        }
     }
+    emit draftWriteFinished(id, saved);
 }
 
 void StudioSessions::flushDrafts() {
@@ -1172,6 +1185,7 @@ void StudioSessions::saveDraft(const QString& text, const QList<ComposerAttachme
         return;
     if (draft.isEmpty()) drafts_.remove(selected_);
     else drafts_.insert(selected_, draft);
+    retryDrafts_.remove(selected_);
     dirtyDrafts_.insert(selected_);
     // Bound the delay even during continuous typing or rapid room switches.
     if (!draftTimer_.isActive()) draftTimer_.start();
