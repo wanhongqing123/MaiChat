@@ -142,6 +142,7 @@ final class InstalledWorkstationChannel: WorkstationChannel {
             var retryAfter = [String:Date]()
             var failures = 0
             var nextPreview = Date.distantPast
+            var smallPage = false
             while !Task.isCancelled {
                 var delay = 5
                 if let self, self.identity() == context, UIApplication.shared.applicationState == .active {
@@ -153,7 +154,7 @@ final class InstalledWorkstationChannel: WorkstationChannel {
                         // that have no live mailbox copy. Always drain the original cursor.
                         let started = Date()
                         let preview = started >= nextPreview
-                        let page = try await self.accountAuth.studioHistory(after: after, recentDesktop: preview)
+                        let page = try await self.accountAuth.studioHistory(after: after, recentDesktop: preview, batch: !smallPage)
                         guard !Task.isCancelled, self.identity() == context else { return }
                         stage = "history_validate"
                         let worker = Task.detached(priority: .utility) { try StudioInbox.prepareHistory(page) }
@@ -171,6 +172,7 @@ final class InstalledWorkstationChannel: WorkstationChannel {
                         try self.studioInbox.applyHistory(prepared, after: after)
                         AppDiagnosticLog.shared.recordDuration(.historyApply, since: commitStart)
                         failures = 0
+                        smallPage = false
                         if preview { nextPreview = started.addingTimeInterval(15) }
                         if page.more || !page.rows.isEmpty {
                             let elapsed = Int(Date().timeIntervalSince(started) * 1000)
@@ -196,6 +198,13 @@ final class InstalledWorkstationChannel: WorkstationChannel {
                         if page.sources.isEmpty { delay = 30 }
                     } catch {
                         if Task.isCancelled { return }
+                        // A size or transport failure never acknowledges a page.
+                        // Retry with the old budget before abandoning a resume hint.
+                        if !smallPage, error is MaiChatAuthClient.HistoryTransferInterrupted {
+                            smallPage = true
+                            try? await Task.sleep(for: .seconds(1))
+                            continue
+                        }
                         // A stale/unsupported hint must never block the regular cursor.
                         if recent, self.identity() == context {
                             self.studioInbox.abandonRecentPage()

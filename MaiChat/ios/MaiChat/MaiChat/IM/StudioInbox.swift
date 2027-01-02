@@ -548,7 +548,11 @@ final class StudioInbox: ObservableObject {
                 indexHistory(id, row)
                 inserted.append(id)
                 changed.insert(Address(device: row.deviceId, session: row.session))
-                studioLog.notice("history_insert group=\(studioTag(row.turnId), privacy: .public) seq=\(row.seq)")
+                // Keep detailed traces on ordinary pages without logging
+                // thousands of per-row events during one foreground update.
+                if page.rows.count <= 32 {
+                    studioLog.notice("history_insert group=\(studioTag(row.turnId), privacy: .public) seq=\(row.seq)")
+                }
             }
         }
         for (room, offsets) in confirmed {

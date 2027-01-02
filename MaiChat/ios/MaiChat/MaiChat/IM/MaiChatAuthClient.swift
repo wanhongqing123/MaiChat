@@ -726,13 +726,18 @@ actor MaiChatAuthClient {
         return file
     }
 
-    func studioHistory(after: Int64, recentDesktop: Bool) async throws -> StudioHistory {
+    // A smaller read may help after a timeout, interrupted body or size
+    // limit. Never turn an authorization or rate-limit error into a retry.
+    struct HistoryTransferInterrupted: Error {}
+
+    func studioHistory(after: Int64, recentDesktop: Bool, batch: Bool) async throws -> StudioHistory {
         let version = sessionVersion
         let token = try await currentAccessToken()
         guard version == sessionVersion else { throw CancellationError() }
         // This hint never substitutes a new cursor. Older relays ignore it.
         var body: [String:Any] = ["after":after, "chat_version":1]
         if recentDesktop { body["recent_desktop"] = true }
+        if batch { body["history_batch"] = 1 }
         let result: StudioHistory = try await request("auth/studio/maiim/history", method: "POST",
             body: body, bearer:token)
         guard version == sessionVersion else { throw CancellationError() }
@@ -1501,6 +1506,10 @@ actor MaiChatAuthClient {
                     if url.hasSuffix("/auth/studio/maiim/history") {
                         let code = response.transportCode
                         studioLog.error("history_transport failed code=\(code)")
+                        if [-2, 18, 28, 56, 61, 63].contains(code) {
+                            continuation.resume(throwing: HistoryTransferInterrupted())
+                            return
+                        }
                     }
                     continuation.resume(throwing: Self.transportError(response.transportCode))
                     return

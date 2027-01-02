@@ -1,6 +1,6 @@
 // 文件作用：使用项目已有的 OpenSSL 版 libcurl 发送 iOS 账号服务的 GET/POST 请求。
 // 安全边界：HTTPS 只信任 App 随包 CA，校验域名与证书；不跟随跳转，也不重试写入请求。
-// 内存边界：响应最多 1 MiB，容纳分页前的完整好友列表；不记录账号令牌。
+// 内存边界：仅工作站历史解压后最多 12 MiB，其余响应最多 1 MiB；不记录账号令牌。
 #include "MaiChatAuthTransport.h"
 #include "MaiChatSystemProxy.h"
 
@@ -52,6 +52,7 @@ bool ensureCurlInitialized() {
 
 struct ResponseCollector {
     uint8_t* bytes = nullptr;
+    size_t maximumBytes = kMaximumResponseBytes;
     size_t length = 0;
     size_t headerLength = 0;
     bool limitExceeded = false;
@@ -64,7 +65,7 @@ size_t receiveResponse(char* contents, size_t size, size_t count, void* context)
         return 0;
     }
     const size_t length = size * count;
-    if (length > kMaximumResponseBytes - collector->length) {
+    if (length > collector->maximumBytes - collector->length) {
         collector->limitExceeded = true;
         return 0;
     }
@@ -160,8 +161,9 @@ bool configureRequest(CURL* curl, const char* url, const char* method, const uin
     set(CURLOPT_WRITEDATA, collector);
     set(CURLOPT_HEADERFUNCTION, receiveHeader);
     set(CURLOPT_HEADERDATA, collector);
-    set(CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(kMaximumResponseBytes));
-    set(CURLOPT_ACCEPT_ENCODING, "identity");
+    set(CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(collector->maximumBytes));
+    const bool gzip = collector->maximumBytes > kMaximumResponseBytes && version && (version->features & CURL_VERSION_LIBZ);
+    set(CURLOPT_ACCEPT_ENCODING, gzip ? "gzip" : "identity");
     if (caBundlePath != nullptr) set(CURLOPT_CAINFO, caBundlePath);
     if (setup != CURLE_OK || !maiChatNetwork::configureSystemProxy(curl, proxy)) return false;
     if (route != AuthRoute::System) {
@@ -357,9 +359,14 @@ extern "C" void maiChatAuthHttpPerform(const char* url, const char* method, cons
         result->transportCode = -3;
         return;
     }
-    // 在发送前分配固定上限的响应区，接收回调不会发生无上限内存增长。
+    // 只有工作站历史能协商大批次。写回调在解压后仍按同一个上限核对。
     ResponseCollector collector;
-    collector.bytes = static_cast<uint8_t*>(std::malloc(kMaximumResponseBytes));
+    constexpr char history[] = "/auth/studio/maiim/history";
+    const auto length = std::strlen(url);
+    if (std::strcmp(method, "POST") == 0 && length >= sizeof(history)-1 &&
+        std::strcmp(url + length - (sizeof(history)-1), history) == 0)
+        collector.maximumBytes = 12 * 1024 * 1024;
+    collector.bytes = static_cast<uint8_t*>(std::malloc(collector.maximumBytes));
     if (collector.bytes == nullptr) {
         result->transportCode = -4;
         curl_easy_cleanup(curl);

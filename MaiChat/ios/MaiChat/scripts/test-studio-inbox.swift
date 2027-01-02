@@ -338,6 +338,37 @@ struct StudioInboxTest {
 
     // An early desktop reply is a view of a future row, never a second
     // execution or a reason to advance past the middle of the history.
+    // The Node integration tests can supply exact synthetic wire responses.
+    // The early answer must keep its row identity after contiguous replay.
+    static func batchReplay() throws {
+        if let path = ProcessInfo.processInfo.environment["STUDIO_BATCH_SAMPLE"] {
+            let page = try JSONDecoder().decode(StudioHistory.self, from: Data(contentsOf: URL(fileURLWithPath:path)))
+            let inbox = StudioInbox()
+            inbox.openHistory(owner:page.ownerId,login:page.human)
+            try inbox.acceptHistory(page,after:0)
+            let address = StudioInbox.Address(device:"mac",session:"room")
+            precondition(inbox.historyCursor == 7473 && !page.more)
+            precondition(inbox.lines(at:address).count == 7473 && inbox.turns.isEmpty)
+        }
+        if let path = ProcessInfo.processInfo.environment["STUDIO_CHAT_PREVIEW_SAMPLE"] {
+            let pages = try JSONDecoder().decode([StudioHistory].self, from:Data(contentsOf: URL(fileURLWithPath:path)))
+            let inbox = StudioInbox()
+            let first = try require(pages.first)
+            let room = StudioInbox.Address(device:try require(first.sources.first).deviceId,session:"room")
+            inbox.openHistory(owner:first.ownerId,login:first.human)
+            try inbox.acceptHistory(first,after:0)
+            let early = inbox.lines(at:room).filter { $0.text == "answer" }
+            precondition(early.count == 1 && inbox.historyCursor == first.next && first.more)
+            for page in pages.dropFirst() {
+                try inbox.acceptHistory(page,after:inbox.historyCursor)
+            }
+            let lines = inbox.lines(at:room)
+            precondition(lines.filter { $0.text == "answer" }.map(\.id) == early.map(\.id))
+            precondition(lines.filter { $0.text == "original" || $0.text == "next question" }.count == 2)
+            precondition(inbox.turns.isEmpty)
+        }
+    }
+
     static func recentDesktopReplay() throws {
         let inbox = StudioInbox()
         let source = StudioHistory.Source(deviceId:"pc", imUserId:"ms_host", grantId:"original",
@@ -743,6 +774,7 @@ struct StudioInboxTest {
         try largeHistory()
         if ProcessInfo.processInfo.environment["STUDIO_PERF"] != nil { return }
         try recentDesktopReplay()
+        try batchReplay()
         try standaloneAttachmentHistory()
         try joinedActivity()
         try publicHistory()
