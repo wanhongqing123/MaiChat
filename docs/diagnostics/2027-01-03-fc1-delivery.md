@@ -30,3 +30,13 @@
 - 本地 Node 22 分组运行 studio.test.js 与 studio-history-batch.test.js 共 44 项通过。studio-stream.test.js 合跑时拒绝连接用例出现 ECONNRESET，原环境单跑 8 项通过。45 条旧消息后插入两段文字和四次桌面变更，首屏预览、连续续页、批量均含四个快照，其中一个为 9600 个汉字并带截断标记。Swift 收件脚本用这三页在没有详情读取接口时回放通过，另覆盖实时回声去重、授权不符及撤销。
 - iOS 26.5 模拟器 Debug 的 testStudioFileReadyBeforeTap、testStudioFileChanges、testStudioFileSharesStaySeparateFromChanges、testInvalidIMHTMLDiffDoesNotGenerateThumbnail 通过，检查录屏。macOS 离屏 main_window_layout_test 的文件布局、卡片、首次读取及重试、附件区分、两组历史测试通过。用隔离服务的四个文件行和一条输入回放 studioFileArchive 两项通过并查看界面截图。
 - 未修改 MaiStudio 或 Android，未运行 Windows，未上线服务、替换现装或在真机验证。上述复现解释积压时的首屏漏显，原设备第一组消息的持续缺失仍无线上历史页可供确认。
+
+## 00:34 生产切换与真机安装
+
+2027-01-03 上海时间，用户授权部署并安装到 iPhone。目标是在有旧消息积压时，桌面变更与文字进入近期预览，已归档的卡片第一次展开即可见正文。
+
+- 核对线上原目录 services-20270102-6cca3cb4e 的 104 项摘要。此前的只读连接限制已解决。切换前按入口统计近一小时的归档数量，桌面 4 条、绑定输入 3 条已完成 FC1 都有正文。不能由此推断两端当时的历史响应。
+- 新目录 /opt/maichat/releases/services-20270103-8f72bf143 沿用原版，仅替换两份 studio-public.js 和版本记录，模块取自 8f72bf143ebb972f852f733999f1ebcdef50bd45，SHA-256 为 b747652bd1c22e37dbd85ece4b7ab140b6b5b79542d14d9a90cf93677ed0e645。未携带其他审批协议改动。用服务账号在隔离库运行两种来源、冷启动预览、批量边界、命令归档等 7 项通过。在线备份会话库，副本 quick_check 及外键检查通过。两次核对在线忙碌会话和 accepted 均为零。
+- 00:34:03 仅切换 maichat-session-sync，PID 362902 变为 363999，605 毫秒恢复健康。回读进程目录、新清单和模块摘要一致。账号服务 PID 362901 未变。复查健康 200、自动重启 0，历史请求 20 次 200，主动未认证检查返回 401。保留 /opt/maichat/backups/services-20270103-8f72bf143 和前版供回退。需要回退时先复核版本和在途操作，仅撤下本次同步服务的版本覆盖文件，重载 systemd 并重启同步服务，复核进程和健康，不覆盖新数据。
+- iPhone 14 Pro Max 原位从 7.1.4（414）更新为同提交的 Release 7.1.4（416）。复用已验签的 415 中的 MaiChat APNs Dev，临时描述文件已清理。证书、Team、应用标识、设备、两处 development 推送权限及注册代码预检通过，深度验签通过。主程序 SHA-256 为 7ba8d8ec45d59b01b5591df3aca5223919f11417f642cc4c85daf964dd72af62。未卸载，数据容器可访问，安装前后工作站顶层 10 项名称集合相同，递归计数均为 363。
+- 首次启动返回 PID 21219，随后未再查到，原因未确认。00:35:05 再次启动 PID 21228，至 00:35:46 多次匹配新安装路径。当日未查到 MaiChat 崩溃或 Jetsam 报告。未验证账号登录状态、真实推送送达、真机具体卡片展开和旧卡片补齐。未替换 Mac 应用。
