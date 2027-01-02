@@ -1241,3 +1241,23 @@ test('recent history includes a Mac chat reply with its input before older tool 
   assert.deepEqual((await read({recent_desktop:true})).rows,[]);
   assert.deepEqual((await read({history_batch:1})).rows,[]);
 });
+
+test('only the active owner can return a one-shot approval to the original Studio input',async t=>{
+  const {api,phone,host}=await publicFixture(t);
+  const from={device:'owner',session:'inbox'},to={device:host.device_id,session:'room'};
+  const input={ns:'maistudio.session',v:1,from,to,id:'original',text:'test',kind:'input'};
+  const decision={...input,kind:'approval_decision',id:randomUUID(),approvalId:randomUUID(),replyTo:input.id,text:'allow_once'};
+  const send=(frame,extra={})=>api(phone,'send',{frame,target_grant:host.im.grant_id,...extra});
+  assert.equal((await send(input)).statusCode,200);
+  for (const bad of [{text:'allow_always'},{approvalId:''},{replyTo:'wrong'},{command:'other'},
+                     {to:{...to,session:'wrong'}},{from:{...from,device:'peer'}}])
+    assert.notEqual((await send({...decision,...bad})).statusCode,200);
+  assert.notEqual((await send(decision,{target_grant:'other'})).statusCode,200);
+  assert.notEqual((await api(phone,'send',{frame:decision})).statusCode,200);
+  assert.notEqual((await api(host.im.token,'send',{frame:decision})).statusCode,200);
+  assert.equal((await send(decision)).statusCode,200);
+  assert.equal((await send(decision)).statusCode,200);
+  const mail=(await api(host.im.token,'poll')).body.messages;
+  assert.deepEqual(mail.filter(m=>m.frame.kind==='approval_decision').map(m=>m.frame),[decision]);
+  assert.deepEqual((await api(phone,'history',{chat_version:1})).body.rows.map(r=>r.kind),['input']);
+});

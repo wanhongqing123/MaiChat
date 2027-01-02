@@ -256,6 +256,14 @@ int main() {
     const auto typed=peer.CreateTextMessage(toRoom,"hello","text-id");
     assert(typed && J::parse(typed.json)["frame"]["from"]==owner);
     assert(!peer.CreateTextMessage({toRoom.to,"unowned"},"text","bad-source"));
+    // An approval can only travel on the original grant, never as chat text.
+    J choice={{"ns","maistudio.session"},{"v",1},{"id","decision"},{"kind","approval_decision"},
+              {"from",owner},{"to",{{"device","computer"},{"session","work"}}},{"replyTo","original"},
+              {"approvalId","f0000000-0000-4000-8000-000000000001"},{"text","allow_once"}};
+    auto decision=peer.CreateCustomMessage(choice.dump());
+    assert(decision && parse(peer.SendMessage(decision))["request"]["body"]["target_grant"]=="v1");
+    choice["text"]="allow_always";
+    assert(!peer.CreateCustomMessage(choice.dump()));
     auto original=peer.CreateCustomMessage(input.dump());
     assert(parse(peer.SendMessage(original))["request"]["body"]["target_grant"]=="v1");
     J directory={{"self","human"},{"human","human"},{"devices",J::array()},
@@ -263,6 +271,7 @@ int main() {
     auto roster=parse(peer.GetDeviceList());
     assert(parse(peer.Complete(roster["ticket"],200,directory.dump()))["ok"]);
     assert(parse(peer.SendMessage(original))["error"]=="refresh_roster");
+    assert(parse(peer.SendMessage(decision))["error"]=="refresh_roster");
     assert(!peer.CreateTextMessage(toRoom,"stale","text-id"));
     assert(!peer.CreateTextMessage({{"other","work","v2"},{}},"wrong device","other"));
     page.update({{"next_cursor","first"},{"more",true},{"delivery_version",2}});

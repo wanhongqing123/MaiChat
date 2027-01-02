@@ -22,7 +22,13 @@ function validFrame(f,attachment) {
       !key(f.id) || typeof f.text!=='string' || (!bare && !f.text.trim()) || Buffer.byteLength(f.text)>8000 ||
       Buffer.byteLength(JSON.stringify(f))>10000 || (f.replyTo!==undefined && !key(f.replyTo)) ||
       ![f.from,f.to].every(a=>human(a)||installation(a))) return false;
-  if (!matchesStudio(f)) return false;
+  // A decision is a typed owner control, never an input, history entry,
+  // attachment, model prompt or offline outbox item.
+  if (f.kind==='approval_decision') return !attachment && human(f.from) && installation(f.to) &&
+    f.to.session!=='catalog' && key(f.replyTo) && !f.replyTo.startsWith('desktop-') &&
+    typeof f.approvalId==='string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(f.approvalId) &&
+    ['allow_once','deny'].includes(f.text) && Object.keys(f).length===9;
+  if (f.approvalId!==undefined || !matchesStudio(f)) return false;
   // A reserved reply cannot be paired to a user-created task, even offline.
   if (f.kind==='input' && f.id.startsWith('desktop-')) return false;
   if (f.replyTo?.startsWith('desktop-')) return !attachment && !!paragraph(f,key);
@@ -144,6 +150,13 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory,diagnostic
     const reject=(reason,result)=>{ event.reason=reason;return result; };
     const {account:owner,device,sender}=who;
     const {attachment,file_id:fileId,target_grant:expected}=body;
+    const decision=frame.kind==='approval_decision';
+    if (decision) {
+      const target=destination(who,frame.to.device);
+      if (device!=='owner' || !target?.grant_id || expected!==target.grant_id || target.expires<=now() ||
+          !history.hasInput({account:owner,device:target.device_id,grant_id:target.grant_id,sender:target.im_user_id},
+            {from:frame.to,replyTo:frame.replyTo})) return reject('approval_target_changed',forbidden());
+    }
     const prior=mail.get(owner,stream(device),frame.id);
     const payload=JSON.stringify({sender,frame,attachment,file_id:fileId,source_grant:who.grant_id},wireOrder);
     const desktop=frame.replyTo?.startsWith('desktop-');
@@ -189,7 +202,7 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory,diagnostic
     if (!target || target.expires<=now() || who.expires<=now()) return reject('destination_expired',forbidden());
     if (expected!==undefined && expected!==target.grant_id) return reject('target_grant_changed',conflict());
     if (fileId && (fileUse.get(fileId) || history.file(owner,fileId))) return reject('file_reused',conflict());
-    const expires=Math.min(who.expires,target.expires,now()+3600000);
+    const expires=Math.min(who.expires,target.expires,now()+(decision?60000:3600000));
     catalog.observe(who,frame);
     // Catalog discovery enqueues a list request on changed and may release
     // waiting owner inputs on end. Only wake this installation's own stream.

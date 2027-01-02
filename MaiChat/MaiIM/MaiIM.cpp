@@ -118,6 +118,15 @@ bool validMessage(const J& m) {
     const bool captionless = file && kind=="input" && f["from"]["device"]=="owner" && text.empty();
     if (!f.contains("text") || !f["text"].is_string() || text.size()>8000 ||
         (!captionless && blankText(text))) return false;
+    // Owner-only controls share the authenticated grant route, but never
+    // become model input or an attachment, including when redelivered.
+    if (kind=="approval_decision") {
+        static const std::regex prompt("[a-f0-9]{8}-([a-f0-9]{4}-){3}[a-f0-9]{12}");
+        return !file && f.size()==9 && f["from"]["device"]=="owner" && f["from"]["session"]=="inbox" &&
+            f["to"]["session"]!="catalog" && key(str(f,"replyTo")) &&
+            std::regex_match(str(f,"approvalId"),prompt) && (text=="allow_once" || text=="deny");
+    }
+    if (f.contains("approvalId")) return false;
     if (kind=="list" || kind=="input")
         return !f.contains("replyTo") && f["to"]["device"]!="owner" && (kind=="list")== (f["to"]["session"]=="catalog");
     if (f["from"]["device"]=="owner") return false;
@@ -403,6 +412,8 @@ struct MaiIMClient {
             const auto target=str(message["frame"]["to"],"device");
             if(item.contains("target_grant")) message["target_grant"]=item["target_grant"];
             else if(grants.contains(target)) message["target_grant"]=grants[target];
+            if (str(message["frame"],"kind")=="approval_decision" && !key(str(message,"target_grant")))
+                return failure("refresh_roster");
             if(!route(message,false)) return failure("refresh_roster");
             if(op=="create") return {{"ok",true},{"message",message}};
             if(message.contains("attachment")) {
