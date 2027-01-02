@@ -5,6 +5,7 @@
 // 工具摘要只投影连续消息；折叠、详情和输出分页保留在列表父层，不修改消息或未读数据。
 import AVFoundation
 import AVKit
+import Combine
 import CoreTransferable
 import CryptoKit
 import ImageIO
@@ -1224,13 +1225,31 @@ private enum ConversationListItem: Identifiable {
     }
 }
 
+// The navigation controller retains the list behind a pushed conversation.
+// Observe Studio only while the list is on screen, including split view and
+// interactive back. Re-read from the authoritative inbox on each return.
+@MainActor
+private final class VisibleStudioListUpdates: ObservableObject {
+    private var subscription: AnyCancellable?
+
+    func appear(_ inbox: StudioInbox) {
+        subscription = inbox.objectWillChange.sink { [weak self] in
+            self?.objectWillChange.send()
+        }
+        objectWillChange.send()
+    }
+
+    func disappear() { subscription = nil }
+}
+
 private struct ConversationListView: View {
     @State private var ordering = ConversationOrder()
     @EnvironmentObject private var appState: RemoteIMAppState
     @Binding var activeContact: RemoteIMContact?
     @Binding var activeGroup: RemoteIMGroup?
     @Binding var searchTargetMessageID: UUID?
-    @ObservedObject var studio: StudioInbox
+    let studio: StudioInbox
+    @StateObject private var studioUpdates = VisibleStudioListUpdates()
     let openStudio: (StudioRecent) -> Void
     @State private var pendingClearHistoryContact: RemoteIMContact?
     @State private var pendingPreviewOpen: UUID?
@@ -1289,7 +1308,11 @@ private struct ConversationListView: View {
             }
         }
         .animation(.easeOut(duration: 0.18), value: pendingClearHistoryContact?.userID)
-        .onDisappear { pendingPreviewOpen = nil }
+        .onAppear { studioUpdates.appear(studio) }
+        .onDisappear {
+            studioUpdates.disappear()
+            pendingPreviewOpen = nil
+        }
     }
 
     @ViewBuilder
@@ -2449,7 +2472,7 @@ struct StudioIMDetail<Header: View>: View {
     let messages: [RemoteIMMessage]
     // Studio retains its own inbox but uses the IM scroll anchor and load trigger.
     var hasEarlier = false
-    var loadEarlier: () -> Void = {}
+    var loadEarlier: () async -> Void = {}
     var hasNewer = false
     var showLatest: () -> Void = {}
     var deliveredAt: Date? = nil
@@ -2494,7 +2517,7 @@ struct StudioIMDetail<Header: View>: View {
                             dismissKeyboard()
                             selected = PresentedMessageActions(message: message, bindingID: bindingID)
                         },
-                        replyToMessage: quote, openQuote: { _ in }, loadEarlierMessages: { loadEarlier() },
+                        replyToMessage: quote, openQuote: { _ in }, loadEarlierMessages: loadEarlier,
                         returnToLatestMessages: showLatest)
         .equatable()
         .id(peer)

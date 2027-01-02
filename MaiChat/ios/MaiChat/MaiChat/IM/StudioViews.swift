@@ -203,6 +203,7 @@ struct StudioRecentDetail: View {
     var body: some View {
         if available {
             StudioConversationView(inbox: inbox, address: item.address, deliveredAt: deliveredAt, back: back)
+                .equatable()
         } else {
             Color.clear.onAppear(perform: back)
         }
@@ -229,7 +230,7 @@ private struct StudioSessionsView: View {
         guard let selected else { return nil }
         let address = StudioSessionFrame.Address(device: device.id, session: selected)
         return AnyView(StudioConversationView(inbox: inbox, address: address, back: { self.selected = nil })
-            .id(visit).environmentObject(appState))
+            .equatable().id(visit).environmentObject(appState))
     }
 
     private var directory: some View {
@@ -327,13 +328,31 @@ private struct StudioSessionsView: View {
     }
 }
 
-private struct StudioConversationView: View {
+private struct StudioConversationView: View, Equatable {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @ObservedObject var inbox: StudioInbox
+    // Both parents observe the live inbox for removals and authorization.
+    // Compare only this room before rebuilding the timeline and composer.
+    // Each visit has a separate view identity and owns its back action.
+    let inbox: StudioInbox
     let address: StudioSessionFrame.Address
-    var deliveredAt: Date? = nil
-    var back: (() -> Void)? = nil
+    let deliveredAt: Date?
+    let back: (() -> Void)?
+    private let revision: StudioInbox.RoomRevision
+
+    init(inbox: StudioInbox, address: StudioSessionFrame.Address, deliveredAt: Date? = nil,
+         back: (() -> Void)? = nil) {
+        self.inbox = inbox
+        self.address = address
+        self.deliveredAt = deliveredAt
+        self.back = back
+        revision = inbox.roomRevision(at: address)
+    }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.inbox === rhs.inbox && lhs.address == rhs.address &&
+            lhs.deliveredAt == rhs.deliveredAt && lhs.revision == rhs.revision
+    }
     @State private var historyWindow = ConversationHistoryWindow()
     @State private var readingTail: UUID?
     @State private var returnedToLatest = false
@@ -494,6 +513,25 @@ private struct StudioConversationView: View {
                           createdAt: line.date)
     }
 
+    // Use IM's background Markdown preparation before extending the window.
+    // A placeholder and a finished row can have different heights. Replacing
+    // a page of placeholders after anchor restoration moves the reader.
+    private func loadEarlier(before first: UUID?) async {
+        let lines = inbox.lines(at: address)
+        guard let first, let boundary = lines.lastIndex(where: { $0.id == first }),
+              boundary > 0 else { return }
+        let window = historyWindow
+        let page = ConversationHistoryWindow().imPage(lines[..<boundary].lazy.map(message))
+        do {
+            try await MarkdownPreparation.prepare(page.map(\.text))
+        } catch is CancellationError { return }
+        catch { /* A cache miss can still be rendered by the individual row. */ }
+        // Only advance the limit. The view always reads current, authorized
+        // rows, even if delivery or revocation raced the background parse.
+        guard !Task.isCancelled, historyWindow == window else { return }
+        historyWindow.extend()
+    }
+
     // Bound a notification visit just like an IM search hit. A notification
     // about yesterday must not render every newer message to reach its target.
     private func pageEnd(_ lines: [StudioInbox.Line]) -> Int {
@@ -528,7 +566,8 @@ private struct StudioConversationView: View {
         let end = pageEnd(lines)
         let visible = historyWindow.imPage(lines[..<end], readingThrough: readingTail, id: \.id, message: message)
         StudioIMDetail(peer: "studio/" + address.device + "/" + address.session, messages: visible,
-                       hasEarlier: visible.count < end, loadEarlier: { historyWindow.extend() },
+                       hasEarlier: visible.count < end,
+                       loadEarlier: { [first = visible.first?.id] in await loadEarlier(before: first) },
                        hasNewer: end < lines.count, showLatest: {
                            returnedToLatest = true
                            historyWindow = ConversationHistoryWindow()

@@ -1426,7 +1426,8 @@ final class MySettingsUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["studio-session-owned"].firstMatch.waitForExistence(timeout: 4))
         XCTAssertFalse(app.descendants(matching: .any)["studio-loading"].firstMatch.exists)
         capture(app, "studio-cached-no-spinner")
-        app.navigationBars.buttons.firstMatch.tap()
+        // The full-height directory owns its header and hides the system bar.
+        app.buttons["返回好友列表"].firstMatch.tap()
         XCTAssertTrue(app.buttons["云盘"].firstMatch.waitForExistence(timeout: 4))
         XCTAssertTrue(app.buttons["云盘"].firstMatch.isHittable)
         capture(app, "studio-return-contacts")

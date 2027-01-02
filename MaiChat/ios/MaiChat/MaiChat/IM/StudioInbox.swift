@@ -632,7 +632,40 @@ final class StudioInbox: ObservableObject {
     // Check time-based grant expiry even if no roster notification arrives.
     private var projectedTurns: [Address:[Turn]]?
     private var changedRooms = Set<Address>()
+    // Tokenize only rooms opened by a detail view. Use the projection's
+    // existing invalidations, including activity-only edits and grant changes.
+    // Never compare or retain a second copy of the message arrays for SwiftUI.
+    private var roomTokens: [Address: UInt64] = [:]
+    private var nextRoomToken: UInt64 = 0
+
+    struct RoomRevision: Equatable {
+        let token: UInt64
+        let device: StudioRoster.Device?
+        let online: Bool
+        let source: StudioHistory.Source?
+        let title: String?
+        let serverDirectory: Bool
+        let storageError: String?
+    }
+
+    func roomRevision(at address: Address) -> RoomRevision {
+        checkExpiry()
+        let token: UInt64
+        if let cached = roomTokens[address] {
+            token = cached
+        } else {
+            nextRoomToken &+= 1
+            token = nextRoomToken
+            roomTokens[address] = token
+        }
+        let device = devices.first { $0.id == address.device }
+        return RoomRevision(token: token, device: device, online: device?.active == true,
+                            source: sources[address.device], title: sessions[address.device]?[address.session],
+                            serverDirectory: hasServerDirectory(address.device), storageError: storageError)
+    }
+
     private func invalidateRoom(_ room: Address) {
+        roomTokens[room] = nil
         changedRooms.insert(room)
         projectedLines[room] = nil
         projectedPending[room] = nil
@@ -642,6 +675,7 @@ final class StudioInbox: ObservableObject {
     private var projectedPending: [Address:[Turn]] = [:]
     private var activeDevices = Set<String>()
     private func invalidateProjection() {
+        roomTokens.removeAll()
         projectedTurns = nil
         changedRooms.removeAll()
         projectedSessions.removeAll()

@@ -6973,19 +6973,28 @@ final class AIAssistantUITests: XCTestCase {
         app.launchArguments = ["--ai-ui-test", "--im-large-history-ui-test", "--owned-studio-contacts",
                                "--studio-large-history", "--studio-disk-history"]
         app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launchEnvironment["MAICHAT_IM_REVERSE_INCOMING"] = "1"
         app.launch()
         defer { app.terminate() }
-        XCTAssertTrue(app.buttons["im-recent-studio/fixture-mac/owned"].waitForExistence(timeout: 12))
+        let recent = app.buttons["im-recent-studio/fixture-mac/owned"]
+        XCTAssertTrue(recent.waitForExistence(timeout: 12))
         let chat = app.buttons["im-conversation-im-test-peer"]
         XCTAssertTrue(chat.waitForExistence(timeout: 10))
         chat.tap()
         let editor = app.textViews["message-composer-text-view"]
         XCTAssertTrue(editor.waitForExistence(timeout: 6))
         editor.tap()
-        editor.typeText("Keep typing while Studio syncs")
+        // A new reply arrives while the portrait list is covered. Keep the
+        // editor live and show the latest preview immediately on return.
+        editor.typeText("Keep typing")
+        app.buttons["owned-history-incoming"].tap()
+        editor.typeText(" while Studio syncs")
         XCTAssertEqual(editor.value as? String, "Keep typing while Studio syncs")
         app.buttons["返回会话列表"].firstMatch.tap()
         XCTAssertTrue(chat.waitForExistence(timeout: 6))
+        let updated = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label CONTAINS %@", "OWNED AFTER REVERSE INCOMING"), object: recent)
+        XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 4), .completed)
     }
 
     func testLargeIMConversationShowsOnlyRenderedRecentPage() throws {

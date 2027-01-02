@@ -481,10 +481,18 @@ struct StudioInboxTest {
         }
         progress(0)
         let baseline = inbox.lines(at:address)
+        // A phase changes the activity in this room even when rows are shared.
+        // Another room's timeline and editor must not be invalidated.
+        let live = StudioInbox.Address(device:"pc",session:"live")
+        let liveRevision = inbox.roomRevision(at: live)
+        var revision = inbox.roomRevision(at: address)
         let started = Date()
         var reused = 0
         for n in 1...12 {
             progress(n)
+            precondition(inbox.roomRevision(at: live) == liveRevision)
+            precondition(inbox.roomRevision(at: address) != revision)
+            revision = inbox.roomRevision(at: address)
             let updated = inbox.lines(at:address)
             if updated.isTriviallyIdentical(to:baseline) { reused += 1 }
             precondition(inbox.pending(at:address).last?.usingTool == !n.isMultiple(of:2))
@@ -493,7 +501,6 @@ struct StudioInboxTest {
         precondition(reused == 12)
         // 来信应只合并所属轮次，不能因其他会话有大量未读就重新遍历整份历史。
         let from = Date()
-        let live = StudioInbox.Address(device:"pc",session:"live")
         for i in 0..<20 {
             let input = StudioSessionFrame.input(device:"pc",session:"live",text:"query")
             precondition(inbox.mirror(input,file:nil))
@@ -503,7 +510,10 @@ struct StudioInboxTest {
         }
         print("live avg_ms=\(Date().timeIntervalSince(from)*1000/20)")
         precondition(inbox.unread[live] == 20 && inbox.unread[address] == 3000)
+        precondition(inbox.roomRevision(at: live) != liveRevision)
+        precondition(inbox.roomRevision(at: address) == revision)
         inbox.clearPublicHistory()
+        precondition(inbox.roomRevision(at: address) != revision)
         precondition(inbox.lines(at:address).count == 1 && inbox.lines(at:address).first?.text == "question")
     }
 
