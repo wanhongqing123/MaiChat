@@ -725,6 +725,9 @@ for (const desktop of [false,true]) test('file change archive, replay and grant 
   const expected={ok:true,...target,...value};
   assert.deepEqual((await api(sibling,'detail',target)).body,expected);
   assert.deepEqual((await rows(sibling)).at(-1).detail,expected);
+  // A completed FC1 snapshot must survive the same bulk read as its header.
+  const bulk=async token=>(await api(token,'history',{chat_version:1,history_batch:1,recent_desktop:true})).body;
+  assert.deepEqual((await bulk(sibling)).rows.at(-1).detail,expected);
   // Terminal failures stay visible, but neither background capture nor a
   // direct read may ask the workstation to disclose their contents.
   let seq=1;
@@ -744,6 +747,7 @@ for (const desktop of [false,true]) test('file change archive, replay and grant 
   assert.equal((await api(await login('13900000002'),'detail',target)).statusCode,403);
   await pair(sibling);
   assert.deepEqual(await rows(sibling),[]);
+  assert.deepEqual((await bulk(sibling)).rows,[]);
   assert.equal((await api(sibling,'detail',target)).statusCode,403);
 });
 
@@ -1198,6 +1202,49 @@ test('MaiIM and Studio enforce media limits before issuing upload tickets', () =
       const info={kind,name:kind==='voice'?'recording.m4a':name,size,duration:2,sha256:'a'.repeat(64)};
       assert.equal(!!attachment({kind,attachment:info}),valid);
     }
+  }
+});
+
+// Reproduce a cold phone with more than one small page of unrelated rows.
+// The preview must include standalone FC1 records without inventing an input.
+test('cold desktop preview and bulk deliver four snapshots alongside text',async t=>{
+  const {api,phone,host}=await publicFixture(t);
+  const turn='desktop-'+randomUUID();
+  const base={ns:'maistudio.session',v:1,replyTo:turn,from:{device:host.device_id,session:'room'},
+    to:{device:'owner',session:'inbox'}};
+  const send=async frame=>assert.equal((await api(host.im.token,'send',{frame})).statusCode,200);
+  for (let i=0;i<45;i++) await send({...base,from:{...base.from,session:'other'},replyTo:'desktop-'+randomUUID(),
+    id:randomUUID(),kind:'result',text:'older'});
+  await send({...base,id:randomUUID(),kind:'progress',text:JSON.stringify({messageVersion:1,sessionId:'room',
+    turnId:turn,id:'before',role:'assistant',seq:1,active:false,parts:[{kind:'text',id:'before',text:'before'}]})});
+  const actions=['add','update','rename','delete'];
+  const snapshots=[];
+  for (const [i,action] of actions.entries()) {
+    const id=String(i).repeat(64);
+    const file={action,path:'App/File.swift',additions:1,deletions:1};
+    if (action==='rename') file.oldPath='App/Old.swift';
+    await send({...base,id:randomUUID(),kind:'progress',text:JSON.stringify({messageVersion:1,sessionId:'room',
+      turnId:turn,id,role:'assistant',seq:i+2,active:false,created:0,completed:0,
+      parts:[{kind:'tool',id,tool:'fileChange',state:'completed',created:0,file}]})});
+    const request=(await api(host.im.token,'poll',{detail_version:1})).body.detail_request;
+    assert.equal(request.item,id);
+    const detail={content:i===0?'行'.repeat(9600):i===3?'old':'@@ -1 +1 @@\n-old\n+new',truncated:i===0};
+    snapshots.push(detail);
+    assert.equal((await api(host.im.token,'detail-reply',{requestId:request.requestId,detail})).statusCode,200);
+  }
+  await send({...base,id:randomUUID(),kind:'result',text:'after'});
+  const read=async options=>(await api(phone,'history',{chat_version:1,recent_desktop:true,...options})).body;
+  const small=await read({});
+  assert.equal(small.more,true);
+  const batch=await read({history_batch:1});
+  assert.equal(batch.rows.length,51);
+  const pages=[small,await read({after:small.next}),batch];
+  if (process.env.STUDIO_FC1_SAMPLE)
+    require('node:fs').writeFileSync(process.env.STUDIO_FC1_SAMPLE,JSON.stringify(pages));
+  for (const page of pages) {
+    const rows=page.rows.filter(r=>r.turnId===turn);
+    assert.deepEqual(rows.filter(r=>!r.kind).map(r=>r.text),['before','after']);
+    assert.deepEqual(rows.filter(r=>r.kind==='tool').map(({detail:{content,truncated}})=>({content,truncated})),snapshots);
   }
 });
 

@@ -376,6 +376,7 @@ private slots:
     void remoteImSingleToolSummaryAndThreeDetailFields();
     void studioFileCards();
     void studioFileLayout();
+    void studioFileSnapshotOnReopen_data();
     void studioFileSnapshotOnReopen();
     void studioFileArchive_data();
     void studioFileArchive();
@@ -1617,7 +1618,7 @@ void MainWindowLayoutTest::studioFileArchive() {
         QCOMPARE(body.size(),5);
         for (auto field:{"device","grant","session","turn","item"})
             QVERIFY(body[field]==reply[field]);
-        if (++reads==1) done(404,{});
+        if (++reads<=2) done(404,{});
         else done(200,reply);
     });
     studio.configure(archive["ownerId"].toString(),archive["human"].toString(),{});
@@ -1625,7 +1626,7 @@ void MainWindowLayoutTest::studioFileArchive() {
     QTRY_COMPARE(studio.recent().size(),1);
     const auto recent=studio.recent().first();
     QVERIFY(studio.select(recent.key,recent.device));
-    QCOMPARE(reads,0);
+    QTRY_COMPARE(reads,1);
     for (int i=0;i<3;++i) {
         const auto current=studio.messages();
         QCOMPARE(current.size(),5);
@@ -1639,7 +1640,7 @@ void MainWindowLayoutTest::studioFileArchive() {
             if (i>0) QVERIFY(result["content"]==reply["content"] && result["truncated"]==reply["truncated"]);
         });
         QVERIFY(returned);
-        QCOMPARE(reads,i==0?1:2);
+        QCOMPARE(reads,i==0?2:3);
     }
 }
 
@@ -12391,7 +12392,14 @@ bool captureImToolGroupFixture(QWidget& window, const QString& name) {
 // 普通 IM 的同轮命令默认只露出一个汇总；收起不删除原消息行或卡片，展开仍显示同一批对象。
 // Exercise the actual host binding. Reopening an expanded row after it is
 // rebuilt must load the snapshot even if the user never clicks it again.
+void MainWindowLayoutTest::studioFileSnapshotOnReopen_data() {
+    QTest::addColumn<bool>("retry");
+    QTest::newRow("ready-on-receipt") << false;
+    QTest::newRow("missing-then-retry") << true;
+}
+
 void MainWindowLayoutTest::studioFileSnapshotOnReopen() {
+    QFETCH(bool,retry);
     auto client = std::make_unique<StudioFixture>();
     RemoteIMApplication app("local-owner", std::move(client));
     app.connectToService(123456, "local-only");
@@ -12416,7 +12424,7 @@ void MainWindowLayoutTest::studioFileSnapshotOnReopen() {
             {"sources",QJsonArray{source}},{"rows",QJsonArray{row}},{"now",1000},{"next",1}});
         if (operation=="poll") return done(200,{{"messages",QJsonArray{}},{"more",false}});
         if (operation!="detail") return done(404,{});
-        if (++reads==1) return done(404,{});
+        if (++reads<=2 && retry) return done(404,{});
         query["ok"]=true;
         query["content"]="struct Code {\n    let text = \"snapshot line\"\n}\n";
         query["truncated"]=false;
@@ -12433,6 +12441,7 @@ void MainWindowLayoutTest::studioFileSnapshotOnReopen() {
     auto* studio = window.findChild<StudioSessions*>();
     auto* list = window.findChild<QListWidget*>("conversationList");
     QTRY_COMPARE(studio->recent().size(),1);
+    QTRY_COMPARE(reads,1); // No selection or disclosure yet.
     const auto key=studio->recent().first().key;
     const auto recent=[&]() -> QListWidgetItem* {
         for(int i=0;i<list->count();++i)
@@ -12447,16 +12456,17 @@ void MainWindowLayoutTest::studioFileSnapshotOnReopen() {
         return nullptr;
     };
     QTRY_VERIFY(current());
-    QCOMPARE(reads,0);
-    QTest::mouseClick(current()->disclosureButton(),Qt::LeftButton);
     QCOMPARE(reads,1);
+    QTest::mouseClick(current()->disclosureButton(),Qt::LeftButton);
+    QCOMPARE(reads,retry?2:1);
     QVERIFY(current()->isExpanded());
     const auto hasMissing = [&] {
         for (const auto* label : current()->findChildren<QLabel*>())
             if (label->text().contains("未找到这次变更的快照")) return true;
         return false;
     };
-    QVERIFY(hasMissing());
+    QCOMPARE(hasMissing(),retry);
+    if (!retry) QVERIFY(current()->findChild<QPlainTextEdit*>());
     QListWidgetItem* other=nullptr;
     for(int i=0;i<list->count();++i)
         if (list->item(i)->data(Qt::UserRole).toString()=="friend") other=list->item(i);
@@ -12466,12 +12476,12 @@ void MainWindowLayoutTest::studioFileSnapshotOnReopen() {
     QTRY_VERIFY(recent());
     QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,list->visualItemRect(recent()).center());
     QTRY_VERIFY(current() && current()->isExpanded());
-    QTRY_COMPARE_WITH_TIMEOUT(reads,2,1200);
+    QTRY_COMPARE_WITH_TIMEOUT(reads,retry?3:1,1200);
     QTRY_VERIFY(current()->findChild<QPlainTextEdit*>());
     QVERIFY(current()->findChild<QPlainTextEdit*>()->toPlainText().contains("snapshot line"));
     QTest::mouseClick(current()->disclosureButton(),Qt::LeftButton);
     QTest::mouseClick(current()->disclosureButton(),Qt::LeftButton);
-    QCOMPARE(reads,2);
+    QCOMPARE(reads,retry?3:1);
     QVERIFY(current()->findChild<QPlainTextEdit*>()->toPlainText().contains("snapshot line"));
     const auto capture = qEnvironmentVariable("MAICHAT_STUDIO_CAPTURE");
     if (!capture.isEmpty()) {

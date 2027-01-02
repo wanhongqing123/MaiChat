@@ -102,13 +102,17 @@ function publicHistory(db,now) {
   // The ordinary cursor still visits every position. A cold phone can display
   // recent desktop text while thousands of older tool steps are in flight.
   db.exec('CREATE INDEX IF NOT EXISTS studio_recent_desktop ON studio_public(account_id,n) WHERE kind IS NULL');
-  // The same session can be driven from the owner's Mac or phone. Those
-  // turns have a kind, unlike desktop-only paragraphs. Skip tool noise.
-  const summaryColumns='n,device,im,grant_id,session,turn,item,seq,total,body,created,expires,position,kind,file_id';
+  // Include archived FC1 text in the bounded history page, never command
+  // output. project() still checks the current grant before exposing detail.
+  // Only file cards can be desktop tools. Keep them in recent previews even
+  // without an input row, so text cannot outrun its file changes on cold open.
+  const summaryColumns=`n,device,im,grant_id,session,turn,item,seq,total,body,created,expires,position,kind,file_id,
+    CASE WHEN kind='tool' AND detail IS NOT NULL THEN
+      CASE WHEN json_extract(body,'$.parts[0].tool')='fileChange' THEN detail END
+    END AS detail`;
   const recent=db.prepare(`SELECT ${summaryColumns} FROM studio_public
-    WHERE account_id=? AND n>? AND expires>? AND (kind IS NULL OR kind!='tool') ORDER BY n DESC LIMIT 24`);
-  // Only opt-in HTTP readers can accept large responses. Keep private tool
-  // detail in the authenticated detail endpoint, out of the bulk result set.
+    WHERE account_id=? AND n>? AND expires>? AND (kind IS NULL OR kind!='tool' OR turn GLOB 'desktop-*')
+    ORDER BY n DESC LIMIT 24`);
   const batch=db.prepare(`SELECT ${summaryColumns} FROM studio_public
     WHERE account_id=? AND n>? AND expires>? ORDER BY n LIMIT 10001`);
   const parts=db.prepare('SELECT body FROM studio_public WHERE '+scope+' AND seq=? AND n<=? AND expires>? ORDER BY part');
@@ -316,7 +320,8 @@ function publicHistory(db,now) {
         const projected=project(r);
         if (!projected) continue;
         const additions=[[r.n,projected]];
-        if (r.kind && r.kind!=='input' && !(r.kind==='attachment' && r.turn===r.item)) {
+        if (r.kind && r.kind!=='input' && !(r.kind==='attachment' && r.turn===r.item) &&
+            !(r.kind==='tool' && desktop.test(r.turn))) {
           const root=input.get(who.account,r.device,r.grant_id,r.session,r.turn,time);
           if (!root || root.im!==r.im) continue;
           // A resume hint can start in the middle of a turn on a cold phone.

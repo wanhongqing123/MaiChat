@@ -138,8 +138,10 @@ struct StudioInboxTest {
         precondition(inbox.displayTurns[input.to]?.count == 1)
         let (uuid,card) = try require(inbox.displayTurns[input.to]?.first?.toolCards.first)
         precondition(inbox.commandTarget(message:UUID(),turn:desktop.turnId,card:card) == nil)
-        let bad = try? await inbox.commandDetail(message:uuid,turn:desktop.turnId,card:card)
-        precondition(bad == nil && reads == 1)
+        // A missing desktop snapshot is read before the first tap. Ignore
+        // the wrong grant, leaving the original summary available for retry.
+        for _ in 0..<100 where reads == 0 { try await Task.sleep(for:.milliseconds(5)) }
+        precondition(reads == 1 && inbox.displayTurns[input.to]?.first?.toolCards[uuid] == card)
         _ = try await inbox.commandDetail(message:uuid,turn:desktop.turnId,card:card)
         try page([desktop],1)
         precondition(inbox.displayTurns[input.to]?.first?.toolCards[uuid]?.contains("let x = 42") == true)
@@ -149,16 +151,18 @@ struct StudioInboxTest {
             id:UUID().uuidString,kind:"progress",from:input.to,to:.init(device:"owner",session:"inbox"),
             text:live.text,replyTo:input.id))
         let (stamp,summary) = try require(inbox.turns[input.to]?.last?.toolCards.first)
+        // Live delivery and the history echo share one read without a tap.
         try page([live],2)
-        await Task.yield()
-        precondition(reads == 2 && !summary.contains("content"))
+        for _ in 0..<100 where inbox.turns[input.to]?.last?.receivedCards?[item] == nil {
+            try await Task.sleep(for:.milliseconds(5))
+        }
+        precondition(reads == 3 && !summary.contains("content"))
         live.detail = .init(ok:true,device:"desk",grant:"original",session:"room",turn:input.id,item:item,
                             content:"history detail",truncated:false)
         try page([live],3)
         let merged = try require(inbox.displayTurns[input.to]?.last?.toolCards)
-        precondition(merged.count == 1 && merged[stamp]?.contains("history detail") == true)
-        // A valid read on an actual mirrored input must persist its card.
-        _ = try await inbox.commandDetail(message:stamp,turn:input.id,card:summary)
+        // Do not replace a verified live snapshot with a later history echo.
+        precondition(merged.count == 1 && merged[stamp]?.contains("let x = 42") == true)
         precondition(inbox.turns[input.to]?.last?.toolCards[stamp]?.contains("let x = 42") == true)
         // An AI sending the modified file in the same turn produces a
         // second, ordinary attachment, even if its caption looks like a tool.
@@ -387,6 +391,29 @@ struct StudioInboxTest {
     // The Node integration tests can supply exact synthetic wire responses.
     // The early answer must keep its row identity after contiguous replay.
     static func batchReplay() throws {
+        // Apply the out-of-order preview, its contiguous replay and the bulk
+        // page. A complete archive must work even with no detail transport.
+        if let path = ProcessInfo.processInfo.environment["STUDIO_FC1_SAMPLE"] {
+            let pages = try JSONDecoder().decode([StudioHistory].self,from:Data(contentsOf:URL(fileURLWithPath:path)))
+            let first = try require(pages.first)
+            let source = try require(first.sources.first)
+            let peer = StudioRoster.Device(deviceId:source.deviceId,deviceName:"test",platform:"mac",
+                imUserId:source.imUserId,expires:4_000_000_000_000,transport:"maiim",grantId:source.grantId)
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at:root) }
+            let inbox = StudioInbox(storageRoot:root)
+            try inbox.install(.init(appId:"maistudio",ownerId:first.ownerId,human:first.human,devices:[peer],mock:nil),
+                              owner:first.ownerId,login:first.human)
+            inbox.openHistory(owner:first.ownerId,login:first.human)
+            let room = StudioInbox.Address(device:source.deviceId,session:"room")
+            for (index,page) in pages.enumerated() {
+                if index == 2 { inbox.clearPublicHistory() }
+                try inbox.acceptHistory(page,after:index == 1 ? first.next : 0)
+                let cards = (inbox.displayTurns[room] ?? []).flatMap { $0.toolCards.values }
+                precondition(cards.count == 4 && cards.allSatisfy { $0.contains("content") })
+                precondition(cards.contains { $0.contains(String(repeating:"行",count:9600)) })
+            }
+        }
         if let path = ProcessInfo.processInfo.environment["STUDIO_BATCH_SAMPLE"] {
             let page = try JSONDecoder().decode(StudioHistory.self, from: Data(contentsOf: URL(fileURLWithPath:path)))
             let inbox = StudioInbox()

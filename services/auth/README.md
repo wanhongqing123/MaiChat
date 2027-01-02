@@ -533,7 +533,7 @@ Qt、Android 和 iOS 以 `presence.maiim_version=1` 和 `maiim_actions=1` 声明
 
 仅 `state:"completed"` 的卡片触发预取。工作站以 `poll` 携带 `detail_version:1` 领取只读请求，以 `detail-reply` 返回 `detail:{content,truncated}`，其 JSON 编码最多 30000 个 UTF-8 字节。`content` 是新增或删除文件的原文，修改或重命名时为 unified diff。`truncated` 表示是否有截断。缺失时回复 `detail:null`，不存空值，允许重试。
 
-查询 `detail` 使用 `device/grant/session/turn/item`，服务端检查当前授权及已登记的卡片。首份有效快照写入历史行，历史中的 `detail` 与单项查询都包含 `ok:true`、五个定位字段、正文和截断标记。历史同步可能早于归档完成，展开时可按原键单独查询。命令的 `command/output`、未携带 `file` 的旧工具及普通 IM 文件维持原流程。
+查询 `detail` 使用 `device/grant/session/turn/item`，服务端检查当前授权及已登记的卡片。首份有效快照写入历史行，历史中的 `detail` 与单项查询都包含 `ok:true`、五个定位字段、正文和截断标记。普通历史、批量历史及近期预览在当前授权有效且已有 FC1 快照时直接带回正文。实时进度仍只发摘要。iOS 和 Qt 对实时到达或历史末页最近 20 条中新收到的已完成文件卡片，在缺正文时提前按原键读取。尚未归档、旧记录或预取失败时可以展开重试。命令的 `command/output`、未携带 `file` 的旧工具及普通 IM 文件维持原流程。
 
 ### 按登录设备投递消息和补收离线记录
 
@@ -997,9 +997,9 @@ node --test account-model-keys.test.js service.test.js server.test.js
 - upload 仅提交附件元数据，返回 file_id、upload_url 和 upload_headers。客户端直传，发送前服务端核对对象长度和类型。download 校验实时投递资格或同账号的历史来源后签发短期 read_url。单文件上限 20 MiB。生产入口使用私有云盘签名服务，独立前缀 `studio-mail/<account>/`，需要为该前缀配置私有访问和七天清理，详见[聊天原件的七天清理](#聊天原件的七天清理)。正式启用前需同步更新签名服务和反向代理的请求体、频率限制。
 - 工作站命令审批仅使用当前 MaiIM 授权。工作站发出的 `progress` 用外层 `replyTo` 关联原始输入，内部 `turnId` 表示引擎执行轮次，两者可不同。状态 `approval` 的可选对象 `approval` 含独立 UUID `id`、原命令 `command`、可选 `reason` 和 `cwd`、毫秒截止时间 `expiresAt`。同 UUID 的重送不能延长有效期。工作站处理后用 `approvalClosed` 通知收起。
 - 主账号用原生 SDK 的 `create` 传原授权 `target_grant` 和独立的 `frame` 对象，禁止使用普通输入、离线排队或附件。帧仅有 `ns`、`v`、新消息 `id`、`kind`（`approval_decision`）、`from`（owner/inbox）、`to`（原工作站和会话）、`replyTo`（原输入）、`approvalId`（卡片 UUID）、`text`（`deny` 或 `allow_once`）。服务验证授权及原输入，控制帧最多待投递 60 秒，投递成功仅代表已提交决定。工作站最终校验 10 分钟期限和未决回调。旧版保持电脑端审批。
-- 主账号的 HTTP 工作站历史请求可同时传 `chat_version: 1` 和 `history_batch: 1`。服务按原授权和七天期限返回消息、附件描述与工具摘要。单次最多 10,000 行，含预览，客户端按解压后 12 MiB 设置响应上限。支持 gzip 的客户端可通过 HTTP 协商压缩。附件原件和工具详情仍用各自的授权读取接口。未协商批量的请求与共享连接保持每页最多 32 行。
-- 工作站历史积压时，主账号可在 `history` 的 `chat_version: 1` 请求中加 `recent_desktop: true`。超过一页时预留最多 12 行、64 KiB 给近期公开回复、跨设备聊天输入及其回复，优先于工具步骤。若回复需要的输入还没读到，预览在预算内一并带回。仅正向扫描推进 `next`，必须按 `more` 续拉，并按原设备、授权、会话、轮次和条目标识去重。传输中断时可保持 `after` 不变，去掉批量参数重试小页。不得重发原任务或把历史页作为实时签收。
-- 回归可运行 `node --test studio-history-batch.test.js studio.test.js`。设置 `STUDIO_BATCH_SAMPLE`、`STUDIO_CHAT_PREVIEW_SAMPLE`、`STUDIO_PREVIEW_SAMPLE` 为三个不同的临时文件路径后，可用相同环境运行 `bash MaiChat/ios/MaiChat/scripts/test-studio-inbox.sh` 回放合成响应。
+- 主账号的 HTTP 工作站历史请求可同时传 `chat_version: 1` 和 `history_batch: 1`。服务按原授权和七天期限返回消息、附件描述与工具摘要。单次最多 10,000 行，含预览，客户端按解压后 12 MiB 设置响应上限。支持 gzip 的客户端可通过 HTTP 协商压缩。FC1 正文计入页大小。附件原件和命令详情仍用各自的授权读取接口。未协商批量的请求与共享连接保持每页最多 32 行。
+- 工作站历史积压时，主账号可在 `history` 的 `chat_version: 1` 请求中加 `recent_desktop: true`。超过一页时预留最多 12 行、64 KiB 给近期公开回复、桌面发起的文件变更、跨设备聊天输入及其回复。命令步骤不占预览名额。若回复需要的输入还没读到，预览在预算内一并带回。仅正向扫描推进 `next`，必须按 `more` 续拉，并按原设备、授权、会话、轮次和条目标识去重。传输中断时可保持 `after` 不变，去掉批量参数重试小页。不得重发原任务或把历史页作为实时签收。
+- 回归可运行 `node --test studio-history-batch.test.js studio.test.js`。设置 `STUDIO_BATCH_SAMPLE`、`STUDIO_CHAT_PREVIEW_SAMPLE`、`STUDIO_PREVIEW_SAMPLE` 和 `STUDIO_FC1_SAMPLE` 为四个不同的临时文件路径后，可用相同环境运行 `bash MaiChat/ios/MaiChat/scripts/test-studio-inbox.sh` 回放合成响应。
 - 工作站发给本人、没有 `replyTo` 的独立图片，原件校验通过后同时投递并保存七天历史。历史页用 `chat_version: 1` 读取，`kind` 为 `attachment`，`turnId` 和 `itemId` 均为原消息编号，不创建用户输入。原任务的回复图片继续使用原输入编号作为 `turnId`。实时 ACK 不删除历史，接收端用 `file_id` 和 `history: true` 重新申请短期下载地址。同一授权下重投原图返回原收据，撤销或到期后不能重新签发。
 - 本地入口仍为 `node services/auth/studio-local.js 19111`。仅绑定回环，使用内存账号和模拟对象存储。测试令牌只保存在内存。SDK 和宿主接入说明见 [MaiIM SDK](../../MaiChat/MaiIM/README.md)。
 
@@ -1095,7 +1095,7 @@ find-messages 只读本账号可见消息，最多 100 个 ID，响应过大需�
 
 登录后主账号调用 `POST /v1/auth/studio/maiim/history`，首屏发送 `{"after":0,"chat_version":1}`，后续带上次 next，more 为真时立即继续。每次重新登录从 0 开始，按账号、原工作站、原授权、会话、轮次和消息项合并显示。created 是该条消息被服务端接收的时间（毫秒），分片正文使用最后一片补齐的时间。同一轮共享 position 和七天截止时间 expires。每页返回 ownerId、human、sources、rows、next、more 和服务时间 now。客户端按 position、seq 排序，撤下过期数据和 sources 中已缺失或不匹配的来源。老客户端不传 chat_version 仍只获取电脑主动发起的 AI 公开正文。
 
-- MaiStudio 本地发起的轮次沿用 desktop- 加小写 UUID v4。只归档工作站通过 owner/inbox 送达的 AI 公开文字，不接收该轮的本地输入、工具或附件。
+- MaiStudio 本地发起的轮次沿用 desktop- 加小写 UUID v4。归档工作站通过 owner/inbox 送达的 AI 公开文字和 FC1 文件变更，不接收该轮的本地输入、其他工具或附件。
 - MaiChat 发起的轮次以服务端接收并绑定到实际工作站授权的 input 为起点。离线排队输入在目录核实后释放时归档。只收同账号、安装、原 grant、会话及 replyTo 匹配的后续内容。kind 包括 input、message、result、error、tool 和 attachment。正文分片收齐后显示，长终态标记不重复显示。重试、续期和再次阅读都不会重置七天期限。旧版未归档的输入和已过期数据不补录。
 - 只有 owner/inbox 的 input 携带有效附件时允许 text 为显式空字符串。语音、图片、文件不再插入默认指令。无附件、工作站互发、缺字段、非字符串和纯空白仍拒绝。需同时更新发送端、服务、接收端和内嵌 MaiIM SDK。
 - 只读附件由原账号携 `{"file_id":"…","history":true}` 调用 download。签发前后均核对授权来源，校验返回元数据和下载字节。实际可播放依赖原件仍在私有存储内。切勿将临时 URL 保存到历史库。

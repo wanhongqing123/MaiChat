@@ -972,11 +972,15 @@ final class MySettingsUITests: XCTestCase {
         }
     }
 
-    @MainActor func testStudioFileChanges() {
+    @MainActor func testStudioFileChanges() { checkStudioFiles(ready:false) }
+    @MainActor func testStudioFileReadyBeforeTap() { checkStudioFiles(ready:true) }
+
+    @MainActor private func checkStudioFiles(ready:Bool) {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test", "--owned-studio-contacts",
                                "--studio-fc1", "-maichat.notification-preprompt-dismissed", "YES"]
+        if ready { app.launchArguments.append("--studio-fc1-ready") }
         app.launch()
         defer { app.terminate() }
         for id in ["好友列表", "studio-friend-fixture-mac", "studio-session-owned"] {
@@ -996,6 +1000,13 @@ final class MySettingsUITests: XCTestCase {
         capture(app,"studio-fc1-collapsed")
         add.tap()
         XCTAssertTrue(app.staticTexts["struct Note {"].waitForExistence(timeout:4))
+        if ready {
+            // The fixture sends this marker only on its first detail read.
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS '已收到新消息'")).firstMatch.exists)
+            update.tap()
+            XCTAssertTrue(app.staticTexts["+    var ready = true"].exists)
+            return
+        }
         update.tap()
         XCTAssertTrue(app.staticTexts["详情暂不可用，重新展开可重试"].waitForExistence(timeout:4))
         update.tap()

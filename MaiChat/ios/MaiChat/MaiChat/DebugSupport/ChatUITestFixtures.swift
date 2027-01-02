@@ -770,6 +770,21 @@ enum StudioContactUITest {
                     turnId:turn,itemId:item,text:body,position:1,seq:Int64(index+1),created:now,expires:now+600000,
                     kind:"tool",detail:!shares && (index == 0 || index > 3) ? nil : detail))
             }
+            // A successful read appends a visible marker. In the retry case
+            // both early receipt and first disclosure miss the archive.
+            let ready = ProcessInfo.processInfo.arguments.contains("--studio-fc1-ready")
+            var attempts = 0
+            inbox.readCommand = { [weak inbox] target in
+                attempts += 1
+                guard attempts == (ready ? 1 : 3) else { throw StudioFileError.invalid }
+                let later = StudioHistory.Row(deviceId:device.id,imUserId:device.imUserId,grantId:"grant-a",
+                    session:"owned",turnId:"desktop-"+UUID().uuidString.lowercased(),itemId:"more",
+                    text:"已收到新消息",position:2,seq:1,created:now+100,expires:now+600000)
+                try inbox?.acceptHistory(.init(ownerId:"tester",human:"human",sources:[source],rows:[later],
+                    next:2,now:now,more:false),after:1)
+                return .init(ok:true,device:target.device,grant:target.grant,session:target.session,turn:target.turn,
+                    item:target.item,content:"@@ -8,2 +8,3 @@\n struct Login {\n-    var ready = false\n+    var ready = true\n+    let title = \"Welcome to the workstation session\"",truncated:false)
+            }
             try? inbox.acceptHistory(.init(ownerId:"tester",human:"human",sources:[source],rows:rows,
                 next:1,now:now,more:false),after:0)
             if shares {
@@ -791,21 +806,6 @@ enum StudioContactUITest {
                         attachment:info,studio:frame)
                     inbox.receiveFile(login:"human",sender:device.imUserId,envelope:envelope,cached:file)
                 }
-                return
-            }
-            // First read misses the archive. On retry append a new message
-            // while the two independent file disclosures are still open.
-            var attempts = 0
-            inbox.readCommand = { [weak inbox] target in
-                attempts += 1
-                guard attempts == 2 else { throw StudioFileError.invalid }
-                let later = StudioHistory.Row(deviceId:device.id,imUserId:device.imUserId,grantId:"grant-a",
-                    session:"owned",turnId:"desktop-"+UUID().uuidString.lowercased(),itemId:"more",
-                    text:"已收到新消息",position:2,seq:1,created:now+100,expires:now+600000)
-                try inbox?.acceptHistory(.init(ownerId:"tester",human:"human",sources:[source],rows:[later],
-                    next:2,now:now,more:false),after:1)
-                return .init(ok:true,device:target.device,grant:target.grant,session:target.session,turn:target.turn,
-                    item:target.item,content:"@@ -8,2 +8,3 @@\n struct Login {\n-    var ready = false\n+    var ready = true\n+    let title = \"Welcome to the workstation session\"",truncated:false)
             }
             return
         }

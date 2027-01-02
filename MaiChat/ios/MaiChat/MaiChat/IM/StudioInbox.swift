@@ -594,6 +594,16 @@ final class StudioInbox: ObservableObject {
             sources = fresh
             updateHistoryUnread(now:page.now, inserted: pruning || after == 0 ? nil : inserted)
         }
+        // Older servers omit snapshots. Limit fallback reads to recent
+        // arrivals instead of queuing the entire backlog during catch-up.
+        if !page.more && readCommand != nil {
+            for id in inserted.suffix(20) {
+                guard let entry = historyRows[id], entry.card == nil, let tool = entry.tool else { continue }
+                let row = entry.row
+                receiveTool(tool,turn:row.turnId,address:Address(device:row.deviceId,session:row.session),
+                            historyGrant:row.grantId)
+            }
+        }
     }
 
     // Offline directory entries are display-only, including when the
@@ -1439,14 +1449,28 @@ final class StudioInbox: ObservableObject {
         return try await task.value
     }
 
-    private func receiveCommand(_ step: Commentary, turn: String, address: Address) {
+    // A live progress frame carries only the summary. Fetch the published
+    // snapshot on receipt, sharing the same scoped read with disclosure.
+    private func receiveTool(_ step: Commentary, turn: String, address: Address, historyGrant: String? = nil) {
         guard readCommand != nil, let summary = step.toolCard, step.itemId.utf8.count == 64,
               let body = try? JSONSerialization.jsonObject(with:Data(summary.utf8)) as? [String:Any],
-              body["toolType"] as? String == "commandExecution",
               let device = devices.first(where: { $0.id == address.device && $0.active && $0.transport == "maiim" }),
-              let grant = device.grantId else { return }
+              let grant = device.grantId, historyGrant == nil || grant == historyGrant else { return }
+        let type = body["toolType"] as? String
+        let file = type == "fileChange" && body["phase"] as? String == "completed" &&
+            body["failed"] as? Bool != true && (body["item"] as? [String:Any])?["file"] is [String:Any]
+        guard file || (historyGrant == nil && type == "commandExecution") else { return }
         let target = StudioCommandTarget(device:address.device,grant:grant,session:address.session,turn:turn,item:step.itemId)
-        Task { [weak self] in _ = try? await self?.fetchCommand(target,summary:summary) }
+        let epoch = generation
+        Task { [weak self] in
+            guard let self, self.generation == epoch, self.commandReads[target] == nil else { return }
+            // History may have supplied the snapshot before this task ran.
+            if let index = self.indexOf(turn,address),
+               self.turns[address]?[index].receivedCards?[target.item] != nil { return }
+            let id = self.key([address.device,grant,address.session,turn,target.item])
+            guard self.historyRows[id]?.card == nil else { return }
+            _ = try? await self.fetchCommand(target,summary:summary)
+        }
     }
 
     func commandDetail(message: UUID, turn: String, card: String) async throws -> StudioCommandDetail {
@@ -1856,7 +1880,7 @@ final class StudioInbox: ObservableObject {
                 save(a.device)
                 if complete, let item = data["id"] as? String,
                    let step = turn.commentary?.first(where: { $0.itemId == item }) {
-                    receiveCommand(step,turn:key,address:a)
+                    receiveTool(step,turn:key,address:a)
                 }
                 return
             }

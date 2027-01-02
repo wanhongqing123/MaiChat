@@ -478,7 +478,13 @@ void StudioSessions::requestHistory() {
                 }
                 else ++it;
             }
-            for (const auto item:page["rows"].toArray()) {
+            // Legacy history pages may have only the FC1 header. Bound
+            // fallback reads to new arrivals at the tip of the journal.
+            const auto pageRows=page["rows"].toArray();
+            auto remaining=pageRows.size();
+            QStringList missingFiles;
+            for (const auto item:pageRows) {
+                --remaining;
                 auto row=item.toObject();
                 if (!allowed(row) || !validId(row["session"].toString()) || row["session"]=="catalog" ||
                     !validId(row["turnId"].toString()) || !validId(row["itemId"].toString()) ||
@@ -497,6 +503,8 @@ void StudioSessions::requestHistory() {
                     continue;
                 }
                 row["id"]="public-"+id;
+                if (remaining<20 && !page["more"].toBool() && row["kind"]=="tool" && !row["detail"].isObject())
+                    missingFiles.append(row["id"].toString());
                 self->history_.insert(id,row);
                 dirty=true;
             }
@@ -505,6 +513,19 @@ void StudioSessions::requestHistory() {
             if (!page["more"].toBool()) self->fetchHistoryFiles();
             if (dirty) {
                 self->projectHistory();
+                // Reuse validated cards and the same two-slot queue as
+                // disclosure. The relay may finish synchronously in tests.
+                if (!missingFiles.isEmpty()) QTimer::singleShot(0,self,[self,epoch,missingFiles] {
+                    for (const auto& record:missingFiles) {
+                        if (!self || self->generation_!=epoch) return;
+                        const auto cached=self->historyTools_.value(record);
+                        if (cached.room.isEmpty() || cached.withDetail) continue;
+                        const auto dev=cached.source["deviceId"].toString();
+                        if (self->devices_.value(dev).grant!=cached.source["grantId"].toString()) continue;
+                        const auto card=QJsonDocument::fromJson(cached.entry["toolCard"].toString().toUtf8()).object();
+                        if (studioFileCompleted(card)) self->loadCommand(dev,cached.room,card,[](QJsonObject,QString){});
+                    }
+                });
                 emit self->changed();
             }
         } else if (!self->smallHistoryPage_ && status!=401 && status!=403 && status!=429) {
@@ -1690,8 +1711,8 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
         request["commentary"]=entries;
         rows[index]=request;
         if (!commitRows(k,rows,!complete.isEmpty())) return Outcome::Retry;
-        // File bodies are already archived by the source. Read them only on disclosure.
-        if (command["toolType"]=="commandExecution")
+        // Fetch the published snapshot on receipt, before the first tap.
+        if (command["toolType"]=="commandExecution" || studioFileCompleted(command))
             loadCommand(dev,k,command,[](QJsonObject,QString){});
         return Outcome::Stored;
     }
