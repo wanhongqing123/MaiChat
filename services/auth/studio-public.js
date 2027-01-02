@@ -102,7 +102,15 @@ function publicHistory(db,now) {
   // The ordinary cursor still visits every position. A cold phone can display
   // recent desktop text while thousands of older tool steps are in flight.
   db.exec('CREATE INDEX IF NOT EXISTS studio_recent_desktop ON studio_public(account_id,n) WHERE kind IS NULL');
-  const recent=db.prepare('SELECT * FROM studio_public WHERE account_id=? AND n>? AND expires>? AND kind IS NULL ORDER BY n DESC LIMIT 12');
+  // The same session can be driven from the owner's Mac or phone. Those
+  // turns have a kind, unlike desktop-only paragraphs. Skip tool noise.
+  const summaryColumns='n,device,im,grant_id,session,turn,item,seq,total,body,created,expires,position,kind,file_id';
+  const recent=db.prepare(`SELECT ${summaryColumns} FROM studio_public
+    WHERE account_id=? AND n>? AND expires>? AND (kind IS NULL OR kind!='tool') ORDER BY n DESC LIMIT 24`);
+  // Only opt-in HTTP readers can accept large responses. Keep private tool
+  // detail in the authenticated detail endpoint, out of the bulk result set.
+  const batch=db.prepare(`SELECT ${summaryColumns} FROM studio_public
+    WHERE account_id=? AND n>? AND expires>? ORDER BY n LIMIT 10001`);
   const parts=db.prepare('SELECT body FROM studio_public WHERE '+scope+' AND seq=? AND n<=? AND expires>? ORDER BY part');
   function append(who,f,p,encoded,received=now(),ticket=randomUUID(),event={}) {
     // Preserve the original null contract while distinguishing a changed
@@ -228,22 +236,25 @@ function publicHistory(db,now) {
     }
     if (claimed.run(end.n).changes) return end.receipt;
   }
-  function read(who,after,chat=false,recentDesktop=false) {
+  function read(who,after,chat=false,recentDesktop=false,bulk=false) {
     const time=now();
     // No substitution by device ID. The original IM identity and the
     // original generation must still be attested by the account process.
     const sources=(who.history_sources||[]).filter(d=>d.grant_id && d.im_user_id && d.expires>0)
       .map(d=>({deviceId:d.device_id,imUserId:d.im_user_id,grantId:d.grant_id,deviceName:d.device_name,platform:d.platform,persistent:d.persistent===1}));
-    const pending=page.all(who.account,after,time),rows=[];
+    const pending=bulk?null:page.all(who.account,after,time),rows=[];
     let next=after,bytes=0;
     function project(r) {
       const source=sources.find(d=>d.deviceId===r.device && d.grantId===r.grant_id && d.imUserId===r.im);
       if (!source || (!r.body && !(r.kind==='input' && r.file_id)) || (r.kind && !chat)) return;
       // Only the final arriving piece yields a row, even across page
       // boundaries. Never send incomplete text or raw workstation payloads.
-      const pieces=parts.all(who.account,r.device,r.grant_id,r.session,r.turn,r.seq,r.n,time);
-      if (pieces.length!==r.total) return;
-      const text=pieces.map(p=>p.body).join('');
+      let text=r.body;
+      if (r.total!==1) {
+        const pieces=parts.all(who.account,r.device,r.grant_id,r.session,r.turn,r.seq,r.n,time);
+        if (pieces.length!==r.total) return;
+        text=pieces.map(p=>p.body).join('');
+      }
       const extra=r.kind?{kind:r.kind}:{};
       if (r.file_id) {
         const info=metadata.get(who.account,r.file_id,time);
@@ -256,32 +267,73 @@ function publicHistory(db,now) {
       return {...extra,deviceId:r.device,imUserId:r.im,grantId:r.grant_id,session:r.session,turnId:r.turn,
         itemId:r.item,seq:r.seq,text,created:r.created,expires:r.expires,position:r.position||r.n};
     }
-    // Reserve a bounded part of a full page only on explicit request.
-    // Preview rows use identical source/expiry/fragment checks and never
-    // advance next. The normal replay is deduplicated by immutable item ID.
-    const preview=recentDesktop && chat && pending.length>32;
-    for (const r of pending.slice(0,preview?20:32)) {
-      if (bytes>=192*1024) break;
-      next=r.n;
-      const row=project(r);
-      if (!row) continue;
-      bytes+=Buffer.byteLength(row.text)+(row.detail?Buffer.byteLength(r.detail):0);
-      rows.push(row);
-    }
-    if (preview) {
-      let remaining=64*1024;
-      const extra=[];
-      for (const r of recent.all(who.account,next,time)) {
+    // The cursor covers only the contiguous prefix, including filtered
+    // records. Stop before the first unconsumed row so retries cannot skip it.
+    const result={ownerId:who.account,human:who.human,sources,rows,next,more:false,now:time};
+    const preview=recentDesktop && chat;
+    if (bulk) {
+      // Reserve room for the envelope and a possible out-of-order preview.
+      const limit=12*1024*1024-96*1024-Buffer.byteLength(JSON.stringify(result));
+      let visited=0, previewBoundary=after;
+      for (const r of batch.iterate(who.account,after,time)) {
+        if (++visited>10000) { result.more=true; break; }
+        const row=project(r);
+        if (row) {
+          bytes+=Buffer.byteLength(JSON.stringify(row))+1;
+          if (bytes>limit && rows.length) { result.more=true; break; }
+          rows.push(row);
+          if (rows.length===9988) previewBoundary=r.n;
+        }
+        next=r.n;
+      }
+      // Reserve preview slots only when the batch really overflowed.
+      // The displaced tail will be visited by the next contiguous read.
+      if (preview && result.more && rows.length>9988) {
+        rows.length=9988;
+        next=previewBoundary;
+      }
+    } else {
+      for (const r of pending.slice(0,preview && pending.length>32?20:32)) {
+        if (bytes>=192*1024) break;
+        next=r.n;
         const row=project(r);
         if (!row) continue;
-        const size=Buffer.byteLength(JSON.stringify(row));
-        if (size>remaining) continue;
-        remaining-=size;
-        extra.push(row);
+        bytes+=Buffer.byteLength(row.text)+(row.detail?Buffer.byteLength(r.detail):0);
+        rows.push(row);
       }
-      rows.push(...extra.reverse());
+      result.more=pending.length>0 && next<pending.at(-1).n;
     }
-    return {ownerId:who.account,human:who.human,sources,rows,next,more:pending.length>0 && next<pending.at(-1).n,now:time};
+    result.next=next;
+    if (preview && result.more) {
+      // A reply without its original input cannot be rendered on a cold
+      // device. Include the pair together, rechecking both grants and expiry.
+      const extra=new Map();
+      let remaining=64*1024;
+      const slots=bulk?Math.min(12,10000-rows.length):Math.min(12,32-rows.length);
+      for (const r of recent.all(who.account,next,time)) {
+        if (extra.size>=slots) break;
+        if (extra.has(r.n)) continue;
+        const projected=project(r);
+        if (!projected) continue;
+        const additions=[[r.n,projected]];
+        if (r.kind && r.kind!=='input' && !(r.kind==='attachment' && r.turn===r.item)) {
+          const root=input.get(who.account,r.device,r.grant_id,r.session,r.turn,time);
+          if (!root || root.im!==r.im) continue;
+          // A resume hint can start in the middle of a turn on a cold phone.
+          if ((root.n>next || root.n<=after) && !extra.has(root.n)) {
+            const original=project(root);
+            if (!original) continue;
+            additions.push([root.n,original]);
+          }
+        }
+        const size=additions.reduce((n,[,row])=>n+Buffer.byteLength(JSON.stringify(row))+1,0);
+        if (size>remaining || extra.size+additions.length>slots) continue;
+        remaining-=size;
+        for (const [n,row] of additions) extra.set(n,row);
+      }
+      for (const [,row] of [...extra].sort(([a],[b])=>a-b)) rows.push(row);
+    }
+    return result;
   }
   return {append,read,record,file,readable,priorInput,priorImage,snapshot,hasInput,takeDesktopFinal,cleanup:()=>sweep.run(now())};
 }

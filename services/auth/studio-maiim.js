@@ -233,7 +233,9 @@ function createStudioMaiIM({db,now,json,authorize,storage,onDirectory,diagnostic
       const after=b.after??0;
       if (!Number.isSafeInteger(after) || after<0) return invalid();
       if (after===0) adopt.immediate(who);
-      return ok(history.read(who,after,b.chat_version===1,b.recent_desktop===true));
+      // The shared socket and legacy apps retain their original page budget.
+      const bulk=!connection && b.chat_version===1 && b.history_batch===1;
+      return ok(history.read(who,after,b.chat_version===1,b.recent_desktop===true,bulk));
     }
     if (op==='detail') return details.read(who,b,headers);
     if (op==='detail-reply') return details.reply(who,b);

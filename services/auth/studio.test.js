@@ -1194,3 +1194,44 @@ test('MaiIM and Studio enforce media limits before issuing upload tickets', () =
     }
   }
 });
+
+test('recent history includes a Mac chat reply with its input before older tool pages drain',async t=>{
+  const {api,phone,host,call,binding}=await publicFixture(t);
+  const input={ns:'maistudio.session',v:1,id:'mac-input',kind:'input',text:'original',
+    from:{device:'owner',session:'inbox'},to:{device:host.device_id,session:'room'}};
+  const send=async(token,frame)=>assert.equal((await api(token,'send',{frame})).statusCode,200);
+  const fill=async start=>{
+    for (let i=start;i<start+40;i++)
+      await send(phone,{...input,id:'other-'+i,to:{...input.to,session:'other'}});
+  };
+  await fill(0);
+  await send(phone,input);
+  const reply={...input,from:input.to,to:input.from,replyTo:input.id};
+  for (let seq=1;seq<=40;seq++) {
+    const id=seq.toString(16).padStart(64,'0');
+    const step={messageVersion:1,id,turnId:input.id,sessionId:'room',role:'assistant',seq,active:false,
+      created:0,completed:0,parts:[{id,kind:'tool',tool:'commandExecution',created:0,state:'completed',exitCode:0}]};
+    await send(host.im.token,{...reply,id,kind:'progress',text:JSON.stringify(step)});
+  }
+  await send(host.im.token,{...reply,id:'mac-final',kind:'result',text:'answer'});
+  await send(phone,{...input,id:'follow-up',text:'next question'});
+  const read=async body=>(await api(phone,'history',{chat_version:1,...body})).body;
+  const batch=await read({history_batch:1,recent_desktop:true});
+  assert.equal(batch.more,false);
+  assert.equal(batch.rows.length,83);
+  assert.equal(batch.rows.filter(r=>r.kind==='tool').length,40);
+  assert.deepEqual((await read({history_batch:1,after:batch.next})).rows,[]);
+  const page=await read({recent_desktop:true});
+  assert.deepEqual(page.rows.filter(r=>r.session==='room').map(r=>r.text),['original','answer','next question']);
+  assert.ok(page.more && page.rows.length<=32);
+  assert.equal(page.next,20);
+  assert.equal(new Set(page.rows.map(r=>r.itemId)).size,page.rows.length);
+  const pages=[page];
+  while (pages.at(-1).more) pages.push(await read({after:pages.at(-1).next}));
+  assert.equal(new Set(pages.flatMap(p=>p.rows.map(r=>r.itemId))).size,83);
+  if(process.env.STUDIO_CHAT_PREVIEW_SAMPLE)
+    require('node:fs').writeFileSync(process.env.STUDIO_CHAT_PREVIEW_SAMPLE,JSON.stringify(pages));
+  assert.equal((await call('studio/revoke',binding,phone)).statusCode,200);
+  assert.deepEqual((await read({recent_desktop:true})).rows,[]);
+  assert.deepEqual((await read({history_batch:1})).rows,[]);
+});

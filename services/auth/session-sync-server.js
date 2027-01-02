@@ -1,6 +1,7 @@
 'use strict';
 
 const http = require('node:http');
+const gzip = require('node:util').promisify(require('node:zlib').gzip);
 const {createHash}=require('node:crypto');
 const { wireFor } = require('./maiim-wire');
 const { WebSocket, WebSocketServer } = require('ws');
@@ -64,8 +65,17 @@ function createServer(service, authorize = async () => null, options = {}) {
       }
       const result = await service.handle({ method: request.method,
         path: request.url, body, headers: request.headers });
+      // Only negotiated, read-only history batches may exceed the legacy
+      // page budget. Compress asynchronously and keep small polls cheap.
+      let payload=JSON.stringify(result.body);
+      if (request.url==='/v1/auth/studio/maiim/history' && body?.history_batch===1 &&
+          result.statusCode===200 && payload.length>4096 &&
+          request.headers['accept-encoding']?.split(',').some(v=>v.trim().toLowerCase()==='gzip')) {
+        payload=await gzip(payload,{level:1});
+        response.setHeader('Content-Encoding','gzip');
+      }
       response.writeHead(result.statusCode);
-      response.end(JSON.stringify(result.body));
+      response.end(payload);
     } catch (error) {
       if (!response.headersSent)
         response.writeHead(error?.code === 'AUTH_UNAVAILABLE' ? 503 : 500);
