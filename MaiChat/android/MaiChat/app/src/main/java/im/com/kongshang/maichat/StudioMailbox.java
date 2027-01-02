@@ -182,7 +182,8 @@ final class StudioMailbox implements StudioTransport {
                     new StudioStore.Entry(frame, true, file, "未确认送达"));
                 stored = true;
             }
-            adapter.send(frame, file, device::active);
+            adapter.send(frame, file, () -> device.active() && (frame.approval == null ||
+                (frame.approval.device == device && frame.approval.active())));
             state = "已发送，等待回执";
         } catch (MaiIMAdapter.Failure failure) {
             if (failure.uncertain) state = "未确认送达";

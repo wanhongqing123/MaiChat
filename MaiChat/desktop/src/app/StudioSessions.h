@@ -41,6 +41,14 @@ class StudioSessions final : public QObject {
     QString title() const;
     QList<RemoteIMMessage> messages() const;
     RemoteIMActivitySignal activity() const;
+    // Live capabilities only. Never serialize a button into a conversation.
+    struct Approval {
+        QString room, input, id, grant, command, cwd, reason;
+        qint64 expires = 0;
+        bool submitted = false;
+    };
+    Approval approval() const;
+    void decide(const Approval& shown, bool allow);
     struct Item {
         QString key, sessionId, title, detail;
         int unread = 0;
@@ -165,6 +173,10 @@ class StudioSessions final : public QObject {
         RemoteIMActivitySignal signal;
         QString state;
         QString event;
+        Approval prompt;
+        QSet<QString> closed;
+        bool updatePrompt(const QJsonObject& progress, const QString& room, const QString& input,
+                          const QString& grant);
     };
     QMap<QString, QMap<QString, LiveActivity>> activities_;
     QSet<QString> downloading_;

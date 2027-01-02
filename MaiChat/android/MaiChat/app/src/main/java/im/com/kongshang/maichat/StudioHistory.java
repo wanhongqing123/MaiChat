@@ -314,6 +314,9 @@ final class StudioHistory {
             }
             if (turn == null) continue;
             if ("result".equals(kind) || "error".equals(kind)) {
+                // A public final can beat the matching mailbox delivery.
+                StudioInbox.Turn live = room.find(id);
+                if (live != null) live.approval = null;
                 turn.responseId=item;
                 turn.response=row.getString("text");
                 turn.answered=row.getLong("created");

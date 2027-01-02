@@ -743,6 +743,104 @@ public class StudioChannelTest {
         assertEquals("第一轮进度",new StudioRecent(device,room).preview);
     }
 
+    private void progress(StudioFrame input, JSONObject data) throws Exception {
+        JSONObject wire=StudioInboxTest.frame("a",ROOM,java.util.UUID.randomUUID().toString(),
+            "progress",input.id,data.toString());
+        channel.committed(device,new StudioStore.Entry(StudioFrame.incoming(
+            wire.toString().getBytes(StandardCharsets.UTF_8),null,0),false,null,""));
+        idle();
+    }
+
+    // Real dialog and projection, with only the final network boundary replaced.
+    @Test public void workstationApprovalIsBoundToOriginalInput() throws Exception {
+        channel.refresh(); idle();
+        device=workstation();
+        device.sessions.put(ROOM,"项目周报");
+        List<Consumer<String>> replies=new ArrayList<>();
+        StudioTransport route=(peer,f,file,done)-> {
+            assertSame(device,peer);
+            assertNull(file);
+            if ("list".equals(f.kind)) {
+                // Complete the catalog requested by showRoom; a timeout would
+                // retire all live activity independently of the approval.
+                for (JSONObject row : new JSONObject[]{
+                        StudioInboxTest.frame("a",ROOM,"session","session",f.id,"项目周报"),
+                        StudioInboxTest.frame("a","catalog","end","end",f.id,"done")}) {
+                    channel.committed(peer,new StudioStore.Entry(StudioFrame.incoming(
+                        row.toString().getBytes(StandardCharsets.UTF_8),null,0),false,null,""));
+                }
+                done.accept("已发送，等待回执");
+                return;
+            }
+            sent.add(f);
+            replies.add(done);
+        };
+        org.robolectric.util.ReflectionHelpers.setField(channel,"routes",route);
+        StudioFrame input=StudioFrame.input("a",ROOM,"检查输出",null);
+        channel.committed(device,new StudioStore.Entry(input,true,null,"ok"));
+        StudioInbox.Room room=device.room(ROOM);
+        dialog=new StudioDialog(activity,channel);
+        dialog.showRoom(device,room);
+        String first=java.util.UUID.randomUUID().toString(), second=java.util.UUID.randomUUID().toString();
+        String command="echo \"<test> & %1\"\n  echo done";
+        JSONObject prompt=new JSONObject().put("id",first).put("command",command).put("reason","查看测试输出")
+            .put("cwd","C:/Fixture").put("expiresAt",System.currentTimeMillis()+60000);
+        JSONObject event=new JSONObject().put("state","approval").put("turnId","runtime-turn").put("approval",prompt);
+        progress(input,event);
+        snapshot("approval");
+        assertNotNull(find(rows(),command));
+        assertNotNull(find(rows(),"查看测试输出"));
+        assertNotNull(find(rows(),"C:/Fixture"));
+        View stale=find(rows(),"拒绝");
+        assertNotNull(stale);
+        click("允许一次");
+        stale.performClick();
+        assertEquals(1,sent.size());
+        replies.get(0).accept("已发送，等待回执");
+        assertFalse(find(rows(),"拒绝").isEnabled());
+        prompt.put("id",second);
+        progress(input,event.put("approvalClosed",first));
+        stale.performClick();
+        assertEquals(1,sent.size());
+        click("拒绝");
+        assertEquals(2,sent.size());
+        for (int i=0;i<2;++i) {
+            JSONObject frame=sent.get(i).outgoing();
+            assertEquals(9,frame.length());
+            assertEquals("approval_decision",frame.getString("kind"));
+            assertEquals(i==0?"allow_once":"deny",frame.getString("text"));
+            assertEquals(input.id,frame.getString("replyTo"));
+            assertEquals(i==0?first:second,frame.getString("approvalId"));
+            assertEquals("owner",frame.getJSONObject("from").getString("device"));
+            assertEquals("inbox",frame.getJSONObject("from").getString("session"));
+            assertEquals("a",frame.getJSONObject("to").getString("device"));
+            assertEquals(ROOM,frame.getJSONObject("to").getString("session"));
+            assertNotEquals(input.id,java.util.UUID.fromString(frame.getString("id")).toString());
+        }
+        assertEquals(MessageActivityPresentation.Kind.WAITING_FOR_APPROVAL,room.find(input.id).phase);
+        progress(input,new JSONObject().put("state","running").put("approvalClosed",second));
+        assertEquals(MessageActivityPresentation.Kind.WORKING,room.find(input.id).phase);
+        progress(input,event);
+        assertNull(find(rows(),"允许一次"));
+        assertEquals(MessageActivityPresentation.Kind.WORKING,room.find(input.id).phase);
+        assertEquals(1,room.turns.size());
+        assertEquals(2,sent.size());
+
+        // Only an explicit failure permits a new tap. An unknown receipt
+        // stays locked until a decision arrives from the workstation.
+        prompt.put("id",java.util.UUID.randomUUID().toString());
+        progress(input,event);
+        click("拒绝");
+        replies.get(2).accept("发送失败");
+        assertTrue(find(rows(),"拒绝").isEnabled());
+        click("拒绝");
+        assertNotEquals(sent.get(2).id,sent.get(3).id);
+        replies.get(3).accept("未确认送达");
+        assertFalse(find(rows(),"允许一次").isEnabled());
+        progress(input,new JSONObject().put("state","running").put("approvalClosed",prompt.getString("id")));
+        assertNull(find(rows(),"拒绝"));
+    }
+
     @Test public void receiptShowsActivityUntilResult() throws Exception {
         StudioInbox.Room room = openFollowUps();
         String key = room.turns.get(0).input.id;

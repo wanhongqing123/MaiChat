@@ -644,7 +644,12 @@ void StudioSessions::projectHistory() {
             row["id"]=item;
             row["replyTo"]=turn;
             // History can recover a missed final, but never starts a spinner.
-            if (kind=="result" || kind=="error") row["terminal"]=true;
+            if (kind=="result" || kind=="error") {
+                row["terminal"]=true;
+                // A recovered final also retires any live approval.
+                auto live = activities_.find(roomKey);
+                if (live != activities_.end()) live->remove(turn);
+            }
             if (kind=="result" && row["text"]==QString::fromUtf8(mai_studio_joined_receipt()))
                 row["joined"]=true;
         }
@@ -844,7 +849,7 @@ void StudioSessions::updateRoster(const WorkstationChannel::Roster& fresh, const
             const auto old = devices_.constFind(id);
             const auto& next = fresh[id];
             return old != devices_.cend() && old->expires > at && next.expires > at &&
-                   old->im == next.im && old->grant == next.grant;
+                   old->im == next.im && old->grant == next.grant && old->native == next.native;
         }) && std::all_of(devices_.keyBegin(), devices_.keyEnd(), [&](const QString& id) {
             // Read-only placeholders do not belong to the active roster.
             return devices_.value(id).expires == 0 || fresh.contains(id);
@@ -864,7 +869,8 @@ void StudioSessions::updateRoster(const WorkstationChannel::Roster& fresh, const
     // snapshots as read-only directories until the account changes.
     const auto retired = [&](const QString& id) {
         return !error.isEmpty() || !fresh.contains(id) || fresh.value(id).im != devices_.value(id).im ||
-               fresh.value(id).grant != devices_.value(id).grant;
+               fresh.value(id).grant != devices_.value(id).grant ||
+               fresh.value(id).native != devices_.value(id).native || !active(id);
     };
     for (const auto& id : pending_.keys())
         if (retired(id)) pending_.remove(id);
@@ -1349,6 +1355,71 @@ void StudioSessions::completed(const QString& k, const QString& id, Submission s
     commitRows(k, rows, false);
 }
 
+bool StudioSessions::LiveActivity::updatePrompt(const QJsonObject& progress, const QString& room,
+                                                const QString& input, const QString& grant) {
+    static const QRegularExpression uuid(R"(^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}\z)");
+    const auto before = prompt.id;
+    // Close first: the same progress event can advance directly to another
+    // command. Keep tombstones only for the lifetime of this live input.
+    const auto close = progress["approvalClosed"].toString();
+    if (uuid.match(close).hasMatch()) {
+        closed.insert(close);
+        if (prompt.id == close) prompt = {};
+    }
+    const auto a = progress["approval"].toObject();
+    const auto id = a["id"].toString();
+    const auto expires = a["expiresAt"].toInteger();
+    const auto command = a["command"].toString();
+    // turnId identifies the runtime, not the original input on the wire.
+    if (progress["state"] == "approval" && !progress["turnId"].toString().trimmed().isEmpty() &&
+        uuid.match(id).hasMatch() && !closed.contains(id) && id != prompt.id &&
+        !blankInput(command) && !command.contains(QChar::Null) && expires > now() &&
+        (!a.contains("cwd") || a["cwd"].isString()) && (!a.contains("reason") || a["reason"].isString())) {
+        if (!before.isEmpty()) closed.insert(before);
+        prompt = {room, input, id, grant, command, a["cwd"].toString(), a["reason"].toString(), expires};
+    }
+    return prompt.id != before;
+}
+
+StudioSessions::Approval StudioSessions::approval() const {
+    const auto room = rooms_.value(selected_);
+    const auto peer = devices_.value(device_);
+    if (!peer.native || !online(device_) || room["archived"].toBool() || room["device"] != device_) return {};
+    const auto live = activities_.value(selected_);
+    Approval pending;
+    for (const auto& item : live) {
+        const auto& p = item.prompt;
+        if (p.id.isEmpty() || p.expires <= now() || p.grant != peer.grant) continue;
+        if (!p.submitted) return p;
+        pending = p;
+    }
+    return pending;
+}
+
+void StudioSessions::decide(const Approval& shown, bool allow) {
+    const auto p = approval();
+    if (p.id.isEmpty() || p.submitted || p.id != shown.id || p.input != shown.input ||
+        p.room != shown.room || p.grant != shown.grant) return;
+    auto decision = frame(device_, rooms_.value(p.room)["session"].toString(), "approval_decision",
+                          allow ? "allow_once" : "deny");
+    decision["replyTo"] = p.input;
+    decision["approvalId"] = p.id;
+    // Bypass submit/outgoing_: no delivery retries, draft mutation or IM row.
+    activities_[p.room][p.input].prompt.submitted = true;
+    channel_->send(device_, encode(decision), {}, {},
+                   [self = QPointer<StudioSessions>(this), g = generation_, p](Submission result) {
+        if (!self || g != self->generation_ || result == Submission::Accepted) return;
+        const auto current = self->activities_.value(p.room).value(p.input).prompt;
+        if (current.id != p.id || current.expires <= now()) return;
+        // An uncertain send can already have been acted on by the host.
+        if (result == Submission::Failed) self->activities_[p.room][p.input].prompt.submitted = false;
+        if (p.room != self->selected_) return;
+        emit self->activityChanged();
+        emit self->problem(result == Submission::Failed ? tr("审批发送失败，请重试") : tr("送达未确认，请在电脑上核实"));
+    });
+    emit activityChanged();
+}
+
 RemoteIMActivitySignal StudioSessions::activity() const {
     const auto room = rooms_.value(selected_);
     if (room["archived"].toBool() || !active(room["device"].toString())) return {};
@@ -1584,6 +1655,14 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
     auto request = rows.at(index).toObject();
     const auto progress = kind=="progress" ? QJsonDocument::fromJson(text.toUtf8()).object() : QJsonObject{};
     if (published && !progress.contains("messageVersion")) return Outcome::Retry;
+    // A recovered final can also precede a delayed approval. Avoid scanning
+    // history for the normal stream of tool and message fragments.
+    if (progress.contains("approval")) {
+        for (const auto& entry : publicRooms_.value(k)["rows"].toArray()) {
+            const auto row = entry.toObject();
+            if (row["terminal"].toBool() && row["replyTo"] == reply) return Outcome::Stored;
+        }
+    }
     if (progress.contains("messageVersion")) {
         const auto before=QJsonDocument(request["commentary"].toArray()).toJson(QJsonDocument::Compact);
         auto* raw=mai_studio_merge(k.toUtf8(),session.toUtf8(),reply.toUtf8(),
@@ -1654,6 +1733,9 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
         request["status"] = kind;
     } else if (kind == "progress") {
         const auto state = progress["state"].toString();
+        // A redelivered approval must not restore the waiting phase either.
+        if (state == "approval" && activities_.value(k).value(reply).closed.contains(
+                progress["approval"].toObject()["id"].toString())) return Outcome::Stored;
         if (!QStringList{"running", "item", "approval", "question"}.contains(state))
             return Outcome::Stored;
         request["status"] = state;
@@ -1684,8 +1766,15 @@ StudioSessions::Outcome StudioSessions::receive(const WorkstationChannel::Delive
         auto& live = activities_[k][reply];
         if (live.event == id) return Outcome::Stored;
         live.event = id;
+        const auto peer = devices_.value(dev);
+        const bool promptChanged = peer.native && validId(peer.grant) &&
+                                   live.updatePrompt(progress, k, reply, peer.grant);
         auto& signal = live.signal;
-        if (signal.active && signal.kind == phase && live.state == state) return Outcome::Stored;
+        if (signal.active && signal.kind == phase && live.state == state) {
+            // A second prompt may have exactly the same activity phase.
+            if (promptChanged && k == selected_) emit activityChanged();
+            return Outcome::Stored;
+        }
         live.state = state;
         signal.startedAtMs = now();
         signal.activityId = reply;

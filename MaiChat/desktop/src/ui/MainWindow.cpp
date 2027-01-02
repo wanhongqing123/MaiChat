@@ -60,6 +60,8 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QFontInfo>
+#include <QFontDatabase>
+#include <QPlainTextEdit>
 #include <QFontMetrics>
 #include <QGraphicsOpacityEffect>
 #include <QGridLayout>
@@ -2629,6 +2631,13 @@ void MainWindow::buildUi() {
                                               UiZoom::s(12), UiZoom::s(8));
   diagnosticsStatusLabel_->hide();
   chatLayout->addWidget(diagnosticsStatusLabel_);
+  // Keep live workstation controls separate from saved bubbles, the IM
+  // approval protocol and the resizable draft editor.
+  approvalPane_ = new QWidget(chatContentPane);
+  auto* approvals = new QVBoxLayout(approvalPane_);
+  approvals->setContentsMargins(UiZoom::s(14), UiZoom::s(6), UiZoom::s(14), UiZoom::s(6));
+  approvalPane_->hide();
+  chatLayout->addWidget(approvalPane_);
   chatLayout->addWidget(messageComposerSplitter, 1);
 
   chatConversationStack_->addWidget(chatContentPane);
@@ -2815,7 +2824,10 @@ void MainWindow::buildUi() {
   contactsDirectoryLayout->addWidget(contactsList_, 1);
   connect(studio_, &StudioSessions::changed, this, &MainWindow::updateStudio);
   connect(studio_, &StudioSessions::activityChanged, this, [this] {
-    if (studioMode_) updateActivityBubble();
+    if (studioMode_) {
+      updateStudioApproval();
+      updateActivityBubble();
+    }
   });
   connect(studio_, &StudioSessions::problem, this, [this](const QString& error) { showToast(error,14,3200); });
   connect(&app_, &RemoteIMApplication::connectionChanged, this, [this](bool connected) {
@@ -6327,6 +6339,7 @@ void MainWindow::refreshMessages() {
   RemoteDiagnostics::PerformanceSpan performance("message-refresh");
   const QString selectedPeer = displayedPeer();
   syncComposerPeer(selectedPeer);
+  updateStudioApproval();
   const bool studioRoom = studioMode_ && !selectedPeer.isEmpty();
   static_cast<ChatTitleLabel*>(titleLabel_)->setStudioDevice(
       studioRoom ? studio_->currentPlatform() : QString(), studioRoom && studio_->online(studio_->currentDevice()));
@@ -9751,6 +9764,82 @@ void MainWindow::closeStudio() {
   refreshMessages();
   updateRemoteDesktopButton();
 }
+void MainWindow::updateStudioApproval() {
+  const auto p = studioMode_ ? studio_->approval() : StudioSessions::Approval{};
+  const auto& prior = shownApproval_;
+  if (prior.room == p.room && prior.id == p.id && prior.input == p.input) {
+    if (prior.submitted != p.submitted) {
+      shownApproval_.submitted = p.submitted;
+      auto* current = approvalPane_->layout()->itemAt(0)->widget();
+      current->findChild<QLabel*>()->setText(p.submitted ? tr("等待电脑确认") : tr("命令审批"));
+      for (auto* button : current->findChildren<QPushButton*>()) button->setEnabled(!p.submitted);
+    }
+    return;
+  }
+  shownApproval_ = p;
+  // Replace the buttons on a change of identity. A mouse release from an
+  // earlier command must never authorize the next one.
+  auto* layout = approvalPane_->layout();
+  if (auto* item = layout->takeAt(0)) {
+    item->widget()->hide();
+    item->widget()->deleteLater();
+    delete item;
+  }
+  approvalPane_->setVisible(!p.id.isEmpty());
+  if (p.id.isEmpty()) return;
+  auto* card = new QWidget(approvalPane_);
+  auto* stack = new QVBoxLayout(card);
+  stack->setContentsMargins(0, 0, 0, 0);
+  auto* bar = new QHBoxLayout;
+  auto* heading = new QLabel(p.submitted ? tr("等待电脑确认") : tr("命令审批"), card);
+  auto titleFont = heading->font();
+  titleFont.setBold(true);
+  heading->setFont(titleFont);
+  bar->addWidget(heading);
+  bar->addStretch();
+  for (bool allow : {false, true}) {
+    auto* action = new QPushButton(allow ? tr("允许一次") : tr("拒绝"), card);
+    action->setObjectName(allow ? "studioAllowOnce" : "studioDeny");
+    action->setMinimumSize(UiZoom::s(82), UiZoom::s(30));
+    UiPalette::setStyleSheet(action, QStringLiteral(
+        "QPushButton { border:1px solid #dedede; border-radius:7px; background:#fafafa; padding:4px 12px; }"
+        "QPushButton:hover { background:#efefef; } QPushButton:disabled { color:#a3a3a3; }"));
+    action->setEnabled(!p.submitted);
+    connect(action, &QPushButton::clicked, this, [this, p, allow] {
+      if (studioMode_) studio_->decide(p, allow);
+    });
+    bar->addWidget(action);
+  }
+  stack->addLayout(bar);
+  // Never interpret a command as rich text. Scroll long commands without
+  // expanding the window or truncating the string under review.
+  auto* body = new QPlainTextEdit(card);
+  body->setObjectName("studioApprovalBody");
+  body->setReadOnly(true);
+  auto mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+#ifdef Q_OS_WIN
+  mono.setFamily(QStringLiteral("Consolas"));
+#endif
+  mono.setPixelSize(UiZoom::s(14));
+  body->setFont(mono);
+  body->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  body->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+  UiPalette::setStyleSheet(body, QStringLiteral(
+      "QPlainTextEdit { border:1px solid #e5e5e5; border-radius:8px; background:#fafafa; padding:6px; }"));
+  QString text = p.command;
+  if (!p.cwd.isEmpty()) text += tr("\n目录  ") + p.cwd;
+  if (!p.reason.isEmpty()) text += tr("\n说明  ") + p.reason;
+  body->setPlainText(text);
+  body->setFixedHeight(body->fontMetrics().lineSpacing() * qBound(3, int(body->blockCount()), 7) + UiZoom::s(36));
+  stack->addWidget(body);
+  layout->addWidget(card);
+  // Wake only for the visible capability. Clicking also rechecks wall time.
+  auto* expiry = new QTimer(card);
+  expiry->setInterval(1000);
+  connect(expiry, &QTimer::timeout, this, &MainWindow::updateStudioApproval);
+  expiry->start();
+}
+
 void MainWindow::updateStudio() {
   if (!studioMode_) {
     refreshContacts();

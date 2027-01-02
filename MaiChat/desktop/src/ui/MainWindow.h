@@ -372,6 +372,9 @@ private:
     void closeStudio();
     void setStudioDirectoryVisible(bool visible);
     void updateStudio();
+    void updateStudioApproval();
+    QWidget* approvalPane_ = nullptr;
+    StudioSessions::Approval shownApproval_;
     void saveStudioDraft();
     QString displayedPeer() const;
     QList<RemoteIMMessage> displayedMessages(const QString& peer) const;

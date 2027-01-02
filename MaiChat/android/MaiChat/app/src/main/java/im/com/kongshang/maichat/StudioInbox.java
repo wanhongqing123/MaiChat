@@ -40,6 +40,9 @@ final class StudioInbox {
         final List<Shared> files = new ArrayList<>();
         StudioFiles upload;
         String status, response;
+        // The network worker must see a close before transmitting a stale tap.
+        volatile StudioApproval approval;
+        final Set<String> closedApprovals = new HashSet<>();
         long created = System.currentTimeMillis(), answered;
         String responseId;
         // This clock is live only. Replaying the journal must not start a task.
@@ -115,6 +118,7 @@ final class StudioInbox {
         Room(String id) { this.id = id; }
         void clearActivity() {
             for (Turn turn : turns) if (turn.phase != null) {
+                turn.approval = null;
                 turn.phase(null, 0);
                 timelineChanged();
             }
@@ -130,6 +134,7 @@ final class StudioInbox {
         final boolean legacy;
         String name, platform, error;
         volatile long expires;
+        volatile boolean online = true;
         Map<String,String> sessions = new LinkedHashMap<>();
         // Display metadata cannot authorize a send or create a conversation.
         private Map<String,String> directoryTitles = new LinkedHashMap<>();
@@ -274,6 +279,10 @@ final class StudioInbox {
                     || !channel.equals(device.transport) || !grant.equals(device.grant) || legacy != device.legacy)
                     device = new Device(id, peer, channel, grant, legacy);
                 device.expires = expires;
+                boolean online = !row.has("online") || Boolean.TRUE.equals(row.opt("online"));
+                if (device.online != online)
+                    for (Room room : device.rooms.values()) room.timelineChanged();
+                device.online = online;
                 device.name = StudioFrame.string(row,"device_name");
                 device.platform = StudioFrame.string(row,"platform");
                 if (device.name.trim().isEmpty() || !device.platform.matches("windows|mac|linux"))
@@ -426,6 +435,10 @@ final class StudioInbox {
                         try {
                             JSONObject progress = new JSONObject(f.text);
                             String state = progress.getString("state");
+                            JSONObject requested = progress.optJSONObject("approval");
+                            // A stale envelope with a new delivery id must not even
+                            // restart the waiting indicator after another client acted.
+                            if (requested != null && turn.closedApprovals.contains(requested.optString("id"))) break;
                             switch (state) {
                                 case "running": case "item":
                                     String kind = progress.optString("kind");
@@ -441,11 +454,18 @@ final class StudioInbox {
                                     break;
                                 default: return false;
                             }
+                            // A history final can precede a delayed live progress frame.
+                            if ((progress.has("approval") || progress.has("approvalClosed"))
+                                    && room.history.stream().noneMatch(saved -> saved.response != null
+                                        && f.replyTo.equals(saved.turnId())))
+                                StudioApproval.progress(d, turn, progress);
                         } catch (Exception invalid) { return false; }
                         break;
                     case "result": case "error":
                         turn.status = "result".equals(f.kind) ? "已完成" : "失败";
                         turn.phase(null, 0);
+                        turn.approval = null;
+                        turn.closedApprovals.clear();
                         turn.response = f.text;
                         turn.responseId = f.id;
                         // Only an exact result marker refers to a separate final

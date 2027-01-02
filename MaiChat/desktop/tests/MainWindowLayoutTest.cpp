@@ -54,6 +54,7 @@
 #include <QMessageBox>
 #include <QMenu>
 #include <QPushButton>
+#include <QPlainTextEdit>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QScrollArea>
@@ -351,6 +352,8 @@ private slots:
     void studioInterleavesTurnsByMessageTime();
     void studioMarkdownInConversationList();
     void studioMaiIMUsesInstalledRouteAndAck();
+    void studioApprovalDecision();
+    void studioApprovalLifetime();
     void ordinaryImDividersUseTheCommonRowPolicy();
     void imAttachmentDividerSpacing_data();
     void imAttachmentDividerSpacing();
@@ -589,6 +592,124 @@ public:
 
 // Only replace the HTTP transport. The roster, SDK, listener, acknowledgements
 // and the ordinary UI model are exactly those linked by the desktop client.
+// Inject a sibling input and the real SDK poll/send envelopes. No actual
+// workstation, command execution, or owner credentials are involved.
+void MainWindowLayoutTest::studioApprovalDecision() {
+    auto client = std::make_unique<StudioFixture>();
+    RemoteIMApplication app("local-owner", std::move(client));
+    app.connectToService(123456, "local-only");
+    app.addContact("friend", "普通联系人");
+    app.selectPeer("friend");
+    const auto owner = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QJsonObject from{{"device","owner"},{"session","inbox"}}, to{{"device","pc"},{"session","room"}};
+    const auto uuid=[] { return QUuid::createUuid().toString(QUuid::WithoutBraces); };
+    const auto input=uuid(), first=uuid(), second=uuid();
+    const QString command="echo \"<test> & %1\"\n  echo done";
+    QJsonObject prompt{{"id",first},{"reason","查看测试输出"},{"command",command},{"cwd","C:/Fixture"},
+                       {"expiresAt",QDateTime::currentMSecsSinceEpoch()+60000}};
+    QJsonObject progress{{"state","approval"},{"turnId","runtime-turn"},{"approval",prompt}};
+    QJsonObject copy{{"ns","maistudio.session"},{"v",1},{"id",input},{"kind","input"},
+                     {"from",from},{"to",to},{"text","检查输出"}};
+    QJsonArray incoming{QJsonObject{{"id",uuid()},{"sender","local-owner"},{"projection",true},
+                                    {"target_grant","v1"},{"frame",copy}}};
+    auto push=[&](QString kind="progress") {
+        const auto text=kind=="progress" ? QString::fromUtf8(QJsonDocument(progress).toJson(QJsonDocument::Compact))
+                                         : QStringLiteral("完成");
+        QJsonObject frame{{"ns","maistudio.session"},{"v",1},{"id",uuid()},{"kind",kind},{"text",text},
+                          {"from",to},{"to",from},{"replyTo",input}};
+        incoming.append(QJsonObject{{"id",uuid()},{"sender","ms_owned"},{"source_grant","v1"},{"frame",frame}});
+    };
+    push();
+    QList<QJsonObject> sent;
+    MainWindow window(app);
+    window.resize(1100,740);
+    window.setMaiChatAccountIdProvider([owner] { return owner; });
+    window.setStudioRelay([&](QString op,QJsonObject body,auto done) {
+        if (op=="poll") {
+            auto page=incoming;
+            incoming={};
+            return done(200,{{"messages",page},{"more",true},{"delivery_version",2}});
+        }
+        if (op=="send") {
+            sent.append(body);
+            return done(200,{{"ok",true},{"id",uuid()}});
+        }
+        if (op=="ack") return done(200,{{"ok",true}});
+        done(404,{});
+    });
+    window.setStudioDevicesProvider([&](auto reply) {
+        QJsonObject peer{{"device_id","pc"},{"device_name","Fixture"},{"platform","mac"},{"online",true},
+                         {"im_user_id","ms_owned"},{"transport","maiim"},{"grant_id","v1"},{"expires",4102444800000LL}};
+        reply(QJsonObject{{"app_id","maistudio"},{"owner_id",owner},{"human","local-owner"},
+                          {"delivery_version",2},{"devices",QJsonArray{peer}}},QString());
+    });
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* studio = window.findChild<StudioSessions*>();
+    auto* list = window.findChild<QListWidget*>("conversationList");
+    QTRY_COMPARE(studio->recent().size(),1);
+    const auto key=studio->recent().first().key;
+    const auto recent=[&]() -> QListWidgetItem* {
+        for(int i=0;i<list->count();++i)
+            if (list->item(i)->data(Qt::UserRole).toString()==key) return list->item(i);
+        return nullptr;
+    };
+    QTRY_VERIFY(recent());
+    QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,list->visualItemRect(recent()).center());
+    const auto button=[&](QString name) -> QPushButton* {
+        for (auto* p:window.findChildren<QPushButton*>(name))
+            if (p->isVisible()) return p;
+        return nullptr;
+    };
+    QTRY_VERIFY(button("studioAllowOnce"));
+    auto* body=window.findChild<QPlainTextEdit*>("studioApprovalBody");
+    QVERIFY(body && body->isReadOnly());
+    QVERIFY(body->toPlainText().contains(command));
+    QVERIFY(body->toPlainText().contains("查看测试输出"));
+    QVERIFY(body->toPlainText().contains("C:/Fixture"));
+    const auto capture=qEnvironmentVariable("MAICHAT_STUDIO_CAPTURE");
+    if (!capture.isEmpty()) QVERIFY(window.grab().save(capture+"/command-approval.png"));
+    button("studioAllowOnce")->click();
+    QTRY_COMPARE(sent.size(),1);
+    QTRY_VERIFY(button("studioDeny") && !button("studioDeny")->isEnabled());
+    button("studioDeny")->click();
+    QCOMPARE(studio->messages().size(),1);
+    prompt["id"]=second;
+    progress["approval"]=prompt;
+    progress["approvalClosed"]=first;
+    push();
+    QTRY_VERIFY(button("studioDeny") && button("studioDeny")->isEnabled());
+    button("studioDeny")->click();
+    QTRY_COMPARE(sent.size(),2);
+    for (const auto& message:sent) {
+        QCOMPARE(message["target_grant"].toString(),"v1");
+        QVERIFY(!message.contains("attachment"));
+        const auto f=message["frame"].toObject();
+        QCOMPARE(f.size(),9);
+        QCOMPARE(f["kind"].toString(),"approval_decision");
+        QCOMPARE(f["from"].toObject(),from);
+        QCOMPARE(f["to"].toObject(),to);
+        QCOMPARE(f["replyTo"].toString(),input);
+        QVERIFY(!QUuid(f["id"].toString()).isNull() && f["id"]!=input);
+        QCOMPARE(f["approvalId"].toString(),message==sent.first()?first:second);
+        QCOMPARE(f["text"].toString(),message==sent.first()?"allow_once":"deny");
+    }
+    progress={{"state","running"},{"approvalClosed",second}};
+    push();
+    progress={{"state","approval"},{"turnId","runtime-turn"},{"approval",prompt}};
+    push(); // Late redelivery with a different transport id must not reopen it.
+    QTRY_VERIFY(!button("studioDeny"));
+    QCOMPARE(studio->activity().kind,RemoteIMActivityKind::MachineWorking);
+    prompt["id"]=uuid();
+    progress["approval"]=prompt;
+    push();
+    QTRY_VERIFY(button("studioDeny"));
+    push("result");
+    QTRY_VERIFY(!button("studioDeny"));
+    QCOMPARE(sent.size(),2);
+    QCOMPARE(studio->messages().size(),2);
+}
+
 void MainWindowLayoutTest::studioMaiIMUsesInstalledRouteAndAck() {
     StudioFixture legacy;
     StudioSessions studio(legacy);
@@ -1321,6 +1442,76 @@ namespace {
             else done(Submission::Accepted);
         }
     };
+}
+
+void MainWindowLayoutTest::studioApprovalLifetime() {
+    auto channel = std::make_unique<AttachmentTestChannel>();
+    auto* wire = channel.get();
+    StudioSessions studio(std::move(channel));
+    studio.configure(QUuid::createUuid().toString(QUuid::WithoutBraces), "local-owner", {});
+    studio.refresh();
+    const QJsonObject from{{"device","owner"},{"session","inbox"}}, to{{"device","pc"},{"session","room"}};
+    const auto uuid=[] { return QUuid::createUuid().toString(QUuid::WithoutBraces); };
+    const auto input=uuid();
+    const auto send=[&](QJsonObject f,bool copy) {
+        f["ns"]="maistudio.session";
+        f["v"]=1;
+        f["from"]=copy?from:to;
+        f["to"]=copy?to:from;
+        WorkstationChannel::Delivery item;
+        item.sender=copy?"local-owner":"im-pc";
+        item.projection=copy;
+        item.data=QJsonDocument(f).toJson(QJsonDocument::Compact);
+        QCOMPARE(wire->receive(item),WorkstationChannel::Outcome::Stored);
+    };
+    send({{"id",input},{"kind","input"},{"text","test"}},true);
+    QCOMPARE(studio.recent().size(),1);
+    QVERIFY(studio.select(studio.recent().first().key,"pc"));
+    const auto id=uuid();
+    QJsonObject prompt{{"id",id},{"command","echo test"},{"expiresAt",QDateTime::currentMSecsSinceEpoch()+60000}};
+    const auto ask=[&] {
+        QJsonObject progress{{"state","approval"},{"turnId","runtime"},{"approval",prompt}};
+        send({{"id",uuid()},{"kind","progress"},{"replyTo",input},
+              {"text",QString::fromUtf8(QJsonDocument(progress).toJson(QJsonDocument::Compact))}},false);
+    };
+    ask();
+    QVERIFY(studio.approval().id.isEmpty()); // A legacy grant cannot enable controls.
+    wire->devices["pc"].native=true;
+    studio.refresh();
+    prompt["id"]="INVALID";
+    ask();
+    QVERIFY(studio.approval().id.isEmpty());
+    prompt["id"]=id;
+    prompt["expiresAt"]=1;
+    ask();
+    QVERIFY(studio.approval().id.isEmpty());
+    prompt["expiresAt"]=QDateTime::currentMSecsSinceEpoch()+60000;
+    ask();
+    const auto shown=studio.approval();
+    QCOMPARE(shown.id,id);
+    studio.saveDraft("draft", {});
+    wire->devices["pc"].online=false;
+    studio.refresh();
+    studio.decide(shown,true);
+    QCOMPARE(wire->sentCount,0);
+    wire->devices["pc"].online=true;
+    studio.refresh();
+    wire->defer=true;
+    studio.decide(shown,false);
+    studio.decide(shown,true);
+    QCOMPARE(wire->sentCount,1);
+    QVERIFY(studio.approval().submitted);
+    wire->pending(WorkstationChannel::Submission::Failed);
+    QVERIFY(!studio.approval().submitted);
+    QCOMPARE(studio.draft()["text"].toString(),"draft");
+    studio.decide(shown,true);
+    QCOMPARE(wire->sentCount,2);
+    wire->devices["pc"].grant="replacement";
+    studio.refresh();
+    wire->pending(WorkstationChannel::Submission::Failed);
+    QVERIFY(studio.approval().id.isEmpty());
+    studio.decide(shown,true);
+    QCOMPARE(wire->sentCount,2);
 }
 
 void MainWindowLayoutTest::studioFileArchive_data() {

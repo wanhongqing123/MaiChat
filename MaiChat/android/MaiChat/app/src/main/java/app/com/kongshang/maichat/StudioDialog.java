@@ -332,7 +332,14 @@ final class StudioDialog extends Dialog {
         String label = room == null ? device.name : device.conversationTitle(room.id);
         if (!label.contentEquals(title.getText())) title.setText(label);
         if (!channel.readable(device)) { leaveRoom(); note("设备授权已过期，请重新扫码。"); return; }
-        if (current) rows.postDelayed(expire, Math.max(1L, device.expires - System.currentTimeMillis()));
+        if (current) {
+            long deadline = device.expires;
+            if (room != null) for (StudioInbox.Turn turn : room.turns) {
+                StudioApproval p = turn.approval;
+                if (p != null && p.active()) deadline = Math.min(deadline, p.expires);
+            }
+            rows.postDelayed(expire, Math.max(1L, deadline - System.currentTimeMillis()));
+        }
         if (room == null) {
             TreeSet<String> ids = new TreeSet<>(device.sessions.keySet());
             // A standalone share can arrive before the desktop returns its catalog.
@@ -405,6 +412,12 @@ final class StudioDialog extends Dialog {
                     break;
             }
         }
+        // Live prompts belong to the original turn, not the merged history
+        // projection. Keep long commands in the existing scrollable content.
+        if (current) for (StudioInbox.Turn turn : room.turns) {
+            StudioApproval p = turn.approval;
+            if (p != null && p.active()) approval(room, p);
+        }
         MessageActivityPresentation activity = current ? StudioMessages.activity(device, room) : null;
         if (activity != null) rows.addView(new ActivityBubbleView(host, activity), -1, -2);
         for (String name : room.pendingFiles.values()) note("附件下载未完成，将自动重试：" + name);
@@ -439,6 +452,36 @@ final class StudioDialog extends Dialog {
             }
             refreshView();
         }), cardLayout);
+    }
+
+    private void approval(StudioInbox.Room target, StudioApproval prompt) {
+        LinearLayout card = column();
+        card.setBackground(MaiChatTheme.rounded(MaiChatTheme.GROUPED_PAGE, 12, host));
+        card.addView(label(prompt.feedback.isEmpty() ? "命令审批" : prompt.feedback, true));
+        // Render literal selectable text, including whitespace and markup.
+        TextView command = label(prompt.command, true);
+        command.setTypeface(android.graphics.Typeface.MONOSPACE);
+        command.setTextIsSelectable(true);
+        command.setBackgroundColor(MaiChatTheme.PANEL);
+        card.addView(command, -1, -2);
+        if (!prompt.cwd.isEmpty()) card.addView(label(prompt.cwd, false));
+        if (!prompt.reason.isEmpty()) card.addView(label(prompt.reason, false));
+        separator(card);
+        LinearLayout actions = new LinearLayout(host);
+        for (boolean allow : new boolean[]{false, true}) {
+            TextView button = action(allow ? "允许一次" : "拒绝", () -> {
+                if (!live(target) || !prompt.active() || prompt.submitted || prompt.device != device) return;
+                try { channel.decide(target, prompt, allow); }
+                catch (Exception failure) { toast("审批未发送，请确认电脑在线后重试"); }
+            });
+            button.setEnabled(!prompt.submitted);
+            if (!button.isEnabled()) button.setTextColor(MaiChatTheme.SECONDARY);
+            actions.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        card.addView(actions, -1, -2);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.setMargins(0, dp(10), 0, dp(10));
+        rows.addView(card, params);
     }
 
     private void submit() {

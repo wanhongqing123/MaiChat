@@ -78,6 +78,9 @@ final class StudioRoutes implements StudioTransport {
 
     @Override public void send(StudioInbox.Device device, StudioFrame frame, StudioFiles file,
                                Consumer<String> done) throws Exception {
+        // A decision cannot fall back to a chat message on an old route.
+        if (frame.approval != null && (frame.approval.device != device || !device.journaled() || file != null))
+            throw new IOException("审批授权已变更");
         String kind = file == null ? "custom" : file.info.kind;
         int route = policy.route("studio", device.transport, kind, device.legacy);
         StudioTransport selected = device.journaled()

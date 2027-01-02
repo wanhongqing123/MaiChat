@@ -61,7 +61,15 @@ final class MaiIMAdapter implements AutoCloseable {
         } else {
             create.put("frame", frame.outgoing());
         }
+        if (frame.approval != null) {
+            String grant = frame.approval.device.grant;
+            if (original != null || !frame.approval.active() || !grant.equals(grants.opt(frame.device)))
+                throw new IOException("审批已失效");
+            create.put("target_grant", grant);
+        }
         JSONObject message = perform(create, null, authorized).getJSONObject("message");
+        if (frame.approval != null && !frame.approval.device.grant.equals(message.opt("target_grant")))
+            throw new IOException("审批授权已变更");
         // Preserve the session header across native SDK frame construction.
         // Its validated route, target grant and original input stay intact.
         if ("input".equals(frame.kind))
@@ -99,7 +107,8 @@ final class MaiIMAdapter implements AutoCloseable {
             try {
                 if (current.getAsBoolean() && authorized.getAsBoolean()) {
                     if ("POST".equals(method)) {
-                        StudioPhone.Reply reply = network.post(stage, request.getJSONObject("body"));
+                        StudioPhone.Reply reply = network.postWhileCurrent(stage, request.getJSONObject("body"),
+                            () -> current.getAsBoolean() && authorized.getAsBoolean());
                         status = reply.status;
                         response = reply.body;
                     } else if (original != null && ("PUT".equals(method) || "GET".equals(method))

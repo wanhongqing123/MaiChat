@@ -133,6 +133,45 @@ public class StudioInboxTest {
         assertTrue(detail.visible(owner,room));
     }
 
+    @Test public void approvalExpiresAndCannotMoveToAnotherGrant() throws Exception {
+        StudioInbox.Device device = journalDevice();
+        StudioInbox.Room room = device.room("s");
+        StudioFrame input = StudioFrame.input("a","s","original",null);
+        inbox.project(device,new StudioStore.Entry(input,true,null,"ok"),false);
+        StudioInbox.Turn turn = room.find(input.id);
+        String id = "abcdef12-1234-4123-8123-123456789abc";
+        JSONObject prompt = new JSONObject().put("id",id).put("command","echo test").put("expiresAt",1);
+        JSONObject state = new JSONObject().put("state","approval").put("approval",prompt).put("turnId","runtime");
+        event(device,input,"expired","progress",state.toString(),1,false);
+        assertNull(turn.approval);
+        prompt.put("expiresAt",System.currentTimeMillis()+30000);
+        event(device,input,"saved","progress",state.toString(),2,true);
+        assertNull(turn.approval);
+        prompt.put("id",id.toUpperCase(java.util.Locale.ROOT));
+        event(device,input,"bad","progress",state.toString(),3,false);
+        assertNull(turn.approval);
+        prompt.put("id",id);
+        event(device,input,"live","progress",state.toString(),4,false);
+        StudioApproval first = turn.approval;
+        assertTrue(first.active());
+        device.online = false;
+        assertFalse(first.active());
+        device.online = true;
+        event(device,input,"done","result","finished",5,false);
+        assertFalse(first.active());
+        event(device,input,"late","progress",state.toString(),6,false);
+        assertNull(turn.approval);
+
+        StudioFrame other = StudioFrame.input("a","s","two",null);
+        inbox.project(device,new StudioStore.Entry(other,true,null,"ok"),false);
+        event(device,other,"new","progress",state.toString(),7,false);
+        StudioApproval retired = room.find(other.id).approval;
+        assertTrue(retired.active());
+        inbox.install(roster(device("a","other")),"account","phone");
+        assertFalse(retired.active());
+        assertNull(room.find(other.id).approval);
+    }
+
     @Test public void offlineAndReplacedGrantsDiscardTheTail() throws Exception {
         StudioInbox.Device device = journalDevice();
         StudioInbox.Room room = device.room("s");

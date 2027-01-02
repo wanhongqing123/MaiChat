@@ -16,6 +16,8 @@ public:
         // Display hint only. Older rosters omit presence and retain the
         // existing grant-based appearance. An offline inbox can still accept mail.
         bool online = true;
+        // Controls must never fall through to the legacy chat transport.
+        bool native = false;
     };
     using Roster = QMap<QString, Device>;
     using Reply = std::function<void(QJsonObject, QString)>;

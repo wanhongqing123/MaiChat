@@ -574,6 +574,35 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
         });
     }
 
+    @Override public void decide(StudioInbox.Room room, StudioApproval prompt, boolean allow) throws Exception {
+        StudioInbox.Device device = prompt.device;
+        if (!current(device) || !prompt.active() || prompt.submitted || device.rooms.get(room.id) != room
+                || room.find(prompt.turn.input.id) != prompt.turn || !device.journaled())
+            throw new IOException("审批已失效");
+        // Direct native control only: no input, draft consumption, share queue
+        // or automatic retry. A receipt cannot resolve the host's prompt.
+        StudioFrame decision = StudioFrame.decision(prompt, allow);
+        prompt.submitted = true;
+        prompt.feedback = "等待电脑确认";
+        try {
+            transmit(device, decision, null, result -> {
+                if (!current(device) || !prompt.active()) return;
+                if ("已发送，等待回执".equals(result)) return;
+                boolean uncertain = "未确认送达".equals(result);
+                prompt.submitted = uncertain;
+                prompt.feedback = uncertain ? "送达未确认，请在电脑上核实" : "审批发送失败，请重试";
+                room.timelineChanged();
+                update();
+            });
+        } catch (Exception failure) {
+            prompt.submitted = false;
+            prompt.feedback = "";
+            throw failure;
+        }
+        room.timelineChanged();
+        update();
+    }
+
     @Override public void listSessions(StudioInbox.Device device) {
         if (!current() || !inbox.current(device) || device.listing != null) return;
         try {

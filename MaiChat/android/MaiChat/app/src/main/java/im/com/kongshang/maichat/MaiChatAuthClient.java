@@ -606,6 +606,8 @@ public final class MaiChatAuthClient {
             }
             @Override public StudioPhone.Reply postWhileCurrent(String operation, JSONObject body,
                     java.util.function.BooleanSupplier current) throws Exception {
+                // Check the original prompt again after token refresh, including a 401 retry.
+                if ("send".equals(operation)) return postIM(owner, generation, "auth/studio/maiim/send", body, current);
                 if (!"detail".equals(operation)) return StudioPhone.Mail.super.postWhileCurrent(operation, body, current);
                 // A detail request belongs to this phone login and the explicit
                 // disclosure. A 401 here must not automatically replay a read.

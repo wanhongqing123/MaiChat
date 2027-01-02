@@ -156,7 +156,7 @@ void InstalledChannel::updateRoster(const QJsonObject& r, const QString& error) 
             return;
         }
         fresh.insert(id, {obj["device_name"].toString(), im, obj["platform"].toString(), expires, grant,
-                          obj["online"].toBool(true)});
+                          obj["online"].toBool(true), route == MaiIMNative});
         if (route == MaiIMNative) native.insert(id);
         peers.insert(im);
     }
@@ -265,6 +265,12 @@ void InstalledChannel::acceptMail(const MaiIM::Message& message) {
     if (copy ? (sender != human_ || peer.grant.isEmpty() || m["target_grant"] != peer.grant)
              : (sender != peer.im || (m.contains("source_grant") && m["source_grant"] != peer.grant)))
         return;
+    // Legacy deliveries without a grant may still update activity. Never
+    // treat unbound progress as an actionable authorization request.
+    if (frame["kind"] == "progress" && !peer.grant.isEmpty() && !m.contains("source_grant")) {
+        const auto state = QJsonDocument::fromJson(frame["text"].toString().toUtf8()).object();
+        if (state.contains("approval") || state.contains("approvalClosed")) return acknowledge(delivery);
+    }
     Delivery item;
     item.sender = sender;
     item.projection = copy;
@@ -329,6 +335,10 @@ MaiIM::MessageManager::Transport InstalledChannel::studioTransport(const QString
             message = inbox_->CreateCustomMessage(draft.data);
         }
         if (!message) return cb.OnError(MaiIM::SendError::InvalidArgument, {});
+        // CreateCustomMessage binds the SDK roster outside the nine-field
+        // frame. Check the exact grant before submitting even a single byte.
+        if (frame["kind"] == "approval_decision" && parse(message.json)["target_grant"] != peer.grant)
+            return cb.OnError(MaiIM::SendError::InvalidArgument, {});
         drive(inbox_->SendMessage(message), QString::fromStdString(draft.path),
               [cb](QJsonObject response, QString error) {
                   if (!error.isEmpty()) {
@@ -352,6 +362,9 @@ void InstalledChannel::send(const QString& device, const QByteArray& data, const
         frame["from"].toObject()["device"] != "owner")
         return done(Submission::Failed);
     const auto peer = devices_.value(device);
+    if (frame["kind"] == "approval_decision" &&
+        (!peer.native || !peer.online || peer.grant.isEmpty() || !path.isEmpty()))
+        return done(Submission::Failed);
     using Manager = MaiIM::MessageManager;
     auto draft = path.isEmpty() ? Manager::CreateCustomMessage(data.toStdString())
                                 : Manager::CreateFileMessage(path.toStdString(), name.toStdString());

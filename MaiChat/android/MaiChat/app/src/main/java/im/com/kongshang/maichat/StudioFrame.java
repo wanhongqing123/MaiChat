@@ -23,6 +23,7 @@ final class StudioFrame {
     final String device, session, id, kind, text, replyTo;
     final Attachment file;
     final StudioCommentary.Piece commentary;
+    final StudioApproval approval;
 
     static final class Attachment {
         final String name, kind;
@@ -72,6 +73,12 @@ final class StudioFrame {
 
     private StudioFrame(String device, String session, String id, String kind, String text,
                         String replyTo, Attachment file) throws IOException {
+        this(device, session, id, kind, text, replyTo, file, null);
+    }
+
+    private StudioFrame(String device, String session, String id, String kind, String text,
+                        String replyTo, Attachment file, StudioApproval approval) throws IOException {
+        this.approval = approval;
         if (!validDevice(device) || !validId(session) || !validId(id)
             || (replyTo != null && !validId(replyTo)) || text == null
             || (text.isEmpty() ? file == null || !"input".equals(kind) : blank(text))
@@ -107,6 +114,13 @@ final class StudioFrame {
             row.has("attachment") ? metadata(row.getJSONObject("attachment")) : null);
     }
 
+    static StudioFrame decision(StudioApproval prompt, boolean allow) throws IOException {
+        if (!prompt.active()) throw invalid();
+        StudioFrame input = prompt.turn.input;
+        return new StudioFrame(input.device, input.session, UUID.randomUUID().toString(), "approval_decision",
+            allow ? "allow_once" : "deny", input.id, null, prompt);
+    }
+
     static StudioFrame list(String device) throws IOException {
         return new StudioFrame(device, "catalog", UUID.randomUUID().toString(), "list", "sessions", null, null);
     }
@@ -132,10 +146,11 @@ final class StudioFrame {
     // Both transports carry this same v1 frame. Only the legacy transport
     // needs the short, compound cloud metadata envelope.
     JSONObject outgoing() throws Exception {
-        if (!"input".equals(kind) && !"list".equals(kind)) throw invalid();
+        if (!"input".equals(kind) && !"list".equals(kind) && approval == null) throw invalid();
         JSONObject data = new JSONObject().put("ns", NS).put("v", 1).put("id", id).put("kind", kind)
             .put("from", new JSONObject().put("device", "owner").put("session", "inbox"))
             .put("to", new JSONObject().put("device", device).put("session", session)).put("text", text);
+        if (approval != null) data.put("replyTo", replyTo).put("approvalId", approval.id);
         // No second copy of the user text in the event identity.
         if ("input".equals(kind)) data.put("conversation",new JSONObject().put("ns","mai.conversation")
             .put("v",1).put("kind","input").put("id",id).put("turnId",id).put("sessionId",session));
