@@ -1,6 +1,6 @@
 // 文件作用：用 MaiAgent 同一份 libcurl + OpenSSL 发送桌面账号 GET/POST 请求。
 // 安全边界：校验服务端证书与域名，不跟随重定向、不自动重试或重放 POST。
-// 资源边界：响应正文上限 1 MiB、响应头上限 16 KiB；请求完成即释放连接。
+// 资源边界：工作站历史解压后上限 12 MiB，其余响应正文上限 1 MiB、响应头上限 16 KiB；请求完成即释放连接。
 #include "auth/DesktopCurlAuthTransport.h"
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -43,6 +43,7 @@ std::chrono::steady_clock::time_point macRouteExpiry;
 
 struct ResponseCollector {
     QByteArray body;
+    int maximumBytes = kMaximumResponseBytes;
     int headerBytes = 0;
     bool exceededLimit = false;
 };
@@ -54,7 +55,7 @@ size_t receiveBody(char* bytes, size_t size, size_t count, void* context) {
         return 0;
     }
     const size_t length = size * count;
-    if (length > size_t(kMaximumResponseBytes - response->body.size())) {
+    if (length > size_t(response->maximumBytes - response->body.size())) {
         response->exceededLimit = true;
         return 0;
     }
@@ -164,6 +165,8 @@ DesktopCurlAuthResult performWithRoute(
 
     const QByteArray encodedUrl = url.toString(QUrl::FullyEncoded).toUtf8();
     ResponseCollector response;
+    const bool history = method == "POST" && url.path().endsWith(QStringLiteral("/auth/studio/maiim/history"));
+    if (history) response.maximumBytes = 12 * 1024 * 1024;
     CURLcode setup = CURLE_OK;
     auto set = [&](CURLoption option, auto value) {
         if (setup == CURLE_OK) setup = curl_easy_setopt(curl, option, value);
@@ -193,7 +196,7 @@ DesktopCurlAuthResult performWithRoute(
     set(CURLOPT_CONNECTTIMEOUT_MS, probeTimeoutMs > 0 ? long(probeTimeoutMs) : 10000L);
     const bool sessionSync = url.path().contains(QStringLiteral("/v1/session-sync/"));
     const long timeoutMs = probeTimeoutMs > 0 ? long(probeTimeoutMs) :
-        (sessionSync ? 35000L : 15000L);
+        ((sessionSync || history) ? 35000L : 15000L);
     set(CURLOPT_TIMEOUT_MS, timeoutMs);
     set(CURLOPT_NOSIGNAL, 1L);
     set(CURLOPT_SSL_VERIFYPEER, 1L);
@@ -203,8 +206,8 @@ DesktopCurlAuthResult performWithRoute(
     set(CURLOPT_WRITEDATA, &response);
     set(CURLOPT_HEADERFUNCTION, receiveHeader);
     set(CURLOPT_HEADERDATA, &response);
-    set(CURLOPT_MAXFILESIZE_LARGE, curl_off_t(kMaximumResponseBytes));
-    set(CURLOPT_ACCEPT_ENCODING, "identity");
+    set(CURLOPT_MAXFILESIZE_LARGE, curl_off_t(response.maximumBytes));
+    set(CURLOPT_ACCEPT_ENCODING, history && (version->features & CURL_VERSION_LIBZ) ? "gzip" : "identity");
     set(CURLOPT_NOPROGRESS, 0L);
     set(CURLOPT_XFERINFOFUNCTION, stopCancelledTransfer);
     set(CURLOPT_XFERINFODATA, cancelled.get());

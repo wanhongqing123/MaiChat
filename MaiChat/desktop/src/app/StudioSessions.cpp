@@ -224,6 +224,8 @@ void StudioSessions::configure(QString owner, QString human, Loader loader) {
     sources_.clear();
     publicRooms_.clear();
     historyCursor_ = 0;
+    nextHistoryPreview_ = 0;
+    smallHistoryPage_ = false;
     titleRefreshQueued_ = false;
     devices_.clear();
     rooms_.clear();
@@ -436,14 +438,23 @@ void StudioSessions::prepareRoom(const QString& device, const QString& session) 
 // processing, command lookup or persist(). Each page reattests its sources.
 void StudioSessions::requestHistory() {
     if (!relay_ || root_.isEmpty()) return;
-    relay_("history", {{"after",historyCursor_},{"chat_version",1}}, [self=QPointer<StudioSessions>(this),epoch=generation_]
+    // An older service ignores the batch hint. Retry a failed large read
+    // from the same cursor with the legacy budget, never replay an input.
+    QJsonObject request{{"after",historyCursor_},{"chat_version",1}};
+    const bool preview = now() >= nextHistoryPreview_;
+    if (preview) request.insert("recent_desktop",true);
+    if (!smallHistoryPage_) request.insert("history_batch",1);
+    relay_("history", request, [self=QPointer<StudioSessions>(this),epoch=generation_,preview]
            (int status, QJsonObject page) {
         if (!self || self->generation_!=epoch) return;
         int delay=30000;
         const auto next=page["next"].toInteger(-1);
         if (status==200 && page["ownerId"]==self->owner_ && page["human"]==self->human_ &&
             page["sources"].isArray() && page["rows"].isArray() && next>=self->historyCursor_ &&
-            page["now"].toInteger()>0) {
+            page["now"].toInteger()>0 && (!page.contains("more") || page["more"].isBool()) &&
+            (!page["more"].toBool() || next>self->historyCursor_)) {
+            self->smallHistoryPage_=false;
+            if (preview) self->nextHistoryPreview_=now()+15000;
             QMap<QString,QJsonObject> sources;
             for (const auto item:page["sources"].toArray()) {
                 const auto source=item.toObject();
@@ -490,11 +501,14 @@ void StudioSessions::requestHistory() {
             }
             delay=page["more"].toBool() && next>self->historyCursor_ ? 0 : sources.isEmpty() ? 30000 : 5000;
             self->historyCursor_=next;
-            self->fetchHistoryFiles();
+            if (!page["more"].toBool()) self->fetchHistoryFiles();
             if (dirty) {
                 self->projectHistory();
                 emit self->changed();
             }
+        } else if (!self->smallHistoryPage_ && status!=401 && status!=403 && status!=429) {
+            self->smallHistoryPage_=true;
+            delay=1000;
         }
         if (self) QTimer::singleShot(delay,self,[self,epoch]{ if (self && self->generation_==epoch) self->requestHistory(); });
     });

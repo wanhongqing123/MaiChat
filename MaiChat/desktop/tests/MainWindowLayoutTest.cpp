@@ -880,6 +880,8 @@ void MainWindowLayoutTest::studioChatHistory() {
         if (path=="download") { QVERIFY(body["history"].toBool()); ++downloads; }
         if (path!="history") { done(404,{}); return; }
         QCOMPARE(body["chat_version"].toInt(),1);
+        QCOMPARE(body["history_batch"].toInt(),1);
+        QVERIFY(body["recent_desktop"].toBool());
         ++reads;
         done(200,page);
     });
