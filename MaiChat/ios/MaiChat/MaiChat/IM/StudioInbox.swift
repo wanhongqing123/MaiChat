@@ -1166,6 +1166,9 @@ final class StudioInbox: ObservableObject {
     }
 
     func reset() {
+        reviews.removeAll()
+        submittedReviews.removeAll()
+        retiredReviews.removeAll()
         for id in Array(draftWrites.keys) { save(id) }
         generation = UUID()
         // Old writes still drain to their account-specific URLs.
@@ -1210,6 +1213,9 @@ final class StudioInbox: ObservableObject {
         let previous = devices
         var refresh: [String] = []
         for old in previous where !current.contains(where: { $0.sameAuthorization(old) }) {
+            for address in reviews.keys.filter({ $0.device == old.id }) {
+                for item in reviews.removeValue(forKey:address) ?? [] { submittedReviews.remove(item.id) }
+            }
             catalogs[old.id] = nil
             errors[old.id] = nil
             if !current.contains(where: { $0.id == old.id && $0.imUserId != old.imUserId }) { continue }
@@ -1694,6 +1700,90 @@ final class StudioInbox: ObservableObject {
         }
     }
 
+    // A live command can be answered from this device only while the same
+    // installation and grant are current. Never serialize it in Saved, queue
+    // it for an offline workstation or turn a decision into a chat message.
+    struct CommandReview: Identifiable, Equatable {
+        struct Card: Decodable, Equatable {
+            let id, command: String
+            let reason, cwd: String?
+            let expiresAt: Int64
+        }
+        let card: Card
+        let address: Address
+        let input, execution, grant, sender: String
+        var id: String { card.id }
+        var expires: Date { Date(timeIntervalSince1970: Double(card.expiresAt) / 1000) }
+    }
+    @Published private var reviews: [Address:[CommandReview]] = [:]
+    @Published private(set) var submittedReviews = Set<String>()
+    private var retiredReviews: [String:Date] = [:]
+
+    func review(at address: Address) -> CommandReview? {
+        guard let cards = reviews[address], !cards.isEmpty,
+              let peer = devices.first(where: { $0.id == address.device && $0.active && $0.transport == "maiim" })
+        else { return nil }
+        let live = pending(at:address)
+        return cards.first { review in
+            review.expires > Date() && peer.grantId == review.grant && peer.imUserId == review.sender &&
+            live.contains { $0.id == review.input && $0.executionID == review.execution }
+        }
+    }
+
+    private func closeReview(_ id: String, address: Address, input: String) {
+        // A close may overtake the original progress frame. Remember only the
+        // opaque ID through the maximum lifetime, even if no card arrived yet.
+        retiredReviews[id] = Date().addingTimeInterval(660)
+        guard let list = reviews[address], list.contains(where: { $0.id == id && $0.input == input }) else { return }
+        let kept = list.filter { $0.id != id }
+        roomTokens[address] = nil
+        reviews[address] = kept.isEmpty ? nil : kept
+        submittedReviews.remove(id)
+    }
+
+    private func receiveReview(_ data: Data, at address: Address, input: String, execution: String?, state: String) -> Bool {
+        struct Update: Decodable { let approval: CommandReview.Card?; let approvalClosed: String? }
+        guard let change = try? JSONDecoder().decode(Update.self, from: data),
+              let peer = devices.first(where: { $0.id == address.device && $0.active && $0.transport == "maiim" }),
+              let grant = peer.grantId, !grant.isEmpty else { return true }
+        if change.approvalClosed == nil && change.approval == nil { return true }
+        let now = Date()
+        retiredReviews = retiredReviews.filter { $0.value > now }
+        if let closed = change.approvalClosed, UUID(uuidString:closed) != nil {
+            closeReview(closed,address:address,input:input)
+        }
+        guard let card = change.approval, let execution, StudioSessionFrame.validID(execution),
+              state == "approval", UUID(uuidString:card.id)?.uuidString.lowercased() == card.id,
+              !card.command.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return true }
+        guard retiredReviews[card.id] == nil else { return false }
+        let review = CommandReview(card:card,address:address,input:input,execution:execution,
+                                   grant:grant,sender:peer.imUserId)
+        guard review.expires > now, review.expires.timeIntervalSince(now) <= 660 else { return true }
+        if let existing = reviews[address]?.first(where: { $0.id == card.id }) { return existing == review }
+        roomTokens[address] = nil
+        reviews[address,default:[]].append(review)
+        return true
+    }
+
+    func decide(_ review: CommandReview, allow: Bool) async throws {
+        guard visible == review.address, self.review(at:review.address) == review,
+              let peer = devices.first(where: { $0.id == review.address.device && $0.grantId == review.grant }),
+              submittedReviews.insert(review.id).inserted else { throw StudioSessionFrame.InvalidFrame() }
+        let frame = StudioSessionFrame(ns:StudioSessionFrame.namespace,v:1,id:UUID().uuidString.lowercased(),
+            kind:"approval_decision",from:StudioSessionFrame.phone,to:review.address,
+            text:allow ? "allow_once" : "deny",replyTo:review.input,approvalId:review.id)
+        do { try await transmit(frame,to:peer) }
+        catch {
+            submittedReviews.remove(review.id)
+            throw error
+        }
+    }
+
+    func expireReview(_ review: CommandReview) {
+        guard review.expires <= Date() else { return }
+        closeReview(review.id,address:review.address,input:review.input)
+    }
+
     private func transmit(_ frame: StudioSessionFrame, to peer: StudioRoster.Device) async throws {
         // Saving the input may overlap a roster renewal. Check the current
         // lease of the original grant, not the old deadline or display name.
@@ -1782,6 +1872,8 @@ final class StudioInbox: ObservableObject {
                 guard let p = try? JSONDecoder().decode(Progress.self, from: Data(frame.text.utf8)),
                       let status = ["running":"执行中", "item":"执行中", "approval":"请在电脑上审批",
                                     "question":"请在电脑上回答"][p.state] else { return }
+                guard receiveReview(Data(frame.text.utf8), at:a, input:key, execution:p.turnId, state:p.state)
+                else { return }
                 let tool = p.state == "item" && ["command", "diff", "tool"].contains(p.kind ?? "")
                 // An identical heartbeat still needs its durable receipt, but
                 // publishing it again would rebuild the conversation behind IM.
@@ -1791,6 +1883,9 @@ final class StudioInbox: ObservableObject {
                     updateActivity(at:a, index:index, status:status, tool:tool, execution:p.turnId)
                 }
             case "result", "error":
+                for item in reviews[a] ?? [] where item.input == key {
+                    closeReview(item.id,address:a,input:key)
+                }
                 turns[a]?[index].replyDate = Date()
                 let long = frame.kind == "result" && frame.id.range(of: "^end-final-[0-9a-f]{64}$", options: .regularExpression) != nil &&
                     frame.text == "已完成（长答复见分段消息）"

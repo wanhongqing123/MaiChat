@@ -411,6 +411,33 @@ final class DesktopLoginUITests: XCTestCase {
         let input=try await read()
         XCTAssertEqual((input["frame"] as? [String:Any])?["text"] as? String,"owned text")
         try await answer("receipt","fixture","ok",input)
+        // No system command runs. Exercise both buttons over the real SDK
+        // and mock owner/installation route, including desktop dismissal.
+        for (button, choice) in [("允许一次","allow_once"), ("拒绝","deny"), ("","")] {
+            let prompt = UUID().uuidString.lowercased()
+            let deadline = Int64(Date().addingTimeInterval(600).timeIntervalSince1970*1000)
+            let payload:[String:Any] = ["state":"approval","turnId":"run-1",
+                "approval":["id":prompt,"command":"df -h","reason":"检查磁盘空间","expiresAt":deadline] as [String:Any]]
+            let text = String(decoding:try JSONSerialization.data(withJSONObject:payload),as:UTF8.self)
+            try await answer("progress","fixture",text,input)
+            XCTAssertTrue(app.buttons["允许一次"].firstMatch.waitForExistence(timeout:12))
+            XCTAssertTrue(app.buttons["拒绝"].firstMatch.exists)
+            if button == "允许一次" {
+                let shot=XCTAttachment(screenshot:app.screenshot())
+                shot.name="studio-command-approval";shot.lifetime = .keepAlways;add(shot)
+            }
+            if !button.isEmpty {
+                app.buttons[button].firstMatch.tap()
+                let item = try await read()
+                let result = try XCTUnwrap(item["frame"] as? [String:Any])
+                XCTAssertEqual(result["kind"] as? String,"approval_decision")
+                XCTAssertEqual(result["approvalId"] as? String,prompt)
+                XCTAssertEqual(result["text"] as? String,choice)
+                XCTAssertEqual(result["replyTo"] as? String,(input["frame"] as? [String:Any])?["id"] as? String)
+            }
+            try await answer("progress","fixture","{\"state\":\"running\",\"turnId\":\"run-1\",\"approvalClosed\":\"\(prompt)\"}",input)
+            XCTAssertTrue(app.buttons["允许一次"].firstMatch.waitForNonExistence(timeout:12))
+        }
         try await answer("result","fixture","owned-complete",input)
         XCTAssertTrue(app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS %@", "owned-complete")).firstMatch.waitForExistence(timeout:10))
         tap("展开更多功能")

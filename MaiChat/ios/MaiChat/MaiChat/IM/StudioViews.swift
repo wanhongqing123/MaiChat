@@ -328,6 +328,52 @@ private struct StudioSessionsView: View {
     }
 }
 
+// Reuse the Creator permission presentation. The command is literal text,
+// never Markdown, and only the opaque decision travels back to Studio.
+private struct StudioCommandCard: View {
+    let review: StudioInbox.CommandReview
+    @ObservedObject var inbox: StudioInbox
+    @State private var toolState = ConversationToolCardState()
+    @State private var failed = false
+
+    var body: some View {
+        let current = { @MainActor in inbox.review(at:review.address) == review }
+        var actions = ConversationMessageActions(bindingID:review.id,isCurrent:current)
+        actions.decidePermission = { target, choice in
+            guard current(), target == review.id, ["deny","allow_once"].contains(choice) else { return false }
+            failed = false
+            do {
+                try await inbox.decide(review,allow:choice == "allow_once")
+                return true
+            } catch {
+                if current() { failed = true }
+                return false
+            }
+        }
+        let card = review.card
+        let permission = ConversationMessagePresentation.Permission(targetID:review.id,choices:[
+            .init(id:"deny",title:"拒绝",kind:.reject),
+            .init(id:"allow_once",title:"允许一次",kind:.approve)
+        ],state:inbox.submittedReviews.contains(review.id) ? .sent : .available,
+          title:"允许执行命令？",summary:card.reason ?? "",request:card.command,
+          details:card.cwd.map { "工作目录：" + $0 } ?? "")
+        return VStack(alignment:.leading,spacing:4) {
+            ConversationMessageView(value:.init(id:review.id,messageID:review.id,outgoing:false,
+                originalText:card.command,content:.permission(permission)),actions:actions,toolState:$toolState)
+            if failed {
+                Text("审批未送达，请重试或在电脑上处理。").font(AppTypography.metadata).foregroundStyle(.red)
+            }
+        }
+        .accessibilityIdentifier("studio-command-approval")
+        .task(id:review.id) {
+            while !Task.isCancelled && review.expires > Date() {
+                try? await Task.sleep(for:.seconds(min(660,max(0,review.expires.timeIntervalSinceNow))))
+            }
+            if !Task.isCancelled { inbox.expireReview(review) }
+        }
+    }
+}
+
 private struct StudioConversationView: View, Equatable {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -596,6 +642,9 @@ private struct StudioConversationView: View, Equatable {
                             Text("待发消息已过期。").font(AppTypography.metadata)
                         }
                     }
+                } else if online, let review = inbox.review(at:address) {
+                    StudioCommandCard(review:review,inbox:inbox)
+                        .fixedSize(horizontal:false,vertical:true).id(review.id)
                 } else if let pending = pending.last,
                           ["请在电脑上审批", "请在电脑上回答"].contains(pending.status) {
                     Text(pending.status).font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)

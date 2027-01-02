@@ -13,6 +13,52 @@ struct RemoteIMVoiceRecording: Sendable {
 @main
 @MainActor
 struct StudioInboxTest {
+    static func approvalDecisions() async throws {
+        let inbox = StudioInbox()
+        let device = StudioRoster.Device(deviceId:"desk",deviceName:"Mac",platform:"mac",imUserId:"ms_host",
+            expires:4_000_000_000_000,transport:"maiim",grantId:"original")
+        try inbox.install(.init(appId:"maistudio",ownerId:"test",human:"human",devices:[device],mock:nil),
+                          owner:"test",login:"human")
+        let original = StudioSessionFrame.input(device:"desk",session:"room",text:"ask")
+        let address = original.to
+        precondition(inbox.mirror(original,file:nil))
+        inbox.reading(address)
+        var sent = [StudioSessionFrame]()
+        inbox.send = { _,_,data in sent.append(try StudioSessionFrame.decode(data)) }
+        func receive(_ id:String, close:Bool=false, expires:TimeInterval=600) {
+            var step:[String:Any] = ["state":close ? "running":"approval","turnId":"runtime"]
+            if close { step["approvalClosed"]=id }
+            else { step["approval"] = ["id":id,"command":"df -h","expiresAt":Int64(Date().addingTimeInterval(expires).timeIntervalSince1970*1000)] as [String:Any] }
+            let text=String(decoding:try! JSONSerialization.data(withJSONObject:step),as:UTF8.self)
+            inbox.receive(login:"human",sender:"ms_host",frame:.init(ns:StudioSessionFrame.namespace,
+                v:1,id:UUID().uuidString,kind:"progress",from:address,to:.init(device:"owner",session:"inbox"),
+                text:text,replyTo:original.id))
+        }
+        let id = UUID().uuidString.lowercased()
+        receive(id)
+        let card = try require(inbox.review(at:address))
+        precondition(card.input == original.id && card.execution == "runtime")
+        try await inbox.decide(card,allow:true)
+        precondition(sent.count == 1 && sent[0].text == "allow_once" && sent[0].kind == "approval_decision" &&
+            sent[0].approvalId == id && sent[0].replyTo == original.id && sent[0].to == address)
+        do { try await inbox.decide(card,allow:false); preconditionFailure() } catch {}
+        receive(id,close:true)
+        receive(id)
+        receive(UUID().uuidString.lowercased(),expires:-1)
+        precondition(inbox.review(at:address) == nil && sent.count == 1)
+        receive(UUID().uuidString.lowercased())
+        let denied = try require(inbox.review(at:address))
+        try await inbox.decide(denied,allow:false)
+        precondition(sent.last?.text == "deny" && inbox.turns[address]?.count == 1)
+        var other=device
+        other.grantId="rotated"
+        try inbox.install(.init(appId:"maistudio",ownerId:"test",human:"human",devices:[other],mock:nil),
+                          owner:"test",login:"human")
+        precondition(inbox.review(at:address) == nil)
+        do { try await inbox.decide(denied,allow:true); preconditionFailure() } catch {}
+        precondition(sent.count == 2)
+    }
+
     static func joinedActivity() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
@@ -786,6 +832,7 @@ struct StudioInboxTest {
         try recentDesktopReplay()
         try batchReplay()
         try standaloneAttachmentHistory()
+        try await approvalDecisions()
         try joinedActivity()
         try publicHistory()
         try chatHistory()

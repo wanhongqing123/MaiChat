@@ -31,6 +31,8 @@ struct StudioSessionFrame: Codable, Equatable, Sendable {
     // Optional display metadata on a session listing. Address and authorization
     // remain independent of the provider, including for unknown future values.
     var agent: String?
+    // Independent of native request IDs and of the original chat input ID.
+    var approvalId: String?
 
     static func list(device: String) -> Self {
         inputFrame(device, "catalog", "list", "sessions")
@@ -64,6 +66,13 @@ struct StudioSessionFrame: Codable, Equatable, Sendable {
         let outgoing = from == Self.phone
         let remote = outgoing ? to : from
         guard !["owner", "inbox", "catalog"].contains(remote.device) else { return false }
+        if kind == "approval_decision" {
+            guard outgoing, remote.session != "catalog", attachment == nil, conversation == nil, agent == nil,
+                  let replyTo, Self.validID(replyTo), !replyTo.hasPrefix("desktop-"),
+                  let approvalId, UUID(uuidString:approvalId)?.uuidString.lowercased() == approvalId else { return false }
+            return text == "allow_once" || text == "deny"
+        }
+        guard approvalId == nil else { return false }
         if let event = conversation {
             guard event.ns == "mai.conversation", event.v == 1, event.sessionId == remote.session,
                   event.turnId == (replyTo ?? id), Self.validID(event.id) else { return false }
