@@ -18,6 +18,7 @@
 namespace {
 
 constexpr size_t kMaxBodyBytes = 1024 * 1024;
+constexpr size_t kStudioHistoryBytes = 12 * 1024 * 1024;
 constexpr size_t kMaxHeaderBytes = 16 * 1024;
 constexpr size_t kMaxRequestBytes = 96 * 1024;
 constexpr size_t kMaxCaBytes = 2 * 1024 * 1024;
@@ -315,6 +316,7 @@ struct RequestOptions {
     long lowSpeedSeconds = 20;
     bool captureRedirectLocation = false;
     bool accountHeaders = true;
+    bool studioHistory = false;
     bool nlsToken = false;
     std::string contentType;
     RequestCancellation* cancellation = nullptr;
@@ -397,7 +399,10 @@ RequestResult performCurl(const std::string& url, const std::string& method,
     set(CURLOPT_LOW_SPEED_LIMIT, 1L);
     set(CURLOPT_LOW_SPEED_TIME, options.lowSpeedSeconds);
     set(CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(options.responseLimit));
-    set(CURLOPT_ACCEPT_ENCODING, "identity");
+    // The receiveBody guard counts bytes after libcurl decoding. Android builds
+    // without zlib must not advertise gzip, even for the history endpoint.
+    const auto* version = options.studioHistory ? curl_version_info(CURLVERSION_NOW) : nullptr;
+    set(CURLOPT_ACCEPT_ENCODING, version && (version->features & CURL_VERSION_LIBZ) ? "gzip" : "identity");
     if (options.cancellation != nullptr) {
         set(CURLOPT_NOPROGRESS, 0L);
         set(CURLOPT_XFERINFOFUNCTION, checkTransferCurrent);
@@ -473,7 +478,17 @@ extern "C" JNIEXPORT jobject JNICALL Java_com_kongshang_maichat_MaiChatAuthTrans
             return nullptr;
         }
         RequestOptions options;
-        if (url.find("/v1/session-sync/") != std::string::npos)
+        // Match only the two account routes validated in Java (production and local tests).
+        // Poll, object transfers, tool details and ordinary IM retain their own limits.
+        const auto scheme = url.find("://");
+        const auto path = scheme == std::string::npos ? std::string::npos : url.find('/', scheme + 3);
+        if (method == "POST" && path != std::string::npos &&
+            (url.compare(path, std::string::npos, "/api/v1/auth/studio/maiim/history") == 0 ||
+             url.compare(path, std::string::npos, "/v1/auth/studio/maiim/history") == 0)) {
+            options.studioHistory = true;
+            options.responseLimit = kStudioHistoryBytes;
+        }
+        if (options.studioHistory || url.find("/v1/session-sync/") != std::string::npos)
             options.totalTimeoutMs = 35000;
         const RequestResult result = performCurl(url, method, request, bearer, ca,
                                                  proxyType, proxyHost, proxyPort, options);

@@ -161,6 +161,8 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
     private void retireRoutes() {
         main.removeCallbacks(historyRead);
         historyInFlight = false;
+        smallHistoryPage = false;
+        nextHistoryPreview = 0;
         main.removeCallbacks(titleRefresh);
         titlesQueued = false;
         ++rosterEpoch;
@@ -231,31 +233,59 @@ final class StudioChannel implements WorkstationChannel, StudioTransport.Receive
     }
 
     private boolean historyInFlight;
+    private boolean smallHistoryPage;
+    private long nextHistoryPreview;
     private final Runnable historyRead = this::readHistory;
+
     private void readHistory() {
         if (historyInFlight || !current() || !foreground || phone.mail == null) return;
         historyInFlight = true;
         long epoch = rosterEpoch, after = inbox.history.cursor;
+        boolean batch = !smallHistoryPage;
+        boolean preview = android.os.SystemClock.elapsedRealtime() >= nextHistoryPreview;
         io.execute(() -> {
             StudioHistory.Page data = null;
+            int status = 0;
             try {
-                StudioPhone.Reply reply = phone.mail.postWhileCurrent("history",new JSONObject().put("after",after).put("chat_version",1),
+                // Only the forward cursor advances. A recent preview can reappear on a later page.
+                JSONObject request = new JSONObject().put("after",after).put("chat_version",1);
+                if (batch) request.put("history_batch",1);
+                if (preview) request.put("recent_desktop",true);
+                StudioPhone.Reply reply = phone.mail.postWhileCurrent("history",request,
                     () -> current() && epoch == rosterEpoch);
+                status = reply.status;
                 if (reply.ok() && current() && epoch == rosterEpoch) data = new StudioHistory.Page(reply.body);
-            } catch (Exception ignored) {}
+            } catch (MaiChatAuthClient.SessionTerminatedException expired) {
+                status = 401;
+            } catch (Exception ignored) { /* Retry below without moving the cursor. */ }
             StudioHistory.Page page = data;
+            boolean retrySmall = batch && status != 401 && status != 403 && status != 429;
             main.post(() -> {
                 if (!current() || epoch != rosterEpoch) return;
                 historyInFlight = false;
                 long delay = 30000;
+                boolean accepted = false;
                 try {
-                    if (page != null && inbox.history.accept(page,account,login,inbox.devices)) {
-                        for (StudioInbox.Device d : devices()) queueTitlesIfMissing(d);
-                        update();
+                    if (page != null) {
+                        boolean changed = inbox.history.accept(page,account,login,inbox.devices);
+                        // A duplicate-only page is also a success and may have a new next cursor.
+                        accepted = true;
+                        smallHistoryPage = false;
+                        if (preview) nextHistoryPreview = android.os.SystemClock.elapsedRealtime() + 15000;
+                        boolean more = page.body.getBoolean("more");
+                        delay = more ? 0 : page.body.getJSONArray("sources").length()==0 ? 30000 : 5000;
+                        if (changed) {
+                            for (StudioInbox.Device d : devices()) queueTitlesIfMissing(d);
+                            update();
+                        }
+                        if (!more && current() && epoch == rosterEpoch) fetchHistoryFiles(epoch);
                     }
-                    if (page != null && !page.body.getBoolean("more")) fetchHistoryFiles(epoch);
-                    if (page != null) delay = page.body.getBoolean("more") ? 0 : page.body.getJSONArray("sources").length()==0 ? 30000 : 5000;
-                } catch (Exception ignored) {}
+                } catch (Exception ignored) { /* Invalid pages keep the existing backoff. */ }
+                if (!accepted && retrySmall && inbox.history.cursor == after) {
+                    // Retry only this read with the legacy budget, never a send or acknowledgement.
+                    smallHistoryPage = true;
+                    delay = 1000;
+                }
                 if (foreground && current() && epoch == rosterEpoch) main.postDelayed(historyRead,delay);
             });
         });

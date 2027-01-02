@@ -44,6 +44,8 @@ final class StudioHistory {
         Page(JSONObject body) throws Exception {
             this.body = body;
             JSONArray data = body.getJSONArray("rows");
+            // The server's batch budget includes any recent desktop preview rows.
+            if (data.length() > 10_000) throw new IOException("Studio history row limit exceeded");
             for (int i = 0; i < data.length(); i++) {
                 JSONObject row = data.getJSONObject(i);
                 String session = row.optString("session"), turn = row.optString("turnId");
