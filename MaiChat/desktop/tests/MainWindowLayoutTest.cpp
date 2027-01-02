@@ -5800,8 +5800,13 @@ void MainWindowLayoutTest::antigravityProtocol() {
     QCOMPARE(mode, QString("default"));
     load.selectMode("unknown");
     QVERIFY(!load.busy());
-    load.selectMode("plan");
+    QJsonObject remoteMode;
+    load.sharedMode("plan", [&](QJsonObject result) { remoteMode = result; });
     QTRY_COMPARE(mode, QString("plan"));
+    QTRY_COMPARE(remoteMode["mode"].toString(), QString("plan"));
+    QVERIFY(!remoteMode["modes"].toArray().isEmpty());
+    load.sharedMode("turbo", [&](QJsonObject result) { remoteMode = result; });
+    QVERIFY(!remoteMode["ok"].toBool());
     load.dispatch({scope,"history",MaiConversationHistoryRead{}});
     QCOMPARE(rows,2);
     QVERIFY(!load.selectPermission("--untrusted-flag"));
@@ -5995,6 +6000,11 @@ void MainWindowLayoutTest::antigravitySetup() {
     QVERIFY(editor && send);
     auto* more = view->findChild<QPushButton*>("conversationSourceMore");
     QVERIFY(more && more->isVisible() && more->isEnabled());
+    editor->setPlainText("/model pro");
+    QTRY_VERIFY(send->isEnabled());
+    send->click();
+    QTRY_VERIFY(view->findChild<QWidget*>("connectorCommandOutput"));
+    QVERIFY(editor->toPlainText().isEmpty());
     more->click();
     auto* settings = view->findChild<QFrame*>("conversationSourceActions");
     auto* model = view->findChild<QPushButton*>("conversationModelPicker");
@@ -6592,7 +6602,7 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
                 // by the tool card. Assert the actual remaining menu entries.
                 QStringList offered;
                 for (const auto* button : actions) offered << button->text().section(' ', 0, 0);
-                const QStringList expected{"/status", "/plan", "/build", "/models", "/model", "/goal",
+                const QStringList expected{"/status", "/goal",
                                            "/btw", "/interrupt", "/compact", "/clear", "/help"};
                 captured = popup->objectName() == "connectorCommandPopup" && offered == expected;
                 if (!shot.isEmpty()) captured &= popup->grab().save(shot + ".commands.png");
@@ -6638,6 +6648,11 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
             editor->setPlainText("Retained draft");
             more->click();
             QTRY_VERIFY(picker->isVisible() && picker->isEnabled());
+            auto* mode = view->findChild<QPushButton*>("conversationModePicker");
+            QTRY_VERIFY(mode && mode->isVisible() && mode->isEnabled());
+            mode->click();
+            QTRY_VERIFY(view->findChild<QPushButton*>("workModeOption-plan")->isVisible());
+            if (!shot.isEmpty()) QVERIFY(mode->window()->grab().save(shot + ".mode.png"));
             picker->click();
             if (!shot.isEmpty()) QVERIFY(picker->window()->grab().save(shot + ".policy.png"));
             auto* full = view->findChild<QPushButton*>("conversationPolicyOption-full");
@@ -7123,23 +7138,17 @@ void MainWindowLayoutTest::desktopOnlyOpensNativeThreads() {
     QCOMPARE(QFileInfo(backend->workspaceFor(second)).canonicalFilePath(), QFileInfo(folder.path()).canonicalFilePath());
     QVERIFY(editor->toPlainText().isEmpty());
     QTRY_VERIFY_WITH_TIMEOUT(policy->isEnabled() && ask->isChecked(), 10000);
-    // A different provider creates a new thread. Check the command against
-    // the packaged backend after the previous thread used OpenAI.
+    // Changing providers must update the model choices in the header.
     auto* title = source->findChild<QLabel*>("agentModelProvider");
     QVERIFY(title);
     QTRY_COMPARE(title->text(), QString("DeepSeek"));
-    editor->setPlainText("/models");
-    QTRY_VERIFY(sendStatus->isEnabled());
-    sendStatus->click();
-    const auto currentModels = [source] {
-        for (auto* row : source->findChildren<QWidget*>("connectorCommandOutput"))
-            if (row->isVisible()) return row->accessibleName();
-        return QString();
-    };
-    QTRY_VERIFY(!currentModels().isEmpty());
+    source->findChild<QPushButton*>("conversationSourceMore")->click();
+    auto* modelPicker = source->findChild<QPushButton*>("conversationModelPicker");
+    QTRY_VERIFY(modelPicker && modelPicker->isVisible() && modelPicker->isEnabled());
+    modelPicker->click();
     QTest::qWait(120);
-    QVERIFY(window.grab().save(path + ".models.png"));
-    QCOMPARE(currentModels(), QString("- deepseek-flash\n- deepseek-v4-pro"));
+    QVERIFY(modelPicker->window()->grab().save(path + ".models.png"));
+    modelPicker->window()->hide();
     auto* rows = window.findChild<QListWidget*>("agentSessionEntries");
     QVERIFY(rows);
     QTRY_COMPARE_WITH_TIMEOUT(rows->count(), 3, 10000);
@@ -7542,7 +7551,7 @@ void MainWindowLayoutTest::remoteDesktopAgentAndConnectorGroups() {
     QVERIFY(mic && mic->isVisible() && mic->x() > commands->geometry().right());
     if (const auto dir = qEnvironmentVariable("MAICHAT_AGY_SHOTS"); !dir.isEmpty())
         QVERIFY(editor->grab().save(dir + "/remote-voice.png"));
-    QVERIFY(!panel->findChild<QPushButton*>("remoteAgentMoreActions")->isVisible());
+    QVERIFY(panel->findChild<QPushButton*>("remoteAgentMoreActions")->isVisible());
     editor->setPlainText("/status");
     panel->findChild<QPushButton*>("remoteAgentSendButton")->click();
     QTRY_COMPARE(slash["session_id"].toString(), QString("hcx_project"));

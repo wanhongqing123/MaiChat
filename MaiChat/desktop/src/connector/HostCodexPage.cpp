@@ -438,6 +438,9 @@ void HostCodexPage::bindCreation() {
             done(owner && sync && owner->sync_ == sync ? owner->shares_.value(id) : QString());
         });
     }, [owner](QString id, QString name, QString arg, auto reply) {
+        // This owner callback is bound only to authenticated, shared sessions.
+        if (owner && owner->sync_ && id.startsWith("agy:") && name == "mode")
+            return owner->google_->sharedMode(id, arg, std::move(reply));
         if (!owner || !owner->sync_ || !owner->shares_.contains(id))
             return reply({{"ok", false}, {"error", tr("会话已停止共享")}});
         owner->runCommand(id, name, arg, std::move(reply));

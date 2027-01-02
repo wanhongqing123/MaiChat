@@ -208,6 +208,16 @@ void DesktopCodexBackend::runSessionCommand(const QString& thread, const QString
     if (!isReady() || thread.isEmpty() || controls_.size() >= 8 ||
         !configuration_.hostToolsOwnerValid || !configuration_.hostToolsOwnerValid())
         return reply({{"error",tr("会话暂不可用")}});
+    // The header reads and changes the same session_control state as the CLI.
+    if (name == "mode") {
+        if (!argument.isEmpty() && argument != "plan" && argument != "default")
+            return reply({{"error",tr("未知工作模式")}});
+        const auto action = argument.isEmpty() ? "status" : argument == "plan" ? "plan" : "build";
+        return runSessionCommand(thread, action, {}, [reply](QJsonObject result) {
+            result.remove("text");
+            reply(result);
+        });
+    }
     // Only an explicit goal control may carry user text. Core stores it in the selected thread.
     if (name == "goal" && (argument.toUtf8().size() > 700 || argument.contains(QChar::Null)))
         return reply({{"error",tr("目标最多 700 个 UTF-8 字节")}});
@@ -404,9 +414,11 @@ void DesktopCodexBackend::apply(Metadata value) {
                 goal["objective"].toString() + "\n" + goal["status"].toString();
             return control.reply({{"ok",true},{"text",output}});
         }
-        const auto mode = state["mode"] == "plan" ? QStringLiteral("Plan") : QStringLiteral("Build");
+        const bool plan = state["mode"] == "plan";
+        const auto mode = plan ? QStringLiteral("Plan") : QStringLiteral("Build");
+        const auto modeId = plan ? QStringLiteral("plan") : QStringLiteral("default");
         if (control.name != "status")
-            return control.reply({{"ok",true},{"text",control.name == "compact" ?
+            return control.reply({{"ok",true},{"mode",modeId},{"text",control.name == "compact" ?
                 tr("已提交上下文压缩请求") : tr("已切换到 %1").arg(mode)}});
         CodexStatus status;
         status.model = state["model"].toString();
@@ -444,7 +456,7 @@ void DesktopCodexBackend::apply(Metadata value) {
             }
             if (status.limits.isEmpty()) status.limits << tr("当前会话暂无可用的额度数据");
         }
-        return control.reply({{"ok",true},{"text",status.markdown()}});
+        return control.reply({{"ok",true},{"mode",modeId},{"text",status.markdown()}});
     }
     // Use only the original native settings snapshot, never another thread's directory.
     if (!value.thread.isEmpty() && !value.workspace.isEmpty() && QDir::isAbsolutePath(value.workspace))

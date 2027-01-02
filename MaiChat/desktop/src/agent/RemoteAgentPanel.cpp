@@ -70,6 +70,8 @@
 #include "markdown/MarkdownView.h"
 #include "ui/ComposerTextEdit.h"
 #include "ui/ComposerDictation.h"
+#include "ui/WorkModePicker.h"
+#include <QScrollArea>
 #include "ui/ConnectorCommandButton.h"
 #include "ui/ConversationActivityLine.h"
 #include "ui/CreatorSurface.h"
@@ -162,7 +164,7 @@ QString sessionEffortTitle(const QString& effort) {
     if (effort == QStringLiteral("xhigh")) return QStringLiteral("超高");
     if (effort == QStringLiteral("max")) return QStringLiteral("最高");
     if (effort.isEmpty()) return QStringLiteral("跟随默认");
-    return QStringLiteral("未确认");
+    return effort;
 }
 
 QString questionText(const QJsonObject& input) {
@@ -456,7 +458,15 @@ struct RemoteAgentPanel::Runtime {
     QPushButton* effortSection = nullptr;
     QLabel* modelValue = nullptr;
     QLabel* effortValue = nullptr;
+    WorkModePicker workMode;
+    QPushButton* modeSection = nullptr;
+    QLabel* modeValue = nullptr;
+    QWidget* modeOptions = nullptr;
+    QScrollArea* modelScroll = nullptr;
     QWidget* modelOptions = nullptr;
+    QJsonArray catalog;
+    QStringList levels;
+    bool connectorCatalog = false;
     QWidget* effortOptions = nullptr;
     QList<QPushButton*> modelButtons;
     QList<QPushButton*> effortButtons;
@@ -742,24 +752,14 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     auto* modelOptionsLayout = new QVBoxLayout(runtime_->modelOptions);
     modelOptionsLayout->setContentsMargins(0, UiZoom::s(4), 0, UiZoom::s(4));
     modelOptionsLayout->setSpacing(0);
-    for (const auto& model : sessionModelChoices()) {
-        const auto title = DesktopAccountModelClient::displayName(model);
-        auto* option = new QPushButton(title, runtime_->modelOptions);
-        option->setObjectName(QStringLiteral("remoteAgentModelOption-") + model);
-        option->setProperty("model", model);
-        option->setCheckable(true);
-        option->setFixedHeight(UiZoom::s(38));
-        modelOptionsLayout->addWidget(option);
-        runtime_->modelButtons.append(option);
-        connect(option, &QPushButton::clicked, this, [this, model] {
-            updateSessionModelControls();  // Undo QPushButton's optimistic checked state.
-            runtime_->actionPanel->hide();
-            sendSessionModelCommand({{QStringLiteral("action"), QStringLiteral("set_model")},
-                                     {QStringLiteral("model"), model}});
-        });
-    }
-    actionLayout->addWidget(runtime_->modelOptions);
-    runtime_->modelOptions->hide();
+    runtime_->modelScroll = new QScrollArea(runtime_->actionPanel);
+    runtime_->modelScroll->setWidgetResizable(true);
+    runtime_->modelScroll->setFrameShape(QFrame::NoFrame);
+    runtime_->modelScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    runtime_->modelScroll->setWidget(runtime_->modelOptions);
+    runtime_->modelScroll->setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget {background:white;}");
+    actionLayout->addWidget(runtime_->modelScroll);
+    runtime_->modelScroll->hide();
     runtime_->effortSection = summary(QStringLiteral("remoteAgentEffortSection"), QStringLiteral("思考强度"),
                                       QStringLiteral("remoteAgentEffortValue"), runtime_->effortValue);
     actionLayout->addWidget(runtime_->effortSection);
@@ -767,45 +767,49 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     auto* effortOptionsLayout = new QVBoxLayout(runtime_->effortOptions);
     effortOptionsLayout->setContentsMargins(0, UiZoom::s(4), 0, UiZoom::s(4));
     effortOptionsLayout->setSpacing(0);
-    for (const auto& effort : {QStringLiteral("low"), QStringLiteral("medium"), QStringLiteral("high"),
-                               QStringLiteral("xhigh"), QStringLiteral("max")}) {
-        auto* option = new QPushButton(sessionEffortTitle(effort), runtime_->effortOptions);
-        option->setObjectName(QStringLiteral("remoteAgentEffortOption-") + effort);
-        option->setProperty("reasoningEffort", effort);
-        option->setCheckable(true);
-        option->setFixedHeight(UiZoom::s(38));
-        effortOptionsLayout->addWidget(option);
-        runtime_->effortButtons.append(option);
-        connect(option, &QPushButton::clicked, this, [this, effort] {
-            updateSessionModelControls();
-            runtime_->actionPanel->hide();
-            const auto configuration = runtime_->modelConfigurations.value(sessionKey(runtime_->session)).value;
-            sendSessionModelCommand({{QStringLiteral("action"), QStringLiteral("set_model")},
-                                     {QStringLiteral("model"), configuration.value(QStringLiteral("model"))},
-                                     {QStringLiteral("reasoningEffort"), effort}});
-        });
-    }
     actionLayout->addWidget(runtime_->effortOptions);
     runtime_->effortOptions->hide();
-    connect(runtime_->modelSection, &QPushButton::clicked, this, [this] {
-        runtime_->effortOptions->hide();
-        runtime_->modelOptions->setVisible(!runtime_->modelOptions->isVisible());
-        positionActionPanel();
-    });
-    connect(runtime_->effortSection, &QPushButton::clicked, this, [this] {
-        runtime_->modelOptions->hide();
-        runtime_->effortOptions->setVisible(!runtime_->effortOptions->isVisible());
-        positionActionPanel();
-    });
-    connect(runtime_->more, &QPushButton::clicked, this, [this] {
-        if (runtime_->actionPanel->isVisible()) {
-            runtime_->actionPanel->hide();
-        } else {
-            if (!runtime_->modelConfigurations.contains(sessionKey(runtime_->session))) requestSessionModel();
+    runtime_->modeSection = summary("remoteAgentModeSection", tr("工作模式"), "remoteAgentModeValue", runtime_->modeValue);
+    actionLayout->addWidget(runtime_->modeSection);
+    runtime_->modeOptions = new QWidget(runtime_->actionPanel);
+    auto* modeLayout = new QVBoxLayout(runtime_->modeOptions);
+    modeLayout->setContentsMargins(0, UiZoom::s(4), 0, UiZoom::s(4));
+    modeLayout->setSpacing(0);
+    actionLayout->addWidget(runtime_->modeOptions);
+    runtime_->modeSection->hide();
+    runtime_->modeOptions->hide();
+    const auto expand = [this](QPushButton* button, QWidget* list) {
+        connect(button, &QPushButton::clicked, this, [this, list] {
+            const bool opening = list->isHidden();
+            runtime_->modeOptions->hide();
+            runtime_->modelScroll->hide();
+            runtime_->effortOptions->hide();
+            list->setVisible(opening);
             positionActionPanel();
-            runtime_->actionPanel->show();
-            runtime_->actionPanel->raise();
+        });
+    };
+    expand(runtime_->modelSection, runtime_->modelScroll);
+    expand(runtime_->effortSection, runtime_->effortOptions);
+    expand(runtime_->modeSection, runtime_->modeOptions);
+    connect(runtime_->more, &QPushButton::clicked, this, [this] {
+        if (runtime_->actionPanel->isVisible()) return runtime_->actionPanel->hide();
+        runtime_->modelScroll->hide();
+        runtime_->effortOptions->hide();
+        runtime_->modeOptions->hide();
+        const auto& owner = runtime_->session;
+        const bool connector = owner["id"].toString().startsWith("hcx_");
+        if (connector || !runtime_->modelConfigurations.contains(sessionKey(owner))) requestSessionModel();
+        if (owner["online"].toBool() && (owner["device_slot"] == "windows" || owner["device_slot"] == "mac")) {
+            runtime_->workMode.read(runtime_->commands, runtime_->modeSection, runtime_->modeValue,
+                runtime_->modeOptions, runtime_->actionPanel, [this](QString error) {
+                    if (!error.isEmpty()) showStatus(error, true);
+                    updateSessionModelControls();
+                    if (runtime_->actionPanel->isVisible()) positionActionPanel();
+                });
         }
+        positionActionPanel();
+        runtime_->actionPanel->show();
+        runtime_->actionPanel->raise();
     });
 
     // Remote Agent and connector rooms share the same resize surface as local
@@ -982,6 +986,9 @@ RemoteAgentPanel::~RemoteAgentPanel() {
 
 void RemoteAgentPanel::setCommandHandler(CommandHandler handler) {
     const bool validatedAccount = runtime_->bindingsValidatedRevision == runtime_->replyScopeRevision;
+    runtime_->workMode.reset();
+    runtime_->modeSection->hide();
+    runtime_->modeOptions->hide();
     runtime_->dictation.reset();
     ++runtime_->replyScopeRevision;
     runtime_->draftQuotes.clear();
@@ -1014,6 +1021,9 @@ void RemoteAgentPanel::setToolDetailScope(const QString& accountId, quint64 gene
     if (runtime_->detailAccount == accountId && runtime_->detailAccountGeneration == generation) return;
     runtime_->historyTrigger->reset();
     ++runtime_->historyScrollRevision;
+    runtime_->workMode.reset();
+    runtime_->modeSection->hide();
+    runtime_->modeOptions->hide();
     runtime_->dictation.reset();
     ++runtime_->replyScopeRevision;
     runtime_->draftQuotes.clear();
@@ -1657,13 +1667,83 @@ void RemoteAgentPanel::updateSessionModelControls() {
                            !configuration.isEmpty() && !pending;
     const auto model = configuration.value(QStringLiteral("model")).toString();
     const auto effort = configuration.value(QStringLiteral("reasoningEffort")).toString();
-    // A confirmed local model remains selectable/readable, but its client does
-    // not implement provider effort. Use the shared capability, not a UI guess.
-    const auto capability = maiCloudModelInfo(model.toUtf8().toStdString());
-    const bool effortAvailable = available && capability && capability->supportsReasoningEffort;
-    runtime_->modelValue->setText(model.isEmpty() ? pending ? QStringLiteral("正在读取") : QStringLiteral("未确认")
-                                  : DesktopAccountModelClient::displayName(model));
+    // A connector advertises its own model and per-model effort choices.
+    // Ordinary creator rooms retain the authenticated account catalog.
+    const bool connector = runtime_->session["id"].toString().startsWith("hcx_");
+    const auto catalog = configuration["models"].toArray();
+    const bool changed = connector != runtime_->connectorCatalog || runtime_->catalog != catalog;
+    QString title = connector ? model : DesktopAccountModelClient::displayName(model);
+    QStringList levels;
+    if (connector) {
+        for (const auto& item : catalog) {
+            const auto row = item.toObject();
+            if (row["id"] != model) continue;
+            if (!row["title"].toString().isEmpty()) title = row["title"].toString();
+            for (const auto& v : row["efforts"].toArray())
+                if (v.isString() && !levels.contains(v.toString())) levels.append(v.toString());
+        }
+    } else {
+        levels = {"low","medium","high","xhigh","max"};
+    }
+    const auto rebuild = [this](QWidget* list, QList<QPushButton*>& buttons, const QString& key,
+                                const QString& prefix, const QList<QPair<QString,QString>>& choices) {
+        for (auto* button : buttons) {
+            list->layout()->removeWidget(button);
+            button->hide();
+            button->setObjectName({});
+            button->deleteLater();
+        }
+        buttons.clear();
+        for (const auto& [id, label] : choices) {
+            auto* option = new QPushButton(label, list);
+            option->setObjectName(prefix + id);
+            option->setProperty(key.toLatin1().constData(), id);
+            option->setCheckable(true);
+            option->setFixedHeight(UiZoom::s(38));
+            list->layout()->addWidget(option);
+            buttons.append(option);
+            connect(option, &QPushButton::clicked, this, [this, option, key, id] {
+                if (!option->isVisible() || !option->isEnabled()) return;
+                updateSessionModelControls(); // The owner must confirm before the checkmark moves.
+                runtime_->actionPanel->hide();
+                QJsonObject command{{"action","set_model"},{key,id}};
+                if (key == "reasoningEffort")
+                    command["model"] = runtime_->modelConfigurations.value(sessionKey(runtime_->session)).value["model"];
+                sendSessionModelCommand(command);
+            });
+        }
+    };
+    if (changed || (!connector && runtime_->modelButtons.isEmpty())) {
+        runtime_->connectorCatalog = connector;
+        runtime_->catalog = catalog;
+        QList<QPair<QString,QString>> choices;
+        if (connector) {
+            for (const auto& entry : catalog) {
+                const auto row = entry.toObject();
+                const auto id = row["id"].toString(), name = row["title"].toString();
+                choices.append({id,name.isEmpty() ? id : name});
+            }
+        } else {
+            for (const auto& id : sessionModelChoices()) choices.append({id,DesktopAccountModelClient::displayName(id)});
+        }
+        rebuild(runtime_->modelOptions, runtime_->modelButtons, "model", "remoteAgentModelOption-", choices);
+        runtime_->modelScroll->setFixedHeight(qMin(UiZoom::s(int(choices.size()) * 38 + 8),
+            qMax(UiZoom::s(76),runtime_->more->screen()->availableGeometry().height() / 2)));
+    }
+    if (changed || levels != runtime_->levels) {
+        runtime_->levels = levels;
+        QList<QPair<QString,QString>> choices;
+        for (const auto& id : levels) choices.append({id,sessionEffortTitle(id)});
+        rebuild(runtime_->effortOptions, runtime_->effortButtons, "reasoningEffort", "remoteAgentEffortOption-", choices);
+    }
+    const auto capability = maiCloudModelInfo(model.toStdString());
+    const bool effortAvailable = available && (connector ? !levels.isEmpty() : capability && capability->supportsReasoningEffort);
+    runtime_->modelValue->setText(model.isEmpty() ? pending ? tr("正在读取") : tr("未确认") : title);
     runtime_->effortValue->setText(sessionEffortTitle(effort));
+    runtime_->effortSection->setVisible(!connector || !levels.isEmpty());
+    runtime_->modeSection->setEnabled(runtime_->workMode.available() && runtime_->command &&
+        runtime_->session["online"].toBool() && !runtime_->session["busy"].toBool() && !pending);
+    runtime_->modeOptions->setEnabled(runtime_->modeSection->isEnabled());
     runtime_->modelSection->setAccessibleName(QStringLiteral("主模型：") + runtime_->modelValue->text());
     runtime_->effortSection->setAccessibleName(QStringLiteral("思考强度：") + runtime_->effortValue->text());
     const QString detail = pending ? QStringLiteral("正在等待所属设备确认") : QString();
@@ -1678,7 +1758,7 @@ void RemoteAgentPanel::updateSessionModelControls() {
     }
     for (auto* option : runtime_->effortButtons) {
         const auto value = option->property("reasoningEffort").toString();
-        option->setVisible(maiIsValidReasoningEffortForModel(model.toStdString(), value.toStdString()));
+        option->setVisible(connector || maiIsValidReasoningEffortForModel(model.toStdString(), value.toStdString()));
         option->setChecked(value == effort);
         option->setEnabled(effortAvailable);
     }
@@ -1764,7 +1844,7 @@ void RemoteAgentPanel::sendSessionModelCommand(const QJsonObject& requested) {
         return;
     if (runtime_->modelRequests.size() >= 128) return;
     QJsonObject command = requested;
-    if (changing && command.contains(QStringLiteral("reasoningEffort")) &&
+    if (changing && !owner["id"].toString().startsWith("hcx_") && command.contains(QStringLiteral("reasoningEffort")) &&
         (!command.value(QStringLiteral("reasoningEffort")).isString() ||
          !maiIsValidReasoningEffortForModel(command.value(QStringLiteral("model")).toString().toStdString(),
                                             command.value(QStringLiteral("reasoningEffort")).toString().toStdString())))
@@ -1803,6 +1883,14 @@ void RemoteAgentPanel::sendSessionModelCommand(const QJsonObject& requested) {
         }
     };
     QTimer::singleShot(30'000, this, [fail] { fail(QStringLiteral("所属设备未确认会话模型，请重新读取后重试")); });
+    // Connector rooms accept the authenticated connector_command envelope.
+    // Preserve the same outstanding request and owner checks as set_model.
+    if (changing && owner["id"].toString().startsWith("hcx_")) {
+        auto selection = requested;
+        selection.remove("action");
+        command = {{"action","connector_command"},{"name","select_model"},{"requestId",requestId},
+                   {"argument",QString::fromUtf8(QJsonDocument(selection).toJson(QJsonDocument::Compact))}};
+    }
     runtime_->command(owner, command, [fail](const QString& error) { if (!error.isEmpty()) fail(error); });
 }
 
@@ -1833,19 +1921,33 @@ bool RemoteAgentPanel::receiveSessionModelResult(const QJsonObject& owner, const
         // 型号、强度和线协议是同一份确认配置，不能只验证 wire 是某个合法枚举。
         const bool validWire = local ? wire == QStringLiteral("local")
                                      : capability && wire == QString::fromUtf8(maiWireApiToString(capability->wire));
-        if (result.value(QStringLiteral("session")) != expectedSession ||
-            (!sessionModelChoices().contains(model) && !local) || !validEffort || !validWire)
-            return true;
+        if (result.value(QStringLiteral("session")) != expectedSession) return true;
+        const bool connector = expectedSession.toString().startsWith("hcx_");
+        if (connector) {
+            // CLI IDs belong to the owner, never to the viewer's cloud catalog.
+            const auto choices = result["models"].toArray();
+            if (choices.isEmpty() || choices.size() > 256 || !result["reasoningEffort"].isString()) return true;
+            QSet<QString> ids;
+            for (const auto& entry : choices) {
+                const auto row = entry.toObject();
+                const auto id = row["id"].toString();
+                if (id.isEmpty() || id.size() > 512 || ids.contains(id) || !row["efforts"].isArray() ||
+                    row["efforts"].toArray().size() > 32) return true;
+                ids.insert(id);
+            }
+            if (!model.isEmpty() && !ids.contains(model)) return true;
+        } else if ((!sessionModelChoices().contains(model) && !local) || !validEffort || !validWire) return true;
         if (request.command.value(QStringLiteral("action")) == QStringLiteral("set_model") &&
             (request.command.value(QStringLiteral("model")) != result.value(QStringLiteral("model")) ||
              (request.command.contains(QStringLiteral("reasoningEffort")) &&
               request.command.value(QStringLiteral("reasoningEffort")) !=
                   result.value(QStringLiteral("reasoningEffort")))))
             return true;
-        const QJsonObject configuration{{QStringLiteral("session"), result.value(QStringLiteral("session"))},
+        QJsonObject configuration{{QStringLiteral("session"), result.value(QStringLiteral("session"))},
                                         {QStringLiteral("model"), model},
                                         {QStringLiteral("reasoningEffort"), effort},
                                         {QStringLiteral("wire"), wire}};
+        if (connector) configuration["models"] = result["models"];
         runtime_->modelConfigurations.insert(key, {request.owner, configuration});
         runtime_->modelConfigurationOrder.removeAll(key);
         runtime_->modelConfigurationOrder.append(key);
@@ -1892,6 +1994,9 @@ void RemoteAgentPanel::bindSession(const QJsonObject& remote, bool cleared) {
     if (previous != next || !remote.value(QStringLiteral("online")).toBool()) invalidateSessionTasks();
     if (previous != next || cleared) {
         runtime_->historyTrigger->reset();
+        runtime_->workMode.reset();
+        runtime_->modeSection->hide();
+        runtime_->modeOptions->hide();
         runtime_->dictation.reset();
         ++runtime_->replyScopeRevision;
         if (!previous.isEmpty() && previous != next && !runtime_->quoteMessageId.isEmpty())
@@ -1905,7 +2010,7 @@ void RemoteAgentPanel::bindSession(const QJsonObject& remote, bool cleared) {
         runtime_->contextCompletedToolOrder.clear();
         invalidateToolDetailRequests(true);
         runtime_->actionPanel->hide();
-        runtime_->modelOptions->hide();
+        runtime_->modelScroll->hide();
         runtime_->effortOptions->hide();
         runtime_->modelStatus.clear();
         runtime_->modelStatusOwner.clear();
@@ -1954,15 +2059,15 @@ void RemoteAgentPanel::bindSession(const QJsonObject& remote, bool cleared) {
     }
     runtime_->session = remote;
     const bool connector = remote["id"].toString().startsWith("hcx_");
-    runtime_->more->setVisible(!connector);
-    QStringList native{"status","models","model","interrupt","help"};
+    runtime_->more->setVisible(!remote.isEmpty());
+    QStringList native{"status","interrupt","help"};
     const bool desktop = remote["device_slot"] == "mac" || remote["device_slot"] == "windows";
-    if (desktop) native << "plan" << "build" << "goal" << "compact";
+    if (desktop) native << "goal" << "compact";
     runtime_->commands->bind(remote.isEmpty() ? QString() : next, [this, next, connector, desktop](QString name, QString arg, ConnectorCommandButton::Reply reply) {
         const auto target = runtime_->session;
         if (sessionKey(target) != next || !runtime_->command || !target["online"].toBool())
             return reply({{"error", tr("所属电脑不可用")}});
-        if (!connector && (!desktop || name == "models" || name == "model" || name == "interrupt")) {
+        if (!connector && (!desktop || name == "interrupt")) {
             const auto ok = [reply](QString body) { reply({{"ok",true},{"text",body}}); };
             if (name == "status") {
                 QStringList lines{tr("### MaiChat Agent"),tr("- **设备**　%1").arg(target["device_name"].toString()),
@@ -1972,28 +2077,6 @@ void RemoteAgentPanel::bindSession(const QJsonObject& remote, bool cleared) {
                     tr("- **会话**　%1").arg(target["id"].toString())};
                 if (!runtime_->contextSize->text().isEmpty()) lines << "- " + runtime_->contextSize->text();
                 return ok(lines.join('\n'));
-            }
-            if (name == "models") {
-                // Use the owner-confirmed model for this login and room. A local
-                // model has no cloud provider and must not expose the cloud list.
-                const auto model = runtime_->modelConfigurations.value(next).value["model"].toString();
-                if (model.isEmpty()) return ok(tr("尚未确认会话模型，请稍后重试。"));
-                const auto provider = DesktopAccountModelClient::providerTitle(model);
-                if (provider.isEmpty()) return ok("- " + model);
-                QStringList models;
-                for (const auto& id : sessionModelChoices())
-                    if (DesktopAccountModelClient::providerTitle(id) == provider) models << "- " + id;
-                return ok(models.isEmpty() ? tr("暂无模型列表") : models.join('\n'));
-            }
-            if (name == "model") {
-                const auto args = arg.simplified().split(' ', Qt::SkipEmptyParts);
-                if (args.isEmpty() || args.size() > 2 || !sessionModelChoices().contains(args.first()) ||
-                    !runtime_->modelSection->isEnabled())
-                    return reply({{"error",tr("请在空闲会话使用 /model 选择可用模型")}});
-                QJsonObject command{{"action","set_model"},{"model",args.first()}};
-                if (args.size() == 2) command["reasoningEffort"] = args.last();
-                sendSessionModelCommand(command);
-                return ok(tr("已请求切换模型，等待所属设备确认。"));
             }
             if (name == "interrupt" && runtime_->stop->isEnabled()) {
                 runtime_->stop->click();
@@ -2012,7 +2095,7 @@ void RemoteAgentPanel::bindSession(const QJsonObject& remote, bool cleared) {
         };
         QTimer::singleShot(31000, this, [fail] { fail(tr("所属电脑未确认命令，请检查会话状态")); });
         runtime_->command(target, request, fail);
-    }, connector ? nullptr : runtime_->more, connector ? QStringList{} : native);
+    }, runtime_->more, connector ? QStringList{} : native);
     if (previous != next) refreshAttachments();
     runtime_->contextScopeCurrent = true;
     const auto pendingModel = runtime_->modelRequests.value(runtime_->modelRequestByOwner.value(next));

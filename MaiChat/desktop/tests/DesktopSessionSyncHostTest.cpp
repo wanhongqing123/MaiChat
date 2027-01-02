@@ -355,6 +355,7 @@ private slots:
     void remoteTaskDialogClosesOnOwnerScopeTransportAndOfflineChanges();
     void remoteHostRejectsInvalidAndBusyModelChangesWithoutMutation();
     void coordinatorModelCommandKeepsOwnerTupleAndRejectsOldLogin();
+    void remoteHeaderUsesOwnerChoices();
     void remoteModelDisplayWaitsForOwnerAckAndSurvivesCatalogRefresh();
     void remoteOpenAiEffortsAndNormalizedModelPairWaitForOwnerAck_data();
     void remoteOpenAiEffortsAndNormalizedModelPairWaitForOwnerAck();
@@ -4359,6 +4360,72 @@ void DesktopSessionSyncHostTest::remoteLateInputReceiptDoesNotReplaceNewerOwnerT
     QCOMPARE(sent.last().value(QStringLiteral("turnId")).toString(), QStringLiteral("msg_newer_turn"));
 }
 
+void DesktopSessionSyncHostTest::remoteHeaderUsesOwnerChoices() {
+    QTemporaryDir spool;
+    RemoteAgentPanel panel(nullptr, spool.filePath("header-outbox.json"));
+    const auto models = QJsonArray{
+        QJsonObject{{"id","helium"},{"title","Gemini Helium"},{"efforts",QJsonArray{"low","high"}}},
+        QJsonObject{{"id","hydrogen"},{"title","Gemini Hydrogen"},{"efforts",QJsonArray{}}}};
+    const auto owner = modelOwner("hcx_header");
+    QJsonObject mutation;
+    panel.setCommandHandler([&](const QJsonObject& remote, const QJsonObject& command, auto done) {
+        if (command["action"] == "get_session") {
+            auto receipt = modelReceipt(remote, "helium");
+            receipt["models"] = models;
+            deliverModelReceipt(panel,remote,command,receipt);
+        } else if (command["name"] == "mode" && command["argument"] == "") {
+            deliverModelReceipt(panel,remote,command,{{"ok",true},{"mode","auto"},
+                {"modes",QJsonArray{QJsonObject{{"id","default"}},QJsonObject{{"id","accept-edits"}},
+                                    QJsonObject{{"id","auto"}},QJsonObject{{"id","plan"}}}}});
+        } else if (command["action"] == "connector_command") mutation = command;
+        done({});
+    });
+    panel.resize(980,760);
+    panel.show();
+    panel.openSession(owner);
+    auto* draft = panel.findChild<QTextEdit*>("remoteAgentComposer");
+    draft->setPlainText("keep");
+    auto* more = panel.findChild<QPushButton*>("remoteAgentMoreActions");
+    QTRY_VERIFY(more && more->isVisible());
+    more->click();
+    auto* mode = panel.findChild<QPushButton*>("remoteAgentModeSection");
+    QTRY_VERIFY(mode && mode->isVisible() && mode->isEnabled());
+    mode->click();
+    auto* plan = panel.findChild<QPushButton*>("workModeOption-plan");
+    QVERIFY(plan && plan->isVisible());
+    const auto dir = qEnvironmentVariable("MAICHAT_AGY_SHOTS");
+    if (!dir.isEmpty()) QVERIFY(mode->window()->grab().save(dir + "/remote-mode.png"));
+    plan->click();
+    QCOMPARE(mutation["name"].toString(),QString("mode"));
+    QCOMPARE(mutation["argument"].toString(),QString("plan"));
+    QVERIFY(!plan->isChecked());
+    deliverModelReceipt(panel,modelOwner("hcx_header","wrong"),mutation,{{"ok",true},{"mode","plan"}});
+    QVERIFY(!mode->isEnabled());
+    deliverModelReceipt(panel,owner,mutation,{{"ok",true},{"mode","plan"}});
+    QTRY_VERIFY(mode->isEnabled());
+    auto* next = remoteModelOption(panel,"hydrogen");
+    QTRY_VERIFY(next && next->isVisible() && next->isEnabled());
+    if (!dir.isEmpty()) QVERIFY(next->window()->grab().save(dir + "/remote-models.png"));
+    next->click();
+    QCOMPARE(mutation["name"].toString(),QString("select_model"));
+    QVERIFY(mutation["argument"].toString().contains("hydrogen"));
+    auto* value = panel.findChild<QLabel*>("remoteAgentModelValue");
+    QCOMPARE(value->text(), QString("Gemini Helium"));
+    deliverModelReceipt(panel, owner, mutation, {{"ok",false},{"error","declined"}});
+    QCOMPARE(value->text(), QString("Gemini Helium"));
+    const auto previous = mutation;
+    next = remoteModelOption(panel, "hydrogen");
+    QVERIFY(next && next->isEnabled());
+    next->click();
+    QVERIFY(mutation["requestId"] != previous["requestId"]);
+    auto confirmed = modelReceipt(owner, "hydrogen");
+    confirmed["models"] = models;
+    confirmed["reasoningEffort"] = "";
+    deliverModelReceipt(panel, owner, mutation, confirmed);
+    QTRY_COMPARE(value->text(), QString("Gemini Hydrogen"));
+    QCOMPARE(draft->toPlainText(),QString("keep"));
+}
+
 void DesktopSessionSyncHostTest::remoteModelDisplayWaitsForOwnerAckAndSurvivesCatalogRefresh() {
     QTemporaryDir spool;
     QVERIFY(spool.isValid());
@@ -4376,6 +4443,10 @@ void DesktopSessionSyncHostTest::remoteModelDisplayWaitsForOwnerAckAndSurvivesCa
         [&](const QJsonObject& remote, const QJsonObject& action, RemoteAgentPanel::Completion completion) {
             QCOMPARE(remote.value(QStringLiteral("id")), owner.value(QStringLiteral("id")));
             QCOMPARE(remote.value(QStringLiteral("login_session_id")), owner.value(QStringLiteral("login_session_id")));
+            if (action["name"] == "mode") {
+                deliverModelReceipt(panel, remote, action, {{"ok",true},{"mode","default"}});
+                return completion({});
+            }
             commands.append(action);
             completion({});  // Transport enqueue succeeds; this is deliberately not an owner ACK.
         });
@@ -4396,16 +4467,11 @@ void DesktopSessionSyncHostTest::remoteModelDisplayWaitsForOwnerAckAndSurvivesCa
     QVERIFY(value->text() != QStringLiteral("deepseek-flash"));
     deliverModelReceipt(panel, owner, commands.first(), modelReceipt(owner, QStringLiteral("deepseek-flash")));
     QCOMPARE(value->text(), QStringLiteral("deepseek-flash"));
-    // The remote command uses the owner's confirmed model, never the
-    // viewer's preferred provider or the complete desktop catalog.
-    auto* sendModels = panel.findChild<QPushButton*>("remoteAgentSendButton");
-    QVERIFY(sendModels);
-    composer->setPlainText("/models");
-    QTRY_VERIFY(sendModels->isEnabled());
-    sendModels->click();
+    // A retired settings command cannot issue a remote mutation.
+    composer->setPlainText("/model fake high");
+    panel.findChild<QPushButton*>("remoteAgentSendButton")->click();
     QTRY_VERIFY(panel.findChild<QWidget*>("connectorCommandOutput"));
-    QCOMPARE(panel.findChild<QWidget*>("connectorCommandOutput")->accessibleName(),
-             QString("- deepseek-flash\n- deepseek-v4-pro"));
+    QVERIFY(panel.findChild<QWidget*>("connectorCommandOutput")->accessibleName().contains("右上角"));
     QCOMPARE(commands.size(), 1);
     composer->setPlainText(QStringLiteral("Keep this draft during model selection"));
     auto* option = remoteModelOption(panel, QStringLiteral("deepseek-v4-pro"));
@@ -4478,6 +4544,10 @@ void DesktopSessionSyncHostTest::remoteOpenAiEffortsAndNormalizedModelPairWaitFo
         });
     panel.setCommandHandler(
         [&](const QJsonObject&, const QJsonObject& command, RemoteAgentPanel::Completion completion) {
+            if (command["name"] == "mode") {
+                deliverModelReceipt(panel, owner, command, {{"ok",true},{"mode","default"}});
+                return completion({});
+            }
             commands.append(command);
             completion({});
         });
@@ -4559,6 +4629,10 @@ void DesktopSessionSyncHostTest::remoteModelReceiptsCannotCrossSessionOrLogin() 
         });
     panel.setCommandHandler(
         [&](const QJsonObject& remote, const QJsonObject& action, RemoteAgentPanel::Completion completion) {
+            if (action["name"] == "mode") {
+                deliverModelReceipt(panel, remote, action, {{"ok",true},{"mode","default"}});
+                return completion({});
+            }
             owners.append(remote);
             commands.append(action);
             completion({});
@@ -4625,7 +4699,11 @@ void DesktopSessionSyncHostTest::remoteLocalConfigurationKeepsCloudChoicesButDis
     const auto owner = modelOwner(QStringLiteral("ses_local_model"));
     QList<QJsonObject> commands;
     panel.setCommandHandler(
-        [&](const QJsonObject&, const QJsonObject& action, RemoteAgentPanel::Completion completion) {
+        [&](const QJsonObject& remote, const QJsonObject& action, RemoteAgentPanel::Completion completion) {
+            if (action["name"] == "mode") {
+                deliverModelReceipt(panel, remote, action, {{"ok",true},{"mode","default"}});
+                return completion({});
+            }
             commands.append(action);
             completion({});
         });

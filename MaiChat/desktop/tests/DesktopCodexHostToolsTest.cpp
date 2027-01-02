@@ -1527,6 +1527,40 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
                                             {"login_session_id", "phone"},
                                             {"device_id", "owned-mobile"},
                                             {"online", true}}});
+            // The creator and external connector have independent mode state.
+            for (const auto& value : {QString("plan"), QString(), QString("default")}) {
+                const auto ticket = QString("command-%1").arg(serial + 1);
+                const auto command = issue(id, {{"action","agent_command"},{"requestId",ticket},
+                                                {"name","mode"},{"argument",value}});
+                QTRY_VERIFY(results.contains(command));
+                QVERIFY2(results[command]["ok"].toBool(), qPrintable(results[command]["error"].toString()));
+                QCOMPARE(results[command]["mode"].toString(), value.isEmpty() ? QString("plan") : value);
+            }
+            // Exercise the same-account settings route without issuing a model prompt.
+            sync.setConnectorCreateHandler({}, [&host](QString thread, QString name, QString argument, auto reply) {
+                host.source(thread)->runCommand(name, argument, std::move(reply), HostCodexSource::Audience::Owner);
+            });
+            const auto setting = [&](QString name, QString argument) {
+                const auto ticket = QString("command-%1").arg(serial + 1);
+                return issue(shared, {{"action","connector_command"},{"requestId",ticket},
+                                      {"name",name},{"argument",argument}});
+            };
+            auto settingsTicket = issue(shared, {{"action","get_session"}});
+            QTRY_VERIFY(results.contains(settingsTicket));
+            const auto choices = results[settingsTicket]["models"].toArray();
+            QVERIFY(!choices.isEmpty());
+            const auto selected = choices.first().toObject()["id"].toString();
+            const auto argument = QString::fromUtf8(QJsonDocument(QJsonObject{{"model",selected}}).toJson(QJsonDocument::Compact));
+            settingsTicket = setting("select_model", argument);
+            QTRY_VERIFY(results.contains(settingsTicket));
+            QVERIFY2(results[settingsTicket]["ok"].toBool(), qPrintable(results[settingsTicket]["error"].toString()));
+            QCOMPARE(results[settingsTicket]["model"].toString(), selected);
+            settingsTicket = setting("mode", "plan");
+            QTRY_VERIFY(results.contains(settingsTicket));
+            QCOMPARE(results[settingsTicket]["mode"].toString(), QString("plan"));
+            settingsTicket = setting("mode", "default");
+            QTRY_VERIFY(results.contains(settingsTicket));
+            QCOMPARE(results[settingsTicket]["mode"].toString(), QString("default"));
             QCOMPARE(visibleInputs, 0);
             const auto first = issue(shared, prompt);
             QTRY_VERIFY_WITH_TIMEOUT(results.contains(first), 5000);

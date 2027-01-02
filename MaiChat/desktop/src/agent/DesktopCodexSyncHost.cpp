@@ -373,8 +373,27 @@ void DesktopCodexSyncHost::relayCommand(const QString& id) {
             result["ok"] = true;
             return finish(id,result);
         }
-        // No Codex commands or workspace lookup may target a Google room.
-        if (channel->scope.identity.backendId != "host-codex" || !sync_.connectorCommand_ || pending.friendReceipt)
+        // Keep the room, catalog and receipt on the authenticated owner port.
+        if (op["name"] == "select_model") {
+            const auto choice = QJsonDocument::fromJson(op["argument"].toString().toUtf8()).object();
+            const auto model = choice["model"].toString();
+            const auto effort = choice["reasoningEffort"];
+            for (const auto& item : channel->models) {
+                const auto row = item.toObject();
+                if (model.isEmpty() || row["id"] != model) continue;
+                MaiConversationModelSelect select{model.toStdString(), std::nullopt};
+                if (!effort.isUndefined()) {
+                    if (!effort.isString() || channel->model != model ||
+                        !row["efforts"].toArray().contains(effort)) break;
+                    select.effort = effort.toString().toStdString();
+                }
+                return channel->port->dispatch({channel->scope, id.toStdString(), std::move(select)});
+            }
+            return finish(id, failure(tr("模型或思考强度已变化，请重新打开设置")));
+        }
+        // Google mode changes must never enter the Codex command handler.
+        if ((channel->scope.identity.backendId != "host-codex" && op["name"] != "mode") ||
+            !sync_.connectorCommand_ || pending.friendReceipt)
             return finish(id, failure(tr("当前连接器不可用")));
         QPointer<DesktopCodexSyncHost> guard(this);
         sync_.connectorCommand_(channel->threadId, op["name"].toString(), op["argument"].toString(),
@@ -478,7 +497,12 @@ void DesktopCodexSyncHost::relayEvent(const QString& room, MaiConversationEvent 
         channel->effort = text(model->effort);
         channel->models = modelChoices(*model);
         const auto id = text(model->requestId);
-        if (pending_.value(id).room == room && pending_.value(id).operation["command"] == "select_model")
+        const auto pending = pending_.value(id);
+        if (pending.room == room && pending.operation["command"] == "connector_command" &&
+            pending.operation["name"] == "select_model") {
+            finish(id, {{"ok",true},{"session",room},{"model",channel->model},
+                        {"models",channel->models},{"reasoningEffort",channel->effort},{"wire","responses"}});
+        } else if (pending.room == room && pending.operation["command"] == "select_model")
             finish(id, {{"ok",true}});
         return;
     }
@@ -936,7 +960,7 @@ void DesktopCodexSyncHost::handle(const QJsonObject& envelope, Receipt receipt) 
     } else if (action == "agent_command" && !receipt && !shared_.contains(thread)) {
         const auto name = payload["name"].toString();
         if (!canShare() || original != client || !payload["argument"].isString() ||
-            !QStringList{"status","plan","build","compact","goal"}.contains(name))
+            !QStringList{"status","plan","build","compact","goal","mode"}.contains(name))
             return reject(tr("无效的会话命令"));
         operation = {{"command","agent_command"},{"name",name},{"argument",payload["argument"]}};
     } else if (action == "connector_command" && shared_.contains(thread) && !receipt) {
@@ -1002,7 +1026,8 @@ void DesktopCodexSyncHost::finish(const QString& id, const QJsonObject& result) 
     }
     if (command.key.isEmpty()) return;
     if (command.operation["command"] == "connector_command" &&
-        (command.operation["name"] == "status" || command.operation["name"] == "task_result") &&
+        (command.operation["name"] == "status" || command.operation["name"] == "task_result" ||
+         command.operation["name"] == "mode" || command.operation["name"] == "select_model") &&
         result["ok"].toBool()) {
         // The optional account and quota reads are asynchronous. Authorize
         // again before queuing private output to the original requesting login.

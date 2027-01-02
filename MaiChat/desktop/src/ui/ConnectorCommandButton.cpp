@@ -41,8 +41,13 @@ void ConnectorCommandButton::bind(const QString& identity, Handler handler, QPus
     supported_ = std::move(supported);
     setAccessibleName(supported_.isEmpty() ? tr("Codex 命令") : tr("Agent 命令"));
     setToolTip(accessibleName());
-    setVisible(!identity.isEmpty());
+    setVisible(!identity.isEmpty() && bool(handler_));
     editor_->positionCornerAction();
+}
+
+// IM and Studio share the catalog but lack this settings panel.
+static bool headerSetting(const QString& name) {
+    return name == "model" || name == "models" || name == "plan" || name == "build" || name == "permissions";
 }
 
 void ConnectorCommandButton::menu() {
@@ -53,6 +58,7 @@ void ConnectorCommandButton::menu() {
     MessageContextMenu::applyStyle(popup);
     for (const auto& item : slashCommandDefinitions()) {
         const auto name = item.command.trimmed();
+        if (headerSetting(name.mid(1))) continue;
         if (!supported_.isEmpty() && !supported_.contains(name.mid(1))) continue;
         auto* action = popup.addAction(name + "    " + item.label);
         action->setData(name.mid(1));
@@ -71,8 +77,14 @@ bool ConnectorCommandButton::consume(const QString& text) {
     const auto name = match.captured(1).toLower();
     // Never mistake a pasted filesystem path or arbitrary ordinary prose
     // for a command. Only known command names are intercepted.
-    // Keep typed /permissions as a shortcut to the header. Never send it to the model.
-    bool known = name == "permissions";
+    // Retired commands must not send arguments to a model or change settings.
+    if (headerSetting(name)) {
+        editor_->clear();
+        display(name, tr("请在右上角的「…」中调整会话设置。"));
+        return true;
+    }
+    if (!handler_) return false;
+    bool known = false;
     for (const auto& item : slashCommandDefinitions()) known |= item.command.trimmed() == "/" + name;
     if (!known) return false;
     editor_->clear();
@@ -86,31 +98,26 @@ void ConnectorCommandButton::run(const QString& name, const QString& argument, b
     ++serial_;
     if (!supported_.isEmpty() && !supported_.contains(name))
         return display(name, tr("当前会话不支持此命令。输入 /help 查看可用命令。"));
-    if (!argument.isEmpty() && !QStringList{"model","goal","btw"}.contains(name))
+    if (!argument.isEmpty() && !QStringList{"goal","btw"}.contains(name))
         return display(name, tr("此命令不接受参数"));
     if (name == "help") {
         QStringList lines;
         for (const auto& item : slashCommandDefinitions())
-            if (supported_.isEmpty() || supported_.contains(item.command.trimmed().mid(1)))
+            if (!headerSetting(item.command.trimmed().mid(1)) &&
+                (supported_.isEmpty() || supported_.contains(item.command.trimmed().mid(1))))
                 lines << item.command.trimmed() + "    " + item.label;
-        if (settings_ && (supported_.isEmpty() || supported_.contains("permissions")))
-            lines << tr("操作权限可在右上角的更多菜单中调整。");
+        if (settings_) lines << tr("会话设置请使用右上角的「…」。");
         if (supported_.contains("goal")) lines << tr("/goal 目标文字 | status | pause | resume | clear");
-        if (supported_.isEmpty()) lines << tr("\n/model 模型名 [思考强度]\n/goal 目标文字 | status | pause | resume | clear\n"
+        if (supported_.isEmpty()) lines << tr("\n/goal 目标文字 | status | pause | resume | clear\n"
                     "/btw 子问题\n/clear 清空历史并保留会话 ID 和工作目录");
         return display(name, lines.join("\n\n"));
     }
-    if ((name == "model" && argument.isEmpty() && settings_) || name == "permissions") {
-        if (!settings_ || !settings_->isEnabled()) return display(name, tr("请在所属电脑的空闲会话中调整设置"));
-        settings_->click();
-        return;
-    }
     QString arg = argument;
-    if ((fromMenu && (name == "goal" || name == "model")) || (name == "btw" && arg.isEmpty())) {
+    if ((fromMenu && name == "goal") || (name == "btw" && arg.isEmpty())) {
         AppTextInputDialog::Options options;
         options.title = "/" + name;
         options.placeholder = name == "goal" ? tr("目标文字、pause、resume、clear，留空查看目标") :
-                              name == "model" ? tr("模型名 [思考强度]，留空查看列表") : tr("输入子问题");
+                              tr("输入子问题");
         bool accepted = false;
         arg = AppTextInputDialog::getText(this, options, &accepted).trimmed();
         if (!guard || !accepted || scope != identity_ || !isVisible() || (name == "btw" && arg.isEmpty())) return;

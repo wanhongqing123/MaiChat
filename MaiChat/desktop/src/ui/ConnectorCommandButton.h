@@ -17,6 +17,11 @@ public:
     explicit ConnectorCommandButton(ComposerTextEdit* editor, MarkdownView* timeline);
     void bind(const QString& identity, Handler handler, QPushButton* settings = nullptr, QStringList supported = {});
     bool consume(const QString& text);
+    // Internal settings requests share the room binding, never the text parser.
+    void workMode(const QString& value, Reply reply) {
+        if (handler_ && !identity_.isEmpty()) handler_("mode", value, std::move(reply));
+        else reply({});
+    }
     std::function<void()> beforeDisplay;
 
 private:

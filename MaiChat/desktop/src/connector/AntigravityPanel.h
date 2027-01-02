@@ -35,6 +35,11 @@ public:
     QString room(const QString& key) const { return rooms_.value(key); }
     bool sharing(const QString& key) const { return rooms_.contains(key); }
     void setSharing(const QString& key, bool enabled);
+    void sharedMode(const QString& key, const QString& value, std::function<void(QJsonObject)> reply) {
+        auto session = sessions_.value(key);
+        if (!session || !sharing(key)) return reply({{"ok",false},{"error",tr("会话已停止共享")}});
+        session->sharedMode(value, std::move(reply));
+    }
     void select(const QString& key);
     void rename(const QString& key);
     void forget(const QString& key);

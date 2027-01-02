@@ -313,6 +313,20 @@ bool AntigravitySession::select(Setting& option, const QString& value, const std
     return true;
 }
 
+void AntigravitySession::sharedMode(const QString& value, std::function<void(QJsonObject)> reply) {
+    if (!ready_ || reloading_ || mode_.choices.isEmpty())
+        return reply({{"ok",false},{"error",tr("当前会话无法切换工作模式")}});
+    if (value.isEmpty()) {
+        QJsonArray choices;
+        for (const auto& [id, label] : mode_.choices)
+            choices.append(QJsonObject{{"id",id},{"title",label}});
+        return reply({{"ok",true},{"mode",mode_.current},{"modes",choices}});
+    }
+    if (!select(mode_, value, {}))
+        return reply({{"ok",false},{"error",tr("工作模式不可用，请检查会话状态")}});
+    modeReply_ = std::move(reply);
+}
+
 void AntigravitySession::selectMode(const QString& value) {
     if (!reloading_ && !select(mode_, value, {}) && modeRejected) modeRejected();
 }
@@ -334,6 +348,11 @@ void AntigravitySession::settingsResult(const QJsonObject& result, bool success)
     if (!success && !mode)
         publish(MaiConversationFailure{requestId,"config_rejected",tr("Google 未确认模型设置。").toStdString()});
     publishSettings(success ? requestId : std::string{});
+    if (mode && modeReply_) {
+        auto reply = std::exchange(modeReply_, {});
+        if (success) return sharedMode({}, std::move(reply));
+        return reply({{"ok",false},{"error",tr("Google 未确认工作模式")}});
+    }
     if (!success && mode && modeRejected) modeRejected();
 }
 

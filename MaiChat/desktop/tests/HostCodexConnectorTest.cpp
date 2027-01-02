@@ -694,7 +694,11 @@ class HostCodexConnectorTest final : public QObject {
         run("models", {}, true, "fixture");
         run("model", "unknown", false, {});
         run("model", "fixture", true, "fixture");
-        run("plan", {}, true, "Plan");
+        run("mode", "plan", true, "Plan");
+        QJsonObject mode;
+        source->runCommand("mode", {}, [&](QJsonObject r) { mode = r; });
+        QTRY_COMPARE(mode["mode"].toString(), QString("plan"));
+        run("mode", "invalid", false, {});
         run("status", {}, true, "**Collaboration mode:** Plan");
         run("build", {}, true, "Build");
         run("goal", "review changes", true, "review changes");

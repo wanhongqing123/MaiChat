@@ -12,6 +12,7 @@
 #include "ui/ConversationProtocolPresentation.h"
 #include "ui/ComposerTextEdit.h"
 #include "ui/ComposerDictation.h"
+#include "ui/WorkModePicker.h"
 #include "ui/ConversationImageInput.h"
 #include "ui/ConversationTaskSource.h"
 #include "agent/AgentTaskButton.h"
@@ -303,6 +304,7 @@ struct ConversationSourceView::State {
     Attachments attachments;
     ConnectorCommandButton* commands = nullptr;
     ComposerDictation dictation;
+    WorkModePicker workMode;
     ConnectorCommandButton::Handler agentCommands;
     DraftAttachmentStrip* attachmentStrip = nullptr;
     std::function<bool(const QString&)> canSendImages;
@@ -558,6 +560,15 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
     });
     connect(state_->more, &QPushButton::clicked, this, [this] {
         if (state_->panel->isVisible()) { state_->panel->hide(); return; }
+        const auto& backend = state_->scope.identity.backendId;
+        if (state_->source && !state_->draftMode &&
+            (backend == "host-codex" || (backend == "codex" && state_->agentCommands))) {
+            state_->workMode.read(state_->commands, state_->mode, state_->modeValue, state_->modeOptions,
+                state_->panel, [this](QString error) {
+                    if (!error.isEmpty()) inputNotice(error);
+                    refreshComposer();
+                });
+        }
         state_->providerOptions->hide();
         browseProvider(state_->activeProvider);
         refreshComposer();
@@ -779,9 +790,7 @@ void ConversationSourceView::setConnectorOptions(ConnectorSetting kind, const QS
     value->setText(current);
     field->setVisible(!choices.isEmpty());
     for (const auto& [id, name] : choices) {
-        const auto label = id == "default" ? tr("默认") : id == "plan" ? tr("计划") :
-                           id == "auto" ? tr("自动") :
-                           id == "acceptEdits" || id == "accept_edits" || id == "accept-edits" ? tr("接受修改") : name;
+        const auto label = WorkModePicker::labelFor(id, name);
         if (id == current) value->setText(label);
         auto* option = new QPushButton(label, options);
         option->setObjectName((permission ? "conversationConnectorPermissionOption-" : "conversationModeOption-") + id);
@@ -846,7 +855,8 @@ void ConversationSourceView::refreshComposer() {
     state_->effort->setEnabled(models && state_->providerValue->text() == state_->activeProvider &&
                                state_->effortOptions->layout()->count() > 0);
     const bool native = idle && state_->approvalRows.isEmpty() && !answering;
-    state_->mode->setEnabled(native && !state_->mode->isHidden());
+    state_->mode->setEnabled(native && !state_->mode->isHidden() &&
+        (state_->scope.identity.backendId == "host-antigravity" || state_->workMode.available()));
     state_->connectorPermission->setEnabled(native && !state_->connectorPermission->isHidden());
     if (!state_->mode->isEnabled()) state_->modeOptions->hide();
     if (!state_->connectorPermission->isEnabled()) state_->connectorPermissionOptions->hide();
@@ -1221,6 +1231,7 @@ void ConversationSourceView::detachSource() {
 }
 void ConversationSourceView::closeBinding() {
     state_->dictation.reset();
+    state_->workMode.reset();
     clearInputPreview();
     for (const auto& keys : std::as_const(state_->receivedPreviews)) removePreviewRows(keys);
     removePreviewRows(state_->failedPreviewKeys);
@@ -1418,14 +1429,14 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
     state_->source = std::move(source);
     const auto& selected = state_->scope.identity;
     if (selected.backendId == "codex" && !selected.accountId.empty()) {
-        QStringList supported{"status","models","model","help"};
-        if (state_->source && state_->agentCommands) supported << "plan" << "build" << "goal" << "compact";
-        if (state_->source) supported << "interrupt" << "permissions" << "clear";
+        QStringList supported{"status","help"};
+        if (state_->source && state_->agentCommands) supported << "goal" << "compact";
+        if (state_->source) supported << "interrupt" << "clear";
         state_->commands->bind(selected.conversationId.empty() ? "draft" : text(selected.conversationId),
             [this](QString command, QString arg, ConnectorCommandButton::Reply reply) {
                 const auto ok = [reply](QString result) { reply({{"ok",true},{"text",result}}); };
                 if (state_->source && state_->agentCommands &&
-                    (command == "status" || command == "plan" || command == "build" || command == "goal" || command == "compact"))
+                    (command == "status" || command == "mode" || command == "goal" || command == "compact"))
                     return state_->agentCommands(command, arg, std::move(reply));
                 if (command == "status") {
                     // Drafts have no live session_control receipt. Do not infer settings
@@ -1441,33 +1452,6 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
                     if (state_->running) status.activity = "Running";
                     return ok(status.markdown());
                 }
-                if (command == "models") {
-                    // The full catalog also offers providers that require a new
-                    // thread. List only the selected provider's session choices.
-                    QStringList models;
-                    for (const auto& choice : state_->modelState.choices) {
-                        if (choice.id.empty()) continue;
-                        const bool sameProvider = !state_->activeProvider.isEmpty() &&
-                                                  text(choice.providerTitle) == state_->activeProvider;
-                        if (sameProvider || choice.id == state_->modelState.modelId)
-                            models << "- " + text(choice.id);
-                    }
-                    return ok(models.isEmpty() ? tr("暂无模型列表") : models.join('\n'));
-                }
-                if (command == "model") {
-                    const auto args = arg.simplified().split(' ',Qt::SkipEmptyParts);
-                    for (const auto& model : state_->modelState.choices) {
-                        if (args.isEmpty() || args.size() > 2 || text(model.id) != args.first()) continue;
-                        if (args.size() == 2 && std::find(model.efforts.begin(),model.efforts.end(),args.last().toStdString()) == model.efforts.end()) break;
-                        if (state_->draftMode || state_->running || !state_->pendingModel.empty()) break;
-                        MaiConversationModelSelect change{model.id, std::nullopt};
-                        if (args.size() == 2) change.effort = args.last().toStdString();
-                        state_->pendingModel = dispatch(std::move(change));
-                        refreshComposer();
-                        return ok(tr("已请求切换模型，生效后显示在会话顶部。"));
-                    }
-                    return reply({{"error",tr("请在空闲会话使用 /model 选择可用模型和思考强度")}});
-                }
                 if (command == "interrupt" && state_->stop->isEnabled() && state_->running) {
                     state_->stop->click();
                     return ok(tr("已请求中断当前任务"));
@@ -1478,6 +1462,10 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
                 }
                 reply({{"error",tr("当前会话无法执行此命令")}});
             },state_->more,supported);
+    } else if (selected.backendId == "host-antigravity") {
+        // Google has header settings but no slash menu. Intercept only the
+        // retired shortcuts, keeping their arguments out of the prompt.
+        state_->commands->bind(text(selected.conversationId), {}, state_->more);
     }
     const auto draft = state_->drafts[{selected.backendId, selected.accountId, selected.conversationId}];
     state_->editor->setPlainText(draft.text);

@@ -30,8 +30,8 @@ public:
     QString permission() const { return permission_; }
     bool selectPermission(const QString& value);
     std::function<void()> settingsReset;
-    // ACP modes include planning and are not Codex sandbox policies. Only
-    // the local session owner can pick one of the modes offered by the CLI.
+    // Only advertised ACP modes can be shared. Launch permissions stay local.
+    void sharedMode(const QString& value, std::function<void(QJsonObject)> reply);
     using Choices = QList<QPair<QString, QString>>;
     std::function<void(const QString&, const Choices&)> modesChanged;
     std::function<void()> modeRejected;
@@ -62,6 +62,7 @@ private:
     void begin();
     void launch();
     void restoreSettings();
+    std::function<void(QJsonObject)> modeReply_;
     QString permission_ = "inherit", requestedPermission_ = "inherit";
     bool canReload_ = false, retiring_ = false, reloading_ = false;
     QString restoreModel_, restoreEffort_, restoreMode_;

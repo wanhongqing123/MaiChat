@@ -5,6 +5,7 @@ add_library(maichat_conversation_presentation STATIC
   src/ui/ConnectorCommandButton.cpp
   src/ui/ConnectorCommandButton.h
   src/ui/SlashCommandDefinitions.h
+  src/ui/WorkModePicker.h
   src/ui/CreatorSurface.h
   src/ui/CreatorSurface.cpp
   src/ui/ComposerResizeSplitter.h

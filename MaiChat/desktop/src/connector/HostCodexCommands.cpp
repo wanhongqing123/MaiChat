@@ -54,6 +54,13 @@ void HostCodexSource::runCommand(const QString& name, const QString& argument, C
                 runCommand(name, arg, reply, audience);
             });
     };
+    if (name == "mode") {
+        if (!resumed_) return resumeCommand();
+        if (arg.isEmpty())
+            return reply({{"ok",true},{"mode",collaborationMode_.isEmpty() ? QStringLiteral("default") : collaborationMode_}});
+        if (arg != "plan" && arg != "default") return reply(failed(tr("未知工作模式")));
+        return runCommand(arg == "plan" ? "plan" : "build", {}, std::move(reply), audience);
+    }
     if (name == "status") {
         if (!resumed_ && audience == Audience::Owner) return resumeCommand();
         CodexStatus status;
@@ -189,7 +196,7 @@ void HostCodexSource::runCommand(const QString& name, const QString& argument, C
         return rpc("thread/settings/update", params, [this, mode, reply](auto, bool ok) {
             if (!ok) return reply(failed(tr("宿主未接受模式变更")));
             collaborationMode_ = mode;
-            reply(success(mode == "plan" ? tr("已切换到 Plan") : tr("已切换到 Build")));
+            reply({{"ok",true},{"mode",mode},{"text",mode == "plan" ? tr("已切换到 Plan") : tr("已切换到 Build")}});
         });
     }
     if (name == "model") {
