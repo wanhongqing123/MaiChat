@@ -985,6 +985,12 @@ test('chat command history binds to a real input and only the original live gran
   assert.equal(rows[1].kind,'tool');
   assert.ok(!rows[1].text.includes('not-a-detail'));
   assert.deepEqual(rows[1].detail,{ok:true,...query,...detail});
+  // Bulk startup receives the same public tool metadata. Its authenticated
+  // detail stays available on demand, without copying output into every page.
+  const batch=(await api(phone,'history',{chat_version:1,history_batch:1})).body;
+  assert.equal(batch.rows[1].text,rows[1].text);
+  assert.equal(batch.rows[1].detail,undefined);
+  assert.ok(!JSON.stringify(batch).includes('echo test'));
   assert.equal((await api(phone,'detail',query)).body.output,'test');
   advance(3600001);
   const fresh=await login();
