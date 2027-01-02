@@ -18,5 +18,5 @@
 ## 构建和跨端复测
 
 - iOS 7.1.4（413）Release 真机包签名、APNs 预检通过，主程序 SHA-256 为 `a78bed6b9846b07e1aab8c71d326a0c2bf944f482ba512bc3d901632d40505a4`。设备离线，未安装。Xcode 模拟器构建使用本项目的 16.0 部署目标覆盖旧 Pod 默认值。回环用例 DesktopLoginUITests/testStudioPublicRepliesAndRevoke 两轮通过。
-- Mac 主程序 SHA-256 为 `00732c3a61c946f0d0b9fbd0f7b27bab7fa0fbc4f32c9d0eb7bf1d0cce5917d7`。Windows 协作者报告整编、137 件对比、两处启动及三档历史用例通过。额外草稿测试 Windows 在 150% 时有一次磁盘内容未及时清空，Mac Cocoa 1.5 倍独立重复 3 次均通过。未据此判定 Windows 失败原因。
+- Mac 主程序 SHA-256 为 `00732c3a61c946f0d0b9fbd0f7b27bab7fa0fbc4f32c9d0eb7bf1d0cce5917d7`。Windows 协作者报告整编、137 件对比、两处启动及三档历史用例通过。额外草稿测试 Windows 在 150% 时有一次磁盘内容未及时清空，Mac Cocoa 1.5 倍独立重复 3 次均通过。Windows 隔离复测 3/3，完整三档各 11/11，无跳过。保留初次失败记录，未复现根因。
 - Android 旧版通过按账号顺序读页，JNI 响应上限为 1 MiB，历史在独立工作线程解码。协作者报告两 ABI 编译通过，在本地 HTTP 对 identity、gzip 分别验证 28 次。设备自带的构建未启用 libcurl zlib 时沿用 identity。
