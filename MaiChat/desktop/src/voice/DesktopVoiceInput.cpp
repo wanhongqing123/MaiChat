@@ -209,9 +209,14 @@ void DesktopVoiceInput::updateMetrics() {
 
 bool DesktopVoiceInput::eventFilter(QObject* object, QEvent* event) {
     if (object == editor_) {
-        if (event->type() == QEvent::Resize) updateMetrics();
+        if (event->type() == QEvent::Resize || event->type() == QEvent::Show) updateMetrics();
         if (active() && (event->type() == QEvent::Hide ||
             (event->type() == QEvent::EnabledChange && !editor_->isEnabled()))) cancel();
+    }
+    // Connector editors handle Return themselves, even in read-only mode.
+    if (active() && object == editor_ && event->type() == QEvent::KeyPress) {
+        const auto key = static_cast<QKeyEvent*>(event)->key();
+        if (key == Qt::Key_Return || key == Qt::Key_Enter) return true;
     }
     if (active() && event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape &&
         (object == editor_->window() || editor_->window()->isAncestorOf(qobject_cast<QWidget*>(object)))) {
@@ -219,6 +224,16 @@ bool DesktopVoiceInput::eventFilter(QObject* object, QEvent* event) {
         return true;
     }
     return false;
+}
+
+void DesktopVoiceInput::setDictationTarget(const QString& key, QPushButton* stop) {
+    if (actions_.send || key == dictationTarget_) return;
+    cancel();
+    dictationTarget_ = key;
+    // Stop occupies this slot during execution on some backends. Restore
+    // it when dictation is unavailable, including on a changed session.
+    mic_->setVisible(!key.isEmpty());
+    editor_->setSecondaryLeadingAction(key.isEmpty() ? stop : mic_);
 }
 
 void DesktopVoiceInput::refresh() {
@@ -232,7 +247,7 @@ bool DesktopVoiceInput::valid() const {
 void DesktopVoiceInput::setPhase(Phase phase) {
     phase_ = phase;
     const bool idle = phase == Phase::Idle;
-    command_->setVisible(idle);
+    command_->setVisible(idle && !commandWasHidden_);
     mic_->setVisible(idle);
     send_->setVisible(idle);
     setVisible(!idle);
@@ -240,7 +255,7 @@ void DesktopVoiceInput::setPhase(Phase phase) {
     raise();
     const bool blocked = phase == Phase::Encoding || phase == Phase::Recognizing;
     text_->setVisible(!blocked);
-    voice_->setVisible(!blocked);
+    voice_->setVisible(!blocked && bool(actions_.send));
     text_->setText(phase == Phase::Retry ? tr("重试") : tr("转文字"));
     text_->setEnabled(phase != Phase::Starting);
     voice_->setEnabled(phase != Phase::Starting);
@@ -252,7 +267,9 @@ void DesktopVoiceInput::setPhase(Phase phase) {
 }
 
 void DesktopVoiceInput::begin() {
-    if (active() || !editor_->isEnabled() || !editor_->isVisible()) return;
+    if (active() || !editor_->isEnabled() || !editor_->isVisible() || editor_->isReadOnly()) return;
+    if (!actions_.send && dictationTarget_.isEmpty()) return;
+    commandWasHidden_ = command_->isHidden();
     scope_ = actions_.scope();
     if (scope_.isEmpty()) return;
     cancelled_ = std::make_shared<std::atomic_bool>(false);
@@ -351,7 +368,7 @@ void DesktopVoiceInput::cancel() {
 }
 
 void DesktopVoiceInput::finish(bool asText) {
-    if (!valid()) return cancel();
+    if (!valid() || (!asText && !actions_.send)) return cancel();
     if (phase_ != Phase::Recording && phase_ != Phase::Retry && phase_ != Phase::Ready) return;
     stopCapture();
     if (pcm_.size() < DesktopVoiceAudio::minimumBytes) {

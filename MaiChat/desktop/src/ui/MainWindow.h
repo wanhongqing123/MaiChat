@@ -1,11 +1,12 @@
 // 文件作用：桌面端共用界面；MainWindow 负责窗口呈现、输入处理和状态反馈，本文件给出其声明。
-// 类型关系：MainWindow final : public QMainWindow, public ImagePreviewHost；审阅时可据此追踪父类、接口或回调契约。
+// 类型关系：MainWindow final : public QMainWindow, public ImagePreviewHost, public ComposerDictationHost；审阅时可据此追踪父类、接口或回调契约。
 // 对外边界：本文件给出 MainWindow 的类型和函数声明；参数、返回值和对象生命周期以此为准。
 // 直接依赖：app/RemoteIMApplication.h、diagnostics/RemoteDiagnosticsController.h、model/MessageNotification.h、
 // remote/RemoteDesktopController.h；实现与这些接口协作。
 #pragma once
 
 #include "ui/ClickableImageLabel.h"
+#include "ui/ComposerDictation.h"
 #include "ui/ConversationMessageView.h"
 #include "MaiCodexCredentialBridge.h"
 
@@ -82,7 +83,7 @@ struct MaiCloudVod;
 
 class ConversationHistoryTrigger;
 
-class MainWindow final : public QMainWindow, public ImagePreviewHost {
+class MainWindow final : public QMainWindow, public ImagePreviewHost, public ComposerDictationHost {
 public:
     using FriendQrCompletion = std::function<void(const QString&, const QByteArray&, const QString&)>;
     explicit MainWindow(RemoteIMApplication& app, QWidget* parent = nullptr);
@@ -636,6 +637,8 @@ private:
     QPushButton* commandButton_ = nullptr;
     DesktopVoiceInput* voiceInput_ = nullptr;
     DesktopSpeech::Recognize recognizeSpeech_;
+    DesktopSpeech::Recognize speechRecognizer();
+    ComposerDictationHost::Update installDictation(ComposerTextEdit*, QPushButton*, QPushButton*, QPushButton*) override;
     QMenu* commandMenu_ = nullptr;
     // 「保存到本地」上次使用的目录：同一会话内多次保存不必每次从下载目录重新翻。
     QString lastAttachmentSaveDir_;

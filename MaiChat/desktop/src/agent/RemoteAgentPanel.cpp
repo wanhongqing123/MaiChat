@@ -69,6 +69,7 @@
 #include "agent/AgentToolDetailRow.h"
 #include "markdown/MarkdownView.h"
 #include "ui/ComposerTextEdit.h"
+#include "ui/ComposerDictation.h"
 #include "ui/ConnectorCommandButton.h"
 #include "ui/ConversationActivityLine.h"
 #include "ui/CreatorSurface.h"
@@ -504,6 +505,7 @@ struct RemoteAgentPanel::Runtime {
     bool restoringDraft = false;
     bool storageUsable = true;
     ConnectorCommandButton* commands = nullptr;
+    ComposerDictation dictation;
     struct CommandRead {
         QString owner;
         ConnectorCommandButton::Reply reply;
@@ -980,6 +982,7 @@ RemoteAgentPanel::~RemoteAgentPanel() {
 
 void RemoteAgentPanel::setCommandHandler(CommandHandler handler) {
     const bool validatedAccount = runtime_->bindingsValidatedRevision == runtime_->replyScopeRevision;
+    runtime_->dictation.reset();
     ++runtime_->replyScopeRevision;
     runtime_->draftQuotes.clear();
     clearReply();
@@ -1011,6 +1014,7 @@ void RemoteAgentPanel::setToolDetailScope(const QString& accountId, quint64 gene
     if (runtime_->detailAccount == accountId && runtime_->detailAccountGeneration == generation) return;
     runtime_->historyTrigger->reset();
     ++runtime_->historyScrollRevision;
+    runtime_->dictation.reset();
     ++runtime_->replyScopeRevision;
     runtime_->draftQuotes.clear();
     clearReply();
@@ -1888,6 +1892,7 @@ void RemoteAgentPanel::bindSession(const QJsonObject& remote, bool cleared) {
     if (previous != next || !remote.value(QStringLiteral("online")).toBool()) invalidateSessionTasks();
     if (previous != next || cleared) {
         runtime_->historyTrigger->reset();
+        runtime_->dictation.reset();
         ++runtime_->replyScopeRevision;
         if (!previous.isEmpty() && previous != next && !runtime_->quoteMessageId.isEmpty())
             runtime_->draftQuotes.insert(previous, {runtime_->quoteMessageId, runtime_->quotePreview});
@@ -4165,6 +4170,10 @@ void RemoteAgentPanel::updateControls() {
     }
     runtime_->send->setEnabled(online && (cornerStop || hasText || !runtime_->attachments.isEmpty()));
     runtime_->commands->setEnabled(online);
+    const bool dictate = connector && online && !answering && !runtime_->session["busy"].toBool() &&
+                        !runtime_->stop->isEnabled() && runtime_->permissionRows.isEmpty();
+    runtime_->dictation.update(runtime_->editor, runtime_->commands, runtime_->send, runtime_->stop,
+                               dictate ? sessionKey(runtime_->session) : QString());
     runtime_->editor->positionCornerAction();
     bool recovery = false;
     runtime_->pendingCommand = false;

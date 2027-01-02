@@ -9,6 +9,7 @@ add_library(maichat_conversation_presentation STATIC
   src/ui/CreatorSurface.cpp
   src/ui/ComposerResizeSplitter.h
   src/ui/ComposerResizeSplitter.cpp
+  src/ui/ComposerDictation.h
   src/ui/ComposerTextEdit.h
   src/ui/ComposerTextEdit.cpp
   src/ui/ConversationToolPresentation.h

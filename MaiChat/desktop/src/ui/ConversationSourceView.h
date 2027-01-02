@@ -34,9 +34,11 @@ public:
                             std::function<QString(const std::string&)> imagePath = {});
     void setAgentCommands(ConnectorCommandButton::Handler handler);
     void enableConnectorCommands(ConnectorCommandButton::Handler handler);
-    // Native modes are independent of the built-in agent's permission presets.
-    void setConnectorModes(const QString& current, const QList<QPair<QString, QString>>& choices,
-                           std::function<void(const QString&)> select);
+    // Local connector settings do not imply support for the shared Codex policy commands.
+    enum class ConnectorSetting { Mode, Permission };
+    void setConnectorOptions(ConnectorSetting kind, const QString& current,
+                             const QList<QPair<QString, QString>>& choices,
+                             std::function<void(const QString&)> select);
     // The picker and local URL drops share the same composer-specific policy.
     void appendFiles(const QStringList& paths);
     // Only the local owner can offer new threads on another provider or

@@ -24,7 +24,12 @@ public:
     bool toolsAttached() const { return attached_; }
     QString workspace() const { return workspace_; }
     QString currentTurn() const { return QString::fromStdString(turn_); }
-    bool busy() const { return prompt_ != 0 || setting_ != 0; }
+    bool busy() const { return prompt_ != 0 || setting_ != 0 || reloading_; }
+    // Explicit local launch overrides expire when the conversation closes.
+    bool canReload() const { return canReload_; }
+    QString permission() const { return permission_; }
+    bool selectPermission(const QString& value);
+    std::function<void()> settingsReset;
     // ACP modes include planning and are not Codex sandbox policies. Only
     // the local session owner can pick one of the modes offered by the CLI.
     using Choices = QList<QPair<QString, QString>>;
@@ -35,7 +40,7 @@ public:
         if (!pending_.isEmpty() || !decisions_.isEmpty()) return ConnectorStatus::Approval;
         return busy() ? ConnectorStatus::Running : outcome_;
     }
-    bool connected() const { return ready_; }
+    bool connected() const { return ready_ || reloading_; }
     QString id() const { return session_; }
     std::function<void()> loginRequired, opened, changed;
     std::function<void(QString)> failed;
@@ -55,6 +60,12 @@ private:
     void update(const QJsonObject&);
     void question(const QJsonObject&);
     void begin();
+    void launch();
+    void restoreSettings();
+    QString permission_ = "inherit", requestedPermission_ = "inherit";
+    bool canReload_ = false, retiring_ = false, reloading_ = false;
+    QString restoreModel_, restoreEffort_, restoreMode_;
+    int restoreStep_ = 0;
     struct Setting {
         QString id, current;
         Choices choices;

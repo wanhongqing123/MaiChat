@@ -18,6 +18,7 @@ class DesktopVoiceInput final : public QWidget {
 public:
     struct Actions {
         std::function<QString()> scope;
+        // Omit send for dictation-only targets that accept text, not audio.
         std::function<QString(const QString&, int)> send;
         DesktopSpeech::Recognize recognize;
         std::function<void(const QString&)> notice;
@@ -29,6 +30,7 @@ public:
     void cancel();
     bool active() const { return bool(cancelled_); }
     void refresh();
+    void setDictationTarget(const QString& key, QPushButton* stop);
     void updateMetrics();
 
 protected:
@@ -53,7 +55,8 @@ private:
     Phase phase_ = Phase::Idle;
     std::shared_ptr<DesktopRecording> recording_;
     DesktopSpeech::Cancel cancelled_;
-    QString scope_;
+    QString scope_, dictationTarget_;
+    bool commandWasHidden_ = false;
     QTextCursor cursor_;
     QByteArray pcm_;
     int received_ = 0;

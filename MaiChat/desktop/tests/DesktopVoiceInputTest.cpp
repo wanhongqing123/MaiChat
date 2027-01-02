@@ -107,6 +107,58 @@ private slots:
         QCOMPARE(editor.toPlainText(), "A中B");
     }
 
+    void connectorDictation() {
+        ComposerTextEdit editor;
+        QPushButton command(&editor), send(&editor), stop(&editor);
+        command.setFixedSize(36,36);
+        editor.setLeadingAction(&command);
+        editor.setCornerAction(&send);
+        stop.hide();
+        DesktopSpeech::Reply reply;
+        DesktopVoiceInput::Actions actions;
+        actions.scope = [] { return QString("owner"); };
+        actions.microphone = [] { return std::make_unique<SyntheticInput>(); };
+        actions.recognize = [&](QByteArray, DesktopSpeech::Cancel, DesktopSpeech::Reply cb) { reply = std::move(cb); };
+        actions.notice = [](QString) { QFAIL("Unexpected voice error"); };
+        DesktopVoiceInput bar(&editor,&command,&send,actions);
+        bar.setDictationTarget("local", &stop);
+        editor.resize(500,150);
+        editor.setPlainText("AB");
+        auto cursor = editor.textCursor();
+        cursor.setPosition(1);
+        editor.setTextCursor(cursor);
+        editor.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&editor));
+        auto* mic = editor.findChild<QPushButton*>("voiceInputButton");
+        auto* text = bar.findChild<QPushButton*>("voiceToText");
+        QVERIFY(mic && text && mic->isVisible());
+        QCOMPARE(mic->geometry().center().y(), command.geometry().center().y());
+        mic->click();
+        QTRY_VERIFY(text->isEnabled() && text->isVisible());
+        QVERIFY(!bar.findChild<QPushButton*>("voiceSend")->isVisible());
+        QVERIFY(!send.isVisible() && !command.isVisible());
+        const auto dir = qEnvironmentVariable("MAICHAT_VOICE_SHOT");
+        if (!dir.isEmpty()) QVERIFY(editor.grab().save(dir + "/connector-record.png"));
+        text->click();
+        QVERIFY(reply);
+        reply("中", {});
+        QCOMPARE(editor.toPlainText(), QString("A中B"));
+        QVERIFY(mic->isVisible() && send.isVisible());
+        command.hide(); // Google has no slash command button.
+        mic->click();
+        QTRY_VERIFY(text->isEnabled());
+        text->click();
+        bar.setDictationTarget("remote", &stop);
+        reply("late", {});
+        QCOMPARE(editor.toPlainText(), QString("A中B"));
+        QVERIFY(!bar.active() && !command.isVisible());
+        mic->click();
+        QTest::keyClick(&editor, Qt::Key_Escape);
+        QVERIFY(!bar.active() && !editor.isReadOnly());
+        bar.setDictationTarget({}, &stop);
+        QVERIFY(!mic->isVisible());
+    }
+
     void longSpeech() {
         const auto token = std::make_shared<std::atomic_bool>(false);
         const QByteArray pcm(61 * DesktopVoiceAudio::bytesPerSecond, 0);

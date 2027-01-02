@@ -21,9 +21,17 @@ AntigravitySession::AntigravitySession() {
     connect(&timeout_, &QTimer::timeout, this, [this] { fail(tr("Google 连接超时，请重试。")); });
     connect(&process_, &QProcess::readyReadStandardOutput, this, &AntigravitySession::receive);
     connect(&process_, &QProcess::errorOccurred, this, [this](auto) {
-        fail(tr("无法运行 Antigravity CLI，请检查安装版本。"));
+        if (!retiring_) fail(tr("无法运行 Antigravity CLI，请检查安装版本。"));
     });
     connect(&process_, &QProcess::finished, this, [this] {
+        if (retiring_) {
+            retiring_ = false;
+            process_.readAllStandardOutput();
+            buffer_.clear();
+            // Leave QProcess::finished before starting the replacement worker.
+            QTimer::singleShot(0, this, &AntigravitySession::launch);
+            return;
+        }
         receive();
         fail(tr("Antigravity 已退出，请重新连接。"));
     });
@@ -45,13 +53,71 @@ AntigravitySession::~AntigravitySession() {
 void AntigravitySession::start(const QString& program, const QString& workspace, const QString& resumeId) {
     workspace_ = workspace;
     session_ = resumeId;
+    process_.setProgram(program);
     process_.setWorkingDirectory(workspace);
     connect(&process_, &QProcess::started, this, [this] {
         init_ = request("initialize", {{"protocolVersion", 1}, {"clientCapabilities", QJsonObject{}},
                                        {"clientInfo", QJsonObject{{"name","maichat"},{"version","1"}}}});
     });
+    launch();
+}
+
+void AntigravitySession::launch() {
+    if (stopped_) return;
+    QStringList args{"acp", "--process-per-session"};
+    if (requestedPermission_ == "turbo") args.append("--dangerously-skip-permissions");
+    if (requestedPermission_ == "sandbox") args.append("--sandbox");
+    process_.setArguments(args);
     timeout_.start(30000);
-    process_.start(program, {"acp", "--process-per-session"});
+    process_.start();
+}
+
+bool AntigravitySession::selectPermission(const QString& value) {
+    if (!ready_ || !canReload_ || stopped_ || busy() || !pending_.isEmpty() || !decisions_.isEmpty() ||
+        value == permission_ || (value != "inherit" && value != "sandbox" && value != "turbo")) return false;
+    // ACP exposes these as startup flags. Retire only this idle worker, retaining
+    // its session ID, event stream, draft, history and existing local grants.
+    requestedPermission_ = value;
+    restoreStep_ = 0;
+    restoreModel_ = model_.current;
+    restoreEffort_ = effort_.current;
+    restoreMode_ = mode_.current;
+    model_ = effort_ = mode_ = {};
+    ready_ = false;
+    reloading_ = retiring_ = true;
+    if (mcp_) mcp_->detach(this);
+    attached_ = false;
+    publish(capabilities());
+    if (changed) changed();
+    process_.closeWriteChannel();
+    QTimer::singleShot(1000, this, [this, generation = serial_] {
+        if (retiring_ && generation == serial_) process_.kill();
+    });
+    return true;
+}
+
+void AntigravitySession::restoreSettings() {
+    // A load can reset CLI options. Restore only advertised choices, in order,
+    // since the available effort levels depend on the selected model.
+    if (restoreStep_ == 0) {
+        ++restoreStep_;
+        if (model_.current != restoreModel_ && select(model_, restoreModel_, {})) return;
+    }
+    if (restoreStep_ == 1) {
+        ++restoreStep_;
+        if (model_.current == restoreModel_ && effort_.current != restoreEffort_ &&
+            select(effort_, restoreEffort_, {})) return;
+    }
+    if (restoreStep_ == 2) {
+        ++restoreStep_;
+        if (mode_.current != restoreMode_ && select(mode_, restoreMode_, {})) return;
+    }
+    reloading_ = false;
+    publishSettings();
+    if (changed) changed();
+    if (settingsReset && ((!restoreModel_.isEmpty() && model_.current != restoreModel_) ||
+        (!restoreMode_.isEmpty() && mode_.current != restoreMode_) ||
+        (!restoreEffort_.isEmpty() && effort_.current != restoreEffort_))) settingsReset();
 }
 
 void AntigravitySession::login() {
@@ -89,6 +155,7 @@ int AntigravitySession::request(const QString& method, QJsonObject params) {
 }
 
 void AntigravitySession::receive() {
+    if (retiring_) { process_.readAllStandardOutput(); return; }
     buffer_.append(process_.readAllStandardOutput());
     // ACP frames may straddle reads, including inside a UTF-8 character.
     constexpr int limit = 16 * 1024 * 1024;
@@ -128,7 +195,8 @@ void AntigravitySession::handle(const QJsonObject& frame) {
         if (!result["agentCapabilities"].toObject()["mcpCapabilities"].toObject()["http"].toBool()) mcp_.clear();
         for (const auto& auth : result["authMethods"].toArray())
             if (auth.toObject()["id"] == "oauth-personal") loginAvailable_ = true;
-        if (!session_.isEmpty() && !result["agentCapabilities"].toObject()["loadSession"].toBool())
+        canReload_ = result["agentCapabilities"].toObject()["loadSession"].toBool();
+        if (!session_.isEmpty() && !canReload_)
             return fail(tr("此版本无法恢复会话，请升级 Antigravity。"));
         begin();
     } else if (id == auth_) {
@@ -138,6 +206,9 @@ void AntigravitySession::handle(const QJsonObject& frame) {
     } else if (id == opening_) {
         opening_ = 0;
         timeout_.stop();
+        if (reloading_ && (frame.contains("error") || !frame["result"].isObject() ||
+            (result.contains("sessionId") && result["sessionId"] != session_)))
+            return fail(tr("Google 无法恢复会话。"));
         if (error["code"] == -32000 && loginAvailable_ && !signingIn_ && loginRequired)
             return loginRequired();
         if (error["code"] == -32002) return fail(tr("Google 未找到这条会话，请核对本机账号。"));
@@ -146,6 +217,10 @@ void AntigravitySession::handle(const QJsonObject& frame) {
         if (session_.isEmpty() || session_.size() > 512) return fail(tr("Google 未返回有效会话。"));
         readSettings(result);
         ready_ = true;
+        if (reloading_) {
+            permission_ = requestedPermission_;
+            return restoreSettings();
+        }
         if (opened) opened();
     } else if (id == setting_) {
         settingsResult(result, error.isEmpty() && frame["result"].isObject());
@@ -216,7 +291,7 @@ void AntigravitySession::publishSettings(const std::string& request) {
 }
 
 bool AntigravitySession::select(Setting& option, const QString& value, const std::string& requestId) {
-    if (!ready_ || busy() || !pending_.isEmpty() || !option.accepts(value)) return false;
+    if (!ready_ || prompt_ || setting_ || !pending_.isEmpty() || !option.accepts(value)) return false;
     QJsonObject params{{"sessionId",session_}};
     QString method;
     if (option.legacy) {
@@ -239,14 +314,14 @@ bool AntigravitySession::select(Setting& option, const QString& value, const std
 }
 
 void AntigravitySession::selectMode(const QString& value) {
-    if (!select(mode_, value, {}) && modeRejected) modeRejected();
+    if (!reloading_ && !select(mode_, value, {}) && modeRejected) modeRejected();
 }
 
 void AntigravitySession::settingsResult(const QJsonObject& result, bool success) {
     timeout_.stop();
     setting_ = 0;
     const auto requestId = std::exchange(modelRequest_, {});
-    const bool mode = requestId.empty();
+    const bool mode = option_ == mode_.id;
     auto& option = mode ? mode_ : (option_ == model_.id ? model_ : effort_);
     if (success) {
         // Legacy setters acknowledge with an empty object. Config setters
@@ -255,6 +330,7 @@ void AntigravitySession::settingsResult(const QJsonObject& result, bool success)
         readSettings(result);
         success = option.id == option_ && option.current == value_;
     }
+    if (reloading_) return restoreSettings();
     if (!success && !mode)
         publish(MaiConversationFailure{requestId,"config_rejected",tr("Google 未确认模型设置。").toStdString()});
     publishSettings(success ? requestId : std::string{});
@@ -324,7 +400,10 @@ void AntigravitySession::update(const QJsonObject& update) {
     if (type == "config_option_update" || type == "current_mode_update") {
         if (type == "config_option_update") readSettings(update);
         else if (mode_.accepts(update["currentModeId"].toString())) mode_.current = update["currentModeId"].toString();
-        if (ready_ && !setting_) publishSettings();
+        if (ready_ && !setting_ && !reloading_) publishSettings();
+    } else if (reloading_) {
+        // session/load replays the transcript without stable message IDs.
+        return;
     } else if (type == "user_message_chunk" && opening_) {
         turn_ = uniqueId().toStdString();
         append(content["text"].toString(), true);
@@ -389,16 +468,18 @@ void AntigravitySession::fail(const QString& reason) {
     stopped_ = true;
     ready_ = false;
     timeout_.stop();
+    const bool switching = std::exchange(reloading_, false);
+    if (switching) setting_ = 0;
     if (setting_) settingsResult({}, false);
     if (prompt_) finish(MaiConversationTurnState::Failed);
     unbindTools();
     publish(capabilities());
     if (process_.state() != QProcess::NotRunning) process_.kill();
-    if (failed) failed(reason);
+    if (failed) failed(switching ? tr("切换权限失败，已断开此会话。请重新连接并检查 CLI 版本。") : reason);
 }
 
 MaiConversationCapabilities AntigravitySession::capabilities() const {
-    MaiConversationCapabilities caps{ready_ && !setting_, ready_, true, ready_};
+    MaiConversationCapabilities caps{ready_ && !setting_ && !reloading_, ready_, true, ready_};
     caps.modelSelection = ready_ && !model_.choices.isEmpty();
     return caps;
 }
@@ -447,7 +528,7 @@ void AntigravitySession::dispatch(MaiConversationCommand cmd) {
         return publish(MaiConversationHistoryResult{cmd.requestId,
             {history_.begin()+start, history_.begin()+end},start ? std::to_string(start) : "",start != 0});
     }
-    if (const auto* change = std::get_if<MaiConversationModelSelect>(&cmd.body)) {
+    if (const auto* change = std::get_if<MaiConversationModelSelect>(&cmd.body); change && !reloading_) {
         const auto model = QString::fromStdString(change->modelId);
         if (change->effort) {
             if (model == model_.current && select(effort_, QString::fromStdString(*change->effort), cmd.requestId)) return;

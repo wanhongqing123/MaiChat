@@ -156,7 +156,9 @@ void ComposerTextEdit::positionCornerAction() {
         leadingAction_->raise();
         const int nextX = leadingAction_->isHidden() ? horizontalInset : leadingAction_->x() + leadingAction_->width() + UiZoom::s(8);
         if (secondaryLeadingAction_) {
-            secondaryLeadingAction_->move(nextX, leadingAction_->y());
+            // Align a 30 px microphone with the 36 px terminal icon.
+            secondaryLeadingAction_->move(nextX, leadingAction_->y() +
+                (leadingAction_->height() - secondaryLeadingAction_->height()) / 2);
             secondaryLeadingAction_->raise();
         }
         if (leadingHint_) {

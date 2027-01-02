@@ -2575,10 +2575,7 @@ void MainWindow::buildUi() {
     if (app_.sendVoiceTo(displayedPeer(), path, seconds)) return {};
     return tr("暂时无法发送语音，请检查连接");
   };
-  voice.recognize = [this](QByteArray pcm, DesktopSpeech::Cancel token, DesktopSpeech::Reply done) {
-    if (!recognizeSpeech_) return done({}, tr("语音识别服务暂不可用"));
-    recognizeSpeech_(std::move(pcm), std::move(token), std::move(done));
-  };
+  voice.recognize = speechRecognizer();
   voice.notice = [this](const QString& error) { showToast(error, 14, 3200); };
   voiceInput_ = new DesktopVoiceInput(static_cast<ComposerTextEdit*>(messageEditor_),
                                      commandButton_, sendButton_, std::move(voice));
@@ -8717,6 +8714,28 @@ void MainWindow::applyScaledFixedGeometry() {
 
 void MainWindow::showZoomToast() {
   showToast(QStringLiteral("%1%").arg(qRound(UiZoom::factor() * 100)), 18, 900);
+}
+
+DesktopSpeech::Recognize MainWindow::speechRecognizer() {
+  // The authenticated recognizer may be installed after the editor was created.
+  return [this](QByteArray pcm, DesktopSpeech::Cancel token, DesktopSpeech::Reply done) {
+    if (!recognizeSpeech_) return done({}, tr("语音识别服务暂不可用"));
+    recognizeSpeech_(std::move(pcm), std::move(token), std::move(done));
+  };
+}
+
+ComposerDictationHost::Update MainWindow::installDictation(ComposerTextEdit* editor,
+    QPushButton* commands, QPushButton* send, QPushButton* stop) {
+  DesktopVoiceInput::Actions voice;
+  voice.scope = [this]() -> QString {
+    if (accountDisconnectPending_) return {};
+    return app_.chatState().ownerUserId() + "|" + QString::number(app_.connectionGeneration());
+  };
+  voice.recognize = speechRecognizer();
+  voice.notice = [this](const QString& error) { showToast(error, 14, 3200); };
+  // No audio-send callback. The transcript remains an editable local draft.
+  auto* input = new DesktopVoiceInput(editor, commands, send, std::move(voice));
+  return [input, stop](const QString& key) { input->setDictationTarget(key, stop); };
 }
 
 void MainWindow::showToast(const QString &text, int fontPx, int durationMs) {

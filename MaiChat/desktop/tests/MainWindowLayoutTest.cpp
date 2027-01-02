@@ -5507,6 +5507,10 @@ void MainWindowLayoutTest::connectorImageUsesImPreview() {
     auto* editor = view->findChild<ComposerTextEdit*>("conversationSourceComposer");
     auto* send = view->findChild<QPushButton*>("conversationSourceSend");
     QVERIFY(editor && send);
+    QTRY_VERIFY(editor->findChild<QPushButton*>("voiceInputButton") &&
+                editor->findChild<QPushButton*>("voiceInputButton")->isVisible());
+    if (const auto dir = qEnvironmentVariable("MAICHAT_AGY_SHOTS"); !dir.isEmpty())
+        QVERIFY(editor->grab().save(dir + "/codex-voice.png"));
     QImage sample(960, 480, QImage::Format_RGB32);
     sample.fill(QColor("#1d768d"));
     QPainter painter(&sample);
@@ -5578,7 +5582,8 @@ void MainWindowLayoutTest::connectorImageUsesImPreview() {
 
 // No network or credentials. Use a real child process to cover split frames,
 // approval routing, cancellation and a separate replay on session/load.
-static int acpFixture() {
+static int acpFixture(const std::string& flag) {
+    if (!flag.empty() && flag != "--dangerously-skip-permissions" && flag != "--sandbox") return 3;
     std::string line;
     QJsonValue prompt;
     QString model = "flash", effort = "low", mode = "default";
@@ -5683,6 +5688,17 @@ static int acpFixture() {
             result = {{"configOptions",config()}};
         } else if (method == "session/load") {
             server = params["mcpServers"].toArray().first().toObject();
+            if (params["sessionId"] != "fixture-one") return 3;
+            if (qEnvironmentVariableIsSet("MAICHAT_AGY_REJECT_LOAD")) {
+                send({{"id",id},{"error",QJsonObject{{"code",-32002},{"message","missing"}}}});
+                continue;
+            }
+            if (!qEnvironmentVariableIsEmpty("MAICHAT_AGY_RELOAD_FIXTURE")) {
+                // A fresh worker starts with the default model, effort and mode.
+                result["configOptions"] = config();
+                send({{"id",id},{"result",result}});
+                continue;
+            }
             // Older agents expose session modes/models instead of configOptions.
             result["models"] = QJsonObject{{"currentModelId","legacy"},
                 {"availableModels",QJsonArray{QJsonObject{{"modelId","legacy"},{"name","Legacy"}}}}};
@@ -5698,6 +5714,11 @@ static int acpFixture() {
             prompt = id;
             const auto text = params["prompt"].toArray().first().toObject()["text"].toString();
             if (text == "wait") continue;
+            if (text == "flags") {
+                chunk("fixture-one","agent_message_chunk",flag.empty() ? "inherit" : QString::fromStdString(flag));
+                send({{"id",id},{"result",QJsonObject{{"stopReason","end_turn"}}}});
+                continue;
+            }
             if (text == "ask") {
                 QJsonArray options{QJsonObject{{"kind","allow_once"},{"optionId","ok"}},
                                    QJsonObject{{"kind","reject_once"},{"optionId","no"}}};
@@ -5757,6 +5778,7 @@ void MainWindowLayoutTest::antigravityProtocol() {
     source.dispatch({scope,"approval",MaiConversationSend{"ask"}});
     QTRY_VERIFY(!ask.empty());
     QVERIFY(source.status() == ConnectorStatus::Approval);
+    QVERIFY(!source.selectPermission("turbo"));
     source.dispatch({scope,"decline",MaiConversationPermissionDecision{ask,"deny"}});
     QTRY_COMPARE(completed,2);
     source.dispatch({scope,"stop",MaiConversationSend{"wait"}});
@@ -5782,6 +5804,39 @@ void MainWindowLayoutTest::antigravityProtocol() {
     QTRY_COMPARE(mode, QString("plan"));
     load.dispatch({scope,"history",MaiConversationHistoryRead{}});
     QCOMPARE(rows,2);
+    QVERIFY(!load.selectPermission("--untrusted-flag"));
+    QVERIFY(load.selectPermission("sandbox"));
+    QVERIFY(!load.selectPermission("turbo"));
+    QVERIFY(!load.capabilities().send);
+    QTRY_VERIFY(!load.busy());
+    QCOMPARE(load.permission(), QString("sandbox"));
+    QCOMPARE(mode, QString("plan"));
+    load.dispatch({scope,"after",MaiConversationHistoryRead{}});
+    QCOMPARE(rows,2); // load replay must not duplicate old rows.
+    const auto checkFlag = [&](QString policy, QString expected) {
+        if (source.permission() != policy) QVERIFY(source.selectPermission(policy));
+        QTRY_VERIFY(!source.busy());
+        QVERIFY(source.connected());
+        QCOMPARE(source.permission(), policy);
+        QCOMPARE(source.id(), QString("fixture-one"));
+        source.dispatch({scope,"flag",MaiConversationSend{"flags"}});
+        QTRY_VERIFY(!source.busy());
+        QCOMPARE(text, expected);
+    };
+    checkFlag("turbo","--dangerously-skip-permissions");
+    checkFlag("sandbox","--sandbox");
+    checkFlag("inherit","inherit");
+    // Rejecting session/load must never create a new thread or report Turbo.
+    qputenv("MAICHAT_AGY_REJECT_LOAD","1");
+    const auto cleanup = qScopeGuard([] { qunsetenv("MAICHAT_AGY_REJECT_LOAD"); });
+    QString failure;
+    source.failed = [&](QString error) { failure = error; };
+    QVERIFY(source.selectPermission("turbo"));
+    QTRY_VERIFY(!failure.isEmpty());
+    QVERIFY(!source.connected() && !source.capabilities().send);
+    QCOMPARE(source.permission(), QString("inherit"));
+    QVERIFY(load.connected());
+    QCOMPARE(load.permission(), QString("sandbox"));
 }
 
 // A connected card manages the provider. Only the sidebar plus may open
@@ -5890,6 +5945,7 @@ void MainWindowLayoutTest::antigravitySetup() {
         QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, nativeDisabled);
         qunsetenv("MAICHAT_AGY_AUTH_FIXTURE");
         qunsetenv("MAICHAT_AGY_LOGIN_RESULT");
+        qunsetenv("MAICHAT_AGY_RELOAD_FIXTURE");
     });
     qputenv("MAICHAT_AGY_AUTH_FIXTURE",dir.toUtf8());
     qputenv("MAICHAT_AGY_LOGIN_RESULT","wait");
@@ -5948,6 +6004,12 @@ void MainWindowLayoutTest::antigravitySetup() {
     QVERIFY(settings && model && effort && mode && capsule);
     QTRY_VERIFY(model->isVisible() && effort->isVisible() && mode->isVisible() && capsule->isVisible());
     QVERIFY(!view->findChild<QPushButton*>("conversationPolicyPicker")->isVisible());
+    auto* mic = editor->findChild<QPushButton*>("voiceInputButton");
+    QVERIFY(mic && mic->isVisible() && mic->isEnabled());
+    if (!capture.isEmpty()) QVERIFY(editor->grab().save(capture + "/google-voice.png"));
+    auto* permissions = view->findChild<QPushButton*>("conversationConnectorPermissionPicker");
+    QVERIFY(permissions && permissions->isVisible() && permissions->isEnabled());
+    QCOMPARE(permissions->property("selectedValue").toString(), QString("inherit"));
     if (!capture.isEmpty()) QVERIFY(settings->grab().save(capture + "/google-settings.png"));
     const auto choose = [&](QPushButton* field, const char* name) {
         if (!settings->isVisible()) more->click();
@@ -5956,6 +6018,8 @@ void MainWindowLayoutTest::antigravitySetup() {
         field->click();
         auto* option = settings->findChild<QPushButton*>(name);
         QVERIFY2(option && option->isVisible(), name);
+        if (field == permissions && !capture.isEmpty())
+            QVERIFY(settings->grab().save(capture + "/google-permissions.png"));
         if (field == model && !capture.isEmpty() && model->property("selectedValue") == "flash")
             QVERIFY(settings->grab().save(capture + "/google-models.png"));
         option->click();
@@ -5966,6 +6030,29 @@ void MainWindowLayoutTest::antigravitySetup() {
     QTRY_COMPARE(effort->property("selectedValue").toString(), QString("high"));
     choose(mode, "conversationModeOption-plan");
     QTRY_COMPARE(mode->property("selectedValue").toString(), QString("plan"));
+    qputenv("MAICHAT_AGY_RELOAD_FIXTURE","1");
+    editor->setPlainText("Permission draft");
+    QTimer::singleShot(80, view, [] {
+        if (auto* dialog = QApplication::activeModalWidget()) dialog->close();
+    });
+    choose(permissions, "conversationConnectorPermissionOption-turbo");
+    QCOMPARE(permissions->property("selectedValue").toString(), QString("inherit"));
+    QTimer::singleShot(80, view, [] {
+        auto* dialog = QApplication::activeModalWidget();
+        if (!dialog) return;
+        auto* button = dialog->findChild<QPushButton*>("appMessageDanger");
+        if (button && button->text() == "开启 Turbo") button->click();
+        else dialog->close();
+    });
+    choose(permissions, "conversationConnectorPermissionOption-turbo");
+    QTRY_COMPARE(permissions->property("selectedValue").toString(), QString("turbo"));
+    QTRY_COMPARE(model->property("selectedValue").toString(), QString("pro"));
+    QTRY_COMPARE(effort->property("selectedValue").toString(), QString("high"));
+    QTRY_COMPARE(mode->property("selectedValue").toString(), QString("plan"));
+    QCOMPARE(editor->toPlainText(),QString("Permission draft"));
+    choose(permissions, "conversationConnectorPermissionOption-inherit");
+    QTRY_COMPARE(permissions->property("selectedValue").toString(), QString("inherit"));
+    qunsetenv("MAICHAT_AGY_RELOAD_FIXTURE");
     choose(model, "conversationModelOption-restricted");
     QTRY_VERIFY(model->isEnabled());
     QCOMPARE(model->property("selectedValue").toString(), QString("pro"));
@@ -6147,6 +6234,7 @@ void MainWindowLayoutTest::antigravitySetup() {
     QVERIFY(restored);
     restored->findChild<QPushButton*>("conversationSourceMore")->click();
     auto* restoredModel = restored->findChild<QPushButton*>("conversationModelPicker");
+    QCOMPARE(restored->findChild<QPushButton*>("conversationConnectorPermissionPicker")->property("selectedValue").toString(), QString("inherit"));
     QTRY_VERIFY(restoredModel->isVisible() && restoredModel->property("selectedValue") == "legacy");
     QVERIFY(!restored->findChild<QPushButton*>("conversationEffortPicker")->isVisible());
     restored->findChild<QFrame*>("conversationSourceActions")->hide();
@@ -7450,6 +7538,10 @@ void MainWindowLayoutTest::remoteDesktopAgentAndConnectorGroups() {
     QTRY_VERIFY(editor && editor->isVisible());
     auto* commands = panel->findChild<QPushButton*>("connectorCommandButton");
     QVERIFY(commands && commands->isVisible());
+    auto* mic = editor->findChild<QPushButton*>("voiceInputButton");
+    QVERIFY(mic && mic->isVisible() && mic->x() > commands->geometry().right());
+    if (const auto dir = qEnvironmentVariable("MAICHAT_AGY_SHOTS"); !dir.isEmpty())
+        QVERIFY(editor->grab().save(dir + "/remote-voice.png"));
     QVERIFY(!panel->findChild<QPushButton*>("remoteAgentMoreActions")->isVisible());
     editor->setPlainText("/status");
     panel->findChild<QPushButton*>("remoteAgentSendButton")->click();
@@ -13876,7 +13968,10 @@ void MainWindowLayoutTest::attachmentTimestampsStayInsideAndLocalVideoRepairsAnO
 }
 
 int main(int argc, char* argv[]) {
-    if (argc == 3 && std::string(argv[1]) == "acp") return acpFixture();
+    if (argc >= 2 && std::string(argv[1]) == "acp") {
+        if ((argc != 3 && argc != 4) || std::string(argv[2]) != "--process-per-session") return 3;
+        return acpFixture(argc == 4 ? argv[3] : "");
+    }
     // Simulate only the documented CLI exit codes. No browser or account.
     if (argc >= 2 && std::string(argv[1]) == "login") {
         const auto dir = qEnvironmentVariable("MAICHAT_AGY_AUTH_FIXTURE");

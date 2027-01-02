@@ -11,6 +11,7 @@
 #include "MaiTimelinePage.h"
 #include "ui/ConversationProtocolPresentation.h"
 #include "ui/ComposerTextEdit.h"
+#include "ui/ComposerDictation.h"
 #include "ui/ConversationImageInput.h"
 #include "ui/ConversationTaskSource.h"
 #include "agent/AgentTaskButton.h"
@@ -178,6 +179,9 @@ struct ConversationSourceView::State {
     QAction* attach = nullptr;
     MaiConversationModelState modelState;
     std::string pendingModel;
+    QPushButton* connectorPermission = nullptr;
+    QWidget* connectorPermissionOptions = nullptr;
+    QLabel* connectorPermissionValue = nullptr;
     QPushButton* mode = nullptr;
     QWidget* modeOptions = nullptr;
     QLabel* modeValue = nullptr;
@@ -298,6 +302,7 @@ struct ConversationSourceView::State {
     std::map<PageKey, Draft> drafts;
     Attachments attachments;
     ConnectorCommandButton* commands = nullptr;
+    ComposerDictation dictation;
     ConnectorCommandButton::Handler agentCommands;
     DraftAttachmentStrip* attachmentStrip = nullptr;
     std::function<bool(const QString&)> canSendImages;
@@ -440,6 +445,7 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
             state_->effortOptions->hide();
             state_->policyOptions->hide();
             state_->modeOptions->hide();
+            state_->connectorPermissionOptions->hide();
             options->setVisible(expand);
             CreatorSurface::position(state_->panel, state_->more->isHidden() ? state_->commands : state_->more);
         });
@@ -473,6 +479,10 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
     addPolicy(Policy::Assisted, "assisted", tr("帮我批准"), tr("允许沙盒内操作。普通文件修改可按文件授权到本次会话。"));
     addPolicy(Policy::FullAccess, "full", tr("完全访问"), tr("允许当前会话在沙盒外执行命令、读写文件和联网，重开后仍生效。"));
     divider(state_->policy);
+    state_->connectorPermission = section("conversationConnectorPermissionPicker", tr("操作权限"),
+                                          &state_->connectorPermissionValue, &state_->connectorPermissionOptions);
+    state_->connectorPermission->hide();
+    divider(state_->connectorPermission);
     state_->mode = section("conversationModePicker", tr("工作模式"), &state_->modeValue, &state_->modeOptions);
     state_->mode->hide();
     divider(state_->mode);
@@ -555,6 +565,7 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
         state_->effortOptions->hide();
         state_->policyOptions->hide();
         state_->modeOptions->hide();
+        state_->connectorPermissionOptions->hide();
         CreatorSurface::position(state_->panel, state_->more->isHidden() ? state_->commands : state_->more);
         state_->panel->show();
         state_->panel->raise();
@@ -644,8 +655,7 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
     auto* splitter = CreatorSurface::splitter(this, surface, composer);
     splitter->setObjectName("conversationSourceSplitter");
     layout->addWidget(splitter, 1);
-    // The terminal is the only leading button. File selection stays
-    // keyboard-accessible and uses the same policy as paste and drop.
+    // Keyboard file selection uses the same policy as paste and drop.
     state_->attach = new QAction(state_->editor);
     state_->attach->setObjectName("conversationSourceAttach");
     state_->attach->setShortcut(QKeySequence::Open);
@@ -753,36 +763,40 @@ void ConversationSourceView::enableConnectorCommands(ConnectorCommandButton::Han
     state_->commands->bind(text(state_->scope.identity.conversationId), std::move(handler), state_->more);
 }
 
-void ConversationSourceView::setConnectorModes(const QString& current,
+void ConversationSourceView::setConnectorOptions(ConnectorSetting kind, const QString& current,
         const QList<QPair<QString, QString>>& choices, std::function<void(const QString&)> select) {
     if (state_->scope.identity.backendId != "host-antigravity") return;
     // As on the Codex connector, leave the center clear instead of showing
     // an indefinite context-usage placeholder when no metrics are provided.
     state_->title->parentWidget()->hide();
-    auto* layout = state_->modeOptions->layout();
+    const bool permission = kind == ConnectorSetting::Permission;
+    auto* field = permission ? state_->connectorPermission : state_->mode;
+    auto* value = permission ? state_->connectorPermissionValue : state_->modeValue;
+    auto* options = permission ? state_->connectorPermissionOptions : state_->modeOptions;
+    auto* layout = options->layout();
     while (auto* item = layout->takeAt(0)) { delete item->widget(); delete item; }
-    state_->mode->setProperty("selectedValue", current);
-    state_->modeValue->setText(current);
-    state_->mode->setVisible(!choices.isEmpty());
+    field->setProperty("selectedValue", current);
+    value->setText(current);
+    field->setVisible(!choices.isEmpty());
     for (const auto& [id, name] : choices) {
         const auto label = id == "default" ? tr("默认") : id == "plan" ? tr("计划") :
                            id == "auto" ? tr("自动") :
                            id == "acceptEdits" || id == "accept_edits" || id == "accept-edits" ? tr("接受修改") : name;
-        if (id == current) state_->modeValue->setText(label);
-        auto* option = new QPushButton(label, state_->modeOptions);
-        option->setObjectName("conversationModeOption-" + id);
+        if (id == current) value->setText(label);
+        auto* option = new QPushButton(label, options);
+        option->setObjectName((permission ? "conversationConnectorPermissionOption-" : "conversationModeOption-") + id);
         option->setCheckable(true);
         option->setChecked(id == current);
         option->setFixedHeight(UiZoom::s(38));
         layout->addWidget(option);
-        connect(option, &QPushButton::clicked, this, [this, option, id, current, select] {
+        connect(option, &QPushButton::clicked, this, [this, field, option, id, current, select] {
             option->setChecked(id == current);
-            if (!state_->mode->isEnabled() || !option->isVisible()) return;
+            if (!field->isEnabled() || !option->isVisible()) return;
             state_->panel->hide();
             if (id != current) select(id);
         });
     }
-    state_->mode->setAccessibleName(tr("工作模式，%1").arg(state_->modeValue->text()));
+    field->setAccessibleName((permission ? tr("操作权限，%1") : tr("工作模式，%1")).arg(value->text()));
     refreshComposer();
 }
 
@@ -811,6 +825,12 @@ void ConversationSourceView::refreshComposer() {
         (quoting ? state_->quoteStrip.bar->sizeHint().height() : 0));
     const bool idle = !clearing && (state_->draftMode || state_->source) && state_->capabilities.send && !state_->running &&
                       state_->pendingInput.empty() && state_->pendingModel.empty() && state_->pendingPolicy.empty();
+    // All host connectors dictate into the existing draft. Never put
+    // transcripts into a question, approval or a replacement conversation.
+    const bool dictate = state_->scope.identity.backendId.rfind("host-", 0) == 0 &&
+                         idle && !answering && state_->approvalRows.isEmpty() && !state_->stop->isEnabled();
+    state_->dictation.update(state_->editor, state_->commands, state_->send, state_->stop,
+                             dictate ? QString::number(state_->composerGeneration) : QString());
     const bool models = idle && state_->capabilities.modelSelection;
     const bool localDraft = state_->draftMode && !state_->catalog.empty();
     state_->policy->setVisible(localDraft || state_->capabilities.permissionSettings);
@@ -825,21 +845,24 @@ void ConversationSourceView::refreshComposer() {
     state_->model->setEnabled(models && state_->modelOptions->layout()->count() > 0);
     state_->effort->setEnabled(models && state_->providerValue->text() == state_->activeProvider &&
                                state_->effortOptions->layout()->count() > 0);
-    state_->mode->setEnabled(idle && !state_->mode->isHidden() && state_->approvalRows.isEmpty() && !answering);
+    const bool native = idle && state_->approvalRows.isEmpty() && !answering;
+    state_->mode->setEnabled(native && !state_->mode->isHidden());
+    state_->connectorPermission->setEnabled(native && !state_->connectorPermission->isHidden());
     if (!state_->mode->isEnabled()) state_->modeOptions->hide();
+    if (!state_->connectorPermission->isEnabled()) state_->connectorPermissionOptions->hide();
     const bool capsule = state_->source && !state_->draftMode && DesktopTextCapsule::local(state_->scope.identity);
     state_->capsule->setVisible(capsule);
     state_->capsule->setEnabled(capsule && !clearing && state_->prompts.isEmpty());
     state_->clear->setVisible(!state_->catalog.empty());
     state_->clear->setEnabled(canClearHistory());
     bool next = capsule || !state_->clear->isHidden();
-    for (auto* button : {state_->mode, state_->policy, state_->effort, state_->model, state_->provider}) {
+    for (auto* button : {state_->mode, state_->connectorPermission, state_->policy, state_->effort, state_->model, state_->provider}) {
         auto* line = state_->dividers.value(button);
         line->setVisible(next && !button->isHidden());
         next |= !button->isHidden();
     }
     state_->more->setEnabled(state_->capsule->isEnabled() || state_->model->isEnabled() ||
-                             state_->mode->isEnabled() || state_->policy->isEnabled() || state_->clear->isEnabled());
+                             state_->mode->isEnabled() || state_->connectorPermission->isEnabled() || state_->policy->isEnabled() || state_->clear->isEnabled());
     if (!state_->more->isEnabled()) state_->panel->hide();
 }
 void ConversationSourceView::showUsage(const MaiConversationUsage& usage) {
@@ -894,7 +917,7 @@ void ConversationSourceView::updateTurnNotice(const QString& failure) {
     state_->stop->setEnabled(stopping);
     const bool connector = state_->scope.identity.backendId == "host-codex";
     state_->stop->setVisible(stopping && !connector);
-    if (connector) refreshComposer();
+    if (state_->scope.identity.backendId.rfind("host-", 0) == 0) refreshComposer();
     const bool executing = failure.isEmpty() && hasBody &&
         state_->prompts.isEmpty() && state_->approvalRows.isEmpty();
     // Several tools can run concurrently. Keep the tool activity until
@@ -1192,11 +1215,12 @@ void ConversationSourceView::acceptDraft(std::shared_ptr<MaiConversationSource> 
     state_->editor->setFocus();
 }
 void ConversationSourceView::detachSource() {
-    state_->commands->bind({}, {});
     closeBinding();
+    state_->commands->bind({}, {});
     state_->pages.clear();  // Explicit owner detach releases inactive account pages.
 }
 void ConversationSourceView::closeBinding() {
+    state_->dictation.reset();
     clearInputPreview();
     for (const auto& keys : std::as_const(state_->receivedPreviews)) removePreviewRows(keys);
     removePreviewRows(state_->failedPreviewKeys);
@@ -1236,6 +1260,8 @@ void ConversationSourceView::closeBinding() {
     state_->policyOptions->hide();
     state_->modeOptions->hide();
     state_->mode->hide();
+    state_->connectorPermissionOptions->hide();
+    state_->connectorPermission->hide();
     if (state_->welcome) state_->welcome->hide();
     state_->providerOptions->hide();
     state_->provider->setEnabled(false);
@@ -1277,12 +1303,12 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
                                        MaiConversationIdentity identity) {
     Q_ASSERT(thread() == QThread::currentThread());
     const auto previousIdentity = state_->scope.identity;
+    closeBinding();
     // In-place connector clear reattaches the same source. Its command
     // binding and pending clear receipt belong to that unchanged identity.
     if (identity.backendId != "host-codex" || previousIdentity.backendId != identity.backendId ||
         previousIdentity.accountId != identity.accountId || previousIdentity.conversationId != identity.conversationId)
         state_->commands->bind({}, {});
-    closeBinding();
     const State::PageKey previous{previousIdentity.backendId, previousIdentity.accountId,
                                   previousIdentity.conversationId};
     if (!state_->order.isEmpty() && !previousIdentity.accountId.empty()) {

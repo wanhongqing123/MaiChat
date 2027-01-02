@@ -282,9 +282,27 @@ void AntigravityPanel::launch(const QString& directoryPath, const QString& resum
         // change the settings of a replacement view with the same key.
         source->modesChanged = [guard = QPointer(view), session = QPointer(source)](
                 const QString& current, const AntigravitySession::Choices& modes) {
-            if (guard) guard->setConnectorModes(current, modes, [session](const QString& value) {
+            if (!guard || !session) return;
+            using Setting = ConversationSourceView::ConnectorSetting;
+            guard->setConnectorOptions(Setting::Mode, current, modes, [session](const QString& value) {
                 if (session) session->selectMode(value);
             });
+            // Only the local owner may change the CLI launch policy. Leave
+            // the user's global rules and other open conversations untouched.
+            if (!session->canReload()) return;
+            guard->setConnectorOptions(Setting::Permission, session->permission(),
+                {{"inherit",tr("跟随 CLI 设置")}, {"sandbox",tr("沙盒运行")}, {"turbo",tr("Turbo（自动批准）")}},
+                [guard,session](const QString& value) {
+                    if (!guard || !guard->isVisible() || !session || session->busy()) return;
+                    if (value == "turbo" && !AppMessageDialog::confirm(guard, tr("开启 Turbo？"),
+                        tr("Google 可自动批准文件修改、命令执行等工具调用。共享设备和其他会话发来的任务也会使用此权限。仅对当前会话有效，断开后恢复 CLI 设置。"),
+                        tr("开启 Turbo"), true)) return;
+                    if (guard && guard->isVisible() && session) session->selectPermission(value);
+                });
+        };
+        source->settingsReset = [this, key, source] {
+            if (sessions_.value(key).get() == source && pages_->currentWidget() == views_.value(key))
+                notice(tr("权限已切换，部分设置未能恢复，请核对模型、思考强度和工作模式。"));
         };
         source->modeRejected = [this, key, source] {
             if (sessions_.value(key).get() == source && pages_->currentWidget() == views_.value(key))
